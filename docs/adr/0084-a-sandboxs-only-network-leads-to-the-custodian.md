@@ -231,14 +231,14 @@ and that holds when Workspace code is root in the Sandbox.
   `jr2-system/jr2-fence-node`, which puts the stock CNI plugins `bridge`, `static` and `tuning` on each node and loads
   the rule table. Nothing else on a node is a prerequisite: the bridge plugin makes the bridge, and the kernel loads the
   module for the uplink's VLAN interfaces when the uplink makes the first one. `jr2 up` installs with kubectl alone, on
-  any cluster, so a user who installed jr2 from npm and ran `kind create cluster` needs no other step, and the owner of
-  a shared cluster gets the same steps that a kind user gets. It reads the cluster at each converge of an Instance with
-  a Harness pod, before it applies anything, and a read that fails stops the converge: a part that jr2 cannot read is
-  never taken for absent. When a prerequisite is missing, it writes a list of each part that it will apply, and asks
-  under the first-contact confirmation (`--yes` answers it). The list names: the namespace `jr2-system`, when the
-  cluster has none; the DaemonSet, whose pod runs as root on the node's network, runs the node's `bridge` file to read
-  its version, writes into `/opt/cni/bin`, and loads the rule table with the capability `NET_ADMIN`; the two policies
-  and their bindings, which are cluster-wide objects, and what they refuse; and Multus, whose manifest has a
+  any cluster, so a user who installed jr2 from npm and made a kind cluster needs no other step for the Fence, and the
+  owner of a shared cluster gets the same steps that a kind user gets. It reads the cluster at each converge of an
+  Instance with a Harness pod, before it applies anything, and a read that fails stops the converge: a part that jr2
+  cannot read is never taken for absent. When a prerequisite is missing, it writes a list of each part that it will
+  apply, and asks under the first-contact confirmation (`--yes` answers it). The list names: the namespace `jr2-system`,
+  when the cluster has none; the DaemonSet, whose pod runs as root on the node's network, runs the node's `bridge` file
+  to read its version, writes into `/opt/cni/bin`, and loads the rule table with the capability `NET_ADMIN`; the two
+  policies and their bindings, which are cluster-wide objects, and what they refuse; and Multus, whose manifest has a
   cluster-wide CustomResourceDefinition and ClusterRole, and a privileged DaemonSet in `kube-system` that writes the
   first CNI configuration of each node, so that the cluster makes each new pod through Multus. It also says that a later
   converge of a newer Kit changes the DaemonSet and the policies with no question, and what `jr2 down --all` removes.
@@ -332,11 +332,14 @@ and that holds when Workspace code is root in the Sandbox.
   so the node has no rule table: `jr2 up` names the node and that cause, and replaces the node's pod of
   `jr2-fence-node`, which loads the table again at its start. A dial that a peer accepts and that stays silent, or that
   fails in another way, is not that sign: `jr2 up` names it as a cause of its own and replaces no pod. The refusal says
-  each pod that `jr2 up` replaced. The probe pod has no privilege: no node network, no capability and no token. So it
-  sees the effect of the VLAN state and of the rule table, not the state; the version check of the `bridge` plugin
-  covers what the effect does not show. The Sandbox node set changes between converges, so the operator also does not
-  count a Sandbox Ready until Multus reports its attachment as the pod's default network: on a node where Multus did not
-  act, the pod has the cluster's network, and its exec probe passes there too.
+  each pod that `jr2 up` replaced. In the Kata case the probe pod runs on jr2's RuntimeClass, as a Sandbox does, so it
+  proves Kata, jr2's handler, Multus on a Kata pod and the Fence together on each node, and it reports the facts of the
+  guest that [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md) requires. The
+  probe pod has no privilege: no node network, no capability and no token. So it sees the effect of the VLAN state and
+  of the rule table, not the state; the version check of the `bridge` plugin covers what the effect does not show. The
+  Sandbox node set changes between converges, so the operator also does not count a Sandbox Ready until Multus reports
+  its attachment as the pod's default network: on a node where Multus did not act, the pod has the cluster's network,
+  and its exec probe passes there too.
 - **One node setting is optional, and nothing checks it.** An `unreachable` route for the segment makes a dial from the
   node, or from a pod on the cluster's network, to a Sandbox's address fail at once, not after a timeout. The move guide
   gives it.
@@ -411,6 +414,9 @@ and that holds when Workspace code is root in the Sandbox.
 
 - **A Sandbox has no part in the cluster's network.** No Service names it, no NetworkPolicy or service mesh applies to
   it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
+- **vsock is a channel to the node outside the Fence.** A Sandbox on a kernel of its own can connect to each vsock
+  listener of its node, and no part of the Fence sees vsock: it is not a network. `jr2 up` prints each such listener at
+  each converge (ADR-0085).
 - **A tool with a fixed address fails.** So does a tool that needs UDP or QUIC. A client falls back from QUIC to TCP.
 - **A Tunneled host is permitted for read and for write, at each host behind its address.** The Custodian does not see
   inside its TLS. A client can name a permitted host in the TLS name and another host of the same CDN in the `Host`

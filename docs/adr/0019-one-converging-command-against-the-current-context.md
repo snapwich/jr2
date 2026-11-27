@@ -90,11 +90,28 @@ loudly narrated, safe to re-run:
   removes the rule table and the bridge `jr2fence0` from each node, the DaemonSet, the policies with their bindings, and
   a Multus that jr2 installed, with its definition, unless the cluster has a NetworkAttachmentDefinition of another
   owner; the plugin files and the kernel module `8021q` stay.
-- **Landlock**: `up` refuses to converge while a Sandbox node lacks Landlock. It reads the pods of the Repo cache
-  agent's DaemonSet, which probe Landlock on each Sandbox node, within the rollout wait it already makes for the cache.
-  It is an ordinary converge failure: it names each node whose agent reports none, the probe's reason, and the fix (keep
-  the node out with `sandbox.nodeSelector` or a taint, ADR-0052, or enable Landlock); a run after the fix converges
-  ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)).
+- **The kernel boundary**: at each converge of an Instance whose Machines have a Workspace, `up` finds the Instance's
+  Isolation case and prints it: a Sandbox runs on a kernel of its own, in a Kata Containers VM, where a Sandbox node has
+  KVM, and on the node's kernel where no Sandbox node has it
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). When a Sandbox node
+  with KVM has no Kata with jr2's handler, `up` installs Kata on each such node, with kubectl, from the kata-deploy
+  manifest that the CLI ships, with jr2's handler as a custom runtime of it. It lists each part (the namespace, the
+  dispatcher and the node Jobs, `/opt/kata`, the line and the drop-in in containerd's configuration, the files in
+  `/etc/modules-load.d`, the node labels, the RuntimeClass and the cluster RBAC) and says that the install restarts
+  containerd on each such node. It asks under the first-contact confirmation; a converge that finds each part asks
+  nothing and writes one line. In the node's-kernel case it prints a warning at each converge, which says that the
+  Sandboxes share the node's kernel. It prints each vsock listener on a Sandbox node, with the node and the port, at
+  each converge. It refuses a node with KVM where Kata cannot run, with the node, the cause and the fix, and a Kata of
+  another owner that has no handler of jr2's, with the values that the owner of that Kata adds. In the Kata case, the
+  Fence's probe pod runs on jr2's RuntimeClass and refuses a node whose guest does not give what ADR-0085 requires.
+  `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of another owner.
+- **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
+  kernel, and the Fence's probe pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node. In the
+  node's-kernel case it is the node's kernel: `up` reads the pods of the Repo cache agent's DaemonSet, which probe
+  Landlock on each Sandbox node, within the rollout wait it already makes for the cache. It is an ordinary converge
+  failure: it names each node that reports none, the probe's reason, and the fix (keep the node out with
+  `sandbox.nodeSelector` or a taint, ADR-0052, or enable Landlock); a run after the fix converges.
 - **Provider preflight**: `up` checks each provider that a carried model names, and the tool list of each remote MCP
   server that an Agent names (below). It checks from inside the cluster, with one trivial tool-call completion for a
   model. An endpoint that the pods cannot reach, a wrong or missing key, or a vLLM without `--enable-auto-tool-choice`

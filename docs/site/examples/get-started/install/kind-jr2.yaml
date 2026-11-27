@@ -1,0 +1,19 @@
+# A kind cluster in which each Sandbox can run on a kernel of its own.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jr2
+nodes:
+  - role: control-plane
+    # The VM of each Sandbox keeps its memory in /dev/shm. The node's own /dev/shm is too small.
+    extraMounts:
+      - hostPath: /dev/shm
+        containerPath: /dev/shm
+    # The node's processes use the cgroupfs driver, so the node needs no D-Bus.
+    kubeadmConfigPatches:
+      - |
+        kind: KubeletConfiguration
+        cgroupDriver: cgroupfs
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      SystemdCgroup = false

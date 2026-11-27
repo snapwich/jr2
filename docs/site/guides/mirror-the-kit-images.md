@@ -1,15 +1,16 @@
 ---
 title: Mirror the Kit images
-description: Copy the Kit images and the Pinned image into your own registry, and make the cluster pull them from there.
+description: Copy the Kit images and the Pinned images to your registry, and make the cluster pull them from there.
 ---
 
-Copy the Kit images and the Pinned image into your own registry, and make the cluster pull them from there.
+Copy the Kit images and the Pinned images into your own registry, and make the cluster pull them from there.
 
 An installed Kit builds none of its own images. The nodes pull the three
 [Kit images](../reference/glossary.md#kit-image), `jr2-harness`, `jr2-operator` and `jr2-orchestrator`, from
-`ghcr.io/snapwich`. They pull the [Pinned image](../reference/glossary.md#pinned-image), the Envoy image of the
-[Custodian](../reference/glossary.md#custodian), from `docker.io`. Mirror these four images when the nodes cannot reach
-those registries, or when the cluster pulls from one registry only.
+`ghcr.io/snapwich`. They pull the [Pinned images](../reference/glossary.md#pinned-image) from the registries of their
+owners: the Envoy image of the [Custodian](../reference/glossary.md#custodian), from `docker.io`, and the images of
+kata-deploy, which `jr2 up` runs to install Kata Containers on a node that has KVM. Mirror these images when the nodes
+cannot reach those registries, or when the cluster pulls from one registry only.
 
 `jr2 up` also checks each model that an [Agent](../reference/glossary.md#agent) names, from a pod in the cluster. That
 pod uses the Harness Kit image and the Envoy image, so the nodes also pull the images of that pod from the mirror.
@@ -36,6 +37,8 @@ Run `jr2 kit push` in the Instance folder:
 jr2 kit push <registry>
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 jr2 kit push — mirroring the v<version> kit images to <registry>
@@ -48,8 +51,9 @@ mirrored 4 image(s), 0 already present
 ```
 
 `<version>` is the Kit version. `<tag>` and `<digest>` are the tag and the digest of the Envoy image that this Kit
-version pins. The first line (`…`) is the `.env` line, when `.env` sets a variable that your shell does not set. The
-last line is on stdout. The other lines are on stderr.
+version pins. Each image of kata-deploy has a line of its own, with the tag and the digest that this Kit version pins.
+The first line (`…`) is the `.env` line, when `.env` sets a variable that your shell does not set. The last line is on
+stdout. The other lines are on stderr.
 
 `jr2 kit push` copies the images from registry to registry. It copies each platform of an image, with the same digests,
 and it does not put the images on your computer.
@@ -60,6 +64,8 @@ an Instance, it copies the images of the version of your global `jr2`.
 
 A version tag of jr2 never moves to different content. Thus `jr2 kit push` does not copy an image that is in the
 registry already. You can run it again at any time:
+
+<!-- output: not run -->
 
 ```text
 …
@@ -81,8 +87,9 @@ JR2_KIT_REGISTRY=<registry>
 ```
 
 Give `kitRegistry` the same value that you gave `jr2 kit push`, with no `/` at the end. The nodes then pull
-`<registry>/jr2-harness:<version>`, `<registry>/jr2-operator:<version>`, `<registry>/jr2-orchestrator:<version>` and
-`<registry>/envoy:<tag>@<digest>`.
+`<registry>/jr2-harness:<version>`, `<registry>/jr2-operator:<version>`, `<registry>/jr2-orchestrator:<version>`,
+`<registry>/envoy:<tag>@<digest>`, and each image of kata-deploy under `<registry>`, with the last part of its name and
+the same tag and digest.
 
 `jr2 version --local` shows where the Kit images come from:
 
@@ -107,6 +114,8 @@ Then converge:
 ```sh
 jr2 up
 ```
+
+<!-- output: not run -->
 
 ```text
 …

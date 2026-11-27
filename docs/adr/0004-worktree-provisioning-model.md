@@ -33,7 +33,10 @@ one invariant: **objects in a cache are never deleted while clones borrow them.*
 threshold, which prunes unreachable objects (e.g. commits a force-push orphaned that a long-lived clone still borrows).
 Enforcement, by side:
 
-- **Sandboxes cannot violate it**: the cache is mounted read-only, and gc is a write. Structural.
+- **Sandboxes cannot violate it**: the cache is mounted read-only, and gc is a write. Structural. A read-only mount
+  alone does not hold against a privileged container in a Kata guest, which can mount the hostPath again read-write; so
+  the mount's source on the node is a read-only bind of the Instance's folder, which the guest cannot make writable
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **The cache agent is the one writer per node, and it is config-pinned**: it sets `gc.auto=0`, `gc.pruneExpire=never`,
   and `maintenance.auto=false` on every checkout it clones **or adopts**, before any fetch — so neither its own fetches
   nor a human running git inside the checkout can trigger object deletion. Only a deliberate `git gc --prune=now`

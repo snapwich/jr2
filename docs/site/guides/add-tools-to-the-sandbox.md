@@ -218,11 +218,15 @@ container, the [Sandbox Effector](../reference/glossary.md#sandbox-effector). By
 
 No Service of the cluster goes to the User Container. To reach a port in the Sandbox pod, run
 [`jr2 workspace forward`](../reference/cli.md#workspace-forward). It forwards a port on your computer to the port in the
-pod, through the API server of the cluster, until you push Ctrl-C:
+pod, through the API server of the cluster, until you push Ctrl-C. It carries each connection through one `kubectl exec`
+into the `harness` container, where a relay of jr2 connects to the port. Thus it works the same when the Sandbox runs on
+a kernel of its own:
 
 ```sh
 jr2 workspace forward <workspace> 3000
 ```
+
+<!-- output: not run -->
 
 ```text
 → context <context> / namespace <namespace>

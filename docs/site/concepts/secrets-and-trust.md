@@ -210,7 +210,8 @@ Thus code in `/work` cannot send a pick for an Agent, also when a different Agen
 change what a different Agent does with the text that it writes, such as a comment in a file. The other Agent's model
 decides each of its own picks.
 
-jr2 needs Landlock in the kernel of each node. See [Rules](#rules).
+jr2 needs Landlock in the kernel that runs the code of the Sandbox. When the Sandbox runs on a kernel of its own, that
+is the kernel of its VM, and the domain is in that VM. Else it is the kernel of the node. See [Rules](#rules).
 
 ## Effect secrets
 
@@ -349,10 +350,11 @@ kept copy with `GET /runs/:runId/conversations`.
 - The name of a Held secret is an env var name. It cannot start with `JR2_`, and it cannot be a proxy or trust variable.
 - The Orchestrator can make and change a Secret, but it cannot get or list one.
 - The Custodian uses a changed value of a Held secret while the pods run. No Harness pod restarts for it.
-- jr2 needs Landlock ABI 3 or later in the kernel of each Sandbox node: Linux 6.2 or later, or a kernel with a backport,
-  with `landlock` in its list of security modules. `jr2 up` refuses to converge while a Sandbox node has no Landlock, or
-  only ABI 1 or 2. On a node without it, a Harness or a Sandbox Effector does not start, and the provision of the
-  Sandbox fails.
+- jr2 needs Landlock ABI 3 or later in the kernel that runs the code of each Sandbox. When the Sandbox runs on a kernel
+  of its own, the kernel of its VM has it, and the check of the Fence on each node shows it. Else the kernel of each
+  Sandbox node needs it: Linux 6.2 or later, or a kernel with a backport, with `landlock` in its list of security
+  modules. `jr2 up` refuses to converge while a Sandbox node has no Landlock, or only ABI 1 or 2. On a node without it,
+  a Harness or a Sandbox Effector does not start, and the provision of the Sandbox fails.
 - A name in `harness.env`, or a key that `harness.envFrom` loads, cannot start with `JR2_`.
 - In each Sandbox, `SSL_CERT_FILE` and the other trust variables replace the trust store of the image. They hold the
   public roots, `harness.caBundle` and the CA of the Sandbox. Thus a private CA goes in
@@ -389,6 +391,6 @@ kept copy with `GET /runs/:runId/conversations`.
   [ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
-  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-on-every-sandbox-node.md),
+  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md),
   [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)
   and [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md)

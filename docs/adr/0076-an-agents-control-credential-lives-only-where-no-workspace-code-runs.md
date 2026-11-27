@@ -47,8 +47,10 @@ another, whatever it writes.
     which the Harness starts through the spawner, never with its MCP client's own spawn.
 
   So the trust boundary is inside the Harness container: the Harness process on one side, the domain on the other.
-  [ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md) makes Landlock a requirement of jr2, so no path runs a
-  program unconfined.
+  [ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md) makes Landlock a requirement of jr2
+  in the kernel that runs Workspace code, so no path runs a program unconfined. In the Kata case that kernel is the
+  Sandbox's guest kernel, and the domain is a domain of the guest
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 
 - **One spawner makes the domain.** At its start, the Harness starts the **spawner**, `effector spawner` on the runtime
   volume ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), confined once. The spawner
@@ -303,8 +305,10 @@ another, whatever it writes.
   `CAP_SETUID`, and under `no_new_privs` that likely also needs `allowPrivilegeEscalation: true`. It adds privilege to
   the container that runs code a model controls.
 - **A user namespace**, so that the Harness maps a second uid with no host privilege. Rejected: the default seccomp
-  profile (`RuntimeDefault`) blocks `unshare(CLONE_NEWUSER)` from a process with no privilege. It needs a custom seccomp
-  profile and a kernel that permits it, so it is not portable to a self-hosted cluster.
+  profile (`RuntimeDefault`) blocks `unshare(CLONE_NEWUSER)` from a process with no privilege. This holds in a Kata
+  guest too, because jr2's handler applies the pod's seccomp profile in the guest (ADR-0085); Kata's default handler
+  does not. It needs a custom seccomp profile and a kernel that permits it, so it is not portable to a self-hosted
+  cluster.
 - **No right to list `/` and the folders above `/run/jr2`.** Rejected. `ls /`, `ls /run`, `find /` and a glob such as
   `/*` then fail, which stops normal work. Landlock can only add rights, and a right on a folder holds on its whole
   tree, so a right to list `/` also lists `/run/jr2`. The names there are not secrets.

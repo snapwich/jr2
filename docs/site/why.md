@@ -123,6 +123,8 @@ A Sandbox has one network, its [Fence](reference/glossary.md#fence). All that th
 [Custodian](reference/glossary.md#custodian), which is outside every Sandbox. The Custodian carries a connection only to
 a name that the [Egress list](reference/glossary.md#egress-list) of the Workspace permits. It refuses all else, with a
 reason. The Sandbox cannot reach another Sandbox, a node or the cluster. The Instance Harness is behind a Fence too.
+Where a node has KVM, each Sandbox also runs on a kernel of its own, in a Kata Containers VM. Thus code in a Sandbox
+that finds a bug in a kernel gets that VM, not the node.
 
 The Harness runs each command of an Agent confined with Landlock, so the command cannot read a credential, and it cannot
 send a pick for a different Agent. jr2 keeps each credential in one of two places in which the Agent executes nothing:

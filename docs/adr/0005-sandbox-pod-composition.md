@@ -22,9 +22,10 @@ A Sandbox pod composes up to three containers around one shared worktree volume 
   into the process would be a crack in "jr2 puts nothing in it"; a routable port (the follow-up below) is the known
   candidate for the next key. In the pod it is the container named `user`: `jr2 workspace shell <ws> --user` is
   `kubectl exec -c user`, and `jr2 workspace forward <ws> <port> [--stdio]` reaches its sshd or any of its listeners by
-  port-forward ([ADR-0009](0009-cli-and-instance-interface.md)). It runs its **own entrypoint, untouched**: jr2 injects
-  nothing into its process — no env, no command, no probe — and overrides nothing; it mounts only what the checkouts
-  need to be checkouts (below). The zero-contract seat, which is exactly why it exists. Two jobs no other seat can do:
+  a relay through `kubectl exec` ([ADR-0009](0009-cli-and-instance-interface.md)). It runs its **own entrypoint,
+  untouched**: jr2 injects nothing into its process — no env, no command, no probe — and overrides nothing; it mounts
+  only what the checkouts need to be checkouts (below). The zero-contract seat, which is exactly why it exists. Two jobs
+  no other seat can do:
   - **Unattended services.** A container's one command belongs to the Harness in the primary seat (ADR-0037), so an
     image's own services — an sshd for managed access, an IDE server, a metrics agent — need a container whose command
     jr2 deliberately does not own. A system built _on_ jr2 that hands people access to their Sandboxes automates through
@@ -153,16 +154,18 @@ The seat is zero-_contract_, not zero-_physics_. What an image brought here must
 
 ## What the split is — and is not — a security boundary
 
-The **pod** is the isolation unit (one per Workspace, the k8s north-star): its containers share a kernel, network
-namespace, node, and the worktree volume, and are one trust domain in every isolation sense. The one property a
-container edge does provide is **credential visibility** — the asymmetry ADR-0013 builds on: the Agent executes code in
-the Harness container and none in the others, so a secret that exists only in another container's mount namespace is out
-of its reach. That is why the Sandbox Effector holds the secrets of its Effects, and it is what the User Container
-offers a human session. The Orchestrator credential and the model keys are in no container of the pod: the Custodian
-holds them, outside every Sandbox (ADR-0059, [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). Inside
-the Harness container, a second edge holds the one credential the Harness keeps itself, the control Stand-in: the
-Harness process is jr2's code, and each process it starts in `/work` is confined from that Stand-in by Landlock
-(ADR-0076, [ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)). The edges, stated plainly:
+The **pod** is the isolation unit (one per Workspace, the k8s north-star): its containers share a kernel (the guest
+kernel of its Kata VM where the Sandbox runs on a kernel of its own, else the node's —
+[ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), network namespace, node,
+and the worktree volume, and are one trust domain in every isolation sense. The one property a container edge does
+provide is **credential visibility** — the asymmetry ADR-0013 builds on: the Agent executes code in the Harness
+container and none in the others, so a secret that exists only in another container's mount namespace is out of its
+reach. That is why the Sandbox Effector holds the secrets of its Effects, and it is what the User Container offers a
+human session. The Orchestrator credential and the model keys are in no container of the pod: the Custodian holds them,
+outside every Sandbox (ADR-0059, [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). Inside the Harness
+container, a second edge holds the one credential the Harness keeps itself, the control Stand-in: the Harness process is
+jr2's code, and each process it starts in `/work` is confined from that Stand-in by Landlock (ADR-0076,
+[ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). The edges, stated plainly:
 
 - It holds only for what stays in the private filesystem or session. Anything on `/work` or listening on `localhost` is
   shared with the Agent — the pod has one network namespace. What the Custodian hands out, across the Fence, is a key's
@@ -208,7 +211,10 @@ Harness process is jr2's code, and each process it starts in `/work` is confined
   ([ADR-0001](0001-operator-owned-generic-sandbox.md) holds — the operator stays agent-agnostic); the Orchestrator's
   `kubeSandbox` supplies the images. The pod runs one container, plus `user` when the `workspace()` names one and
   `effector` when an Effect is placed there. Its one network is the Fence (ADR-0084): all that its containers send
-  arrives at the Custodian, and the kubelet's probes of its containers are exec probes.
+  arrives at the Custodian, and the kubelet's probes of its containers are exec probes. In the Kata case the pod names
+  jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM, each of its emptyDirs, `/work` among them, is an ext4 block
+  device in the guest, the `fsGroup` below holds on it, and the `RuntimeDefault` seccomp profile of jr2's containers
+  holds in the guest.
 - Every container but the Sandbox Effector carries a limit from the Workspace's Size (ADR-0060): the User Container its
   split if stated, the Harness the rest. The Sandbox Effector carries no limit of its own: like a User Container with no
   split, it shares the pod's Size ceiling — the whole Size, as pod-level resources — with the containers beside it, and
@@ -227,6 +233,7 @@ Harness process is jr2's code, and each process it starts in `/work` is confined
 - **Routable access is a follow-up, deliberately untaken**: a Sandbox has no Service and no address on the cluster's
   network (ADR-0084), so a managed system that wants cluster-routed ssh to the User Container has no route to it. A
   person reaches the User Container through the kube API: `jr2 workspace shell --user` by exec, and
-  `jr2 workspace forward` by port-forward, which reaches any listener in the pod with no Service. `forward --stdio` is
-  an ssh `ProxyCommand`, so `ssh <sandbox>.jr2` with agent forwarding reaches the User Container's sshd (ADR-0009).
+  `jr2 workspace forward` by a relay through `kubectl exec`, which reaches any listener in the pod with no Service, in
+  each Isolation case. `forward --stdio` is an ssh `ProxyCommand`, so `ssh <sandbox>.jr2` with agent forwarding reaches
+  the User Container's sshd (ADR-0009).
 - **GLOSSARY.md**: **User Container** is a glossary term.

@@ -5,8 +5,7 @@ Instance Harness and the Orchestrator set nothing either. Every pod was BestEffo
 without limit, the cluster autoscaler saw no demand, and a full cluster showed up as OOMKill and eviction instead of
 Pending — an eviction takes `/work` with it (ADR-0021). The scaling review (2026-09-27) and a lab of real workloads on
 the home cluster (2026-09-28: Playwright, `tsc` + vitest on hono, `cargo build` of ripgrep; one run each) measured what
-a Sandbox uses. The owner plans to move Workspaces onto Agent Substrate later, so the shape is chosen to move there
-unchanged.
+a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door to Substrate open at low cost.
 
 ## Decision
 
@@ -22,6 +21,14 @@ unchanged.
 - **jr2 reserves the whole Size.** Memory request = limit and cpu request = limit: the Sandbox pod is Guaranteed. Memory
   pressure never picks a Workspace, and placement accounts the way Substrate's does. Density is paid for here and
   recovered later by suspend (the scaling review's R15), not by overcommit.
+- **The VM of a Sandbox on a kernel of its own costs memory and CPU on top of the Size**
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). On the node, the VM's
+  own processes (QEMU, the shim and virtiofsd) hold about 315 MiB idle on kind x86-64 and 345 MiB on arm64. jr2's
+  RuntimeClass states that cost, measured with a margin, as its `overhead.podFixed`, so the scheduler places the pod by
+  its Size plus the overhead, a ResourceQuota counts both, and jr2 code adds nothing. In the guest, the guest's kernel
+  and agent use memory of the VM: jr2's handler raises Kata's `overhead_memory`, so that the VM gets that memory on top
+  of the Size and the Harness can reach its whole share. The Size stays what the Machine states; `jr2 up` prints the
+  overhead beside it in its capacity lines. A Sandbox on the node's kernel has no overhead.
 - **The CPU limit is enforced.** Nothing reads a CPU request (the cgroup shows `cpu.max = max`), while Node's
   `availableParallelism`, Go 1.25, Rust and cargo, the JVM, .NET and every Substrate runtime read the limit. Throttling
   is the accepted cost.
@@ -112,8 +119,8 @@ unchanged.
 - A Workspace parked on a Gate holds its whole Size. That is the density problem R15 exists for.
 - On a move to Substrate, a Workspace with a User Container split needs a microVM pool: Substrate accepts per-container
   limits on microVM runtimes only, and gVisor refuses them.
-- `jr2 up` warns — never refuses — when no current Sandbox node could hold a Workspace's Size (the ADR-0052 stance: the
-  node set moves).
+- `jr2 up` warns — never refuses — when no current Sandbox node could hold a Workspace's Size, with the RuntimeClass
+  overhead in the Kata case (the ADR-0052 stance: the node set moves).
 - GLOSSARY.md gains **Size**.
 - The kit-sized control pods ask a node for 850m a scenario before any Sandbox, the Custodian pod asks each Sandbox node
   for 100m more, and Multus asks each node for 100m, so the `@kind` tier on a 4-vCPU hosted runner runs two workers, not

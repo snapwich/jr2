@@ -23,7 +23,10 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
 - The control of a run is in the Orchestrator. An Agent cannot change its own Machine. It can only pick from its
   [Menu](../reference/glossary.md#menu), and the Orchestrator decides what each pick does.
 - Each [Workspace](../reference/glossary.md#workspace) has its own Sandbox: a pod with its own filesystem, network and
-  processes. Agents in two Workspaces share no files and no ports. [Workspaces](workspaces.md) tells more.
+  processes. Agents in two Workspaces share no files and no ports. Where a node has KVM, the pod of each Sandbox runs in
+  a Kata Containers VM, with a kernel of its own, so a bug in a kernel does not give the node to the code in the
+  Sandbox. The [Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which.
+  [Workspaces](workspaces.md) tells more.
 - The only network of a Sandbox is its [Fence](../reference/glossary.md#fence). All that the Sandbox sends arrives at
   the Custodian, which is outside every Sandbox. The Instance Harness is behind a Fence too. The Custodian carries only
   what the [Egress list](../reference/glossary.md#egress-list) permits.
@@ -93,7 +96,8 @@ shows the open [Gates](../reference/glossary.md#gate) that you can answer. With 
 in a drawer at the bottom. [Open the Console](../guides/open-the-console.md) gives the commands.
 
 The `jr2 workspace` commands do not talk to the Orchestrator. They read the Sandbox resources with your kubectl
-credentials, and open a shell or a port forward into a Sandbox pod. Thus they work when the Orchestrator is down.
+credentials, and open a shell in a Sandbox pod, or a forward that goes through `kubectl exec`. Thus they work when the
+Orchestrator is down.
 
 ## The Orchestrator
 
@@ -230,13 +234,16 @@ the Orchestrator stopped for longer than the Lease allows. [Workspaces](workspac
 
 The Repo cache keeps one bare clone of each Repo on each node that needs it. It is a DaemonSet, `jr2-repo-cache`, in the
 namespace of the Instance. It has one pod on each [Sandbox node](../reference/glossary.md#sandbox-node). `jr2 up`
-converges it when a Machine of the Instance uses a Sandbox. Each pod also checks that the kernel of its node has
-Landlock. On a node without Landlock, the pod is not ready, and `jr2 up` names that node and refuses to converge.
+converges it when a Machine of the Instance uses a Sandbox. When each Sandbox uses the kernel of its node, each pod also
+checks that this kernel has Landlock. On a node without Landlock, the pod is not ready, and `jr2 up` names that node and
+refuses to converge. When a Sandbox runs on a kernel of its own, the check of the Fence on each node finds Landlock in
+the kernel of the Sandbox.
 
-The operator mounts the cache of each Repo into a Sandbox, read-only, at `/repos`. The clone in the Sandbox gets its
-objects from that cache. A `git fetch origin` in the Sandbox asks the Repo cache for a fetch. Then the Repo cache
-fetches from the host of the Repo, with the clone credential of the cluster. Thus the Harness container needs no git
-credential to fetch.
+The operator mounts the cache of each Repo into a Sandbox, read-only, at `/repos`. The source of the mount on the node
+is a read-only view of the folder of the Instance, so code in the Sandbox cannot make it writable, also as root in a VM.
+The clone in the Sandbox gets its objects from that cache. A `git fetch origin` in the Sandbox asks the Repo cache for a
+fetch. Then the Repo cache fetches from the host of the Repo, with the clone credential of the cluster. Thus the Harness
+container needs no git credential to fetch.
 
 ### Large files in the Repo cache
 
@@ -309,5 +316,5 @@ large files with the push credential, by the same rules
   [ADR-0063](../reference/decisions/0063-the-orchestrator-watches-the-cluster.md),
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
-  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-on-every-sandbox-node.md) and
+  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md) and
   [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md)

@@ -97,7 +97,8 @@ second approval in the Harness would be a state that the Machine cannot see.
   `secret` of its own: the secrets that it can spend are those that its Workspace grants. The Harness never starts a
   server with pi-mcp's own spawn: that process would be outside the domain, and it would inherit the env of the Harness
   process, every Stand-in and the path to the control Stand-in with it. The Instance Harness has no domain
-  ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)), so a Menu-only Agent gets remote servers only.
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), so a Menu-only Agent gets remote
+  servers only.
 - **Lifetimes.** A stdio server runs one process for each Agent conversation, from its first Turn to the end of the
   conversation or of the Harness. Two Agents never share a process. When the process stops, the call fails with jr2's
   text, and the next call starts a new process. A remote server has one connection for each Harness, which every

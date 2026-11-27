@@ -12,8 +12,12 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
 
 - **A Sandbox with no node waits, and jr2 sets no deadline on the wait.** jr2 cannot tell "full now" from "never fits":
   the cluster autoscaler, a finished neighbour or a drain can each make room, and the node set moves (ADR-0052).
-  `jr2 up` already warns when no node could hold a Size (ADR-0060). A Machine that wants a bound puts `after` on the
-  state that holds the Workspace; stopping it is the body's policy, as for `workspace.lost` (ADR-0021).
+  `jr2 up` already warns when no node could hold a Size (ADR-0060). In the Kata case the capacity that a Sandbox needs
+  is its Size plus the RuntimeClass overhead of its VM, and the scheduler, a quota and `jr2 up`'s warning count both
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A Sandbox also waits
+  here while no Sandbox node has jr2's Kata, for example when its node joined after the last `jr2 up`. A Machine that
+  wants a bound puts `after` on the state that holds the Workspace; stopping it is the body's policy, as for
+  `workspace.lost` (ADR-0021).
 - **A quota refusal is the same wait.** A ResourceQuota (or Kueue) is the cluster owner's tool; jr2 neither writes one
   nor replaces it. The operator publishes the refusal on the Sandbox's status and keeps retrying the pod create.
 - **The Workspace Machine has a state for the wait: `placing`**, before `provisioning`. `placing` writes the CR and

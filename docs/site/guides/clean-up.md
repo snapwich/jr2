@@ -104,7 +104,8 @@ deploy key for git, it is a new key. Register its public key again. See
 [Give the cluster git credentials](give-the-cluster-git-credentials.md).
 
 `jr2 down` does not remove the copies of the Repos on each node. They are in `/var/lib/jr2/<namespace>/repos` on the
-node, and nothing uses them. On kind, they are in the node container, and they go when you delete the cluster.
+node, and nothing uses them. `jr2 down` removes the read-only view of that folder, which the Repo cache made for the
+Sandboxes. On kind, they are in the node container, and they go when you delete the cluster.
 
 To remove the Instance in CI, add `--yes`. To remove it from a different namespace or cluster, add `-n <namespace>` or
 `--context <context>`.
@@ -114,8 +115,9 @@ To remove the Instance in CI, add `--yes`. To remove it from a different namespa
 The operator is in the namespace `jr2-system`. All the Instances on a cluster share it, and the prerequisites of the
 [Fence](../reference/glossary.md#fence) that `jr2 up` installed: the DaemonSet `jr2-system/jr2-fence-node` and the rule
 table that it loaded into each node, the bridge `jr2fence0` that the bridge plugin made on each node where a pod joined
-the Fence, the two admission policies of the Fence with their bindings, and Multus when the cluster had none. When you
-remove the last Instance, run `jr2 down --all` in place of `jr2 down`:
+the Fence, the two admission policies of the Fence with their bindings, and Multus when the cluster had none. They also
+share Kata Containers, when `jr2 up` installed it on the nodes that have KVM. When you remove the last Instance, run
+`jr2 down --all` in place of `jr2 down`:
 
 ```sh
 jr2 down --all
@@ -141,6 +143,11 @@ The range of VLANs and the image counts and sizes depend on your cluster. Your v
 jr2 did not install stays, and so do the files of the CNI plugins in `/opt/cni/bin` on each node: jr2 cannot tell them
 from files that a different tool put there. The kernel module `8021q` stays loaded, because a different user of the node
 can need it. A plain `jr2 down` removes none of the rule table, the bridge, the DaemonSet, the policies and Multus.
+
+When `jr2 up` installed Kata, `jr2 down --all` runs the cleanup of kata-deploy on each node where it installed Kata. The
+cleanup removes `/opt/kata`, the line and the drop-in of Kata in the configuration of containerd, the files of Kata in
+`/etc/modules-load.d` and the node labels of Kata, and restarts containerd on the node once. Then `jr2 down --all`
+removes the RuntimeClass `kata-jr2` and the other objects of the install. A Kata that jr2 did not install stays.
 
 The DaemonSet deletes the bridge `jr2fence0` only when no pod is on it. When a pod is still on the bridge of a node, the
 bridge stays, and `jr2 down --all` writes a warning that names the node and the ports of the bridge.

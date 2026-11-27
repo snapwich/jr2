@@ -83,6 +83,9 @@ jr2 workspace shell <workspace> -- git -C /work status
 A command after `--` has no terminal. Ctrl-C stops `jr2`, and the command gets the end of its input but no signal. Thus
 a command that does not stop at the end of its input, such as a dev server, can continue to run.
 
+When the Sandbox runs on a kernel of its own, the shell is in its VM. `uname -r` then gives the kernel of the VM, not
+the kernel of the node, and `/work` is a disk of the VM. The commands are the same in each case.
+
 When the Workspace has a [User Container](../reference/glossary.md#user-container), add `--user` to open a shell in it.
 [Add tools to the Sandbox](add-tools-to-the-sandbox.md#run-a-service-beside-the-agent) tells how to reach a service in
 it.

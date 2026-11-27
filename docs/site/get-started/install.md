@@ -18,9 +18,13 @@ This is the first page of the tutorial. You need a computer with these tools:
 kind makes the cluster from Docker containers. `jr2 up` builds an image with Docker and loads it into the kind cluster.
 kubectl is the tool that `jr2 up`, `jr2 run` and the other commands use to speak to the cluster.
 
-The kind cluster uses the Linux kernel of Docker: the kernel of your computer, or on macOS and Windows, the kernel of
-the virtual machine of Docker. jr2 needs Landlock in that kernel: Linux 6.2 or later, with `landlock` in its list of
-security modules. `jr2 up` refuses to converge without Landlock.
+A [Sandbox](../reference/glossary.md#sandbox) runs on a kernel of its own when the kind node has KVM. The kind node uses
+the devices of Docker's host: your computer on Linux, or on macOS and Windows, the virtual machine of Docker. On a Linux
+computer, KVM is the file `/dev/kvm`. Run `ls -l /dev/kvm` to check for it.
+
+Without KVM, jr2 still runs. Each Sandbox then uses the kernel of the kind node, and `jr2 up` prints a warning about it.
+That kernel must have Landlock: Linux 6.2 or later, with `landlock` in its list of security modules. `jr2 up` refuses to
+converge without Landlock. With KVM, the kernel of the Sandbox has Landlock.
 
 ## Check Node.js
 
@@ -70,10 +74,14 @@ so it can be different.
 
 ## Make the kind cluster
 
+Save this file as `kind-jr2.yaml`. It sets the kind node so that a Sandbox can run on a kernel of its own:
+
+<<< @/examples/get-started/install/kind-jr2.yaml
+
 Run:
 
 ```sh
-kind create cluster --name jr2
+kind create cluster --name jr2 --config kind-jr2.yaml
 ```
 
 kind makes a cluster with one node. It sets your current kubectl context to the new cluster:
@@ -127,8 +135,10 @@ policies of jr2, which keep a pod of another namespace off that network; Multus;
 rule table into each node and puts the three CNI plugins `bridge`, `static` and `tuning` there. The cluster that
 `kind create cluster` makes has none of them. The first `jr2 up` of an Instance with a Sandbox or the Instance Harness
 installs them, with kubectl, and asks you first. In this tutorial, that is the `jr2 up` of
-[A model decides](a-model-decides.md). It does the same on a cluster that is not kind.
-[Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md) gives each part.
+[A model decides](a-model-decides.md). A Sandbox also needs Kata Containers on a node that has KVM, so that it runs on a
+kernel of its own. The first `jr2 up` of an Instance with a Sandbox installs Kata, and asks you first. In this tutorial,
+that is the `jr2 up` of [An Agent in a Sandbox](an-agent-in-a-sandbox.md). `jr2 up` does the same on a cluster that is
+not kind. [Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md) gives each part.
 [Converge](../concepts/converge.md) explains what `jr2 up` makes. The [CLI reference](../reference/cli.md) gives each
 command and its options.
 

@@ -135,6 +135,8 @@ The endpoint has no key, so it keeps its entry. The coder calls the model from t
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 seats: workflow "task" — who may send what, per state (ADR-0015)
@@ -153,6 +155,12 @@ converged — `jr2 run <workflow>` when ready
 `task` is the first Workflow of the Instance that has a Workspace. Thus this `jr2 up` also builds the
 [Sandbox Image](../reference/glossary.md#sandbox-image) from `images/default/Dockerfile`, and loads it into the kind
 cluster. If you did not bind an Open part, `jr2 up` stops and prints the `customize()` line that binds it.
+
+This `jr2 up` also installs Kata Containers on the kind node when the node has KVM, so that each Sandbox runs on a
+kernel of its own. It lists each part that it installs, and asks you first. Type `y` to install. The install restarts
+the container runtime of the node once. Each `jr2 up` prints the
+[Isolation case](../reference/glossary.md#isolation-case) of the Instance. When the node has no KVM, each Sandbox uses
+the kernel of the node, and the line is a warning.
 
 ## Start the run
 

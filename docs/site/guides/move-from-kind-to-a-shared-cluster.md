@@ -33,11 +33,17 @@ below explains one field. Set only the fields that your cluster needs.
   API server and in the kubelets.
 - A container runtime that mounts image volumes, such as containerd 2.1 or later, or CRI-O 1.31 or later. `jr2 up` does
   not check the runtime. With an older runtime, the first Sandbox fails, and its pod events give the cause.
-- Landlock ABI 3 or later in the kernel of each [Sandbox node](../reference/glossary.md#sandbox-node): Linux 6.2 or
-  later, with `landlock` in its list of security modules. A distribution kernel can have it at an older version: the
-  check, not the version, decides. The Harness confines each program of an Agent with it. The Repo cache agent on each
-  Sandbox node checks it, and `jr2 up` refuses to converge while a Sandbox node has no Landlock. It names each such
-  node. To keep a node out, use `sandbox.nodeSelector` or a taint (see
+- KVM on the nodes, so that each [Sandbox](../reference/glossary.md#sandbox) runs on a kernel of its own: metal nodes,
+  or nodes with nested virtualization. `jr2 up` installs Kata on each
+  [Sandbox node](../reference/glossary.md#sandbox-node) that has KVM, after it asks. See
+  [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes). With no KVM on any Sandbox node, each Sandbox shares the
+  kernel of its node, and `jr2 up` prints a warning at each converge.
+- Landlock ABI 3 or later in the kernel that runs the code of each Sandbox. When the Sandbox runs on a kernel of its
+  own, the kernel of its VM has it, and the check of the Fence on each node shows it. Else the kernel of each Sandbox
+  node needs it: Linux 6.2 or later, with `landlock` in its list of security modules. A distribution kernel can have it
+  at an older version: the check, not the version, decides. The Harness confines each program of an Agent with it. Then
+  the Repo cache agent on each Sandbox node checks it, and `jr2 up` refuses to converge while a Sandbox node has no
+  Landlock. It names each such node. To keep a node out, use `sandbox.nodeSelector` or a taint (see
   [Choose the Sandbox nodes](#choose-the-sandbox-nodes)). A node that joins later and has no Landlock gets no working
   Sandbox: its Harness does not start.
 - The three prerequisites of the [Fence](../reference/glossary.md#fence): two admission policies of jr2, Multus, and the
@@ -217,6 +223,36 @@ Multus. The delete also deletes each NetworkAttachmentDefinition of the cluster.
 A Multus can run plugins from a folder other than `/opt/cni/bin` (its `binDir`). jr2 checks the version of `bridge` in
 `/opt/cni/bin` only. Do not put an older `bridge` in such a folder.
 
+### Kata on the Sandbox nodes
+
+A Sandbox runs on a kernel of its own in a Kata Containers VM. When a Machine of the Instance has a Sandbox and a
+Sandbox node has KVM but no Kata with jr2's handler, `jr2 up` installs Kata 4.3.1 on each such node, with kubectl, from
+the kata-deploy manifest that the CLI ships. It runs one Job on each such node, once. Before it installs, it lists each
+part: the namespace, the dispatcher and the node Jobs, `/opt/kata`, a line and a drop-in in the configuration of
+containerd, files in `/etc/modules-load.d`, the labels that kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`,
+and the cluster RBAC. The install restarts containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
+
+The Sandboxes then run only on the Sandbox nodes that have Kata. `jr2 up` names each node that it leaves out, and why. A
+node that joins later has no Kata until the next `jr2 up`, and no Sandbox runs there until then. A new run of the
+provisioning of a node can write the configuration of containerd again, and remove the line of kata-deploy. Then a
+Sandbox on that node fails until the next `jr2 up`, and the check of the Fence names the node.
+
+`jr2 up` refuses to converge in these cases, and names the node, the cause and the fix:
+
+- A node has KVM, but Kata cannot run there.
+- The cluster has a Kata of another owner, with no RuntimeClass `kata-jr2`. jr2 never changes that Kata. The refusal
+  prints the `customRuntimes` values that the owner of that Kata adds to its kata-deploy release.
+
+At each converge, `jr2 up` also prints each vsock listener that it finds on a Sandbox node, with the node and the port.
+A program in the VM of a Sandbox can connect to such a listener, and the Fence does not see it. Remove a listener that a
+Sandbox must not reach.
+
+The VM of each Sandbox costs memory and cpu on its node, on top of its Size. The RuntimeClass states this cost as its
+overhead, so the scheduler and a quota count it.
+
+`jr2 down --all` removes the Kata that jr2 installed, with its RuntimeClass and its node labels, and restarts containerd
+on each such node once more.
+
 ### An optional route
 
 One setting of a node is optional. jr2 does not need it, does not make it and does not check it. Make it at boot (a
@@ -286,7 +322,8 @@ your computer cannot do this, and gives the command that installs QEMU.
 ## Choose the Sandbox nodes
 
 By default, a Sandbox runs on each node on which an ordinary pod can run. That is a node that is not cordoned and has no
-`NoSchedule` or `NoExecute` taint. You do not add a label for jr2.
+`NoSchedule` or `NoExecute` taint. When a Sandbox runs on a kernel of its own, it runs only on such a node that has
+Kata. You do not add a label for jr2.
 
 To put the Sandboxes on a node pool of their own, set [`sandbox`](../reference/config.md#sandbox).
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) gives the labels that a Sandbox node must have.
@@ -295,6 +332,8 @@ the shapes of the Kubernetes pod spec. The Repo cache runs on the same nodes as 
 
 When you do not set `platforms` and a Workflow uses a Workspace, `jr2 up` gives the Sandbox nodes that it finds. In this
 output, the cluster has one node, `jr2-control-plane`:
+
+<!-- output: not run -->
 
 ```text
 sandbox nodes: jr2-control-plane
@@ -353,7 +392,7 @@ that names a class that the cluster does not have. Also, a Sandbox waits for a n
 
 jr2 writes no ResourceQuota, and it has no limit of its own on the number of Workspaces. The owner of the cluster can
 put a ResourceQuota on the namespace of the Instance. Each Sandbox requests its whole Size, so the quota counts the
-whole Size of each Sandbox.
+whole Size of each Sandbox. When the Sandbox runs on a kernel of its own, the quota also counts the overhead of its VM.
 
 When the quota refuses the pod of a Sandbox, the Workspace waits in Placing. It does the same when no node has room. jr2
 sets no time limit on this wait. `jr2 run` shows the reason, in the words of the quota. In this output, the quota
@@ -380,6 +419,8 @@ it continues. In CI, add `--yes`.
 ```sh
 jr2 up --context <context>
 ```
+
+<!-- output: not run -->
 
 ```text
 → .env: JR2_REGISTRY, …

@@ -367,11 +367,11 @@ _Avoid_: connector, plugin, integration, extension, tools (unqualified)
 ### Sandboxes, Harnesses and secrets
 
 **Sandbox**:
-The isolated pod in which an Agent works, with a filesystem of its own and a network whose only exit is the Custodian.
-Agents in different Sandboxes share no host resources: no ports, no filesystem, no process space. It is jr2's security
-boundary: the Agents in one Sandbox share its files and have free rein in it, and jr2 trusts nothing that a Sandbox puts
-out.
-_Avoid_: worker pod, container
+The isolated pod in which an Agent works, with a filesystem of its own, a network whose only exit is the Custodian, and a
+kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host resources:
+no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its files and
+have free rein in it, and jr2 trusts nothing that a Sandbox puts out.
+_Avoid_: worker pod, container, VM, microVM
 
 **Harness**:
 jr2's own long-running server that hosts the conversations of Agents and executes their Working tools and calls their
@@ -496,15 +496,23 @@ toolchain
 
 **Sandbox node**:
 A node that an Instance's Sandboxes may be placed on: every node where an ordinary pod lands, unless the Instance
-selects otherwise, and no node needs a jr2 label. The set moves as nodes come and go, and the node caches of Repos are
-kept on exactly these nodes.
+selects otherwise, and, in an Instance whose Sandboxes run on a kernel of their own, only such a node that can give
+one. A person labels no node for it. The set moves as nodes come and go, and the node caches of Repos are kept on
+exactly these nodes.
 _Avoid_: worker, candidate node, eligible node, data-plane node, schedulable node (the wider set that build platforms
 are read from)
+
+**Isolation case**:
+Whether an Instance's Sandboxes run on a kernel of their own or on the node's kernel: a fact of the Instance, which
+follows its Sandbox nodes, never a choice of one Sandbox. Each Sandbox has a kernel of its own when a Sandbox node can
+give one; else each shares the node's kernel, and `jr2 up` says so at each converge.
+_Avoid_: runtime, isolation mode, isolation level, sandbox mode, Kata mode
 
 **Size**:
 The ceiling of memory and CPU, and nothing else, that a Workspace states for its whole Sandbox and that jr2 reserves in
 full. It is a fact of the Machine, never of a run: a composer can change it, and an Instance only sets the default for a
-Workspace that states none.
+Workspace that states none. Where a Sandbox runs on a kernel of its own, the cost of that kernel is on top of the Size,
+not part of it.
 _Avoid_: resources, requests, limits (the pod fields it becomes), class (a placement word), quota (the cluster owner's
 cap)
 

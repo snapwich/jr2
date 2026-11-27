@@ -209,12 +209,19 @@ ssh config below. A handle that matches more than one Workspace prints the candi
   Stand-in or any Stand-in that the Workspace does not grant. `-- <cmd>` runs one command in place of a shell. `--user`
   is `kubectl exec -c user` into the optional User Container ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2
   starts nothing of its own.
-- **`workspace forward`** is a port-forward to the Sandbox pod: a local port to `<port>` in the pod's network namespace,
-  which reaches a server the Agent started or the User Container's sshd. It prints `127.0.0.1:<local port>` and holds
-  the forward until Ctrl-C. With `--stdio` it carries the connection on its stdin and stdout, so it is an ssh
-  `ProxyCommand`: `Host *.jr2` with `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is
-  the CR's name with `.jr2` after it. ssh runs the command in any folder, and with `-n` the verb needs no instance
-  folder. There is no routable Service for the User Container; the forward reaches it through the kube API.
+- **`workspace forward`** is a relay through `kubectl exec`: a local port to `<port>` in the pod's network namespace,
+  which reaches a server the Agent started or the User Container's sshd. For each connection to the local port it runs
+  one `kubectl exec -i` into the Harness container, where jr2's relay on the runtime volume (`effector relay`, in
+  `/opt/jr2/bin`) joins the exec's stdin and stdout to one TCP connection to `127.0.0.1:<port>`. It prints
+  `127.0.0.1:<local port>` and holds the forward until Ctrl-C, and it ends each `kubectl` child when it stops. With
+  `--stdio` it carries one connection on its stdin and stdout, so it is an ssh `ProxyCommand`: `Host *.jr2` with
+  `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is the CR's name with `.jr2` after
+  it. ssh runs the command in any folder, and with `-n` the verb needs no instance folder. There is no routable Service
+  for the User Container; the forward reaches it through the kube API. It works the same when the Sandbox runs on a
+  kernel of its own and when it runs on the node's kernel
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A kubelet
+  port-forward is not the mechanism, because it enters the pod's network namespace on the node, and a Sandbox on a
+  kernel of its own has its network namespace in its guest.
 - **`workspace rm`** deletes a Sandbox that no live run holds: an ended run's Sandbox that waits for its idle timeout,
   or one that a fault left as evidence (ADR-0021). It refuses the Sandbox of a live run and says "cancel the run first".
   It tells from the cluster alone, with no Orchestrator, by the hold mark that the Lease writes on the CR (ADR-0021):

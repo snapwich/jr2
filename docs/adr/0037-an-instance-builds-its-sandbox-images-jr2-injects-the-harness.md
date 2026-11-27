@@ -189,6 +189,11 @@ every build) and promotes incidental image properties into contract items.
   ([ADR-0046](0046-a-converge-failure-carries-its-diagnosis.md)). The container runtime must support image volumes too
   (containerd ≥ 2.1, CRI-O ≥ 1.31); jr2 cannot see the runtime cheaply, so an older one fails at the first provision, in
   the pod's own events.
+- **The image volume serves a Sandbox on a kernel of its own too**
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)): containerd mounts the
+  image on the node, and Kata shares it into the guest. Kata's own documents list `subPath` as not supported, and this
+  decision mounts two volumes with `subPath` (the runtime, and the image user's context folder). So those two mounts on
+  Kata are a claim that jr2's own tests on Kata prove, not a promise of Kata's documents.
 - **The mode is what every uid gets.** An image volume keeps the layers as built — owned by root, modes as the build
   left them — and the Sandbox Image may run any uid. The harness image's `/opt/jr2` must therefore be readable by every
   uid, and executable where the build made it so; a build-time check holds it there, and what the build copies from a

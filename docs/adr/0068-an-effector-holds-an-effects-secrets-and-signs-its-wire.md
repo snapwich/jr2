@@ -135,8 +135,8 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   stderr: nothing runs unconfined. The design needs ABI 3, the minimum of jr2 (ADR-0077); measured from a hardened
   non-root pod (every capability dropped, `RuntimeDefault` seccomp): kind on WSL2 6.6 — ABI 3; the home cluster's arm64
   nodes (6.8) — ABI 4; spark (6.11, arm64) — ABI 5. Landlock is a requirement of jr2
-  ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)). The confiner is shared: the Harness runs each
-  process it starts in `/work` through the same program, with its own rules
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). The confiner is shared: the
+  Harness runs each process it starts in `/work` through the same program, with its own rules
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
 - **One child cannot reach another.** Three rules, in the Effector:
   1. **The subreaper.** The Effector sets `PR_SET_CHILD_SUBREAPER` when it starts, so a descendant whose parent ends is
@@ -524,9 +524,10 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   a GPG push signs, so the rule is that the two never overlap; and a second container per credentialed placement — its
   child would still share a uid with that container's Effector and could spend that container's key, so it would need
   Landlock anyway, plus a key, a Secret, a port and a NetworkPolicy per placement.
-- **A node with no Landlock runs no Sandbox** (ADR-0077). A Sandbox placed there fails at provision, naming the node;
-  the fix is a kernel with `landlock` in its LSM list. The home cluster's nodes are arm64, so the Effector binary and
-  the Kit images need `linux/arm64` builds there.
+- **A node with no Landlock in the kernel that runs Workspace code runs no Sandbox** (ADR-0077). A Sandbox placed there
+  fails at provision, naming the node; the fix is a kernel with `landlock` in its LSM list. In the Kata case that kernel
+  is the guest's, which has it. The home cluster's nodes are arm64, so the Effector binary and the Kit images need
+  `linux/arm64` builds there.
 - **A field added to the wire skews with a live Sandbox.** Go decodes with unknown fields disallowed, and a live Sandbox
   keeps the runtime it started with ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)).
   So after a `jr2 up` that adds a request field, as the push start's `pairs` and `base` are, the Orchestrator sends that

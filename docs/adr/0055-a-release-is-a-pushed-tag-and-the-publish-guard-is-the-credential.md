@@ -35,10 +35,12 @@ version, images, gate, trigger.
   take seconds, so a tag that cannot publish starts no tier. Then the full gate, as parallel jobs that each need that
   first one — unit, harness conformance, the default e2e profile, the docs site build and the Custodian suite in one
   job; `@kind` as four shards, each on a kind cluster its own runner creates (the operator's own e2e job already works
-  this way); and `@dist` on one more — so the installed path is proven on the tree that publishes, not on a maintainer's
-  box the day before. The tiers are jobs and not steps of one job because one runner ran them in series: v0.5.0's job
-  spent 37 minutes in `@kind` alone, two workers being the most a 4-vCPU runner holds, and then failed at a refusal of
-  the publish that takes a second. Only when every tier job passes does the one job that holds the rights run:
+  this way), and each on Kata, so its runner needs KVM ([ADR-0010](0010-bdd-acceptance-tests.md),
+  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); and `@dist` on one
+  more — so the installed path is proven on the tree that publishes, not on a maintainer's box the day before. The tiers
+  are jobs and not steps of one job because one runner ran them in series: v0.5.0's job spent 37 minutes in `@kind`
+  alone, two workers being the most a 4-vCPU runner holds, and then failed at a refusal of the publish that takes a
+  second. Only when every tier job passes does the one job that holds the rights run:
   `scripts/kit-push.sh ghcr.io/snapwich` (multi-arch, `GITHUB_TOKEN` with `packages: write`), and **only then** npm:
   each public package is packed with pnpm, which rewrites `workspace:*` to the exact version, and **staged** with
   `npm stage publish`, the client that speaks trusted publishing — in pnpm's topological order, dependencies first,

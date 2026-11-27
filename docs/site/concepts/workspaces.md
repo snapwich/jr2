@@ -354,6 +354,18 @@ A Sandbox pod has the Harness container, and two more when the Machine needs the
 | The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                        |
 | The Sandbox Effector                                          | A `push`, an `http` Effect with a Worktree file, and a `command` that names an Effect secret. Only when an Effect needs it. |
 
+### The kernel of a Sandbox
+
+Where a Sandbox node has KVM, each Sandbox pod is one Kata Containers VM, with a kernel of its own. Its containers run
+in that VM. A bug in a kernel then gives code in the Sandbox the VM, not the node. Where no Sandbox node has KVM, each
+Sandbox is a pod of regular containers that share the kernel of the node. The
+[Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which, and `jr2 up` prints it at each
+converge. When the Sandboxes use the kernel of the node, that line is a warning.
+
+In a VM, `/work` and the other folders of the pod are disks of the VM, so a checkout is as fast as in a regular
+container. The VM costs memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a
+vsock listener on the node, which the Fence does not see. `jr2 up` prints each such listener that it finds.
+
 ### The Sandbox Image
 
 The [Sandbox Image](../reference/glossary.md#sandbox-image) is the image of the Harness container. It holds the tools
@@ -398,6 +410,10 @@ A Size is `{ limits: { memory, cpu } }`, and nothing else (see [`Size`](../refer
 Inside the pod, a User Container gets the part that `user` gives it, or shares the rest. The Harness container gets the
 rest. `jr2 up` refuses a Size that leaves the Harness container less than 256Mi of memory.
 
+When a Sandbox runs on a kernel of its own, its VM uses more memory and cpu on the node than the Size. This cost is on
+top of the Size, and the Harness still gets its whole part. The scheduler and a quota of the cluster count the Size and
+this cost together. `jr2 up` prints the cost beside the Size.
+
 ## Placing
 
 A Sandbox waits until a node has room for its Size. It can also wait for room under a quota of the cluster. This wait is
@@ -408,8 +424,10 @@ The wait shows in the [Console](../reference/glossary.md#console) and in the CLI
 marks a run that has a Workspace in `placing`. `jr2 status <run id>` gives the reason, in the words of the scheduler or
 the quota. `<run id>` is the id that `jr2 run` printed, or a prefix of it. The body gets no event.
 
-A Sandbox lands where an ordinary pod lands. Each such node needs the prerequisites of the Fence, which `jr2 up`
-installs (see [Converge](converge.md#what-jr2-up-does)). To limit the nodes, set
+A Sandbox lands where an ordinary pod lands. When it runs on a kernel of its own, it lands only on such a node that has
+Kata, which `jr2 up` installs on each node that has KVM. Each such node needs the prerequisites of the Fence too, which
+`jr2 up` installs (see [Converge](converge.md#what-jr2-up-does)). A node that joins the cluster after the last `jr2 up`
+gets no Sandbox until the next `jr2 up` installs Kata there. To limit the nodes, set
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
 seconds to become ready. A Sandbox that waits for the Repo cache to clone has 25 minutes.
@@ -535,6 +553,8 @@ The guides and the Reference give the refusal text of each rule.
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): a Workspace waits for capacity
 - [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md): Workspace Continuity is
   watched, and the Lease asserts
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  a Sandbox runs on a kernel of its own where its node has KVM
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md) and
   [ADR-0037](../reference/decisions/0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md): the pod, and
   the Sandbox Image

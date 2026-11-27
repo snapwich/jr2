@@ -420,6 +420,20 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
   configuration of Multus; a node firewall that changes bridged VLAN frames; or a node with no rule table
   `inet jr2_fence`. It also gives the page of the prerequisites:
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#prerequisites-of-the-fence).
+- When a Machine has a Sandbox and a Sandbox node has KVM, a [Sandbox](../reference/glossary.md#sandbox) runs on a
+  kernel of its own, and `jr2 up` installs Kata on that node. `jr2 up` refuses to converge, and names the node, the
+  cause and the fix, in these cases:
+  - A node has KVM, but Kata cannot run there. On kind, make the cluster with the file `kind-jr2.yaml` of
+    [Install](../get-started/install.md).
+  - The cluster has a Kata of another owner and no RuntimeClass `kata-jr2`. The error prints the `customRuntimes` values
+    that the owner of that Kata adds.
+  - In the check of the Fence, the probe pod on jr2's RuntimeClass finds Landlock below ABI 3, a seccomp mode other than
+    2, or a folder that is not a disk of the VM.
+
+  When no Sandbox node has KVM, `jr2 up` does not refuse. It prints a warning at each converge: each Sandbox shares the
+  kernel of its node. See
+  [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#kata-on-the-sandbox-nodes).
+
 - Each rollout must complete. The error starts with
   `error: <part>: rollout did not complete in namespace <namespace> — the pods say:`. See
   [Fix a rollout that does not complete](#fix-a-rollout-that-does-not-complete). Every rollout comes after the provider

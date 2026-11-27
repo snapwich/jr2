@@ -15,7 +15,12 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   cordoned, matches the Instance's `sandbox.nodeSelector`, and carries no taint the Instance's `sandbox.tolerations` do
   not tolerate. With no config that is exactly the default scheduler's answer: taints already express "not for ordinary
   work" for every workload on the cluster, so jr2 reads them instead of asking for a second, jr2-only opt-in that every
-  kind cluster and every fresh pool would have to perform before `jr2 up` could work.
+  kind cluster and every fresh pool would have to perform before `jr2 up` could work. In the Kata case
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) a Sandbox node must
+  also have jr2's Kata: the Sandbox nodes are the nodes of that set where jr2's Kata runs, and `jr2 up` names each node
+  of the set that it leaves out, and why. kata-deploy labels each node where it installs Kata, and jr2's RuntimeClass
+  selects that label, so the scheduler keeps a Sandbox off a node with no Kata. That label is kata-deploy's, which
+  `jr2 up` installs; jr2 asks for no label of its own, and a person labels nothing.
 - **The override is Instance-level and raw Kubernetes**: `sandbox: { nodeSelector?, tolerations? }` in `jr2.config.ts`,
   pod-spec shapes verbatim, the stance `harness.env` takes for `EnvVar`. A node label or taint is a deployment fact a
   Machine cannot know (ADR-0050), so it lives in the file that holds deployment facts. No `affinity` key: the operator
@@ -23,18 +28,20 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   it would need a merge rule for a case no cluster has asked for. A requirement (`nodeSelector`) never conflicts with a
   preference, so the two sit side by side untouched.
 - **One predicate, three readers.** The Sandbox pod, the cache-agent DaemonSet, and `jr2 up`'s summary all use the same
-  `nodeSelector` and `tolerations`. The DaemonSet loses its blanket `operator: Exists` toleration: one cache agent per
-  Sandbox node, so a cache is only ever present where a Sandbox can land, and the affinity it feeds only ever names a
-  usable node. The build set (ADR-0045) is the union of the nodes an ordinary pod lands on — the Orchestrator
-  Deployment's own placement — and the Sandbox nodes, intersected with the supported set as before. The Instance
-  Harness, the check pod of the provider preflight and the Custodian's DaemonSet use the same predicate too, because
-  each Harness pod reaches the Instance's Custodian through the Custodian pod on its own node
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
-- **The cache agent also reports Landlock for its node.** It probes Landlock when it starts, and on a node without it
-  the agent is NotReady, with the reason. `jr2 up` reads the DaemonSet's pods and refuses to converge while a Sandbox
-  node lacks Landlock, naming each one ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)). This is the
-  one refusal on the node set: Landlock is a fact that each Sandbox node must have, not a set that can be empty. The
-  admin keeps a bad node out with `sandbox.nodeSelector` or a taint.
+  `nodeSelector` and `tolerations`, and in the Kata case the same selection of jr2's Kata. The DaemonSet loses its
+  blanket `operator: Exists` toleration: one cache agent per Sandbox node, so a cache is only ever present where a
+  Sandbox can land, and the affinity it feeds only ever names a usable node. The build set (ADR-0045) is the union of
+  the nodes an ordinary pod lands on — the Orchestrator Deployment's own placement — and the Sandbox nodes, intersected
+  with the supported set as before. The Instance Harness, the check pod of the provider preflight and the Custodian's
+  DaemonSet use the same predicate too, because each Harness pod reaches the Instance's Custodian through the Custodian
+  pod on its own node ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+- **The kernel that runs Workspace code must have Landlock on each Sandbox node.** In the node's-kernel case the cache
+  agent probes Landlock when it starts, and on a node without it the agent is NotReady, with the reason; `jr2 up` reads
+  the DaemonSet's pods. In the Kata case the Fence's probe pod reports the guest's Landlock (ADR-0085). `jr2 up` refuses
+  to converge while a Sandbox node lacks Landlock, naming each one
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). This is the one refusal on the
+  node set: Landlock is a fact that each Sandbox node must have, not a set that can be empty. The admin keeps a bad node
+  out with `sandbox.nodeSelector` or a taint.
 - **The Sandbox CR carries the placement.** `Sandbox.spec` gains `nodeSelector` and `tolerations` beside `resources`,
   `initContainers`, and `volumes`; the Orchestrator writes them from its baked config at provision and the operator
   copies them onto the pod, merging nothing. The operator stays config-blind (ADR-0001), and every Instance's placement
