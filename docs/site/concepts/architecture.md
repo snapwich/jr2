@@ -290,7 +290,8 @@ large files with the push credential, by the same rules
 - The Agent executes code only in the Harness container. It executes nothing in the Custodian or in the Effector.
 - A Sandbox reaches only the Custodian. It reaches no other Sandbox, no node, no pod and no Service of the cluster.
 - In the Harness container, each program that the Harness starts runs confined. It cannot read what the Harness holds.
-- Each Sandbox node needs Landlock in its kernel. `jr2 up` refuses to converge while a Sandbox node has none.
+- The kernel that runs the code of each Sandbox needs Landlock. `jr2 up` refuses to converge while that kernel has none
+  on a Sandbox node.
 - The Orchestrator watches the Sandbox resources and never reads a pod. The operator puts the facts of the pod on the
   status of the Sandbox resource.
 - A Sandbox has one pod for its life. A lost pod is never made again.

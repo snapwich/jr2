@@ -78,6 +78,9 @@ Save this file as `kind-jr2.yaml`. It sets the kind node so that a Sandbox can r
 
 <<< @/examples/get-started/install/kind-jr2.yaml
 
+With this file, the virtual machine of each Sandbox keeps its memory in `/dev/shm` of your computer. Thus `/dev/shm`
+must be large enough for the memory of each Sandbox that runs at one time. Run `df -h /dev/shm` to see its size.
+
 Run:
 
 ```sh

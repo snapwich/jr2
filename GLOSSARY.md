@@ -505,7 +505,8 @@ are read from)
 **Isolation case**:
 Whether an Instance's Sandboxes run on a kernel of their own or on the node's kernel: a fact of the Instance, which
 follows its Sandbox nodes, never a choice of one Sandbox. Each Sandbox has a kernel of its own when a Sandbox node can
-give one; else each shares the node's kernel, and `jr2 up` says so at each converge.
+give one; else each shares the node's kernel, and `jr2 up` says so at each converge. The first value is also called
+the Kata case, because Kata is its one mechanism (ADR-0085); the second is the node's-kernel case.
 _Avoid_: runtime, isolation mode, isolation level, sandbox mode, Kata mode
 
 **Size**:

@@ -145,9 +145,18 @@ from files that a different tool put there. The kernel module `8021q` stays load
 can need it. A plain `jr2 down` removes none of the rule table, the bridge, the DaemonSet, the policies and Multus.
 
 When `jr2 up` installed Kata, `jr2 down --all` runs the cleanup of kata-deploy on each node where it installed Kata. The
-cleanup removes `/opt/kata`, the line and the drop-in of Kata in the configuration of containerd, the files of Kata in
-`/etc/modules-load.d` and the node labels of Kata, and restarts containerd on the node once. Then `jr2 down --all`
-removes the RuntimeClass `kata-jr2` and the other objects of the install. A Kata that jr2 did not install stays.
+cleanup removes the files in `/opt/kata`, the entry and the drop-in of Kata in the configuration of containerd, the
+files of Kata in `/etc/modules-load.d` and the node labels of Kata, and restarts containerd on the node once. Then
+`jr2 down --all` removes the RuntimeClass `kata-jr2` and the other objects of the install. A Kata that jr2 did not
+install stays.
+
+The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a node. These stay:
+
+- An empty line `imports = []` in `/etc/containerd/config.toml`. An empty list imports nothing.
+- The empty folder `/opt/kata`.
+- The empty folder `/etc/crio`, when the node had none before the install.
+- The kernel modules `vhost`, `vhost_net` and `vhost_vsock`. They stay loaded until the node restarts. A kind node uses
+  the kernel of your computer, or of the virtual machine of Docker, so on kind they stay loaded in that kernel.
 
 The DaemonSet deletes the bridge `jr2fence0` only when no pod is on it. When a pod is still on the bridge of a node, the
 bridge stays, and `jr2 down --all` writes a warning that names the node and the ports of the bridge.

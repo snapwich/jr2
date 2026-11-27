@@ -135,7 +135,7 @@ One mirror can serve each Instance on the cluster, and each cluster of your orga
 than one Kit version.
 
 `kitRegistry` is not `registry`. [`registry`](../reference/config.md#registry) is where `jr2 up` pushes the images that
-it builds. `kitRegistry` is where the nodes pull the Kit images and the Pinned image. You can set one, the other, or
+it builds. `kitRegistry` is where the nodes pull the Kit images and the Pinned images. You can set one, the other, or
 both.
 
 jr2 sets no image pull secret on its pods. The nodes must pull from the mirror with no pull secret.

@@ -34,7 +34,10 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   the nodes an ordinary pod lands on — the Orchestrator Deployment's own placement — and the Sandbox nodes, intersected
   with the supported set as before. The Instance Harness, the check pod of the provider preflight and the Custodian's
   DaemonSet use the same predicate too, because each Harness pod reaches the Instance's Custodian through the Custodian
-  pod on its own node ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+  pod on its own node ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). They do not use the
+  selection of jr2's Kata: the Instance Harness and the check pod run no Workspace code and are regular containers
+  (ADR-0085), so they can land on each node of the set, and the Custodian's DaemonSet has a pod on each node of the set,
+  so that each Harness pod finds one on its node.
 - **The kernel that runs Workspace code must have Landlock on each Sandbox node.** In the node's-kernel case the cache
   agent probes Landlock when it starts, and on a node without it the agent is NotReady, with the reason; `jr2 up` reads
   the DaemonSet's pods. In the Kata case the Fence's probe pod reports the guest's Landlock (ADR-0085). `jr2 up` refuses

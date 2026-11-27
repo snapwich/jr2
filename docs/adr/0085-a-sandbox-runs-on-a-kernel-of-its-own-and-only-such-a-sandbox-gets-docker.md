@@ -18,10 +18,13 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   Sandbox. Kata is the one mechanism for the kernel boundary.
 - **The Isolation case is a fact of the Instance, and `jr2 up` prints it at each converge.** It has two values. **A
   kernel of its own** (the Kata case): at least one Sandbox node has Kata with jr2's handler. **The node's kernel**: no
-  Sandbox node has KVM, and each Sandbox runs as a regular container that shares the node's kernel. `jr2 up` finds the
+  Sandbox node has KVM, and each Sandbox is a pod of regular containers that share the node's kernel. `jr2 up` finds the
   case once at each converge of an Instance whose Machines have a Workspace, and prints it each time; in the
   node's-kernel case the line is a warning that says that a Sandbox there has no kernel boundary. It is not a fact of
-  one Sandbox, and no Sandbox chooses it. No setting of the admin refuses the node's-kernel case.
+  one Sandbox, and no Sandbox chooses it. No setting of the admin refuses the node's-kernel case. A read of a node's KVM
+  or of its Kata that fails stops the converge, with the node and the cause: a fact that jr2 cannot read is never taken
+  for "no KVM" or "no Kata" (as ADR-0084 holds for the Fence's parts), so a failed read never gives the node's-kernel
+  case.
 - **In the Kata case, the Sandbox nodes are the nodes where jr2's Kata runs.** In a cluster with nodes that have KVM and
   nodes that do not, the Instance is in the Kata case when at least one Sandbox node has jr2's Kata, and its Sandboxes
   land only on such nodes. `jr2 up` names each node that it leaves out, and why. jr2's RuntimeClass carries the
@@ -30,8 +33,9 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)).
 - **A node that has KVM and cannot run jr2's Kata is a refusal.** `jr2 up` refuses to converge, and names the node, the
   cause and the fix. The node's-kernel case is only for a node with no KVM: the case follows the hardware, not a setup
-  step that a person can fix. On kind, jr2's handler removes each need of a node setting that it can, and what stays is
-  in a kind config file that jr2 ships and the install page gives (`kind create cluster --name jr2 --config <file>`).
+  step that a person can fix. No setting of Kata or of kata-deploy removes the node settings that Kata needs on a kind
+  node, so a kind config file that jr2 ships holds them, and the install page gives it
+  (`kind create cluster --name jr2 --config <file>`).
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false` and a measured
   `overhead_memory`. Its RuntimeClass `kata-jr2` has a measured `overhead.podFixed` and the scheduling `nodeSelector`
@@ -41,8 +45,12 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   regular containers.
 - **A Sandbox's folders are block devices in the guest.** With `emptydir_mode = "block-plain"`, each emptyDir of a
   Sandbox, `/work` among them, is an ext4 file system on a block device of the guest, not a virtio-fs share of the node.
-  A checkout on virtio-fs is 15 to 30 times slower, and a default ACL fails there, which the sharing of `/work` needs
+  A checkout on virtio-fs is 15 to 20 times slower, and a default ACL fails there, which the sharing of `/work` needs
   (ADR-0005). The pod's `fsGroup` gives the work group to the block device's files, as it does for a regular container.
+  No container of a pod on jr2's RuntimeClass mounts an emptyDir with `subPath`; a container that needs a part of a
+  volume mounts the volume and uses a folder in it. The kubelet resolves a `subPath` on the node, so such a mount is a
+  folder of the node that Kata shares on virtio-fs, not a folder of the guest's block device: the container sees another
+  folder, and nothing reports an error.
 - **The pod's seccomp profile holds in the guest.** jr2's pods state `RuntimeDefault`. Kata's default handler does not
   apply a pod's profile in the guest; jr2's handler does (`disable_guest_seccomp = false`), so the statement is true in
   each case.
@@ -63,11 +71,12 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)), makes a read-only bind of that
   Instance's folder `/var/lib/jr2/<namespace>/repos` on the node, and exits. The init container is privileged, with
   `mountPropagation: Bidirectional`; the cache agent's own container keeps the rights that it has without it. A second
-  start finds the view and makes no second mount on top of it. A Sandbox mounts its Repo's leaf from the view, with the
-  hostPath type `Directory`: on a read-only view the kubelet cannot make a leaf, so the cache agent makes the leaf in
-  the writable folder as soon as it sees a pod on its node that names the key, and the pod's mount waits for it and
-  fails closed. The removal of the Instance removes the view. This holds in each Isolation case, so the cache has one
-  shape.
+  start finds the view and makes no second mount on top of it. The first converge that applies this init container for
+  an Instance lists it under the first-contact confirmation, with its privilege and the bind mount that it leaves on
+  each Sandbox node until the Instance is removed. A Sandbox mounts its Repo's leaf from the view, with the hostPath
+  type `Directory`: on a read-only view the kubelet cannot make a leaf, so the cache agent makes the leaf in the
+  writable folder as soon as it sees a pod on its node that names the key, and the pod's mount waits for it and fails
+  closed. The removal of the Instance removes the view. This holds in each Isolation case, so the cache has one shape.
 - **`jr2 up` installs Kata itself, after it asks.** At a converge of an Instance whose Machines have a Workspace, when a
   Sandbox node with KVM has no Kata with jr2's handler, `jr2 up` applies the kata-deploy 4.3.1 chart, which jr2 renders
   at its build into a manifest that the CLI ships, as it ships Multus, with kubectl alone. It uses kata-deploy's job
@@ -75,8 +84,10 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   and jr2's custom runtime. Each object of the manifest has the annotation `jr2.dev/kata`, which names its version, so
   that jr2 knows that it installed them, and jr2 changes only a Kata that has it, after it asks. Before it applies, it
   lists each part under the first-contact confirmation: the namespace, the dispatcher and the node Jobs, `/opt/kata`,
-  the `imports` line and the drop-in in containerd's configuration, the files in `/etc/modules-load.d`, the node labels,
-  the RuntimeClass and the cluster RBAC, and that kata-deploy restarts containerd on each node where it installs. A
+  the `imports` line and the drop-in in containerd's configuration, the files in `/etc/modules-load.d` and the kernel
+  modules `vhost`, `vhost_net` and `vhost_vsock` that the install loads, an empty `/etc/crio` on a node that has none,
+  the node labels, the RuntimeClass, the cluster RBAC, and a Role and a RoleBinding in the namespace `default` (the
+  dispatcher writes node Events there), and that kata-deploy restarts containerd on each node where it installs. A
   converge that finds each part asks nothing, restarts nothing and writes one line.
 - **How `jr2 up` reads a node adds no privileged pod that stays on it.** `jr2 up` reads which Sandbox nodes have KVM,
   and the vsock listeners of each Sandbox node, with no privileged pod that runs past the read.
@@ -93,20 +104,24 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   is refused with the reason, at `jr2 up` and at provision, and never gets less in silence: a Docker daemon on the
   node's kernel needs root on the node.
 - **`jr2 down --all` removes what jr2 installed.** It applies kata-deploy's cleanup, waits for it, and deletes the
-  objects of the manifest: `/opt/kata`, containerd's line and drop-in, the module files, the node labels and the
-  RuntimeClass go, and containerd restarts once more on each such node. A Kata of another owner stays as it is.
+  objects of the manifest: the files in `/opt/kata`, kata-deploy's entry in containerd's configuration and its drop-in,
+  the module files, the node labels, the RuntimeClass and the RBAC go, and containerd restarts once more on each such
+  node. The cleanup of kata-deploy 4.3.1 leaves four things on each such node: an empty `imports = []` line in
+  containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the modules `vhost`,
+  `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, and the empty `/etc/crio` that the install
+  made. A Kata of another owner stays as it is.
 
 ## Considered options
 
-- **gVisor.** Rejected: its file metadata is 10 to 35 times slower than a regular container's in a measured run, it has
-  no memory guard of the kind that ADR-0061 needs, and it runs no Docker inside.
+- **gVisor.** Rejected: its file metadata is 10 to 35 times slower than a regular container's in a measured run, and it
+  has no memory guard of the kind that ADR-0061 needs.
 - **Agent Substrate and OpenShell.** Rejected: neither runs Docker inside a Sandbox. Substrate also has no exec and no
   hostPath, and it has an API of its own. The Egress list keeps a shape that is close to Substrate's policy, at low
   cost, so the door to it stays open.
 - **Firecracker as Kata's VMM.** Rejected: it has no shared file system, and jr2 mounts its runtime and the Repo cache
   into each Sandbox from the node.
-- **Cloud Hypervisor as Kata's VMM.** Rejected: kata-deploy 4.3.1 has no arm64 build of it. It would close the vsock
-  hole.
+- **Cloud Hypervisor as Kata's VMM.** Rejected: kata-deploy 4.3.1 has no arm64 build of it. It might close the vsock
+  hole; no run checked it.
 - **Dragonball as Kata's VMM.** Rejected: it had two escapes from the guest to the host in 2026.
 - **The Harness outside the Sandbox.** Rejected by the requirement: the Harness runs the Working tools on the Sandbox's
   own files and processes, and a Harness outside would need a way into each Sandbox, which is a second boundary to hold.
@@ -123,8 +138,9 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   changes its case when its setup changes, and a Workspace with Docker fails for a reason that one step fixes.
 - **The weakest node decides: one Sandbox node with no KVM makes the Instance the node's-kernel case.** Rejected: it
   drops the boundary for each Sandbox because of one node.
-- **Each Sandbox takes the runtime of the node where it lands.** Rejected: the Isolation case is a fact of the Instance,
-  so that a person reads it once and an Agent's work does not depend on where its pod lands.
+- **Each Sandbox runs on a kernel of its own or on the node's kernel by the node where it lands.** Rejected: the
+  Isolation case is a fact of the Instance, so that a person reads it once and an Agent's work does not depend on where
+  its pod lands.
 - **A refusal while a Sandbox node has a vsock listener.** Rejected: it stops each developer on WSL2, whose host has
   such listeners, and the person can judge the risk from the line that `jr2 up` prints.
 - **A DaemonSet of jr2's that makes the read-only view, and reads KVM and vsock on each node.** Rejected: it keeps a
@@ -148,8 +164,10 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   in Placing ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). A new run of the node's provisioning that writes
   containerd's configuration again drops kata-deploy's `imports` line; a Kata pod there then fails until the next
   `jr2 up`, and the probe names the node.
-- **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk (about
-  0.08 %): 530 to 844 MB for one almost empty volume on a disk of 1 TB. Kata has no option to bound it.
+- **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,
+  0.081 % of the node's disk, for one almost empty volume in a measured run on kind. The guest writes it in about 12
+  minutes after the pod starts, so each such volume also adds that much writing to the node's disk. Kata has no option
+  to bound it.
 - **`kubectl exec` and `kubectl logs` work; a kubelet port-forward does not reach the guest.** `jr2 workspace forward`
   is a relay through `kubectl exec` ([ADR-0009](0009-cli-and-instance-interface.md)).
 - **A cluster needs nodes with KVM for the kernel boundary**: metal nodes, or nodes with nested virtualization. A kind

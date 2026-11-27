@@ -48,7 +48,7 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
     - **operator**: makes each Sandbox pod
   - **images**: that the pods run
     - **Kit images**: jr2 up pulls them
-    - **Pinned image**: the Envoy of the Custodian
+    - **Pinned images**: the Envoy of the Custodian, and kata-deploy
     - **Sandbox Images**: jr2 up builds them
 
 :::
@@ -157,7 +157,7 @@ Each image that a converge uses is one of these kinds:
 | Image                                                 | Who owns it | What `jr2 up` does                                                                                                                                                                   |
 | ----------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [Kit image](../reference/glossary.md#kit-image)       | jr2         | It builds nothing. The cluster pulls `jr2-orchestrator`, `jr2-harness` and `jr2-operator` at the tag of the Kit version.                                                             |
-| [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the Envoy image of the Custodian, by its tag and its digest.                                                                                    |
+| [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the Envoy image of the Custodian and the images of kata-deploy, each by its tag and its digest.                                                 |
 | Sandbox Image, from a `file:` URL                     | You         | It builds the folder that a [`workspace()`](../reference/authoring-surface/workspace.md) names, and the `images/default/` folder that [`jr2 init`](../reference/cli.md#init) writes. |
 | Sandbox Image, from a registry                        | You         | It builds nothing. The cluster pulls the image.                                                                                                                                      |
 
@@ -177,7 +177,7 @@ means new content, and the same tag means the same content. This rule has three 
 The Kit images are at `ghcr.io/snapwich` by default. A cluster that cannot pull from there pulls from a mirror. A mirror
 holds the same tags. [`kitRegistry`](../reference/config.md#kitregistry) names the mirror, and
 [`jr2 kit push`](../reference/cli.md#kit-push) fills it. `jr2 up` never pushes to `kitRegistry`. `kitRegistry` also
-changes where the cluster pulls the Pinned image, and `jr2 kit push` copies it to the mirror too.
+changes where the cluster pulls the Pinned images, and `jr2 kit push` copies them to the mirror too.
 
 `jr2 up` sends each image that it builds to the nodes in one of two ways:
 
@@ -244,8 +244,7 @@ When each tag is a content hash, each change makes a new image. Ten changes to a
 An image is garbage when no live root in the cluster names it. The roots are the image map of each Instance on the
 cluster, the image of each Sandbox, and the images of the pods that run. jr2 removes only an image that it built and
 labeled. It removes the image from your computer and, on a kind cluster, from the nodes. It never removes an image that
-it did not build, such as the Pinned image. The output gives the size that it removed:
-`swept <count> image(s) (<size>)`.
+it did not build, such as a Pinned image. The output gives the size that it removed: `swept <count> image(s) (<size>)`.
 
 `jr2 up` and [`jr2 down`](../reference/cli.md#down) remove the images. [`jr2 gc`](../reference/cli.md#gc) does the same
 work at a different time, for example when your disk is full. It also removes each Repo resource that no Machine binds

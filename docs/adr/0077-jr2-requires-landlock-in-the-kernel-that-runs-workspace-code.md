@@ -17,7 +17,7 @@ with less confinement is a second jr2, with a weaker boundary, to support and to
 - **In the Kata case, the Fence's probe pod detects it in the guest kernel, on each Sandbox node.** The probe pod of
   [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md) runs on jr2's RuntimeClass on each Sandbox node, so
   it runs in a guest as a Sandbox does, and it reports the guest's Landlock ABI (ADR-0085). The guest kernel is the
-  kernel of the Kata release that jr2 pins, the same on each node, so a node's own kernel does not decide.
+  kernel of the Kata release that the node runs, so a node's own kernel does not decide.
 - **In the node's-kernel case, the Repo cache agent detects it, on each Sandbox node.** The cache agent's DaemonSet has
   one pod on each Sandbox node, by the same `nodeSelector` and `tolerations` as the Sandboxes
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)). The agent probes Landlock
@@ -31,7 +31,8 @@ with less confinement is a second jr2, with a weaker boundary, to support and to
 - **The refusal is an ordinary converge failure** (ADR-0019). In the node's-kernel case it comes within the cache
   agent's rollout wait, and in the Kata case within the probe of the Fence, which `jr2 up` already makes. It names each
   Sandbox node without Landlock, the probe's reason, and the fix: keep the node out with `sandbox.nodeSelector` or a
-  taint (ADR-0052), or enable Landlock in its kernel. A run of `jr2 up` after the fix converges.
+  taint (ADR-0052), or enable Landlock in the kernel that runs Workspace code on that node. A run of `jr2 up` after the
+  fix converges.
 - **Each confining component probes at its start, and refuses to serve without it.** These are the Harness of a Sandbox
   and the Sandbox Effector. The probe is `landlock_create_ruleset` with `LANDLOCK_CREATE_RULESET_VERSION`. This is the
   backstop for a node that joins after the converge.

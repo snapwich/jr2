@@ -115,8 +115,8 @@ The Harness also watches when no `bash` call runs. A process that a Turn left ru
 the limit while the workflow waits at a [Gate](../reference/glossary.md#gate). Then no `bash` call returns the text. jr2
 tells the next Agent that works in the Workspace: the next Turn, or an open Turn that jr2 asks again.
 
-The Harness can miss a fast increase. Then the kernel stops the whole container, and the
-[Turn](../reference/glossary.md#turn) faults. The reason starts with `memory limit`:
+The Harness can miss a fast increase. When the Sandbox uses the kernel of its node, the kernel then stops the whole
+container, and the [Turn](../reference/glossary.md#turn) faults. The reason starts with `memory limit`:
 
 ```text
 memory limit (OOMKilled, limit <memory>): the Workspace's processes passed the Harness container's memory limit and the kernel killed the container, the conversation with it. Use fewer workers, or give the Workspace a larger Size (ADR-0060, ADR-0061).

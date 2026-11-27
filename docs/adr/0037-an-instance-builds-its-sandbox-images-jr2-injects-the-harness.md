@@ -193,7 +193,9 @@ every build) and promotes incidental image properties into contract items.
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)): containerd mounts the
   image on the node, and Kata shares it into the guest. Kata's own documents list `subPath` as not supported, and this
   decision mounts two volumes with `subPath` (the runtime, and the image user's context folder). So those two mounts on
-  Kata are a claim that jr2's own tests on Kata prove, not a promise of Kata's documents.
+  Kata are a claim that jr2's own tests on Kata prove, not a promise of Kata's documents. A run of jr2's Sandbox pod on
+  Kata 4.3.1 saw both mounts work: the kubelet resolves the `subPath` on the node, and Kata shares the result into the
+  guest. A `subPath` of an emptyDir does not work this way on jr2's RuntimeClass, and ADR-0085 forbids it.
 - **The mode is what every uid gets.** An image volume keeps the layers as built — owned by root, modes as the build
   left them — and the Sandbox Image may run any uid. The harness image's `/opt/jr2` must therefore be readable by every
   uid, and executable where the build made it so; a build-time check holds it there, and what the build copies from a

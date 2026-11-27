@@ -56,7 +56,10 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   (minimum 64Mi). It reserves nothing extra (shm is charged inside the Harness limit), and a full shm is ENOSPC or
   SIGBUS — a tool error, never an OOM (lab). The Harness clears it at start: shm files outlive a container restart and
   stay charged to the pod, which crash-looped the restarted container in the lab. There is no `shm` field; a Machine
-  that needs more raises its Size.
+  that needs more raises its Size. In the Kata case
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) Kata 4.3.1 makes this
+  emptyDir a tmpfs in the guest with no size, so the `sizeLimit` does not hold there by itself; jr2's tests on Kata hold
+  the bound in the guest.
 - **`/work` disk is a kit-fixed ephemeral-storage request of 10Gi on the Harness container, with no cap.** The request
   places the pod and ranks it last under node disk pressure; no `sizeLimit` and no limit, because passing one evicts the
   pod and loses `/work` (T12). Disk is not part of the Size: Substrate's template size is cpu and memory only.

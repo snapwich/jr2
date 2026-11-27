@@ -229,8 +229,14 @@ A Sandbox runs on a kernel of its own in a Kata Containers VM. When a Machine of
 Sandbox node has KVM but no Kata with jr2's handler, `jr2 up` installs Kata 4.3.1 on each such node, with kubectl, from
 the kata-deploy manifest that the CLI ships. It runs one Job on each such node, once. Before it installs, it lists each
 part: the namespace, the dispatcher and the node Jobs, `/opt/kata`, a line and a drop-in in the configuration of
-containerd, files in `/etc/modules-load.d`, the labels that kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`,
-and the cluster RBAC. The install restarts containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
+containerd, files in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that the
+install loads, an empty folder `/etc/crio` on a node that has none, the labels that kata-deploy puts on the node, jr2's
+RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the namespace `default`. The install restarts
+containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
+
+For each Instance, `jr2 up` also lists one privileged part, also when no node has KVM: an init container of the
+DaemonSet of the Repo cache. On each Sandbox node, it makes a read-only bind mount of the cache folder of the Instance,
+and then it stops. The mount stays until you remove the Instance.
 
 The Sandboxes then run only on the Sandbox nodes that have Kata. `jr2 up` names each node that it leaves out, and why. A
 node that joins later has no Kata until the next `jr2 up`, and no Sandbox runs there until then. A new run of the
@@ -251,7 +257,9 @@ The VM of each Sandbox costs memory and cpu on its node, on top of its Size. The
 overhead, so the scheduler and a quota count it.
 
 `jr2 down --all` removes the Kata that jr2 installed, with its RuntimeClass and its node labels, and restarts containerd
-on each such node once more.
+on each such node once more. The cleanup of kata-deploy 4.3.1 leaves an empty line `imports = []` in the configuration
+of containerd, the empty folders `/opt/kata` and `/etc/crio`, and the modules `vhost`, `vhost_net` and `vhost_vsock`,
+which stay loaded until the node restarts.
 
 ### An optional route
 
