@@ -6,10 +6,11 @@
 //
 //   ls [run]                     the Workspaces, and whether a run holds each
 //   shell <ws> [--user] [-- cmd] a shell in the Agents' Landlock domain (ADR-0076), or in the User Container
-//   forward <ws> <port> [--stdio] a local port to the pod, or one connection on stdin and stdout
+//   forward <ws> <port> [--stdio] a local port to the pod, or one connection on stdin and stdout,
+//                                each connection one `kubectl exec` of jr2's relay
 //   rm <ws>                      remove a Sandbox that no run holds
 
-import { connect as netConnect, type Socket } from "node:net";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { constants as osConstants } from "node:os";
 import { basename } from "node:path";
 import { loadConfig } from "@jr2/orchestrator/internal";
@@ -23,6 +24,7 @@ import {
   removable,
   rowOf,
   WorkspaceChangedError,
+  type RelayConnection,
   type WorkspaceKube,
   type WorkspaceRow,
 } from "../workspaces.ts";
@@ -43,11 +45,10 @@ export const SHELL_ENTRY: readonly string[] = [
 /** A User Container's shell: bash where the image has it, else sh. */
 export const USER_SHELL: readonly string[] = ["sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"];
 
-/** What `forward --stdio` needs of the process: its stdin and stdout, and a TCP connect. Seams for tests. */
+/** What `forward --stdio` needs of the process: its stdin and stdout. A seam for tests. */
 export type StdioPipe = {
   stdin: NodeJS.ReadableStream;
   stdout: NodeJS.WritableStream;
-  connect(port: number): Socket;
 };
 
 const SUBS = ["ls", "shell", "forward", "rm"] as const;
@@ -134,8 +135,8 @@ const ENDING_SIGNALS = ["SIGHUP", "SIGTERM", "SIGINT"] as const;
 
 /**
  * On each of `ENDING_SIGNALS`, `close` runs, then this process exits as that signal would have
- * ended it (128 + its number). Without it a signal ends node by its default action, and the
- * kubectl child that holds the forward runs on. Returns the unhook.
+ * ended it (128 + its number). Without it a signal ends node by its default action, and each
+ * kubectl child that holds a connection of the forward runs on. Returns the unhook.
  */
 export function endOnSignals(close: () => void): () => void {
   const handlers = ENDING_SIGNALS.map((signal) => {
@@ -151,33 +152,66 @@ export function endOnSignals(close: () => void): () => void {
   };
 }
 
-/** `forward --stdio`: one connection to the forwarded port, on stdin and stdout, then the forward
- * closes. */
-function stdioForward(
+/** The reason of a connection that ended with a failure, in a phrase. */
+function failure(ended: { code: number; said: string }): string {
+  return ended.said.split("\n").filter(Boolean).pop() ?? `kubectl exec exited (${ended.code})`;
+}
+
+/** One local connection carried by one relay: each direction, and each end, both ways. */
+function carry(io: Io, socket: Socket, relay: RelayConnection, where: string): void {
+  socket.pipe(relay.input); // the client's half-close ends the relay's stdin
+  relay.output.pipe(socket); // the port's close ends the local connection
+  socket.on("error", () => relay.close());
+  socket.on("close", () => relay.close());
+  void relay.ended.then((ended) => {
+    if (ended.code !== 0) activity(io, `a connection to ${where} failed: ${failure(ended)}`);
+    socket.end();
+  });
+}
+
+/** `forward`: a local port on 127.0.0.1, each connection to it one relay. Prints the address, then
+ * holds the port until `stopped` resolves. */
+async function listenForward(
+  io: Io,
+  open: () => RelayConnection,
+  where: string,
+  stopped: Promise<void>,
+  sockets: Set<Socket>,
+): Promise<number> {
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    carry(io, socket, open(), where);
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const { port } = server.address() as AddressInfo;
+  io.stdout(`127.0.0.1:${port}\n`);
+  activity(io, `forwarding 127.0.0.1:${port} → ${where} — Ctrl-C ends it`);
+  await stopped;
+  server.close();
+  return 0;
+}
+
+/** `forward --stdio`: one connection on stdin and stdout, through one relay; the verb ends with it. */
+async function stdioForward(
   io: Io,
   given: StdioPipe | undefined,
-  fwd: { port: number; close: () => void },
+  relay: RelayConnection,
   where: string,
 ): Promise<number> {
-  const pipe: StdioPipe = given ?? {
-    stdin: process.stdin,
-    stdout: process.stdout,
-    connect: (p) => netConnect({ host: "127.0.0.1", port: p }),
-  };
-  return new Promise<number>((resolve) => {
-    const socket = pipe.connect(fwd.port);
-    const end = (code: number) => {
-      fwd.close();
-      resolve(code);
-    };
-    socket.on("error", (err) => {
-      activity(io, `the forward to ${where} failed: ${err.message}`);
-      end(1);
-    });
-    socket.on("close", () => end(0));
-    pipe.stdin.pipe(socket);
-    socket.pipe(pipe.stdout, { end: false });
-  });
+  const pipe: StdioPipe = given ?? { stdin: process.stdin, stdout: process.stdout };
+  pipe.stdin.pipe(relay.input);
+  relay.output.pipe(pipe.stdout, { end: false });
+  const ended = await relay.ended;
+  pipe.stdin.unpipe(relay.input);
+  // The connection is over: stdin must not hold the process open (ssh may keep it).
+  if (given === undefined) process.stdin.destroy();
+  if (ended.code === 0) return 0;
+  activity(io, `the forward to ${where} failed: ${failure(ended)}`);
+  return 1;
 }
 
 export async function workspace(
@@ -260,19 +294,36 @@ export async function workspace(
     const where = await deployment(io, kube, values);
     const row = one(io, (await rows(kube, where)).rows, handle);
     if (!row) return 1;
-    const fwd = await kube.forward({ ...where, pod: row.name, port });
-    // The forward ends with this verb. ssh ends a ProxyCommand with SIGHUP, a supervisor with
-    // SIGTERM, a person with Ctrl-C: each closes the forward first, then exits as the signal would.
-    const unhook = (opts.onSignals ?? endOnSignals)(() => fwd.close());
+    const target = { ...where, pod: row.name, port };
+    const label = `${row.handle}:${port}`;
+    // Each connection is one `kubectl exec`. Each one ends with this verb: on its return, on a
+    // signal (ssh ends a ProxyCommand with SIGHUP, a supervisor with SIGTERM, a person with Ctrl-C),
+    // and on the process's exit, because node does not end a child when it exits.
+    const live = new Set<RelayConnection>();
+    const sockets = new Set<Socket>();
+    let stop = () => {};
+    const stopped = new Promise<void>((resolve) => (stop = resolve));
+    const open = (): RelayConnection => {
+      const relay = kube.relay(target);
+      live.add(relay);
+      void relay.ended.then(() => live.delete(relay));
+      return relay;
+    };
+    const close = () => {
+      stop();
+      for (const relay of live) relay.close();
+      for (const socket of sockets) socket.destroy();
+    };
+    process.once("exit", close);
+    const unhook = (opts.onSignals ?? endOnSignals)(close);
     try {
-      if (values.stdio !== true) {
-        io.stdout(`127.0.0.1:${fwd.port}\n`);
-        activity(io, `forwarding 127.0.0.1:${fwd.port} → ${row.handle}:${port} — Ctrl-C ends it`);
-        return await fwd.closed;
-      }
-      return await stdioForward(io, opts.pipe, fwd, `${row.handle}:${port}`);
+      return values.stdio === true
+        ? await stdioForward(io, opts.pipe, open(), label)
+        : await listenForward(io, open, label, stopped, sockets);
     } finally {
       unhook();
+      close();
+      process.removeListener("exit", close);
     }
   }
 

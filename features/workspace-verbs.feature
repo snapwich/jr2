@@ -54,15 +54,28 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
       When I run ". /etc/os-release && echo $ID" in the run's User Container with jr2 workspace shell --user
       Then the shell's command exits 0 and prints "alpine"
 
-  Rule: forward carries a local port to a port in the Sandbox pod
+  Rule: forward carries each connection to a port in the Sandbox pod through a kubectl exec of its own
 
-    Scenario: a server in the pod answers through the forward, and through --stdio by the ssh handle
+    Each connection to the local port, and the one connection of --stdio, is one `kubectl exec -i` into
+    the Harness container, where jr2's relay (`effector relay`) connects to the port on the pod's
+    loopback. So it reaches the pod in each Isolation case (ADR-0009, ADR-0085).
+
+    Scenario: a server in the pod answers through the forward, three connections at once, and through --stdio by the ssh handle; a signal ends each kubectl exec
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       When a server in the run's Sandbox answers "hello from the pod" on port 8765
       Then jr2 workspace forward to port 8765 reaches it at the address it prints
+      And jr2 workspace forward to port 8765 carries three connections to it at once
       And jr2 workspace forward --stdio to port 8765, by the Sandbox's name.jr2, carries one connection to it
+      And a SIGHUP, a SIGTERM and a Ctrl-C to jr2 workspace forward on port 8765 each end every kubectl exec that it holds
+
+    Scenario: ssh reaches the User Container's sshd with jr2 workspace forward --stdio as its ProxyCommand
+      Given the kind instance is serving
+      When I start the "seated" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the sshd of the run's User Container accepts a throwaway key
+      Then ssh to the Sandbox's name.jr2, with jr2 workspace forward --stdio as its ProxyCommand, runs "id -u" in the User Container and prints "0"
 
   Rule: rm refuses a Sandbox that a run holds, and removes one that no run holds
 

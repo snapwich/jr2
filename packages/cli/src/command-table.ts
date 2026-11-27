@@ -574,6 +574,7 @@ const TABLE = [
     lines: [
       "ssh: Host *.jr2 with ProxyCommand jr2 workspace forward %h 22 --stdio -n <ns>, then ssh <sandbox name>.jr2",
       "there is no Service for the User Container: the forward goes through the kube API",
+      "each connection is one kubectl exec -i into the harness container, where jr2's relay connects to 127.0.0.1:<port>",
     ],
     output: [{ kind: "value" }],
     adrs: ["0005", "0009"],

@@ -27,7 +27,7 @@ import {
   LABEL_SANDBOX_RUN,
   LABEL_SANDBOX_WORKFLOW,
 } from "@jr2/orchestrator/internal";
-import { endsWithProcess, REACH_BUDGET_MS } from "./kube.ts";
+import { REACH_BUDGET_MS } from "./kube.ts";
 
 const exec = promisify(execFile);
 
@@ -65,15 +65,30 @@ export type WorkspaceKube = {
     tty: boolean;
     context?: string;
   }): Promise<number>;
-  /** Forward a local port to `port` in the pod; `local` 0 asks for a free one. */
-  forward(opts: {
-    namespace: string;
-    pod: string;
-    port: number;
-    local?: number;
-    context?: string;
-  }): Promise<{ port: number; close: () => void; closed: Promise<number> }>;
+  /** One connection to `port` in the pod: one `kubectl exec -i` into the Harness container of jr2's
+   * relay (`RELAY_ENTRY`), whose stdin and stdout are the two directions of that connection
+   * (ADR-0009). The caller closes it. */
+  relay(opts: { namespace: string; pod: string; port: number; context?: string }): RelayConnection;
 };
+
+/** One connection of `jr2 workspace forward`: what goes into `input` reaches the port in the pod,
+ * and what the port sends comes out of `output`. The end of `input` closes the connection's write
+ * half. */
+export type RelayConnection = {
+  input: NodeJS.WritableStream;
+  output: NodeJS.ReadableStream;
+  /** Resolves when the connection ends: the exit code of the exec, and what kubectl or the relay
+   * said on stderr (its last 4 KiB). */
+  ended: Promise<{ code: number; said: string }>;
+  /** End the connection now: kill its `kubectl exec`. */
+  close(): void;
+};
+
+/** The pod's half of a forward: jr2's relay on the runtime volume (ADR-0037), which joins its stdin
+ * and stdout to one TCP connection to the port on the pod's loopback (ADR-0009). */
+export function relayEntry(port: number): string[] {
+  return ["/opt/jr2/bin/effector", "relay", `127.0.0.1:${port}`];
+}
 
 /** The CR changed after `rm` read it (a run placed it again), so it is not deleted. */
 export class WorkspaceChangedError extends Error {
@@ -262,46 +277,30 @@ export const kubectlWorkspaces: WorkspaceKube = {
     });
   },
 
-  forward({ namespace, pod, port, local = 0, context }) {
-    return new Promise((resolve, reject) => {
-      const child = spawn("kubectl", [
-        ...ctxArgs(context),
-        "--namespace",
-        namespace,
-        "port-forward",
-        `pod/${pod}`,
-        `${local === 0 ? "" : local}:${port}`,
-        "--address",
-        "127.0.0.1",
-      ]);
-      const kill = endsWithProcess(child);
-      let out = "";
-      let err = "";
-      let ready = false;
-      const closed = new Promise<number>((r) => child.on("close", (code) => r(code ?? 1)));
-      const gaveUp = setTimeout(() => {
-        kill();
-        reject(new Error(`kubectl port-forward: no answer after ${REACH_BUDGET_MS / 1000}s`));
-      }, REACH_BUDGET_MS);
-      gaveUp.unref?.();
-      child.stdout.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /Forwarding from 127\.0\.0\.1:(\d+)/.exec(out);
-        if (m && !ready) {
-          ready = true;
-          clearTimeout(gaveUp);
-          resolve({ port: Number(m[1]), close: kill, closed });
-        }
-      });
-      child.stderr.on("data", (d: Buffer) => (err += d.toString()));
-      child.on("error", (e) => {
-        clearTimeout(gaveUp);
-        reject(new Error(`kubectl port-forward failed: ${e.message}`));
-      });
-      child.on("close", (code) => {
-        clearTimeout(gaveUp);
-        if (!ready) reject(new Error(`kubectl port-forward exited (${code}): ${err.trim()}`));
-      });
+  // Not `kubectl port-forward`: it enters the pod's network namespace on the node, and a Sandbox
+  // on a kernel of its own has that namespace in its guest (ADR-0085). An exec reaches the
+  // container in each Isolation case.
+  relay({ namespace, pod, port, context }) {
+    const child = spawn(
+      "kubectl",
+      [...ctxArgs(context), "--namespace", namespace, "exec", "-i", "-c", "harness", pod, "--", ...relayEntry(port)],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let said = "";
+    child.stderr.on("data", (d: Buffer) => (said = (said + d.toString()).slice(-4096)));
+    // A write after the exec ended is the connection's end, which `ended` reports.
+    child.stdin.on("error", () => undefined);
+    const ended = new Promise<{ code: number; said: string }>((resolve) => {
+      child.on("error", (e) => resolve({ code: 1, said: `kubectl exec failed: ${e.message}` }));
+      child.on("close", (code) => resolve({ code: code ?? 1, said: said.trim() }));
     });
+    return {
+      input: child.stdin,
+      output: child.stdout,
+      ended,
+      close: () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+      },
+    };
   },
 };

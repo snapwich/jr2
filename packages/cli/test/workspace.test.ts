@@ -5,10 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
-import { EventEmitter } from "node:events";
+import { connect, type Socket } from "node:net";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,8 @@ import {
   matchHandle,
   rowOf,
   WorkspaceChangedError,
+  relayEntry,
+  type RelayConnection,
   type SandboxCR,
   type WorkspaceKube,
 } from "../src/workspaces.ts";
@@ -58,9 +60,10 @@ class FakeKube implements WorkspaceKube {
   /** A CR that a run placed again after `list`: its delete answers 409. */
   changed = new Set<string>();
   execs: Array<{ pod: string; container: string; argv: readonly string[]; tty: boolean }> = [];
-  forwards: Array<{ pod: string; port: number }> = [];
+  relays: Array<{ pod: string; port: number; closed: boolean; end: (code: number, said?: string) => void }> = [];
+  /** What each fake relay sends first, as the port would. */
+  greeting = "";
   execCode = 0;
-  closedForward = false;
   async context() {
     return "kind-jr2";
   }
@@ -76,9 +79,35 @@ class FakeKube implements WorkspaceKube {
     this.execs.push({ pod: opts.pod, container: opts.container, argv: opts.argv, tty: opts.tty });
     return this.execCode;
   }
-  async forward(opts: { pod: string; port: number }) {
-    this.forwards.push({ pod: opts.pod, port: opts.port });
-    return { port: 40123, close: () => (this.closedForward = true), closed: Promise.resolve(0) };
+  /** A relay that echoes what it gets, after the greeting; it ends on `end` or on `close`. */
+  relay(opts: { pod: string; port: number }): RelayConnection {
+    const echo = new PassThrough();
+    let end: (v: { code: number; said: string }) => void = () => {};
+    const ended = new Promise<{ code: number; said: string }>((r) => (end = r));
+    let over = false;
+    const row = {
+      pod: opts.pod,
+      port: opts.port,
+      /** Killed while it ran: a close after its end kills nothing. */
+      closed: false,
+      end: (code: number, said = "") => {
+        over = true;
+        echo.end();
+        end({ code, said });
+      },
+    };
+    this.relays.push(row);
+    if (this.greeting) echo.write(this.greeting);
+    return {
+      input: echo,
+      output: echo,
+      ended,
+      close: () => {
+        if (over) return;
+        row.closed = true;
+        row.end(143);
+      },
+    };
   }
 }
 
@@ -223,42 +252,197 @@ test("jr2 workspace shell starts the shell entry in the Harness container; -- ru
   assert.match(noShell.err(), /has no sh: give it a shell, or name a command after --/);
 });
 
-test("jr2 workspace forward prints the local address; --stdio carries one connection, <name>.jr2 as ssh's %h", async () => {
-  const kube = new FakeKube();
-  const { io, out } = mkIo(kube);
-  assert.equal(await main(["workspace", "forward", "0b6c2f/ws", "8080", "-n", "inst"], io), 0);
-  assert.equal(out(), "127.0.0.1:40123\n");
+/** A connection to `address`, with what it has read so far. */
+async function dial(address: string): Promise<{ socket: Socket; read: () => string }> {
+  const [host, port] = address.split(":");
+  const socket = connect({ host: host!, port: Number(port) });
+  let got = "";
+  socket.on("data", (d: Buffer) => (got += d.toString()));
+  await new Promise<void>((resolve, reject) => socket.once("connect", resolve).once("error", reject));
+  return { socket, read: () => got };
+}
 
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const socket = Object.assign(new PassThrough(), {}) as unknown as import("node:net").Socket & EventEmitter;
-  const connected: number[] = [];
-  const done = workspace(["forward", "ws-live.jr2", "22", "--stdio", "-n", "inst"], mkIo(kube).io, {
-    pipe: { stdin, stdout, connect: (p) => (connected.push(p), socket) },
+async function until(what: string, ok: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !ok(); i++) await sleep(10);
+  assert.ok(ok(), what);
+}
+
+test("jr2 workspace forward prints a local address, and carries each connection to it through its own relay to the port in the pod; it holds the port until it is ended", async () => {
+  const kube = new FakeKube();
+  const { io, out, err } = mkIo(kube);
+  let end = () => {};
+  const done = workspace(["forward", "0b6c2f/ws", "8080", "-n", "inst"], io, {
+    onSignals: (close) => ((end = close), () => {}),
   });
-  await new Promise((r) => setTimeout(r, 5));
-  socket.write("SSH-2.0-server\n");
-  const got = await new Promise<string>((r) => stdout.once("data", (d: Buffer) => r(d.toString())));
-  assert.equal(got, "SSH-2.0-server\n");
-  socket.destroy();
+  await until("forward printed its address", () => /^127\.0\.0\.1:\d+\n$/.test(out()));
+  const address = out().trim();
+  assert.match(err(), /forwarding 127\.0\.0\.1:\d+ → 0b6c2f1e\/ws:8080 — Ctrl-C ends it/);
+
+  // Three connections at once: three relays, each its own, each carrying its own bytes.
+  const conns = await Promise.all([dial(address), dial(address), dial(address)]);
+  await until("three relays", () => kube.relays.length === 3);
+  conns.forEach((c, i) => c.socket.write(`ping ${i}`));
+  for (const [i, c] of conns.entries()) await until(`connection ${i} got its echo`, () => c.read() === `ping ${i}`);
+  assert.deepEqual(
+    kube.relays.map((r) => [r.pod, r.port]),
+    [
+      ["ws-live", 8080],
+      ["ws-live", 8080],
+      ["ws-live", 8080],
+    ],
+  );
+
+  // A relay that fails says why, and ends its local connection alone; the forward holds.
+  const closed = new Promise<void>((r) => conns[0]!.socket.once("close", () => r()));
+  kube.relays[0]!.end(1, "effector relay: dial tcp 127.0.0.1:8080: connect: connection refused");
+  await closed;
+  assert.match(err(), /a connection to 0b6c2f1e\/ws:8080 failed: effector relay: dial tcp .* connection refused/);
+  conns[1]!.socket.write("+");
+  await until("the other connections live on", () => conns[1]!.read() === "ping 1+");
+
+  // The end of the forward ends each relay that still runs.
+  end();
   assert.equal(await done, 0);
-  assert.deepEqual(connected, [40123]);
-  assert.deepEqual(kube.forwards.at(-1), { pod: "ws-live", port: 22 });
-  assert.equal(kube.closedForward, true, "the forward ends with the connection");
+  assert.deepEqual(
+    kube.relays.map((r) => r.closed),
+    [false, true, true],
+  );
+  for (const c of conns) c.socket.destroy();
 });
 
-test("a SIGHUP to `workspace forward` (ssh ends its ProxyCommand so) ends the kubectl port-forward too", async () => {
-  // The real `kubectlWorkspaces` against a fake `kubectl` on PATH: it lists one CR, then forwards
-  // until it is killed, and says its pid.
+test("jr2 workspace forward --stdio carries one connection on stdin and stdout through one relay, <name>.jr2 as ssh's %h, and says why one fails", async () => {
+  const kube = new FakeKube();
+  kube.greeting = "SSH-2.0-server\n";
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let seen = "";
+  stdout.on("data", (d: Buffer) => (seen += d.toString()));
+  const done = workspace(["forward", "ws-live.jr2", "22", "--stdio", "-n", "inst"], mkIo(kube).io, {
+    pipe: { stdin, stdout },
+    onSignals: () => () => {},
+  });
+  await until("the greeting came out", () => seen === "SSH-2.0-server\n");
+  stdin.write("SSH-2.0-client\n");
+  await until("stdin reached the relay", () => seen.endsWith("SSH-2.0-client\n"));
+  kube.relays[0]!.end(0);
+  assert.equal(await done, 0);
+  assert.deepEqual(
+    kube.relays.map((r) => [r.pod, r.port]),
+    [["ws-live", 22]],
+  );
+
+  const failed = mkIo(kube);
+  const refused = workspace(["forward", "ws-live", "22", "--stdio", "-n", "inst"], failed.io, {
+    pipe: { stdin: new PassThrough(), stdout: new PassThrough() },
+    onSignals: () => () => {},
+  });
+  await until("a second relay", () => kube.relays.length === 2);
+  kube.relays[1]!.end(1, 'Error from server (NotFound): pods "ws-live" not found');
+  assert.equal(await refused, 1);
+  assert.match(failed.err(), /the forward to 0b6c2f1e\/ws:22 failed: Error from server \(NotFound\)/);
+});
+
+/** A fake `kubectl` on PATH for the real binary: it lists one CR, and each exec writes its pid and
+ * argv to `execs`, then echoes stdin to stdout until it is ended, as a relay to an echo port. */
+async function fakeKubectl(dir: string): Promise<string> {
+  const execs = join(dir, "execs");
+  const list = JSON.stringify({ items: [CRS[0]] });
+  await writeFile(
+    join(dir, "kubectl"),
+    `#!/bin/sh
+case "$*" in
+  *" exec "*) echo "$$ $*" >> ${execs}; exec cat ;;
+  *" get "*) printf '%s' '${list}' ;;
+  *) echo kind-jr2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  return execs;
+}
+
+async function dead(pid: number): Promise<boolean> {
+  for (let i = 0; i < 100; i++) {
+    try {
+      process.kill(pid, 0);
+      await sleep(20);
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const) {
+  test(`a ${signal} to \`workspace forward\` ends each kubectl exec that it holds, and the verb exits as the signal would`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), "jr2-fwd-sig-"));
+    try {
+      const execs = await fakeKubectl(dir);
+      const bin = fileURLToPath(new URL("../bin/jr2.js", import.meta.url));
+      const child = spawn(process.execPath, [bin, "workspace", "forward", "ws-live", "8080", "-n", "inst"], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+      await until("forward printed its address", () => /127\.0\.0\.1:\d+/.test(out));
+      const conns = await Promise.all([dial(out.trim()), dial(out.trim())]);
+      conns.forEach((c, i) => c.socket.write(`hi ${i}`));
+      for (const [i, c] of conns.entries()) await until(`connection ${i} echoed`, () => c.read() === `hi ${i}`);
+      const lines = (await readFile(execs, "utf8")).trim().split("\n");
+      assert.equal(lines.length, 2, "one kubectl exec for each connection");
+      for (const line of lines) {
+        assert.ok(line.endsWith(` exec -i -c harness ws-live -- ${relayEntry(8080).join(" ")}`), line);
+      }
+      child.kill(signal);
+      assert.equal(await exited, 128 + osConstants.signals[signal], `the verb exits as ${signal} would have ended it`);
+      for (const line of lines)
+        assert.ok(await dead(Number(line.split(" ")[0])), "each kubectl exec ended with the verb");
+      for (const c of conns) c.socket.destroy();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a SIGHUP to `workspace forward --stdio` (ssh ends its ProxyCommand so) ends its kubectl exec too", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jr2-fwd-hup-"));
   try {
-    const pidFile = join(dir, "pf.pid");
+    const execs = await fakeKubectl(dir);
+    const bin = fileURLToPath(new URL("../bin/jr2.js", import.meta.url));
+    const child = spawn(process.execPath, [bin, "workspace", "forward", "ws-live.jr2", "22", "--stdio", "-n", "inst"], {
+      cwd: dir,
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
+    child.stdin.write("SSH-2.0-client\n");
+    await until("stdin came back through the relay", () => out === "SSH-2.0-client\n");
+    const line = (await readFile(execs, "utf8")).trim();
+    assert.ok(line.endsWith(` exec -i -c harness ws-live -- ${relayEntry(22).join(" ")}`), line);
+    child.kill("SIGHUP");
+    assert.equal(await exited, 129, "the verb exits as SIGHUP would have ended it");
+    assert.ok(await dead(Number(line.split(" ")[0])), "the kubectl exec ended with the verb");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("`workspace forward --stdio` ends when its connection ends, also while stdin stays open", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-fwd-end-"));
+  try {
+    const execs = join(dir, "execs");
     const list = JSON.stringify({ items: [CRS[0]] });
+    // The port answers and closes, as an sshd does at the end of a session.
     await writeFile(
       join(dir, "kubectl"),
       `#!/bin/sh
 case "$*" in
-  *port-forward*) echo $$ > ${pidFile}; echo "Forwarding from 127.0.0.1:45555 -> 8080"; exec sleep 300 ;;
+  *" exec "*) echo "$$" >> ${execs}; echo bye ;;
   *" get "*) printf '%s' '${list}' ;;
   *) echo kind-jr2 ;;
 esac
@@ -266,29 +450,18 @@ esac
       { mode: 0o755 },
     );
     const bin = fileURLToPath(new URL("../bin/jr2.js", import.meta.url));
-    const child = spawn(process.execPath, [bin, "workspace", "forward", "ws-live", "8080", "-n", "inst"], {
+    const child = spawn(process.execPath, [bin, "workspace", "forward", "ws-live", "22", "--stdio", "-n", "inst"], {
       cwd: dir,
       env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     let out = "";
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     const exited = new Promise<number | null>((r) => child.on("exit", (code) => r(code)));
-    for (let i = 0; i < 200 && !out.includes("127.0.0.1:45555"); i++) await sleep(25);
-    assert.match(out, /127\.0\.0\.1:45555/);
-    const pid = Number((await readFile(pidFile, "utf8")).trim());
-    child.kill("SIGHUP");
-    assert.equal(await exited, 129, "the verb exits as SIGHUP would have ended it");
-    let alive = true;
-    for (let i = 0; i < 100 && alive; i++) {
-      try {
-        process.kill(pid, 0);
-        await sleep(20);
-      } catch {
-        alive = false;
-      }
-    }
-    assert.equal(alive, false, "the port-forward ended with the verb");
+    const code = await Promise.race([exited, sleep(10_000).then(() => "still running")]);
+    assert.equal(code, 0, "the verb ended with its connection");
+    assert.equal(out, "bye\n");
+    child.kill();
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

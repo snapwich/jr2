@@ -666,6 +666,14 @@ export class E2EWorld {
     return { child, output: () => ({ stdout, stderr }) };
   }
 
+  /** How another program runs this scenario's `jr2`, as `startCli` runs it: the argv before jr2's
+   * own words, and the env. For a program that starts `jr2` itself, such as ssh's ProxyCommand. */
+  cliCommand(): { argv: string[]; env: NodeJS.ProcessEnv } {
+    const env = { ...this.sealedEnv(), ...this.extraEnv };
+    if (this.dist) return { argv: ["jr2"], env: { ...env, PATH: `${this.dist.binDir}:${process.env.PATH ?? ""}` } };
+    return { argv: [process.execPath, BIN], env };
+  }
+
   /**
    * The ambient environment, with everything that STEERS jr2 taken out of it — the tier's isolation
    * unit is the scenario (ADR-0010), and an inherited variable makes the developer's shell a
