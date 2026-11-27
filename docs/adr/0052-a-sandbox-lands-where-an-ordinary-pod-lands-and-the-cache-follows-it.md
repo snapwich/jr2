@@ -34,10 +34,12 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   the nodes an ordinary pod lands on — the Orchestrator Deployment's own placement — and the Sandbox nodes, intersected
   with the supported set as before. The Instance Harness, the check pod of the provider preflight and the Custodian's
   DaemonSet use the same predicate too, because each Harness pod reaches the Instance's Custodian through the Custodian
-  pod on its own node ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). They do not use the
-  selection of jr2's Kata: the Instance Harness and the check pod run no Workspace code and are regular containers
-  (ADR-0085), so they can land on each node of the set, and the Custodian's DaemonSet has a pod on each node of the set,
-  so that each Harness pod finds one on its node.
+  pod on its own node ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). In the Kata case they also
+  use the selection of jr2's Kata, as a `nodeSelector` of their own: the Instance Harness and the check pod run no
+  Workspace code and stay regular containers (ADR-0085), but they are behind the Fence, and the Fence's probe runs on
+  jr2's RuntimeClass on each node of a Custodian pod. So each pod behind the Fence lands on a Sandbox node, which the
+  probe checked, and the Custodian's DaemonSet has a pod on each Sandbox node, so that each Harness pod finds one on its
+  node.
 - **The kernel that runs Workspace code must have Landlock on each Sandbox node.** In the node's-kernel case the cache
   agent probes Landlock when it starts, and on a node without it the agent is NotReady, with the reason; `jr2 up` reads
   the DaemonSet's pods. In the Kata case the Fence's probe pod reports the guest's Landlock (ADR-0085). `jr2 up` refuses
@@ -81,6 +83,10 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   CR already carries everything else the pod needs.
 - **Refuse `jr2 up` on an empty set**, the ADR-0051 stance for an unbound slot. Rejected: a slot is a static fact of the
   code; the node set is a fact of the cluster right now.
+- **In the Kata case, the Instance Harness, the check pod and the Custodian on each node of the set, with no selection
+  of jr2's Kata.** It lets the Instance Harness use a node with no KVM in a cluster that has both kinds. Rejected: a
+  node with no Kata cannot run the probe on jr2's RuntimeClass, so the Fence there needs a second probe, a regular pod,
+  and two kinds of probe for one Fence.
 - **Keep the DaemonSet on every node.** Rejected: a cache on a node no Sandbox reaches is a clone nobody reads, a probe
   that fails on a control-plane node's egress rules, and an affinity term the scheduler cannot honor.
 

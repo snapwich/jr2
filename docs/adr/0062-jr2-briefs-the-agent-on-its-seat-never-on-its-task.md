@@ -5,8 +5,8 @@ state's, ADR-0057). The repo that an Agent works in said nothing, although a rep
 coding agent that works in it. jr2 itself spoke only after a failure — the no-signal nudge — so an Agent had no way to
 learn facts only the mechanism knows. ADR-0057 opens with that failure: a weak model never learned its working
 directory, wrote outside the worktree and still called `finish`. ADR-0060 adds more such facts: `os.cpus()` reports the
-node, not the Sandbox's CPUs. ADR-0061 adds events: a kernel memory kill ends a conversation, and the next Agent
-inherits a Workspace whose processes are gone, with no way to know why.
+node, not the Sandbox's CPUs. ADR-0061 adds events: a kernel memory kill that ends the Harness container ends a
+conversation, and the next Agent inherits a Workspace whose processes are gone, with no way to know why.
 
 ## Decision
 
@@ -206,17 +206,17 @@ inherits a Workspace whose processes are gone, with no way to know why.
     sure the next Agent is not working blind.
 
 - **The Orchestrator is the only keeper of notices and Steering messages**: pending ones are plain data in the run's
-  persisted state (ADR-0007). It sees kernel kills and fresh conversations itself. A kernel kill (ADR-0061, layer 5) has
-  two paths, under one source, the Workspace and the time the Harness container ended. A Turn that the kill ended faults
-  on it, and the fault raises the notice with the Turn's Agent. A kill while no Turn runs faults nothing, so before each
-  admission into a Workspace the Agent actor also reads the container's last end from the Sandbox watch, which the
-  operator publishes: a last end `OOMKilled` raises the notice, which names no Turn. The ledger's `seen` makes the two
-  paths one notice. An actor whose own watch saw the restart reads the last end only when it re-admits the Turn after
-  the cut. When the Turn faults, the fault's notice names the Turn's Agent. A watch that has not listed yet says
-  nothing, and the next admission reads again: the last end stays until the container ends again. A nudge and a wake
-  take no kernel kill; it stays for the next Turn. The re-admission after a cut takes it, as it takes every notice in
-  scope that is not a guard kill. The Harness reports a guard kill (ADR-0061) on two paths, under one id that the
-  Harness gives the kill:
+  persisted state (ADR-0007). It sees kernel kills and fresh conversations itself. A kernel kill that ends the Harness
+  container (ADR-0061, layer 5) has two paths, under one source, the Workspace and the time the Harness container ended.
+  A Turn that the kill ended faults on it, and the fault raises the notice with the Turn's Agent. A kill while no Turn
+  runs faults nothing, so before each admission into a Workspace the Agent actor also reads the container's last end
+  from the Sandbox watch, which the operator publishes: a last end `OOMKilled` raises the notice, which names no Turn.
+  The ledger's `seen` makes the two paths one notice. An actor whose own watch saw the restart reads the last end only
+  when it re-admits the Turn after the cut. When the Turn faults, the fault's notice names the Turn's Agent. A watch
+  that has not listed yet says nothing, and the next admission reads again: the last end stays until the container ends
+  again. A nudge and a wake take no kernel kill; it stays for the next Turn. The re-admission after a cut takes it, as
+  it takes every notice in scope that is not a guard kill. The Harness reports a guard kill (ADR-0061) on two paths,
+  under one id that the Harness gives the kill:
   - **On a stream.** While a Submission runs, the kill is an event on that conversation's updates stream. The Agent
     actor reads a stream while it waits on the Submission. It stops when the Agent's state exits, before its abort
     reaches the Harness. So a stream does not always reach a reader: a kill in that window is on a stream that no one

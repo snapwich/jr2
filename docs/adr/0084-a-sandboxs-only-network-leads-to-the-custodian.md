@@ -318,28 +318,30 @@ and that holds when Workspace code is root in the Sandbox.
   part and the likely causes. Before it applies the Custodian, it reads the API: Multus's CustomResourceDefinition must
   exist, a Ready pod of jr2's Multus must run on each Sandbox node when jr2 installed Multus, and the dry runs of the
   guard must be denied (above). After the Custodian's pods are Ready, it runs a one-shot pod on slot 2 of the Instance's
-  range on each node of a Custodian pod: its address must be the slot's address, the Custodian's resolver must answer
-  it, a dial to the API Service's cluster address must get the Custodian's answer at once, and the node's address must
-  give no answer but the Custodian's. A pod with another address names the node, and says to look at the Multus pod of
-  that node and at the node's first CNI configuration: this is how jr2 sees that a Multus of another owner does not work
-  there. A CustomResourceDefinition with no Multus (one that an uninstall of Multus kept) reads as a Multus of another
-  owner. So, when jr2 took the cluster to have one, this refusal, and a rollout of the Custodian that fails (its pod
-  then has no uplink `net1`), say that the likely cause is a Multus that does not run, and what to look at. When no DNS
-  answer comes, an ARP answer from the uplink says that the bridge carries the frames and the node changes them (a
-  firewall hook on bridged VLAN frames), and no ARP answer says that the bridge or the Custodian pod does not carry
-  them. Then `jr2 up` also replaces that node's Custodian pod, so that the plugin puts its trunk on the bridge that the
-  node has now. When the SYN of the dial to the Service address gets no answer in 3 seconds, the node's NAT changed it,
-  so the node has no rule table: `jr2 up` names the node and that cause, and replaces the node's pod of
-  `jr2-fence-node`, which loads the table again at its start. A dial that a peer accepts and that stays silent, or that
-  fails in another way, is not that sign: `jr2 up` names it as a cause of its own and replaces no pod. The refusal says
-  each pod that `jr2 up` replaced. In the Kata case the probe pod runs on jr2's RuntimeClass, as a Sandbox does, so it
-  proves Kata, jr2's handler, Multus on a Kata pod and the Fence together on each node, and it reports the facts of the
-  guest that [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md) requires. The
-  probe pod has no privilege: no node network, no capability and no token. So it sees the effect of the VLAN state and
-  of the rule table, not the state; the version check of the `bridge` plugin covers what the effect does not show. The
-  Sandbox node set changes between converges, so the operator also does not count a Sandbox Ready until Multus reports
-  its attachment as the pod's default network: on a node where Multus did not act, the pod has the cluster's network,
-  and its exec probe passes there too.
+  range on each node of a Custodian pod, which are the Sandbox nodes
+  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)): its address must be the
+  slot's address, the Custodian's resolver must answer it, a dial to the API Service's cluster address must get the
+  Custodian's answer at once, and the node's address must give no answer but the Custodian's. A pod with another address
+  names the node, and says to look at the Multus pod of that node and at the node's first CNI configuration: this is how
+  jr2 sees that a Multus of another owner does not work there. A CustomResourceDefinition with no Multus (one that an
+  uninstall of Multus kept) reads as a Multus of another owner. So, when jr2 took the cluster to have one, this refusal,
+  and a rollout of the Custodian that fails (its pod then has no uplink `net1`), say that the likely cause is a Multus
+  that does not run, and what to look at. When no DNS answer comes, an ARP answer from the uplink says that the bridge
+  carries the frames and the node changes them (a firewall hook on bridged VLAN frames), and no ARP answer says that the
+  bridge or the Custodian pod does not carry them. Then `jr2 up` also replaces that node's Custodian pod, so that the
+  plugin puts its trunk on the bridge that the node has now. When the SYN of the dial to the Service address gets no
+  answer in 3 seconds, the node's NAT changed it, so the node has no rule table: `jr2 up` names the node and that cause,
+  and replaces the node's pod of `jr2-fence-node`, which loads the table again at its start. A dial that a peer accepts
+  and that stays silent, or that fails in another way, is not that sign: `jr2 up` names it as a cause of its own and
+  replaces no pod. The refusal says each pod that `jr2 up` replaced. In the Kata case the probe pod runs on jr2's
+  RuntimeClass, as a Sandbox does, so it proves Kata, jr2's handler, Multus on a Kata pod and the Fence together on each
+  node, and it reports the facts of the guest that
+  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md) requires. The probe pod
+  has no privilege: no node network, no capability and no token. So it sees the effect of the VLAN state and of the rule
+  table, not the state; the version check of the `bridge` plugin covers what the effect does not show. The Sandbox node
+  set changes between converges, so the operator also does not count a Sandbox Ready until Multus reports its attachment
+  as the pod's default network: on a node where Multus did not act, the pod has the cluster's network, and its exec
+  probe passes there too.
 - **One node setting is optional, and nothing checks it.** An `unreachable` route for the segment makes a dial from the
   node, or from a pod on the cluster's network, to a Sandbox's address fail at once, not after a timeout. The move guide
   gives it.

@@ -27,8 +27,11 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   RuntimeClass states that cost, measured with a margin, as its `overhead.podFixed`, so the scheduler places the pod by
   its Size plus the overhead, a ResourceQuota counts both, and jr2 code adds nothing. In the guest, the guest's kernel
   and agent use memory of the VM: jr2's handler raises Kata's `overhead_memory`, so that the VM gets that memory on top
-  of the Size and the Harness can reach its whole share. The Size stays what the Machine states; `jr2 up` prints the
-  overhead beside it in its capacity lines. A Sandbox on the node's kernel has no overhead.
+  of the Size and the Harness can reach its whole share. The guest's memory is memory of QEMU in the pod's cgroup on the
+  node, whose limit is the Size plus `overhead.podFixed`, so `overhead.podFixed` holds `overhead_memory` too, not only
+  the VM's own processes; else the node kills QEMU, and the whole Sandbox, when the guest uses its memory. The Size
+  stays what the Machine states; `jr2 up` prints the overhead beside it in its capacity lines. A Sandbox on the node's
+  kernel has no overhead.
 - **The CPU limit is enforced.** Nothing reads a CPU request (the cgroup shows `cpu.max = max`), while Node's
   `availableParallelism`, Go 1.25, Rust and cargo, the JVM, .NET and every Substrate runtime read the limit. Throttling
   is the accepted cost.
@@ -58,8 +61,8 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   stay charged to the pod, which crash-looped the restarted container in the lab. There is no `shm` field; a Machine
   that needs more raises its Size. In the Kata case
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) Kata 4.3.1 makes this
-  emptyDir a tmpfs in the guest with no size, so the `sizeLimit` does not hold there by itself; jr2's tests on Kata hold
-  the bound in the guest.
+  emptyDir a tmpfs in the guest with no size, so the `sizeLimit` does not hold there by itself. The bound holds in the
+  guest too: jr2 sets it there by its own means, and jr2's tests on Kata prove it.
 - **`/work` disk is a kit-fixed ephemeral-storage request of 10Gi on the Harness container, with no cap.** The request
   places the pod and ranks it last under node disk pressure; no `sizeLimit` and no limit, because passing one evicts the
   pod and loses `/work` (T12). Disk is not part of the Size: Substrate's template size is cpu and memory only.
@@ -117,8 +120,9 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   `/dev/shm` joins the Harness container's mounts.
 - ADR-0052 gains `sandbox.resources` beside `nodeSelector` and `tolerations`; its reserved named class stays placement
   only, so its `node:` name stays.
-- An OOM in the Harness container still kills the Harness with the Agent's processes (cgroup v2 group kill). Containing
-  it is ADR-0061.
+- On the node's kernel, an OOM in the Harness container still kills the Harness with the Agent's processes (cgroup v2
+  group kill). In a Kata guest no group kill is set, so the kernel can end one process
+  ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)). Containing it is ADR-0061.
 - A Workspace parked on a Gate holds its whole Size. That is the density problem R15 exists for.
 - On a move to Substrate, a Workspace with a User Container split needs a microVM pool: Substrate accepts per-container
   limits on microVM runtimes only, and gVisor refuses them.

@@ -188,9 +188,9 @@ claims read the model's first call off the Instance Harness's printed conversati
 pick is visible. Each trial reads only its own run's lines, by the Instance ID on each line, so these trials run
 `parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each trial
 deletes the Instance Harness pod, which would cut every other trial in flight there. `noticed` runs at most two: on a
-loaded host the kernel kills the container before the guard kills the hog, which voids the trial. A trial whose SETUP
-never happened (the claim measures a later Turn) is `void` and replaced, a bounded number of times; it is not a failure
-of the claim.
+loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
+guest it can kill the hog alone), which voids the trial. A trial whose SETUP never happened (the claim measures a later
+Turn) is `void` and replaced, a bounded number of times; it is not a failure of the claim.
 
 **What it is not.** Not a benchmark of the model, and not a gate in CI. A prompt in a claim workflow is fixed data:
 tuning it to pass would measure the prompt. The `ticket` run never asserts the diff, the commit message or the Turn

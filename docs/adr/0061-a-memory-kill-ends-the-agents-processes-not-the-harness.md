@@ -47,12 +47,12 @@ Layers, each a backstop for the one before:
 **In the Kata case the layers run in the guest**
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The Harness container's
 cgroup, its `memory.max` and the kernel that kills are the guest's, and the guard reads them as it does on a node. Two
-facts differ there, and jr2's tests on Kata hold each one. The guest's own kernel and agent use memory of the VM, so the
-VM gets that memory on top of the Size (ADR-0060), else the guest kills before the container reaches its limit, which
-the guard never sees. And Kata's agent sets no `memory.oom.group`, so a kernel kill in the guest can end one process and
-not the whole container: layer 3's mark then picks an Agent's process, and the Harness lives. The tests on Kata prove
-that the guard ends a process that passes the limit at the kit Size, that the Harness lives (its container does not
-restart), and what the Orchestrator reads after a kernel kill in the guest.
+facts differ there, and jr2's tests on Kata prove each one. The guest's own kernel and agent use memory of the VM, so
+the VM gets that memory on top of the Size (ADR-0060), else the guest kills before the container reaches its limit,
+which the guard never sees. And Kata's agent sets no `memory.oom.group`, so a kernel kill in the guest can end one
+process and not the whole container: layer 3's mark then picks an Agent's process, and the Harness lives. The tests on
+Kata prove that the guard ends a process that passes the limit at the kit Size, that the Harness lives (its container
+does not restart), and what the Orchestrator reads after a kernel kill in the guest.
 
 The guard kills the Agent's processes, never the Harness, so the Harness process does no work on the Agent's files whose
 memory grows with what a file holds. The `read` Working tool sends an image as its bytes: it decodes, resizes and

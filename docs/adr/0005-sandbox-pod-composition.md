@@ -212,9 +212,9 @@ jr2's code, and each process it starts in `/work` is confined from that Stand-in
   `kubeSandbox` supplies the images. The pod runs one container, plus `user` when the `workspace()` names one and
   `effector` when an Effect is placed there. Its one network is the Fence (ADR-0084): all that its containers send
   arrives at the Custodian, and the kubelet's probes of its containers are exec probes. In the Kata case the pod names
-  jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM, each of its emptyDirs, `/work` among them, is an ext4 block
-  device in the guest, the `fsGroup` below holds on it, and the `RuntimeDefault` seccomp profile of jr2's containers
-  holds in the guest.
+  jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM, each of its emptyDirs on disk, `/work` among them, is an ext4
+  block device in the guest (the memory-backed `/dev/shm` is a tmpfs there), the `fsGroup` below holds on it, and the
+  `RuntimeDefault` seccomp profile of jr2's containers holds in the guest.
 - Every container but the Sandbox Effector carries a limit from the Workspace's Size (ADR-0060): the User Container its
   split if stated, the Harness the rest. The Sandbox Effector carries no limit of its own: like a User Container with no
   split, it shares the pod's Size ceiling — the whole Size, as pod-level resources — with the containers beside it, and

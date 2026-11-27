@@ -155,6 +155,8 @@ The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a n
 - An empty line `imports = []` in `/etc/containerd/config.toml`. An empty list imports nothing.
 - The empty folder `/opt/kata`.
 - The empty folder `/etc/crio`, when the node had none before the install.
+- The empty folder `/run/lock`, when the node had none before the install. On a kind node, `/run` is in memory, so this
+  folder goes when the node restarts.
 - The kernel modules `vhost`, `vhost_net` and `vhost_vsock`. They stay loaded until the node restarts. A kind node uses
   the kernel of your computer, or of the virtual machine of Docker, so on kind they stay loaded in that kernel.
 

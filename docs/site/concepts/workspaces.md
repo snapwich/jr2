@@ -362,9 +362,9 @@ Sandbox is a pod of regular containers that share the kernel of the node. The
 [Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which, and `jr2 up` prints it at each
 converge. When the Sandboxes use the kernel of the node, that line is a warning.
 
-In a VM, `/work` and the other folders of the pod are disks of the VM, so a checkout is as fast as in a regular
-container. The VM costs memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a
-vsock listener on the node, which the Fence does not see. `jr2 up` prints each such listener that it finds.
+In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
+memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a vsock listener on the
+node, which the Fence does not see. `jr2 up` prints each such listener that it finds.
 
 ### The Sandbox Image
 

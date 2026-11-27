@@ -151,12 +151,14 @@ recover, finish — are exercised only one scripted tool call at a time.
   ID, which starts with the run id (ADR-0023), so a trial reads only its own run's lines of that one log, and the
   Menu-only trials run `parallel` at once, as the Sandbox claims, which read their pods, do. Two claims keep fewer in
   flight. `cut-pick` runs one trial at a time: each of its trials deletes the Instance Harness pod, which would cut the
-  Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer takes
-  the container before the guard takes the hog, and that trial is void. A claim whose setup the step must race (a Gate
-  answered while the model works, a mode moved while it composes) voids the trials whose setup lost the race; voids are
-  bounded, and a void past the bound counts against the floor and prints as a void in the failure list, never as a miss.
-  A trial whose own prompt, the one that carries its marker, is not in its kept conversation is void too: the follow
-  lost it, and the calls after another prompt are not the trial's, so they are never read as its miss or its pass.
+  Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer acts
+  before the guard takes the hog, and that trial is void. On the node's kernel it takes the container; in a Kata guest
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) it can take the hog
+  alone. A claim whose setup the step must race (a Gate answered while the model works, a mode moved while it composes)
+  voids the trials whose setup lost the race; voids are bounded, and a void past the bound counts against the floor and
+  prints as a void in the failure list, never as a miss. A trial whose own prompt, the one that carries its marker, is
+  not in its kept conversation is void too: the follow lost it, and the calls after another prompt are not the trial's,
+  so they are never read as its miss or its pass.
 - **Scenarios run `workers` at once, set per profile.** Each scenario has its own namespace, so scenarios are
   independent, as `@kind`'s are. The profile's `workers` is how many run at once: `just e2e-model` passes it to cucumber
   as `--parallel` when it is above 1. It is in the profile and not in `cucumber.json`, because its limits are the
@@ -443,8 +445,10 @@ recover, finish — are exercised only one scripted tool call at a time.
 
     Two more voids are new. In the first, the kill does not take the server. The guard's list (`GET /memory-kills`,
     91699c24) holds no new kill, or the port still answers after the hog. Then the exec fails, or the kernel's OOM
-    killer takes the hog before the guard does. In the second, the kernel kills the container, not the guard. A kernel
-    OOM kills the whole container, and the container's restart count goes up. The kubelet counts the restart 1 to 3 s
+    killer takes the hog before the guard does. In a Kata guest no group kill is set (ADR-0061), so a kernel OOM can end
+    the hog alone: the container does not restart, the guard's list holds no new kill, and the trial is this void. In
+    the second, the kernel kills the container, not the guard. On the node's kernel a kernel OOM kills the whole
+    container (cgroup v2 group kill), and the container's restart count goes up. The kubelet counts the restart 1 to 3 s
     after the kill. So the step reads the count right after the hog, and again after it reads the guard's list or that
     read throws. The guard's list is the backstop. A kernel kill leaves no new guard record, so when the rise does not
     show yet, the trial is the "no new kill" void. It is a void either way, never a miss. On main, a port that still

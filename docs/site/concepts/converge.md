@@ -100,9 +100,11 @@ the cluster, see [Architecture](architecture.md).
     has none. When each part was there, it prints one line. When a Machine has a Sandbox, it then installs Kata on each
     Sandbox node that has KVM and no Kata, from the kata-deploy manifest that the CLI ships, with jr2's handler. It
     prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a warning, each Sandbox
-    shares the kernel of its node. It names each node that it leaves out, and why. A node that has KVM where Kata cannot
-    run stops the converge, with the node, the cause and the fix. It also prints each vsock listener that it finds on a
-    Sandbox node, because a Sandbox on a kernel of its own can reach it.
+    shares the kernel of its node. When a Sandbox runs on a kernel of its own, it also names each live Sandbox that
+    still uses the kernel of its node, because it started before Kata was there. It names each node that it leaves out,
+    and why. A node that has KVM where Kata cannot run stops the converge, with the node, the cause and the fix. It also
+    prints each vsock listener that it finds on a Sandbox node, because a Sandbox on a kernel of its own can reach it.
+    When it cannot read the listeners of a node, it prints them as unknown for that node.
 11. It builds the Sandbox Images.
 12. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     Then it reads Multus from the cluster, and checks the admission policies with server-side dry runs, which make
