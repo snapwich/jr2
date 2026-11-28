@@ -145,6 +145,9 @@ e2e-kind-nokvm-down:
 # every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). Two at once ask 2.9, which
 # fits and leaves about 50m; the release job passes 2. Measured on a kind node capped at 4 allocatable cpu: 4 workers fail 34
 # of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered for a runner.
+# On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks 1.7 cpu and two
+# at once ask 3.4: with the system pods' 1,060m, more than the 4 cpu of a 4-vCPU runner. The numbers above are for regular
+# containers; how CI runs the tier on Kata is not decided yet.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
 # own `--shard`. The release job runs the tier as four shards on four runners, each with its own

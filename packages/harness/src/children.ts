@@ -9,11 +9,12 @@
 //   /opt/jr2/bin/effector confine <rules> -- /opt/jr2/bin/effector spawner
 //
 // The rules are `confine.ForHarness`'s, which `effector harness-rules --deny /run/jr2 --read
-// /run/jr2/output` writes once at start: every right on every path except `/run/jr2`, and read alone
-// in `/run/jr2/output` (and in `/run/jr2/user-context`, when the pod mounts the image user's context
-// there, ADR-0062). That folder holds the control Stand-in, each held secret's Stand-in and the
-// Harness's conversations; its `output` folder holds the whole output of a long `bash` call, which
-// the model reads (`OUTPUT_DIR`). A confined process cannot ptrace one outside its domain, so
+// /run/jr2/harness/output` writes once at start: every right on every path except `/run/jr2`, and
+// read alone in `/run/jr2/harness/output` (and in `/run/jr2/user-context`, when the pod mounts the
+// image user's context there, ADR-0062). `/run/jr2` holds the control Stand-in and each held
+// secret's Stand-in, and its Harness folder `/run/jr2/harness` holds the Harness's conversations,
+// the socket of a person's shell, and, in its folder `output`, the whole output of a long `bash`
+// call, which the model reads (`OUTPUT_DIR`). A confined process cannot ptrace one outside its domain, so
 // `/proc/<harness>/environ` and `/mem` stay closed.
 //
 // The domain's env is the env that the container STARTED with — the image's `ENV`, `harness.env`,

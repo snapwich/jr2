@@ -273,6 +273,8 @@ export class E2EWorld {
   takeoverSeen?: string;
   /** @kind: the Sandbox pod whose Effector's port the takeover holds. That pod is never Ready again. */
   takeoverPod?: string;
+  /** @kvm: the Harness container's memory.events oom_kill before the spike that the guard does not read (ADR-0061). */
+  oomKillBefore?: number;
   /** The `m-…` segment a `called` run sends, which the echo counts (ADR-0068's one-send proof). */
   marker?: string;
   /** The unbound echo's url, as a pod reaches it. */

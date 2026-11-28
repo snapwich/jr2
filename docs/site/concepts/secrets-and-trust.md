@@ -351,10 +351,11 @@ kept copy with `GET /runs/:runId/conversations`.
 - The Orchestrator can make and change a Secret, but it cannot get or list one.
 - The Custodian uses a changed value of a Held secret while the pods run. No Harness pod restarts for it.
 - jr2 needs Landlock ABI 3 or later in the kernel that runs the code of each Sandbox. When the Sandbox runs on a kernel
-  of its own, the kernel of its VM has it, and the check of the Fence on each node shows it. Else the kernel of each
-  Sandbox node needs it: Linux 6.2 or later, or a kernel with a backport, with `landlock` in its list of security
-  modules. `jr2 up` refuses to converge while a Sandbox node has no Landlock, or only ABI 1 or 2. On a node without it,
-  a Harness or a Sandbox Effector does not start, and the provision of the Sandbox fails.
+  of its own, the kernel of its VM has it: at each converge, `jr2 up` runs a short pod on jr2's RuntimeClass on each
+  Sandbox node, reads the kernel of the VM, and refuses a node where that kernel has no Landlock, or only ABI 1 or 2.
+  Else the kernel of each Sandbox node needs it: Linux 6.2 or later, or a kernel with a backport, with `landlock` in its
+  list of security modules. `jr2 up` refuses to converge while a Sandbox node has no Landlock, or only ABI 1 or 2. On a
+  node without it, a Harness or a Sandbox Effector does not start, and the provision of the Sandbox fails.
 - A name in `harness.env`, or a key that `harness.envFrom` loads, cannot start with `JR2_`.
 - In each Sandbox, `SSL_CERT_FILE` and the other trust variables replace the trust store of the image. They hold the
   public roots, `harness.caBundle` and the CA of the Sandbox. Thus a private CA goes in

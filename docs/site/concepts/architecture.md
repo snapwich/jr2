@@ -236,8 +236,9 @@ The Repo cache keeps one bare clone of each Repo on each node that needs it. It 
 namespace of the Instance. It has one pod on each [Sandbox node](../reference/glossary.md#sandbox-node). `jr2 up`
 converges it when a Machine of the Instance uses a Sandbox. When each Sandbox uses the kernel of its node, each pod also
 checks that this kernel has Landlock. On a node without Landlock, the pod is not ready, and `jr2 up` names that node and
-refuses to converge. When a Sandbox runs on a kernel of its own, the check of the Fence on each node finds Landlock in
-the kernel of the Sandbox.
+refuses to converge. When a Sandbox runs on a kernel of its own, `jr2 up` runs a short pod on jr2's RuntimeClass on each
+Sandbox node at each converge. That pod reads the kernel of the VM, and `jr2 up` refuses a node whose VM has Landlock
+below ABI 3, a seccomp mode other than 2, or a folder that is not a block device.
 
 The operator mounts the cache of each Repo into a Sandbox, read-only, at `/repos`. The source of the mount on the node
 is a read-only view of the folder of the Instance, so code in the Sandbox cannot make it writable, also as root in a VM.

@@ -972,9 +972,9 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0061, ADR-0085. The Harness container's cgroup and the kernel that kills are the guest's. The VM is sized from
     the Size and jr2's handler's `overhead_memory`, so a process of the Agent that passes the Harness's limit is ended
     by the guard, not by the guest's OOM killer: the bash call says so, the Harness container does not restart, and
-    the run goes on. In the guest the `sizeLimit` of the Harness container's `/dev/shm` does not hold: Kata 4.3.1 binds
-    it to the guest's own `/dev/shm`, a tmpfs of about half the guest's memory, so a write there ends with ENOSPC at
-    that size, a tool error, and the Harness lives. At the kit Size, 2Gi and 1 cpu (the `hogged` workflow).
+    the run goes on. In the guest the `sizeLimit` of the Harness container's `/dev/shm` does not hold: the mount is a
+    tmpfs in the guest with no size of its own, full at about half the guest's memory, so a write there ends with
+    ENOSPC at that size, a tool error, and the Harness lives. At the kit Size, 2Gi and 1 cpu (the `hogged` workflow).
 
     Scenario: a hog in the Agent's bash is ended by the guard, and the next call and the run go on
       Given the kind instance is serving
@@ -986,6 +986,26 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then a full /dev/shm in the guest is ENOSPC, and the Harness lives
       When a later bash call of the Agent prints "after-the-hog"
       Then the Agent's bash printed "after-the-hog"
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @kvm
+  Rule: in a Sandbox on a kernel of its own a kernel memory kill ends one process of the Agent, and the Harness lives
+    ADR-0061, ADR-0085. Kata's agent sets no `memory.oom.group` in the guest, so when the guest's kernel kills for the
+    Harness container's limit, it ends one process: the one with the highest mark, an Agent's process (layer 3), not
+    the container. The spike here holds about half of its memory in page tables, which the guard does not read (it
+    reads anon + shmem), so the guard cannot act first and the kernel must. The bash call gets only the exit code 137,
+    not the guard's text; the Harness container does not restart, so the Sandbox publishes no last end `OOMKilled`;
+    and the run goes on. At the kit Size (the `hogged` workflow).
+
+    Scenario: a spike that the guard cannot see is ended by the guest's kernel, and the Harness lives
+      Given the kind instance is serving
+      When I start the "hogged" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Agent's bash passes its limit with memory that the guard does not read
+      Then the guest's kernel ended the one process, and the Harness lives
+      When a later bash call of the Agent prints "after-the-kernel-kill"
+      Then the Agent's bash printed "after-the-kernel-kill"
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
 

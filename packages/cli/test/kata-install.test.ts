@@ -17,6 +17,7 @@ import {
   kataTrialPod,
   kataGapOf,
   kataGuestOverheadBytes,
+  kataRefusal,
   installKata,
   kataImageRef,
   kataManifest,
@@ -518,6 +519,53 @@ test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock 
     /virtiofs from none, not a block device.*block-plain/,
   );
   assert.match(kataGapOf("a", ended("no line"), "6.6.87")!.why, /no result/);
+  // A VM that runs and lacks a fact of the guest is a gap of the guest; a pod that never ran in a VM is a trial gap.
+  for (const g of [{ seccomp: "0" }, { landlock: 2 }, { emptyDirFs: "virtiofs", emptyDirSource: "none" }]) {
+    assert.equal(kataGapOf("a", ended(read(g)), "6.6.87")!.cause, "guest");
+  }
+  assert.equal(kataGapOf("a", ended(read({ kernel: "6.6.87" })), "6.6.87")!.cause, undefined);
+  assert.equal(kataGapOf("a", ended("no line"), "6.6.87")!.cause, undefined);
+});
+
+test("a gap of the guest gets the fix of the handler or the guest kernel, not the kind config, also on a kind node", () => {
+  const guest = kataGapOf(
+    "a",
+    {
+      pod: {
+        status: {
+          phase: "Succeeded",
+          containerStatuses: [
+            {
+              state: {
+                terminated: {
+                  message:
+                    "jr2.kata-trial " +
+                    JSON.stringify({
+                      kernel: "6.18.56",
+                      seccomp: "2",
+                      landlock: 2,
+                      emptyDirFs: "ext4",
+                      emptyDirSource: "/dev/sda",
+                    }),
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+    "6.6.87",
+  )!;
+  const msg = kataRefusal([guest], new Set(["a"])).message;
+  assert.match(msg, /^kata: a Sandbox node runs jr2's Kata, and its guest lacks what a Sandbox needs/);
+  assert.match(msg, /  a: the guest kernel 6\.18\.56 .*Landlock ABI 2/);
+  assert.match(msg, /Landlock ABI 3 or later/);
+  assert.match(msg, /emptydir_mode = "block-plain"/);
+  assert.match(msg, /sandbox\.nodeSelector or a taint/);
+  assert.doesNotMatch(msg, /kind config file/);
+  // A trial gap on a kind node keeps the kind fix.
+  const trial = kataRefusal([{ node: "a", why: "cannot start" }], new Set(["a"])).message;
+  assert.match(trial, /kind config file/);
 });
 
 test("the trial pod reads its guest with /manager guest-read, on jr2's RuntimeClass, with an emptyDir", () => {

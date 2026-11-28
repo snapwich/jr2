@@ -1,7 +1,10 @@
 // The memory guard (ADR-0061, layer 4): the Harness guards its own cgroup, so a memory spike
-// ends the Agent's processes and not the Harness. On cgroup v2 the kubelet sets
-// `memory.oom.group`, and a kernel OOM in the Harness container kills the whole container — the
-// Harness and its conversation with it. The guard gets there first: from the Harness's start it
+// ends the Agent's processes and not the Harness. On the node's kernel, cgroup v2 and the kubelet
+// set `memory.oom.group`, and a kernel OOM in the Harness container kills the whole container —
+// the Harness and its conversation with it. In the Kata case (ADR-0085) the cgroup is the guest's,
+// and Kata's agent sets no `memory.oom.group`: a kernel OOM there ends one process, the one with
+// the highest mark (layer 3, an Agent's process), the Harness lives, and nothing but that
+// process's exit code tells anyone. The guard gets there first: from the Harness's start it
 // reads anon + shmem from `memory.stat` against `memory.max` every few milliseconds — with or
 // without a `bash` call running, since the Agent's processes include a dev server left from an
 // earlier call and a human's exec session — and near the limit it kills every process in the
@@ -11,8 +14,9 @@
 // conversation, so the Agent can retry smaller.
 //
 // Never `memory.current`: it counts reclaimable page cache, and a `cargo build` would read as near
-// the limit with nothing to kill. Best-effort and said so: a fast enough spike beats any poll, and
-// the kernel's group kill stays the last backstop (layer 5). The planned successor is a child
+// the limit with nothing to kill. Best-effort and said so: a fast enough spike, or memory that
+// anon + shmem does not show (page tables), beats any poll, and the kernel's kill stays the last
+// backstop (layer 5): of the whole container on the node's kernel, of one process in a Kata guest. The planned successor is a child
 // cgroup for the Agent's processes (KEP-5474), which replaces this polling.
 //
 // The decision (`MemoryGuard`) takes its reads and its effects injected; the process side

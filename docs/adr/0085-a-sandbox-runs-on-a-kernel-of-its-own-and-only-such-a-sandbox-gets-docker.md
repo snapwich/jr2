@@ -94,8 +94,10 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   held in memory) the guest touched all of its memory, and the pod's cgroup held 489 MiB above the Size, apart from the
   page cache of its disks on the node, which the node can take back; jr2's RuntimeClass states that and 20 %, rounded
   up: 640 MiB, and 250m of CPU. A smaller value lets the node kill QEMU, and with it the whole Sandbox, when the guest
-  uses its memory. The scheduler and a ResourceQuota count it with no code of jr2's, and `jr2 up` adds it in its
-  capacity lines.
+  uses its memory. The value is measured on x86-64 with no Docker work in the Sandbox, and it leaves about 150 MiB above
+  what the guest and the VM's own processes held in that Turn. It is not measured with Docker work, which grows
+  virtiofsd (257 MiB in an earlier measure), or on arm64. The scheduler and a ResourceQuota count it with no code of
+  jr2's, and `jr2 up` adds it in its capacity lines.
 - **The Fence's probe pod runs on jr2's RuntimeClass in the Kata case.** The probe runs on each node of a Custodian pod,
   and in the Kata case these are the Sandbox nodes, each with jr2's Kata (above). On each Sandbox node it proves,
   together, Kata, jr2's handler, Multus on a Kata pod and the Fence (ADR-0084), for a pod in a VM as a Sandbox is. The
@@ -251,8 +253,8 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
 - **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,
   0.081 % of the node's disk, for one almost empty volume in a measured run on kind. The guest writes it in the first 3
   to 12 minutes after the pod starts (measured twice), so each such volume also adds that much writing to the node's
-  disk. Kata has no option to bound it. A Sandbox with two such volumes costs about 1.7 GB on a disk of 1 TB, and one
-  with four (a fallback seat and a Sandbox Effector) about 3.3 GB.
+  disk. Kata has no option to bound it. A Sandbox with two such volumes costs about 1.6 GiB on a disk of 1 TB, and one
+  with four (a fallback seat and a Sandbox Effector) about 3.3 GiB.
 - **Small writes on `/work` are slower in the guest.** In the `@kind` tier's Worktree load (four and eight coders for 90
   s), a `git commit` took 380 to 405 ms at the median on Kata, against 75 to 88 ms as regular containers, and the coders
   made about half as many commits. A checkout on virtio-fs would be slower still (above).

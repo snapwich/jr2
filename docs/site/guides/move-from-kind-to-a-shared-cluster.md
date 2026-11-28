@@ -39,13 +39,14 @@ below explains one field. Set only the fields that your cluster needs.
   [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes). With no KVM on any Sandbox node, each Sandbox shares the
   kernel of its node, and `jr2 up` prints a warning at each converge.
 - Landlock ABI 3 or later in the kernel that runs the code of each Sandbox. When the Sandbox runs on a kernel of its
-  own, the kernel of its VM has it, and the check of the Fence on each node shows it. Else the kernel of each Sandbox
-  node needs it: Linux 6.2 or later, with `landlock` in its list of security modules. A distribution kernel can have it
-  at an older version: the check, not the version, decides. The Harness confines each program of an Agent with it. Then
-  the Repo cache agent on each Sandbox node checks it, and `jr2 up` refuses to converge while a Sandbox node has no
-  Landlock. It names each such node. To keep a node out, use `sandbox.nodeSelector` or a taint (see
-  [Choose the Sandbox nodes](#choose-the-sandbox-nodes)). A node that joins later and has no Landlock gets no working
-  Sandbox: its Harness does not start.
+  own, the kernel of its VM has it: at each converge, `jr2 up` runs a short pod on jr2's RuntimeClass on each Sandbox
+  node, reads the kernel of the VM, and refuses a node where that kernel has no Landlock, or only ABI 1 or 2. Else the
+  kernel of each Sandbox node needs it: Linux 6.2 or later, with `landlock` in its list of security modules. A
+  distribution kernel can have it at an older version: the check, not the version, decides. The Harness confines each
+  program of an Agent with it. Then the Repo cache agent on each Sandbox node checks it, and `jr2 up` refuses to
+  converge while a Sandbox node has no Landlock. It names each such node. To keep a node out, use `sandbox.nodeSelector`
+  or a taint (see [Choose the Sandbox nodes](#choose-the-sandbox-nodes)). A node that joins later and has no Landlock
+  gets no working Sandbox: its Harness does not start.
 - The three prerequisites of the [Fence](../reference/glossary.md#fence): two admission policies of jr2, Multus, and the
   DaemonSet of jr2 that loads a rule table into each node and puts the CNI plugins `bridge`, `static` and `tuning`
   there. `jr2 up` installs each one that the cluster lacks, after it asks. See

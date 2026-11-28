@@ -128,6 +128,9 @@ class FakeCluster implements KubeAdmin {
     return this.ctx;
   }
   async getJson<T = KubeObject>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
+    if (opts.kind === "runtimeclass") {
+      return this.runtimeClasses.find((c) => c.metadata?.name === opts.name) as T | undefined;
+    }
     return this.objects.get(`${opts.namespace ?? ""}/${opts.kind.toLowerCase()}/${opts.name}`) as T | undefined;
   }
   /** The names of the objects applied server-side (ADR-0059's trust bundles). */
@@ -214,6 +217,7 @@ class FakeCluster implements KubeAdmin {
     {
       metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: KATA_VERSION } },
       handler: KATA_RUNTIME_CLASS,
+      overhead: { podFixed: { memory: "640Mi", cpu: "250m" } },
     },
   ];
   /** The live Sandbox pods of the namespace, as `jr2 up` reads them for the Isolation case. */
@@ -5787,6 +5791,21 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   const unknown = mkWorld(root); // the default fake node reports no allocatable
   assert.equal(await up(["--yes"], unknown.io), 0);
   assert.doesNotMatch(unknown.err.join("\n"), /has the allocatable/);
+
+  // The overhead is the live RuntimeClass's, not the shipped manifest's: a Kata of another owner states its own.
+  const theirs = mkWorld(root);
+  theirs.kube.runtimeClasses[0]!.overhead = { podFixed: { memory: "2Gi", cpu: "1" } };
+  theirs.kube.nodes = [
+    {
+      metadata: { name: "fits-ours" },
+      status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "65Gi", cpu: "3" } },
+    },
+  ];
+  assert.equal(await up(["--yes"], theirs.io), 0);
+  assert.match(
+    theirs.err.join("\n"),
+    /no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2, and the VM's memory 2Gi and cpu 1 on top/,
+  );
 });
 
 test("`jr2 up` creates the two PriorityClasses before the operator, and none for a key the Instance names", async () => {

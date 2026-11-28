@@ -110,10 +110,12 @@ loudly narrated, safe to re-run:
   whose read fails prints as unknown, never as none. It refuses a node with KVM where Kata cannot run, or whose
   `/dev/shm` cannot hold one Sandbox's VM, with the node, the cause and the fix, and a Kata of another owner that has no
   handler of jr2's, with the values that the owner of that Kata adds. It asks again, and installs again, on a node of
-  jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, the Fence's probe pod runs on jr2's
-  RuntimeClass and refuses a node whose guest does not give what ADR-0085 requires. `jr2 down --all` removes the Kata
-  that jr2 installed, and never a Kata of another owner; the empty `imports = []` line in containerd's configuration,
-  the empty `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the empty `/run/kata` and
+  jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, at each converge, the trial pod on jr2's
+  RuntimeClass reads the guest on each node of jr2's Kata, and `up` refuses a node whose guest has Landlock below ABI 3,
+  a seccomp mode other than 2, or an emptyDir that is not a block device (ADR-0085); the Fence's probe pod also runs on
+  jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM. `jr2 down --all` removes the Kata that jr2
+  installed, and never a Kata of another owner; the empty `imports = []` line in containerd's configuration, the empty
+  `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the empty `/run/kata` and
   `/run/kata-containers`, and the loaded modules stay. For each Instance, `up` also lists the privileged init container
   of the cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the
   first-contact confirmation.

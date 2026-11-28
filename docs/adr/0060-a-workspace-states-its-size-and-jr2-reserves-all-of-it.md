@@ -62,11 +62,12 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   SIGBUS — a tool error, never an OOM (lab). The Harness clears it at start: shm files outlive a container restart and
   stay charged to the pod, which crash-looped the restarted container in the lab. There is no `shm` field; a Machine
   that needs more raises its Size. In the Kata case
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) Kata 4.3.1 binds a
-  mount at `/dev/shm` to the guest's own `/dev/shm`, a tmpfs of about half the guest's memory, so the `sizeLimit` does
-  not hold there, and no container of the pod can set a size with no privilege. A full shm there is still ENOSPC, a tool
-  error, at that size: measured at the kit Size, 1.15 GiB, more than half of the Harness's share. Its memory still
-  counts in the Harness's share, so when the shm and the Harness's other memory pass the limit, the guard
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) the mount at
+  `/dev/shm` is a tmpfs in the guest with no size of its own: Kata 4.3.1 does not apply the `sizeLimit`, so the tmpfs is
+  full at about half the guest's memory, the default of a tmpfs. The `sizeLimit` does not hold there, and no container
+  of the pod can set a size with no privilege. A full shm there is still ENOSPC, a tool error, at that size: measured at
+  the kit Size, 1.15 GiB, more than half of the Harness's share. Its memory still counts in the Harness's share, so when
+  the shm and the Harness's other memory pass the limit, the guard
   ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)) ends the Agent's processes and clears
   `/dev/shm`, as on a node. A program that needs ENOSPC at a quarter of the share does not get it there.
 - **`/work` disk is a kit-fixed ephemeral-storage request of 10Gi on the Harness container, with no cap.** The request

@@ -816,7 +816,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
     // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
     // In the Kata case each Sandbox pod also holds its VM's overhead on the node (ADR-0085, ADR-0064).
-    const fixed = isolation?.case === "kata" && kata !== undefined ? kataPodOverhead(kata) : {};
+    const fixed = isolation?.case === "kata" ? await kataPodOverhead(kube, ctx) : {};
     const overhead = {
       memoryBytes: fixed.memory !== undefined ? memoryBytes(fixed.memory) : 0,
       cpuMillis: fixed.cpu !== undefined ? cpuMillis(fixed.cpu) : 0,

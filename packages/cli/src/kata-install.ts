@@ -107,17 +107,20 @@ export function kataGuestOverheadBytes(m: KataManifest): number {
   return 0;
 }
 
-/** The `overhead.podFixed` of jr2's RuntimeClass in the manifest (ADR-0085): what each Sandbox pod on it holds on
- * its node on top of its Size, as the scheduler counts it. */
-export function kataPodOverhead(m: KataManifest): { memory?: string; cpu?: string } {
-  for (const o of m.install) {
-    const rc = o as { kind?: string; metadata?: { name?: string }; overhead?: { podFixed?: Record<string, string> } };
-    if (rc.kind === "RuntimeClass" && rc.metadata?.name === KATA_RUNTIME_CLASS) {
-      const fixed = rc.overhead?.podFixed ?? {};
-      return { ...(fixed.memory ? { memory: fixed.memory } : {}), ...(fixed.cpu ? { cpu: fixed.cpu } : {}) };
-    }
-  }
-  return {};
+/** The `overhead.podFixed` of the cluster's RuntimeClass `kata-jr2` (ADR-0085): what each Sandbox pod on it holds on
+ * its node on top of its Size, as the scheduler counts it. It reads the live object, not the shipped manifest, because
+ * a Kata of another owner states its own overhead. No RuntimeClass, or none on it, gives {}. */
+export async function kataPodOverhead(
+  kube: Pick<KubeAdmin, "getJson">,
+  opts: { context?: string } = {},
+): Promise<{ memory?: string; cpu?: string }> {
+  const rc = await kube.getJson<RuntimeClassObject>({
+    kind: "runtimeclass",
+    name: KATA_RUNTIME_CLASS,
+    ...ctxOf(opts.context),
+  });
+  const fixed = rc?.overhead?.podFixed ?? {};
+  return { ...(fixed.memory ? { memory: fixed.memory } : {}), ...(fixed.cpu ? { cpu: fixed.cpu } : {}) };
 }
 
 /** The shipped kata-deploy manifest. */
@@ -858,10 +861,12 @@ const pollOpts = (o: { pollMs?: number; now?: () => number }) => ({
 
 // ---- the trial of jr2's Kata -------------------------------------------------------------------------
 
-/** A Sandbox node that jr2's Kata cannot serve, and why. `cause`: the trial pod failed (`trial`, the default); the
- * node's /dev/shm cannot hold one VM (`shm`); the node has Kata and no KVM (`no-kvm`); the node has the label of a
- * Kata of another owner, and its containerd lists no handler `kata-jr2` (`no-handler`). */
-export type KataGap = { node: string; why: string; cause?: "trial" | "shm" | "no-kvm" | "no-handler" };
+/** A Sandbox node that jr2's Kata cannot serve, and why. `cause`: the trial pod did not start, gave no result, or ran
+ * on the node's kernel (`trial`, the default); the trial pod ran in a VM whose guest lacks a fact that a Sandbox needs:
+ * the seccomp mode 2, Landlock ABI 3 or later, or an emptyDir on a block device (`guest`); the node's /dev/shm cannot
+ * hold one VM (`shm`); the node has Kata and no KVM (`no-kvm`); the node has the label of a Kata of another owner, and
+ * its containerd lists no handler `kata-jr2` (`no-handler`). */
+export type KataGap = { node: string; why: string; cause?: "trial" | "guest" | "shm" | "no-kvm" | "no-handler" };
 
 const MIB = 2 ** 20;
 const mib = (bytes: number): string =>
@@ -881,6 +886,20 @@ function kataFix(kind: boolean): string {
         `${KATA_RUNTIME_CLASS}; elsewhere, remove the label with kubectl label node <node> ${KATA_NODE_LABEL}-, and ` +
         "jr2 up asks to install there again); or a kernel without the vhost_vsock module. Fix the node, or keep it " +
         "out of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.";
+}
+
+/** The fix of a node where jr2's Kata runs a VM, and the guest lacks a fact that a Sandbox needs. The node's own
+ * settings do not cause it, so the fix is the same on kind: the handler's configuration, or the guest kernel. */
+function guestFix(): string {
+  return (
+    "The VM runs, so the node's KVM and the kind node's settings are not the cause. The guest kernel and the " +
+    `configuration of the handler ${KATA_RUNTIME_CLASS} decide these facts. With a Kata of another owner, its owner ` +
+    'sets disable_guest_seccomp = false under [runtime] and emptydir_mode = "block-plain" in the drop-in of that ' +
+    "handler, or uses a Kata release whose guest kernel has Landlock ABI 3 or later. With the Kata that jr2 " +
+    "installed, a file of the handler on the node changed: remove the label with kubectl label node <node> " +
+    `${KATA_NODE_LABEL}-, and jr2 up asks to install there again. Or keep the node out of the Sandbox nodes with ` +
+    "sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again."
+  );
 }
 
 /** The fix of a node whose /dev/shm cannot hold a VM. */
@@ -916,6 +935,12 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
     "trial",
     (n) => `kata: ${nodes(n, "has", "have")} KVM, and jr2's Kata cannot run a pod there (ADR-0085):`,
     kataFix,
+  );
+  part(
+    "guest",
+    (n) =>
+      `kata: ${nodes(n, "runs", "run")} jr2's Kata, and its guest lacks what a Sandbox needs (ADR-0085, ADR-0077):`,
+    guestFix,
   );
   part(
     "shm",
@@ -973,6 +998,7 @@ export function kataGapOf(
   if (g.seccomp !== "2") {
     return {
       node,
+      cause: "guest",
       why:
         `${on} has the seccomp mode ${g.seccomp || "unknown"}, not 2: the ` +
         "handler does not apply the pod's seccomp profile in the guest (disable_guest_seccomp = false under " +
@@ -982,6 +1008,7 @@ export function kataGapOf(
   if ((g.landlock ?? 0) < MIN_LANDLOCK_ABI) {
     return {
       node,
+      cause: "guest",
       why:
         `the guest kernel ${g.kernel} of ${on} cannot confine Workspace code: ${g.landlockWhy ?? `Landlock ABI ${g.landlock ?? 0}`} ` +
         `(jr2 needs Landlock ABI ${MIN_LANDLOCK_ABI} or later, ADR-0077)`,
@@ -990,6 +1017,7 @@ export function kataGapOf(
   if (g.emptyDirFs === undefined || g.emptyDirFs === "virtiofs" || !(g.emptyDirSource ?? "").startsWith("/dev/")) {
     return {
       node,
+      cause: "guest",
       why:
         `an emptyDir of ${on} is ${g.emptyDirFs ?? "not mounted"} from ${g.emptyDirSource ?? "nothing"}, not a block ` +
         'device of the guest: the handler does not set emptydir_mode = "block-plain" (ADR-0085)',

@@ -635,7 +635,9 @@ export function sandboxCr(input: SandboxCrInput) {
       // `/dev/shm` (ADR-0060): the operator mounts a memory-backed emptyDir there, in the Harness
       // container only, with this `sizeLimit` — a quarter of the Harness share, minimum 64Mi.
       // Charged inside the Harness container's limit, so it reserves nothing extra; full, it is
-      // ENOSPC or SIGBUS — a tool error, never a memory kill.
+      // ENOSPC or SIGBUS — a tool error, never a memory kill. In the Kata case (ADR-0085) the
+      // `sizeLimit` does not hold: the mount is a tmpfs in the guest with no size of its own, full
+      // at about half the guest's memory, and still charged inside the Harness container's limit.
       shmSize: split.shmSizeLimit,
       // The work group (ADR-0005), the ownership half of cross-uid sharing on `/work`.
       // Kubernetes grants it as a supplemental group to every container, and puts a setgid

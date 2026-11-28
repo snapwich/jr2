@@ -130,6 +130,11 @@ memory limit (OOMKilled, limit <memory>): the Workspace's processes passed the H
 Each conversation that was in the Workspace at the kill gets a notice of it one time, and so does the next Turn of the
 Agent whose Turn the kill cut. When you see either text again and again, state a larger Size.
 
+When the Sandbox runs on a kernel of its own, the kernel stops one process of the Agent, not the container. The Turn
+does not fault, and jr2 gives no notice. The Agent's `bash` call reads only what its shell says of that process: a line
+with `Killed`, and the exit code 137 (`Command exited with code 137` when it was the last command of the call). A
+process that no `bash` call waits for, such as a dev server, stops and no one is told.
+
 ## Rules
 
 - `workspace()`, `customize()` and the config refuse a key other than `limits`, where you write it. `<where>` is
