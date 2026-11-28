@@ -100,25 +100,28 @@ loudly narrated, safe to re-run:
   that jr2 has not recorded as a node with no KVM. It lists each part (in the namespace `kube-system` the dispatcher Job
   with its objects and the node Jobs, `/opt/kata`, the line and the drop-in in containerd's configuration, the files in
   `/etc/modules-load.d` and the kernel modules that the install loads, an empty `/etc/crio` and `/run/lock` on a node
-  that has none, the lock file in `/run/lock`, the empty `/run/kata` and `/run/kata-containers` that Kata's runtime
-  makes, the node labels and annotation, the RuntimeClass, the cluster RBAC, and a Role and a RoleBinding in the
-  namespace `default`) and says that the install restarts containerd on each such node. It asks under the first-contact
-  confirmation; a converge that finds each part asks nothing and writes one line. In the node's-kernel case it prints a
-  warning at each converge, which says that the Sandboxes share the node's kernel; in the Kata case it names each live
-  Sandbox that still runs on the node's kernel. At each converge it prints the vsock listeners of each Sandbox node's
-  network namespace, with the node and the port, and says that those of the other network namespaces are unknown; a node
-  whose read fails prints as unknown, never as none. It refuses a node with KVM where Kata cannot run, or whose
-  `/dev/shm` cannot hold one Sandbox's VM, with the node, the cause and the fix, and a Kata of another owner that has no
-  handler of jr2's, with the values that the owner of that Kata adds. It asks again, and installs again, on a node of
-  jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, at each converge, the trial pod on jr2's
-  RuntimeClass reads the guest on each node of jr2's Kata, and `up` refuses a node whose guest has Landlock below ABI 3,
-  a seccomp mode other than 2, or an emptyDir that is not a block device (ADR-0085); the Fence's probe pod also runs on
-  jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM. `jr2 down --all` removes the Kata that jr2
-  installed, and never a Kata of another owner; the empty `imports = []` line in containerd's configuration, the empty
-  `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the empty `/run/kata` and
-  `/run/kata-containers`, and the loaded modules stay. For each Instance, `up` also lists the privileged init container
-  of the cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the
-  first-contact confirmation.
+  that has none, the lock file in `/run/lock`, `/run/kata` and `/run/kata-containers` that Kata's runtime makes, with
+  the folder that it keeps in `/run/kata-containers/shared/direct-volumes` for each block-plain emptyDir of each pod on
+  jr2's RuntimeClass until the node restarts, the node labels and annotation, the RuntimeClass, the cluster RBAC, and a
+  Role and a RoleBinding in the namespace `default`) and says that the install restarts containerd on each such node. It
+  asks under the first-contact confirmation; a converge that finds each part asks nothing and writes one line. In the
+  node's-kernel case it prints a warning at each converge, which says that the Sandboxes share the node's kernel; in the
+  Kata case it names each live Sandbox that still runs on the node's kernel. At each converge it prints the vsock
+  listeners of each Sandbox node's network namespace, with the node and the port, and says that those of the other
+  network namespaces are unknown; a node whose read fails prints as unknown, never as none. It refuses a node with KVM
+  where Kata cannot run, or whose `/dev/shm` cannot hold one Sandbox's VM, with the node, the cause and the fix, and a
+  Kata of another owner that has no handler of jr2's, with the values that the owner of that Kata adds. It asks again,
+  and installs again, on a node of jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, at each
+  converge, the trial pod on jr2's RuntimeClass reads the guest on each node of jr2's Kata, and `up` refuses a node
+  whose guest has Landlock below ABI 3, a seccomp mode other than 2, or an emptyDir that is not a block device
+  (ADR-0085); the Fence's probe pod also runs on jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM.
+  `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of another owner; the empty `imports = []` line
+  in containerd's configuration, the empty `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the
+  empty `/run/kata`, `/run/kata-containers` with the folders that Kata's runtime keeps for the block-plain emptyDirs of
+  the pods that ran on jr2's RuntimeClass (two to four for each Sandbox and one for each converge's trial pod, until the
+  node restarts), and the loaded modules stay. For each Instance, `up` also lists the privileged init container of the
+  cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the first-contact
+  confirmation.
 - **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
   kernel, and the trial pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node (ADR-0085). In the

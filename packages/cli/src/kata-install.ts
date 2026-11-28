@@ -55,6 +55,15 @@ export const NODE_READ_PREFIX = "jr2.node-read ";
 /** The `app` label of the node read's pods, and of the trial pods on jr2's RuntimeClass. */
 export const NODE_READ_APP = "jr2-node-read";
 export const KATA_TRIAL_APP = "jr2-kata-trial";
+/** Where Kata's runtime keeps the mount information of each block-plain emptyDir on the node (ADR-0085). Kata 4.3.1
+ * does not remove a folder there when its pod ends, so the folders stay until the node restarts, also after `jr2 down
+ * --all`. jr2 does not delete files that Kata owns. */
+export const KATA_DIRECT_VOLUMES = "/run/kata-containers/shared/direct-volumes";
+/** What Kata's runtime keeps in {@link KATA_DIRECT_VOLUMES}: the same words in the question and in `jr2 down --all`. */
+export const KATA_DIRECT_VOLUME_FOLDERS =
+  `one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on ${KATA_RUNTIME_CLASS} ` +
+  "(two to four for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the " +
+  "node restarts";
 /** The section of the install page that gives the kind config file (ADR-0085). */
 export const KIND_CONFIG_URL = "https://snapwich.github.io/jr2/get-started/install.html#make-the-kind-cluster";
 /** The section of the move guide on Kata. */
@@ -305,12 +314,13 @@ export function describeKataInstall(plan: KataPlan, m: KataManifest): string[] |
     "  - on each such node: /opt/kata, an imports line in containerd's config.toml and a drop-in, files in " +
       "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, an empty /etc/crio and " +
       "/run/lock where the node has none, and the empty lock file /run/lock/kata-deploy.lock. kata-deploy restarts " +
-      `containerd on each such node. Kata's runtime makes the empty folders /run/kata and /run/kata-containers at ` +
-      `the first pod on ${KATA_RUNTIME_CLASS} (the trial pod of this converge).`,
+      `containerd on each such node. Kata's runtime makes the folders /run/kata and /run/kata-containers at the ` +
+      `first pod on ${KATA_RUNTIME_CLASS} (the trial pod of this converge), and it writes, in ` +
+      `${KATA_DIRECT_VOLUMES}, ${KATA_DIRECT_VOLUME_FOLDERS}.`,
     "  A later jr2 up asks before it changes this Kata. jr2 down --all removes it, and restarts containerd on each " +
       "such node once more; it leaves an empty imports = [] line in config.toml, the empty folders /opt/kata and " +
-      "/etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folders /run/kata and " +
-      "/run/kata-containers (in /run, until the node restarts), and the loaded modules vhost, vhost_net and " +
+      `/etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, the folders in ` +
+      `${KATA_DIRECT_VOLUMES} (in /run, until the node restarts), and the loaded modules vhost, vhost_net and ` +
       "vhost_vsock, and vsock_diag, which the read loads.",
   ];
 }
@@ -1373,9 +1383,9 @@ export async function uninstallKata(
   await kube.deleteManifest({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: m.install }), ...ctx });
   opts.log(
     "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
-      "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, and the empty folders /run/kata and " +
-      "/run/kata-containers, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, " +
-      "which jr2's read of each node loads, until it restarts",
+      "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, " +
+      `${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the modules vhost, vhost_net and vhost_vsock, ` +
+      "and vsock_diag, which jr2's read of each node loads, until it restarts",
   );
 }
 

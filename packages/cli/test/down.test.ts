@@ -12,6 +12,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { down } from "../src/commands/down.ts";
+import { KATA_DIRECT_VOLUME_FOLDERS } from "../src/kata-install.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
@@ -255,7 +256,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   assert.equal(await down(["--all"], w.io), 0);
   assert.match(
     w.confirms[0]!,
-    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folders \/run\/kata and \/run\/kata-containers that Kata's runtime made \(until the node restarts\), and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads\)\?$/,
+    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to four for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads\)\?$/,
   );
   // The table goes first: the removal form of the DaemonSet, with the image that it runs.
   assert.equal(all.applied.length, 1);
@@ -603,6 +604,10 @@ test("--all removes the Kata that jr2 installed by kata-deploy's cleanup, and ke
     "(kata install)",
   ]);
   assert.match(w.err.join(""), /kata: removed\. Each node keeps an empty imports = \[\] line/);
+  // The question and the line after the removal name the same folders that Kata's runtime keeps (ADR-0085).
+  const kept = `/run/kata-containers/shared/direct-volumes with ${KATA_DIRECT_VOLUME_FOLDERS}`;
+  assert.ok(w.confirms.join("").includes(kept));
+  assert.ok(w.err.join("").includes(kept));
 
   const other = mkKube({ ...ownNs, "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2" } } });
   assert.equal(await down(["--all"], (await mkWorld(other, true)).io), 0);

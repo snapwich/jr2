@@ -140,12 +140,12 @@ jr2 down --all
 <!-- output: not run -->
 
 ```text
-remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = [] line in its config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folders /run/kata and /run/kata-containers that Kata's runtime made (until the node restarts), and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads)? [y/N] y
+remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = [] line in its config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata that Kata's runtime made, /run/kata-containers/shared/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 (two to four for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads)? [y/N] y
 repo cache: removing the read-only view /var/lib/jr2/my-instance/view from each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
 gave back VLAN range 2 of the Fence
 removing the Kata Containers that jr2 installed (kata-deploy's cleanup; containerd restarts on each node)
-kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, and the empty folders /run/kata and /run/kata-containers, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads, until it restarts
+kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, /run/kata-containers/shared/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 (two to four for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the node restarts, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads, until it restarts
 removing the rule table "inet jr2_fence" and the bridge jr2fence0 from each node
 uninstalling the DaemonSet jr2-system/jr2-fence-node; the CNI plugins bridge, static, tuning stay in /opt/cni/bin on each node
 uninstalling the admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments and their bindings
@@ -174,8 +174,13 @@ The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a n
 - The empty folder `/etc/crio`, when the node had none before the install.
 - The empty folder `/run/lock`, when the node had none before the install, and the empty file
   `/run/lock/kata-deploy.lock` in it. On a kind node, `/run` is in memory, so these go when the node restarts.
-- The empty folders `/run/kata` and `/run/kata-containers`. The runtime of Kata makes them at the first pod on
-  `kata-jr2`. They are in `/run` too.
+- The empty folder `/run/kata`, and the folder `/run/kata-containers`. The runtime of Kata makes them at the first pod
+  on `kata-jr2`. They are in `/run` too.
+- In `/run/kata-containers/shared/direct-volumes`, one folder for each block-plain emptyDir of each pod that ran on
+  `kata-jr2`: two to four for each Sandbox, and one for the trial pod of each `jr2 up`. The runtime of Kata writes the
+  folder when the pod starts and does not remove it when the pod ends, so the count grows for as long as the node runs.
+  Each folder is about 4 KiB. One run of the `@kind` tier left 483 folders, 1.9 MiB. They go when the node restarts. Do
+  not delete them by hand while Kata runs on the node: they are files of Kata.
 - The kernel modules `vhost`, `vhost_net` and `vhost_vsock`. They stay loaded until the node restarts. A kind node uses
   the kernel of your computer, or of the virtual machine of Docker, so on kind they stay loaded in that kernel.
 - The kernel module `vsock_diag`. The install did not load it: the read of each node by `jr2 up` loads it where the

@@ -137,16 +137,18 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   objects, and the node Jobs; `/opt/kata`, the `imports` line and the drop-in in containerd's configuration, the files
   in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that the install loads, an
   empty `/etc/crio` and an empty `/run/lock` on a node that has none, the empty lock file `/run/lock/kata-deploy.lock`,
-  the empty folders `/run/kata` and `/run/kata-containers` that Kata's runtime makes at the first pod on jr2's
-  RuntimeClass (the trial pod), the node labels, the node annotation `kata-deploy-job-dispatcher/finished-at`, the
-  RuntimeClass, the cluster RBAC, and a Role and a RoleBinding in the namespace `default` (the dispatcher writes node
-  Events there), and that kata-deploy restarts containerd on each node where it installs. A converge that finds each
-  part asks nothing, restarts nothing and writes one line. A node with kata-deploy's label of jr2's Kata, whose status
-  lists the runtime handlers of its container runtime and not `kata-jr2`, has lost kata-deploy's `imports` line (a new
-  run of the node's provisioning wrote containerd's configuration again): the converge lists the install again for that
-  node in its question, and installs there again. The dispatcher Job is the claim of an install between converges that
-  run at once: a converge deletes only the finished dispatcher that it read, on the condition of its uid and version,
-  and creates its own, so that a second converge waits for the first and does not install on a node again.
+  the folders `/run/kata` and `/run/kata-containers` that Kata's runtime makes at the first pod on jr2's RuntimeClass
+  (the trial pod), the folder that Kata's runtime keeps in `/run/kata-containers/shared/direct-volumes` for each
+  block-plain emptyDir of each pod on jr2's RuntimeClass while the node runs (below), the node labels, the node
+  annotation `kata-deploy-job-dispatcher/finished-at`, the RuntimeClass, the cluster RBAC, and a Role and a RoleBinding
+  in the namespace `default` (the dispatcher writes node Events there), and that kata-deploy restarts containerd on each
+  node where it installs. A converge that finds each part asks nothing, restarts nothing and writes one line. A node
+  with kata-deploy's label of jr2's Kata, whose status lists the runtime handlers of its container runtime and not
+  `kata-jr2`, has lost kata-deploy's `imports` line (a new run of the node's provisioning wrote containerd's
+  configuration again): the converge lists the install again for that node in its question, and installs there again.
+  The dispatcher Job is the claim of an install between converges that run at once: a converge deletes only the finished
+  dispatcher that it read, on the condition of its uid and version, and creates its own, so that a second converge waits
+  for the first and does not install on a node again.
 - **`jr2 up` reads a node with a short pod that has no privilege.** At each converge, after the question, `jr2 up` runs
   one pod of the operator image on each Sandbox node, in `jr2-system`, on the node's network, with the node's `/dev`
   read-only (and each mount under it, where the container runtime can make a recursive read-only mount). It reads
@@ -187,9 +189,10 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   `imports = []` line in containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the
   modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, the empty `/etc/crio` and
   `/run/lock` that the install made where they were absent, and the empty lock file `/run/lock/kata-deploy.lock` that
-  the install wrote. The empty folders `/run/kata` and `/run/kata-containers` that Kata's runtime made also stay. On
-  kind, `/run` is a tmpfs, so the parts in `/run` go when the node restarts. The module `vsock_diag`, which the read
-  loads, also stays loaded until the node restarts. A Kata of another owner stays as it is.
+  the install wrote. The empty folder `/run/kata` that Kata's runtime made also stays, and so does
+  `/run/kata-containers`, with the folders that Kata's runtime keeps for the block-plain emptyDirs (below). On kind,
+  `/run` is a tmpfs, so the parts in `/run` go when the node restarts. The module `vsock_diag`, which the read loads,
+  also stays loaded until the node restarts. A Kata of another owner stays as it is.
 
 ## Considered options
 
@@ -255,6 +258,16 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   to 12 minutes after the pod starts (measured twice), so each such volume also adds that much writing to the node's
   disk. Kata has no option to bound it. A Sandbox with two such volumes costs about 1.6 GiB on a disk of 1 TB, and one
   with four (a fallback seat and a Sandbox Effector) about 3.3 GiB.
+- **Kata's runtime keeps a folder on the node for each block-plain emptyDir of each pod, until the node restarts.** For
+  each such volume of each pod on jr2's RuntimeClass, Kata 4.3.1's runtime writes a folder with the volume's mount
+  information in `/run/kata-containers/shared/direct-volumes` on the node, and it does not remove the folder when the
+  pod ends. That is two to four folders for each Sandbox (`work` and `harness`; `home` for the fallback seat;
+  `effector-scratch` for a Sandbox Effector) and one for the trial pod on each node of jr2's Kata at each converge. Each
+  folder costs about 4 KiB of the node's `/run`, which is a tmpfs, so memory. One `@kind` tier run on Kata (232 pods)
+  left 483 folders, 1.9 MiB, and they stayed after `jr2 down --all`. They go when the node restarts. So the count grows
+  with each Sandbox for as long as the node runs: 10,000 Sandboxes leave about 120 MiB. Kata's source removes the folder
+  when it deletes its sandbox, and the cause that the folder stays is not known; the source of Kata 4.4.0 is the same
+  there. jr2 does not delete files that Kata owns.
 - **Small writes on `/work` are slower in the guest.** In the `@kind` tier's Worktree load (four and eight coders for 90
   s), a `git commit` took 380 to 405 ms at the median on Kata, against 75 to 88 ms as regular containers, and the coders
   made about half as many commits. A checkout on virtio-fs would be slower still (above).

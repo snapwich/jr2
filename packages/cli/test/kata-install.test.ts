@@ -19,6 +19,7 @@ import {
   kataGuestOverheadBytes,
   kataRefusal,
   installKata,
+  KATA_DIRECT_VOLUME_FOLDERS,
   kataImageRef,
   kataManifest,
   kataObjects,
@@ -275,6 +276,10 @@ test("the plan: a cluster with no Kata reads each Sandbox node and asks; the que
     "/run/lock",
     "/run/lock/kata-deploy.lock",
     "/run/kata and /run/kata-containers",
+    "/run/kata-containers/shared/direct-volumes",
+    "for each block-plain emptyDir of each pod that ran on kata-jr2",
+    "two to four for each Sandbox and one for the trial pod of each converge",
+    "which Kata's runtime keeps until the node restarts",
     "kata-deploy-job-dispatcher/finished-at",
     "restarts containerd",
     "imports = []",
@@ -689,7 +694,8 @@ test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a
   assert.ok(k.deletedManifests[1]!.includes(KATA_INSTALL_DISPATCHER));
   assert.match(lines.at(-1)!, /imports = \[\]/);
   assert.match(lines.at(-1)!, /\/run\/lock with the empty file kata-deploy\.lock/);
-  assert.match(lines.at(-1)!, /\/run\/kata and \/run\/kata-containers/);
+  assert.match(lines.at(-1)!, /the empty folder \/run\/kata, \/run\/kata-containers\/shared\/direct-volumes with /);
+  assert.ok(lines.at(-1)!.includes(KATA_DIRECT_VOLUME_FOLDERS));
   assert.match(lines.at(-1)!, /vhost_vsock, and vsock_diag, which jr2's read of each node loads/);
   const other = new FakeKata(["a"]);
   other.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];

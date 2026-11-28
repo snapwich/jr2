@@ -37,7 +37,7 @@ import { loadConfig } from "@jr2/orchestrator/internal";
 import { pnpmDockerBuild } from "../build.ts";
 import { otherHolders, releaseRanges } from "../fence.ts";
 import { uninstallFence } from "../fence-install.ts";
-import { uninstallKata } from "../kata-install.ts";
+import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../kata-install.ts";
 import { removeRepoView } from "../repo-view.ts";
 import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../deploy.ts";
 import { resolveRoot } from "../instance.ts";
@@ -95,9 +95,9 @@ export async function down(args: string[], io: Io): Promise<number> {
       "a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers " +
       "that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an " +
       "empty imports = [] line in its config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the " +
-      "empty file kata-deploy.lock, the empty folders /run/kata and /run/kata-containers that Kata's runtime made " +
-      "(until the node restarts), and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which " +
-      "jr2's read of each node loads"
+      "empty file kata-deploy.lock, the empty folder /run/kata that Kata's runtime made, " +
+      `${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the loaded modules ` +
+      "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads"
     : "";
   const ok =
     values.yes === true ||
