@@ -249,15 +249,20 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   the trial pod then refuses the node, and the fix is to remove kata-deploy's label from the node, so that the next
   `jr2 up` asks to install there again.
 - **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,
-  0.081 % of the node's disk, for one almost empty volume in a measured run on kind. The guest writes it in about 12
-  minutes after the pod starts, so each such volume also adds that much writing to the node's disk. Kata has no option
-  to bound it. A Sandbox with two such volumes costs about 1.7 GB on a disk of 1 TB, and one with four (a fallback seat
-  and a Sandbox Effector) about 3.3 GB.
+  0.081 % of the node's disk, for one almost empty volume in a measured run on kind. The guest writes it in the first 3
+  to 12 minutes after the pod starts (measured twice), so each such volume also adds that much writing to the node's
+  disk. Kata has no option to bound it. A Sandbox with two such volumes costs about 1.7 GB on a disk of 1 TB, and one
+  with four (a fallback seat and a Sandbox Effector) about 3.3 GB.
+- **Small writes on `/work` are slower in the guest.** In the `@kind` tier's Worktree load (four and eight coders for 90
+  s), a `git commit` took 380 to 405 ms at the median on Kata, against 75 to 88 ms as regular containers, and the coders
+  made about half as many commits. A checkout on virtio-fs would be slower still (above).
 - **`kubectl exec` and `kubectl logs` work; a kubelet port-forward does not reach the guest.** `jr2 workspace forward`
   is a relay through `kubectl exec` ([ADR-0009](0009-cli-and-instance-interface.md)).
 - **A cluster needs nodes with KVM for the kernel boundary**: metal nodes, or nodes with nested virtualization. A kind
   node sees the host's `/dev/kvm`, so a Linux host with KVM serves.
 - **The memory guard runs in the guest** ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)).
 - **A Sandbox starts slower.** For a minimal pod with a cached image, the VM adds about 1 to 2 s on kind: Ready in about
-  1.7 to 2.7 s, against 0.6 to 0.7 s for a regular container. jr2's own Sandbox pod has more to start; its time on Kata
-  is measured with the code.
+  1.7 to 2.7 s, against 0.6 to 0.7 s for a regular container. jr2's own Sandbox pod, measured across the `@kind` tier,
+  went from its creation to Ready in 10 s at the median (6 to 22 s, 90 pods) on Kata, against 4 s (0 to 7 s, 62 pods) as
+  regular containers. Each exec probe through the guest's agent costs about 58 ms of CPU, and an idle Sandbox about 2 %
+  of one CPU.
