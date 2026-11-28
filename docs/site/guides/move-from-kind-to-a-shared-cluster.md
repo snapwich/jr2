@@ -235,11 +235,13 @@ that kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`, the cluster RB
 namespace `default`. The install restarts containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
 
 The question comes before `jr2 up` reads the nodes, so it lists the install for each Sandbox node that has no Kata.
-After the question, a short pod in `jr2-system` reads each Sandbox node: whether `/dev/kvm` is the KVM device, and the
-vsock listeners. The pod has no privilege. It is on the network of the node and reads the `/dev` of the node, and it
-stops after the read. A Pod Security level or a policy that refuses such a pod in `jr2-system` stops the converge.
-`jr2 up` installs Kata only on the nodes that have KVM. It records each node with no KVM in the ConfigMap
-`jr2-system/jr2-kata-nodes`, so that a later `jr2 up` does not ask again for that node.
+After the question, a short pod in `jr2-system` reads each Sandbox node: whether `/dev/kvm` is the KVM device, the size
+of `/dev/shm`, and the vsock listeners on the network of the node. The pod has no privilege. It is on the network of the
+node and reads the `/dev` of the node, read-only, and it stops after the read. On a node whose kernel has vsock, the
+read of the vsock listeners makes the kernel load the module `vsock_diag`, as `ss -A vsock` does. The module stays
+loaded until the node restarts. The question names it. A Pod Security level or a policy that refuses such a pod in
+`jr2-system` stops the converge. `jr2 up` installs Kata only on the nodes that have KVM. It records each node with no
+KVM in the ConfigMap `jr2-system/jr2-kata-nodes`, so that a later `jr2 up` does not ask again for that node.
 
 For each Instance, `jr2 up` also lists one privileged part, also when no node has KVM: an init container of the
 DaemonSet of the Repo cache. On each Sandbox node, it makes a read-only bind mount of the cache folder of the Instance,
@@ -249,20 +251,31 @@ The Sandboxes then run only on the Sandbox nodes that have Kata, and so do the I
 models and the Custodian, because they are behind the Fence, and the check of the Fence runs on Kata. `jr2 up` names
 each node that it leaves out, and why. A node that joins later has no Kata until the next `jr2 up`, and no Sandbox runs
 there until then. A new run of the provisioning of a node can write the configuration of containerd again, and remove
-the line of kata-deploy. Then a Sandbox on that node fails until the next `jr2 up`, and the check of the Fence names the
-node.
+the line of kata-deploy. The node keeps the label of Kata. Then a Sandbox on that node fails until the next `jr2 up`.
+When the status of the node lists the runtime handlers of containerd and not `kata-jr2`, the next `jr2 up` asks, and
+installs Kata on that node again. When containerd lists no runtime handlers in the status of the node, `jr2 up` refuses
+the node. Then remove the label `katacontainers.io/kata-runtime` from the node
+(`kubectl label node <node> katacontainers.io/kata-runtime-`), and the next `jr2 up` asks to install Kata there again.
 
 `jr2 up` refuses to converge in these cases, and names the node, the cause and the fix:
 
 - A node has KVM, but Kata cannot run there.
+- A node has KVM, but its `/dev/shm` cannot hold the memory of the VM of one Sandbox of the largest Size. Kata keeps the
+  memory of each VM in a file in `/dev/shm`. Make `/dev/shm` larger on the node (it is a tmpfs, and `size=` is an option
+  of its mount), state a smaller Size, or keep the node out of the Sandbox nodes. `jr2 up` cannot see whether `/dev/shm`
+  holds all the Sandboxes that run on the node at one time.
 - The cluster has a Kata of another owner, with no RuntimeClass `kata-jr2`. jr2 never changes that Kata. The refusal
   prints the `customRuntimes` values that the owner of that Kata adds to its kata-deploy release.
+- A node has the label of a Kata of another owner and no KVM, or its containerd has no runtime handler `kata-jr2`. The
+  owner of that Kata removes it from the node or installs it there again, or the node leaves the Sandbox nodes.
 
-At each converge, `jr2 up` also prints each vsock listener that it finds on a Sandbox node, with the node and the port.
-When it cannot read the listeners of a node, it prints them as unknown for that node. On a kind node it prints them as
-unknown too, because the read sees only the listeners of the node's container, not those of the host. A program in the
-VM of a Sandbox can connect to such a listener, and the Fence does not see it. Remove a listener that a Sandbox must not
-reach.
+At each converge, `jr2 up` also prints the vsock listeners that it finds on the network of each Sandbox node, with the
+node and the port. A program in the VM of a Sandbox can connect to each vsock listener of the kernel of its node, and
+the Fence does not see it. The read sees only the listeners on the network of the node. A listener of a pod or a
+container with a network of its own is not in the list, so the line says that those listeners are unknown, and it never
+says that a node has no listener. To find them, run `ss -l -A vsock` in the network of each pod and container on the
+node. When `jr2 up` cannot read the listeners of a node, it prints them as unknown for that node. On a kind node, the
+listeners of your computer and of each other container are unknown too. Remove a listener that a Sandbox must not reach.
 
 The VM of each Sandbox costs memory and cpu on its node, on top of its Size. The RuntimeClass states this cost as its
 overhead, so the scheduler and a quota count it.
@@ -270,7 +283,8 @@ overhead, so the scheduler and a quota count it.
 `jr2 down --all` removes the Kata that jr2 installed, with its RuntimeClass and its node labels, and restarts containerd
 on each such node once more. The cleanup of kata-deploy 4.3.1 leaves an empty line `imports = []` in the configuration
 of containerd, the empty folders `/opt/kata`, `/etc/crio` and `/run/lock`, and the modules `vhost`, `vhost_net` and
-`vhost_vsock`, which stay loaded until the node restarts.
+`vhost_vsock`, which stay loaded until the node restarts. The module `vsock_diag`, which the read of the node loads,
+also stays loaded until the node restarts.
 
 ### An optional route
 
@@ -449,10 +463,11 @@ typecheck: tsc --noEmit (the instance's own compiler)
 kubernetes: v1.36.1 (floor 1.35, ADR-0037)
 first contact: deploy instance "my-instance" to context <context> (create namespace "my-instance")? [y/N] y
 platforms: linux/amd64 (from 1 schedulable node(s))
-sandbox nodes: jr2-control-plane
 images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from ghcr.io/snapwich
 …
 priority: the Instance's own — control "platform-critical", sandbox "batch-low"
+…
+sandbox nodes: jr2-control-plane
 sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e601a543032-amd64
   no USER declared — the pod's uid-1000 fallback applies
   user context: none (no USER, so the home is jr2's emptyDir)

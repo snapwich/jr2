@@ -201,13 +201,13 @@ class FakeCluster implements KubeAdmin {
       } as Partial<KubeObject>);
     }
   }
-  /** The kernel boundary (ADR-0085): each node read and test pod has ended when it is applied. `kvm` is what the
-   * node read finds on each node (default: KVM), and `kataTest` what the test pod prints (default: a guest kernel
+  /** The kernel boundary (ADR-0085): each node read and trial pod has ended when it is applied. `kvm` is what the
+   * node read finds on each node (default: KVM), and `kataTrial` what the trial pod prints (default: a guest kernel
    * with seccomp mode 2). The cluster has jr2's Kata of this CLI's version, as an earlier `jr2 up` installed it. */
   kvm: Record<string, "yes" | "no"> = {};
-  kataTest: Record<string, string> = {};
+  kataTrial: Record<string, string> = {};
   kataReads: string[] = [];
-  kataTests: string[] = [];
+  kataTrials: string[] = [];
   /** Each install of Kata, as its node list. */
   kataInstalls: string[] = [];
   runtimeClasses: Array<Record<string, any>> = [
@@ -219,28 +219,35 @@ class FakeCluster implements KubeAdmin {
   /** The live Sandbox pods of the namespace, as `jr2 up` reads them for the Isolation case. */
   sandboxPods: Array<{ metadata: { name: string }; spec?: { runtimeClassName?: string } }> = [];
   private runKataPods(manifest: string): void {
-    // jr2's install of Kata (ADR-0085): its dispatcher ends at once, and kata-deploy labels each node of its list.
+    // jr2's install of Kata (ADR-0085): its dispatcher (created, never applied) ends at once, and kata-deploy labels
+    // each node of its list.
     if (manifest.includes(`"name":"kata-deploy-install-dispatcher"`)) {
+      assert.ok(!manifest.includes(`"kind":"List"`), "the dispatcher is created alone");
       const nodes = /--nodes=([^"]+)"/.exec(manifest)![1]!.split(",");
       for (const n of this.nodes.filter((n) => nodes.includes(n.metadata.name))) {
         n.metadata.labels = { ...n.metadata.labels, [KATA_NODE_LABEL]: "true" };
       }
       this.set("kube-system", "job", "kata-deploy-install-dispatcher", {
+        metadata: {
+          name: "kata-deploy-install-dispatcher",
+          uid: `dispatcher-${this.kataInstalls.length + 1}`,
+          resourceVersion: "1",
+        } as KubeObject["metadata"],
         status: { conditions: [{ type: "Complete", status: "True" }] },
       } as Partial<KubeObject>);
       this.kataInstalls.push(nodes.join(","));
       return;
     }
     const read = manifest.includes(`"app":"jr2-node-read"`);
-    const check = manifest.includes(`"app":"jr2-kata-test"`);
+    const check = manifest.includes(`"app":"jr2-kata-trial"`);
     if (!read && !check) return;
     for (const pod of (JSON.parse(manifest) as { items: Array<Record<string, any>> }).items) {
       const node = pod.spec.nodeName as string;
       const kvm = this.kvm[node] ?? "yes";
       const message = read
         ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true })}`
-        : (this.kataTest[node] ?? "jr2.kata-test kernel=6.18.56 seccomp=2");
-      (read ? this.kataReads : this.kataTests).push(node);
+        : (this.kataTrial[node] ?? "jr2.kata-trial kernel=6.18.56 seccomp=2");
+      (read ? this.kataReads : this.kataTrials).push(node);
       this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
         metadata: { name: pod.metadata.name },
         spec: { nodeName: node },
@@ -268,6 +275,11 @@ class FakeCluster implements KubeAdmin {
   async create(opts: { manifest: string }): Promise<"created" | "exists"> {
     const { key, obj } = this.keyOf(opts.manifest);
     if (this.objects.has(key)) return "exists";
+    if (obj.kind === "Job" && obj.metadata.name === "kata-deploy-install-dispatcher") {
+      this.runKataPods(opts.manifest);
+      this.created.push(key);
+      return "created";
+    }
     this.objects.set(key, {
       ...obj,
       metadata: { ...obj.metadata, resourceVersion: "1", uid: `uid-${obj.metadata.name}` },
@@ -288,8 +300,10 @@ class FakeCluster implements KubeAdmin {
   }
   /** A delete on the claim that was read (ADR-0084): `changed` when its uid or version moved. */
   async deleteIf(opts: { apiPath: string; uid: string; resourceVersion: string }): Promise<"deleted" | "changed"> {
-    const m = /^\/apis\/coordination\.k8s\.io\/v1\/namespaces\/([^/]+)\/leases\/([^/]+)$/.exec(opts.apiPath)!;
-    const key = `${m[1]}/lease/${m[2]}`;
+    const m = /^\/apis\/(?:coordination\.k8s\.io|batch)\/v1\/namespaces\/([^/]+)\/(leases|jobs)\/([^/]+)$/.exec(
+      opts.apiPath,
+    )!;
+    const key = `${m[1]}/${m[2] === "jobs" ? "job" : "lease"}/${m[3]}`;
     const have = this.objects.get(key) as
       | (KubeObject & { metadata: { uid?: string; resourceVersion?: string } })
       | undefined;
@@ -4234,10 +4248,10 @@ test("provider preflight: before the first check, only the namespace, the Priori
   // The DaemonSet of the fence node (applied at each converge), the
   // Custodian (its attachments, its DaemonSet and the rest), then the probe of each Sandbox node.
   assert.equal(kinds[4], "DaemonSet/jr2-fence-node");
-  // The kernel boundary (ADR-0085): the node read of each Sandbox node, and the test pod on jr2's RuntimeClass.
+  // The kernel boundary (ADR-0085): the node read of each Sandbox node, and the trial pod on jr2's RuntimeClass.
   // Both are short pods in jr2-system; nothing of the Instance.
   assert.match(kinds[5]!, /^List Pod\/jr2-node-read-[0-9a-f]+-[0-9a-f]+$/);
-  assert.match(kinds[6]!, /^List Pod\/jr2-kata-test-[0-9a-f]+-[0-9a-f]+$/);
+  assert.match(kinds[6]!, /^List Pod\/jr2-kata-trial-[0-9a-f]+-[0-9a-f]+$/);
   assert.match(kinds[7]!, /^List NetworkAttachmentDefinition\/jr2-fence-0,.*,DaemonSet\/jr2-custodian$/);
   assert.match(kinds[8]!, /^List Pod\/jr2-fence-probe-[0-9a-f]+$/);
   assert.deepEqual(kinds.slice(9), [
@@ -6624,7 +6638,7 @@ test("jr2 up reads the Sandbox Effector's image for what each push form owes, an
         !m.includes("jr2-fence-guard-pods") &&
         // The node read and the check of Kata (ADR-0085): short pods in jr2-system, not of the Instance.
         !m.includes(`"app":"jr2-node-read"`) &&
-        !m.includes(`"app":"jr2-kata-test"`),
+        !m.includes(`"app":"jr2-kata-trial"`),
     ),
     "nothing applied",
   );
@@ -6693,7 +6707,7 @@ test("jr2 up reads the Sandbox Effector's image for what each push form owes, an
         m.includes(`"kind":"List"`) &&
         !m.includes("jr2-fence-guard-pods") &&
         !m.includes(`"app":"jr2-node-read"`) &&
-        !m.includes(`"app":"jr2-kata-test"`),
+        !m.includes(`"app":"jr2-kata-trial"`),
     ),
     "nothing applied",
   );
@@ -7710,7 +7724,7 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   assert.equal(await up(["--yes"], kvm.io), 0);
   assert.deepEqual(kvm.kube.kataReads, ["kind-test-control-plane"]);
   assert.deepEqual(kvm.kube.kataInstalls, ["kind-test-control-plane"]);
-  assert.deepEqual(kvm.kube.kataTests, ["kind-test-control-plane"]);
+  assert.deepEqual(kvm.kube.kataTrials, ["kind-test-control-plane"]);
   assert.match(
     kvm.err.join(""),
     /\nisolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node kind-test-control-plane\n/,
@@ -7729,7 +7743,7 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   none.kube.kvm["kind-test-control-plane"] = "no";
   assert.equal(await up(["--yes"], none.io), 0);
   assert.deepEqual(none.kube.kataInstalls, []);
-  assert.deepEqual(none.kube.kataTests, []);
+  assert.deepEqual(none.kube.kataTrials, []);
   assert.match(
     none.err.join(""),
     /\nwarning: isolation: the node's kernel — no Sandbox node has KVM, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds \(ADR-0085\):\n {2}kind-test-control-plane: the node has no \/dev\/kvm\n/,
@@ -7749,4 +7763,20 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   // jr2 recorded the node with no KVM, so a later converge does not ask again for it.
   const record = none.kube.applied.find((m) => m.includes('"name":"jr2-kata-nodes"'))!;
   assert.match(record, /the node has no \/dev\/kvm/);
+});
+
+test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes with jr2's Kata, after the case (ADR-0085)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.runtimeClasses = [];
+  w.kube.nodes = [
+    { metadata: { name: "kvm-1", labels: {} }, status: { nodeInfo: { architecture: "amd64" } } },
+    { metadata: { name: "plain-1", labels: {} }, status: { nodeInfo: { architecture: "amd64" } } },
+  ];
+  w.kube.kvm["plain-1"] = "no";
+  assert.equal(await up(["--yes"], w.io), 0);
+  const err = w.err.join("");
+  assert.match(err, /^sandbox nodes: kvm-1$/m);
+  assert.ok(err.indexOf("isolation: a kernel of its own") < err.indexOf("sandbox nodes: kvm-1"), "after the case");
+  assert.match(err, /left out: plain-1 \(the node has no \/dev\/kvm\)/);
 });

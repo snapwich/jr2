@@ -364,7 +364,8 @@ converge. When the Sandboxes use the kernel of the node, that line is a warning.
 
 In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
 memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a vsock listener on the
-node, which the Fence does not see. `jr2 up` prints each such listener that it finds.
+node, which the Fence does not see. `jr2 up` prints the listeners that it finds on the network of the node, and says
+that it cannot see the listeners in the network of each pod and container.
 
 ### The Sandbox Image
 

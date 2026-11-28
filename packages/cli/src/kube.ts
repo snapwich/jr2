@@ -156,6 +156,8 @@ export type KubeAdmin = {
     apiPath: string;
     uid: string;
     resourceVersion: string;
+    /** The API's `propagationPolicy`; unset, the kind's default (a batch/v1 Job's keeps its pods). */
+    propagationPolicy?: "Background" | "Foreground";
     context?: string;
   }): Promise<"deleted" | "changed">;
   /** `kubectl label --overwrite`. */
@@ -577,8 +579,13 @@ export const kubectlAdmin: KubeAdmin = {
     }
   },
 
-  async deleteIf({ apiPath, uid, resourceVersion, context }) {
-    const body = { kind: "DeleteOptions", apiVersion: "v1", preconditions: { uid, resourceVersion } };
+  async deleteIf({ apiPath, uid, resourceVersion, propagationPolicy, context }) {
+    const body = {
+      kind: "DeleteOptions",
+      apiVersion: "v1",
+      preconditions: { uid, resourceVersion },
+      ...(propagationPolicy ? { propagationPolicy } : {}),
+    };
     try {
       await execStdin(["kubectl", ...ctxArgs(context), "delete", "--raw", apiPath, "-f", "-"], JSON.stringify(body));
       return "deleted";

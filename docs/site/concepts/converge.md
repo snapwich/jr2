@@ -99,15 +99,18 @@ the cluster, see [Architecture](architecture.md).
     wrote and the table on each node where it loaded, and `jr2 down --all` removes them. Then Multus, when the cluster
     has none. When each part was there, it prints one line. When a Machine has a Sandbox, it then finds the
     [Isolation case](../reference/glossary.md#isolation-case). A short pod with no privilege reads each Sandbox node:
-    whether it has KVM, and its vsock listeners. Then `jr2 up` installs Kata on each Sandbox node that has KVM and no
-    Kata, from the kata-deploy manifest that the CLI ships, with jr2's handler, and runs a short pod on jr2's
-    RuntimeClass on each node with jr2's Kata. It records each node with no KVM, so that a later converge does not ask
-    again for it. It prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a
+    whether it has KVM, the size of its `/dev/shm`, and the vsock listeners of the node's network. Then `jr2 up`
+    installs Kata on each Sandbox node that has KVM and no Kata, from the kata-deploy manifest that the CLI ships, with
+    jr2's handler, and runs a short pod on jr2's RuntimeClass on each node with jr2's Kata. A node of jr2's Kata whose
+    containerd lost its line of Kata gets Kata again. It records each node with no KVM, so that a later converge does
+    not ask again for it. It prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a
     warning, each Sandbox shares the kernel of its node. When a Sandbox runs on a kernel of its own, it also names each
     live Sandbox that still uses the kernel of its node, because it started before Kata was there. It names each node
     that it leaves out, and why. A node that has KVM where Kata cannot run stops the converge, with the node, the cause
-    and the fix. It also prints each vsock listener that it finds on a Sandbox node, because a Sandbox on a kernel of
-    its own can reach it. When it cannot read the listeners of a node, it prints them as unknown for that node.
+    and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM. It also prints the vsock
+    listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel of its own can reach them,
+    and says that the listeners in the network of each pod and container on that node are unknown. When it cannot read
+    the listeners of a node, it prints them as unknown for that node.
 11. It builds the Sandbox Images.
 12. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     Then it reads Multus from the cluster, and checks the admission policies with server-side dry runs, which make

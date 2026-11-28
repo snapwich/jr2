@@ -5,14 +5,19 @@ SPDX-License-Identifier: MIT
 */
 
 // Package nodefacts is `/manager node-read`: the read of one node that `jr2 up` makes at each converge of an Instance
-// with a Sandbox (ADR-0085). It answers two facts, as one result line in the pod's termination message:
+// with a Sandbox (ADR-0085). It answers three facts, as one result line in the pod's termination message:
 //
 //   - KVM: whether the node has the KVM device. The pod sees the node's /dev, read-only, and stats `kvm` there: a
 //     character device with the numbers of KVM (10:232) is KVM. The pod cannot open it (it has no privilege), so the
 //     Kata install and the start of a pod on jr2's RuntimeClass prove that KVM works.
 //   - vsock: each vsock listener in the node's network namespace (the pod is on the node's network). A process in a
 //     Kata guest can connect to each one. The list comes from the kernel's sock_diag interface (what `ss -l -A vsock`
-//     reads), which needs no capability.
+//     reads), which needs no capability. The kernel gives only the sockets of the caller's network namespace, and a
+//     guest can reach a listener in any network namespace of the node's kernel, so the list is never all of them:
+//     `jr2 up` says that the listeners of the other network namespaces are unknown. When the kernel has vsock and
+//     no vsock_diag, the request makes the kernel load the module vsock_diag, as `ss` does; it stays loaded.
+//   - /dev/shm: the size of the node's /dev/shm. jr2's Kata keeps the memory of each VM in a file there, so a node
+//     whose /dev/shm is smaller than a Sandbox's VM cannot start it.
 //
 // A fact that the read cannot get is `unknown`, with the cause, never `no` or none: `jr2 up` stops on an unknown KVM,
 // and prints an unknown vsock list as unknown.
@@ -51,6 +56,9 @@ type Result struct {
 	Vsock    []Listener `json:"vsock,omitempty"`
 	VsockOK  bool       `json:"vsockOk"`
 	VsockWhy string     `json:"vsockWhy,omitempty"`
+	// ShmBytes is the size of the node's /dev/shm, absent when the read failed (ShmWhy says why).
+	ShmBytes uint64 `json:"shmBytes,omitempty"`
+	ShmWhy   string `json:"shmWhy,omitempty"`
 }
 
 // classifyKVM judges what a stat of the node's `/dev/kvm` gave.
@@ -91,6 +99,11 @@ func Main(args []string) int {
 		r.VsockWhy = err.Error()
 	} else {
 		r.Vsock, r.VsockOK = listeners, true
+	}
+	if size, err := shmSize(*dev + "/shm"); err != nil {
+		r.ShmWhy = err.Error()
+	} else {
+		r.ShmBytes = size
 	}
 	return write(Line(r), *result, os.Stdout)
 }

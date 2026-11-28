@@ -122,7 +122,7 @@ func sortListeners(ls []Listener) []Listener {
 func errnoError(errno int32) error {
 	switch errno {
 	case 2: // ENOENT
-		return fmt.Errorf("the node's kernel has no vsock_diag module, so it lists no vsock socket (ENOENT)")
+		return fmt.Errorf("the node's kernel lists no vsock socket (ENOENT): it has no vsock, or no module vsock_diag")
 	case 95: // EOPNOTSUPP
 		return fmt.Errorf("the node's kernel does not list vsock sockets (EOPNOTSUPP)")
 	}

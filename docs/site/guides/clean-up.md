@@ -108,7 +108,9 @@ deploy key for git, it is a new key. Register its public key again. See
 
 `jr2 down` does not remove the copies of the Repos on each node. They are in `/var/lib/jr2/<namespace>/repos` on the
 node, and nothing uses them. `jr2 down` removes the read-only view of that folder, which the Repo cache made for the
-Sandboxes. On kind, they are in the node container, and they go when you delete the cluster.
+Sandboxes. To find the view, it runs a short pod on each node that the Sandboxes can use. On a node where the Instance
+never ran, that pod leaves the empty folder `/var/lib/jr2/<namespace>`. On kind, they are in the node container, and
+they go when you delete the cluster.
 
 To remove the Instance in CI, add `--yes`. To remove it from a different namespace or cluster, add `-n <namespace>` or
 `--context <context>`.
@@ -129,12 +131,12 @@ jr2 down --all
 <!-- output: not run -->
 
 ```text
-remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = [] line in its config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the loaded vhost modules)? [y/N] y
+remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = [] line in its config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads)? [y/N] y
 repo cache: removing the read-only view /var/lib/jr2/my-instance/view from each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
 gave back VLAN range 2 of the Fence
 removing the Kata Containers that jr2 installed (kata-deploy's cleanup; containerd restarts on each node)
-kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the modules vhost, vhost_net and vhost_vsock until it restarts
+kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads, until it restarts
 removing the rule table "inet jr2_fence" and the bridge jr2fence0 from each node
 uninstalling the DaemonSet jr2-system/jr2-fence-node; the CNI plugins bridge, static, tuning stay in /opt/cni/bin on each node
 uninstalling the admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments and their bindings
@@ -165,6 +167,8 @@ The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a n
   folder goes when the node restarts.
 - The kernel modules `vhost`, `vhost_net` and `vhost_vsock`. They stay loaded until the node restarts. A kind node uses
   the kernel of your computer, or of the virtual machine of Docker, so on kind they stay loaded in that kernel.
+- The kernel module `vsock_diag`. The install did not load it: the read of each node by `jr2 up` loads it where the
+  kernel has vsock. It stays loaded until the node restarts.
 
 The DaemonSet deletes the bridge `jr2fence0` only when no pod is on it. When a pod is still on the bridge of a node, the
 bridge stays, and `jr2 down --all` writes a warning that names the node and the ports of the bridge.

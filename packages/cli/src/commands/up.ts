@@ -557,42 +557,6 @@ export async function up(args: string[], io: Io): Promise<number> {
   for (const arch of skipped) {
     activity(io, `  skipping node arch ${arch} — the kit publishes no Kit image for it, so no pod there could run`);
   }
-  // The Sandbox nodes (ADR-0052), when a Machine will need one and the nodes were read: the set
-  // the scheduler will use, at this moment. Empty WARNS and the converge goes on — a pool that
-  // autoscales from zero, a node cordoned mid-converge, a GPU box joining tomorrow are all the
-  // ordinary case, and a refusal would make `jr2 up` a point-in-time check of a moving set. The
-  // truth while a run waits is the operator's: a Pending Sandbox carries the scheduler's own
-  // words in its Ready condition, and `jr2 status` shows them.
-  if (carried.composesSandbox && config.platforms === undefined) {
-    const { nodes: candidates, excluded } = sandboxNodes(nodes, config.sandbox);
-    if (candidates.length > 0) {
-      activity(io, `sandbox nodes: ${candidates.map((n) => n.metadata.name).join(", ")}`);
-    } else {
-      activity(io, "warning: no Sandbox node right now — a Sandbox stays Pending until one appears:");
-      for (const { name, reason } of excluded) activity(io, `  ${name}: ${reason}`);
-      activity(
-        io,
-        "  a Sandbox lands where an ordinary pod lands; to admit a tainted or labeled node, set " +
-          "`sandbox: { nodeSelector, tolerations }` in jr2.config.ts (raw pod-spec shapes, ADR-0052).",
-      );
-    }
-    // A Size no Sandbox node could hold today WARNS (ADR-0060, the ADR-0052 stance): the node set
-    // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
-    // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
-    const unheld = new Map<string, string[]>();
-    for (const { workflow, size } of sizes) {
-      if (candidates.length === 0 || anyNodeHolds(candidates, size) !== false) continue;
-      const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}`;
-      unheld.set(key, [...new Set([...(unheld.get(key) ?? []), workflow])]);
-    }
-    for (const [key, names] of unheld) {
-      activity(
-        io,
-        `warning: no Sandbox node right now has the allocatable for a Size of ${key} ` +
-          `(workflow ${names.map((n) => `"${n}"`).join(", ")}) — its Sandbox stays Pending until one does`,
-      );
-    }
-  }
   // A multi-platform build is `docker buildx build --push`: it delivers by pushing, and there is
   // nowhere to push without a registry. By CONSTRUCTION this never fires — a mixed-arch cluster is
   // never kind (kind nodes are containers on one host, one arch), and the non-kind transport branch
@@ -796,6 +760,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       manifest: kata!,
       nodes: fenceNodes,
       image: operatorImage!,
+      ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
       ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
       ...ctx,
       log: (line) => activity(io, line),
@@ -816,6 +781,47 @@ export async function up(args: string[], io: Io): Promise<number> {
   // are regular containers (the Instance Harness, the check pod), the Custodian, the Fence's probe and the cache agent
   // select them as jr2's RuntimeClass does, by kata-deploy's node label.
   const sandboxPlacement = isolation?.case === "kata" ? withKataNodes(config.sandbox) : config.sandbox;
+
+  // The Sandbox nodes (ADR-0052), when a Machine will need one and the nodes were read: the set
+  // the scheduler will use, at this moment. Empty WARNS and the converge goes on — a pool that
+  // autoscales from zero, a node cordoned mid-converge, a GPU box joining tomorrow are all the
+  // ordinary case, and a refusal would make `jr2 up` a point-in-time check of a moving set. The
+  // truth while a run waits is the operator's: a Pending Sandbox carries the scheduler's own
+  // words in its Ready condition, and `jr2 status` shows them. In the Kata case only the Sandbox
+  // nodes with jr2's Kata count (ADR-0085), so the line and the check come after the case is known.
+  if (carried.composesSandbox && config.platforms === undefined) {
+    const read = sandboxNodes(nodes, config.sandbox);
+    const excluded = read.excluded;
+    const candidates =
+      isolation?.case === "kata" ? read.nodes.filter((n) => isolation.nodes.includes(n.metadata.name)) : read.nodes;
+    if (candidates.length > 0) {
+      activity(io, `sandbox nodes: ${candidates.map((n) => n.metadata.name).join(", ")}`);
+    } else {
+      activity(io, "warning: no Sandbox node right now — a Sandbox stays Pending until one appears:");
+      for (const { name, reason } of excluded) activity(io, `  ${name}: ${reason}`);
+      activity(
+        io,
+        "  a Sandbox lands where an ordinary pod lands; to admit a tainted or labeled node, set " +
+          "`sandbox: { nodeSelector, tolerations }` in jr2.config.ts (raw pod-spec shapes, ADR-0052).",
+      );
+    }
+    // A Size no Sandbox node could hold today WARNS (ADR-0060, the ADR-0052 stance): the node set
+    // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
+    // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
+    const unheld = new Map<string, string[]>();
+    for (const { workflow, size } of sizes) {
+      if (candidates.length === 0 || anyNodeHolds(candidates, size) !== false) continue;
+      const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}`;
+      unheld.set(key, [...new Set([...(unheld.get(key) ?? []), workflow])]);
+    }
+    for (const [key, names] of unheld) {
+      activity(
+        io,
+        `warning: no Sandbox node right now has the allocatable for a Size of ${key} ` +
+          `(workflow ${names.map((n) => `"${n}"`).join(", ")}) — its Sandbox stays Pending until one does`,
+      );
+    }
+  }
 
   // --- the kit's own runtime images (ADR-0038) ---------------------------------------------------
   // Built here rather than lazily beside its consumers. The Harness is the injection source

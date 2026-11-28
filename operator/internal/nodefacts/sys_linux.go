@@ -27,6 +27,18 @@ func statKVM(path string) (string, string) {
 	return classifyKVM(st.Mode&syscall.S_IFMT == syscall.S_IFCHR, major, minor, nil)
 }
 
+// shmSize is the size of the file system at `path` (the node's /dev/shm).
+func shmSize(path string) (uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, fmt.Errorf("cannot read the size of /dev/shm: %w", err)
+	}
+	if st.Blocks == 0 {
+		return 0, fmt.Errorf("/dev/shm on the node has no size")
+	}
+	return st.Blocks * uint64(st.Bsize), nil
+}
+
 func vsockListeners() ([]Listener, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, netlinkSockDiag)
 	if err != nil {

@@ -95,7 +95,7 @@ export async function down(args: string[], io: Io): Promise<number> {
       "a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers " +
       "that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an " +
       "empty imports = [] line in its config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the " +
-      "loaded vhost modules"
+      "loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads"
     : "";
   const ok =
     values.yes === true ||

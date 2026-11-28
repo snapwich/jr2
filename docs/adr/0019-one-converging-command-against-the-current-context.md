@@ -104,15 +104,17 @@ loudly narrated, safe to re-run:
   `default`) and says that the install restarts containerd on each such node. It asks under the first-contact
   confirmation; a converge that finds each part asks nothing and writes one line. In the node's-kernel case it prints a
   warning at each converge, which says that the Sandboxes share the node's kernel; in the Kata case it names each live
-  Sandbox that still runs on the node's kernel. It prints each vsock listener on a Sandbox node, with the node and the
-  port, at each converge, and a node whose read fails as unknown, never as none. It refuses a node with KVM where Kata
-  cannot run, with the node, the cause and the fix, and a Kata of another owner that has no handler of jr2's, with the
-  values that the owner of that Kata adds. In the Kata case, the Fence's probe pod runs on jr2's RuntimeClass and
-  refuses a node whose guest does not give what ADR-0085 requires. `jr2 down --all` removes the Kata that jr2 installed,
-  and never a Kata of another owner; the empty `imports = []` line in containerd's configuration, the empty `/opt/kata`,
-  `/etc/crio` and `/run/lock`, and the loaded modules stay. For each Instance, `up` also lists the privileged init
-  container of the cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the
-  first-contact confirmation.
+  Sandbox that still runs on the node's kernel. At each converge it prints the vsock listeners of each Sandbox node's
+  network namespace, with the node and the port, and says that those of the other network namespaces are unknown; a node
+  whose read fails prints as unknown, never as none. It refuses a node with KVM where Kata cannot run, or whose
+  `/dev/shm` cannot hold one Sandbox's VM, with the node, the cause and the fix, and a Kata of another owner that has no
+  handler of jr2's, with the values that the owner of that Kata adds. It asks again, and installs again, on a node of
+  jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, the Fence's probe pod runs on jr2's
+  RuntimeClass and refuses a node whose guest does not give what ADR-0085 requires. `jr2 down --all` removes the Kata
+  that jr2 installed, and never a Kata of another owner; the empty `imports = []` line in containerd's configuration,
+  the empty `/opt/kata`, `/etc/crio` and `/run/lock`, and the loaded modules stay. For each Instance, `up` also lists
+  the privileged init container of the cache agent's DaemonSet and the read-only bind mount that it leaves on each
+  Sandbox node, under the first-contact confirmation.
 - **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
   kernel, and the Fence's probe pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node. In the

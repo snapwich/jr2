@@ -286,9 +286,9 @@ export const KIT_POD_SIZES = {
   /** Each of the two one-shot pods that probe the Fence on a Sandbox node (`fence-probe.ts`): one
    * Node.js process, a few sockets, for a few seconds. */
   fenceProbe: { requests: { cpu: "50m", memory: "96Mi" }, limits: { memory: "96Mi" } },
-  /** The one-shot pod on jr2's RuntimeClass that checks Kata on a node (`kata-install.ts`): `uname` and a `sed`.
-   * Its VM adds the RuntimeClass's overhead. */
-  kataTest: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "64Mi" } },
+  /** The one-shot trial pod on jr2's RuntimeClass that tries Kata on a node (`kata-install.ts`): `uname` and a
+   * `sed`. Its VM adds the RuntimeClass's overhead. */
+  kataTrial: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "64Mi" } },
   /** The cache agent's init container that makes the read-only view of the Repo cache (ADR-0085): two mounts. */
   repoView: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
 } as const;
@@ -1032,8 +1032,9 @@ export function repoViewRemoval(existing: {
           ...(pod.priorityClassName ? { priorityClassName: pod.priorityClassName } : {}),
           // No nodeSelector: a node that left the Sandbox nodes by a label (the Kata case narrows them to the
           // nodes of jr2's Kata, ADR-0085) keeps the view that an earlier start made there, and the removal reaches
-          // it too. On a node with no view, it does nothing. The tolerations stay, so it lands on no node that the
-          // Instance never reached.
+          // it too. On a node with no view, it unmounts nothing; on a node where the Instance never ran, its hostPath
+          // (`DirectoryOrCreate`) leaves the empty folder /var/lib/jr2/<namespace>, which ADR-0085 and the clean-up
+          // guide name. The tolerations stay, so it lands on no node that the Instance's tolerations keep it off.
           ...(pod.tolerations ? { tolerations: pod.tolerations } : {}),
           initContainers: [repoViewContainer(image, { remove: true })],
           containers: [
