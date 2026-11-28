@@ -255,7 +255,9 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
   and why a Sandbox cannot use it. A [Sandbox node](../reference/glossary.md#sandbox-node) can appear later. To admit a
   node with a taint or a label, set [`sandbox`](../reference/config.md#sandbox) in `jr2.config.ts`.
 - When no Sandbox node has the memory and cpu for a Size, `jr2 up` warns and continues:
-  `warning: no Sandbox node right now has the allocatable for a Size of <size> (workflow "<workflow>") — its Sandbox stays Pending until one does`
+  `warning: no Sandbox node right now has the allocatable for a Size of <size> (workflow "<workflow>") — its Sandbox stays Pending until one does`.
+  When each Sandbox runs in a VM, `<size>` ends with `, and the VM's memory <m> and cpu <c> on top`: the node holds the
+  VM's overhead as well as the Size.
 - Images for two or more platforms need a `registry`:
   `` error: this cluster needs a <platforms> build, which docker buildx delivers by PUSHING a manifest list (kind load cannot carry one) — set `registry` in jr2.config.ts, or name a single platform with `platforms` ``
 - A cluster that is not kind needs a [`registry`](../reference/config.md#registry) when `jr2 up` builds an image:

@@ -618,9 +618,10 @@ func (a *Agent) config(ctx context.Context, dir string, args ...string) error {
 // Sweep walks the cache directory for clones no Repo names: one a pod on
 // this node still mounts is adopted — pinned, never refreshed, evicted once
 // nothing mounts it (ADR-0004); one nothing mounts is removed. A mounted
-// directory with no clone in it is the kubelet's (`DirectoryOrCreate` for a
-// Sandbox whose Repo is already gone): nothing to adopt, and not the sweep's
-// to remove while the pod's bind mount follows its inode. It runs at startup
+// directory with no clone in it is the folder the agent made for a pod that
+// names the key (`makeFolder`, ADR-0085), for a Sandbox whose Repo is already
+// gone: nothing to adopt, and not the sweep's to remove while the pod's bind
+// mount follows its inode. It runs at startup
 // and then on an interval; Repos that exist are the reconciler's.
 func (a *Agent) Sweep(ctx context.Context) error {
 	log := logf.FromContext(ctx)
@@ -674,10 +675,11 @@ func (a *Agent) discardHalfClone(key string) error {
 }
 
 // clear empties the cache directory and drops its marker, keeping the
-// directory itself: the kubelet creates it for a Sandbox pod's hostPath, and a
-// bind mount follows the inode, so a directory deleted and recreated under a
-// running pod would show that pod an empty cache forever. The retry clones
-// into the same, now empty, directory.
+// directory itself: the agent makes it for a pod that names the key, before
+// the pod mounts it (`makeFolder`, ADR-0085), and a bind mount follows the
+// inode, so a directory deleted and recreated under a running pod would show
+// that pod an empty cache forever. The retry clones into the same, now empty,
+// directory.
 func (a *Agent) clear(key string) error {
 	entries, err := os.ReadDir(a.dir(key))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

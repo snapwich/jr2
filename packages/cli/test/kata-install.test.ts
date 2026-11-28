@@ -38,6 +38,14 @@ const m: KataManifest = await kataManifest();
 
 type Json = Record<string, any>;
 
+/** A node as a kubelet reports it: with its kernel version, which the trial of jr2's Kata compares with the guest's
+ * (ADR-0085). A fixture that sets none gets a kernel of the node, never the guest kernel of the scripted trial. */
+function asReported<N extends { status?: { nodeInfo?: object } }>(n: N): N {
+  const info = (n.status?.nodeInfo ?? {}) as { kernelVersion?: string };
+  if (info.kernelVersion !== undefined) return n;
+  return { ...n, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
+}
+
 /** A cluster with nodes, RuntimeClasses, jr2's record, and scripted results of the node read and the trial pods. */
 class FakeKata {
   nodes: NodeObject[];
@@ -161,7 +169,7 @@ class FakeKata {
   }
   async listJson<T>(opts: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> {
     if (opts.kind === "runtimeclass") return this.classes as T[];
-    if (opts.kind === "node") return this.nodes as T[];
+    if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "configmap")
       return (this.record ? [{ metadata: { name: KATA_RECORD }, data: this.record }] : []) as T[];
     if (opts.kind === "event") {
@@ -519,6 +527,12 @@ test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock 
     /virtiofs from none, not a block device.*block-plain/,
   );
   assert.match(kataGapOf("a", ended("no line"), "6.6.87")!.why, /no result/);
+  // The kernel is the one check that the pod runs in a VM: a node that reports none is a trial gap, not a pass.
+  for (const nodeKernel of [undefined, ""]) {
+    const gap = kataGapOf("a", ended(read({})), nodeKernel);
+    assert.match(gap!.why, /the node reports no kernel version, so the trial cannot tell that the pod runs in a VM/);
+    assert.equal(gap!.cause, undefined);
+  }
   // A VM that runs and lacks a fact of the guest is a gap of the guest; a pod that never ran in a VM is a trial gap.
   for (const g of [{ seccomp: "0" }, { landlock: 2 }, { emptyDirFs: "virtiofs", emptyDirSource: "none" }]) {
     assert.equal(kataGapOf("a", ended(read(g)), "6.6.87")!.cause, "guest");

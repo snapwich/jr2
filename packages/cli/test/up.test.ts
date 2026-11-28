@@ -85,6 +85,14 @@ const isInstanceList = (m: string): boolean => m.includes(`"kind":"List"`) && m.
 const appliedMounts = (w: World): Record<string, string> =>
   mountedDigests((JSON.parse(w.kube.applied.find(isInstanceList)!) as { items: [] }).items);
 
+/** A node as a kubelet reports it: with its kernel version, which the trial of jr2's Kata compares with the guest's
+ * (ADR-0085). A fixture that sets none gets a kernel of the node, never the guest kernel of the scripted trial. */
+function asReported<N extends { status?: { nodeInfo?: object } }>(n: N): N {
+  const info = (n.status?.nodeInfo ?? {}) as { kernelVersion?: string };
+  if (info.kernelVersion !== undefined) return n;
+  return { ...n, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
+}
+
 /** A scriptable cluster: `objects` keyed "namespace/kind/name" ("" namespace for cluster-scoped). */
 class FakeCluster implements KubeAdmin {
   objects = new Map<string, KubeObject>();
@@ -415,7 +423,7 @@ class FakeCluster implements KubeAdmin {
       this.leftoverSelectors.push(opts.selector);
       return (this.checkLeftovers[opts.kind] ?? []) as T[];
     }
-    if (opts.kind === "node") return this.nodes as T[];
+    if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
     if (opts.kind === "pod" && opts.selector === "sandbox.jr2.dev/name") return this.sandboxPods as T[];
     if (opts.kind === "customresourcedefinition") {

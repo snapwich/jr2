@@ -389,10 +389,13 @@ The Repo cache runs only on the Sandbox nodes, so it has no pod either. `jr2 up`
 `repo cache: WARNING — rollout succeeded but no pod matched app=jr2-repo-cache (nothing verified)`.
 
 When no Sandbox node can hold the Size of a Workspace now, `jr2 up` also gives a warning and continues. In this output,
-the Workflow `hold` asks for a Size of 512Gi of memory and 64 cpus:
+the Workflow `hold` asks for a Size of 512Gi of memory and 64 cpus. The node has KVM, so each Sandbox runs in a VM, and
+the line adds the memory and cpu of the VM. With no KVM, the line ends after the Size:
+
+<!-- output: not run -->
 
 ```text
-warning: no Sandbox node right now has the allocatable for a Size of memory 512Gi, cpu 64 (workflow "hold") — its Sandbox stays Pending until one does
+warning: no Sandbox node right now has the allocatable for a Size of memory 512Gi, cpu 64, and the VM's memory 640Mi and cpu 250m on top (workflow "hold") — its Sandbox stays Pending until one does
 ```
 
 The Workspace stays in [Placing](../reference/glossary.md#placing) until a Sandbox node can hold its Sandbox, for

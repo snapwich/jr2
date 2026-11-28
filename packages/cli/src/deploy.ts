@@ -837,8 +837,9 @@ const REPO_CACHE_HOME = "/home/jr2";
  * image (`/manager repo-cache`), so the kit's operator ref is resolved even when the operator layer
  * itself is unmanaged.
  *
- * The seat is ROOT, and deliberately so: the kubelet creates a `DirectoryOrCreate` hostPath owned by
- * root, and a Sandbox's mount of the leaf may exist before the agent has written anything there.
+ * The seat is ROOT, and deliberately so: the kubelet creates the cache volume's `DirectoryOrCreate`
+ * folder owned by root, and the agent makes each key's folder in it, for a pod that names the key, before
+ * the pod mounts it from the read-only view (ADR-0085).
  * Everything else is hardened as the operator's baseline is — no capabilities, no escalation, a
  * read-only root filesystem (the two writable places are the emptyDirs below), the default seccomp
  * profile. It carries the Sandbox pod's own `nodeSelector` and `tolerations` and nothing wider

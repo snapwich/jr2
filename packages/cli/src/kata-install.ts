@@ -992,7 +992,12 @@ export function kataGapOf(
       why: `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} ended with no result (${t?.reason ?? ended?.pod?.status?.phase ?? "unknown"}): ${(t?.message ?? "").trim().slice(-300)}`,
     };
   }
-  if (nodeKernel !== undefined && g.kernel === nodeKernel) {
+  // The kernel is the one fact of the trial that tells a VM from the node's runtime: the node's runtime passes each
+  // other check. So a node that reports no kernel version is a gap, never a pass (ADR-0085).
+  if (!nodeKernel) {
+    return { node, why: "the node reports no kernel version, so the trial cannot tell that the pod runs in a VM" };
+  }
+  if (g.kernel === nodeKernel) {
     return { node, why: `${on} runs on the node's kernel ${g.kernel}, not in a VM` };
   }
   if (g.seccomp !== "2") {

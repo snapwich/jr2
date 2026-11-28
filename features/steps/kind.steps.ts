@@ -2381,7 +2381,13 @@ Then(
       clonePath(slot),
       "rev-parse",
       `refs/remotes/origin/${this.pushedBranch}`,
-    ]);
+    ]).catch((err: { stderr?: string; message?: string }) => {
+      // An unknown ref fails rev-parse before the assertion: keep what the fetch said in that failure too.
+      throw new Error(
+        `rev-parse of origin/${this.pushedBranch} failed after the fetch: ${(err.stderr ?? err.message ?? "").trim()} ` +
+          `(git fetch said: ${this.podSays?.trim()})`,
+      );
+    });
     assert.equal(
       head.trim(),
       this.pushedSha,
@@ -4072,6 +4078,20 @@ export async function sandboxPodOf(world: E2EWorld): Promise<string> {
   return podName;
 }
 
+/** How many times the Sandbox pod's Effector container restarted. */
+async function effectorRestarts(world: E2EWorld, pod: string): Promise<number> {
+  const out = await kubectl(world, [
+    "get",
+    "pod",
+    pod,
+    "-o",
+    `jsonpath={.status.containerStatuses[?(@.name=="effector")].restartCount}`,
+  ]);
+  const n = Number(out.trim());
+  assert.ok(out.trim() !== "" && Number.isInteger(n), `the pod reports the Effector's restart count: "${out}"`);
+  return n;
+}
+
 When(
   "a process in the Harness container takes the Sandbox Effector's port while the Effector is down",
   { timeout: 180_000 },
@@ -4096,7 +4116,19 @@ When(
       "setsid node /work/takeover.js > /work/takeover.out 2>&1 < /dev/null &",
     ]);
     // The Effector stops (SIGTERM: it drains and exits); its container restarts into a port taken.
-    await kubectl(this, ["exec", `pod/${pod}`, "-c", "effector", "--", "sh", "-c", "kill -TERM 1"]);
+    const before = await effectorRestarts(this, pod);
+    await kubectl(this, ["exec", `pod/${pod}`, "-c", "effector", "--", "sh", "-c", "kill -TERM 1"]).catch(
+      (err: { stderr?: string }) => {
+        // In a Kata VM the exec's shell ends with the container when its PID 1 exits (exit 137). That
+        // is the stop this step asks for, and the restart count below proves it. Any other error fails.
+        if (!/command terminated with exit code 137/.test(err.stderr ?? "")) throw err;
+      },
+    );
+    for (let i = 0; ; i++) {
+      if ((await effectorRestarts(this, pod)) > before) break;
+      assert.notEqual(i, 120, `the Effector container never restarted after its stop (restarts ${before})`);
+      await sleep(500);
+    }
     for (let i = 0; i < 120; i++) {
       const bound = await kubectl(this, [
         "exec",

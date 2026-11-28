@@ -38,8 +38,8 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   label of its own ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)).
 - **A node that has KVM and cannot run jr2's Kata is a refusal.** `jr2 up` refuses to converge, and names the node, the
   cause and the fix. At each converge, before it applies the Instance's pods, it runs a short pod on jr2's RuntimeClass
-  on each node with jr2's Kata, with no privilege, the trial pod: it must start, run on a kernel other than the node's,
-  have the seccomp mode 2 and Landlock ABI 3 or later
+  on each node with jr2's Kata, with no privilege, the trial pod: it must start, run on a kernel other than the node's
+  (a node that reports no kernel version fails it), have the seccomp mode 2 and Landlock ABI 3 or later
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), and see its emptyDir as a block
   device of the guest. A wrong section of the handler's configuration fails open, with no error, so the trial checks
   what the guest does, not the file. When it cannot start, the cause is the runtime's event for it. The node's-kernel
