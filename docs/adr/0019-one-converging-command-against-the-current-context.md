@@ -119,7 +119,7 @@ loudly narrated, safe to re-run:
   first-contact confirmation.
 - **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
-  kernel, and the Fence's probe pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node. In the
+  kernel, and the trial pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node (ADR-0085). In the
   node's-kernel case it is the node's kernel: `up` reads the pods of the Repo cache agent's DaemonSet, which probe
   Landlock on each Sandbox node, within the rollout wait it already makes for the cache. It is an ordinary converge
   failure: it names each node that reports none, the probe's reason, and the fix (keep the node out with

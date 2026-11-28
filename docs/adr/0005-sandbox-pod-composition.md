@@ -215,6 +215,12 @@ jr2's code, and each process it starts in `/work` is confined from that Stand-in
   jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM, each of its emptyDirs on disk, `/work` among them, is an ext4
   block device in the guest (the memory-backed `/dev/shm` is a tmpfs there), the `fsGroup` below holds on it, and the
   `RuntimeDefault` seccomp profile of jr2's containers holds in the guest.
+- The Harness container's own folders are folders of one emptyDir, the Harness folder at `/run/jr2/harness`: its
+  conversations (ADR-0031), the socket of a person's shell and the whole output of a long `bash` call (ADR-0076). The
+  Harness makes them at its start. One volume, not one for each folder, because in the Kata case each emptyDir on disk
+  costs ext4 metadata on the node's disk (ADR-0085), and no container mounts a folder of it with `subPath`. So a Sandbox
+  has two volumes on disk, `/work` and the Harness folder, and one more for each of the fallback seat's HOME (ADR-0037)
+  and the Sandbox Effector's scratch.
 - Every container but the Sandbox Effector carries a limit from the Workspace's Size (ADR-0060): the User Container its
   split if stated, the Harness the rest. The Sandbox Effector carries no limit of its own: like a User Container with no
   split, it shares the pod's Size ceiling — the whole Size, as pod-level resources — with the containers beside it, and

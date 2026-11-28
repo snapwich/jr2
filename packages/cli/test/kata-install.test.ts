@@ -82,7 +82,9 @@ class FakeKata {
       }
       if (o.kind === "Pod" && o.metadata.labels?.app === KATA_TRIAL_APP) {
         const node = o.spec.nodeName as string;
-        const said = this.checks[node] ?? "jr2.kata-trial kernel=6.18.56 seccomp=2";
+        const said =
+          this.checks[node] ??
+          'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}';
         this.pods.set(
           o.metadata.name,
           said === "stuck"
@@ -489,17 +491,47 @@ test("a node with KVM where Kata cannot run is refused with the node, the cause 
   );
 });
 
-test("the trial: a pod on the node's kernel, or with no guest seccomp, is a gap", () => {
+test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock or no block device, is a gap", () => {
   const ended = (message: string) => ({
     pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message } } }] } },
   });
-  assert.equal(kataGapOf("a", ended("jr2.kata-trial kernel=6.18.56 seccomp=2"), "6.6.87"), undefined);
-  assert.match(kataGapOf("a", ended("jr2.kata-trial kernel=6.6.87 seccomp=2"), "6.6.87")!.why, /node's kernel/);
+  const read = (g: Record<string, unknown>) =>
+    "jr2.kata-trial " +
+    JSON.stringify({
+      kernel: "6.18.56",
+      seccomp: "2",
+      landlock: 7,
+      emptyDirFs: "ext4",
+      emptyDirSource: "/dev/sda",
+      ...g,
+    });
+  assert.equal(kataGapOf("a", ended(read({})), "6.6.87"), undefined);
+  assert.match(kataGapOf("a", ended(read({ kernel: "6.6.87" })), "6.6.87")!.why, /node's kernel/);
+  assert.match(kataGapOf("a", ended(read({ seccomp: "0" })), "6.6.87")!.why, /seccomp mode 0, not 2/);
   assert.match(
-    kataGapOf("a", ended("jr2.kata-trial kernel=6.18.56 seccomp=0"), "6.6.87")!.why,
-    /seccomp mode 0, not 2/,
+    kataGapOf("a", ended(read({ landlock: 0, landlockWhy: "the kernel has no Landlock (ENOSYS)" })), "6.6.87")!.why,
+    /no Landlock \(ENOSYS\).*ABI 3 or later, ADR-0077/,
+  );
+  assert.match(kataGapOf("a", ended(read({ landlock: 2 })), "6.6.87")!.why, /Landlock ABI 2/);
+  assert.match(
+    kataGapOf("a", ended(read({ emptyDirFs: "virtiofs", emptyDirSource: "none" })), "6.6.87")!.why,
+    /virtiofs from none, not a block device.*block-plain/,
   );
   assert.match(kataGapOf("a", ended("no line"), "6.6.87")!.why, /no result/);
+});
+
+test("the trial pod reads its guest with /manager guest-read, on jr2's RuntimeClass, with an emptyDir", () => {
+  const pod = kataTrialPod({ name: "t", node: "n", image: "op" }) as {
+    spec: {
+      runtimeClassName: string;
+      containers: Array<{ command: string[]; volumeMounts: Array<{ mountPath: string }> }>;
+      volumes: Array<{ emptyDir?: unknown }>;
+    };
+  };
+  assert.equal(pod.spec.runtimeClassName, KATA_RUNTIME_CLASS);
+  assert.deepEqual(pod.spec.containers[0]!.command, ["/manager", "guest-read", "--emptydir", "/scratch"]);
+  assert.equal(pod.spec.containers[0]!.volumeMounts[0]!.mountPath, "/scratch");
+  assert.ok(pod.spec.volumes[0]!.emptyDir);
 });
 
 test("a node that the record names, and that has KVM now, is not installed on without the question", async () => {

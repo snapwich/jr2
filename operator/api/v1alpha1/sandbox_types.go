@@ -183,10 +183,19 @@ type SandboxSpec struct {
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 
+	// RuntimeClassName is the Pod's RuntimeClass (ADR-0085), copied onto the
+	// Pod verbatim: jr2's RuntimeClass `kata-jr2` in the Kata case, so that
+	// the Pod is one VM with a kernel of its own. Absent in the node's-kernel
+	// case: the Pod runs on the cluster's default runtime. The RuntimeClass's
+	// own scheduling and overhead apply with no code of the operator's.
+	// +optional
+	RuntimeClassName string `json:"runtimeClassName,omitempty"`
+
 	// Repos are the Repos this Sandbox attaches, named by cache key
 	// (ADR-0051). For each entry the operator adds a pod volume named
-	// `repo-<key>` — the node's cache for that Repo (hostPath
-	// `/var/lib/jr2/<namespace>/repos/<key>`, `DirectoryOrCreate`) — mounted
+	// `repo-<key>` — the key's folder in the read-only view of the node's
+	// cache (hostPath `/var/lib/jr2/<namespace>/view/<key>`, `Directory`,
+	// ADR-0085) — mounted
 	// read-only at `/repos/<key>` in the primary container; a sidecar that
 	// needs it mounts the same volume by name. Scheduling prefers nodes whose
 	// `Repo` status reports the key present; `Ready` waits for every key to be

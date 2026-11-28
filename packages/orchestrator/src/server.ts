@@ -27,6 +27,9 @@
 //                      own, which speaks the same signed wire (the e2e tier's `mac` Hook check).
 //   JR2_STATE_VOLUME    the size of the state volume claim that `jr2 up` applied (ADR-0065): the
 //                      space guard measures against it. Absent: `runs.volume`, or `5Gi`.
+//   JR2_RUNTIME_CLASS   the RuntimeClass of each Sandbox pod in the Kata case (ADR-0085): jr2's
+//                      `kata-jr2`, which `jr2 up` found. Absent: the node's-kernel case, and a
+//                      Sandbox pod names no RuntimeClass. (`JR2_ISOLATION_CASE` names the case.)
 //   JR2_NAMESPACE       the pod's own namespace (Deployment fieldRef) — presence = "deployed":
 //                      Sandboxes are driven in it, and the Custodians' route home is Service DNS.
 //
@@ -257,6 +260,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       currentAssembly: () => currentHash,
       // Where a provision records the Repos it names, before the CR names them.
       repos,
+      // The Isolation case (ADR-0085): `jr2 up` gives this process jr2's RuntimeClass in the Kata
+      // case, and none in the node's-kernel case. A new case rolls the process.
+      ...(env.JR2_RUNTIME_CLASS ? { runtimeClassName: env.JR2_RUNTIME_CLASS } : {}),
       signingKey,
       namespace,
       client,

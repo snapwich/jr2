@@ -72,12 +72,12 @@ func repoVolumeName(key string) string {
 	return "repo-" + key
 }
 
-// repoHostPath is where the Instance's cache agent keeps the Repo's bare clone
-// on every node: the agent's own convention, so the volume path the operator
-// writes is the path by which the agent recognizes a pod that mounts the
-// cache. The Sandbox mounts one leaf, read-only.
+// repoHostPath is the Repo's folder in the read-only view of the Instance's
+// cache on every node (ADR-0085): the agent's own convention, so the volume
+// path the operator writes is the path by which the agent recognizes a pod
+// that mounts the cache. The Sandbox mounts one leaf, read-only.
 func repoHostPath(namespace, key string) string {
-	return repocache.HostPath(namespace, key)
+	return repocache.ViewPath(namespace, key)
 }
 
 // repoMountPath is where a Sandbox's primary container sees one Repo's cache,

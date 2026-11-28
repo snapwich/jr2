@@ -950,6 +950,58 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the branch ref of repo "app" branch "feat-e2e" is unmoved
       And the coder's worktree for repo "app" branch "feat-e2e" is untouched
 
+  @kvm
+  Rule: a Sandbox runs on a kernel of its own
+    ADR-0085. Where a Sandbox node has KVM, `jr2 up` installs jr2's Kata and says so, and each
+    Sandbox's pod is one VM on jr2's RuntimeClass: each container on the guest's kernel, the pod's
+    seccomp profile held in the guest, each folder on disk a block device of the guest (not a
+    virtio-fs share of the node), and the Repo cache a folder of the read-only view on the node.
+    `@kvm`: the tier's cluster from `deploy/kind.yaml` on a host with KVM. The `kind-nokvm` profile
+    leaves it out.
+
+    Scenario: a Sandbox's pod is one VM on jr2's RuntimeClass, with block devices and guest seccomp
+      Given the kind instance is serving
+      Then jr2 up printed the Isolation case "a kernel of its own"
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
+      And the run's Sandbox runs on a kernel of its own
+
+  @kvm
+  Rule: in a Sandbox on a kernel of its own the memory guard ends the Agent's processes, and the Harness lives
+    ADR-0061, ADR-0085. The Harness container's cgroup and the kernel that kills are the guest's. The VM is sized from
+    the Size and jr2's handler's `overhead_memory`, so a process of the Agent that passes the Harness's limit is ended
+    by the guard, not by the guest's OOM killer: the bash call says so, the Harness container does not restart, and
+    the run goes on. In the guest the `sizeLimit` of the Harness container's `/dev/shm` does not hold: Kata 4.3.1 binds
+    it to the guest's own `/dev/shm`, a tmpfs of about half the guest's memory, so a write there ends with ENOSPC at
+    that size, a tool error, and the Harness lives. At the kit Size, 2Gi and 1 cpu (the `hogged` workflow).
+
+    Scenario: a hog in the Agent's bash is ended by the guard, and the next call and the run go on
+      Given the kind instance is serving
+      When I start the "hogged" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Agent's bash allocates memory past its limit
+      Then the guard in the guest ended the hog, and the Harness lives
+      When the Agent's bash fills /dev/shm
+      Then a full /dev/shm in the guest is ENOSPC, and the Harness lives
+      When a later bash call of the Agent prints "after-the-hog"
+      Then the Agent's bash printed "after-the-hog"
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @nokvm
+  Rule: with no KVM a Sandbox shares the node's kernel, and jr2 up says so at each converge
+    ADR-0085. On a cluster whose Sandbox nodes have no KVM (`just e2e-kind-nokvm-up`), `jr2 up`
+    installs no Kata and warns that each Sandbox has no kernel boundary; the Fence still holds.
+    `@nokvm`: the `kind-nokvm` profile alone runs it.
+
+    Scenario: a Sandbox's pod is regular containers on the node's kernel, after the warning
+      Given the kind instance is serving
+      Then jr2 up printed the Isolation case "the node's kernel"
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox shares the node's kernel
+
   Rule: jr2 mounts its runtime into the user's image, and the floor holds inside the pod
     ADR-0037. A Sandbox Image is the user's Dockerfile — zero jr2 knowledge, any base — run
     byte-for-byte: the kit's Harness image is mounted as an image volume at /opt/jr2, and only the

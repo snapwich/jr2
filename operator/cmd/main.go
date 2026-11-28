@@ -67,6 +67,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "node-read" {
 		os.Exit(nodefacts.Main(os.Args[2:]))
 	}
+	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp, Landlock and emptyDir (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
+		os.Exit(nodefacts.GuestMain(os.Args[2:]))
+	}
 
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string

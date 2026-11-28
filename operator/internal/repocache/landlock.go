@@ -13,12 +13,14 @@ import (
 	"syscall"
 )
 
-// jr2 requires Landlock on every Sandbox node (ADR-0077). The cache agent has one pod on each
+// jr2 requires Landlock in the kernel that runs Workspace code (ADR-0077). In the node's-kernel case
+// (ADR-0085) that is the node's kernel. The cache agent has one pod on each
 // Sandbox node, by the same placement as the Sandboxes (ADR-0052), so it is the DETECTOR: it probes
 // Landlock when it starts and, without it, exits with a termination message that names Landlock,
 // the node and the probe's reason. The kubelet keeps that message in the container's status, the
 // pod is NotReady, and `jr2 up` reads the DaemonSet's pods and refuses to converge, naming each
-// node. The agent itself confines nothing.
+// node. The agent itself confines nothing. In the Kata case the agent does not probe (`--landlock`
+// false): Workspace code runs on the guest's kernel, which `jr2 up`'s trial pod checks.
 //
 // The probe is the confiner's own (`effector/internal/confine`): `landlock_create_ruleset` with
 // LANDLOCK_CREATE_RULESET_VERSION. It is written again here, as the operator module does not
@@ -78,3 +80,14 @@ func writeTerminationMessage(path, msg string) {
 	}
 	_ = os.WriteFile(path, []byte(msg), 0o644)
 }
+
+// LandlockABI is the Landlock ABI of the kernel that runs this process, or the probe's error, and
+// MinLandlockABI the lowest that jr2 confines with. `/manager guest-read` reports it from a Kata
+// guest (ADR-0085).
+func LandlockABI() (int, error) { return probeLandlock() }
+
+// MinLandlockABI is minLandlockABI, for the reads of other packages.
+const MinLandlockABI = minLandlockABI
+
+// LandlockReason is why an ABI or an error of LandlockABI does not serve, in words.
+func LandlockReason(abi int, err error) string { return landlockReason(abi, err) }

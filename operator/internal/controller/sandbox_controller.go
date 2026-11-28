@@ -773,6 +773,11 @@ func (r *SandboxReconciler) buildPod(sandbox *corev1alpha1.Sandbox, repos map[st
 			// preference and these are requirements, so they never meet.
 			NodeSelector: sandbox.Spec.NodeSelector,
 			Tolerations:  sandbox.Spec.Tolerations,
+			// Verbatim (ADR-0085): jr2's RuntimeClass in the Kata case, so the
+			// Pod is one VM with a kernel of its own; nil in the node's-kernel
+			// case. The RuntimeClass adds its overhead and its nodeSelector at
+			// admission.
+			RuntimeClassName: runtimeClassFor(sandbox),
 			// An untrusted Agent must not reach the Kubernetes API: the SA
 			// token is not mounted, and every jr2-owned container runs non-root
 			// under the default seccomp profile. The Pod's network boundary is
@@ -864,9 +869,21 @@ func projectGitCredentials(refs []corev1alpha1.SandboxGitCredential, volumes []c
 	return volumes, sidecars
 }
 
+// runtimeClassFor is the Pod's RuntimeClass: the CR's, or nil when it names none.
+func runtimeClassFor(sandbox *corev1alpha1.Sandbox) *string {
+	if sandbox.Spec.RuntimeClassName == "" {
+		return nil
+	}
+	return ptr.To(sandbox.Spec.RuntimeClassName)
+}
+
 // repoVolumesFor returns one hostPath volume per Repo the Sandbox names — the
-// node's cache directory for that key, created by the kubelet if the cache
-// agent has not yet — and its read-only mount in the primary container.
+// key's folder in the read-only view of the node's cache (ADR-0085) — and its
+// read-only mount in the primary container. The type is `Directory`: the view
+// is read-only on the node, so the kubelet cannot make the folder, and the
+// cache agent makes it in the writable cache as soon as it sees a pod on its
+// node that names the key. Until then the mount fails and the kubelet tries
+// again: the pod waits, and never mounts an empty folder in its place.
 // Read-only is load-bearing twice (ADR-0004): no write contention on the shared
 // thing, and nothing in a Sandbox can `gc` the objects its clones borrow.
 func repoVolumesFor(sandbox *corev1alpha1.Sandbox) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -881,7 +898,7 @@ func repoVolumesFor(sandbox *corev1alpha1.Sandbox) ([]corev1.Volume, []corev1.Vo
 			VolumeSource: corev1.VolumeSource{
 				HostPath: &corev1.HostPathVolumeSource{
 					Path: repoHostPath(sandbox.Namespace, repo.Key),
-					Type: ptr.To(corev1.HostPathDirectoryOrCreate),
+					Type: ptr.To(corev1.HostPathDirectory),
 				},
 			},
 		})

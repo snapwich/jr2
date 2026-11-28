@@ -119,6 +119,7 @@ import {
   workspaceHeldPod,
   type JR2Config,
   memoryBytes,
+  cpuMillis,
   egressRulesOf,
   egressText,
   fenceRangesOf,
@@ -217,6 +218,7 @@ import {
   convergeKata,
   describeKataInstall,
   kataManifest,
+  kataPodOverhead,
   planKata,
   sandboxesOffKata,
   type IsolationCase,
@@ -813,10 +815,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     // A Size no Sandbox node could hold today WARNS (ADR-0060, the ADR-0052 stance): the node set
     // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
     // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
+    // In the Kata case each Sandbox pod also holds its VM's overhead on the node (ADR-0085, ADR-0064).
+    const fixed = isolation?.case === "kata" && kata !== undefined ? kataPodOverhead(kata) : {};
+    const overhead = {
+      memoryBytes: fixed.memory !== undefined ? memoryBytes(fixed.memory) : 0,
+      cpuMillis: fixed.cpu !== undefined ? cpuMillis(fixed.cpu) : 0,
+    };
+    const withVm =
+      overhead.memoryBytes + overhead.cpuMillis > 0
+        ? `, and the VM's memory ${formatMemory(overhead.memoryBytes)} and cpu ${formatCpu(overhead.cpuMillis)} on top`
+        : "";
     const unheld = new Map<string, string[]>();
     for (const { workflow, size } of sizes) {
-      if (candidates.length === 0 || anyNodeHolds(candidates, size) !== false) continue;
-      const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}`;
+      if (candidates.length === 0 || anyNodeHolds(candidates, size, overhead) !== false) continue;
+      const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}${withVm}`;
       unheld.set(key, [...new Set([...(unheld.get(key) ?? []), workflow])]);
     }
     for (const [key, names] of unheld) {
@@ -1166,6 +1178,9 @@ export async function up(args: string[], io: Io): Promise<number> {
       ranges: fenceRangesOf(config.fence),
       image: refs.orchestrator,
       ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
+      // In the Kata case the probe is a pod on jr2's RuntimeClass, as a Sandbox is (ADR-0085): it proves
+      // Multus and the Fence for a pod in a VM.
+      ...(isolation?.case === "kata" ? { runtimeClassName: isolation.runtimeClass } : {}),
       ...ctx,
       log: (line) => activity(io, line),
     });

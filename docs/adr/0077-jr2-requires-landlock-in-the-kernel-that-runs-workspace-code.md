@@ -14,22 +14,23 @@ with less confinement is a second jr2, with a weaker boundary, to support and to
 
 - **Landlock is a requirement of jr2 in the kernel that runs Workspace code, on every Sandbox node.** It holds where
   Workspace code runs, which is also where the check reaches. No component has an unconfined branch, anywhere.
-- **In the Kata case, the Fence's probe pod detects it in the guest kernel, on each Sandbox node.** The probe pod of
-  [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md) runs on jr2's RuntimeClass on each Sandbox node, so
-  it runs in a guest as a Sandbox does, and it reports the guest's Landlock ABI (ADR-0085). The guest kernel is the
-  kernel of the Kata release that the node runs, so a node's own kernel does not decide.
+- **In the Kata case, `jr2 up`'s trial pod detects it in the guest kernel, on each Sandbox node.** The trial pod of
+  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md) runs on jr2's
+  RuntimeClass on each node of jr2's Kata at each converge, so it runs in a guest as a Sandbox does, and it reports the
+  guest's Landlock ABI. The guest kernel is the kernel of the Kata release that the node runs, so a node's own kernel
+  does not decide.
 - **In the node's-kernel case, the Repo cache agent detects it, on each Sandbox node.** The cache agent's DaemonSet has
   one pod on each Sandbox node, by the same `nodeSelector` and `tolerations` as the Sandboxes
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)). The agent probes Landlock
   on its node. On a node without it, the agent is NotReady, and its status gives the reason. In the Kata case the agent
   does not probe: the node's kernel runs no Workspace code there.
 - **`jr2 up` refuses to converge while the kernel that runs Workspace code lacks Landlock on a Sandbox node.** In the
-  node's-kernel case it reads the DaemonSet's pods (one list call); in the Kata case it reads the probe pod's report. It
+  node's-kernel case it reads the DaemonSet's pods (one list call); in the Kata case it reads the trial pod's report. It
   names each Sandbox node that reports no Landlock
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). The admin keeps a bad node out of the set
   with `sandbox.nodeSelector` or a taint, as ADR-0052 says. jr2 sets no node label for Landlock.
 - **The refusal is an ordinary converge failure** (ADR-0019). In the node's-kernel case it comes within the cache
-  agent's rollout wait, and in the Kata case within the probe of the Fence, which `jr2 up` already makes. It names each
+  agent's rollout wait, and in the Kata case within the trial of jr2's Kata, which `jr2 up` already makes. It names each
   Sandbox node without Landlock, the probe's reason, and the fix: keep the node out with `sandbox.nodeSelector` or a
   taint (ADR-0052), or enable Landlock in the kernel that runs Workspace code on that node. A run of `jr2 up` after the
   fix converges.
@@ -45,11 +46,11 @@ with less confinement is a second jr2, with a weaker boundary, to support and to
   ABI 3 adds the `TRUNCATE` right, and the confiner always handles it. The confiner uses the scopes of abstract Unix
   sockets and of signals (ABI 6) when the kernel offers them. Each probe refuses a kernel below ABI 3, with the ABI that
   it found.
-- **The components that probe.** The cache agent, in the node's-kernel case, and the Fence's probe pod, in the Kata
-  case, probe as the detectors, though they confine nothing. The Harness of a Sandbox and the Sandbox Effector probe
-  because they confine. The Instance Harness and the Instance Effector confine nothing: a Menu-only Agent has no Working
-  tools ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), and the Instance Effector runs no `command`.
-  They do not probe.
+- **The components that probe.** The cache agent, in the node's-kernel case, and the trial pod, in the Kata case, probe
+  as the detectors, though they confine nothing. The Harness of a Sandbox and the Sandbox Effector probe because they
+  confine. The Instance Harness and the Instance Effector confine nothing: a Menu-only Agent has no Working tools
+  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), and the Instance Effector runs no `command`. They
+  do not probe.
 
 ## Considered options
 
@@ -63,8 +64,8 @@ with less confinement is a second jr2, with a weaker boundary, to support and to
 - **Run unconfined, with a warning.** Rejected: Workspace code can then read the control credential, and a warning does
   not stop it.
 - **A check pod of its own on each node at each `jr2 up`.** Rejected: it starts one more pod for each node on every
-  converge, and it misses a node that joins later. In the Kata case the Fence's probe pod, which runs on each Sandbox
-  node at each converge in any case, is the detector, and the start probe of the Harness covers a node that joins later.
+  converge, and it misses a node that joins later. In the Kata case the trial pod, which runs on each node of jr2's Kata
+  at each converge in any case, is the detector, and the start probe of the Harness covers a node that joins later.
 - **One check pod, with the start-up probe as the backstop.** Rejected: a bad node shows only when a run lands there and
   fails.
 - **jr2 labels the nodes that have Landlock, and a Sandbox requires the label.** Rejected: it reverses ADR-0052, and it

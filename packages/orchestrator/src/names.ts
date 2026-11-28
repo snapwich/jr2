@@ -29,26 +29,36 @@ export const INSTANCE_HARNESS_PODS_SERVICE = `${INSTANCE_HARNESS_SERVICE}-pods`;
 export const INSTANCE_EFFECTOR = "jr2-instance-effector";
 export const EFFECTOR_PORT = 8082;
 
-/** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031): one
- * fixed path in both placements — the Instance Harness's PersistentVolumeClaim (deploy.ts) and a
- * Sandbox's emptyDir (sandbox-kube.ts), each mounted into the Harness container alone. It is under
+/** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031). The
+ * Instance Harness's PersistentVolumeClaim is mounted here (deploy.ts); a Sandbox keeps them in its
+ * Harness folder (`SANDBOX_CONVERSATIONS_DIR`). Each is in the Harness container alone, and under
  * `/run/jr2`, as each path that the Harness holds alone is, so no process that the Harness confines
  * can read an Agent's history or write into it (ADR-0076). */
 export const CONVERSATIONS_DIR = "/run/jr2/conversations";
 export const CONVERSATIONS_DIR_ENV = "JR2_CONVERSATIONS_DIR";
 export const CONVERSATIONS_VOLUME = "conversations";
 
+/**
+ * The Harness folder of a Sandbox (ADR-0005, ADR-0085): one emptyDir mounted into the Harness
+ * container alone, under `/run/jr2`, with a folder for each thing that the Harness holds alone —
+ * its conversations, the socket of a person's shell, and the whole output of a long `bash` call.
+ * One volume, not one for each folder: in the Kata case each emptyDir on disk is a block device of
+ * the guest, and each costs ext4 metadata on the node's disk in proportion to that disk. The
+ * Harness makes the folders at its start; no container mounts a folder of it with `subPath`, which
+ * on jr2's RuntimeClass would be a folder of the node, not of the guest's block device.
+ */
+export const HARNESS_DIR = "/run/jr2/harness";
+export const HARNESS_VOLUME = "harness";
+/** A Sandbox's conversations, in its Harness folder. */
+export const SANDBOX_CONVERSATIONS_DIR = `${HARNESS_DIR}/conversations`;
 /** Where the Harness of a Sandbox listens for a person's shell (`jr2 workspace shell`, ADR-0076):
- * a folder under `/run/jr2`, an emptyDir mounted into the Harness container alone. No process that
- * the Harness confines can make a file there, so none can listen in the Harness's place. */
-export const SHELL_DIR = "/run/jr2/shell";
-export const SHELL_VOLUME = "shell";
-/** The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder under
- * `/run/jr2`, an emptyDir mounted into the Harness container alone. The Harness's TMPDIR is this
- * folder. Its confined processes read a file there, by the path that the model is given, and make,
- * change, move and remove nothing there. */
-export const OUTPUT_DIR = "/run/jr2/output";
-export const OUTPUT_VOLUME = "output";
+ * a folder of the Harness folder. No process that the Harness confines can make a file there, so
+ * none can listen in the Harness's place. */
+export const SHELL_DIR = `${HARNESS_DIR}/shell`;
+/** The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder of the
+ * Harness folder. The Harness's TMPDIR is this folder. Its confined processes read a file there, by
+ * the path that the model is given, and make, change, move and remove nothing there. */
+export const OUTPUT_DIR = `${HARNESS_DIR}/output`;
 
 /** The env var that tells the Harness of a Sandbox how far up it reads an Agent's context files
  * (ADR-0062): `worktree` or `workspace`, the `workspace()`'s `projectContext`. */

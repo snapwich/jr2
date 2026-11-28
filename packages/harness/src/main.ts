@@ -35,6 +35,7 @@ import {
   USER_CONTEXT_DIR,
   takeStartEnv,
   useOutputDir,
+  makeOutputDir,
   type ChildPolicy,
 } from "./children.ts";
 import { syncer } from "./sync.ts";
@@ -176,6 +177,9 @@ if (!menuOnly) {
     );
   }
   try {
+    // The output folder is a folder of the Harness folder (ADR-0085), and the domain's rules name it:
+    // it is made first.
+    makeOutputDir(OUTPUT_DIR);
     // The start env, with PATH and HOME as startup.ts makes them: the toolchain's. git's identity
     // comes below.
     const domainStart: Record<string, string | undefined> = { ...startEnv };

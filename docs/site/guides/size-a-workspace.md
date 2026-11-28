@@ -36,14 +36,16 @@ node with 16 cpus cannot hold a Size of memory `64Gi` and cpu `32`:
 ```text
 …
 sandbox nodes: jr2-control-plane
-warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 32 (workflow "e2e") — its Sandbox stays Pending until one does
+warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 32, and the VM's memory 640Mi and cpu 250m on top (workflow "e2e") — its Sandbox stays Pending until one does
 …
 ```
 
 When a Sandbox runs on a kernel of its own, its VM costs memory and cpu on the node on top of the Size. jr2 states this
-cost as the overhead of its RuntimeClass, so the scheduler and a quota of the cluster count it with the Size. The
-Harness still gets its whole part of the Size. `jr2 up` adds the overhead when it checks that a node can hold a Size,
-and prints it. When the Sandboxes share the kernel of the node, there is no overhead.
+cost as the overhead of its RuntimeClass (640 MiB of memory and 250m of cpu), so the scheduler and a quota of the
+cluster count it with the Size. The Harness still gets its whole part of the Size: jr2 measured this up to a Size of 12
+GiB. With a larger Size, the kernel of the VM can keep more memory for itself than jr2 adds, and a process can be killed
+a little below its limit. `jr2 up` adds the overhead when it checks that a node can hold a Size, and prints it. When the
+Sandboxes share the kernel of the node, there is no overhead.
 
 ## Where the Size comes from
 
@@ -87,7 +89,10 @@ comes out of the part of the `harness` container. It is not added to the Size.
 The Size holds only memory and cpu. jr2 also sets these, and you cannot change them:
 
 - `/dev/shm` in the `harness` container is 25% of the container's memory, and not less than `64Mi`. It counts in that
-  memory. To get more, state a larger Size.
+  memory. To get more, state a larger Size. When the Sandbox runs on a kernel of its own, the 25% does not hold:
+  `/dev/shm` is about half of the memory of the Sandbox's VM, and a full `/dev/shm` gives the error "No space left on
+  device" at that size. It still counts in the memory of the container. When the container's memory is full, jr2 stops
+  the programs of the Agent, empties `/dev/shm`, and the `bash` call says why. The Harness keeps running.
 - `/work` has a disk request of `10Gi`, with no limit. The disk is not part of the Size. When the Sandbox runs on a
   kernel of its own, `/work` is a disk of its VM, which is a file on the disk of the node. A Git LFS file uses this disk
   more than one time. The clone keeps one copy in its LFS store. `default/` and each

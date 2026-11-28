@@ -119,7 +119,7 @@ e2e-kind-nokvm-up:
 # and the last line names the case.
 e2e-kind-nokvm parallel="":
     kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind-nokvm {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
 
 # delete the no-KVM kind cluster
 e2e-kind-nokvm-down:
@@ -403,7 +403,7 @@ e2e-dist-down:
 # when it is above 1; its `parallel` is how many trials each claim keeps in flight. So `workers` ×
 # `parallel` runs are in flight, and the product must stay within what the endpoint serves (the
 # home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB a scenario,
-# plus 0.5 CPU and 1 GiB a Sandbox trial in flight; a 16 CPU, 45 GB host that three kind clusters
+# plus 0.75 CPU and 1.6 GiB a Sandbox trial in flight: its Size and, on Kata, its VM's overhead; a 16 CPU, 45 GB host that three kind clusters
 # share). Like `e2e-kind`'s `parallel`, it is a property of the endpoint and the host, so it lives
 # in the profile, not in `cucumber.json`.
 #

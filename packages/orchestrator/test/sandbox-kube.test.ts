@@ -326,14 +326,10 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
     { name: "work", mountPath: "/work" },
     // jr2's runtime, read-only in the container where the Agent has code execution.
     RUNTIME_AT_OPT,
-    // The conversations' directory (ADR-0031), the Harness container's alone, under `/run/jr2`,
-    // which no confined child can read (ADR-0076).
-    { name: "conversations", mountPath: "/run/jr2/conversations" },
-    // The socket of a person's shell (ADR-0076): the Harness container's alone.
-    { name: "shell", mountPath: "/run/jr2/shell" },
-    // The Harness's TMPDIR, the whole output of a long bash call (ADR-0076): the Harness
-    // container's alone, which its confined processes read and do not write.
-    { name: "output", mountPath: "/run/jr2/output" },
+    // The Harness folder (ADR-0005, ADR-0085), the Harness container's alone, under `/run/jr2`,
+    // which no confined child can read (ADR-0076): its conversations (ADR-0031), the socket of a
+    // person's shell, and its TMPDIR, the whole output of a long bash call, each a folder of it.
+    { name: "harness", mountPath: "/run/jr2/harness" },
     // The trust files of the pod's CA (ADR-0059, ADR-0084): the Custodian ends TLS at jr2's own
     // name with a leaf of it, so each Harness pod trusts it, whether or not it holds a secret.
     { name: "ca", mountPath: "/etc/jr2/ca", readOnly: true },
@@ -344,19 +340,32 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
   // volume of it here.
   assert.deepEqual(
     applied.spec.volumes.map((v: { name: string }) => v.name),
-    ["work", "runtime", "conversations", "shell", "output", "ca", "harness-credentials"],
+    ["work", "runtime", "harness", "ca", "harness-credentials"],
   );
-  assert.deepEqual(applied.spec.volumes.slice(0, 5), [
+  assert.deepEqual(applied.spec.volumes.slice(0, 3), [
     { name: "work", emptyDir: {} },
     // The KIT's image, mounted as a volume (ADR-0037): no pull policy of its own, so the kubelet
     // treats the ref exactly as it treats the same ref on a container.
     { name: "runtime", image: { reference: "jr2-harness:h00" } },
-    // An emptyDir: a Harness restart inside the pod keeps its conversations, and a pod that is
-    // gone takes them with it — that Workspace is Lost (ADR-0021, ADR-0031).
-    { name: "conversations", emptyDir: {} },
-    { name: "shell", emptyDir: {} },
-    { name: "output", emptyDir: {} },
+    // One emptyDir: a Harness restart inside the pod keeps its conversations, and a pod that is
+    // gone takes them with it — that Workspace is Lost (ADR-0021, ADR-0031). One, not three: in the
+    // Kata case each emptyDir on disk is a block device whose metadata costs the node's disk.
+    { name: "harness", emptyDir: {} },
   ]);
+  // No mount takes a folder of an emptyDir with subPath (ADR-0085): on jr2's RuntimeClass it would
+  // be a folder of the node, not of the guest's block device.
+  const emptyDirs = new Set(
+    applied.spec.volumes.filter((v: { emptyDir?: unknown }) => v.emptyDir).map((v: { name: string }) => v.name),
+  );
+  for (const c of [
+    { volumeMounts: applied.spec.volumeMounts },
+    ...applied.spec.sidecars,
+    ...applied.spec.initContainers,
+  ]) {
+    for (const m of c.volumeMounts ?? []) {
+      assert.ok(!(emptyDirs.has(m.name) && m.subPath !== undefined), `${m.name} is an emptyDir mounted with subPath`);
+    }
+  }
   assert.ok(!JSON.stringify(applied).includes("persistentVolumeClaim"), "no source PVC — the cache is per node");
 });
 
@@ -370,15 +379,15 @@ test("a Sandbox's Harness persists its conversations to an emptyDir no other con
   assert.ok(
     applied.spec.env.some(
       (e: { name: string; value?: string }) =>
-        e.name === "JR2_CONVERSATIONS_DIR" && e.value === "/run/jr2/conversations",
+        e.name === "JR2_CONVERSATIONS_DIR" && e.value === "/run/jr2/harness/conversations",
     ),
   );
   // CR-level volumeMounts are the Harness container's (the operator's contract); every other
   // container — the User Container, the preflight — mounts it nowhere.
-  assert.ok(applied.spec.volumeMounts.some((m: { name: string }) => m.name === "conversations"));
+  assert.ok(applied.spec.volumeMounts.some((m: { name: string }) => m.name === "harness"));
   for (const c of [...applied.spec.sidecars, ...applied.spec.initContainers]) {
     assert.ok(
-      !(c.volumeMounts ?? []).some((m: { name: string }) => m.name === "conversations"),
+      !(c.volumeMounts ?? []).some((m: { name: string }) => m.name === "harness"),
       `${c.name} must not read an Agent's history`,
     );
     // Nor the Harness's Stand-ins: the User Container gets no credential at all (ADR-0005, ADR-0076).
@@ -387,6 +396,25 @@ test("a Sandbox's Harness persists its conversations to an emptyDir no other con
       `${c.name} must not read the Harness's Stand-ins`,
     );
   }
+});
+
+test("the Kata case puts the Sandbox on jr2's RuntimeClass; the node's-kernel case names none (ADR-0085)", async () => {
+  const kata = cluster();
+  await kubeSandbox({
+    imagesPath: await mkImages(REFS),
+    ...provisionable,
+    ...kata.exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-kata", runId: "r", workflow: "w", ...withApp });
+  assert.equal(crOf(kata.calls).spec.runtimeClassName, "kata-jr2");
+  const node = cluster();
+  await kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, ...node.exec }).provision({
+    name: "sb-node",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+  });
+  assert.equal(crOf(node.calls).spec.runtimeClassName, undefined);
 });
 
 test("two slots spelling one repository are ONE CR entry; two repositories are two", async () => {
@@ -1609,7 +1637,7 @@ test("a held secret: the Harness gets Stand-in files and the trust of its CA, an
       ...CPU_HINTS.map((h) => [h.name, undefined]),
       ["JR2_PROJECT_CONTEXT", "worktree"],
       ["JR2_USER_CONTEXT", ""],
-      ["JR2_CONVERSATIONS_DIR", "/run/jr2/conversations"],
+      ["JR2_CONVERSATIONS_DIR", "/run/jr2/harness/conversations"],
       ["JR2_HARNESS_TOKEN_SHA256", harnessTokenDigest(provisionable.signingKey, "sb-held")],
     ],
   );
@@ -1674,7 +1702,7 @@ test("caBundle, nothing held: the jr2-ca ConfigMap's ca.crt joins the HARNESS co
     ...CPU_HINTS,
     { name: "JR2_PROJECT_CONTEXT", value: "worktree" },
     { name: "JR2_USER_CONTEXT", value: "" },
-    { name: "JR2_CONVERSATIONS_DIR", value: "/run/jr2/conversations" },
+    { name: "JR2_CONVERSATIONS_DIR", value: "/run/jr2/harness/conversations" },
     { name: "JR2_HARNESS_TOKEN_SHA256", value: harnessTokenDigest(provisionable.signingKey, "sb-ca") },
   ]);
   const ca = (cr: { spec: { volumes: Array<{ name: string }> } }) =>
@@ -2755,8 +2783,8 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
     const mounts: Mount[] = [...spec.volumeMounts, ...operatorMounts(spec)];
     assert.deepEqual(unclassified(mounts, home), [], `shape ${i}: a mount that the Harness and the domain share`);
     // The paths that the Harness holds alone are each under `/run/jr2` (ADR-0076): the Stand-ins,
-    // and the conversations.
-    for (const path of ["/run/jr2", "/run/jr2/conversations"]) {
+    // and the Harness folder, where its conversations are.
+    for (const path of ["/run/jr2", "/run/jr2/harness"]) {
       assert.ok(
         mounts.some((m) => m.mountPath === path),
         `shape ${i}: ${path} is mounted`,

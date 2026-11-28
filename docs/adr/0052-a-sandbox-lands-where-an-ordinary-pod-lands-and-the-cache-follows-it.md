@@ -42,7 +42,7 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   node.
 - **The kernel that runs Workspace code must have Landlock on each Sandbox node.** In the node's-kernel case the cache
   agent probes Landlock when it starts, and on a node without it the agent is NotReady, with the reason; `jr2 up` reads
-  the DaemonSet's pods. In the Kata case the Fence's probe pod reports the guest's Landlock (ADR-0085). `jr2 up` refuses
+  the DaemonSet's pods. In the Kata case `jr2 up`'s trial pod reports the guest's Landlock (ADR-0085). `jr2 up` refuses
   to converge while a Sandbox node lacks Landlock, naming each one
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). This is the one refusal on the
   node set: Landlock is a fact that each Sandbox node must have, not a set that can be empty. The admin keeps a bad node

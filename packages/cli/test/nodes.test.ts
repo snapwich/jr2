@@ -108,3 +108,12 @@ test("anyNodeHolds: a node whose allocatable covers the whole Size holds it; no 
   assert.equal(anyNodeHolds([sized("a")], size), undefined, "unknown, never a no");
   assert.equal(anyNodeHolds([], size), undefined);
 });
+
+test("anyNodeHolds: in the Kata case a node must also hold the VM's overhead on top of the Size (ADR-0085, ADR-0064)", () => {
+  const size = resolveSize({ limits: { memory: "3Gi", cpu: "2" } }, undefined);
+  const node: NodeObject = { metadata: { name: "a" }, status: { allocatable: { memory: "3Gi", cpu: "2" } } };
+  assert.equal(anyNodeHolds([node], size), true, "with no overhead, the Size alone");
+  assert.equal(anyNodeHolds([node], size, { memoryBytes: 512 * 2 ** 20, cpuMillis: 250 }), false);
+  const roomy: NodeObject = { metadata: { name: "b" }, status: { allocatable: { memory: "4Gi", cpu: "3" } } };
+  assert.equal(anyNodeHolds([roomy], size, { memoryBytes: 512 * 2 ** 20, cpuMillis: 250 }), true);
+});

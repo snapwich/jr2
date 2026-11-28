@@ -38,20 +38,23 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   label of its own ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)).
 - **A node that has KVM and cannot run jr2's Kata is a refusal.** `jr2 up` refuses to converge, and names the node, the
   cause and the fix. At each converge, before it applies the Instance's pods, it runs a short pod on jr2's RuntimeClass
-  on each node with jr2's Kata, with no privilege: the pod must start, run on a kernel other than the node's, and have
-  the seccomp mode 2. When it cannot start, the cause is the runtime's event for it. The node's-kernel case is only for
-  a node with no KVM: the case follows the hardware, not a setup step that a person can fix. No setting of Kata or of
-  kata-deploy removes the node settings that Kata needs on a kind node, so a kind config file that jr2 ships holds them,
-  and the install page gives it (`kind create cluster --name jr2 --config <file>`). That file mounts no device of the
-  host: a kind node is privileged and sees the host's `/dev/kvm`, and at its start the node's systemd gives each device
-  at its `/dev/kvm`, `/dev/vhost-net` and `/dev/vhost-vsock` the node's own group and the mode 0660, so a device of the
-  host mounted there changes on the host. jr2's Kata keeps the memory of each VM in a file in the node's `/dev/shm` (the
-  pod's memory limit and the guest's own memory, `overhead_memory`). So a node with KVM whose `/dev/shm` is smaller than
-  the VM of one Sandbox of the Instance's largest Size is a refusal before the install, with the size that the read saw
-  and the size that the VM needs. A kind node's own `/dev/shm` is 64 MiB; the kind config file mounts the host's
-  `/dev/shm` there, so on kind the host's `/dev/shm` holds the memory of each VM that runs at once. The check sees one
-  VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails that Sandbox's start, and
-  the install page tells how to see its size (`df -h /dev/shm`).
+  on each node with jr2's Kata, with no privilege, the trial pod: it must start, run on a kernel other than the node's,
+  have the seccomp mode 2 and Landlock ABI 3 or later
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), and see its emptyDir as a block
+  device of the guest. A wrong section of the handler's configuration fails open, with no error, so the trial checks
+  what the guest does, not the file. When it cannot start, the cause is the runtime's event for it. The node's-kernel
+  case is only for a node with no KVM: the case follows the hardware, not a setup step that a person can fix. No setting
+  of Kata or of kata-deploy removes the node settings that Kata needs on a kind node, so a kind config file that jr2
+  ships holds them, and the install page gives it (`kind create cluster --name jr2 --config <file>`). That file mounts
+  no device of the host: a kind node is privileged and sees the host's `/dev/kvm`, and at its start the node's systemd
+  gives each device at its `/dev/kvm`, `/dev/vhost-net` and `/dev/vhost-vsock` the node's own group and the mode 0660,
+  so a device of the host mounted there changes on the host. jr2's Kata keeps the memory of each VM in a file in the
+  node's `/dev/shm` (the pod's memory limit and the guest's own memory, `overhead_memory`). So a node with KVM whose
+  `/dev/shm` is smaller than the VM of one Sandbox of the Instance's largest Size is a refusal before the install, with
+  the size that the read saw and the size that the VM needs. A kind node's own `/dev/shm` is 64 MiB; the kind config
+  file mounts the host's `/dev/shm` there, so on kind the host's `/dev/shm` holds the memory of each VM that runs at
+  once. The check sees one VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails
+  that Sandbox's start, and the install page tells how to see its size (`df -h /dev/shm`).
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false` and a measured
   `overhead_memory`. Its RuntimeClass `kata-jr2` has a measured `overhead.podFixed` and the scheduling `nodeSelector`
@@ -70,23 +73,33 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   regular container. No container of a pod on jr2's RuntimeClass mounts an emptyDir with `subPath`; a container that
   needs a part of a volume mounts the volume and uses a folder in it. The kubelet resolves a `subPath` on the node, so
   such a mount is a folder of the node that Kata shares on virtio-fs, not a folder of the guest's block device: the
-  container sees another folder, and nothing reports an error.
+  container sees another folder, and nothing reports an error. Because each such volume costs ext4 metadata on the
+  node's disk (below), a Sandbox has as few as it can: `/work`, and one Harness folder for the Harness container's own
+  folders (its conversations, the socket of a person's shell and its output, ADR-0005), and one more for each of the
+  fallback seat's HOME and the Sandbox Effector's scratch.
 - **The pod's seccomp profile holds in the guest.** jr2's pods state `RuntimeDefault`. Kata's default handler does not
   apply a pod's profile in the guest; jr2's handler does (`disable_guest_seccomp = false`), so the statement is true in
   each case.
 - **The VM costs memory and CPU on top of the Size.** The node holds the VM's own processes (QEMU, the shim and
-  virtiofsd: about 315 MiB idle on kind x86-64 and 345 MiB on arm64), and the guest's kernel and agent use memory of the
-  VM. jr2's drop-in raises `overhead_memory`, so that the guest gets the second on top of the Size, and the Harness can
-  reach its whole share ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)). The guest's memory
-  is memory of QEMU on the node, in the pod's cgroup there, whose limit is the Size plus `overhead.podFixed`. So the
-  RuntimeClass's `overhead.podFixed` states both: the guest's added memory (`overhead_memory`) and the VM's own
-  processes. A smaller value lets the node kill QEMU, and with it the whole Sandbox, when the guest uses its memory. The
-  scheduler and a ResourceQuota count it with no code of jr2's, and `jr2 up` adds it in its capacity lines.
+  virtiofsd), and the guest's kernel and agent use memory of the VM. The guest's kernel keeps a part of the VM's memory
+  for itself, and that part grows with the VM, so a fixed `overhead_memory` serves Sizes up to a bound. jr2's drop-in
+  sets 448 MiB. Measured on kind x86-64, a container then reaches its whole limit, and the cgroup's limit, not the
+  guest's OOM killer, ends it, at a Size of 2, 8 and 12 GiB; with less, the guest killed a container of 2 GiB at 2000
+  MiB (160 MiB) and one of 8 GiB at 8080 MiB (288 MiB), and at Kata's default of 32 MiB one of 1 GiB at about 880 MiB. A
+  larger Size is not measured. So the Harness reaches its whole share
+  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)) up to a Size of 12 GiB. The guest's
+  memory is memory of QEMU on the node, in the pod's cgroup there, whose limit is the Size plus `overhead.podFixed`. So
+  the RuntimeClass's `overhead.podFixed` states both: the guest's added memory (`overhead_memory`) and the VM's own
+  processes. In a heavy Turn of jr2's Sandbox pod at the kit Size (3 GB written and read on `/work`, a clone, 1.6 GiB
+  held in memory) the guest touched all of its memory, and the pod's cgroup held 489 MiB above the Size, apart from the
+  page cache of its disks on the node, which the node can take back; jr2's RuntimeClass states that and 20 %, rounded
+  up: 640 MiB, and 250m of CPU. A smaller value lets the node kill QEMU, and with it the whole Sandbox, when the guest
+  uses its memory. The scheduler and a ResourceQuota count it with no code of jr2's, and `jr2 up` adds it in its
+  capacity lines.
 - **The Fence's probe pod runs on jr2's RuntimeClass in the Kata case.** The probe runs on each node of a Custodian pod,
   and in the Kata case these are the Sandbox nodes, each with jr2's Kata (above). On each Sandbox node it proves,
-  together, Kata, jr2's handler, Multus on a Kata pod and the Fence (ADR-0084). It also reports the guest kernel, the
-  Landlock ABI ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), the `Seccomp:` mode
-  of its process and the file system of an emptyDir. `jr2 up` refuses a node whose guest gives Landlock below ABI 3, a
+  together, Kata, jr2's handler, Multus on a Kata pod and the Fence (ADR-0084), for a pod in a VM as a Sandbox is. The
+  trial pod (above) reports the facts of the guest; `jr2 up` refuses a node whose guest gives Landlock below ABI 3, a
   seccomp mode other than 2, or an emptyDir that is not a block device, and names the node and the fact.
 - **The Repo cache's source on the node is a read-only view.** A privileged container in a Kata guest can remount a
   read-only hostPath read-write and write the node's folder; a read-only bind mount on the node stops it. So an init
@@ -238,7 +251,8 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
 - **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,
   0.081 % of the node's disk, for one almost empty volume in a measured run on kind. The guest writes it in about 12
   minutes after the pod starts, so each such volume also adds that much writing to the node's disk. Kata has no option
-  to bound it.
+  to bound it. A Sandbox with two such volumes costs about 1.7 GB on a disk of 1 TB, and one with four (a fallback seat
+  and a Sandbox Effector) about 3.3 GB.
 - **`kubectl exec` and `kubectl logs` work; a kubelet port-forward does not reach the guest.** `jr2 workspace forward`
   is a relay through `kubectl exec` ([ADR-0009](0009-cli-and-instance-interface.md)).
 - **A cluster needs nodes with KVM for the kernel boundary**: metal nodes, or nodes with nested virtualization. A kind

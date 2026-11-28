@@ -23,15 +23,17 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   recovered later by suspend (the scaling review's R15), not by overcommit.
 - **The VM of a Sandbox on a kernel of its own costs memory and CPU on top of the Size**
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). On the node, the VM's
-  own processes (QEMU, the shim and virtiofsd) hold about 315 MiB idle on kind x86-64 and 345 MiB on arm64. jr2's
-  RuntimeClass states that cost, measured with a margin, as its `overhead.podFixed`, so the scheduler places the pod by
-  its Size plus the overhead, a ResourceQuota counts both, and jr2 code adds nothing. In the guest, the guest's kernel
-  and agent use memory of the VM: jr2's handler raises Kata's `overhead_memory`, so that the VM gets that memory on top
-  of the Size and the Harness can reach its whole share. The guest's memory is memory of QEMU in the pod's cgroup on the
-  node, whose limit is the Size plus `overhead.podFixed`, so `overhead.podFixed` holds `overhead_memory` too, not only
-  the VM's own processes; else the node kills QEMU, and the whole Sandbox, when the guest uses its memory. The Size
-  stays what the Machine states; `jr2 up` prints the overhead beside it in its capacity lines. A Sandbox on the node's
-  kernel has no overhead.
+  own processes (QEMU, the shim and virtiofsd) run in the pod's cgroup. jr2's RuntimeClass states that cost, measured
+  with a margin, as its `overhead.podFixed` (640 MiB and 250m), so the scheduler places the pod by its Size plus the
+  overhead, a ResourceQuota counts both, and jr2 code adds nothing. In the guest, the guest's kernel and agent use
+  memory of the VM: jr2's handler raises Kata's `overhead_memory` (448 MiB), so that the VM gets that memory on top of
+  the Size and the Harness can reach its whole share. The guest's kernel keeps a part of the VM's memory that grows with
+  the VM, so the fixed value holds up to a bound: measured at Sizes of 2, 8 and 12 GiB; a larger Size is not measured,
+  and there the guest's OOM killer can end a process a little below its limit. The guest's memory is memory of QEMU in
+  the pod's cgroup on the node, whose limit is the Size plus `overhead.podFixed`, so `overhead.podFixed` holds
+  `overhead_memory` too, not only the VM's own processes; else the node kills QEMU, and the whole Sandbox, when the
+  guest uses its memory. The Size stays what the Machine states; `jr2 up` prints the overhead beside it in its capacity
+  lines. A Sandbox on the node's kernel has no overhead.
 - **The CPU limit is enforced.** Nothing reads a CPU request (the cgroup shows `cpu.max = max`), while Node's
   `availableParallelism`, Go 1.25, Rust and cargo, the JVM, .NET and every Substrate runtime read the limit. Throttling
   is the accepted cost.
@@ -60,9 +62,13 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   SIGBUS — a tool error, never an OOM (lab). The Harness clears it at start: shm files outlive a container restart and
   stay charged to the pod, which crash-looped the restarted container in the lab. There is no `shm` field; a Machine
   that needs more raises its Size. In the Kata case
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) Kata 4.3.1 makes this
-  emptyDir a tmpfs in the guest with no size, so the `sizeLimit` does not hold there by itself. The bound holds in the
-  guest too: jr2 sets it there by its own means, and jr2's tests on Kata prove it.
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) Kata 4.3.1 binds a
+  mount at `/dev/shm` to the guest's own `/dev/shm`, a tmpfs of about half the guest's memory, so the `sizeLimit` does
+  not hold there, and no container of the pod can set a size with no privilege. A full shm there is still ENOSPC, a tool
+  error, at that size: measured at the kit Size, 1.15 GiB, more than half of the Harness's share. Its memory still
+  counts in the Harness's share, so when the shm and the Harness's other memory pass the limit, the guard
+  ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)) ends the Agent's processes and clears
+  `/dev/shm`, as on a node. A program that needs ENOSPC at a quarter of the share does not get it there.
 - **`/work` disk is a kit-fixed ephemeral-storage request of 10Gi on the Harness container, with no cap.** The request
   places the pod and ranks it last under node disk pressure; no `sizeLimit` and no limit, because passing one evicts the
   pod and loses `/work` (T12). Disk is not part of the Size: Substrate's template size is cpu and memory only.

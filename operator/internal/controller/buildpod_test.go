@@ -429,11 +429,11 @@ func TestBuildPodMountsRepoCaches(t *testing.T) {
 		if !ok {
 			t.Fatalf("want a volume repo-%s, got %+v", key, pod.Spec.Volumes)
 		}
-		if v.HostPath == nil || v.HostPath.Path != "/var/lib/jr2/jr2-acme/repos/"+key {
+		if v.HostPath == nil || v.HostPath.Path != "/var/lib/jr2/jr2-acme/view/"+key {
 			t.Fatalf("repo-%s should be the node cache hostPath under the namespace, got %+v", key, v.VolumeSource)
 		}
-		if v.HostPath.Type == nil || *v.HostPath.Type != corev1.HostPathDirectoryOrCreate {
-			t.Fatalf("repo-%s hostPath should be DirectoryOrCreate, got %v", key, v.HostPath.Type)
+		if v.HostPath.Type == nil || *v.HostPath.Type != corev1.HostPathDirectory {
+			t.Fatalf("repo-%s hostPath should be Directory (the view is read-only, ADR-0085), got %v", key, v.HostPath.Type)
 		}
 	}
 
@@ -745,5 +745,21 @@ func TestBuildPodPriorityAndDisruption(t *testing.T) {
 		if got := p.Annotations["karpenter.sh/do-not-disrupt"]; got != "true" {
 			t.Errorf("do-not-disrupt = %q, want \"true\"", got)
 		}
+	}
+}
+
+// TestBuildPodCopiesTheRuntimeClass pins ADR-0085: the CR's RuntimeClass is the
+// Pod's, verbatim (jr2's `kata-jr2` in the Kata case), and a CR that names none
+// gives a Pod with none (the node's-kernel case).
+func TestBuildPodCopiesTheRuntimeClass(t *testing.T) {
+	r := &SandboxReconciler{}
+	sandbox := sandboxFor(corev1alpha1.SandboxSpec{Image: testHarnessImage, Port: 8080, RuntimeClassName: "kata-jr2"})
+	pod := r.buildPod(sandbox, nil)
+	if pod.Spec.RuntimeClassName == nil || *pod.Spec.RuntimeClassName != "kata-jr2" {
+		t.Fatalf("the Pod must have the CR's RuntimeClass, got %v", pod.Spec.RuntimeClassName)
+	}
+	none := r.buildPod(sandboxFor(corev1alpha1.SandboxSpec{Image: testHarnessImage, Port: 8080}), nil)
+	if none.Spec.RuntimeClassName != nil {
+		t.Fatalf("a CR with no RuntimeClass gives a Pod with none, got %v", *none.Spec.RuntimeClassName)
 	}
 }

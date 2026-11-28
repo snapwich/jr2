@@ -424,8 +424,9 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
   kernel of its own, and `jr2 up` installs Kata on that node. `jr2 up` refuses to converge, and names the node, the
   cause and the fix, in these cases:
   - A node has KVM, but Kata cannot run there: a short pod on jr2's RuntimeClass cannot start on the node, runs on the
-    kernel of the node, or has a seccomp mode other than 2. When the pod cannot start, the error gives the event of the
-    runtime. On kind, make the cluster with the file `kind-jr2.yaml` of [Install](../get-started/install.md).
+    kernel of the node, has a seccomp mode other than 2, has Landlock below ABI 3, or has an emptyDir that is not a disk
+    of the VM. When the pod cannot start, the error gives the event of the runtime. On kind, make the cluster with the
+    file `kind-jr2.yaml` of [Install](../get-started/install.md).
   - A node has KVM, but its `/dev/shm` is smaller than the VM of one Sandbox of the largest Size of the Instance. The VM
     keeps its memory in a file there. The error gives the two sizes. On kind, the file `kind-jr2.yaml` gives the node
     the `/dev/shm` of your computer.
@@ -436,8 +437,6 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
     or a policy that refuses that pod in `jr2-system` causes this.
   - The cluster has a Kata of another owner and no RuntimeClass `kata-jr2`. The error prints the `customRuntimes` values
     that the owner of that Kata adds.
-  - In the check of the Fence, the probe pod on jr2's RuntimeClass finds Landlock below ABI 3, a seccomp mode other than
-    2, or a folder that is not a disk of the VM.
 
   When no Sandbox node has KVM, `jr2 up` does not refuse. It prints a warning at each converge: each Sandbox shares the
   kernel of its node. See

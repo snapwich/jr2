@@ -74,22 +74,23 @@ another, whatever it writes.
 - **A person's shell is a process of the domain.** `jr2 workspace shell`
   ([ADR-0009](0009-cli-and-instance-interface.md)) is `kubectl exec -c harness` of a small client in `/opt/jr2`, which
   starts as the Harness starts (`effector nocore --harness-env`). The client starts nothing itself. It asks the Harness,
-  on a Unix socket in `/run/jr2/shell`, for the shell or for the one command after `--`, and the Harness asks the
-  spawner. So the shell is in the one domain, with the domain's env (the Stand-ins that the Workspace grants), its umask
-  and git identity, and the Workspace's cwd. It sees, signals and traces the Agents' processes, as a later `bash` call
-  does: a person can stop a dev server that an Agent left. With a terminal, the spawner opens a pseudo-terminal for the
-  shell, as its controlling terminal in a session of its own. The client sends the keys, the terminal's size and the
+  on a Unix socket in `/run/jr2/harness/shell`, for the shell or for the one command after `--`, and the Harness asks
+  the spawner. So the shell is in the one domain, with the domain's env (the Stand-ins that the Workspace grants), its
+  umask and git identity, and the Workspace's cwd. It sees, signals and traces the Agents' processes, as a later `bash`
+  call does: a person can stop a dev server that an Agent left. With a terminal, the spawner opens a pseudo-terminal for
+  the shell, as its controlling terminal in a session of its own. The client sends the keys, the terminal's size and the
   hang-up, and the spawner closes the terminal when the shell exits. The output has flow control: while the socket to
   the client is full, the Harness pauses the spawn, and the spawner reads none of its output until the resume. So the
   terminal fills and the shell's writes block, as on a slow terminal, and a fast shell does not fill the memory of the
-  Harness that serves the Agents' Turns. `/run/jr2/shell` is an emptyDir of the Harness container alone, and the domain
-  can make no file under `/run/jr2`, so no process of the domain listens in the Harness's place. A process of the domain
-  can connect to the socket, because Landlock does not control a connect. So the client proves that it is not one: its
-  first frame carries a digest of the control Stand-in, which it reads from the file and which the domain cannot read.
-  The Stand-in itself never goes on the socket. Without the proof, the Harness starts nothing.
+  Harness that serves the Agents' Turns. `/run/jr2/harness/shell` is a folder of the Harness folder, an emptyDir of the
+  Harness container alone, and the domain can make no file under `/run/jr2`, so no process of the domain listens in the
+  Harness's place. A process of the domain can connect to the socket, because Landlock does not control a connect. So
+  the client proves that it is not one: its first frame carries a digest of the control Stand-in, which it reads from
+  the file and which the domain cannot read. The Stand-in itself never goes on the socket. Without the proof, the
+  Harness starts nothing.
 - **The domain can do what the container's uid can do, except reach jr2's secrets.** The rules give every right on every
   path, with one exception: `/run/jr2`. There the domain can list the names in each folder, and do nothing else, except
-  read the files in `/run/jr2/output` (below) and in `/run/jr2/user-context`, the image user's context
+  read the files in `/run/jr2/harness/output` (below) and in `/run/jr2/user-context`, the image user's context
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)), which the pod also mounts at `~/.pi/agent`.
   Landlock only narrows the Unix permissions, so a confined program can do everything that the uid can do without
   Landlock, except:
@@ -206,18 +207,19 @@ another, whatever it writes.
   tries the variants of a name with `access`, and `write` and `edit` order their calls by the `realpath` of the file.
   These tell only whether a name is there and where a link points, which `stat` in the domain tells too, and they read
   no content. The file that holds the full output of a `bash` call is the Harness's own. pi's `bash` makes it in the
-  Harness process's `TMPDIR` and opens it by its path again to read it, so the Harness's `TMPDIR` is `/run/jr2/output`:
-  an emptyDir of the Harness container alone, where the domain reads a file and writes, makes, removes, moves and links
-  nothing. So no command can put a link or a FIFO in the place of that file. The model reads the file by the path in the
-  result, with `read` or `bash`. A Harness without that folder refuses to serve. Nothing of pi removes a file there, so
-  the Harness bounds the folder: when a `bash` call ends, it removes the oldest files until the folder holds at most 256
-  MiB. It keeps the newest file, and each file that a call in flight can still use (one changed after the oldest call in
-  flight started). So the folder holds at most 256 MiB, plus the newest file, plus the files of the calls in flight. A
-  model that reads a removed file gets the error of a missing file. The bound is not an emptyDir `sizeLimit`: the
-  kubelet evicts the pod when a disk-backed emptyDir passes its limit, which would lose the Workspace for one long
-  output. The domain keeps the `TMPDIR` that the container started with, so an image's own `TMPDIR` works as it works
-  outside jr2. The Harness process has its own `HOME`, `/run/jr2/home`, from its start (above), which does not exist and
-  which no process can make, because code in the Harness process reads files under `HOME`: node looks for modules in
+  Harness process's `TMPDIR` and opens it by its path again to read it, so the Harness's `TMPDIR` is
+  `/run/jr2/harness/output`: a folder of the Harness folder, an emptyDir of the Harness container alone, which the
+  Harness makes at its start, where the domain reads a file and writes, makes, removes, moves and links nothing. So no
+  command can put a link or a FIFO in the place of that file. The model reads the file by the path in the result, with
+  `read` or `bash`. A Harness without that folder refuses to serve. Nothing of pi removes a file there, so the Harness
+  bounds the folder: when a `bash` call ends, it removes the oldest files until the folder holds at most 256 MiB. It
+  keeps the newest file, and each file that a call in flight can still use (one changed after the oldest call in flight
+  started). So the folder holds at most 256 MiB, plus the newest file, plus the files of the calls in flight. A model
+  that reads a removed file gets the error of a missing file. The bound is not an emptyDir `sizeLimit`: the kubelet
+  evicts the pod when a disk-backed emptyDir passes its limit, which would lose the Workspace for one long output. The
+  domain keeps the `TMPDIR` that the container started with, so an image's own `TMPDIR` works as it works outside jr2.
+  The Harness process has its own `HOME`, `/run/jr2/home`, from its start (above), which does not exist and which no
+  process can make, because code in the Harness process reads files under `HOME`: node looks for modules in
   `~/.node_modules`, the AWS SDK reads `~/.aws/config`, which can name a `credential_process` to run, and Google's
   library reads `~/.config/gcloud`. The domain keeps the Workspace's `HOME`.
 - **One secret control Stand-in for each Sandbox.** Only the Harness process holds it, as a file under `/run/jr2`. It is

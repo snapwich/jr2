@@ -17,7 +17,7 @@
 
 import { After, AfterAll, Given, Then, When, type ITestCaseHookParameter } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -51,6 +51,7 @@ import {
 } from "./seed.ts";
 import { isSettled } from "../lib/run-settled.ts";
 import { E2EWorld } from "./world.ts";
+import { withPodRelay } from "./pod-relay.ts";
 
 const exec = promisify(execFile);
 
@@ -88,7 +89,8 @@ function kubectlInput(world: E2EWorld, args: string[], input: string): Promise<s
   });
 }
 
-/** Port-forward a pod for the duration of one callback (the host's stand-in for pod-net access). */
+/** Reach a port in a pod's Harness container for the duration of one callback: each connection is a
+ * `kubectl exec` of jr2's relay, which reaches a Sandbox in each Isolation case (ADR-0085). */
 async function withPodForward(
   world: E2EWorld,
   pod: string,
@@ -96,26 +98,12 @@ async function withPodForward(
   fn: (localUrl: string) => Promise<void>,
 ): Promise<void> {
   assert.ok(world.namespace, "a @kind scenario has its namespace set");
-  const child = spawn("kubectl", ["--namespace", world.namespace, "port-forward", `pod/${pod}`, `:${port}`]);
-  try {
-    const local = await new Promise<string>((resolve, reject) => {
-      let out = "";
-      child.stdout.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /Forwarding from 127\.0\.0\.1:(\d+)/.exec(out);
-        if (m) resolve(m[1]!);
-      });
-      child.on("close", (code) => reject(new Error(`port-forward pod/${pod} exited (${code})`)));
-    });
-    await fn(`http://127.0.0.1:${local}`);
-  } finally {
-    child.kill();
-  }
+  await withPodRelay(world.namespace, pod, port, fn);
 }
 
 /**
  * The Harness bearer for one placement (ADR-0058), as this tier must present it: every Harness
- * route is gated, so reading a conversation over a port-forward is the Orchestrator's call to
+ * route is gated, so reading a conversation over a relay is the Orchestrator's call to
  * make, made here with the Orchestrator's own derivation over the instance's signing key (read the
  * way the CLI reads the Instance token — over the kube API, RBAC the gate). `placement` is the
  * Sandbox's name, or `jr2-instance-harness`.

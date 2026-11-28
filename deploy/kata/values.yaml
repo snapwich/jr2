@@ -27,19 +27,24 @@ customRuntimes:
     jr2:
       baseConfig: qemu-runtime-rs
       # - `overhead_memory`: the guest's own kernel and agent, which Kata adds to the VM's memory on top of the pod's
-      #   limit, so that a container can reach its own limit. A value to measure (ADR-0060, ADR-0085).
+      #   limit, so that a container can reach its own limit (ADR-0060, ADR-0085). Measured on kind x86-64 (A4): with
+      #   448 MiB a container reaches its whole limit at a Size of 2, 8 and 12 GiB; at 160 MiB the guest killed a
+      #   container of 2 GiB at 2000 MiB, and at 288 MiB one of 8 GiB at 8080 MiB.
       # - `disable_guest_seccomp = false`: the pod's seccomp profile holds in the guest. Under [runtime] only: in another
       #   section Kata ignores the key and says nothing.
       # - `emptydir_mode = "block-plain"`: each emptyDir on disk is a block device of the guest, not virtio-fs.
       dropIn: |
         [hypervisor.qemu]
-        overhead_memory = 160
+        overhead_memory = 448
 
         [runtime]
         disable_guest_seccomp = false
         emptydir_mode = "block-plain"
-      # `overhead.podFixed` holds the VM's own processes on the node (QEMU, the shim, virtiofsd) and the guest's added
-      # memory (`overhead_memory`): the guest's memory is memory of QEMU in the pod's cgroup on the node. The scheduling
+      # `overhead.podFixed` holds the guest's added memory (`overhead_memory`) and the VM's own processes on the node
+      # (QEMU, the shim, virtiofsd): the guest's memory is memory of QEMU in the pod's cgroup on the node. Measured (A4):
+      # in a heavy Turn of jr2's Sandbox pod at the kit Size the guest touched all its memory, and the pod's cgroup on
+      # the node held 489 MiB above the Size, past the page cache of its disks; 640 MiB is that and 20 %, rounded up,
+      # so that the node never kills QEMU. The scheduling
       # `nodeSelector` keeps a pod of this class off a node where kata-deploy did not install.
       runtimeClass: |
         kind: RuntimeClass
@@ -51,7 +56,7 @@ customRuntimes:
         handler: kata-jr2
         overhead:
           podFixed:
-            memory: "480Mi"
+            memory: "640Mi"
             cpu: "250m"
         scheduling:
           nodeSelector:

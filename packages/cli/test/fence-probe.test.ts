@@ -45,6 +45,26 @@ async function scratch(): Promise<string> {
 
 // ---- the pods ---------------------------------------------------------------------------------------
 
+test("in the Kata case the probe pod runs on jr2's RuntimeClass, as a Sandbox does; with none it names no class (ADR-0085)", () => {
+  const pods = (runtimeClassName?: string) =>
+    (
+      JSON.parse(
+        fenceProbePods({
+          name: "inst",
+          namespace: "ns",
+          nodes: ["node-a"],
+          range: 2,
+          ranges: fenceRangesOf(undefined),
+          image: "jr2-orchestrator:x",
+          service: { address: "10.96.0.1", port: 443 },
+          ...(runtimeClassName ? { runtimeClassName } : {}),
+        }),
+      ) as { items: Array<Record<string, any>> }
+    ).items;
+  assert.equal(pods("kata-jr2")[0]!.spec.runtimeClassName, "kata-jr2");
+  assert.equal(pods()[0]!.spec.runtimeClassName, undefined);
+});
+
 test("one one-shot pod on each node, pinned by nodeName, with no privilege, no token and no node network", () => {
   const list = JSON.parse(
     fenceProbePods({

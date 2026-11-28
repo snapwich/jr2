@@ -133,9 +133,10 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   whose route left the Agent's state, was answered as a notice to this Turn, and a restart at Rest in this Turn is still
   the fault. A route that leaves the Agent's state ends the Turn while it waits, as any route does.
 - **Both placements persist, to different volumes.** The Instance Harness to a PersistentVolumeClaim of its own; a
-  Sandbox's Harness to an emptyDir mounted into the Harness container alone (the User Container must not read it), so a
-  Harness container that restarts inside a living pod keeps its conversations. A pod that is gone takes the emptyDir
-  with it — that Workspace is `Lost` (ADR-0021), and no conversation persistence should say otherwise.
+  Sandbox's Harness to a folder of its Harness folder, an emptyDir mounted into the Harness container alone (the User
+  Container must not read it), so a Harness container that restarts inside a living pod keeps its conversations. A pod
+  that is gone takes the emptyDir with it — that Workspace is `Lost` (ADR-0021), and no conversation persistence should
+  say otherwise.
 - **The Instance Harness is a StatefulSet of one, with a per-ordinal volume.** The value is the stable volume; the
   stable name is what N > 1 would pin a conversation to (the admission ledger already records its endpoint). N is a kit
   value, 1 until a measured need; never an HPA, which would kill conversations on a scale-down and land a continuation

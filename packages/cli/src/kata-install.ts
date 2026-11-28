@@ -21,9 +21,10 @@
 //   the install   on each Sandbox node with KVM and no Kata, and on each node of jr2's Kata whose containerd lists no
 //                 handler `kata-jr2` (a run of the node's provisioning wrote containerd's configuration again): the
 //                 manifest, with the node list of this converge.
-//   the trial     a short pod on jr2's RuntimeClass on each node where jr2's Kata is: it must start, run on a
-//                 kernel other than the node's, and have the seccomp mode 2. A node where it cannot start is a node
-//                 with KVM where Kata cannot run: a refusal, with the node, the cause and the fix.
+//   the trial     a short pod on jr2's RuntimeClass on each node where jr2's Kata is (`/manager guest-read`): it must
+//                 start, run on a kernel other than the node's, have the seccomp mode 2 and Landlock ABI 3 or later,
+//                 and see its emptyDir as a block device of the guest. A node where it cannot start is a node with
+//                 KVM where Kata cannot run: a refusal, with the node, the cause and the fix.
 //
 // The Isolation case is the Kata case when at least one Sandbox node has jr2's Kata, and the node's-kernel case when
 // none has KVM. A node with no KVM is named, and recorded, so that a later converge does not ask again for it.
@@ -104,6 +105,19 @@ export function kataGuestOverheadBytes(m: KataManifest): number {
     if (mib !== undefined) return Number(mib) * 2 ** 20;
   }
   return 0;
+}
+
+/** The `overhead.podFixed` of jr2's RuntimeClass in the manifest (ADR-0085): what each Sandbox pod on it holds on
+ * its node on top of its Size, as the scheduler counts it. */
+export function kataPodOverhead(m: KataManifest): { memory?: string; cpu?: string } {
+  for (const o of m.install) {
+    const rc = o as { kind?: string; metadata?: { name?: string }; overhead?: { podFixed?: Record<string, string> } };
+    if (rc.kind === "RuntimeClass" && rc.metadata?.name === KATA_RUNTIME_CLASS) {
+      const fixed = rc.overhead?.podFixed ?? {};
+      return { ...(fixed.memory ? { memory: fixed.memory } : {}), ...(fixed.cpu ? { cpu: fixed.cpu } : {}) };
+    }
+  }
+  return {};
 }
 
 /** The shipped kata-deploy manifest. */
@@ -396,8 +410,13 @@ export function nodeReadPod(opts: { name: string; node: string; image: string })
   };
 }
 
-/** The trial pod of one node: on jr2's RuntimeClass, as a Sandbox, with no privilege. It prints its kernel and its
- * seccomp mode. */
+/** The start of the trial pod's result line (`/manager guest-read`, `operator/internal/nodefacts`). */
+export const KATA_TRIAL_PREFIX = "jr2.kata-trial ";
+/** Where the trial pod mounts its emptyDir, whose file system it reads. */
+const TRIAL_EMPTYDIR = "/scratch";
+
+/** The trial pod of one node: on jr2's RuntimeClass, as a Sandbox, with no privilege. `/manager guest-read` prints
+ * its kernel, its seccomp mode, its Landlock ABI and the mount of its emptyDir. */
 export function kataTrialPod(opts: { name: string; node: string; image: string }): Json {
   const size = KIT_POD_SIZES.kataTrial;
   return {
@@ -421,6 +440,7 @@ export function kataTrialPod(opts: { name: string; node: string; image: string }
         runAsUser: USER,
         runAsGroup: USER,
         runAsNonRoot: true,
+        fsGroup: USER,
         seccompProfile: { type: "RuntimeDefault" },
       },
       containers: [
@@ -428,19 +448,38 @@ export function kataTrialPod(opts: { name: string; node: string; image: string }
           name: "trial",
           image: opts.image,
           imagePullPolicy: "IfNotPresent",
-          command: [
-            "sh",
-            "-c",
-            'echo "jr2.kata-trial kernel=$(uname -r) seccomp=$(sed -n "s/^Seccomp:[[:space:]]*//p" /proc/self/status)"' +
-              " | tee /dev/termination-log",
-          ],
+          command: ["/manager", "guest-read", "--emptydir", TRIAL_EMPTYDIR],
           terminationMessagePolicy: "FallbackToLogsOnError",
           resources: { requests: { ...size.requests }, limits: { ...size.limits } },
           securityContext: restricted,
+          volumeMounts: [{ name: "scratch", mountPath: TRIAL_EMPTYDIR }],
         },
       ],
+      volumes: [{ name: "scratch", emptyDir: {} }],
     },
   };
+}
+
+/** What the trial pod read in its guest (`/manager guest-read`). */
+export type GuestRead = {
+  kernel?: string;
+  seccomp?: string;
+  landlock?: number;
+  landlockWhy?: string;
+  emptyDirFs?: string;
+  emptyDirSource?: string;
+};
+
+/** The guest read in a trial pod's termination message, when it has one. */
+export function guestReadOf(message: string | undefined): GuestRead | undefined {
+  const text = message ?? "";
+  const at = text.lastIndexOf(KATA_TRIAL_PREFIX);
+  if (at < 0) return undefined;
+  try {
+    return JSON.parse(text.slice(at + KATA_TRIAL_PREFIX.length).split("\n")[0]!) as GuestRead;
+  } catch {
+    return undefined;
+  }
 }
 
 type EventObject = { reason?: string; message?: string };
@@ -907,7 +946,11 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
   return new Error(lines.join("\n"));
 }
 
-/** The result of one trial pod: a gap, or undefined when it passed. */
+/** The lowest Landlock ABI that jr2 confines with (ADR-0077). */
+const MIN_LANDLOCK_ABI = 3;
+
+/** The result of one trial pod: a gap, or undefined when it passed. The guest must run on a kernel other than the
+ * node's, with the seccomp mode 2, Landlock ABI 3 or later, and its emptyDir on a block device (ADR-0085). */
 export function kataGapOf(
   node: string,
   ended: { pod?: ShortPod; stuck?: string } | undefined,
@@ -916,26 +959,40 @@ export function kataGapOf(
   if (ended?.stuck)
     return { node, why: `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS} cannot start: ${ended.stuck}` };
   const t = ended?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
-  const m = /jr2\.kata-trial kernel=(\S*) seccomp=(\S*)/.exec(t?.message ?? "");
-  if (!m) {
+  const g = guestReadOf(t?.message);
+  const on = `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS}`;
+  if (!g?.kernel) {
     return {
       node,
       why: `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} ended with no result (${t?.reason ?? ended?.pod?.status?.phase ?? "unknown"}): ${(t?.message ?? "").trim().slice(-300)}`,
     };
   }
-  if (nodeKernel !== undefined && m[1] === nodeKernel) {
-    return {
-      node,
-      why: `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS} runs on the node's kernel ${m[1]}, not in a VM`,
-    };
+  if (nodeKernel !== undefined && g.kernel === nodeKernel) {
+    return { node, why: `${on} runs on the node's kernel ${g.kernel}, not in a VM` };
   }
-  if (m[2] !== "2") {
+  if (g.seccomp !== "2") {
     return {
       node,
       why:
-        `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS} has the seccomp mode ${m[2] || "unknown"}, not 2: the ` +
+        `${on} has the seccomp mode ${g.seccomp || "unknown"}, not 2: the ` +
         "handler does not apply the pod's seccomp profile in the guest (disable_guest_seccomp = false under " +
         "[runtime] of its configuration)",
+    };
+  }
+  if ((g.landlock ?? 0) < MIN_LANDLOCK_ABI) {
+    return {
+      node,
+      why:
+        `the guest kernel ${g.kernel} of ${on} cannot confine Workspace code: ${g.landlockWhy ?? `Landlock ABI ${g.landlock ?? 0}`} ` +
+        `(jr2 needs Landlock ABI ${MIN_LANDLOCK_ABI} or later, ADR-0077)`,
+    };
+  }
+  if (g.emptyDirFs === undefined || g.emptyDirFs === "virtiofs" || !(g.emptyDirSource ?? "").startsWith("/dev/")) {
+    return {
+      node,
+      why:
+        `an emptyDir of ${on} is ${g.emptyDirFs ?? "not mounted"} from ${g.emptyDirSource ?? "nothing"}, not a block ` +
+        'device of the guest: the handler does not set emptydir_mode = "block-plain" (ADR-0085)',
     };
   }
   return undefined;
@@ -969,7 +1026,7 @@ export async function trialKata(
       (node.status as { nodeInfo?: { kernelVersion?: string } } | undefined)?.nodeInfo?.kernelVersion,
     );
     if (gap) gaps.push(gap);
-    const k = /kernel=(\S+)/.exec(e?.pod?.status?.containerStatuses?.[0]?.state?.terminated?.message ?? "")?.[1];
+    const k = guestReadOf(e?.pod?.status?.containerStatuses?.[0]?.state?.terminated?.message)?.kernel;
     if (k) kernels.set(name, k);
   }
   return { gaps, kernels };

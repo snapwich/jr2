@@ -3,7 +3,16 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +29,7 @@ import {
   RUNTIME_SECRETS,
   runIn,
   useOutputDir,
+  makeOutputDir,
 } from "../src/children.ts";
 import { deniedDir, testChildren, testConfiner } from "./support/children.ts";
 
@@ -161,6 +171,23 @@ test("useOutputDir: the Harness's TMPDIR is its output folder, and the domain ke
   const imageTmp = mkdtempSync(join(tmpdir(), "jr2-image-tmp-"));
   const domain = testChildren({ tmp: imageTmp });
   assert.equal(domain.env.TMPDIR, realpathSync(imageTmp), "the domain's TMPDIR is the image's, not the Harness's");
+});
+
+// ADR-0085: the pod mounts the Harness folder empty, so the Harness makes its output folder in it, the
+// first time, before the domain whose rules name it; it never makes the Harness folder itself.
+test("makeOutputDir: the output folder is made in the Harness folder, once, and never the folder above it", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "jr2-harness-folder-")));
+  const output = join(root, "output");
+  makeOutputDir(output);
+  assert.ok(lstatSync(output).isDirectory());
+  assert.equal(lstatSync(output).mode & 0o777, 0o700);
+  writeFileSync(join(output, "kept"), "x");
+  makeOutputDir(output);
+  assert.equal(readFileSync(join(output, "kept"), "utf8"), "x", "a folder that is there stays as it is");
+  assert.throws(
+    () => makeOutputDir(join(root, "none", "output")),
+    /cannot make its output folder .*mount a folder of the Harness container's own at .*none/,
+  );
 });
 
 test("lookPath: the program by PATH — never by a relative PATH entry", () => {

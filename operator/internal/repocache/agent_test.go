@@ -52,9 +52,13 @@ type fakeGit struct {
 	envs    [][]string
 	budgets []time.Duration
 	fail    map[string]string // subcommand → error text (git's words)
+	before  func(args []string)
 }
 
 func (g *fakeGit) Run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	if g.before != nil {
+		g.before(args)
+	}
 	g.calls = append(g.calls, args)
 	g.envs = append(g.envs, env)
 	var budget time.Duration
@@ -152,8 +156,8 @@ func repo(generation int64, nodes ...corev1alpha1.RepoNodeStatus) *corev1alpha1.
 }
 
 // podOn is a Sandbox's pod scheduled onto `on`, mounting the key's cache the
-// way the operator mounts it — a hostPath volume at HostPath(ns, key) —
-// created at t.
+// way the operator mounts it — a hostPath volume at ViewPath(ns, key), the
+// read-only view (ADR-0085) — created at t.
 func podOn(name, on string, created time.Time) *corev1.Pod {
 	return podMounting(name, on, created, key)
 }
@@ -174,7 +178,7 @@ func podMounting(name, on string, created time.Time, keys ...string) *corev1.Pod
 	for _, k := range keys {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
 			Name:         "repo-" + k,
-			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: HostPath(ns, k)}},
+			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: ViewPath(ns, k)}},
 		})
 	}
 	return pod
@@ -259,6 +263,53 @@ func TestClonesWhenASandboxOnThisNodeNamesTheRepo(t *testing.T) {
 	}
 	if !slices.Contains(git.envs[0], "GIT_TERMINAL_PROMPT=0") {
 		t.Fatalf("git must never prompt, got env %v", git.envs[0])
+	}
+}
+
+func TestTheFolderOfAWantedKeyIsMadeBeforeTheClone(t *testing.T) {
+	// ADR-0085: a Sandbox mounts its Repo's folder from the read-only view with
+	// the hostPath type `Directory`, and the kubelet cannot make a folder there.
+	// So the agent makes the folder, empty, as soon as a pod on this node names
+	// the key: before the clone, and also when the clone fails.
+	var made bool
+	git := &fakeGit{fail: map[string]string{"clone": "fatal: early EOF"}}
+	a := newAgent(t, git, repo(1), podOn("sb", node, fixedNow))
+	git.before = func(args []string) {
+		if len(args) > 0 && args[0] == "clone" {
+			info, err := os.Stat(a.dir(key))
+			made = err == nil && info.IsDir()
+		}
+	}
+	_, _ = reconcile1(t, a)
+	if !made {
+		t.Fatal("the key's folder must be there when the clone starts")
+	}
+	if info, err := os.Stat(a.dir(key)); err != nil || !info.IsDir() {
+		t.Fatalf("the key's folder must stay after a failed clone: %v", err)
+	}
+}
+
+func TestNoPodNoFolder(t *testing.T) {
+	// With no pod on this node that names the key, the agent probes the remote
+	// and makes no folder: a folder is a pod's to wait on.
+	git := &fakeGit{}
+	a := newAgent(t, git, repo(1))
+	if _, err := reconcile1(t, a); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if _, err := os.Stat(a.dir(key)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no pod names the key, so no folder: %v", err)
+	}
+}
+
+func TestAPodOfAnEarlierShapeIsStillDemand(t *testing.T) {
+	// A live pod of an earlier operator mounts the cache folder itself, not
+	// the view; it keeps its cache until it ends.
+	pod := podOn("sb", node, fixedNow)
+	pod.Spec.Volumes[1].HostPath.Path = HostPath(ns, key)
+	a := newAgent(t, &fakeGit{})
+	if got := a.keysOf(pod); !slices.Equal(got, []string{key}) {
+		t.Fatalf("expected the key from the cache folder's path, got %v", got)
 	}
 }
 
@@ -1038,15 +1089,12 @@ func TestCloneFailureLeavesNoCacheAndReports(t *testing.T) {
 	}
 }
 
-func TestCloneFailureKeepsTheDirectoryTheKubeletMade(t *testing.T) {
-	// The kubelet creates the hostPath directory for the Sandbox pod before
-	// the agent clones; a bind mount follows the inode, so the agent empties
-	// the directory and clones into it again rather than replacing it.
+func TestCloneFailureKeepsTheDirectoryThePodMounts(t *testing.T) {
+	// The agent makes the directory for the Sandbox pod before it clones; a
+	// bind mount follows the inode, so the agent empties the directory and
+	// clones into it again rather than replacing it.
 	git := &fakeGit{fail: map[string]string{"clone": "fatal: early EOF"}}
 	a := newAgent(t, git, repo(1), podOn("sb", node, fixedNow))
-	if err := os.MkdirAll(a.dir(key), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	_, _ = reconcile1(t, a)
 	info, err := os.Stat(a.dir(key))
 	if err != nil || !info.IsDir() {
@@ -1156,9 +1204,9 @@ func TestSweepAdoptsWhatIsMountedAndRemovesTheRest(t *testing.T) {
 }
 
 func TestSweepAdoptsNothingFromAMountedDirectoryWithNoClone(t *testing.T) {
-	// The kubelet creates a Sandbox's hostPath leaf (`DirectoryOrCreate`)
-	// before any clone lands in it; with the Repo gone, the sweep finds an
-	// empty mounted directory. There is no clone to pin, and the directory
+	// The agent makes a Sandbox's folder (`makeFolder`) before any clone
+	// lands in it; with the Repo gone, the sweep finds an empty mounted
+	// directory. There is no clone to pin, and the directory
 	// must stay for the pod's bind mount.
 	git := &fakeGit{}
 	a := newAgent(t, git)
@@ -1241,8 +1289,9 @@ func TestReposOfPodMapsOnlyThisNodesCacheMounts(t *testing.T) {
 	other := podOn("other", node, fixedNow)
 	other.Spec.Volumes = []corev1.Volume{
 		{Name: "docker", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/run/docker.sock"}}},
-		{Name: "theirs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: HostPath("other-ns", key)}}},
+		{Name: "theirs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: ViewPath("other-ns", key)}}},
 		{Name: "cache", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: HostDir(ns)}}},
+		{Name: "view", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: ViewDir(ns)}}},
 	}
 	if got := a.reposOfPod(context.Background(), other); len(got) != 0 {
 		t.Fatalf("no volume over a cache leaf, so no request, got %v", got)

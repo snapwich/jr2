@@ -815,6 +815,9 @@ export function instanceObjects(opts: {
           labels,
           meta,
           priorityClassName: priority.control,
+          // In the Kata case Workspace code runs on the guest's kernel, which the trial pod checks
+          // (ADR-0085): the agent does not probe the node's.
+          landlock: opts.isolation?.case !== "kata",
         })
       : []),
   ];
@@ -843,9 +846,10 @@ const REPO_CACHE_HOME = "/home/jr2";
  * of the pods on its node (never of Sandboxes — demand is a pod's mount), unlike a Sandbox, whose
  * north star is never reaching the API.
  *
- * Because it lands on exactly the Sandbox nodes, it is also the Landlock detector (ADR-0077): it
- * probes at start and, on a node without Landlock, exits with the reason, and `jr2 up` refuses to
- * converge (`landlock.ts`).
+ * Because it lands on exactly the Sandbox nodes, it is also the Landlock detector of the node's-kernel
+ * case (ADR-0077): it probes at start and, on a node without Landlock, exits with the reason, and
+ * `jr2 up` refuses to converge (`landlock.ts`). In the Kata case Workspace code runs on the guest's
+ * kernel, which `jr2 up`'s trial pod checks (ADR-0085), so the agent gets `--landlock=false`.
  */
 function repoCacheObjects(opts: {
   image: string;
@@ -857,6 +861,8 @@ function repoCacheObjects(opts: {
   meta: (name: string, extra?: Record<string, string>) => KubeManifest;
   /** The control tier's class (ADR-0060): every Sandbox on the node needs this agent. */
   priorityClassName: string;
+  /** Whether the agent probes the node's Landlock at its start: in the node's-kernel case only. */
+  landlock: boolean;
 }): KubeManifest[] {
   const { image, namespace, labels, meta, placement, priorityClassName } = opts;
   return [
@@ -910,7 +916,7 @@ function repoCacheObjects(opts: {
                 name: "agent",
                 image,
                 imagePullPolicy: "IfNotPresent",
-                command: ["/manager", "repo-cache"],
+                command: ["/manager", "repo-cache", ...(opts.landlock ? [] : ["--landlock=false"])],
                 // On a node without Landlock the agent exits at start with a message that names
                 // Landlock, the node and the reason (ADR-0077). The kubelet keeps it in the
                 // container's status, where `jr2 up` reads it; the log line serves if the file

@@ -44,12 +44,11 @@
 // containers:
 //
 //   volume        runtime     the kit's Harness image, as an `image` volume → /opt/jr2
-//   volume        conversations  an emptyDir → /run/jr2/conversations, the Harness container's alone
-//                             (ADR-0031: a Harness restart inside the pod keeps its conversations)
-//   volume        shell       an emptyDir → /run/jr2/shell, the Harness container's alone: the
-//                             socket of a person's shell (`jr2 workspace shell`, ADR-0076)
-//   volume        output      an emptyDir → /run/jr2/output, the Harness container's alone: the
-//                             whole output of a long `bash` call, which the domain reads (ADR-0076)
+//   volume        harness     an emptyDir → /run/jr2/harness, the Harness container's alone, with a
+//                             folder that the Harness makes for each of: its conversations
+//                             (ADR-0031: a Harness restart inside the pod keeps them), the socket of
+//                             a person's shell (`jr2 workspace shell`, ADR-0076), and the whole
+//                             output of a long `bash` call, which the domain reads (ADR-0076)
 //   initContainer preflight   the USER'S image + that volume → ADR-0037's probe, the thing that
 //                             proves a registry ref, whose first appearance is this provision
 //   container     harness     the Sandbox Image, command overridden, /work + /opt/jr2 mounted
@@ -106,13 +105,10 @@ import {
 import { GIT_PUSH_MANIFEST_KEY, placedPushRefusal, readGitPushManifest } from "./git-push.ts";
 import { readImageRefs, resolveSandboxImage, resolveUserImage, type HeldImageScope, type ImageRefs } from "./images.ts";
 import {
-  CONVERSATIONS_DIR,
   CONVERSATIONS_DIR_ENV,
-  CONVERSATIONS_VOLUME,
-  SHELL_DIR,
-  SHELL_VOLUME,
-  OUTPUT_DIR,
-  OUTPUT_VOLUME,
+  HARNESS_DIR,
+  HARNESS_VOLUME,
+  SANDBOX_CONVERSATIONS_DIR,
   PROJECT_CONTEXT_ENV,
   USER_CONTEXT_DIR,
   USER_CONTEXT_ENV,
@@ -567,6 +563,8 @@ export type SandboxCrInput = {
   harnessImage: string;
   gitCredentials: readonly string[];
   placement?: SandboxPlacement;
+  /** jr2's RuntimeClass in the Kata case (ADR-0085); absent in the node's-kernel case. */
+  runtimeClassName?: string;
   priorityClassName: string;
   idleTimeout: string;
 };
@@ -621,6 +619,10 @@ export function sandboxCr(input: SandboxCrInput) {
       // preference never conflicts with a requirement.
       ...(placement?.nodeSelector ? { nodeSelector: placement.nodeSelector } : {}),
       ...(placement?.tolerations?.length ? { tolerations: placement.tolerations } : {}),
+      // The Isolation case (ADR-0085): in the Kata case the pod runs on jr2's RuntimeClass, one VM
+      // with a kernel of its own, whose own scheduling keeps it on a node with jr2's Kata and whose
+      // overhead the scheduler adds to the Size. Absent in the node's-kernel case.
+      ...(input.runtimeClassName ? { runtimeClassName: input.runtimeClassName } : {}),
       // Priority (ADR-0060): a pod of ordinary priority cannot preempt a live Workspace, and a
       // waiting Sandbox evicts nobody (the class's preemptionPolicy is Never).
       priorityClassName: input.priorityClassName,
@@ -674,20 +676,19 @@ export function sandboxCr(input: SandboxCrInput) {
         { name: "work", emptyDir: {} },
         // jr2's runtime (ADR-0037): the kit's Harness image, mounted.
         runtimeVolume(input.harnessImage),
-        // The conversations' directory (ADR-0031): a Harness container that restarts inside a
-        // living pod rebuilds its conversations from here. An emptyDir, so it goes with the pod —
-        // that Workspace is `Lost` (ADR-0021) — and mounted below into the Harness container
-        // ALONE: the User Container must not read an Agent's history.
-        { name: CONVERSATIONS_VOLUME, emptyDir: {} },
-        // The shell socket's folder (ADR-0076): the Harness listens there for `jr2 workspace
-        // shell`, in the Harness container ALONE, where no process that it confines makes a file.
-        { name: SHELL_VOLUME, emptyDir: {} },
-        // The Harness's TMPDIR (ADR-0076): pi's `bash` keeps a long command's whole output
-        // there and opens it by its path again. The Harness container ALONE, and its confined
-        // processes read there and write nothing, so none can put a link in a file's place. No
-        // `sizeLimit`: the kubelet would evict the pod past it. The Harness prunes the folder
-        // after each `bash` call (`output-folder.ts`).
-        { name: OUTPUT_VOLUME, emptyDir: {} },
+        // The Harness folder (ADR-0005, ADR-0076): one emptyDir, mounted below into the Harness
+        // container ALONE, with a folder that the Harness makes at its start for each thing it holds
+        // alone. Its conversations (ADR-0031): a Harness container that restarts inside a living pod
+        // rebuilds them from here; the folder goes with the pod, and that Workspace is `Lost`
+        // (ADR-0021); the User Container must not read an Agent's history. Its shell socket
+        // (ADR-0076), where no process that it confines makes a file. Its TMPDIR (ADR-0076): pi's
+        // `bash` keeps a long command's whole output there and opens it by its path again; the
+        // confined processes read there and write nothing. No `sizeLimit`: the kubelet would evict
+        // the pod past it. The Harness prunes the output after each `bash` call
+        // (`output-folder.ts`). One volume, not three: on jr2's RuntimeClass each emptyDir on disk
+        // is a block device of the guest whose ext4 metadata costs the node's disk (ADR-0085), and
+        // no mount takes a folder of it with `subPath`, which there would be a folder of the node.
+        { name: HARNESS_VOLUME, emptyDir: {} },
         // Only for ADR-0037's fallback seat: uid 1000 on a stranger's base has no home at all.
         ...seat.homeVolume,
         // The image user's context (ADR-0062): the Sandbox Image itself, a second time, for the
@@ -704,9 +705,7 @@ export function sandboxCr(input: SandboxCrInput) {
       volumeMounts: [
         { name: "work", mountPath: WORK_ROOT },
         RUNTIME_VOLUME_MOUNT,
-        { name: CONVERSATIONS_VOLUME, mountPath: CONVERSATIONS_DIR },
-        { name: SHELL_VOLUME, mountPath: SHELL_DIR },
-        { name: OUTPUT_VOLUME, mountPath: OUTPUT_DIR },
+        { name: HARNESS_VOLUME, mountPath: HARNESS_DIR },
         ...seat.homeMount,
         // Twice, read-only. At its own path (`JR2_USER_CONTEXT`): a program that reads
         // `~/.pi/agent` reads the image's files, and no Agent writes them. And under /run/jr2: an
@@ -754,6 +753,10 @@ export type KubeSandboxOptions = {
   /** The Sandbox pod's PriorityClass (ADR-0060): `priorityClasses.sandbox`, or the `jr2-sandbox`
    * class `jr2 up` creates. */
   priorityClassName?: string;
+  /** The Isolation case's RuntimeClass (ADR-0085): jr2's `kata-jr2` in the Kata case, which `jr2 up`
+   * found and gives this process as `JR2_RUNTIME_CLASS`; absent in the node's-kernel case. A fact
+   * of the Instance, not of the config: a new case rolls this process. */
+  runtimeClassName?: string;
   /** The instance ships a private-CA bundle (ADR-0020): the HARNESS container trusts it. */
   caBundle?: boolean;
   /** The key Sandbox tokens are signed with — from the instance Secret (ADR-0013/0019). */
@@ -1111,7 +1114,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       { name: USER_CONTEXT_ENV, value: userContext ?? "" },
       // Where the Harness persists its conversations (ADR-0031) — the volume below, mechanism, so
       // no `harness.env` entry chooses it.
-      { name: CONVERSATIONS_DIR_ENV, value: CONVERSATIONS_DIR },
+      { name: CONVERSATIONS_DIR_ENV, value: SANDBOX_CONVERSATIONS_DIR },
       { name: "JR2_HARNESS_TOKEN_SHA256", value: harnessTokenDigest(opts.signingKey, name) },
     ];
   };
@@ -1213,6 +1216,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       harnessImage: refs.harness,
       gitCredentials,
       ...(placement ? { placement } : {}),
+      ...(opts.runtimeClassName ? { runtimeClassName: opts.runtimeClassName } : {}),
       priorityClassName: cfg().priorityClassName ?? PRIORITY_CLASS_SANDBOX,
       idleTimeout: opts.idleTimeout ?? "30m",
     });

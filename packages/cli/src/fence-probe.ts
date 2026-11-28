@@ -21,6 +21,9 @@
 // node's address must give no answer but the Custodian's: the node's own side of the bridge is in
 // no VLAN of a pod.
 //
+// In the Kata case (ADR-0085) the probe pod runs on jr2's RuntimeClass, as a Sandbox does: one VM, so
+// the probe proves Multus and the Fence for a pod in a VM, on each Sandbox node.
+//
 // A behaviour probe with no privilege: the pod has no node network, no capability, no writable root
 // and no token. It writes its result as its termination message, as the Repo cache agent writes a
 // missing Landlock (`landlock.ts`). The limit: it sees the effect of the VLAN state and of the rule
@@ -342,6 +345,8 @@ export function fenceProbePods(opts: {
   /** The API Service's cluster address and port (`default/kubernetes`). */
   service: { address: string; port: number };
   placement?: SandboxPlacement;
+  /** jr2's RuntimeClass in the Kata case (ADR-0085): the probe pod is then a pod in a VM, as a Sandbox is. */
+  runtimeClassName?: string;
 }): string {
   const vlan = slotVlan(opts.range, FENCE_PROBE_SLOT);
   const uplink = slotAddress(opts.ranges.segment, 1);
@@ -360,6 +365,7 @@ export function fenceProbePods(opts: {
     },
     spec: {
       nodeName: node,
+      ...(opts.runtimeClassName ? { runtimeClassName: opts.runtimeClassName } : {}),
       restartPolicy: "Never",
       activeDeadlineSeconds: (START_MS + RUN_MS) / 1000,
       automountServiceAccountToken: false,
@@ -608,6 +614,8 @@ export async function probeFenceNodes(
     ranges: FenceRanges;
     image: string;
     placement?: SandboxPlacement;
+    /** jr2's RuntimeClass in the Kata case (ADR-0085). */
+    runtimeClassName?: string;
     context?: string;
     log: (line: string) => void;
     pollMs?: number;
@@ -671,6 +679,7 @@ export async function probeFenceNodes(
       image: opts.image,
       service,
       ...(opts.placement ? { placement: opts.placement } : {}),
+      ...(opts.runtimeClassName ? { runtimeClassName: opts.runtimeClassName } : {}),
     }),
     ...ctx,
   });

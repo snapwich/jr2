@@ -13,7 +13,7 @@
 
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -58,6 +58,7 @@ import {
 } from "../lib/model-status.ts";
 import { needsFirstPush, readContinue, type FirstPush, type PushRecord } from "../lib/model-continue.ts";
 import { beginEvidence, keptConversation, recordStatus, trialContext, type TrialContext } from "./model-evidence.ts";
+import { PodRelay } from "./pod-relay.ts";
 import { cellDir, menuOnlySeatedWorkflows, tokensOf, trialDir, type Usage } from "../lib/model-evidence.ts";
 import { appendUsage, cellUsage, dollars, mergeCell, monthToDate, type CellUsage } from "../lib/model-scorecard.ts";
 import { ensureSeed, pushRemoteCommitsFromMain, pushRemoteFile, pushRemoteLogFromMain } from "./seed.ts";
@@ -213,12 +214,12 @@ async function harnessAuth(world: E2EWorld, placement: string): Promise<Record<s
   return { authorization: `Bearer ${harnessToken(signingKey, placement)}` };
 }
 
-/** How long one GET at a Harness pod may take, the port-forward and the request each. */
+/** How long one GET at a Harness pod may take, the relay and the request each. */
 const HARNESS_GET_MS = 30_000;
 
-/** One GET at a Harness pod, through a port-forward, with the bearer for `placement` (ADR-0058): a
- * Sandbox's pod name, or the Instance Harness's Service. Answers the status and the JSON body; a
- * body that is not JSON answers as `undefined`. A port-forward that does not forward in
+/** One GET at a Harness pod, through a relay over `kubectl exec` (ADR-0085), with the bearer for
+ * `placement` (ADR-0058): a Sandbox's pod name, or the Instance Harness's Service. Answers the status
+ * and the JSON body; a body that is not JSON answers as `undefined`. A relay that does not listen in
  * HARNESS_GET_MS, or a request that does not answer in it, rejects. */
 async function harnessGet(
   world: E2EWorld,
@@ -228,27 +229,14 @@ async function harnessGet(
 ): Promise<{ status: number; body: unknown }> {
   assert.ok(world.namespace);
   const headers = await harnessAuth(world, placement);
-  const child = spawn("kubectl", ["--namespace", world.namespace, "port-forward", `pod/${pod}`, ":8080"]);
+  const relay = new PodRelay(world.namespace, pod);
   try {
-    const local = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(new Error(`port-forward pod/${pod} did not forward in ${HARNESS_GET_MS / 1000} s`));
-      }, HARNESS_GET_MS);
-      let out = "";
-      child.stdout.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /Forwarding from 127\.0\.0\.1:(\d+)/.exec(out);
-        if (m) {
-          clearTimeout(timer);
-          resolve(m[1]!);
-        }
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`port-forward pod/${pod} exited (${code})`));
-      });
-    });
+    const local = await Promise.race([
+      relay.port(),
+      sleep(HARNESS_GET_MS).then(() => {
+        throw new Error(`the relay to pod/${pod} did not listen in ${HARNESS_GET_MS / 1000} s`);
+      }),
+    ]);
     const res = await fetch(`http://127.0.0.1:${local}${path}`, {
       headers,
       signal: AbortSignal.timeout(HARNESS_GET_MS),
@@ -262,7 +250,7 @@ async function harnessGet(
     }
     return { status: res.status, body };
   } finally {
-    child.kill();
+    relay.close();
   }
 }
 

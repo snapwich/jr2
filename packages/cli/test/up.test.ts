@@ -246,7 +246,8 @@ class FakeCluster implements KubeAdmin {
       const kvm = this.kvm[node] ?? "yes";
       const message = read
         ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true })}`
-        : (this.kataTrial[node] ?? "jr2.kata-trial kernel=6.18.56 seccomp=2");
+        : (this.kataTrial[node] ??
+          'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}');
       (read ? this.kataReads : this.kataTrials).push(node);
       this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
         metadata: { name: pod.metadata.name },
@@ -2452,7 +2453,9 @@ test("a Machine composing a Sandbox converges the cache agent: one root-seated p
   assert.equal(agent.name, "agent");
   assert.equal(agent.image, imagesOf(w).operator, "the record and the pod name one operator ref");
   assert.match(agent.image, /^ghcr\.io\/snapwich\/jr2-operator:/);
-  assert.deepEqual(agent.command, ["/manager", "repo-cache"]);
+  // The Kata case (this world's): Workspace code runs on the guest's kernel, which the trial pod
+  // checks, so the agent does not probe the node's Landlock (ADR-0085, ADR-0077).
+  assert.deepEqual(agent.command, ["/manager", "repo-cache", "--landlock=false"]);
 
   // The node directory, created by the kubelet, mounted where `--cache-dir` defaults.
   const cache = podSpec.volumes.find((v: { name: string }) => v.name === "cache");
@@ -5753,7 +5756,22 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   assert.equal(await up(["--yes"], w.io), 0, "a warning, never a refusal — the node set moves");
   assert.match(
     w.err.join("\n"),
-    /warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2 \(workflow "sized"\)/,
+    // The Kata case (this world's): each Sandbox pod also holds its VM's overhead on the node (ADR-0085, ADR-0064).
+    /warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2, and the VM's memory \S+ and cpu \S+ on top \(workflow "sized"\)/,
+  );
+
+  // A node that holds the Size and not the VM's overhead on top of it is no node for it.
+  const tight = mkWorld(root);
+  tight.kube.nodes = [
+    {
+      metadata: { name: "tight" },
+      status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "64Gi", cpu: "2" } },
+    },
+  ];
+  assert.equal(await up(["--yes"], tight.io), 0);
+  assert.match(
+    tight.err.join("\n"),
+    /no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2, and the VM's/,
   );
 
   const fits = mkWorld(root);
@@ -7742,6 +7760,10 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   const cacheAgentOf = (w: ReturnType<typeof stock>) =>
     w.kube.applied.find((m) => m.includes('"kind":"DaemonSet"') && m.includes('"name":"jr2-repo-cache"'))!;
   assert.ok(cacheAgentOf(kvm).includes(kataLabel), "the cache agent selects the nodes of jr2's Kata");
+  assert.ok(cacheAgentOf(kvm).includes('"--landlock=false"'), "in the Kata case the agent does not probe the node");
+  // The Fence's probe pod runs on jr2's RuntimeClass in the Kata case, as a Sandbox does (ADR-0085).
+  const probeOf = (w: ReturnType<typeof stock>) => w.kube.applied.find((m) => m.includes('"app":"jr2-fence-probe"'));
+  assert.ok(probeOf(kvm)?.includes('"runtimeClassName":"kata-jr2"'), "the probe pod is a pod in a VM");
 
   // With no KVM: no install, no check, the warning, and the Orchestrator learns the case.
   const none = stock();
@@ -7765,6 +7787,11 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   );
   assert.ok(!custodianOf(none).includes(kataLabel), "with no Kata, no pod selects its label");
   assert.ok(!cacheAgentOf(none).includes(kataLabel), "with no Kata, the cache agent selects no label of it");
+  assert.ok(!probeOf(none)?.includes("runtimeClassName"), "with no Kata, the probe pod names no RuntimeClass");
+  assert.ok(
+    cacheAgentOf(none).includes('"command":["/manager","repo-cache"]'),
+    "in the node's-kernel case the agent probes the node's Landlock (ADR-0077)",
+  );
   // jr2 recorded the node with no KVM, so a later converge does not ask again for it.
   const record = none.kube.applied.find((m) => m.includes('"name":"jr2-kata-nodes"'))!;
   assert.match(record, /the node has no \/dev\/kvm/);

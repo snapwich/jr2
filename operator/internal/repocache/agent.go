@@ -181,6 +181,17 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	if err := a.discardHalfClone(key); err != nil {
 		return ctrl.Result{}, err
 	}
+	// A pod here waits for the key's folder: it mounts the folder from the
+	// read-only view with the type `Directory`, and the kubelet cannot make a
+	// folder in the view (ADR-0085). So the folder comes first, empty, before
+	// the clone that can take minutes: the pod's mount then waits for no backoff
+	// of the kubelet, and its Ready waits for the clone (ADR-0051). The clone
+	// fills this folder and never makes it again (`clear`).
+	if wanted {
+		if err := a.makeFolder(key); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if !present(dir) {
 		// The LFS serve comes after the clone or the probe, because each of
 		// them writes this node's entry, and the LFS answer goes into it. A
@@ -275,19 +286,24 @@ func (a *Agent) mounts(pod *corev1.Pod, key string) bool {
 }
 
 // keysOf lists the Repo keys a pod's hostPath volumes name under this
-// Instance's node directory — the leaf of `HostPath(namespace, key)`.
+// Instance's view — the leaf of `ViewPath(namespace, key)` — or under its
+// cache folder, as a pod of an earlier operator names it.
 func (a *Agent) keysOf(pod *corev1.Pod) []string {
-	prefix := HostDir(a.Namespace) + "/"
+	prefixes := []string{ViewDir(a.Namespace) + "/", HostDir(a.Namespace) + "/"}
 	var keys []string
 	for _, volume := range pod.Spec.Volumes {
-		if volume.HostPath == nil || !strings.HasPrefix(volume.HostPath.Path, prefix) {
+		if volume.HostPath == nil {
 			continue
 		}
-		key := strings.TrimPrefix(volume.HostPath.Path, prefix)
-		if key == "" || strings.Contains(key, "/") {
-			continue
+		for _, prefix := range prefixes {
+			if !strings.HasPrefix(volume.HostPath.Path, prefix) {
+				continue
+			}
+			key := strings.TrimPrefix(volume.HostPath.Path, prefix)
+			if key != "" && !strings.Contains(key, "/") {
+				keys = append(keys, key)
+			}
 		}
-		keys = append(keys, key)
 	}
 	return keys
 }
@@ -675,6 +691,14 @@ func (a *Agent) clear(key string) error {
 	return a.unmark(key)
 }
 
+// makeFolder makes the key's cache folder, empty, when it is not there.
+func (a *Agent) makeFolder(key string) error {
+	if err := os.MkdirAll(a.dir(key), 0o755); err != nil {
+		return fmt.Errorf("make the folder of cache %s: %w", key, err)
+	}
+	return nil
+}
+
 // remove deletes the cache and its marker, whether or not either exists —
 // eviction, once nothing on this node mounts it.
 func (a *Agent) remove(key string) error {
@@ -704,11 +728,25 @@ func HostDir(namespace string) string {
 	return hostRoot + "/" + namespace + "/repos"
 }
 
-// HostPath is where a node keeps one Repo's bare clone for one Instance —
-// the path the operator mounts read-only into a Sandbox pod there, and the
-// path by which the agent recognizes a pod that mounts the cache.
+// HostPath is where a node keeps one Repo's bare clone for one Instance: the
+// folder that the agent writes.
 func HostPath(namespace, key string) string {
 	return HostDir(namespace) + "/" + key
+}
+
+// ViewDir is the read-only view of HostDir on the node (ADR-0085): a read-only
+// bind mount that the init container `view` of the agent's DaemonSet makes
+// (`/manager repo-view`). A Sandbox mounts its Repo's folder from here, so that
+// a privileged container in a Kata guest cannot write the node's cache.
+func ViewDir(namespace string) string {
+	return hostRoot + "/" + namespace + "/view"
+}
+
+// ViewPath is one Repo's folder in the view: the path the operator mounts
+// read-only into a Sandbox pod, with the hostPath type `Directory`, and the
+// path by which the agent recognizes a pod that mounts the cache.
+func ViewPath(namespace, key string) string {
+	return ViewDir(namespace) + "/" + key
 }
 
 // now is the current instant at the API's own granularity, so what the agent
@@ -726,8 +764,8 @@ func (a *Agent) clock() time.Time {
 	return a.Now()
 }
 
-// present reports a bare clone at dir. The kubelet creates the directory
-// itself (`DirectoryOrCreate`) before the agent has cloned anything, so the
+// present reports a bare clone at dir. The agent makes the directory for a
+// pod that waits on it (`makeFolder`) before it has cloned anything, so the
 // directory's existence says nothing; its HEAD does.
 func present(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "HEAD"))

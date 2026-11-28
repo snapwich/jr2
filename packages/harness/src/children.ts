@@ -33,6 +33,7 @@ import {
   accessSync,
   constants,
   lstatSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -40,7 +41,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { SpawnError, Spawner, SpawnerGoneError, type SpawnExit, type Spawned } from "./spawner.ts";
 
@@ -53,16 +54,46 @@ export const CONTROL_STANDIN_FILE = `${RUNTIME_SECRETS}/control/standin`;
 /** Where each held secret's Stand-in is mounted, one file a name (ADR-0059). */
 export const STANDINS_DIR = `${RUNTIME_SECRETS}/standins`;
 /** Where a Harness keeps its conversations (ADR-0031): under `/run/jr2`, so no process of the
- * domain reads another Agent's conversation (ADR-0076). */
+ * domain reads another Agent's conversation (ADR-0076). The Instance Harness's volume is mounted
+ * here; a Sandbox gives `JR2_CONVERSATIONS_DIR`, a folder of its Harness folder. */
 export const CONVERSATIONS_DIR = `${RUNTIME_SECRETS}/conversations`;
 /**
- * The Harness's own folder for the whole output of a long `bash` call (ADR-0076): an emptyDir of
- * the Harness container's alone (sandbox-kube.ts), which the domain reads and does not write. pi's
+ * The Harness folder of a Sandbox (ADR-0005, ADR-0085): one emptyDir of the Harness container's
+ * alone (sandbox-kube.ts), under `/run/jr2`. The Harness makes a folder in it for its conversations,
+ * its shell socket and its output. `/run/jr2` itself stays a read-only volume.
+ */
+export const HARNESS_FOLDER = `${RUNTIME_SECRETS}/harness`;
+/** The fix of an output folder that is not there or not a folder. */
+const outputFix = (dir: string): string =>
+  `mount a folder of the Harness container's own at ${dirname(dir)} (ADR-0076, ADR-0085)`;
+
+/**
+ * Make the output folder in the Harness folder, the first time (ADR-0085): the pod mounts the Harness
+ * folder empty, and the domain's rules name the output folder by its real path, so it is made before
+ * the domain. Not recursive: the Harness folder itself is the pod's volume, never a folder that this
+ * process makes, and `/run/jr2` stays read-only. A folder that is there stays as it is: a Harness that
+ * restarts in its pod finds it.
+ */
+export function makeOutputDir(dir: string): void {
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw new Error(
+        `the Harness cannot make its output folder ${dir} (${(err as Error).message}): ${outputFix(dir)}`,
+      );
+    }
+  }
+}
+
+/**
+ * The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder of the
+ * Harness folder, which the Harness makes at its start, and which the domain reads and does not write. pi's
  * `bash` makes that file in this process's `os.tmpdir()` and opens it by its path again to read
  * it, so the Harness's TMPDIR is this folder (`useOutputDir`): there, no process of the domain can
  * put a link or a FIFO in the file's place. The model reads the file by the path that pi gives.
  */
-export const OUTPUT_DIR = `${RUNTIME_SECRETS}/output`;
+export const OUTPUT_DIR = `${HARNESS_FOLDER}/output`;
 /**
  * Where the pod mounts the image user's context folder (`~/.pi/agent`) a second time, read-only
  * from the Sandbox Image (ADR-0062): the Harness and the child that loads the project context read
@@ -72,8 +103,8 @@ export const OUTPUT_DIR = `${RUNTIME_SECRETS}/output`;
  */
 export const USER_CONTEXT_DIR = `${RUNTIME_SECRETS}/user-context`;
 /** Where the Harness of a Sandbox listens for a person's shell (`workspace-shell.ts`): in a folder
- * of the Harness container's alone under `/run/jr2`, where no process of the domain makes a file. */
-export const SHELL_SOCKET = `${RUNTIME_SECRETS}/shell/shell.sock`;
+ * of its Harness folder under `/run/jr2`, where no process of the domain makes a file. */
+export const SHELL_SOCKET = `${HARNESS_FOLDER}/shell/shell.sock`;
 
 /**
  * The Harness process's own HOME (ADR-0076): not the domain's. The domain writes its HOME, and code
@@ -439,7 +470,7 @@ export function childPolicy(inputs: PolicyInputs): ChildPolicy {
  * writes, and open it there by its path again.
  */
 export function useOutputDir(dir: string, env: NodeJS.ProcessEnv = process.env): void {
-  const fix = `mount a folder of the Harness container's own at ${dir} (ADR-0076)`;
+  const fix = outputFix(dir);
   let stat;
   try {
     stat = lstatSync(dir);
