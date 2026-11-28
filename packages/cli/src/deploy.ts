@@ -286,6 +286,11 @@ export const KIT_POD_SIZES = {
   /** Each of the two one-shot pods that probe the Fence on a Sandbox node (`fence-probe.ts`): one
    * Node.js process, a few sockets, for a few seconds. */
   fenceProbe: { requests: { cpu: "50m", memory: "96Mi" }, limits: { memory: "96Mi" } },
+  /** The one-shot pod on jr2's RuntimeClass that checks Kata on a node (`kata-install.ts`): `uname` and a `sed`.
+   * Its VM adds the RuntimeClass's overhead. */
+  kataTest: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "64Mi" } },
+  /** The cache agent's init container that makes the read-only view of the Repo cache (ADR-0085): two mounts. */
+  repoView: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
 } as const;
 
 /** A fresh copy, so no manifest shares an object with another (or with the constant). */
@@ -479,6 +484,9 @@ export function instanceObjects(opts: {
   /** The Instance's Custodian (ADR-0084), when it has one: the Orchestrator provisions each Sandbox
    * on the Fence and dials it through the Custodian. Its env changes with it, so the pod rolls. */
   fence?: { range: number; ranges: FenceRanges };
+  /** The Isolation case that this converge found (ADR-0085), when a Machine has a Sandbox: in the Kata case, the
+   * name of jr2's RuntimeClass, on which each Sandbox runs. */
+  isolation?: { case: "kata"; runtimeClass: string } | { case: "node" };
 }): string {
   const labels = { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" };
   const priority = priorityClassNames(opts.priorityClasses);
@@ -713,6 +721,15 @@ export function instanceObjects(opts: {
                           : []),
                       ]
                     : []),
+                  // The Isolation case (ADR-0085): in the Kata case, the RuntimeClass of each Sandbox.
+                  ...(opts.isolation
+                    ? [
+                        { name: "JR2_ISOLATION_CASE", value: opts.isolation.case },
+                        ...(opts.isolation.case === "kata"
+                          ? [{ name: "JR2_RUNTIME_CLASS", value: opts.isolation.runtimeClass }]
+                          : []),
+                      ]
+                    : []),
                 ],
                 // The Orchestrator creates Repo resources and never clones (ADR-0051) — the cache
                 // agent on each node does, reading the credential Secret a Repo's `secretRef`
@@ -885,6 +902,9 @@ function repoCacheObjects(opts: {
             // own toleration for `unschedulable`, so a cordoned Sandbox node keeps its agent.)
             ...(placement?.nodeSelector ? { nodeSelector: placement.nodeSelector } : {}),
             ...(placement?.tolerations?.length ? { tolerations: placement.tolerations } : {}),
+            // The read-only view of the cache (ADR-0085), made before the agent starts, then the init container
+            // ends. The only privileged part of the pod: the agent keeps its own rights.
+            initContainers: [repoViewContainer(image)],
             containers: [
               {
                 name: "agent",
@@ -925,6 +945,7 @@ function repoCacheObjects(opts: {
                 name: "cache",
                 hostPath: { path: `${REPO_CACHE_HOSTPATH}/${namespace}/repos`, type: "DirectoryOrCreate" },
               },
+              repoViewVolume(namespace),
               { name: "home", emptyDir: {} },
               { name: "tmp", emptyDir: {} },
             ],
@@ -933,6 +954,110 @@ function repoCacheObjects(opts: {
       },
     },
   ];
+}
+
+/** The start of the result line of the cache agent's `view` init container (`operator/internal/repoview`). */
+export const REPO_VIEW_PREFIX = "jr2.repo-view ";
+/** Where a node keeps the read-only view of an Instance's Repo cache (ADR-0085): beside the cache folder that the
+ * cache agent writes, `<REPO_CACHE_HOSTPATH>/<namespace>/repos`. */
+export const repoViewPath = (namespace: string): string => `${REPO_CACHE_HOSTPATH}/${namespace}/view`;
+
+/** The Instance's folder on the node, which the `view` init container sees with `Bidirectional` propagation, so
+ * that the bind mount that it makes there is a mount of the node. */
+function repoViewVolume(namespace: string): KubeManifest {
+  return { name: "instance", hostPath: { path: `${REPO_CACHE_HOSTPATH}/${namespace}`, type: "DirectoryOrCreate" } };
+}
+
+/**
+ * The cache agent's init container that makes the read-only view (`remove`: that unmounts it). Privileged, because a
+ * mount needs it and `Bidirectional` propagation needs a privileged container; it runs `/manager repo-view` once and
+ * ends. A second start finds the view and makes no second mount (ADR-0085).
+ */
+function repoViewContainer(image: string, opts: { remove?: boolean } = {}): KubeManifest {
+  return {
+    name: opts.remove ? "view-remove" : "view",
+    image,
+    imagePullPolicy: "IfNotPresent",
+    command: [
+      "/manager",
+      "repo-view",
+      "--source",
+      "/host/repos",
+      "--view",
+      "/host/view",
+      ...(opts.remove ? ["--remove"] : []),
+    ],
+    terminationMessagePolicy: "FallbackToLogsOnError",
+    resources: sized(KIT_POD_SIZES.repoView),
+    securityContext: { privileged: true, runAsUser: 0, runAsGroup: 0 },
+    volumeMounts: [{ name: "instance", mountPath: "/host", mountPropagation: "Bidirectional" }],
+  };
+}
+
+/** The idle container of the removal form: no root, no capability. */
+const VIEW_IDLE_USER = 65532;
+
+/**
+ * The removal form of the cache agent's DaemonSet (ADR-0085): on the same nodes, its one init container unmounts the
+ * read-only view and deletes its folder, and an idle container keeps the pod Ready, so that a rollout says that each
+ * node did it. `jr2 down` applies it before it deletes the namespace, and `jr2 up` before it deletes a cache agent
+ * that no Machine needs. Built from the DaemonSet that is there, so it lands where that one does.
+ */
+export function repoViewRemoval(existing: {
+  metadata: { name: string; namespace?: string; labels?: Record<string, string> };
+  spec?: {
+    selector?: unknown;
+    template?: { metadata?: { labels?: Record<string, string> }; spec?: Record<string, unknown> };
+  };
+}): KubeManifest {
+  const pod = existing.spec?.template?.spec ?? {};
+  const image =
+    ((pod.containers as Array<{ image?: string }> | undefined) ?? [])[0]?.image ??
+    ((pod.initContainers as Array<{ image?: string }> | undefined) ?? [])[0]?.image;
+  if (!image) throw new Error(`the DaemonSet ${existing.metadata.name} names no image`);
+  const namespace = existing.metadata.namespace!;
+  return {
+    apiVersion: "apps/v1",
+    kind: "DaemonSet",
+    metadata: { name: existing.metadata.name, namespace, labels: existing.metadata.labels ?? {} },
+    spec: {
+      selector: existing.spec?.selector,
+      updateStrategy: { type: "RollingUpdate", rollingUpdate: { maxUnavailable: "100%" } },
+      template: {
+        metadata: { labels: existing.spec?.template?.metadata?.labels ?? {} },
+        spec: {
+          automountServiceAccountToken: false,
+          enableServiceLinks: false,
+          terminationGracePeriodSeconds: 1,
+          ...(pod.priorityClassName ? { priorityClassName: pod.priorityClassName } : {}),
+          // No nodeSelector: a node that left the Sandbox nodes by a label (the Kata case narrows them to the
+          // nodes of jr2's Kata, ADR-0085) keeps the view that an earlier start made there, and the removal reaches
+          // it too. On a node with no view, it does nothing. The tolerations stay, so it lands on no node that the
+          // Instance never reached.
+          ...(pod.tolerations ? { tolerations: pod.tolerations } : {}),
+          initContainers: [repoViewContainer(image, { remove: true })],
+          containers: [
+            {
+              name: "idle",
+              image,
+              imagePullPolicy: "IfNotPresent",
+              command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done"],
+              resources: { requests: { cpu: "1m", memory: "4Mi" }, limits: { memory: "16Mi" } },
+              securityContext: {
+                runAsUser: VIEW_IDLE_USER,
+                runAsGroup: VIEW_IDLE_USER,
+                runAsNonRoot: true,
+                allowPrivilegeEscalation: false,
+                readOnlyRootFilesystem: true,
+                capabilities: { drop: ["ALL"] },
+              },
+            },
+          ],
+          volumes: [repoViewVolume(namespace)],
+        },
+      },
+    },
+  };
 }
 
 /** The uid and the group of the Custodian pod's `envoy` and `control` containers. The group owns the

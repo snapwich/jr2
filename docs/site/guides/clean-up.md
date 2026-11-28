@@ -74,8 +74,11 @@ Run `jr2 down` in the Instance folder:
 jr2 down
 ```
 
+<!-- output: not run -->
+
 ```text
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance")? [y/N] y
+repo cache: removing the read-only view /var/lib/jr2/my-instance/view from each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
 gave back VLAN range 2 of the Fence
 swept 2 image(s) (482.3 MB)
@@ -126,9 +129,12 @@ jr2 down --all
 <!-- output: not run -->
 
 ```text
-remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so)? [y/N] y
+remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = [] line in its config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the loaded vhost modules)? [y/N] y
+repo cache: removing the read-only view /var/lib/jr2/my-instance/view from each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
 gave back VLAN range 2 of the Fence
+removing the Kata Containers that jr2 installed (kata-deploy's cleanup; containerd restarts on each node)
+kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the modules vhost, vhost_net and vhost_vsock until it restarts
 removing the rule table "inet jr2_fence" and the bridge jr2fence0 from each node
 uninstalling the DaemonSet jr2-system/jr2-fence-node; the CNI plugins bridge, static, tuning stay in /opt/cni/bin on each node
 uninstalling the admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments and their bindings

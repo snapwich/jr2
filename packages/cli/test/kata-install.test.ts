@@ -1,0 +1,498 @@
+// The kernel boundary (ADR-0085): the shipped kata-deploy manifest, what `jr2 up` reads before it asks, the question,
+// the node read and the test pods, the install, the Isolation case and its lines, the refusals, and the removal.
+// Through a fake API.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  caseLines,
+  convergeKata,
+  describeKataInstall,
+  KATA_ANNOTATION,
+  KATA_TEST_APP,
+  KATA_INSTALL_DISPATCHER,
+  KATA_NODE_LABEL,
+  KATA_RECORD,
+  KATA_RUNTIME_CLASS,
+  kataTestPod,
+  kataGapOf,
+  kataImageRef,
+  kataManifest,
+  kataObjects,
+  KIND_CONFIG_URL,
+  NODE_READ_APP,
+  nodeReadPod,
+  planKata,
+  uninstallKata,
+  vsockLines,
+  type KataManifest,
+  type NodeRead,
+} from "../src/kata-install.ts";
+import type { KubeAdmin, KubeObject } from "../src/kube.ts";
+import type { NodeObject } from "../src/nodes.ts";
+
+const m: KataManifest = await kataManifest();
+
+type Json = Record<string, any>;
+
+/** A cluster with nodes, RuntimeClasses, jr2's record, and scripted results of the node read and the test pods. */
+class FakeKata {
+  nodes: NodeObject[];
+  classes: Json[] = [];
+  record?: Record<string, string>;
+  reads: Record<string, Partial<NodeRead> | "stuck"> = {};
+  checks: Record<string, string> = {};
+  installFails = false;
+  applied: string[] = [];
+  deleted: string[] = [];
+  deletedManifests: string[] = [];
+  pods = new Map<string, Json>();
+  jobs = new Map<string, Json>();
+  constructor(nodes: Array<string | NodeObject>) {
+    this.nodes = nodes.map((n) => (typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
+  }
+  async apply(opts: { manifest: string }): Promise<void> {
+    this.applied.push(opts.manifest);
+    const doc = JSON.parse(opts.manifest) as Json;
+    const items: Json[] = doc.kind === "List" ? doc.items : [doc];
+    for (const o of items) {
+      if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) this.record = o.data;
+      if (o.kind === "Pod" && o.metadata.labels?.app === NODE_READ_APP) {
+        const node = o.spec.nodeName as string;
+        const r = this.reads[node] ?? { kvm: "yes", vsock: [], vsockOk: true };
+        this.pods.set(
+          o.metadata.name,
+          r === "stuck"
+            ? { status: { phase: "Pending" } }
+            : {
+                status: {
+                  phase: "Succeeded",
+                  containerStatuses: [{ state: { terminated: { message: `jr2.node-read ${JSON.stringify(r)}\n` } } }],
+                },
+              },
+        );
+      }
+      if (o.kind === "Pod" && o.metadata.labels?.app === KATA_TEST_APP) {
+        const node = o.spec.nodeName as string;
+        const said = this.checks[node] ?? "jr2.kata-test kernel=6.18.56 seccomp=2";
+        this.pods.set(
+          o.metadata.name,
+          said === "stuck"
+            ? // As the kubelet shows a pod whose sandbox the runtime cannot make: its container waits in ContainerCreating.
+              {
+                metadata: { name: o.metadata.name },
+                status: {
+                  phase: "Pending",
+                  containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }],
+                },
+              }
+            : { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: said } } }] } },
+        );
+      }
+      if (o.kind === "Job" && o.metadata.name === KATA_INSTALL_DISPATCHER) {
+        const nodes = (o.spec.template.spec.containers[0].command as string[])
+          .find((a) => a.startsWith("--nodes="))!
+          .slice("--nodes=".length)
+          .split(",");
+        if (!this.installFails) {
+          for (const n of this.nodes.filter((n) => nodes.includes(n.metadata.name))) {
+            n.metadata.labels = { ...n.metadata.labels, [KATA_NODE_LABEL]: "true" };
+          }
+        }
+        this.jobs.set(o.metadata.name, {
+          metadata: { name: o.metadata.name },
+          status: { conditions: [{ type: this.installFails ? "Failed" : "Complete", status: "True" }] },
+        });
+      }
+      if (o.kind === "Job" && o.metadata.name !== KATA_INSTALL_DISPATCHER) {
+        this.jobs.set(o.metadata.name, {
+          metadata: { name: o.metadata.name },
+          status: { conditions: [{ type: "Complete", status: "True" }] },
+        });
+      }
+      if (o.kind === "RuntimeClass") this.classes.push(o);
+    }
+  }
+  async getJson<T>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
+    if (opts.kind === "pod") return this.pods.get(opts.name) as T | undefined;
+    if (opts.kind === "job") return this.jobs.get(opts.name) as T | undefined;
+    if (opts.kind === "runtimeclass") return this.classes.find((c) => c.metadata.name === opts.name) as T | undefined;
+    return undefined;
+  }
+  async listJson<T>(opts: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> {
+    if (opts.kind === "runtimeclass") return this.classes as T[];
+    if (opts.kind === "node") return this.nodes as T[];
+    if (opts.kind === "configmap")
+      return (this.record ? [{ metadata: { name: KATA_RECORD }, data: this.record }] : []) as T[];
+    if (opts.kind === "event") {
+      const name = opts.fieldSelector?.split("=")[1] ?? "";
+      return (
+        this.pods.get(name)?.status?.phase === "Pending"
+          ? [{ reason: "FailedCreatePodSandBox", message: "systemd dbus error: No such file or directory" }]
+          : []
+      ) as T[];
+    }
+    return [];
+  }
+  async deleteObject(opts: { kind: string; name: string; namespace?: string }): Promise<void> {
+    this.deleted.push(`${opts.kind}/${opts.name}`);
+    if (opts.kind === "pod") this.pods.delete(opts.name);
+    if (opts.kind === "job") this.jobs.delete(opts.name);
+  }
+  async deleteManifest(opts: { manifest: string }): Promise<void> {
+    this.deletedManifests.push(opts.manifest);
+  }
+  async logs(): Promise<string> {
+    return "";
+  }
+}
+
+const asKube = (k: FakeKata) => k as unknown as KubeAdmin;
+/** A clock that moves 30 s at each read, so a pod that never starts gives its reason at once. */
+const fastClock = () => {
+  let t = 0;
+  return () => (t += 30_000);
+};
+const quiet = { pollMs: 0, now: fastClock() };
+
+test("the shipped manifest: each object carries jr2's annotation, each image is pinned to its digest, and the node list is a placeholder", () => {
+  for (const o of [...m.install, ...m.cleanup] as Json[]) {
+    assert.equal(o.metadata.annotations?.[KATA_ANNOTATION], m.version, `${o.kind}/${o.metadata.name}`);
+    assert.ok(!Object.keys(o.metadata.annotations ?? {}).some((k) => k.startsWith("helm.sh/")));
+  }
+  assert.match(m.version, /^4\.3\.1-[0-9a-f]{12}$/);
+  assert.ok(m.images.length >= 3);
+  const text = JSON.stringify(m);
+  for (const image of m.images) assert.match(image.digest, /^sha256:[0-9a-f]{64}$/);
+  // No image of a tag alone: each one has its digest.
+  const objects = JSON.stringify([m.install, m.cleanup]);
+  for (const ref of objects.match(/(?:quay\.io|ghcr\.io)\/kata-containers\/[^\s"\\]+/g) ?? []) {
+    assert.match(ref, /@sha256:[0-9a-f]{64}$/, ref);
+  }
+  assert.ok(text.includes(`--nodes=${m.nodes}`));
+  const rc = (m.install as Json[]).find((o) => o.kind === "RuntimeClass")!;
+  assert.equal(rc.metadata.name, KATA_RUNTIME_CLASS);
+  assert.equal(rc.handler, KATA_RUNTIME_CLASS);
+  assert.equal(rc.scheduling.nodeSelector[KATA_NODE_LABEL], "true");
+  assert.ok(rc.overhead.podFixed.memory && rc.overhead.podFixed.cpu);
+  // The drop-in of jr2's handler: the keys in their sections.
+  const dropIn = (m.install as Json[]).find((o) => o.metadata.name === "kata-deploy-custom-configs")!.data[
+    `dropin-${KATA_RUNTIME_CLASS}.toml`
+  ] as string;
+  assert.match(dropIn, /\[runtime\][^[]*disable_guest_seccomp = false/);
+  assert.match(dropIn, /\[runtime\][^[]*emptydir_mode = "block-plain"/);
+  assert.match(dropIn, /\[hypervisor\.qemu\][^[]*overhead_memory = \d+/);
+  // The cleanup is the pre-delete dispatcher alone; the install ends with its dispatcher.
+  assert.deepEqual(
+    (m.cleanup as Json[]).map((o) => o.metadata.name),
+    ["kata-deploy-cleanup-dispatcher"],
+  );
+  assert.equal((m.install as Json[]).at(-1)!.metadata.name, KATA_INSTALL_DISPATCHER);
+});
+
+test("kataObjects puts in the node list, and kitRegistry re-homes each image at the same tag and digest", () => {
+  const text = kataObjects(m, "install", { nodes: ["a", "b"], kitRegistry: "registry.example.com/jr2/" });
+  assert.ok(text.includes("--nodes=a,b"));
+  assert.ok(!text.includes(m.nodes));
+  for (const image of m.images) {
+    assert.ok(!text.includes(kataImageRef(image)), "no image at its home");
+    const last = image.repo.split("/").pop();
+    assert.equal(
+      kataImageRef(image, "registry.example.com/jr2/"),
+      `registry.example.com/jr2/${last}:${image.tag}@${image.digest}`,
+    );
+  }
+  assert.throws(() => kataObjects(m, "install", { nodes: [] }), /no node/);
+});
+
+test("the plan: a cluster with no Kata reads each Sandbox node and asks; the question lists each part", async () => {
+  const k = new FakeKata(["a", "b"]);
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.owner, "none");
+  assert.deepEqual(plan.unread, ["a", "b"]);
+  assert.equal(plan.asks, true);
+  const said = describeKataInstall(plan, m)!.join("\n");
+  for (const part of [
+    "kube-system",
+    KATA_INSTALL_DISPATCHER,
+    "namespace default",
+    "ClusterRole",
+    KATA_RUNTIME_CLASS,
+    KATA_NODE_LABEL,
+    "/opt/kata",
+    "imports",
+    "/etc/modules-load.d",
+    "vhost_vsock",
+    "/etc/crio",
+    "/run/lock",
+    "restarts containerd",
+    "imports = []",
+  ]) {
+    assert.ok(said.includes(part), part);
+  }
+});
+
+test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for again; another uid is", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a", uid: "u1" } } as NodeObject,
+    { metadata: { name: "b", uid: "u2" } } as NodeObject,
+  ]);
+  k.record = {
+    a: JSON.stringify({ uid: "u1", why: "the node has no /dev/kvm" }),
+    b: JSON.stringify({ uid: "old", why: "x" }),
+  };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.deepEqual(plan.noKvm, [{ node: "a", why: "the node has no /dev/kvm" }]);
+  assert.deepEqual(plan.unread, ["b"]);
+  k.record.b = JSON.stringify({ uid: "u2", why: "y" });
+  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).asks, false);
+});
+
+test("the plan: jr2's Kata of this version asks nothing; of another version, it asks", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } }]);
+  k.classes = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } },
+      handler: KATA_RUNTIME_CLASS,
+    },
+  ];
+  const now = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(now.owner, "jr2");
+  assert.equal(now.asks, false);
+  assert.equal(describeKataInstall(now, m), undefined);
+  k.classes[0]!.metadata.annotations[KATA_ANNOTATION] = "4.3.1-000000000000";
+  const old = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(old.asks, true);
+  assert.match(describeKataInstall(old, m)![0]!, /updates jr2's Kata/);
+});
+
+test("a Kata of another owner with no RuntimeClass kata-jr2 is refused, with the values that its owner adds", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } }]);
+  k.classes = [{ metadata: { name: "kata-qemu" }, handler: "kata-qemu" }];
+  await assert.rejects(planKata(asKube(k), { nodes: k.nodes, manifest: m }), (err: Error) => {
+    assert.match(err.message, /did not install \(the RuntimeClass kata-qemu\)/);
+    assert.match(err.message, /customRuntimes:/);
+    assert.match(err.message, /disable_guest_seccomp = false/);
+    assert.match(err.message, /Nothing was applied/);
+    return true;
+  });
+  // With the RuntimeClass kata-jr2 of its own, that Kata is used as it is: nothing to install, nothing asked.
+  k.classes.push({ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.owner, "foreign");
+  assert.equal(plan.asks, false);
+});
+
+test("the node read's pod: the node's network and /dev read-only, no privilege; the test pod is on jr2's RuntimeClass", () => {
+  const read = nodeReadPod({ name: "r", node: "a", image: "op" }) as Json;
+  assert.equal(read.spec.hostNetwork, true);
+  assert.equal(read.spec.hostPID, undefined);
+  assert.deepEqual(read.spec.volumes, [{ name: "dev", hostPath: { path: "/dev", type: "Directory" } }]);
+  const c = read.spec.containers[0];
+  assert.equal(c.volumeMounts[0].readOnly, true);
+  assert.equal(c.securityContext.privileged, undefined);
+  assert.deepEqual(c.securityContext.capabilities, { drop: ["ALL"] });
+  assert.equal(read.spec.securityContext.runAsNonRoot, true);
+  assert.deepEqual(c.command, ["/manager", "node-read", "--dev", "/host/dev"]);
+  const check = kataTestPod({ name: "c", node: "a", image: "op" }) as Json;
+  assert.equal(check.spec.runtimeClassName, KATA_RUNTIME_CLASS);
+  assert.equal(check.spec.nodeName, "a");
+  assert.equal(check.spec.securityContext.seccompProfile.type, "RuntimeDefault");
+});
+
+test("the converge: Kata goes on the node with KVM, the node with none is recorded and left out, and the case is printed", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a", uid: "ua" }, spec: { providerID: "kind://docker/jr2/a" } } as unknown as NodeObject,
+    { metadata: { name: "b", uid: "ub" } } as NodeObject,
+  ]);
+  k.reads.a = { kvm: "yes", vsock: [{ cid: 4294967295, port: 1, type: "stream" }], vsockOk: true };
+  k.reads.b = { kvm: "no", kvmWhy: "the node has no /dev/kvm", vsock: [], vsockOk: true };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+  });
+  assert.deepEqual(found, {
+    case: "kata",
+    runtimeClass: KATA_RUNTIME_CLASS,
+    nodes: ["a"],
+    left: [{ node: "b", why: "the node has no /dev/kvm" }],
+  });
+  const install = k.applied.find((a) => a.includes(KATA_INSTALL_DISPATCHER))!;
+  assert.ok(install.includes('--nodes=a"'), "only the node with KVM");
+  assert.deepEqual(JSON.parse(k.record!.b!), { uid: "ub", why: "the node has no /dev/kvm" });
+  assert.equal(k.record!.a, undefined);
+  const text = lines.join("\n");
+  assert.match(
+    text,
+    /isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node a/,
+  );
+  assert.match(text, /left out: b \(the node has no \/dev\/kvm\)/);
+  assert.match(text, /vsock: a: unknown — a kind node is a container/);
+  // Each short pod went again.
+  assert.equal(k.pods.size, 0);
+  // The second converge asks nothing and installs nothing.
+  const again = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(again.asks, false);
+  k.applied = [];
+  await convergeKata(asKube(k), again, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet });
+  assert.ok(!k.applied.some((a) => a.includes(KATA_INSTALL_DISPATCHER)));
+});
+
+test("the converge: no Sandbox node with KVM is the node's-kernel case, a warning that names each node", async () => {
+  const k = new FakeKata(["a"]);
+  k.reads.a = { kvm: "no", kvmWhy: "/dev/kvm on the node is the device 1:3, not KVM (10:232)", vsockOk: true };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+  });
+  assert.equal(found.case, "node");
+  assert.match(lines[0]!, /^warning: isolation: the node's kernel — no Sandbox node has KVM/);
+  assert.match(lines[1]!, /a: \/dev\/kvm on the node is the device 1:3/);
+  assert.ok(!k.applied.some((a) => a.includes(KATA_INSTALL_DISPATCHER)), "no install");
+  assert.ok(!k.applied.some((a) => a.includes(KATA_TEST_APP)), "no check");
+});
+
+test("the converge refuses a node that it cannot read, and never takes it for a node with no KVM", async () => {
+  const k = new FakeKata(["a"]);
+  k.reads.a = "stuck";
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  await assert.rejects(
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    /cannot read whether a Sandbox node has KVM[\s\S]*a: jr2's read of the node failed/,
+  );
+  assert.equal(k.record, undefined);
+});
+
+test("a node with KVM where Kata cannot run is refused with the node, the cause and the fix; a kind node gets the kind config", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a" }, spec: { providerID: "kind://docker/jr2/a" } } as unknown as NodeObject,
+  ]);
+  k.checks.a = "stuck";
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  await assert.rejects(
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    (err: Error) => {
+      assert.match(err.message, /a Sandbox node has KVM, and jr2's Kata cannot run a pod there/);
+      assert.match(
+        err.message,
+        /a: a pod on the RuntimeClass kata-jr2 cannot start: FailedCreatePodSandBox: systemd dbus error/,
+      );
+      assert.ok(err.message.includes(KIND_CONFIG_URL));
+      return true;
+    },
+  );
+});
+
+test("the check: a pod on the node's kernel, or with no guest seccomp, is a gap", () => {
+  const ended = (message: string) => ({
+    pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message } } }] } },
+  });
+  assert.equal(kataGapOf("a", ended("jr2.kata-test kernel=6.18.56 seccomp=2"), "6.6.87"), undefined);
+  assert.match(kataGapOf("a", ended("jr2.kata-test kernel=6.6.87 seccomp=2"), "6.6.87")!.why, /node's kernel/);
+  assert.match(kataGapOf("a", ended("jr2.kata-test kernel=6.18.56 seccomp=0"), "6.6.87")!.why, /seccomp mode 0, not 2/);
+  assert.match(kataGapOf("a", ended("no line"), "6.6.87")!.why, /no result/);
+});
+
+test("a node that the record names, and that has KVM now, is not installed on without the question", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", uid: "u" } } as NodeObject]);
+  k.record = { a: JSON.stringify({ uid: "u", why: "no /dev/kvm" }) };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.asks, false);
+  await assert.rejects(
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    /has KVM now, and no Kata\. jr2 asks before it installs Kata on a node: run `jr2 up` again/,
+  );
+});
+
+test("a node that another converge installed this version on since the read is not installed on again", async () => {
+  const k = new FakeKata(["a"]);
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.deepEqual(plan.unread, ["a"]);
+  // Another converge's install ends between this converge's read and its install.
+  k.nodes[0]!.metadata.labels = { [KATA_NODE_LABEL]: "true" };
+  k.classes.push({ metadata: { name: "kata-jr2", annotations: { "jr2.dev/kata": m.version } } });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+  });
+  assert.equal(found.case, "kata");
+  assert.ok(!k.applied.some((a) => a.includes(KATA_INSTALL_DISPATCHER)), "no second install");
+  assert.ok(lines.includes("kata: another converge installed Kata on a"));
+});
+
+test("a failed install names the step that failed", async () => {
+  const k = new FakeKata(["a"]);
+  k.installFails = true;
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  await assert.rejects(
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    /the install of Kata failed[\s\S]*jr2 down --all` removes it/,
+  );
+});
+
+test("vsock lines: each listener, none, and a read that failed", () => {
+  const nodes = [{ metadata: { name: "a" } }, { metadata: { name: "b" } }, { metadata: { name: "c" } }] as NodeObject[];
+  const reads = new Map<string, NodeRead>([
+    [
+      "a",
+      {
+        kvm: "yes",
+        vsockOk: true,
+        vsock: [
+          { cid: 4294967295, port: 1024, type: "stream" },
+          { cid: 2, port: 9, type: "stream" },
+        ],
+      },
+    ],
+    ["b", { kvm: "yes", vsockOk: true, vsock: [] }],
+    ["c", { kvm: "yes", vsockOk: false, vsockWhy: "the node's kernel has no vsock_diag module" }],
+  ]);
+  assert.deepEqual(vsockLines(nodes, reads), [
+    "vsock: a: port 1024, 9 (cid 2) — a Sandbox on this node can connect to each one, and the Fence does not see vsock (ADR-0085)",
+    "vsock: b: no listener",
+    "vsock: c: unknown — jr2 cannot read the node's vsock listeners (the node's kernel has no vsock_diag module)",
+  ]);
+});
+
+test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a Kata of another owner stays", async () => {
+  const k = new FakeKata(["a"]);
+  k.classes = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } },
+      handler: KATA_RUNTIME_CLASS,
+    },
+  ];
+  const lines: string[] = [];
+  await uninstallKata(asKube(k), { log: (l) => lines.push(l), ...quiet });
+  assert.ok(k.applied[0]!.includes("kata-deploy-cleanup-dispatcher"));
+  assert.equal(k.deletedManifests.length, 2);
+  assert.ok(k.deletedManifests[1]!.includes(KATA_INSTALL_DISPATCHER));
+  assert.match(lines.at(-1)!, /imports = \[\]/);
+  const other = new FakeKata(["a"]);
+  other.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
+  await uninstallKata(asKube(other), { log: () => {}, ...quiet });
+  assert.deepEqual(other.applied, []);
+  assert.deepEqual(other.deletedManifests, []);
+});
+
+test("caseLines of the Kata case name each node left out", () => {
+  assert.deepEqual(caseLines({ case: "kata", runtimeClass: KATA_RUNTIME_CLASS, nodes: ["a", "b"], left: [] }), [
+    "isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox nodes a, b",
+  ]);
+});
+
+void (null as unknown as KubeObject);

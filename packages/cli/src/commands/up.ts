@@ -213,6 +213,15 @@ import { claimRange, ensureNamespace, makeSlotLive, type LiveKube } from "../fen
 import { checkFenceApi, FOREIGN_MULTUS_NOTE, fenceRefusal, probeFenceNodes } from "../fence-probe.ts";
 import { applyFenceGuard } from "../fence-guard.ts";
 import { describeInstall, installFence, planFenceInstall } from "../fence-install.ts";
+import {
+  convergeKata,
+  describeKataInstall,
+  kataManifest,
+  planKata,
+  sandboxesOffKata,
+  type IsolationCase,
+} from "../kata-install.ts";
+import { describeRepoView, removeRepoView, repoViewIsNew } from "../repo-view.ts";
 import { syncAgentsMd } from "../agents-md.ts";
 import { planCallerTokens } from "../caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
@@ -233,7 +242,7 @@ import {
   type RolloutTarget,
 } from "../kube.ts";
 import { awaitCacheAgent } from "../landlock.ts";
-import { anyNodeHolds, buildNodes, sandboxNodes, type NodeObject } from "../nodes.ts";
+import { anyNodeHolds, buildNodes, sandboxNodes, withKataNodes, type NodeObject } from "../nodes.ts";
 import { activity, chooseOrBail, confirmOrBail, promptLine, readSecretInput, type Io } from "../output.ts";
 import { kindCluster, sweepImages } from "../sweep.ts";
 import { chartFilesIn, checkInstance } from "../instance-check.ts";
@@ -448,18 +457,34 @@ export async function up(args: string[], io: Io): Promise<number> {
   // The first time a converge installs something on the cluster, it lists what, and asks in the
   // first-contact question when there is one: one question, one `--yes`.
   const fenceList = fencePlan !== undefined ? describeInstall(fencePlan) : undefined;
+  // The kernel boundary (ADR-0085), when a Machine has a Sandbox: what the cluster has of Kata, read from the API
+  // only. A Kata of another owner with no handler of jr2's refuses here. The install of Kata, and the read-only view
+  // of the Repo cache the first time that this Instance gets it, are parts of the same question.
+  // With no Sandbox node right now there is nothing to read: the warning below names why, and the case is found at
+  // the converge that has one.
+  const kata = carried.composesSandbox && fenceNodes.length > 0 ? await kataManifest() : undefined;
+  const kataPlan = kata !== undefined ? await planKata(kube, { nodes: fenceNodes, manifest: kata, ...ctx }) : undefined;
+  const kataList = kataPlan !== undefined ? describeKataInstall(kataPlan, kata!) : undefined;
+  const viewList =
+    carried.composesSandbox && (!ns || !owner || (await repoViewIsNew(kube, { namespace, ...ctx })))
+      ? describeRepoView(namespace)
+      : undefined;
 
-  if (!ns || !owner || fenceList !== undefined) {
-    for (const line of fenceList ?? []) activity(io, line);
+  if (!ns || !owner || fenceList !== undefined || kataList !== undefined || viewList !== undefined) {
+    for (const line of [...(fenceList ?? []), ...(kataList ?? []), ...(viewList ?? [])]) activity(io, line);
     const fenceAsk = "install the Fence's prerequisites in the list above";
     const what = [
       ...(!ns ? [`create namespace "${namespace}"`] : !owner ? [`adopt existing namespace "${namespace}"`] : []),
       ...(fenceList !== undefined ? [fenceAsk] : []),
+      ...(kataList !== undefined ? ["install Kata on each Sandbox node with KVM in the list above"] : []),
+      ...(viewList !== undefined && ns && owner ? ["add the privileged init container of the Repo cache above"] : []),
     ].join("; ");
     const question =
       !ns || !owner
         ? `first contact: deploy instance "${name}" to context ${context} (${what})?`
-        : `first setup of the Fence on context ${context}: ${what}?`;
+        : kataList === undefined && viewList === undefined
+          ? `first setup of the Fence on context ${context}: ${what}?`
+          : `setup on context ${context}: ${what}?`;
     const ok = values.yes === true || (await confirmOrBail(io, question));
     if (!ok) {
       activity(io, "aborted — nothing was changed");
@@ -762,6 +787,36 @@ export async function up(args: string[], io: Io): Promise<number> {
     });
   }
 
+  // --- the kernel boundary (ADR-0085): the Isolation case, and Kata where a Sandbox node has KVM ---------------
+  // A short pod reads each Sandbox node (KVM, and the vsock listeners); Kata goes on each node with KVM and no Kata;
+  // a pod on jr2's RuntimeClass checks it on each node that has it. The case is printed at each converge.
+  let isolation: IsolationCase | undefined;
+  if (kataPlan !== undefined) {
+    isolation = await convergeKata(kube, kataPlan, {
+      manifest: kata!,
+      nodes: fenceNodes,
+      image: operatorImage!,
+      ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
+      ...ctx,
+      log: (line) => activity(io, line),
+    });
+    if (isolation.case === "kata" && ns && owner) {
+      const off = await sandboxesOffKata(kube, { namespace, ...ctx });
+      if (off.length > 0) {
+        activity(
+          io,
+          `warning: isolation: ${off.length} live Sandbox${off.length === 1 ? "" : "es"} of this Instance ` +
+            `run${off.length === 1 ? "s" : ""} on the node's kernel, with no kernel boundary, until ` +
+            `${off.length === 1 ? "it ends" : "they end"}: ${off.join(", ")}`,
+        );
+      }
+    }
+  }
+  // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods behind the Fence that
+  // are regular containers (the Instance Harness, the check pod), the Custodian, the Fence's probe and the cache agent
+  // select them as jr2's RuntimeClass does, by kata-deploy's node label.
+  const sandboxPlacement = isolation?.case === "kata" ? withKataNodes(config.sandbox) : config.sandbox;
+
   // --- the kit's own runtime images (ADR-0038) ---------------------------------------------------
   // Built here rather than lazily beside its consumers. The Harness is the injection source
   // (ADR-0037): every Sandbox mounts this exact ref as an `image` volume, its `/opt/jr2` read-only
@@ -1061,7 +1116,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         dialToken: custodianDialToken(Buffer.from(signingKey, "base64")),
         valueSecrets: custodianValueSecrets(held.objects, pushTokenSecrets(config, placements.sandbox, io.env)),
         upstreamTrust: trustBundles("", caPem).upstream,
-        ...(config.sandbox ? { placement: config.sandbox } : {}),
+        ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
         ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
       }),
       // Server-side: the ConfigMap carries every root certificate, past client-side apply's
@@ -1099,7 +1154,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       range,
       ranges: fenceRangesOf(config.fence),
       image: refs.orchestrator,
-      ...(config.sandbox ? { placement: config.sandbox } : {}),
+      ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
       ...ctx,
       log: (line) => activity(io, line),
     });
@@ -1145,7 +1200,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Instance's pods, its Assembly and the operator as they were. The namespace, the PriorityClasses,
   // the delivered images, the VLAN range and the Custodian come first, because the check pod needs
   // them (ADR-0084).
-  const checkPods = checkPodsOf(config, placementWalk, held.objects.pods);
+  const checkPods = checkPodsOf({ ...config, sandbox: sandboxPlacement }, placementWalk, held.objects.pods);
   const custom = config.harness?.provider;
   if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
     activity(
@@ -1285,12 +1340,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
     imageRefs: converged,
-    repoCache: carried.composesSandbox ? { image: operatorImage!, placement: config.sandbox } : undefined,
+    repoCache: carried.composesSandbox ? { image: operatorImage!, placement: sandboxPlacement } : undefined,
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
     sandboxEffectors: placements.sandbox,
     gitPush,
     gitClone,
     ...(fenceRange !== undefined ? { fence: { range: fenceRange, ranges: fenceRangesOf(config.fence) } } : {}),
+    ...(isolation !== undefined
+      ? {
+          isolation:
+            isolation.case === "kata"
+              ? { case: "kata" as const, runtimeClass: isolation.runtimeClass }
+              : { case: "node" as const },
+        }
+      : {}),
   });
   activity(io, `orchestrator: applying (image ${refs.orchestrator})`);
   await kube.apply({ manifest: instanceList, warn: (line) => activity(io, line), ...ctx });
@@ -1430,6 +1493,8 @@ export async function up(args: string[], io: Io): Promise<number> {
     // `/var/lib/jr2/<ns>/repos` outlive the agent that would evict them — inert, like the ones
     // `jr2 down` leaves (down.ts), and swept by the agent's own walk if a `workspace()` ever
     // returns here.
+    // The read-only view of the cache goes first, from each node (ADR-0085): the DaemonSet's removal form.
+    await removeRepoView(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
     for (const kind of ["daemonset", "rolebinding", "role", "serviceaccount"]) {
       await kube.deleteObject({ kind, name: REPO_CACHE, namespace, ...ctx });
     }
@@ -1541,7 +1606,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         // The wire's gate (ADR-0058): the digest of the bearer the Orchestrator derives for this
         // placement from the kept key — the same shape it stamps onto every Sandbox at provision.
         bearerSha256: harnessTokenDigest(signing, INSTANCE_HARNESS_SERVICE),
-        ...(config.sandbox ? { placement: config.sandbox } : {}),
+        ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
         ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
       }),
       ...ctx,

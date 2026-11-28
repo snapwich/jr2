@@ -1,17 +1,40 @@
 # Local kind cluster for jr2 (`just kind-up` / `just e2e-kind-up` / `just e2e-dist-up`). Nothing is
-# baked for any instance (ADR-0019): no mounts, no instance binding. `jr2 up` converges everything an
-# instance needs into it, the Fence's prerequisites too, which it installs on any cluster (ADR-0084).
+# baked for any instance (ADR-0019): no mounts of an Instance, no instance binding. `jr2 up` converges
+# everything an instance needs into it, the Fence's prerequisites and Kata too, which it installs on
+# any cluster (ADR-0084, ADR-0085).
+#
+# Two settings of the node, the same as in the kind config file that the install page gives
+# (docs/site/examples/get-started/install/kind-jr2.yaml), let a Sandbox run on a kernel of its own
+# where the host has KVM (ADR-0085). No setting of Kata removes them:
+#   - the host's /dev/shm over the node's: Kata's QEMU keeps each VM's memory in a file under
+#     /dev/shm, and docker gives a node 64 MiB there. So the guests' memory is in the host's
+#     /dev/shm, a tmpfs of half the host's memory by default;
+#   - the cgroupfs driver of the kubelet and of runc: with the systemd driver, Kata's runtime asks
+#     systemd over D-Bus, and a kind node has no D-Bus. So this tier does not run Kata's systemd path.
+# No device of the host is mounted: a kind node is privileged and sees the host's /dev/kvm by itself,
+# and the node's systemd gives a mounted device of the host its own group (deploy/kind-nokvm.yaml).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: jr2
 nodes:
   - role: control-plane
-# The one setting of this file, and it converges nothing and names nobody: it only tells
-# containerd that per-registry configuration EXISTS, at the path the upstream kind local-registry
-# pattern uses. Without it a `hosts.toml` written onto a node is read by nothing, and the @dist
-# tier's nodes would resolve `localhost:5001/jr2-harness:<ver>` against themselves (ADR-0044). With
-# it and no `certs.d` entry — every other tier — nothing resolves differently at all.
+    extraMounts:
+      - hostPath: /dev/shm
+        containerPath: /dev/shm
+    kubeadmConfigPatches:
+      - |
+        kind: KubeletConfiguration
+        cgroupDriver: cgroupfs
+# The first patch converges nothing and names nobody: it only tells containerd that per-registry
+# configuration EXISTS, at the path the upstream kind local-registry pattern uses. Without it a
+# `hosts.toml` written onto a node is read by nothing, and the @dist tier's nodes would resolve
+# `localhost:5001/jr2-harness:<ver>` against themselves (ADR-0044). With it and no `certs.d` entry —
+# every other tier — nothing resolves differently at all. The second is runc's half of the cgroupfs
+# driver above.
 containerdConfigPatches:
   - |-
     [plugins."io.containerd.grpc.v1.cri".registry]
       config_path = "/etc/containerd/certs.d"
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      SystemdCgroup = false

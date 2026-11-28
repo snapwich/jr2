@@ -97,11 +97,33 @@ custodian-test:
 # (or a `kitRegistry` mirror). Pre-loading a `:local` tag here would be exactly the
 # invisible-stale-image bug that deletes. Nothing is added to the cluster either: the first `jr2 up`
 # of the tier installs the Fence's prerequisites, jr2's admission policies, Multus and the DaemonSet
-# jr2-fence-node (the CNI plugins and the rule table), as it does on any cluster (ADR-0084), and a later one finds them. An existing cluster of this name is kept. Nothing is instance-bound to the cluster (ADR-0019): each @kind
+# jr2-fence-node (the CNI plugins and the rule table), as it does on any cluster (ADR-0084), and Kata with jr2's
+# handler where the node has KVM (ADR-0085), and a later one finds them. deploy/kind.yaml holds the two node settings
+# that Kata needs on a kind node. An existing cluster of this name is kept. Nothing is instance-bound to the cluster (ADR-0019): each @kind
 # scenario `jr2 up`s into a fresh namespace, operator included.
 e2e-kind-up:
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind.yaml --name {{ cluster }}
     @echo "now: \`just e2e-kind\`"
+
+# A kind cluster whose node has no KVM (deploy/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: `jr2 up`
+# installs no Kata there, and each Sandbox shares the node's kernel. Its own name and kubeconfig file, so it can stand
+# beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
+# mounted read-only: never a device of the host (deploy/kind-nokvm.yaml says why).
+e2e-kind-nokvm-up:
+    mkdir -p features/.tmp tmp
+    test -f tmp/jr2-nokvm-kvm || touch tmp/jr2-nokvm-kvm
+    kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config deploy/kind-nokvm.yaml --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+
+# run the kind e2e tier on the no-KVM cluster (needs `just e2e-kind-nokvm-up`): each Sandbox shares the node's kernel,
+# and the last line names the case.
+e2e-kind-nokvm parallel="":
+    kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
+
+# delete the no-KVM kind cluster
+e2e-kind-nokvm-down:
+    kind delete cluster --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
 
 # run the kind e2e tier (needs `just e2e-kind-up`). The tier addresses the kind cluster by its own
 # exported kubeconfig, never the shell's current context: `jr2 up` converges whatever `kubectl`
@@ -130,7 +152,19 @@ e2e-kind-up:
 # every scenario once.
 e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; just _isolation {{ cluster }}; exit $rc
+
+# Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
+# KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata.
+_isolation name:
+    #!/usr/bin/env bash
+    kc={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ name }}
+    nodes=$(command kubectl --kubeconfig "$kc" get nodes -l katacontainers.io/kata-runtime=true -o name 2>/dev/null | sed 's|node/||' | tr '\n' ' ')
+    if command kubectl --kubeconfig "$kc" get runtimeclass kata-jr2 >/dev/null 2>&1 && [ -n "$nodes" ]; then
+      echo "isolation of this run: a kernel of its own where a Sandbox node has jr2's Kata ($nodes)"
+    else
+      echo "isolation of this run: the node's kernel (no Sandbox node has jr2's Kata)"
+    fi
 
 # A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
@@ -156,6 +190,12 @@ e2e-kind-warm:
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:
     kubectl kustomize operator/config/default > packages/cli/manifests/operator.yaml
+
+# render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
+# with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release; deploy/kata/render.py splits
+# the render by Helm hook, pins each image to its digest and adds jr2's annotation.
+kata-manifest:
+    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml > packages/cli/manifests/kata/kata-deploy.json
 
 # write the Orchestrator's MODEL_KEYS from pi-ai's data at the pin (ADR-0059; run at each pi bump, check in the result)
 model-keys:

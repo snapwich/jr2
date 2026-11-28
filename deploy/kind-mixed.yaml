@@ -1,0 +1,35 @@
+# A kind cluster with three nodes where one worker has no KVM, for ADR-0085's mixed case: the Sandbox nodes are the
+# nodes where jr2's Kata runs, and `jr2 up` names the node that it leaves out. The worker without KVM has the empty
+# regular file tmp/jr2-nokvm-kvm of this checkout, read-only, over its /dev/kvm (`just e2e-kind-nokvm-up` makes it;
+# deploy/kind-nokvm.yaml says why it is never a device of the host). The other two have the settings that Kata needs on
+# a kind node (deploy/kind.yaml).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: jr2-mixed
+networking:
+  ipFamily: ipv4
+nodes:
+  - role: control-plane
+    extraMounts: &shm
+      - hostPath: /dev/shm
+        containerPath: /dev/shm
+    kubeadmConfigPatches: &cgroupfs
+      - |
+        kind: KubeletConfiguration
+        cgroupDriver: cgroupfs
+  - role: worker
+    extraMounts: *shm
+    kubeadmConfigPatches: *cgroupfs
+  - role: worker
+    extraMounts:
+      - hostPath: tmp/jr2-nokvm-kvm
+        containerPath: /dev/kvm
+        readOnly: true
+    kubeadmConfigPatches: *cgroupfs
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+      SystemdCgroup = false

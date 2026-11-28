@@ -1,0 +1,485 @@
+{
+ "generated": "by `just kata-manifest` from the kata-deploy chart and deploy/kata/values.yaml; do not edit",
+ "chart": "4.3.1",
+ "version": "4.3.1-804fb58e7edb",
+ "nodes": "JR2_NODES",
+ "images": [
+  {
+   "repo": "ghcr.io/kata-containers/k8s-job-dispatcher",
+   "tag": "0.3.0",
+   "digest": "sha256:b2540bc9c85d52c4ad96b82d4b2579d2169069f2f77725df50e0278373c1927e"
+  },
+  {
+   "repo": "quay.io/kata-containers/kata-deploy",
+   "tag": "4.3.1",
+   "digest": "sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a"
+  },
+  {
+   "repo": "quay.io/kata-containers/kubectl",
+   "tag": "latest",
+   "digest": "sha256:0ad855cd8f30f9d9c6cd4f8b79926e9df42d5cbc34331979d2cbf359e7b7e872"
+  }
+ ],
+ "customRuntimes": "customRuntimes:\n  enabled: true\n  runtimes:\n    jr2:\n      baseConfig: qemu-runtime-rs\n      # - `overhead_memory`: the guest's own kernel and agent, which Kata adds to the VM's memory on top of the pod's\n      #   limit, so that a container can reach its own limit. A value to measure (ADR-0060, ADR-0085).\n      # - `disable_guest_seccomp = false`: the pod's seccomp profile holds in the guest. Under [runtime] only: in another\n      #   section Kata ignores the key and says nothing.\n      # - `emptydir_mode = \"block-plain\"`: each emptyDir on disk is a block device of the guest, not virtio-fs.\n      dropIn: |\n        [hypervisor.qemu]\n        overhead_memory = 160\n\n        [runtime]\n        disable_guest_seccomp = false\n        emptydir_mode = \"block-plain\"\n      # `overhead.podFixed` holds the VM's own processes on the node (QEMU, the shim, virtiofsd) and the guest's added\n      # memory (`overhead_memory`): the guest's memory is memory of QEMU in the pod's cgroup on the node. The scheduling\n      # `nodeSelector` keeps a pod of this class off a node where kata-deploy did not install.\n      runtimeClass: |\n        kind: RuntimeClass\n        apiVersion: node.k8s.io/v1\n        metadata:\n          name: kata-jr2\n          labels:\n            app.kubernetes.io/managed-by: kata-deploy\n        handler: kata-jr2\n        overhead:\n          podFixed:\n            memory: \"480Mi\"\n            cpu: \"250m\"\n        scheduling:\n          nodeSelector:\n            katacontainers.io/kata-runtime: \"true\"\n",
+ "install": [
+  {
+   "apiVersion": "v1",
+   "kind": "ServiceAccount",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-sa",
+    "namespace": "kube-system",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "ConfigMap",
+   "metadata": {
+    "name": "kata-deploy-custom-configs",
+    "namespace": "kube-system",
+    "labels": {
+     "helm.sh/chart": "kata-deploy-4.3.1",
+     "app.kubernetes.io/name": "kata-deploy",
+     "app.kubernetes.io/instance": "kata-deploy",
+     "app.kubernetes.io/managed-by": "Helm"
+    },
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "data": {
+    "custom-runtimes.list": "kata-jr2:qemu-runtime-rs:::amd64,arm64,s390x,ppc64le\n",
+    "dropin-kata-jr2.toml": "[hypervisor.qemu]\noverhead_memory = 160\n\n[runtime]\ndisable_guest_seccomp = false\nemptydir_mode = \"block-plain\"\n"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "ConfigMap",
+   "metadata": {
+    "name": "kata-deploy-job-templates",
+    "namespace": "kube-system",
+    "labels": {
+     "app.kubernetes.io/name": "kata-deploy",
+     "app.kubernetes.io/instance": "kata-deploy"
+    },
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "data": {
+    "install-job.yaml": "apiVersion: batch/v1\nkind: Job\nmetadata:\n  labels:\n    app.kubernetes.io/name: kata-deploy\n    app.kubernetes.io/instance: kata-deploy\n    kata-deploy/stage: install\nspec:\n  backoffLimit: 3\n  ttlSecondsAfterFinished: 600\n  activeDeadlineSeconds: 3600\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: kata-deploy\n        app.kubernetes.io/instance: kata-deploy\n        kata-deploy/stage: install\n      annotations:\n        checksum/custom-configs: b1e863a007c7a34fb44097d68ca62c885928241358e6eb74e333e8502cf7592e\n    spec:\n      automountServiceAccountToken: false\n      restartPolicy: Never\n      tolerations:\n        - operator: Exists\n      priorityClassName: \"system-node-critical\"\n      initContainers:\n        - name: load-kernel-modules\n          image: quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a\n          imagePullPolicy: IfNotPresent\n          command: [\"/usr/bin/kata-deploy\", \"install-stage-load-kernel-modules\"]\n          terminationMessagePolicy: FallbackToLogsOnError\n          env:\n            - name: NODE_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: spec.nodeName\n            - name: DAEMONSET_NAME\n              value: \"kata-deploy\"\n            - name: DEBUG\n              value: \"false\"\n            - name: SHIMS_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_S390X\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_S390X\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: INSTALLATION_PREFIX\n              value: \"\"\n            - name: MULTI_INSTALL_SUFFIX\n              value: \"\"\n            - name: K8S_DISTRIBUTION\n              value: \"k8s\"\n            - name: CUSTOM_RUNTIMES_ENABLED\n              value: \"true\"\n          securityContext:\n            privileged: true\n            readOnlyRootFilesystem: true\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n            - name: crio-conf\n              mountPath: /etc/crio/\n            - name: containerd-conf\n              mountPath: /etc/containerd/\n            - name: kata-install\n              mountPath: \"/opt/kata\"\n            - name: systemd-system\n              mountPath: /etc/systemd/system\n            - name: systemd-private\n              mountPath: /run/systemd/private\n            - name: boot\n              mountPath: /boot\n              readOnly: true\n            - name: host-machine-id\n              mountPath: /host-machine-id\n              readOnly: true\n            - name: host-run-lock\n              mountPath: /host-run-lock\n            - name: host-usr-bin\n              mountPath: /host-usr/bin\n              readOnly: true\n            - name: host-usr-sbin\n              mountPath: /host-usr/sbin\n              readOnly: true\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin\n              readOnly: true\n            - name: host-usr-local-sbin\n              mountPath: /host-usr-local/sbin\n              readOnly: true\n            - name: host-bin\n              mountPath: /host-bin\n              readOnly: true\n            - name: host-sbin\n              mountPath: /host-sbin\n              readOnly: true\n            - name: custom-configs\n              mountPath: /custom-configs/\n              readOnly: true\n            - name: host-root\n              mountPath: /host\n              readOnly: true\n            - name: modules-load-d\n              mountPath: /host-modules-load.d\n        - name: host-check\n          image: quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a\n          imagePullPolicy: IfNotPresent\n          command: [\"/usr/bin/kata-deploy\", \"install-stage-host-check\"]\n          terminationMessagePolicy: FallbackToLogsOnError\n          env:\n            - name: NODE_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: spec.nodeName\n            - name: DAEMONSET_NAME\n              value: \"kata-deploy\"\n            - name: DEBUG\n              value: \"false\"\n            - name: SHIMS_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_S390X\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_S390X\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: INSTALLATION_PREFIX\n              value: \"\"\n            - name: MULTI_INSTALL_SUFFIX\n              value: \"\"\n            - name: K8S_DISTRIBUTION\n              value: \"k8s\"\n            - name: CUSTOM_RUNTIMES_ENABLED\n              value: \"true\"\n          securityContext:\n            privileged: false\n            readOnlyRootFilesystem: true\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n            - name: crio-conf\n              mountPath: /etc/crio/\n            - name: containerd-conf\n              mountPath: /etc/containerd/\n            - name: kata-install\n              mountPath: \"/opt/kata\"\n            - name: systemd-system\n              mountPath: /etc/systemd/system\n            - name: systemd-private\n              mountPath: /run/systemd/private\n            - name: boot\n              mountPath: /boot\n              readOnly: true\n            - name: host-machine-id\n              mountPath: /host-machine-id\n              readOnly: true\n            - name: host-run-lock\n              mountPath: /host-run-lock\n            - name: host-usr-bin\n              mountPath: /host-usr/bin\n              readOnly: true\n            - name: host-usr-sbin\n              mountPath: /host-usr/sbin\n              readOnly: true\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin\n              readOnly: true\n            - name: host-usr-local-sbin\n              mountPath: /host-usr-local/sbin\n              readOnly: true\n            - name: host-bin\n              mountPath: /host-bin\n              readOnly: true\n            - name: host-sbin\n              mountPath: /host-sbin\n              readOnly: true\n            - name: custom-configs\n              mountPath: /custom-configs/\n              readOnly: true\n        - name: artifacts\n          image: quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a\n          imagePullPolicy: IfNotPresent\n          command: [\"/usr/bin/kata-deploy\", \"install-stage-artifacts\"]\n          terminationMessagePolicy: FallbackToLogsOnError\n          env:\n            - name: NODE_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: spec.nodeName\n            - name: DAEMONSET_NAME\n              value: \"kata-deploy\"\n            - name: DEBUG\n              value: \"false\"\n            - name: SHIMS_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_S390X\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_S390X\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: INSTALLATION_PREFIX\n              value: \"\"\n            - name: MULTI_INSTALL_SUFFIX\n              value: \"\"\n            - name: K8S_DISTRIBUTION\n              value: \"k8s\"\n            - name: CUSTOM_RUNTIMES_ENABLED\n              value: \"true\"\n          securityContext:\n            privileged: false\n            readOnlyRootFilesystem: true\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n            - name: crio-conf\n              mountPath: /etc/crio/\n            - name: containerd-conf\n              mountPath: /etc/containerd/\n            - name: kata-install\n              mountPath: \"/opt/kata\"\n            - name: systemd-system\n              mountPath: /etc/systemd/system\n            - name: systemd-private\n              mountPath: /run/systemd/private\n            - name: boot\n              mountPath: /boot\n              readOnly: true\n            - name: host-machine-id\n              mountPath: /host-machine-id\n              readOnly: true\n            - name: host-run-lock\n              mountPath: /host-run-lock\n            - name: host-usr-bin\n              mountPath: /host-usr/bin\n              readOnly: true\n            - name: host-usr-sbin\n              mountPath: /host-usr/sbin\n              readOnly: true\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin\n              readOnly: true\n            - name: host-usr-local-sbin\n              mountPath: /host-usr-local/sbin\n              readOnly: true\n            - name: host-bin\n              mountPath: /host-bin\n              readOnly: true\n            - name: host-sbin\n              mountPath: /host-sbin\n              readOnly: true\n            - name: custom-configs\n              mountPath: /custom-configs/\n              readOnly: true\n            - name: udev-rules-d\n              mountPath: /host-udev-rules.d\n      containers:\n        - name: cri\n          image: quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a\n          imagePullPolicy: IfNotPresent\n          command: [\"/usr/bin/kata-deploy\", \"install-stage-cri\"]\n          terminationMessagePolicy: FallbackToLogsOnError\n          env:\n            - name: NODE_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: spec.nodeName\n            - name: DAEMONSET_NAME\n              value: \"kata-deploy\"\n            - name: DEBUG\n              value: \"false\"\n            - name: SHIMS_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_S390X\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_S390X\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: INSTALLATION_PREFIX\n              value: \"\"\n            - name: MULTI_INSTALL_SUFFIX\n              value: \"\"\n            - name: K8S_DISTRIBUTION\n              value: \"k8s\"\n            - name: CUSTOM_RUNTIMES_ENABLED\n              value: \"true\"\n          securityContext:\n            privileged: false\n            readOnlyRootFilesystem: true\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n            - name: crio-conf\n              mountPath: /etc/crio/\n            - name: containerd-conf\n              mountPath: /etc/containerd/\n            - name: kata-install\n              mountPath: \"/opt/kata\"\n            - name: systemd-system\n              mountPath: /etc/systemd/system\n            - name: systemd-private\n              mountPath: /run/systemd/private\n            - name: boot\n              mountPath: /boot\n              readOnly: true\n            - name: host-machine-id\n              mountPath: /host-machine-id\n              readOnly: true\n            - name: host-run-lock\n              mountPath: /host-run-lock\n            - name: host-usr-bin\n              mountPath: /host-usr/bin\n              readOnly: true\n            - name: host-usr-sbin\n              mountPath: /host-usr/sbin\n              readOnly: true\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin\n              readOnly: true\n            - name: host-usr-local-sbin\n              mountPath: /host-usr-local/sbin\n              readOnly: true\n            - name: host-bin\n              mountPath: /host-bin\n              readOnly: true\n            - name: host-sbin\n              mountPath: /host-sbin\n              readOnly: true\n            - name: custom-configs\n              mountPath: /custom-configs/\n              readOnly: true\n      volumes:\n        - name: tmp\n          emptyDir: {}\n        - name: crio-conf\n          hostPath:\n            path: /etc/crio/\n        - name: containerd-conf\n          hostPath:\n            path: '/etc/containerd/'\n        - name: kata-install\n          hostPath:\n            path: \"/opt/kata\"\n            type: DirectoryOrCreate\n        - name: systemd-system\n          hostPath:\n            path: /etc/systemd/system\n            type: DirectoryOrCreate\n        - name: systemd-private\n          hostPath:\n            path: /run/systemd/private\n            type: Socket\n        - name: boot\n          hostPath:\n            path: /boot\n        - name: host-machine-id\n          hostPath:\n            path: /etc/machine-id\n            type: File\n        - name: host-run-lock\n          hostPath:\n            path: /run/lock\n            type: DirectoryOrCreate\n        - name: host-usr-bin\n          hostPath:\n            path: /usr/bin\n        - name: host-usr-sbin\n          hostPath:\n            path: /usr/sbin\n        - name: host-usr-local-bin\n          hostPath:\n            path: /usr/local/bin\n        - name: host-usr-local-sbin\n          hostPath:\n            path: /usr/local/sbin\n        - name: host-bin\n          hostPath:\n            path: /bin\n        - name: host-sbin\n          hostPath:\n            path: /sbin\n        - name: custom-configs\n          configMap:\n            name: kata-deploy-custom-configs\n        - name: modules-load-d\n          hostPath:\n            path: /etc/modules-load.d\n            type: DirectoryOrCreate\n        - name: udev-rules-d\n          hostPath:\n            path: /etc/udev/rules.d\n            type: DirectoryOrCreate\n        - name: host-root\n          hostPath:\n            path: /\n            type: Directory\n",
+    "cleanup-job.yaml": "apiVersion: batch/v1\nkind: Job\nmetadata:\n  labels:\n    app.kubernetes.io/name: kata-deploy\n    app.kubernetes.io/instance: kata-deploy\n    kata-deploy/stage: cleanup\nspec:\n  backoffLimit: 3\n  ttlSecondsAfterFinished: 600\n  activeDeadlineSeconds: 3600\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: kata-deploy\n        app.kubernetes.io/instance: kata-deploy\n        kata-deploy/stage: cleanup\n      annotations:\n        checksum/custom-configs: b1e863a007c7a34fb44097d68ca62c885928241358e6eb74e333e8502cf7592e\n    spec:\n      automountServiceAccountToken: false\n      restartPolicy: Never\n      tolerations:\n        - operator: Exists\n      priorityClassName: \"system-node-critical\"\n      initContainers:\n        - name: revert-cri\n          image: quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a\n          imagePullPolicy: IfNotPresent\n          command: [\"/usr/bin/kata-deploy\", \"cleanup-stage-revert-cri\"]\n          terminationMessagePolicy: FallbackToLogsOnError\n          env:\n            - name: NODE_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: spec.nodeName\n            - name: DAEMONSET_NAME\n              value: \"kata-deploy\"\n            - name: DEBUG\n              value: \"false\"\n            - name: SHIMS_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_S390X\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_S390X\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: INSTALLATION_PREFIX\n              value: \"\"\n            - name: MULTI_INSTALL_SUFFIX\n              value: \"\"\n            - name: K8S_DISTRIBUTION\n              value: \"k8s\"\n            - name: CUSTOM_RUNTIMES_ENABLED\n              value: \"true\"\n          securityContext:\n            privileged: false\n            readOnlyRootFilesystem: true\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n            - name: crio-conf\n              mountPath: /etc/crio/\n            - name: containerd-conf\n              mountPath: /etc/containerd/\n            - name: kata-install\n              mountPath: \"/opt/kata\"\n            - name: systemd-system\n              mountPath: /etc/systemd/system\n            - name: systemd-private\n              mountPath: /run/systemd/private\n            - name: boot\n              mountPath: /boot\n              readOnly: true\n            - name: host-machine-id\n              mountPath: /host-machine-id\n              readOnly: true\n            - name: host-run-lock\n              mountPath: /host-run-lock\n            - name: host-usr-bin\n              mountPath: /host-usr/bin\n              readOnly: true\n            - name: host-usr-sbin\n              mountPath: /host-usr/sbin\n              readOnly: true\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin\n              readOnly: true\n            - name: host-usr-local-sbin\n              mountPath: /host-usr-local/sbin\n              readOnly: true\n            - name: host-bin\n              mountPath: /host-bin\n              readOnly: true\n            - name: host-sbin\n              mountPath: /host-sbin\n              readOnly: true\n            - name: custom-configs\n              mountPath: /custom-configs/\n              readOnly: true\n        - name: node-binaries-remove\n          image: quay.io/kata-containers/kubectl:latest@sha256:0ad855cd8f30f9d9c6cd4f8b79926e9df42d5cbc34331979d2cbf359e7b7e872\n          imagePullPolicy: IfNotPresent\n          command: [\"/bin/sh\", \"-c\"]\n          args:\n            - |\n              set -eu\n        \n              node_bin=/host-usr-local/bin-writable\n              staged=/node-binaries\n              exec 9>/host-run-lock/kata-deploy.lock\n              flock -x 9\n              marker=\"${node_bin}/.kata-deploy-node-binaries\"\n              owned=\"\"\n              if [ -f \"${marker}\" ]; then\n                while read -r binary; do\n                  [ -n \"${binary}\" ] || continue\n                  owned=\"${owned}${binary} \"\n                done < \"${marker}\"\n              fi\n              if [ ! -d \"${staged}\" ]; then\n                for binary in ${owned}; do\n                  rm -f \"${node_bin}/${binary}\"\n                  echo \"removed /usr/local/bin/${binary}\"\n                done\n                rm -f \"${marker}\"\n                exit 0\n              fi\n              claim=\"\"\n              for path in \"${staged}\"/*/*; do\n                [ -f \"${path}\" ] || continue\n                binary=\"${path##*/}\"\n                case \" ${claim}\" in\n                *\" ${binary} \"*)\n                  echo \"ERROR: ${binary} was staged by more than one nodeBinaries entry.\" >&2\n                  exit 1\n                  ;;\n                esac\n                claim=\"${claim}${binary} \"\n              done\n        \n              if [ -z \"${claim}\" ]; then\n                echo \"ERROR: nothing was staged; see the staging containers' logs.\" >&2\n                exit 1\n              fi\n              for binary in ${claim}; do\n                case \" ${owned}\" in\n                *\" ${binary} \"*)\n                  continue\n                  ;;\n                esac\n                if [ -e \"${node_bin}/${binary}\" ] || [ -L \"${node_bin}/${binary}\" ]; then\n                  echo \"ERROR: /usr/local/bin/${binary} was not installed by kata-deploy.\" >&2\n                  echo \"Remove it, or drop it from nodeBinaries to keep using it.\" >&2\n                  exit 1\n                fi\n              done\n              union=\"${claim}\"\n              for binary in ${owned}; do\n                case \" ${claim}\" in\n                *\" ${binary} \"*)\n                  continue\n                  ;;\n                esac\n                union=\"${union}${binary} \"\n              done\n              printf '%s\\n' ${union} > \"${marker}\"\n        \n              for binary in ${claim}; do\n                set -- \"${staged}\"/*/\"${binary}\"\n                cp \"${1}\" \"${node_bin}/.${binary}.new\"\n                chmod 0755 \"${node_bin}/.${binary}.new\"\n                mv \"${node_bin}/.${binary}.new\" \"${node_bin}/${binary}\"\n                echo \"installed /usr/local/bin/${binary}\"\n              done\n              for binary in ${owned}; do\n                case \" ${claim}\" in\n                *\" ${binary} \"*)\n                  continue\n                  ;;\n                esac\n                rm -f \"${node_bin}/${binary}\"\n                echo \"removed /usr/local/bin/${binary}\"\n              done\n        \n              printf '%s\\n' ${claim} > \"${marker}\"\n          securityContext:\n            privileged: false\n            allowPrivilegeEscalation: false\n            readOnlyRootFilesystem: true\n            runAsUser: 0\n          volumeMounts:\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin-writable\n            - name: host-run-lock\n              mountPath: /host-run-lock\n          resources:\n            requests:\n              cpu: 25m\n              memory: 16Mi\n      containers:\n        - name: remove-artifacts\n          image: quay.io/kata-containers/kata-deploy:4.3.1@sha256:7399058e3e6378a766770345abcf9b20b53611a419b1b56e71162c6ac1bf625a\n          imagePullPolicy: IfNotPresent\n          command: [\"/usr/bin/kata-deploy\", \"cleanup-stage-remove-artifacts\"]\n          terminationMessagePolicy: FallbackToLogsOnError\n          env:\n            - name: NODE_NAME\n              valueFrom:\n                fieldRef:\n                  fieldPath: spec.nodeName\n            - name: DAEMONSET_NAME\n              value: \"kata-deploy\"\n            - name: DEBUG\n              value: \"false\"\n            - name: SHIMS_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_S390X\n              value: \"qemu-runtime-rs\"\n            - name: SHIMS_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_X86_64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_AARCH64\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_S390X\n              value: \"qemu-runtime-rs\"\n            - name: DEFAULT_SHIM_PPC64LE\n              value: \"qemu-runtime-rs\"\n            - name: INSTALLATION_PREFIX\n              value: \"\"\n            - name: MULTI_INSTALL_SUFFIX\n              value: \"\"\n            - name: K8S_DISTRIBUTION\n              value: \"k8s\"\n            - name: CUSTOM_RUNTIMES_ENABLED\n              value: \"true\"\n          securityContext:\n            privileged: false\n            readOnlyRootFilesystem: true\n          volumeMounts:\n            - name: tmp\n              mountPath: /tmp\n            - name: crio-conf\n              mountPath: /etc/crio/\n            - name: containerd-conf\n              mountPath: /etc/containerd/\n            - name: kata-install\n              mountPath: \"/opt/kata\"\n            - name: systemd-system\n              mountPath: /etc/systemd/system\n            - name: systemd-private\n              mountPath: /run/systemd/private\n            - name: boot\n              mountPath: /boot\n              readOnly: true\n            - name: host-machine-id\n              mountPath: /host-machine-id\n              readOnly: true\n            - name: host-run-lock\n              mountPath: /host-run-lock\n            - name: host-usr-bin\n              mountPath: /host-usr/bin\n              readOnly: true\n            - name: host-usr-sbin\n              mountPath: /host-usr/sbin\n              readOnly: true\n            - name: host-usr-local-bin\n              mountPath: /host-usr-local/bin\n              readOnly: true\n            - name: host-usr-local-sbin\n              mountPath: /host-usr-local/sbin\n              readOnly: true\n            - name: host-bin\n              mountPath: /host-bin\n              readOnly: true\n            - name: host-sbin\n              mountPath: /host-sbin\n              readOnly: true\n            - name: custom-configs\n              mountPath: /custom-configs/\n              readOnly: true\n            - name: udev-rules-d\n              mountPath: /host-udev-rules.d\n            - name: modules-load-d\n              mountPath: /host-modules-load.d\n      volumes:\n        - name: tmp\n          emptyDir: {}\n        - name: crio-conf\n          hostPath:\n            path: /etc/crio/\n        - name: containerd-conf\n          hostPath:\n            path: '/etc/containerd/'\n        - name: kata-install\n          hostPath:\n            path: \"/opt/kata\"\n            type: DirectoryOrCreate\n        - name: systemd-system\n          hostPath:\n            path: /etc/systemd/system\n            type: DirectoryOrCreate\n        - name: systemd-private\n          hostPath:\n            path: /run/systemd/private\n            type: Socket\n        - name: boot\n          hostPath:\n            path: /boot\n        - name: host-machine-id\n          hostPath:\n            path: /etc/machine-id\n            type: File\n        - name: host-run-lock\n          hostPath:\n            path: /run/lock\n            type: DirectoryOrCreate\n        - name: host-usr-bin\n          hostPath:\n            path: /usr/bin\n        - name: host-usr-sbin\n          hostPath:\n            path: /usr/sbin\n        - name: host-usr-local-bin\n          hostPath:\n            path: /usr/local/bin\n        - name: host-usr-local-sbin\n          hostPath:\n            path: /usr/local/sbin\n        - name: host-bin\n          hostPath:\n            path: /bin\n        - name: host-sbin\n          hostPath:\n            path: /sbin\n        - name: custom-configs\n          configMap:\n            name: kata-deploy-custom-configs\n        - name: modules-load-d\n          hostPath:\n            path: /etc/modules-load.d\n            type: DirectoryOrCreate\n        - name: udev-rules-d\n          hostPath:\n            path: /etc/udev/rules.d\n            type: DirectoryOrCreate\n"
+   }
+  },
+  {
+   "apiVersion": "v1",
+   "kind": "ConfigMap",
+   "metadata": {
+    "name": "kata-deploy-kata-deploy-state",
+    "namespace": "kube-system",
+    "labels": {
+     "app.kubernetes.io/name": "kata-deploy",
+     "app.kubernetes.io/instance": "kata-deploy"
+    },
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "data": {
+    "multiInstallSuffix": "",
+    "deploymentMode": "job"
+   }
+  },
+  {
+   "kind": "ClusterRole",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-noderole",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "rules": [
+    {
+     "apiGroups": [
+      ""
+     ],
+     "resources": [
+      "nodes"
+     ],
+     "verbs": [
+      "list",
+      "get",
+      "patch"
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "ClusterRoleBinding",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-noderb",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "roleRef": {
+    "apiGroup": "rbac.authorization.k8s.io",
+    "kind": "ClusterRole",
+    "name": "kata-deploy-dispatcher-noderole"
+   },
+   "subjects": [
+    {
+     "kind": "ServiceAccount",
+     "name": "kata-deploy-dispatcher-sa",
+     "namespace": "kube-system"
+    }
+   ]
+  },
+  {
+   "kind": "Role",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-role",
+    "namespace": "kube-system",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "rules": [
+    {
+     "apiGroups": [
+      "batch"
+     ],
+     "resources": [
+      "jobs"
+     ],
+     "verbs": [
+      "create",
+      "get",
+      "list",
+      "delete"
+     ]
+    },
+    {
+     "apiGroups": [
+      ""
+     ],
+     "resources": [
+      "pods"
+     ],
+     "verbs": [
+      "list"
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "Role",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-events-role",
+    "namespace": "default",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "rules": [
+    {
+     "apiGroups": [
+      ""
+     ],
+     "resources": [
+      "events"
+     ],
+     "verbs": [
+      "create"
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "RoleBinding",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-rb",
+    "namespace": "kube-system",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "roleRef": {
+    "apiGroup": "rbac.authorization.k8s.io",
+    "kind": "Role",
+    "name": "kata-deploy-dispatcher-role"
+   },
+   "subjects": [
+    {
+     "kind": "ServiceAccount",
+     "name": "kata-deploy-dispatcher-sa",
+     "namespace": "kube-system"
+    }
+   ]
+  },
+  {
+   "kind": "RoleBinding",
+   "apiVersion": "rbac.authorization.k8s.io/v1",
+   "metadata": {
+    "name": "kata-deploy-dispatcher-events-rb",
+    "namespace": "default",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "roleRef": {
+    "apiGroup": "rbac.authorization.k8s.io",
+    "kind": "Role",
+    "name": "kata-deploy-dispatcher-events-role"
+   },
+   "subjects": [
+    {
+     "kind": "ServiceAccount",
+     "name": "kata-deploy-dispatcher-sa",
+     "namespace": "kube-system"
+    }
+   ]
+  },
+  {
+   "apiVersion": "node.k8s.io/v1",
+   "handler": "kata-jr2",
+   "kind": "RuntimeClass",
+   "metadata": {
+    "labels": {
+     "app.kubernetes.io/managed-by": "kata-deploy"
+    },
+    "name": "kata-jr2",
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "overhead": {
+    "podFixed": {
+     "cpu": "250m",
+     "memory": "480Mi"
+    }
+   },
+   "scheduling": {
+    "nodeSelector": {
+     "kata-deploy.katacontainers.io/default": "true",
+     "katacontainers.io/kata-runtime": "true"
+    }
+   }
+  },
+  {
+   "apiVersion": "batch/v1",
+   "kind": "Job",
+   "metadata": {
+    "name": "kata-deploy-install-dispatcher",
+    "namespace": "kube-system",
+    "labels": {
+     "app.kubernetes.io/name": "kata-deploy",
+     "app.kubernetes.io/instance": "kata-deploy",
+     "kata-deploy/dispatcher": "install"
+    },
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "spec": {
+    "backoffLimit": 0,
+    "ttlSecondsAfterFinished": 600,
+    "template": {
+     "metadata": {
+      "labels": {
+       "app.kubernetes.io/name": "kata-deploy",
+       "app.kubernetes.io/instance": "kata-deploy",
+       "kata-deploy/dispatcher": "install"
+      },
+      "annotations": {
+       "checksum/job-templates": "4b481e6636e0809dde4f88f7f4fc09bc92c5f3a6d604c47ca0bece80497f6881"
+      }
+     },
+     "spec": {
+      "serviceAccountName": "kata-deploy-dispatcher-sa",
+      "restartPolicy": "Never",
+      "securityContext": {
+       "runAsNonRoot": true,
+       "runAsUser": 65532,
+       "runAsGroup": 65532,
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      },
+      "priorityClassName": "system-node-critical",
+      "containers": [
+       {
+        "name": "dispatcher",
+        "image": "ghcr.io/kata-containers/k8s-job-dispatcher:0.3.0@sha256:b2540bc9c85d52c4ad96b82d4b2579d2169069f2f77725df50e0278373c1927e",
+        "imagePullPolicy": "IfNotPresent",
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "securityContext": {
+         "privileged": false,
+         "allowPrivilegeEscalation": false,
+         "readOnlyRootFilesystem": true,
+         "capabilities": {
+          "drop": [
+           "ALL"
+          ]
+         }
+        },
+        "command": [
+         "/usr/bin/k8s-job-dispatcher",
+         "--job-template=/etc/kata-job/install-job.yaml",
+         "--cleanup-job-template=/etc/kata-job/cleanup-job.yaml",
+         "--name-prefix=kata-deploy-install",
+         "--owner-job-name=kata-deploy-install-dispatcher",
+         "--parallelism=100",
+         "--nodes=JR2_NODES",
+         "--tracking-label-prefix=kata-deploy-job-dispatcher",
+         "--node-label-key=katacontainers.io/kata-runtime",
+         "--instance-label-prefix=kata-deploy.katacontainers.io",
+         "--require-node-runtime-version",
+         "--require-node-machine-id",
+         "--node-label=true",
+         "--claim-node-pending",
+         "--wait-node-ready-secs=300",
+         "--require-node-handlers=kata-qemu-runtime-rs,kata-jr2"
+        ],
+        "env": [
+         {
+          "name": "POD_NAMESPACE",
+          "valueFrom": {
+           "fieldRef": {
+            "fieldPath": "metadata.namespace"
+           }
+          }
+         }
+        ],
+        "volumeMounts": [
+         {
+          "name": "job-templates",
+          "mountPath": "/etc/kata-job",
+          "readOnly": true
+         }
+        ]
+       }
+      ],
+      "volumes": [
+       {
+        "name": "job-templates",
+        "configMap": {
+         "name": "kata-deploy-job-templates"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ ],
+ "cleanup": [
+  {
+   "apiVersion": "batch/v1",
+   "kind": "Job",
+   "metadata": {
+    "name": "kata-deploy-cleanup-dispatcher",
+    "namespace": "kube-system",
+    "labels": {
+     "app.kubernetes.io/name": "kata-deploy",
+     "app.kubernetes.io/instance": "kata-deploy",
+     "kata-deploy/dispatcher": "cleanup"
+    },
+    "annotations": {
+     "jr2.dev/kata": "4.3.1-804fb58e7edb"
+    }
+   },
+   "spec": {
+    "backoffLimit": 0,
+    "ttlSecondsAfterFinished": 600,
+    "template": {
+     "metadata": {
+      "labels": {
+       "app.kubernetes.io/name": "kata-deploy",
+       "app.kubernetes.io/instance": "kata-deploy",
+       "kata-deploy/dispatcher": "cleanup"
+      }
+     },
+     "spec": {
+      "serviceAccountName": "kata-deploy-dispatcher-sa",
+      "restartPolicy": "Never",
+      "securityContext": {
+       "runAsNonRoot": true,
+       "runAsUser": 65532,
+       "runAsGroup": 65532,
+       "seccompProfile": {
+        "type": "RuntimeDefault"
+       }
+      },
+      "priorityClassName": "system-node-critical",
+      "containers": [
+       {
+        "name": "dispatcher",
+        "image": "ghcr.io/kata-containers/k8s-job-dispatcher:0.3.0@sha256:b2540bc9c85d52c4ad96b82d4b2579d2169069f2f77725df50e0278373c1927e",
+        "imagePullPolicy": "IfNotPresent",
+        "terminationMessagePolicy": "FallbackToLogsOnError",
+        "securityContext": {
+         "privileged": false,
+         "allowPrivilegeEscalation": false,
+         "readOnlyRootFilesystem": true,
+         "capabilities": {
+          "drop": [
+           "ALL"
+          ]
+         }
+        },
+        "command": [
+         "/usr/bin/k8s-job-dispatcher",
+         "--job-template=/etc/kata-job/cleanup-job.yaml",
+         "--name-prefix=kata-deploy-cleanup",
+         "--owner-job-name=kata-deploy-cleanup-dispatcher",
+         "--parallelism=100",
+         "--tracking-label-prefix=kata-deploy-job-dispatcher",
+         "--node-label-key=katacontainers.io/kata-runtime",
+         "--instance-label-prefix=kata-deploy.katacontainers.io",
+         "--require-node-runtime-version",
+         "--require-node-machine-id",
+         "--remove-node-label",
+         "--node-selector=katacontainers.io/kata-runtime",
+         "--ignore-node-taints"
+        ],
+        "env": [
+         {
+          "name": "POD_NAMESPACE",
+          "valueFrom": {
+           "fieldRef": {
+            "fieldPath": "metadata.namespace"
+           }
+          }
+         }
+        ],
+        "volumeMounts": [
+         {
+          "name": "job-templates",
+          "mountPath": "/etc/kata-job",
+          "readOnly": true
+         }
+        ]
+       }
+      ],
+      "volumes": [
+       {
+        "name": "job-templates",
+        "configMap": {
+         "name": "kata-deploy-job-templates"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

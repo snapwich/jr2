@@ -228,11 +228,18 @@ A Multus can run plugins from a folder other than `/opt/cni/bin` (its `binDir`).
 A Sandbox runs on a kernel of its own in a Kata Containers VM. When a Machine of the Instance has a Sandbox and a
 Sandbox node has KVM but no Kata with jr2's handler, `jr2 up` installs Kata 4.3.1 on each such node, with kubectl, from
 the kata-deploy manifest that the CLI ships. It runs one Job on each such node, once. Before it installs, it lists each
-part: the namespace, the dispatcher and the node Jobs, `/opt/kata`, a line and a drop-in in the configuration of
-containerd, files in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that the
-install loads, empty folders `/etc/crio` and `/run/lock` on a node that has none, the labels that kata-deploy puts on
-the node, jr2's RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the namespace `default`. The
-install restarts containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
+part: in the namespace `kube-system`, the dispatcher Job with its objects and the node Jobs; `/opt/kata`, a line and a
+drop-in in the configuration of containerd, files in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net`
+and `vhost_vsock` that the install loads, empty folders `/etc/crio` and `/run/lock` on a node that has none, the labels
+that kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the
+namespace `default`. The install restarts containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
+
+The question comes before `jr2 up` reads the nodes, so it lists the install for each Sandbox node that has no Kata.
+After the question, a short pod in `jr2-system` reads each Sandbox node: whether `/dev/kvm` is the KVM device, and the
+vsock listeners. The pod has no privilege. It is on the network of the node and reads the `/dev` of the node, and it
+stops after the read. A Pod Security level or a policy that refuses such a pod in `jr2-system` stops the converge.
+`jr2 up` installs Kata only on the nodes that have KVM. It records each node with no KVM in the ConfigMap
+`jr2-system/jr2-kata-nodes`, so that a later `jr2 up` does not ask again for that node.
 
 For each Instance, `jr2 up` also lists one privileged part, also when no node has KVM: an init container of the
 DaemonSet of the Repo cache. On each Sandbox node, it makes a read-only bind mount of the cache folder of the Instance,
@@ -252,8 +259,10 @@ node.
   prints the `customRuntimes` values that the owner of that Kata adds to its kata-deploy release.
 
 At each converge, `jr2 up` also prints each vsock listener that it finds on a Sandbox node, with the node and the port.
-When it cannot read the listeners of a node, it prints them as unknown for that node. A program in the VM of a Sandbox
-can connect to such a listener, and the Fence does not see it. Remove a listener that a Sandbox must not reach.
+When it cannot read the listeners of a node, it prints them as unknown for that node. On a kind node it prints them as
+unknown too, because the read sees only the listeners of the node's container, not those of the host. A program in the
+VM of a Sandbox can connect to such a listener, and the Fence does not see it. Remove a listener that a Sandbox must not
+reach.
 
 The VM of each Sandbox costs memory and cpu on its node, on top of its Size. The RuntimeClass states this cost as its
 overhead, so the scheduler and a quota count it.

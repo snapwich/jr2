@@ -1,0 +1,1039 @@
+// The kernel boundary of a Sandbox (ADR-0085): `jr2 up` installs Kata Containers with jr2's handler on each Sandbox
+// node that has KVM, after it asks, finds the Isolation case at each converge, and prints it. `jr2 down --all`
+// removes the Kata that jr2 installed.
+//
+//   the manifest  kata-deploy 4.3.1, rendered by `just kata-manifest` (deploy/kata/) into
+//                 `manifests/kata/kata-deploy.json`: the objects of the install (in `kube-system`, a ClusterRole, a
+//                 Role in `default`, jr2's RuntimeClass `kata-jr2`, and the dispatcher Job that runs one Job on each
+//                 node of its list) and the cleanup dispatcher Job. Each object has the annotation `jr2.dev/kata`
+//                 (`KATA_ANNOTATION`), whose value is the chart's version and a digest of the install, so jr2 knows
+//                 the Kata that it installed, and an install of other values. Each image is pinned to its digest,
+//                 and `kitRegistry` re-homes it (ADR-0044).
+//   the read      before the question, from the API only: jr2's RuntimeClass, each RuntimeClass of Kata, the
+//                 label that kata-deploy puts on each node where it installs (`katacontainers.io/kata-runtime`),
+//                 and jr2's record of the nodes that it read with no KVM. A Kata of another owner with no
+//                 RuntimeClass `kata-jr2` is refused here, before anything is applied.
+//   the node read after the question, a short pod on each Sandbox node (`/manager node-read` of the operator image),
+//                 on the node's network with the node's /dev read-only and no privilege: whether the node has
+//                 KVM, and its vsock listeners. It ends after the read, and jr2 deletes it.
+//   the install   on each Sandbox node with KVM and no Kata: the manifest, with the node list of this converge.
+//   the test      a short pod on jr2's RuntimeClass on each node where jr2's Kata is: it must start, run on a
+//                 kernel other than the node's, and have the seccomp mode 2. A node where it cannot start is a node
+//                 with KVM where Kata cannot run: a refusal, with the node, the cause and the fix.
+//
+// The Isolation case is the Kata case when at least one Sandbox node has jr2's Kata, and the node's-kernel case when
+// none has KVM. A node with no KVM is named, and recorded, so that a later converge does not ask again for it.
+
+import { createHash, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
+import { readConfigMap } from "./fence-install.ts";
+import type { KubeAdmin, KubeObject } from "./kube.ts";
+import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
+
+/** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. */
+export const KATA_ANNOTATION = "jr2.dev/kata";
+/** jr2's RuntimeClass and handler (ADR-0085): a custom runtime of kata-deploy. */
+export const KATA_RUNTIME_CLASS = "kata-jr2";
+export { KATA_NODE_LABEL } from "./nodes.ts";
+/** The namespace of the kata-deploy objects, as the chart renders them. */
+export const KATA_NAMESPACE = "kube-system";
+export const KATA_INSTALL_DISPATCHER = "kata-deploy-install-dispatcher";
+export const KATA_CLEANUP_DISPATCHER = "kata-deploy-cleanup-dispatcher";
+/** jr2's record of the Sandbox nodes that a node read found with no KVM, so that a later converge does not ask to
+ * install Kata for them again. In `jr2-system`; `jr2 down --all` removes it with the namespace. */
+export const KATA_RECORD = "jr2-kata-nodes";
+/** The start of the node read's result line (`operator/internal/nodefacts`). */
+export const NODE_READ_PREFIX = "jr2.node-read ";
+/** The `app` label of the node read's pods and of the test pods. */
+export const NODE_READ_APP = "jr2-node-read";
+export const KATA_TEST_APP = "jr2-kata-test";
+/** The section of the install page that gives the kind config file (ADR-0085). */
+export const KIND_CONFIG_URL = "https://snapwich.github.io/jr2/get-started/install.html#make-the-kind-cluster";
+/** The section of the move guide on Kata. */
+export const KATA_GUIDE_URL =
+  "https://snapwich.github.io/jr2/guides/move-from-kind-to-a-shared-cluster.html#kata-on-the-sandbox-nodes";
+
+const FILES = fileURLToPath(new URL("../manifests/kata/", import.meta.url));
+/** How long the install may take on all its nodes: the image pull and the copy of /opt/kata. */
+const INSTALL_WAIT_MS = 900_000;
+/** How long the removal may take. */
+const CLEANUP_WAIT_MS = 600_000;
+/** How long a node read or a test pod may take to end. */
+const POD_WAIT_MS = 180_000;
+/** How long a pod may wait before the kubelet's reason for it counts. */
+const POD_GRACE_MS = 20_000;
+const POLL_MS = 2_000;
+
+type Json = Record<string, unknown>;
+type Ctx = { context?: string };
+const ctxOf = (context?: string): Ctx => (context !== undefined ? { context } : {});
+const firstLine = (err: unknown): string => (err instanceof Error ? err.message : String(err)).split("\n")[0]!.trim();
+
+// ---- the manifest ------------------------------------------------------------------------------------
+
+export type KataImage = { repo: string; tag: string; digest: string };
+export type KataManifest = {
+  chart: string;
+  version: string;
+  /** The placeholder of the node list in the install. */
+  nodes: string;
+  images: KataImage[];
+  /** The `customRuntimes` values of jr2's handler, as the owner of another Kata adds them. */
+  customRuntimes: string;
+  install: Json[];
+  cleanup: Json[];
+};
+
+/** The shipped kata-deploy manifest. */
+export async function kataManifest(files = FILES): Promise<KataManifest> {
+  const m = JSON.parse(await readFile(`${files}kata-deploy.json`, "utf8")) as KataManifest;
+  if (!m.version || !Array.isArray(m.install) || !Array.isArray(m.cleanup)) {
+    throw new Error("kata: the shipped kata-deploy manifest has no version, install or cleanup");
+  }
+  return m;
+}
+
+/** An image of the manifest, at its home or re-homed onto a `kitRegistry` mirror by the last part of its name, at
+ * the same tag and digest (ADR-0044). */
+export function kataImageRef(image: KataImage, kitRegistry?: string): string {
+  const home = kitRegistry ? `${kitRegistry.replace(/\/+$/, "")}/${image.repo.split("/").pop()}` : image.repo;
+  return `${home}:${image.tag}@${image.digest}`;
+}
+
+/** The objects of one phase, as one List: the node list put in, and each image re-homed. */
+export function kataObjects(
+  m: KataManifest,
+  phase: "install" | "cleanup",
+  opts: { nodes?: readonly string[]; kitRegistry?: string } = {},
+): string {
+  let text = JSON.stringify({ apiVersion: "v1", kind: "List", items: m[phase] });
+  if (phase === "install") {
+    if (!opts.nodes?.length) throw new Error("kata: an install with no node");
+    text = text.split(m.nodes).join(opts.nodes.join(","));
+  }
+  if (opts.kitRegistry) {
+    for (const image of m.images) text = text.split(kataImageRef(image)).join(kataImageRef(image, opts.kitRegistry));
+  }
+  return text;
+}
+
+// ---- the read before the question --------------------------------------------------------------------
+
+type RuntimeClassObject = KubeObject & { handler?: string; overhead?: { podFixed?: Record<string, string> } };
+type RecordEntry = { uid?: string; why: string };
+
+/** What the cluster has, read before the question. */
+export type KataPlan = {
+  /** `none`: no Kata. `jr2`: the Kata that jr2 installed. `foreign`: a Kata of another owner with a RuntimeClass
+   * `kata-jr2`, which jr2 uses as it is. */
+  owner: "none" | "jr2" | "foreign";
+  /** jr2's install is of this manifest's version. */
+  current: boolean;
+  /** The Sandbox nodes with Kata (kata-deploy's label). */
+  kataNodes: string[];
+  /** The Sandbox nodes with no Kata that jr2's record does not name: the converge reads them, and installs on each
+   * one that has KVM. */
+  unread: string[];
+  /** The Sandbox nodes with no Kata that jr2's record names as nodes with no KVM. */
+  noKvm: Array<{ node: string; why: string }>;
+  /** The record as read (the node read writes it again). */
+  record: Record<string, RecordEntry>;
+  /** The converge installs or changes Kata, so it asks. */
+  asks: boolean;
+};
+
+/** The refusal of a Kata of another owner with no handler of jr2's (ADR-0085). */
+export function foreignKataRefusal(m: KataManifest, what: string): Error {
+  return new Error(
+    [
+      `kata: the cluster has a Kata Containers that jr2 did not install (${what}), and no RuntimeClass ` +
+        `${KATA_RUNTIME_CLASS}. jr2 never changes a Kata of another owner, and a Sandbox needs jr2's handler: ` +
+        "block-plain folders and the pod's seccomp profile in the guest, which the default handler does not give " +
+        "(ADR-0085). The owner of that Kata adds these values to its kata-deploy release (helm upgrade … -f " +
+        "<file>), then runs `jr2 up` again:",
+      "",
+      ...m.customRuntimes.trimEnd().split("\n"),
+      "",
+      `See ${KATA_GUIDE_URL}. Nothing was applied.`,
+    ].join("\n"),
+  );
+}
+
+/**
+ * Read what the cluster has of Kata, and refuse a Kata of another owner with no RuntimeClass `kata-jr2`. Changes
+ * nothing. Each read throws when it fails: a Kata that reads as absent when the API could not be read would be
+ * installed over a Kata that is there.
+ */
+export async function planKata(
+  kube: Pick<KubeAdmin, "listJson">,
+  opts: { nodes: readonly NodeObject[]; manifest: KataManifest; context?: string },
+): Promise<KataPlan> {
+  const ctx = ctxOf(opts.context);
+  const classes = await kube.listJson<RuntimeClassObject>({ kind: "runtimeclass", ...ctx });
+  const ours = classes.find((c) => c.metadata.name === KATA_RUNTIME_CLASS);
+  const foreignClasses = classes.filter(
+    (c) => /^kata/.test(c.handler ?? "") && c.metadata.annotations?.[KATA_ANNOTATION] === undefined,
+  );
+  const jr2Version = ours?.metadata.annotations?.[KATA_ANNOTATION];
+  const labeled = opts.nodes.filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true").map((n) => n.metadata.name);
+  let owner: KataPlan["owner"];
+  if (jr2Version !== undefined) owner = "jr2";
+  else if (foreignClasses.length > 0 || labeled.length > 0) {
+    if (ours === undefined) {
+      const what =
+        foreignClasses.length > 0
+          ? `the RuntimeClass${foreignClasses.length === 1 ? "" : "es"} ${foreignClasses.map((c) => c.metadata.name).join(", ")}`
+          : `the label ${KATA_NODE_LABEL} on ${labeled.join(", ")}`;
+      throw foreignKataRefusal(opts.manifest, what);
+    }
+    owner = "foreign";
+  } else if (ours !== undefined) {
+    // A RuntimeClass of that name with no annotation and no other sign of Kata: another owner's.
+    owner = "foreign";
+  } else owner = "none";
+
+  const record: Record<string, RecordEntry> = {};
+  const read = await readConfigMap(kube, { namespace: OPERATOR_NAMESPACE, name: KATA_RECORD, ...ctx });
+  if (read !== "missing" && "forbidden" in read) {
+    throw new Error(`kata: jr2 cannot read its record ${OPERATOR_NAMESPACE}/${KATA_RECORD} (${read.forbidden})`);
+  }
+  if (read !== "missing") {
+    for (const [node, value] of Object.entries(read.data ?? {})) {
+      try {
+        record[node] = JSON.parse(value) as RecordEntry;
+      } catch {
+        // An entry that does not parse names no node: the node is read again.
+      }
+    }
+  }
+  const unread: string[] = [];
+  const noKvm: KataPlan["noKvm"] = [];
+  for (const node of opts.nodes) {
+    const name = node.metadata.name;
+    if (labeled.includes(name)) continue;
+    const entry = record[name];
+    const uid = (node.metadata as { uid?: string }).uid;
+    if (entry && (entry.uid === undefined || entry.uid === uid)) noKvm.push({ node: name, why: entry.why });
+    else unread.push(name);
+  }
+  const current = owner === "jr2" && jr2Version === opts.manifest.version;
+  const asks = owner !== "foreign" && (unread.length > 0 || (owner === "jr2" && !current && labeled.length > 0));
+  return { owner, current, kataNodes: labeled, unread, noKvm, record, asks };
+}
+
+/** What the install puts on the cluster and on each node, as the question lists it. Undefined when it asks
+ * nothing. */
+export function describeKataInstall(plan: KataPlan, m: KataManifest): string[] | undefined {
+  if (!plan.asks) return undefined;
+  const upgrade = plan.owner === "jr2" && !plan.current && plan.kataNodes.length > 0;
+  const nodes = upgrade ? [...plan.kataNodes, ...plan.unread] : plan.unread;
+  return [
+    `kata: this converge ${upgrade ? `updates jr2's Kata to ${m.version} and ` : ""}installs Kata Containers ${m.chart} ` +
+      "with jr2's handler, so that each Sandbox runs on a kernel of its own (ADR-0085). It first reads each of " +
+      `${nodes.join(", ")} with a short pod (the node's /dev, read-only, and its vsock listeners, on the node's ` +
+      "network; no privilege), and installs on each that has KVM:",
+    `  - in the namespace ${KATA_NAMESPACE}: the dispatcher Job ${KATA_INSTALL_DISPATCHER}, a ServiceAccount, three ` +
+      "ConfigMaps, a Role and a RoleBinding; and one privileged Job on each such node, which runs once;",
+    "  - a Role and a RoleBinding in the namespace default (the dispatcher writes node Events there), and a " +
+      "ClusterRole and a ClusterRoleBinding;",
+    `  - the RuntimeClass ${KATA_RUNTIME_CLASS}, whose overhead the scheduler adds to each Sandbox, and the node ` +
+      `labels ${KATA_NODE_LABEL}, kata-deploy.katacontainers.io/default and kata-deploy-job-dispatcher/result;`,
+    "  - on each such node: /opt/kata, an imports line in containerd's config.toml and a drop-in, files in " +
+      "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, and an empty /etc/crio and " +
+      "/run/lock where the node has none. kata-deploy restarts containerd on each such node.",
+    "  A later jr2 up asks before it changes this Kata. jr2 down --all removes it, and restarts containerd on each " +
+      "such node once more; it leaves an empty imports = [] line in config.toml, the empty folders /opt/kata, " +
+      "/etc/crio and /run/lock, and the loaded modules.",
+  ];
+}
+
+// ---- the node read -----------------------------------------------------------------------------------
+
+export type VsockListener = { cid: number; port: number; type: string };
+/** What the node read of one node answered. */
+export type NodeRead = {
+  kvm: "yes" | "no" | "unknown";
+  kvmWhy?: string;
+  vsock?: VsockListener[];
+  vsockOk: boolean;
+  vsockWhy?: string;
+};
+
+/** A short, stable part of a pod name for a node: node names can be 253 characters long. */
+const nodeKey = (node: string): string => createHash("sha256").update(node).digest("hex").slice(0, 10);
+
+type ShortPod = {
+  metadata?: { name?: string; deletionTimestamp?: string };
+  spec?: { nodeName?: string };
+  status?: {
+    phase?: string;
+    containerStatuses?: Array<{
+      state?: {
+        terminated?: { message?: string; exitCode?: number; reason?: string };
+        waiting?: { reason?: string; message?: string };
+      };
+    }>;
+  };
+};
+
+/** The result line in a pod's termination message, parsed, or undefined. */
+export function nodeReadOf(pod: ShortPod | undefined): NodeRead | undefined {
+  const message = pod?.status?.containerStatuses?.[0]?.state?.terminated?.message ?? "";
+  const at = message.lastIndexOf(NODE_READ_PREFIX);
+  if (at < 0) return undefined;
+  try {
+    const r = JSON.parse(message.slice(at + NODE_READ_PREFIX.length).split("\n")[0]!) as NodeRead;
+    return r.kvm === "yes" || r.kvm === "no" || r.kvm === "unknown" ? r : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const restricted = {
+  readOnlyRootFilesystem: true,
+  allowPrivilegeEscalation: false,
+  capabilities: { drop: ["ALL"] },
+};
+const USER = 65532;
+
+/** The node read's pod of one node: on the node's network, with the node's /dev read-only, and no privilege. */
+export function nodeReadPod(opts: { name: string; node: string; image: string }): Json {
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: opts.name,
+      namespace: OPERATOR_NAMESPACE,
+      labels: { app: NODE_READ_APP, "app.kubernetes.io/managed-by": "jr2" },
+      annotations: { "jr2.dev/node": opts.node },
+    },
+    spec: {
+      nodeName: opts.node,
+      restartPolicy: "Never",
+      activeDeadlineSeconds: POD_WAIT_MS / 1000,
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      // The vsock listeners are those of the node's network namespace.
+      hostNetwork: true,
+      // Each node, also a tainted one: it reads any Sandbox node.
+      tolerations: [{ operator: "Exists" }],
+      securityContext: {
+        runAsUser: USER,
+        runAsGroup: USER,
+        runAsNonRoot: true,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "read",
+          image: opts.image,
+          imagePullPolicy: "IfNotPresent",
+          command: ["/manager", "node-read", "--dev", "/host/dev"],
+          terminationMessagePolicy: "FallbackToLogsOnError",
+          resources: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
+          securityContext: restricted,
+          volumeMounts: [{ name: "dev", mountPath: "/host/dev", readOnly: true }],
+        },
+      ],
+      volumes: [{ name: "dev", hostPath: { path: "/dev", type: "Directory" } }],
+    },
+  };
+}
+
+/** The test pod of one node: on jr2's RuntimeClass, as a Sandbox, with no privilege. It prints its kernel and its
+ * seccomp mode. */
+export function kataTestPod(opts: { name: string; node: string; image: string }): Json {
+  const size = KIT_POD_SIZES.kataTest;
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name: opts.name,
+      namespace: OPERATOR_NAMESPACE,
+      labels: { app: KATA_TEST_APP, "app.kubernetes.io/managed-by": "jr2" },
+      annotations: { "jr2.dev/node": opts.node },
+    },
+    spec: {
+      nodeName: opts.node,
+      runtimeClassName: KATA_RUNTIME_CLASS,
+      restartPolicy: "Never",
+      activeDeadlineSeconds: POD_WAIT_MS / 1000,
+      automountServiceAccountToken: false,
+      enableServiceLinks: false,
+      tolerations: [{ operator: "Exists" }],
+      securityContext: {
+        runAsUser: USER,
+        runAsGroup: USER,
+        runAsNonRoot: true,
+        seccompProfile: { type: "RuntimeDefault" },
+      },
+      containers: [
+        {
+          name: "check",
+          image: opts.image,
+          imagePullPolicy: "IfNotPresent",
+          command: [
+            "sh",
+            "-c",
+            'echo "jr2.kata-test kernel=$(uname -r) seccomp=$(sed -n "s/^Seccomp:[[:space:]]*//p" /proc/self/status)"' +
+              " | tee /dev/termination-log",
+          ],
+          terminationMessagePolicy: "FallbackToLogsOnError",
+          resources: { requests: { ...size.requests }, limits: { ...size.limits } },
+          securityContext: restricted,
+        },
+      ],
+    },
+  };
+}
+
+type EventObject = { reason?: string; message?: string };
+
+/**
+ * Apply one short pod on each node, wait for each to end, and give each node's pod as it ended (or the kubelet's
+ * reason when it cannot start). The pods go in every case.
+ */
+async function runShortPods(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
+  opts: {
+    nodes: readonly string[];
+    pod: (name: string, node: string) => Json;
+    prefix: string;
+    context?: string;
+    pollMs?: number;
+    now?: () => number;
+  },
+): Promise<Map<string, { pod?: ShortPod; stuck?: string }>> {
+  const ctx = ctxOf(opts.context);
+  const now = opts.now ?? Date.now;
+  const tag = randomBytes(3).toString("hex");
+  const names = new Map(opts.nodes.map((n) => [n, `${opts.prefix}-${nodeKey(n)}-${tag}`]));
+  const out = new Map<string, { pod?: ShortPod; stuck?: string }>();
+  if (opts.nodes.length === 0) return out;
+  await kube.apply({
+    manifest: JSON.stringify({
+      apiVersion: "v1",
+      kind: "List",
+      items: [...names].map(([node, name]) => opts.pod(name, node)),
+    }),
+    ...ctx,
+  });
+  try {
+    const started = now();
+    while (out.size < names.size) {
+      for (const [node, name] of names) {
+        if (out.has(node)) continue;
+        const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx });
+        const phase = pod?.status?.phase;
+        if (phase === "Succeeded" || phase === "Failed") {
+          out.set(node, { pod: pod! });
+          continue;
+        }
+        const waited = now() - started;
+        const creating = pod?.status?.containerStatuses?.[0]?.state?.waiting;
+        if (waited >= POD_GRACE_MS && (creating === undefined || creating.reason === "ContainerCreating")) {
+          // A pod that cannot start says why only in its events: the runtime's (FailedCreatePodSandBox), a volume's
+          // (FailedMount), or the kubelet's admission. Its container waits in ContainerCreating meanwhile.
+          const events = await kube
+            .listJson<EventObject>({
+              kind: "event",
+              fieldSelector: `involvedObject.name=${name}`,
+              namespace: OPERATOR_NAMESPACE,
+              ...ctx,
+            })
+            .catch(() => [] as EventObject[]);
+          const failed = events
+            .filter((e) =>
+              ["FailedCreatePodSandBox", "FailedMount", "UnexpectedAdmissionError"].includes(e.reason ?? ""),
+            )
+            .pop();
+          if (failed) {
+            out.set(node, { stuck: `${failed.reason}: ${(failed.message ?? "").trim().slice(0, 600)}` });
+            continue;
+          }
+        }
+        const waiting = pod?.status?.containerStatuses?.[0]?.state?.waiting;
+        if (
+          waiting?.reason &&
+          /ImagePullBackOff|ErrImagePull|CreateContainerConfigError|InvalidImageName/.test(waiting.reason)
+        ) {
+          if (waited >= POD_GRACE_MS) out.set(node, { stuck: `${waiting.reason}: ${waiting.message ?? ""}`.trim() });
+          continue;
+        }
+        if (waited >= POD_WAIT_MS) {
+          out.set(node, {
+            stuck: `the pod did not end in ${POD_WAIT_MS / 1000} s (${waiting?.reason ?? phase ?? "no pod"})`,
+          });
+        }
+      }
+      if (out.size < names.size) await sleep(opts.pollMs ?? POLL_MS);
+    }
+  } finally {
+    for (const name of names.values()) {
+      await kube.deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => {});
+    }
+  }
+  return out;
+}
+
+/**
+ * Read each node with the node read's pod. A node whose pod did not answer has `kvm: "unknown"`, with the cause:
+ * never `no`.
+ */
+export async function readNodes(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
+  opts: { nodes: readonly string[]; image: string; context?: string; pollMs?: number; now?: () => number },
+): Promise<Map<string, NodeRead>> {
+  const ended = await runShortPods(kube, {
+    ...opts,
+    prefix: NODE_READ_APP,
+    pod: (name, node) => nodeReadPod({ name, node, image: opts.image }),
+  });
+  const reads = new Map<string, NodeRead>();
+  for (const node of opts.nodes) {
+    const e = ended.get(node);
+    const read = nodeReadOf(e?.pod);
+    if (read) {
+      reads.set(node, read);
+      continue;
+    }
+    const t = e?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
+    const why =
+      e?.stuck ??
+      `the pod ended with no result (${t?.reason ?? e?.pod?.status?.phase ?? "unknown"}): ${(t?.message ?? "").trim().slice(-300)}`;
+    reads.set(node, { kvm: "unknown", kvmWhy: `jr2's read of the node failed: ${why}`, vsockOk: false, vsockWhy: why });
+  }
+  return reads;
+}
+
+/** Write jr2's record of the Sandbox nodes with no KVM. */
+async function writeRecord(
+  kube: Pick<KubeAdmin, "apply">,
+  record: Record<string, RecordEntry>,
+  ctx: Ctx,
+): Promise<void> {
+  await kube.apply({
+    manifest: JSON.stringify({
+      apiVersion: "v1",
+      kind: "ConfigMap",
+      metadata: {
+        name: KATA_RECORD,
+        namespace: OPERATOR_NAMESPACE,
+        labels: { "app.kubernetes.io/managed-by": "jr2" },
+      },
+      data: Object.fromEntries(Object.entries(record).map(([k, v]) => [k, JSON.stringify(v)])),
+    }),
+    ...ctx,
+  });
+}
+
+// ---- the install -------------------------------------------------------------------------------------
+
+type JobObject = KubeObject & {
+  status?: {
+    succeeded?: number;
+    failed?: number;
+    active?: number;
+    conditions?: Array<{ type?: string; status?: string; message?: string }>;
+  };
+};
+
+const jobEnded = (j: JobObject | undefined): "Complete" | "Failed" | undefined => {
+  for (const c of j?.status?.conditions ?? []) {
+    if ((c.type === "Complete" || c.type === "Failed") && c.status === "True") return c.type;
+  }
+  return undefined;
+};
+
+/** Wait for a dispatcher Job to end. */
+async function awaitJob(
+  kube: Pick<KubeAdmin, "getJson">,
+  name: string,
+  opts: Ctx & { waitMs: number; pollMs?: number; now?: () => number },
+): Promise<{ ended?: "Complete" | "Failed"; job?: JobObject }> {
+  const now = opts.now ?? Date.now;
+  const started = now();
+  for (;;) {
+    const job = await kube.getJson<JobObject>({ kind: "job", name, namespace: KATA_NAMESPACE, ...ctxOf(opts.context) });
+    const ended = jobEnded(job);
+    if (ended || job === undefined) return { ...(ended ? { ended } : {}), ...(job ? { job } : {}) };
+    if (now() - started >= opts.waitMs) return { job };
+    await sleep(opts.pollMs ?? POLL_MS);
+  }
+}
+
+/** The node Jobs of a dispatcher that failed, with the end of the log of their pod. */
+async function failedNodeJobs(kube: Pick<KubeAdmin, "listJson" | "logs">, prefix: string, ctx: Ctx): Promise<string[]> {
+  const jobs = await kube
+    .listJson<JobObject & { spec?: { template?: { spec?: { nodeName?: string } } } }>({
+      kind: "job",
+      namespace: KATA_NAMESPACE,
+      ...ctx,
+    })
+    .catch(() => []);
+  const out: string[] = [];
+  for (const j of jobs.filter((j) => j.metadata.name.startsWith(prefix) && jobEnded(j) === "Failed")) {
+    const pods = await kube
+      .listJson<
+        ShortPod & {
+          status?: {
+            initContainerStatuses?: Array<{
+              name?: string;
+              state?: { terminated?: { message?: string; exitCode?: number } };
+            }>;
+          };
+        }
+      >({
+        kind: "pod",
+        selector: `job-name=${j.metadata.name}`,
+        namespace: KATA_NAMESPACE,
+        ...ctx,
+      })
+      .catch(() => []);
+    const pod = pods[0];
+    const failedInit = pod?.status?.initContainerStatuses?.find((s) => (s.state?.terminated?.exitCode ?? 0) !== 0);
+    const log = pod?.metadata?.name
+      ? await kube.logs({
+          namespace: KATA_NAMESPACE,
+          pod: pod.metadata.name,
+          ...(failedInit?.name ? { container: failedInit.name } : {}),
+          tailLines: 5,
+          ...ctx,
+        })
+      : "";
+    const node = j.metadata.name.slice(prefix.length) || "?";
+    out.push(
+      `${node}: the Job ${j.metadata.name} failed${failedInit?.name ? ` in its step ${failedInit.name}` : ""}: ` +
+        `${(failedInit?.state?.terminated?.message ?? log).trim().split("\n").slice(-3).join(" | ").slice(0, 500) || "no log"}`,
+    );
+  }
+  return out;
+}
+
+/** Apply the install on `nodes`, and wait for it. A dispatcher of another converge that still runs is waited for
+ * first; a finished one is deleted, because a finished Job cannot be applied again with a changed node list. */
+export async function installKata(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "logs">,
+  opts: {
+    manifest: KataManifest;
+    nodes: readonly string[];
+    kitRegistry?: string;
+    context?: string;
+    log: (line: string) => void;
+    pollMs?: number;
+    now?: () => number;
+  },
+): Promise<void> {
+  const ctx = ctxOf(opts.context);
+  const was = await kube.getJson<JobObject>({
+    kind: "job",
+    name: KATA_INSTALL_DISPATCHER,
+    namespace: KATA_NAMESPACE,
+    ...ctx,
+  });
+  if (was !== undefined && jobEnded(was) === undefined) {
+    opts.log("kata: an install of another converge runs; waiting for it");
+    await awaitJob(kube, KATA_INSTALL_DISPATCHER, { ...ctx, waitMs: INSTALL_WAIT_MS, ...pollOpts(opts) });
+  }
+  // Another converge may have installed this version on a node since this one read the cluster (converges of
+  // several Instances at once, as the @kind tier runs them): such a node is not installed on again, because each
+  // install restarts containerd there.
+  const ours = await kube.getJson<RuntimeClassObject>({ kind: "runtimeclass", name: KATA_RUNTIME_CLASS, ...ctx });
+  let nodes = opts.nodes;
+  if (ours?.metadata.annotations?.[KATA_ANNOTATION] === opts.manifest.version) {
+    const labeled = new Set(
+      (await kube.listJson<NodeObject>({ kind: "node", ...ctx }))
+        .filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true")
+        .map((n) => n.metadata.name),
+    );
+    nodes = nodes.filter((n) => !labeled.has(n));
+    if (nodes.length === 0) {
+      opts.log(`kata: another converge installed Kata on ${opts.nodes.join(", ")}`);
+      return;
+    }
+  }
+  await kube.deleteObject({
+    kind: "job",
+    name: KATA_INSTALL_DISPATCHER,
+    namespace: KATA_NAMESPACE,
+    wait: true,
+    ...ctx,
+  });
+  opts.log(`kata: installing Kata Containers ${opts.manifest.chart} with jr2's handler on ${nodes.join(", ")}`);
+  await kube.apply({
+    manifest: kataObjects(opts.manifest, "install", {
+      nodes,
+      ...(opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {}),
+    }),
+    ...ctx,
+  });
+  const { ended } = await awaitJob(kube, KATA_INSTALL_DISPATCHER, {
+    ...ctx,
+    waitMs: INSTALL_WAIT_MS,
+    ...pollOpts(opts),
+  });
+  if (ended === "Complete") {
+    opts.log("kata: installed");
+    return;
+  }
+  const failed = await failedNodeJobs(kube, "kata-deploy-install-", ctx);
+  throw new Error(
+    [
+      ended === "Failed"
+        ? "kata: the install of Kata failed (ADR-0085):"
+        : `kata: the install of Kata did not end in ${INSTALL_WAIT_MS / 1000} s (ADR-0085):`,
+      ...(failed.length > 0
+        ? failed.map((f) => `  ${f}`)
+        : [`  see \`kubectl -n ${KATA_NAMESPACE} logs job/${KATA_INSTALL_DISPATCHER}\``]),
+      "The install leaves its objects and what it wrote on each node. Fix the cause, then run `jr2 up` again: it " +
+        "applies the install again. `jr2 down --all` removes it.",
+    ].join("\n"),
+  );
+}
+
+const pollOpts = (o: { pollMs?: number; now?: () => number }) => ({
+  ...(o.pollMs !== undefined ? { pollMs: o.pollMs } : {}),
+  ...(o.now ? { now: o.now } : {}),
+});
+
+// ---- the test of jr2's Kata --------------------------------------------------------------------------
+
+export type KataGap = { node: string; why: string };
+
+/** The fix of a node where Kata cannot run. */
+function kataFix(kind: boolean): string {
+  return kind
+    ? "The node is a kind node. Kata needs two settings of a kind node: the host's /dev/shm, where the VM keeps " +
+        "its memory, and the cgroupfs driver, so that the node needs no D-Bus. Make the cluster again with jr2's " +
+        `kind config file: kind delete cluster --name <name>, then kind create cluster --config <file> (see ` +
+        `${KIND_CONFIG_URL}). Then run \`jr2 up\` again.`
+    : "The node has KVM, so Sandboxes there must run on a kernel of their own (ADR-0085). The common causes: a " +
+        "/dev/shm too small for the VM's memory, a container runtime with the systemd cgroup driver and no D-Bus, a " +
+        "node whose containerd configuration a provisioning run wrote again (it removes kata-deploy's imports line: " +
+        "run `jr2 up` again to install it), or a kernel without the vhost_vsock module. Fix the node, or keep it out " +
+        "of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.";
+}
+
+/** The refusal of the nodes with KVM where Kata cannot run (ADR-0085). */
+export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<string>): Error {
+  const kind = gaps.some((g) => kindNodes.has(g.node));
+  return new Error(
+    [
+      `kata: ${gaps.length === 1 ? "a Sandbox node has" : `${gaps.length} Sandbox nodes have`} KVM, and jr2's Kata ` +
+        "cannot run a pod there (ADR-0085):",
+      ...gaps.map((g) => `  ${g.node}: ${g.why}`),
+      kataFix(kind),
+    ].join("\n"),
+  );
+}
+
+/** The result of one test pod: a gap, or undefined when it passed. */
+export function kataGapOf(
+  node: string,
+  ended: { pod?: ShortPod; stuck?: string } | undefined,
+  nodeKernel: string | undefined,
+): KataGap | undefined {
+  if (ended?.stuck)
+    return { node, why: `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS} cannot start: ${ended.stuck}` };
+  const t = ended?.pod?.status?.containerStatuses?.[0]?.state?.terminated;
+  const m = /jr2\.kata-test kernel=(\S*) seccomp=(\S*)/.exec(t?.message ?? "");
+  if (!m) {
+    return {
+      node,
+      why: `the test pod on the RuntimeClass ${KATA_RUNTIME_CLASS} ended with no result (${t?.reason ?? ended?.pod?.status?.phase ?? "unknown"}): ${(t?.message ?? "").trim().slice(-300)}`,
+    };
+  }
+  if (nodeKernel !== undefined && m[1] === nodeKernel) {
+    return {
+      node,
+      why: `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS} runs on the node's kernel ${m[1]}, not in a VM`,
+    };
+  }
+  if (m[2] !== "2") {
+    return {
+      node,
+      why:
+        `a pod on the RuntimeClass ${KATA_RUNTIME_CLASS} has the seccomp mode ${m[2] || "unknown"}, not 2: the ` +
+        "handler does not apply the pod's seccomp profile in the guest (disable_guest_seccomp = false under " +
+        "[runtime] of its configuration)",
+    };
+  }
+  return undefined;
+}
+
+/** Run the test pod on each node, and return each node that fails it. */
+export async function testKata(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
+  opts: {
+    nodes: readonly NodeObject[];
+    image: string;
+    context?: string;
+    pollMs?: number;
+    now?: () => number;
+  },
+): Promise<{ gaps: KataGap[]; kernels: Map<string, string> }> {
+  const ended = await runShortPods(kube, {
+    ...opts,
+    nodes: opts.nodes.map((n) => n.metadata.name),
+    prefix: KATA_TEST_APP,
+    pod: (name, node) => kataTestPod({ name, node, image: opts.image }),
+  });
+  const gaps: KataGap[] = [];
+  const kernels = new Map<string, string>();
+  for (const node of opts.nodes) {
+    const name = node.metadata.name;
+    const e = ended.get(name);
+    const gap = kataGapOf(
+      name,
+      e,
+      (node.status as { nodeInfo?: { kernelVersion?: string } } | undefined)?.nodeInfo?.kernelVersion,
+    );
+    if (gap) gaps.push(gap);
+    const k = /kernel=(\S+)/.exec(e?.pod?.status?.containerStatuses?.[0]?.state?.terminated?.message ?? "")?.[1];
+    if (k) kernels.set(name, k);
+  }
+  return { gaps, kernels };
+}
+
+// ---- the converge's step -----------------------------------------------------------------------------
+
+/** The Isolation case of the Instance, as this converge found it. */
+export type IsolationCase =
+  | { case: "kata"; runtimeClass: string; nodes: string[]; left: Array<{ node: string; why: string }> }
+  | { case: "node"; nodes: Array<{ node: string; why: string }> };
+
+const isKind = (n: NodeObject): boolean =>
+  ((n.spec as { providerID?: string } | undefined)?.providerID ?? "").startsWith("kind://");
+
+/** The vsock lines of the Kata case: each listener of each Sandbox node with Kata, or why jr2 cannot tell. */
+export function vsockLines(nodes: readonly NodeObject[], reads: ReadonlyMap<string, NodeRead>): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    const name = n.metadata.name;
+    const r = reads.get(name);
+    const listed = (r?.vsock ?? []).map((l) => `${l.port}${l.cid === 0xffffffff ? "" : ` (cid ${l.cid})`}`);
+    const where = `vsock: ${name}:`;
+    if (!r?.vsockOk) {
+      out.push(`${where} unknown — jr2 cannot read the node's vsock listeners (${r?.vsockWhy ?? "no read"})`);
+    } else if (isKind(n)) {
+      out.push(
+        `${where} unknown — a kind node is a container, and jr2 reads only the listeners of its network namespace` +
+          `${listed.length ? ` (port ${listed.join(", ")})` : " (none)"}; a Sandbox there can connect to each vsock ` +
+          "listener of the host's kernel, and `ss -l -A vsock` on the host lists them",
+      );
+    } else if (listed.length > 0) {
+      out.push(
+        `${where} port ${listed.join(", ")} — a Sandbox on this node can connect to each one, and the Fence does not ` +
+          "see vsock (ADR-0085)",
+      );
+    } else out.push(`${where} no listener`);
+  }
+  return out;
+}
+
+/** The line of the case, and of each node that it leaves out. */
+export function caseLines(found: IsolationCase): string[] {
+  if (found.case === "kata") {
+    return [
+      `isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass ${found.runtimeClass}, on the ` +
+        `Sandbox node${found.nodes.length === 1 ? "" : "s"} ${found.nodes.join(", ")}`,
+      ...found.left.map((l) => `  left out: ${l.node} (${l.why})`),
+    ];
+  }
+  return [
+    "warning: isolation: the node's kernel — no Sandbox node has KVM, so each Sandbox is a pod of regular " +
+      "containers that shares the kernel of its node, with no kernel boundary; the Fence still holds (ADR-0085):",
+    ...found.nodes.map((l) => `  ${l.node}: ${l.why}`),
+  ];
+}
+
+/**
+ * The converge's step, after the question and after the operator image is delivered: read each Sandbox node, record
+ * the ones with no KVM, install on the ones with KVM and no Kata, test jr2's Kata on each node that has it, and find
+ * the case. Throws a refusal on an unknown KVM, a failed install, or a node where Kata cannot run.
+ */
+export async function convergeKata(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "logs">,
+  plan: KataPlan,
+  opts: {
+    manifest: KataManifest;
+    /** The Sandbox nodes. */
+    nodes: readonly NodeObject[];
+    image: string;
+    kitRegistry?: string;
+    context?: string;
+    log: (line: string) => void;
+    pollMs?: number;
+    now?: () => number;
+  },
+): Promise<IsolationCase> {
+  const ctx = ctxOf(opts.context);
+  const names = opts.nodes.map((n) => n.metadata.name);
+  const reads = await readNodes(kube, { nodes: names, image: opts.image, ...ctx, ...pollOpts(opts) });
+  const unknown = names.filter((n) => reads.get(n)?.kvm === "unknown");
+  if (unknown.length > 0) {
+    throw new Error(
+      [
+        `kata: jr2 cannot read whether ${unknown.length === 1 ? "a Sandbox node has" : `${unknown.length} Sandbox nodes have`} ` +
+          "KVM, and it never takes a node that it cannot read for a node with no KVM (ADR-0085):",
+        ...unknown.map((n) => `  ${n}: ${reads.get(n)?.kvmWhy ?? "no read"}`),
+        `The read is a short pod in ${OPERATOR_NAMESPACE} on the node's network, with the node's /dev read-only. A ` +
+          `policy of the cluster that refuses such a pod in ${OPERATOR_NAMESPACE} stops it. Then run \`jr2 up\` again.`,
+      ].join("\n"),
+    );
+  }
+  // The record: each Sandbox node with no KVM, by its uid, so that a later converge does not ask for it again.
+  const record: Record<string, RecordEntry> = {};
+  for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
+  for (const n of opts.nodes) {
+    const r = reads.get(n.metadata.name)!;
+    if (r.kvm === "no") {
+      const uid = (n.metadata as { uid?: string }).uid;
+      record[n.metadata.name] = { ...(uid ? { uid } : {}), why: r.kvmWhy ?? "no KVM" };
+    }
+  }
+  if (JSON.stringify(record) !== JSON.stringify(plan.record)) await writeRecord(kube, record, ctx);
+
+  const withKvm = names.filter((n) => reads.get(n)?.kvm === "yes");
+  if (plan.owner !== "foreign") {
+    const upgrade = plan.owner === "jr2" && !plan.current;
+    const targets = withKvm.filter((n) => upgrade || !plan.kataNodes.includes(n));
+    if (targets.length > 0) {
+      // A node that this converge did not ask for (the record named it, and it has KVM now) is not installed on
+      // without the question.
+      const asked = new Set(plan.asks ? [...plan.unread, ...(upgrade ? plan.kataNodes : [])] : []);
+      const unasked = targets.filter((n) => !asked.has(n));
+      if (unasked.length > 0) {
+        throw new Error(
+          `kata: the Sandbox node${unasked.length === 1 ? "" : "s"} ${unasked.join(", ")} ha${unasked.length === 1 ? "s" : "ve"} ` +
+            "KVM now, and no Kata. jr2 asks before it installs Kata on a node: run `jr2 up` again, and it asks.",
+        );
+      }
+      await installKata(kube, {
+        manifest: opts.manifest,
+        nodes: targets,
+        ...(opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {}),
+        ...ctx,
+        log: opts.log,
+        ...pollOpts(opts),
+      });
+    }
+  }
+  // The nodes with Kata now: kata-deploy labels each node where it installed. Read again after an install.
+  const fresh = new Map(
+    (await kube.listJson<NodeObject>({ kind: "node", ...ctx })).map((n) => [n.metadata.name, n] as const),
+  );
+  const kataNodes = opts.nodes
+    .map((n) => fresh.get(n.metadata.name) ?? n)
+    .filter((n) => n.metadata.labels?.[KATA_NODE_LABEL] === "true");
+  const left = opts.nodes
+    .filter((n) => !kataNodes.some((k) => k.metadata.name === n.metadata.name))
+    .map((n) => {
+      const r = reads.get(n.metadata.name)!;
+      return { node: n.metadata.name, why: r.kvm === "no" ? (r.kvmWhy ?? "no KVM") : "no Kata on the node" };
+    });
+  if (kataNodes.length === 0) {
+    const found: IsolationCase = { case: "node", nodes: left };
+    for (const line of caseLines(found)) opts.log(line);
+    return found;
+  }
+  const { gaps } = await testKata(kube, { nodes: kataNodes, image: opts.image, ...ctx, ...pollOpts(opts) });
+  if (gaps.length > 0) throw kataRefusal(gaps, new Set(kataNodes.filter(isKind).map((n) => n.metadata.name)));
+  const found: IsolationCase = {
+    case: "kata",
+    runtimeClass: KATA_RUNTIME_CLASS,
+    nodes: kataNodes.map((n) => n.metadata.name),
+    left,
+  };
+  for (const line of caseLines(found)) opts.log(line);
+  for (const line of vsockLines(kataNodes, reads)) opts.log(line);
+  return found;
+}
+
+/** The live Sandbox pods of a namespace that are not on jr2's RuntimeClass: in the Kata case each one runs on the
+ * node's kernel until it ends (ADR-0085). */
+export async function sandboxesOffKata(
+  kube: Pick<KubeAdmin, "listJson">,
+  opts: { namespace: string; context?: string },
+): Promise<string[]> {
+  const pods = await kube.listJson<{
+    metadata: { name: string; deletionTimestamp?: string };
+    spec?: { runtimeClassName?: string };
+  }>({
+    kind: "pod",
+    selector: "sandbox.jr2.dev/name",
+    namespace: opts.namespace,
+    ...ctxOf(opts.context),
+  });
+  return pods
+    .filter((p) => !p.metadata.deletionTimestamp && p.spec?.runtimeClassName !== KATA_RUNTIME_CLASS)
+    .map((p) => p.metadata.name)
+    .sort();
+}
+
+// ---- jr2 down --all ----------------------------------------------------------------------------------
+
+/**
+ * Remove the Kata that jr2 installed: kata-deploy's cleanup (a Job on each node with kata-deploy's label, which
+ * removes /opt/kata's files, kata-deploy's entry in containerd's configuration and its drop-in, the module files and
+ * the node labels, and restarts containerd), then the objects of the install. A Kata of another owner stays. A step
+ * that fails warns, with what is left and how to remove it.
+ */
+export async function uninstallKata(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "deleteManifest" | "logs">,
+  opts: { kitRegistry?: string; context?: string; log: (line: string) => void; pollMs?: number; now?: () => number },
+): Promise<void> {
+  const ctx = ctxOf(opts.context);
+  const ours = await kube.getJson<RuntimeClassObject>({ kind: "runtimeclass", name: KATA_RUNTIME_CLASS, ...ctx });
+  const config = await kube.getJson<KubeObject>({
+    kind: "configmap",
+    name: "kata-deploy-custom-configs",
+    namespace: KATA_NAMESPACE,
+    ...ctx,
+  });
+  const jr2s = [ours, config].some((o) => o?.metadata.annotations?.[KATA_ANNOTATION] !== undefined);
+  if (!jr2s) return;
+  const m = await kataManifest();
+  const reg = opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {};
+  opts.log("removing the Kata Containers that jr2 installed (kata-deploy's cleanup; containerd restarts on each node)");
+  await kube.deleteObject({
+    kind: "job",
+    name: KATA_CLEANUP_DISPATCHER,
+    namespace: KATA_NAMESPACE,
+    wait: true,
+    ...ctx,
+  });
+  await kube.apply({ manifest: kataObjects(m, "cleanup", reg), ...ctx });
+  const { ended } = await awaitJob(kube, KATA_CLEANUP_DISPATCHER, {
+    ...ctx,
+    waitMs: CLEANUP_WAIT_MS,
+    ...pollOpts(opts),
+  });
+  if (ended !== "Complete") {
+    const failed = await failedNodeJobs(kube, "kata-deploy-cleanup-", ctx);
+    opts.log(
+      `warning: kata-deploy's cleanup ${ended === "Failed" ? "failed" : `did not end in ${CLEANUP_WAIT_MS / 1000} s`}` +
+        `${failed.length ? `: ${failed.join("; ")}` : ""}. jr2 deletes the objects of the install anyway; on a node ` +
+        `that keeps /opt/kata or the label ${KATA_NODE_LABEL}, remove them by hand (${KATA_GUIDE_URL})`,
+    );
+  }
+  await kube.deleteManifest({ manifest: kataObjects(m, "cleanup", reg), ...ctx });
+  await kube.deleteManifest({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: m.install }), ...ctx });
+  opts.log(
+    "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
+      "/opt/kata, /etc/crio and /run/lock, and the modules vhost, vhost_net and vhost_vsock until it restarts",
+  );
+}
+
+/** Each image of the manifest, at its home and re-homed onto `target`, for `jr2 kit push`. */
+export async function kataMirrorRefs(target: string): Promise<Array<{ name: string; source: string; target: string }>> {
+  const m = await kataManifest();
+  return m.images.map((image) => ({
+    name: `kata/${image.repo.split("/").pop()}`,
+    source: kataImageRef(image),
+    target: kataImageRef(image, target),
+  }));
+}

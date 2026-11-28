@@ -27,6 +27,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { custodianRef, KIT_VERSION } from "@jr2/orchestrator/internal";
 import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../build.ts";
+import { kataMirrorRefs } from "../kata-install.ts";
 import { activity, result, type Io } from "../output.ts";
 import { commandNamed, parseCommand, renderCommand } from "../command-table.ts";
 
@@ -43,7 +44,7 @@ const dockerCli: RunDocker = async (args) => {
 };
 
 /** What one image's mirror did — the per-image line, and the machine-readable result's rows. */
-type Mirrored = { image: KitImageName | "custodian"; source: string; target: string; copied: boolean };
+type Mirrored = { image: string; source: string; target: string; copied: boolean };
 
 export async function kit(args: string[], io: Io, docker: RunDocker = dockerCli): Promise<number> {
   const { positionals } = parseCommand("kit push", args);
@@ -78,6 +79,9 @@ export async function kit(args: string[], io: Io, docker: RunDocker = dockerCli)
   // The Custodian's: pinned by digest, and a registry-to-registry copy keeps the digest — so the
   // ref a converge with this `kitRegistry` deploys (`custodianRef`) resolves in the mirror.
   rows.push(await mirror(io, docker, "custodian", custodianRef(), custodianRef(target)));
+  // The images of the kata-deploy manifest that `jr2 up` applies to install Kata (ADR-0085), each pinned by digest:
+  // `kitRegistry` re-homes each by the last part of its name, at the same tag and digest.
+  for (const k of await kataMirrorRefs(target)) rows.push(await mirror(io, docker, k.name, k.source, k.target));
 
   const copied = rows.filter((r) => r.copied).length;
   activity(io, `mirrored ${copied} image(s), ${rows.length - copied} already present`);
@@ -95,13 +99,7 @@ export async function kit(args: string[], io: Io, docker: RunDocker = dockerCli)
  * CURRENT, and re-copying it would buy nothing. That is also why this asks the target before the
  * source: the common repeat run costs one inspect and no transfer at all.
  */
-async function mirror(
-  io: Io,
-  docker: RunDocker,
-  image: KitImageName | "custodian",
-  source: string,
-  target: string,
-): Promise<Mirrored> {
+async function mirror(io: Io, docker: RunDocker, image: string, source: string, target: string): Promise<Mirrored> {
   if (await resolves(docker, target)) {
     activity(io, `${image}: already present — ${target}`);
     return { image, source, target, copied: false };
@@ -132,12 +130,7 @@ async function resolves(docker: RunDocker, ref: string): Promise<boolean> {
  * it points at is the other arm of ADR-0044: `just kit-push`, in the checkout, is what puts images
  * at a published name in the first place; this command only moves what is already there.
  */
-async function requireSource(
-  docker: RunDocker,
-  image: KitImageName | "custodian",
-  source: string,
-  target: string,
-): Promise<void> {
+async function requireSource(docker: RunDocker, image: string, source: string, target: string): Promise<void> {
   if (await resolves(docker, source)) return;
   throw new Error(
     `${image}: ${source} is not there, so nothing can be mirrored to ${target}\n` +

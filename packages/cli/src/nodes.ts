@@ -51,6 +51,17 @@ export function buildNodes(nodes: readonly NodeObject[], placement: SandboxPlace
   );
 }
 
+/** The label that kata-deploy puts on each node where it installed Kata, and that jr2's RuntimeClass selects. */
+export const KATA_NODE_LABEL = "katacontainers.io/kata-runtime";
+
+/**
+ * The Sandbox placement of the Kata case (ADR-0085): the Instance's own predicate, and the node label of jr2's Kata, so
+ * that a pod that is not on jr2's RuntimeClass lands on the nodes that the RuntimeClass selects.
+ */
+export function withKataNodes(placement: SandboxPlacement | undefined): SandboxPlacement {
+  return { ...placement, nodeSelector: { ...placement?.nodeSelector, [KATA_NODE_LABEL]: "true" } };
+}
+
 /** Why `node` is not a Sandbox node under `placement`, or undefined when it is. */
 export function excludedBecause(node: NodeObject, placement: SandboxPlacement | undefined): string | undefined {
   if (node.spec?.unschedulable === true) return "cordoned (spec.unschedulable)";

@@ -82,11 +82,11 @@ the cluster, see [Architecture](architecture.md).
    it writes a list of each part that it will install, and asks in the question of step 6. A Multus that jr2 did not
    install is used as it is: jr2 reads none of its settings and never changes it. Before it applies anything, it refuses
    Cilium with `cni-exclusive: "true"`, and a read that fails. This is the same on each cluster, kind or not. When a
-   Machine has a Sandbox, it also finds the [Isolation case](../reference/glossary.md#isolation-case): it reads which
-   Sandbox nodes have KVM, and whether they have Kata Containers with jr2's handler. When a node with KVM has no such
-   Kata, it lists each part of the Kata install in the same question, and says that the install restarts the container
-   runtime of each such node. It refuses a Kata that jr2 did not install and that has no handler of jr2's, and prints
-   the values that the owner of that Kata adds.
+   Machine has a Sandbox, it also reads from the API which Sandbox nodes have Kata Containers with jr2's handler. When a
+   Sandbox node has no such Kata, and jr2 has not recorded it as a node with no KVM, it lists each part of the Kata
+   install in the same question, and says that the install restarts the container runtime of each such node. It refuses
+   a Kata that jr2 did not install and that has no handler of jr2's, and prints the values that the owner of that Kata
+   adds. It cannot know before the question which nodes have KVM: step 10 reads that.
 8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the two admission
    policies, before any pod of the Instance. Then it checks that the cluster keeps pod-level resources.
 9. It finds the platforms of the nodes, and it decides the address of each image.
@@ -97,14 +97,17 @@ the cluster, see [Architecture](architecture.md).
     each plugin onto a node that has no file of that name. `jr2 up` waits for it on each Sandbox node. A node that the
     pod refuses stops the converge here: the namespace `jr2-system` and the DaemonSet stay, with the plugins that it
     wrote and the table on each node where it loaded, and `jr2 down --all` removes them. Then Multus, when the cluster
-    has none. When each part was there, it prints one line. When a Machine has a Sandbox, it then installs Kata on each
-    Sandbox node that has KVM and no Kata, from the kata-deploy manifest that the CLI ships, with jr2's handler. It
-    prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a warning, each Sandbox
-    shares the kernel of its node. When a Sandbox runs on a kernel of its own, it also names each live Sandbox that
-    still uses the kernel of its node, because it started before Kata was there. It names each node that it leaves out,
-    and why. A node that has KVM where Kata cannot run stops the converge, with the node, the cause and the fix. It also
-    prints each vsock listener that it finds on a Sandbox node, because a Sandbox on a kernel of its own can reach it.
-    When it cannot read the listeners of a node, it prints them as unknown for that node.
+    has none. When each part was there, it prints one line. When a Machine has a Sandbox, it then finds the
+    [Isolation case](../reference/glossary.md#isolation-case). A short pod with no privilege reads each Sandbox node:
+    whether it has KVM, and its vsock listeners. Then `jr2 up` installs Kata on each Sandbox node that has KVM and no
+    Kata, from the kata-deploy manifest that the CLI ships, with jr2's handler, and runs a short pod on jr2's
+    RuntimeClass on each node with jr2's Kata. It records each node with no KVM, so that a later converge does not ask
+    again for it. It prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a
+    warning, each Sandbox shares the kernel of its node. When a Sandbox runs on a kernel of its own, it also names each
+    live Sandbox that still uses the kernel of its node, because it started before Kata was there. It names each node
+    that it leaves out, and why. A node that has KVM where Kata cannot run stops the converge, with the node, the cause
+    and the fix. It also prints each vsock listener that it finds on a Sandbox node, because a Sandbox on a kernel of
+    its own can reach it. When it cannot read the listeners of a node, it prints them as unknown for that node.
 11. It builds the Sandbox Images.
 12. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     Then it reads Multus from the cluster, and checks the admission policies with server-side dry runs, which make

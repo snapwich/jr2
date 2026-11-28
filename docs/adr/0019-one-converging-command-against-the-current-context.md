@@ -95,8 +95,10 @@ loudly narrated, safe to re-run:
   KVM, and on the node's kernel where no Sandbox node has it
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). When a Sandbox node
   with KVM has no Kata with jr2's handler, `up` installs Kata on each such node, with kubectl, from the kata-deploy
-  manifest that the CLI ships, with jr2's handler as a custom runtime of it. It lists each part (the namespace, the
-  dispatcher and the node Jobs, `/opt/kata`, the line and the drop-in in containerd's configuration, the files in
+  manifest that the CLI ships, with jr2's handler as a custom runtime of it. It reads KVM after the question, with a
+  short pod with no privilege on each Sandbox node, so the question lists the install for each Sandbox node with no Kata
+  that jr2 has not recorded as a node with no KVM. It lists each part (in the namespace `kube-system` the dispatcher Job
+  with its objects and the node Jobs, `/opt/kata`, the line and the drop-in in containerd's configuration, the files in
   `/etc/modules-load.d` and the kernel modules that the install loads, an empty `/etc/crio` and `/run/lock` on a node
   that has none, the node labels, the RuntimeClass, the cluster RBAC, and a Role and a RoleBinding in the namespace
   `default`) and says that the install restarts containerd on each such node. It asks under the first-contact

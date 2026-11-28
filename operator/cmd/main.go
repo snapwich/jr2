@@ -27,7 +27,9 @@ import (
 
 	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
 	"github.com/snapwich/jr2/operator/internal/controller"
+	"github.com/snapwich/jr2/operator/internal/nodefacts"
 	"github.com/snapwich/jr2/operator/internal/repocache"
+	"github.com/snapwich/jr2/operator/internal/repoview"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -56,6 +58,14 @@ func main() {
 	// runs one node's agent instead of the manager, with its own flags.
 	if len(os.Args) > 1 && os.Args[1] == "repo-cache" {
 		os.Exit(repocache.Main(os.Args[2:]))
+	}
+	// The cache agent's init container makes the read-only view of the Repo cache on its node (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "repo-view" {
+		os.Exit(repoview.Main(os.Args[2:]))
+	}
+	// `jr2 up` reads each Sandbox node's KVM and vsock listeners with a short pod (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "node-read" {
+		os.Exit(nodefacts.Main(os.Args[2:]))
 	}
 
 	var metricsAddr string

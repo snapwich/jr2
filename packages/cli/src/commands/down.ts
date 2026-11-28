@@ -9,7 +9,12 @@
 // last instance. That is the caller's judgment, except for an Instance that holds a VLAN range of
 // the Fence: its claim is in `jr2-system`, so `--all` refuses while another namespace that is still
 // there holds one. Each Instance that needs the Fence holds a range, so past that refusal no
-// Instance needs what `--all` removes. The plugin files and the kernel module 8021q stay on the nodes.
+// Instance needs what `--all` removes. The plugin files and the kernel module 8021q stay on the nodes. `--all`
+// also removes the Kata Containers that jr2 installed (ADR-0085), by kata-deploy's cleanup; a Kata of another owner
+// stays.
+//
+// Each `jr2 down` removes the read-only view of the Instance's Repo cache from each node first (ADR-0085): the cache
+// agent's DaemonSet, in its removal form, unmounts it, and then the namespace goes.
 //
 // It also sweeps IMAGES — on the host daemon that built them and, on kind, on every node (ADR-0039).
 // Content addressing means ten Dockerfile iterations leave ten full images per store — invisible to
@@ -32,6 +37,8 @@ import { loadConfig } from "@jr2/orchestrator/internal";
 import { pnpmDockerBuild } from "../build.ts";
 import { otherHolders, releaseRanges } from "../fence.ts";
 import { uninstallFence } from "../fence-install.ts";
+import { uninstallKata } from "../kata-install.ts";
+import { removeRepoView } from "../repo-view.ts";
 import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../deploy.ts";
 import { resolveRoot } from "../instance.ts";
 import { kubectlAdmin } from "../kube.ts";
@@ -85,7 +92,10 @@ export async function down(args: string[], io: Io): Promise<number> {
       "jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and " +
       "jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its " +
       "CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has " +
-      "a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so"
+      "a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers " +
+      "that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an " +
+      "empty imports = [] line in its config.toml, the empty folders /opt/kata, /etc/crio and /run/lock, and the " +
+      "loaded vhost modules"
     : "";
   const ok =
     values.yes === true ||
@@ -98,6 +108,9 @@ export async function down(args: string[], io: Io): Promise<number> {
     return 1;
   }
 
+  // The read-only view of the Repo cache on each node goes with the Instance (ADR-0085): the cache agent's
+  // DaemonSet unmounts it, before the namespace takes the DaemonSet.
+  await removeRepoView(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
   activity(io, `deleting namespace "${namespace}" (runs, store, and Sandboxes go with it)`);
   await kube.deleteObject({ kind: "Namespace", name: namespace, ...ctx });
   // After the namespace is gone (the delete waits), so that no pod of it is still on a VLAN of its
@@ -109,6 +122,11 @@ export async function down(args: string[], io: Io): Promise<number> {
   // BEFORE the sweep, not after: while the operator Deployment stands, its pod is a live root and
   // the operator image would survive its own uninstall.
   if (values.all) {
+    await uninstallKata(kube, {
+      ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
+      ...ctx,
+      log: (line) => activity(io, line),
+    });
     await uninstallFence(kube, { ...ctx, log: (line) => activity(io, line) });
     activity(io, "uninstalling the operator (jr2-system)");
     // The image ref doesn't matter for a delete-by-manifest; the object names do.
