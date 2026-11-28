@@ -283,14 +283,18 @@ export function describeKataInstall(plan: KataPlan, m: KataManifest): string[] |
     "  - a Role and a RoleBinding in the namespace default (the dispatcher writes node Events there), and a " +
       "ClusterRole and a ClusterRoleBinding;",
     `  - the RuntimeClass ${KATA_RUNTIME_CLASS}, whose overhead the scheduler adds to each Sandbox, and the node ` +
-      `labels ${KATA_NODE_LABEL}, kata-deploy.katacontainers.io/default and kata-deploy-job-dispatcher/result;`,
+      `labels ${KATA_NODE_LABEL}, kata-deploy.katacontainers.io/default and kata-deploy-job-dispatcher/result, ` +
+      "and the node annotation kata-deploy-job-dispatcher/finished-at;",
     "  - on each such node: /opt/kata, an imports line in containerd's config.toml and a drop-in, files in " +
-      "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, and an empty /etc/crio and " +
-      "/run/lock where the node has none. kata-deploy restarts containerd on each such node.",
+      "/etc/modules-load.d and the kernel modules vhost, vhost_net and vhost_vsock, an empty /etc/crio and " +
+      "/run/lock where the node has none, and the empty lock file /run/lock/kata-deploy.lock. kata-deploy restarts " +
+      `containerd on each such node. Kata's runtime makes the empty folders /run/kata and /run/kata-containers at ` +
+      `the first pod on ${KATA_RUNTIME_CLASS} (the trial pod of this converge).`,
     "  A later jr2 up asks before it changes this Kata. jr2 down --all removes it, and restarts containerd on each " +
-      "such node once more; it leaves an empty imports = [] line in config.toml, the empty folders /opt/kata, " +
-      "/etc/crio and /run/lock, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which the " +
-      "read loads.",
+      "such node once more; it leaves an empty imports = [] line in config.toml, the empty folders /opt/kata and " +
+      "/etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folders /run/kata and " +
+      "/run/kata-containers (in /run, until the node restarts), and the loaded modules vhost, vhost_net and " +
+      "vhost_vsock, and vsock_diag, which the read loads.",
   ];
 }
 
@@ -976,7 +980,13 @@ export async function trialKata(
 /** The Isolation case of the Instance, as this converge found it. */
 export type IsolationCase =
   | { case: "kata"; runtimeClass: string; nodes: string[]; left: Array<{ node: string; why: string }> }
-  | { case: "node"; nodes: Array<{ node: string; why: string }> };
+  | {
+      case: "node";
+      nodes: Array<{ node: string; why: string }>;
+      /** The nodes with jr2's Kata that are not Sandbox nodes now (cordoned, or a taint), and why: the Kata case comes
+       * back at the next converge after one of them is a Sandbox node again. */
+      outside?: Array<{ node: string; why: string }>;
+    };
 
 const isKind = (n: NodeObject): boolean =>
   ((n.spec as { providerID?: string } | undefined)?.providerID ?? "").startsWith("kind://");
@@ -1023,10 +1033,18 @@ export function caseLines(found: IsolationCase): string[] {
       ...found.left.map((l) => `  left out: ${l.node} (${l.why})`),
     ];
   }
+  const outside = found.outside ?? [];
   return [
     "warning: isolation: the node's kernel — no Sandbox node has KVM, so each Sandbox is a pod of regular " +
       "containers that shares the kernel of its node, with no kernel boundary; the Fence still holds (ADR-0085):",
     ...found.nodes.map((l) => `  ${l.node}: ${l.why}`),
+    ...outside.map((l) => `  ${l.node}: has jr2's Kata, and is not a Sandbox node now: ${l.why}`),
+    ...(outside.length > 0
+      ? [
+          `  The Kata case comes back at the next \`jr2 up\` after ${outside.length === 1 ? "this node is" : "one of these nodes is"} ` +
+            "a Sandbox node again.",
+        ]
+      : []),
   ];
 }
 
@@ -1044,6 +1062,9 @@ export async function convergeKata(
     manifest: KataManifest;
     /** The Sandbox nodes. */
     nodes: readonly NodeObject[];
+    /** The other nodes of the cluster, each with the reason that it is not a Sandbox node now. In the node's-kernel
+     * case, the warning names each one that has jr2's Kata. */
+    others?: ReadonlyArray<{ node: NodeObject; why: string }>;
     image: string;
     /** The memory of the largest Size of the Instance's Sandboxes: with the guest's own memory of jr2's handler,
      * the file of one VM in the node's /dev/shm. Unset, the size of /dev/shm is not judged. */
@@ -1146,7 +1167,15 @@ export async function convergeKata(
       return { node: n.metadata.name, why: r.kvm === "no" ? (r.kvmWhy ?? "no KVM") : "no Kata on the node" };
     });
   if (kataNodes.length === 0) {
-    const found: IsolationCase = { case: "node", nodes: left };
+    // A node of jr2's Kata (kata-deploy's label, and a RuntimeClass kata-jr2 in the cluster) that is cordoned or
+    // tainted now: the case follows the Sandbox nodes, so the warning names it and why.
+    const outside =
+      plan.owner === "none"
+        ? []
+        : (opts.others ?? [])
+            .filter((o) => o.node.metadata.labels?.[KATA_NODE_LABEL] === "true")
+            .map((o) => ({ node: o.node.metadata.name, why: o.why }));
+    const found: IsolationCase = { case: "node", nodes: left, ...(outside.length > 0 ? { outside } : {}) };
     for (const line of caseLines(found)) opts.log(line);
     return found;
   }
@@ -1254,8 +1283,9 @@ export async function uninstallKata(
   await kube.deleteManifest({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: m.install }), ...ctx });
   opts.log(
     "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
-      "/opt/kata, /etc/crio and /run/lock, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, which " +
-      "jr2's read of each node loads, until it restarts",
+      "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, and the empty folders /run/kata and " +
+      "/run/kata-containers, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, " +
+      "which jr2's read of each node loads, until it restarts",
   );
 }
 

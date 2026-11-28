@@ -230,9 +230,11 @@ Sandbox node has KVM but no Kata with jr2's handler, `jr2 up` installs Kata 4.3.
 the kata-deploy manifest that the CLI ships. It runs one Job on each such node, once. Before it installs, it lists each
 part: in the namespace `kube-system`, the dispatcher Job with its objects and the node Jobs; `/opt/kata`, a line and a
 drop-in in the configuration of containerd, files in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net`
-and `vhost_vsock` that the install loads, empty folders `/etc/crio` and `/run/lock` on a node that has none, the labels
-that kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the
-namespace `default`. The install restarts containerd on each such node. A later `jr2 up` that finds Kata asks nothing.
+and `vhost_vsock` that the install loads, empty folders `/etc/crio` and `/run/lock` on a node that has none, the empty
+file `/run/lock/kata-deploy.lock`, the labels and the annotation `kata-deploy-job-dispatcher/finished-at` that
+kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the
+namespace `default`. The install restarts containerd on each such node. Kata's runtime makes the empty folders
+`/run/kata` and `/run/kata-containers` at the first pod on `kata-jr2`. A later `jr2 up` that finds Kata asks nothing.
 
 The question comes before `jr2 up` reads the nodes, so it lists the install for each Sandbox node that has no Kata.
 After the question, a short pod in `jr2-system` reads each Sandbox node: whether `/dev/kvm` is the KVM device, the size
@@ -282,9 +284,10 @@ overhead, so the scheduler and a quota count it.
 
 `jr2 down --all` removes the Kata that jr2 installed, with its RuntimeClass and its node labels, and restarts containerd
 on each such node once more. The cleanup of kata-deploy 4.3.1 leaves an empty line `imports = []` in the configuration
-of containerd, the empty folders `/opt/kata`, `/etc/crio` and `/run/lock`, and the modules `vhost`, `vhost_net` and
-`vhost_vsock`, which stay loaded until the node restarts. The module `vsock_diag`, which the read of the node loads,
-also stays loaded until the node restarts.
+of containerd, the empty folders `/opt/kata`, `/etc/crio` and `/run/lock`, the empty file `/run/lock/kata-deploy.lock`,
+and the modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts. The empty folders
+`/run/kata` and `/run/kata-containers` that Kata's runtime made also stay. The module `vsock_diag`, which the read of
+the node loads, also stays loaded until the node restarts.
 
 ### An optional route
 

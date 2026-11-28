@@ -262,6 +262,9 @@ test("the plan: a cluster with no Kata reads each Sandbox node and asks; the que
     "vhost_vsock",
     "/etc/crio",
     "/run/lock",
+    "/run/lock/kata-deploy.lock",
+    "/run/kata and /run/kata-containers",
+    "kata-deploy-job-dispatcher/finished-at",
     "restarts containerd",
     "imports = []",
     "/dev/shm",
@@ -403,6 +406,58 @@ test("the converge: no Sandbox node with KVM is the node's-kernel case, a warnin
   assert.ok(!k.applied.some((a) => a.includes(KATA_TRIAL_APP)), "no trial");
 });
 
+test("the node's-kernel case names each node of jr2's Kata that is not a Sandbox node now, and why", async () => {
+  // b has jr2's Kata and is cordoned, so the one Sandbox node is a, with no KVM.
+  const k = new FakeKata(["a"]);
+  k.classes = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } },
+      handler: KATA_RUNTIME_CLASS,
+    },
+  ];
+  k.reads.a = { kvm: "no", kvmWhy: "/dev/kvm on the node is not a character device", vsockOk: true };
+  const b: NodeObject = {
+    metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } },
+    spec: { unschedulable: true },
+  };
+  const c: NodeObject = { metadata: { name: "c", labels: {} }, spec: { unschedulable: true } };
+  const others = [
+    { node: b, why: "cordoned (spec.unschedulable)" },
+    { node: c, why: "cordoned (spec.unschedulable)" },
+  ];
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    others,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+  });
+  assert.equal(found.case, "node");
+  assert.deepEqual(lines.slice(1), [
+    "  a: /dev/kvm on the node is not a character device",
+    "  b: has jr2's Kata, and is not a Sandbox node now: cordoned (spec.unschedulable)",
+    "  The Kata case comes back at the next `jr2 up` after this node is a Sandbox node again.",
+  ]);
+  // With no RuntimeClass kata-jr2, a label alone names no node of jr2's Kata.
+  const none = new FakeKata(["a"]);
+  none.reads.a = k.reads.a;
+  const bare = await convergeKata(asKube(none), await planKata(asKube(none), { nodes: none.nodes, manifest: m }), {
+    manifest: m,
+    nodes: none.nodes,
+    others: [{ node: c, why: "cordoned (spec.unschedulable)" }],
+    image: "op",
+    log: () => {},
+    ...quiet,
+  });
+  assert.deepEqual(bare, {
+    case: "node",
+    nodes: [{ node: "a", why: "/dev/kvm on the node is not a character device" }],
+  });
+});
+
 test("the converge refuses a node that it cannot read, and never takes it for a node with no KVM", async () => {
   const k = new FakeKata(["a"]);
   k.reads.a = "stuck";
@@ -539,6 +594,8 @@ test("the removal: jr2's Kata goes by kata-deploy's cleanup, then the objects; a
   assert.equal(k.deletedManifests.length, 2);
   assert.ok(k.deletedManifests[1]!.includes(KATA_INSTALL_DISPATCHER));
   assert.match(lines.at(-1)!, /imports = \[\]/);
+  assert.match(lines.at(-1)!, /\/run\/lock with the empty file kata-deploy\.lock/);
+  assert.match(lines.at(-1)!, /\/run\/kata and \/run\/kata-containers/);
   assert.match(lines.at(-1)!, /vhost_vsock, and vsock_diag, which jr2's read of each node loads/);
   const other = new FakeKata(["a"]);
   other.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];

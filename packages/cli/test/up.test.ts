@@ -2488,6 +2488,11 @@ test("a Machine composing a Sandbox converges the cache agent: one root-seated p
     w.err.join(""),
     /repo cache: this converge adds a privileged init container `view` to the DaemonSet myinst\/jr2-repo-cache/,
   );
+  // Only `jr2 down` removes the view; the question says what another delete of the namespace leaves, and the fix.
+  assert.match(
+    w.err.join(""),
+    /Only `jr2 down` removes it: when the namespace is deleted in another way, the mount stays on each node until the node restarts \(to remove it by hand, as root: `umount \/var\/lib\/jr2\/myinst\/view`, then `rmdir \/var\/lib\/jr2\/myinst\/view`\)/,
+  );
   // Which node it writes for, and whose Repos it watches, come off the downward API.
   const env = Object.fromEntries(agent.env.map((e: { name: string }) => [e.name, e]));
   assert.deepEqual(env.NODE_NAME.valueFrom, { fieldRef: { fieldPath: "spec.nodeName" } });

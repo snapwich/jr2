@@ -106,11 +106,13 @@ the cluster, see [Architecture](architecture.md).
     not ask again for it. It prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a
     warning, each Sandbox shares the kernel of its node. When a Sandbox runs on a kernel of its own, it also names each
     live Sandbox that still uses the kernel of its node, because it started before Kata was there. It names each node
-    that it leaves out, and why. A node that has KVM where Kata cannot run stops the converge, with the node, the cause
-    and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM. It also prints the vsock
-    listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel of its own can reach them,
-    and says that the listeners in the network of each pod and container on that node are unknown. When it cannot read
-    the listeners of a node, it prints them as unknown for that node.
+    that it leaves out, and why. When each node with jr2's Kata is cordoned or has a taint that the Sandboxes do not
+    tolerate, the case is the node's kernel, and the warning names each such node and why. The Kata case comes back at
+    the next `jr2 up` after such a node is a Sandbox node again. A node that has KVM where Kata cannot run stops the
+    converge, with the node, the cause and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one
+    VM. It also prints the vsock listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel
+    of its own can reach them, and says that the listeners in the network of each pod and container on that node are
+    unknown. When it cannot read the listeners of a node, it prints them as unknown for that node.
 11. It builds the Sandbox Images.
 12. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     Then it reads Multus from the cluster, and checks the admission policies with server-side dry runs, which make

@@ -2,8 +2,8 @@
 // a Kata guest can remount a read-only hostPath read-write and write the node's folder; a read-only bind mount on the
 // node stops it. So the init container `view` of the cache agent's DaemonSet (`deploy.ts`) makes a read-only bind
 // mount of `/var/lib/jr2/<namespace>/repos` at `/var/lib/jr2/<namespace>/view` on each Sandbox node, and ends. The
-// removal of the Instance removes the view: the removal form of the DaemonSet unmounts it on each node, before the
-// namespace goes.
+// removal of the Instance by `jr2 down` removes the view: the removal form of the DaemonSet unmounts it on each node,
+// before the namespace goes. A namespace deleted in another way takes the DaemonSet and leaves the mount.
 
 import { REPO_CACHE } from "@jr2/orchestrator/internal";
 import { repoViewPath, repoViewRemoval, REPO_VIEW_PREFIX } from "./deploy.ts";
@@ -46,7 +46,9 @@ export function describeRepoView(namespace: string): string[] {
     `repo cache: this converge adds a privileged init container \`view\` to the DaemonSet ${namespace}/${REPO_CACHE} ` +
       `(ADR-0085). On each Sandbox node it makes a read-only bind mount of ${repoViewPath(namespace).replace(/view$/, "repos")} ` +
       `at ${repoViewPath(namespace)}, with the mount propagation Bidirectional, and ends; a Sandbox mounts its ` +
-      "Repo cache from that view. The mount stays on each node until `jr2 down` removes the Instance.",
+      "Repo cache from that view. The mount stays on each node until `jr2 down` removes the Instance. Only `jr2 down` " +
+      "removes it: when the namespace is deleted in another way, the mount stays on each node until the node restarts " +
+      `(to remove it by hand, as root: \`umount ${repoViewPath(namespace)}\`, then \`rmdir ${repoViewPath(namespace)}\`).`,
   ];
 }
 

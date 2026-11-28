@@ -24,7 +24,17 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { setWorldConstructor } from "@cucumber/cucumber";
-import { issueCa, issueLeaf, JR2Client, kubectlKube, type FetchLike, type Pem, type RunStatus } from "@jr2/cli";
+import {
+  issueCa,
+  issueLeaf,
+  JR2Client,
+  kubectlAdmin,
+  kubectlKube,
+  removeRepoView,
+  type FetchLike,
+  type Pem,
+  type RunStatus,
+} from "@jr2/cli";
 import {
   assemblyHash,
   callerTokenDigest,
@@ -499,6 +509,15 @@ export class E2EWorld {
     await this.mcp?.close();
     this.mcp = undefined;
     if (this.namespace) {
+      // The read-only view of the Repo cache is a bind mount on each node, and only the removal form of the cache
+      // agent's DaemonSet unmounts it (ADR-0085): a namespace deleted with the DaemonSet in it leaves the mount on each
+      // node until the node restarts. So the view goes first, as `jr2 down` does it. No DaemonSet: nothing to do.
+      await removeRepoView(kubectlAdmin, {
+        namespace: this.namespace,
+        log: (line) => {
+          if (line.startsWith("warning")) console.error(`${this.namespace}: ${line}`);
+        },
+      }).catch((err: unknown) => console.error(`${this.namespace}: warning: the read-only view: ${String(err)}`));
       await execKubectl(["delete", "namespace", this.namespace, "--ignore-not-found", "--wait=false"]).catch(() => {});
     }
     // @kind's instance folder is the ONE exception: it is a workspace package shared by every

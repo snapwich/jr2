@@ -30,10 +30,12 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   boundary.
 - **In the Kata case, the Sandbox nodes are the nodes where jr2's Kata runs.** In a cluster with nodes that have KVM and
   nodes that do not, the Instance is in the Kata case when at least one Sandbox node has jr2's Kata, and its Sandboxes
-  land only on such nodes. `jr2 up` names each node that it leaves out, and why. jr2's RuntimeClass carries the
-  `nodeSelector` that kata-deploy sets on each node where it installs (`katacontainers.io/kata-runtime`), so the
-  scheduler keeps a Sandbox off a node with no Kata, and jr2 writes no node label of its own
-  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)).
+  land only on such nodes. `jr2 up` names each node that it leaves out, and why. A node of jr2's Kata that is cordoned
+  or tainted is not a Sandbox node: when it is the only one, the case is the node's kernel, and the warning of that case
+  names it with the cordon or the taint, and says that the Kata case comes back at the next converge after the node is a
+  Sandbox node again. jr2's RuntimeClass carries the `nodeSelector` that kata-deploy sets on each node where it installs
+  (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata, and jr2 writes no node
+  label of its own ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)).
 - **A node that has KVM and cannot run jr2's Kata is a refusal.** `jr2 up` refuses to converge, and names the node, the
   cause and the fix. At each converge, before it applies the Instance's pods, it runs a short pod on jr2's RuntimeClass
   on each node with jr2's Kata, with no privilege: the pod must start, run on a kernel other than the node's, and have
@@ -100,11 +102,15 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   each Sandbox node until the Instance is removed. A Sandbox mounts its Repo's leaf from the view, with the hostPath
   type `Directory`: on a read-only view the kubelet cannot make a leaf, so the cache agent makes the leaf in the
   writable folder as soon as it sees a pod on its node that names the key, and the pod's mount waits for it and fails
-  closed. The removal of the Instance removes the view: before the namespace goes, the cache agent's DaemonSet gets a
-  removal form, with no node label, that unmounts the view on each node where it is, also on a node that left the
-  Sandbox nodes. The removal form lands on each node that the Instance's tolerations admit, and on a node where the
-  Instance never ran it leaves the empty folder `/var/lib/jr2/<namespace>` (its hostPath is `DirectoryOrCreate`): jr2
-  does not record the nodes where a view was made, and a removal that missed one would leave a mount. This holds in each
+  closed. The removal of the Instance by `jr2 down` removes the view: before the namespace goes, the cache agent's
+  DaemonSet gets a removal form, with no node label, that unmounts the view on each node where it is, also on a node
+  that left the Sandbox nodes. The removal form lands on each node that the Instance's tolerations admit, and on a node
+  where the Instance never ran it leaves the empty folder `/var/lib/jr2/<namespace>` (its hostPath is
+  `DirectoryOrCreate`): jr2 does not record the nodes where a view was made, and a removal that missed one would leave a
+  mount. Only `jr2 down` removes the view. A namespace deleted in another way (`kubectl delete namespace`) takes the
+  DaemonSet with it, and the read-only bind mount stays on each node until the node restarts; then no command of jr2's
+  can find it. As root on the node, `umount /var/lib/jr2/<namespace>/view`, then `rmdir` it, removes it. The e2e tiers,
+  which delete the namespace of each scenario, remove the view first with the same removal form. This holds in each
   Isolation case, so the cache has one shape.
 - **`jr2 up` installs Kata itself, after it asks.** At a converge of an Instance whose Machines have a Workspace, when a
   Sandbox node with KVM has no Kata with jr2's handler, `jr2 up` applies the kata-deploy 4.3.1 chart, which jr2 renders
@@ -115,15 +121,17 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   lists each part under the first-contact confirmation: in the namespace `kube-system`, the dispatcher Job and its
   objects, and the node Jobs; `/opt/kata`, the `imports` line and the drop-in in containerd's configuration, the files
   in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that the install loads, an
-  empty `/etc/crio` and an empty `/run/lock` on a node that has none, the node labels, the RuntimeClass, the cluster
-  RBAC, and a Role and a RoleBinding in the namespace `default` (the dispatcher writes node Events there), and that
-  kata-deploy restarts containerd on each node where it installs. A converge that finds each part asks nothing, restarts
-  nothing and writes one line. A node with kata-deploy's label of jr2's Kata, whose status lists the runtime handlers of
-  its container runtime and not `kata-jr2`, has lost kata-deploy's `imports` line (a new run of the node's provisioning
-  wrote containerd's configuration again): the converge lists the install again for that node in its question, and
-  installs there again. The dispatcher Job is the claim of an install between converges that run at once: a converge
-  deletes only the finished dispatcher that it read, on the condition of its uid and version, and creates its own, so
-  that a second converge waits for the first and does not install on a node again.
+  empty `/etc/crio` and an empty `/run/lock` on a node that has none, the empty lock file `/run/lock/kata-deploy.lock`,
+  the empty folders `/run/kata` and `/run/kata-containers` that Kata's runtime makes at the first pod on jr2's
+  RuntimeClass (the trial pod), the node labels, the node annotation `kata-deploy-job-dispatcher/finished-at`, the
+  RuntimeClass, the cluster RBAC, and a Role and a RoleBinding in the namespace `default` (the dispatcher writes node
+  Events there), and that kata-deploy restarts containerd on each node where it installs. A converge that finds each
+  part asks nothing, restarts nothing and writes one line. A node with kata-deploy's label of jr2's Kata, whose status
+  lists the runtime handlers of its container runtime and not `kata-jr2`, has lost kata-deploy's `imports` line (a new
+  run of the node's provisioning wrote containerd's configuration again): the converge lists the install again for that
+  node in its question, and installs there again. The dispatcher Job is the claim of an install between converges that
+  run at once: a converge deletes only the finished dispatcher that it read, on the condition of its uid and version,
+  and creates its own, so that a second converge waits for the first and does not install on a node again.
 - **`jr2 up` reads a node with a short pod that has no privilege.** At each converge, after the question, `jr2 up` runs
   one pod of the operator image on each Sandbox node, in `jr2-system`, on the node's network, with the node's `/dev`
   read-only (and each mount under it, where the container runtime can make a recursive read-only mount). It reads
@@ -159,13 +167,14 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   node's kernel needs root on the node.
 - **`jr2 down --all` removes what jr2 installed.** It applies kata-deploy's cleanup, waits for it, and deletes the
   objects of the manifest: the files in `/opt/kata`, kata-deploy's entry in containerd's configuration and its drop-in,
-  the module files, the node labels, the RuntimeClass and the RBAC go, and containerd restarts once more on each such
-  node. The cleanup of kata-deploy 4.3.1 leaves these things on each such node: an empty `imports = []` line in
-  containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the modules `vhost`,
-  `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, and the empty `/etc/crio` and `/run/lock`
-  that the install made where they were absent (on kind, `/run` is a tmpfs, so `/run/lock` goes when the node restarts).
-  The module `vsock_diag`, which the read loads, also stays loaded until the node restarts. A Kata of another owner
-  stays as it is.
+  the module files, the node labels and the node annotation, the RuntimeClass and the RBAC go, and containerd restarts
+  once more on each such node. The cleanup of kata-deploy 4.3.1 leaves these things on each such node: an empty
+  `imports = []` line in containerd's `config.toml` (an empty list imports nothing), the empty folder `/opt/kata`, the
+  modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts, the empty `/etc/crio` and
+  `/run/lock` that the install made where they were absent, and the empty lock file `/run/lock/kata-deploy.lock` that
+  the install wrote. The empty folders `/run/kata` and `/run/kata-containers` that Kata's runtime made also stay. On
+  kind, `/run` is a tmpfs, so the parts in `/run` go when the node restarts. The module `vsock_diag`, which the read
+  loads, also stays loaded until the node restarts. A Kata of another owner stays as it is.
 
 ## Considered options
 

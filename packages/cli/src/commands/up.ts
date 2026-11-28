@@ -451,7 +451,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   const fenced = carried.composesSandbox || carried.instanceHarness !== undefined;
   const allNodes =
     config.platforms === undefined || fenced ? await kube.listJson<NodeObject>({ kind: "node", ...ctx }) : [];
-  const fenceNodes = sandboxNodes(allNodes, config.sandbox).nodes;
+  const fenceRead = sandboxNodes(allNodes, config.sandbox);
+  const fenceNodes = fenceRead.nodes;
   const fencePlan = fenced ? await planFenceInstall(kube, { nodes: fenceNodes, ...ctx }) : undefined;
   for (const note of fencePlan?.notes ?? []) activity(io, note);
   // The first time a converge installs something on the cluster, it lists what, and asks in the
@@ -759,6 +760,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     isolation = await convergeKata(kube, kataPlan, {
       manifest: kata!,
       nodes: fenceNodes,
+      others: fenceRead.excluded.flatMap((e) => {
+        const node = allNodes.find((n) => n.metadata.name === e.name);
+        return node ? [{ node, why: e.reason }] : [];
+      }),
       image: operatorImage!,
       ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
       ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
