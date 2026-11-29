@@ -4804,9 +4804,9 @@ Then("the Worktree load is reported", function (this: E2EWorld) {
   assert.ok(this.worktreeLoad);
 });
 
-// A fetch reads the node cache's `config`; on Kata the guest reads it over virtio-fs, where a file that the node
-// replaces by rename gives the reader ESTALE. The cache agent replaces no file whose content stays (ADR-0085), so
-// no fetch fails, in either Isolation case.
+// A fetch opens the node cache's `config` and `packed-refs`; on Kata the guest reads them over virtio-fs, where a
+// file that the node replaces by rename gives the reader ESTALE. The cache agent replaces neither file unless its
+// content must change (ADR-0085), so no fetch fails, in either Isolation case.
 Then("no fetch of the Worktree load failed", function (this: E2EWorld) {
   const load = this.worktreeLoad as { output?: { output?: { outcome?: string; tail?: string } } } | undefined;
   const command = load?.output?.output;

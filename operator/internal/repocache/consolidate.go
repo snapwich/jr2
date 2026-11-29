@@ -35,11 +35,18 @@ const (
 // (ADR-0004). `-k` is the invariant spelled as a flag: every unreachable
 // object goes into the new pack, so a force-pushed branch's commits stay for
 // the clone that borrows them. The rule for anyone who edits this list: no
-// `--prune`, no `gc`, and the gcPins stay.
+// `--prune`, no `gc`, the gcPins stay, and no command that replaces a file
+// that `git upload-pack` opens by name and dies on when the open fails. The
+// consolidation runs while the Sandboxes of the node fetch from the cache, and
+// a Kata guest that opens such a file during its rename gets ESTALE
+// (ADR-0085). So no `git pack-refs`: it renames a new `packed-refs` over the
+// old one, and git dies on "couldn't read ./packed-refs: Stale file handle".
+// The refs that a fetch moves stay loose, which a guest reads with no failure.
+// The repack's `-d` stays, because it is what folds the packs: a fetch in a
+// guest at that moment can fail, loudly, at the rate that ADR-0085 measured.
 var consolidation = [][]string{
 	{"repack", "-a", "-d", "-k"},
 	{"commit-graph", "write", "--reachable"},
-	{"pack-refs", "--all"},
 }
 
 // consolidate folds a cache's objects into one pack once its loose objects or

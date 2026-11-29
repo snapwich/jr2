@@ -47,10 +47,16 @@ Enforcement, by side:
   that is only ever fetched accumulates a pack per fetch until every object lookup in every borrowing clone opens
   thousands of packs. So the agent consolidates on its interval, once loose objects or packs pass a count:
   `git repack -a -d -k` (one pack holding EVERY object, unreachable ones included — `-k` is the invariant, spelled as a
-  flag: a force-pushed branch's commits stay for the clone that borrows them), `git commit-graph write` and
-  `git pack-refs --all`. Git is built for readers under a repack — an open pack stays readable after its unlink, and a
-  missed object re-scans the pack list — so a borrowing clone never sees an absent object. The rule for anyone who edits
-  that command: no `--prune`, no `gc`, and `gc.pruneExpire=never` stays.
+  flag: a force-pushed branch's commits stay for the clone that borrows them) and `git commit-graph write`. Git is built
+  for readers under a repack — an open pack stays readable after its unlink, a missed object re-scans the pack list, and
+  a commit-graph that git cannot open is skipped — so on the node's kernel a borrowing clone never sees an absent
+  object. In a Kata guest, a fetch from the cache during the repack can fail, loudly, at a measured rate, and no object
+  is lost ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The agent
+  does not pack the refs. The consolidation runs while the Sandboxes of the node fetch from the cache, `git pack-refs`
+  replaces `packed-refs` by a rename, and a fetch in a Kata guest that opens that file during the rename dies
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The refs that a fetch
+  moves stay loose files. The rule for anyone who edits that command: no `--prune`, no `gc`, `gc.pruneExpire=never`
+  stays, and no step replaces a file that `git upload-pack` opens by name.
 - **Eviction is deletion of the whole checkout**, never of objects inside one, and only once no pod on the node mounts
   it (ADR-0051). A live clone never loses what it borrows.
 

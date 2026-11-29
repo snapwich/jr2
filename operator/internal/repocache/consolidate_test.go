@@ -118,6 +118,20 @@ func TestConsolidationFoldsEveryPackIntoOneAndDeletesNoObject(t *testing.T) {
 		t.Fatalf("setup: expected at least %d packs, got %d", consolidatePacks, packs)
 	}
 	before := allObjects(t, cache)
+	if _, err := os.Stat(filepath.Join(cache, "refs", "heads", "doomed")); err != nil {
+		t.Fatalf("setup: the fetch that moved doomed must leave it a loose ref, which a pack of the refs would take: %v", err)
+	}
+	// Held open, so that the file system cannot give its inode to a new file:
+	// a later stat by name that is the same file proves no rename.
+	packedRefs, err := os.Open(filepath.Join(cache, "packed-refs"))
+	if err != nil {
+		t.Fatalf("setup: the clone must write packed-refs: %v", err)
+	}
+	defer packedRefs.Close()
+	held, err := packedRefs.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	a.consolidate(ctx, key, cache)
 
@@ -139,8 +153,25 @@ func TestConsolidationFoldsEveryPackIntoOneAndDeletesNoObject(t *testing.T) {
 			t.Errorf("%s must stay %q after consolidation, got %q", kv[0], kv[1], got)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(cache, "packed-refs")); err != nil {
-		t.Errorf("refs should be packed: %v", err)
+	// ADR-0085: a Sandbox's `git upload-pack` opens packed-refs by name while
+	// the consolidation runs, and in a Kata guest an open during a rename
+	// gives ESTALE, which kills the fetch.
+	now, err := os.Stat(filepath.Join(cache, "packed-refs"))
+	if err != nil {
+		t.Fatalf("packed-refs must stay: %v", err)
+	}
+	if !os.SameFile(held, now) {
+		t.Error("the consolidation replaced packed-refs; a fetch in a Kata guest that opens it during the rename dies")
+	}
+}
+
+func TestTheConsolidationListReplacesNoPackedRefs(t *testing.T) {
+	// ADR-0085: no step of the consolidation may rewrite packed-refs, which
+	// each fetch from the cache opens by name.
+	for _, c := range consolidation {
+		if slices.Contains([]string{"pack-refs", "gc", "maintenance"}, c[0]) {
+			t.Fatalf("consolidation step %v rewrites packed-refs", c)
+		}
 	}
 }
 

@@ -21,8 +21,10 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
   Git runs the program and bridges stdio, so the program owes no remote-helper protocol: it asks for a fetch, waits for
   the landing, then execs `git upload-pack /repos/<key>` and gets out of the way. Git speaks its ordinary protocol and
   prints its ordinary output; refs update once, at the end. What the caller sees is a fetch on a slow handshake, never
-  an early return and never a partial state. `git upload-pack` reads the cache's `config`, and on Kata the guest reads
-  it over virtio-fs, so the cache agent replaces no file of a cache whose content stays
+  an early return and never a partial state. `git upload-pack` opens the cache's `config` and `packed-refs` by name, and
+  on Kata the guest reads them over virtio-fs, where an open during a rename on the node fails. So the cache agent
+  replaces neither file unless its content must change: a pin that drifted, or a Repo whose url changed. In that rare
+  case, and while the agent repacks the cache, a fetch in a guest can fail. The failure is loud, never a partial state
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). `git fetch`,
   `git pull`, `git ls-remote origin`, and `git fetch --dry-run` all pass through it, so every fetch inside a pod is a
   fetch of the remote's now. `git archive --remote=origin` is the one other read git asks a remote for, and the program

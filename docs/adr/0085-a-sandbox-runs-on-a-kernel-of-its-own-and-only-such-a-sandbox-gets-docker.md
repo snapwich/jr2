@@ -127,19 +127,41 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   can find it. As root on the node, `umount /var/lib/jr2/<namespace>/view`, then `rmdir` it, removes it. The e2e tiers,
   which delete the namespace of each scenario, remove the view first with the same removal form. This holds in each
   Isolation case, so the cache has one shape.
-- **The cache agent replaces no file of a cache whose content stays.** A Kata guest reads the Repo cache over virtio-fs.
-  A file that the node replaces by a rename can give a reader in the guest `ESTALE` (`Stale file handle`) when the
-  reader opens the name during the rename. A regular container reads the same folder through a bind mount on the node's
-  kernel, where a rename leaves no such window. Each fetch in a Sandbox reads the cache's `config`
-  ([ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)), and `git config`
-  replaces that file by a lock file and a rename also when the value does not change. When the agent wrote its pins and
-  its remote at each reconcile, 3 of 2,787 fetches of the Worktree load failed on Kata ("unknown error occurred while
-  reading the configuration files"), and 0 of 5,005 as regular containers; scratch pods that rewrote a `config` on the
-  node gave 133 failed reads of 1,361 in a guest, and 0 of 64,640 in a regular container. So the agent reads each key
-  first and writes it only when its value differs, and the Worktree load asserts that no fetch fails. A loose ref that a
-  fetch of the node moves by rename gave no failed read and no old value in the guest (0 of 484 and 0 of 400 reads in
-  scratch pods). After the change, in four runs in a row of the Worktree load on Kata, 0 of 1,335 fetches failed, and no
-  `config` of a cache on the node changed its inode while the load ran.
+- **The cache agent replaces no file that a fetch in a Sandbox opens by name, unless its content must change.** A Kata
+  guest reads the Repo cache over virtio-fs. A file that the node replaces by a rename can give a reader in the guest
+  `ESTALE` (`Stale file handle`) when the reader opens the name during the rename. A regular container reads the same
+  folder through a bind mount on the node's kernel, where a rename leaves no such window. Each fetch in a Sandbox runs
+  `git upload-pack` on the cache
+  ([ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)), which opens two such
+  files by name and dies when the open fails:
+  - `config`. `git config` replaces it by a lock file and a rename also when the value does not change. When the agent
+    wrote its pins and its remote at each reconcile, 3 of 2,787 fetches of the Worktree load failed on Kata ("unknown
+    error occurred while reading the configuration files"), and 0 of 5,005 as regular containers; scratch pods that
+    rewrote a `config` on the node gave 133 failed reads of 1,361 in a guest, and 0 of 64,640 in a regular container. So
+    the agent reads each key first and writes it only when its value differs.
+  - `packed-refs`. `git pack-refs` replaces it by a rename, and the agent's consolidation ran it while the Sandboxes of
+    the node fetch (ADR-0004). Scratch pods in which a regular container moved a ref and ran `git pack-refs --all` in a
+    loop gave "couldn't read ./packed-refs: Stale file handle" in 30 of 512 and 32 of 372 reads in a guest, and in 0 of
+    18,225 and 0 of 13,727 in a regular container; no read in the guest lacked a ref and exited 0. At one rename a
+    second, 0 of 551 reads failed in the guest. So the consolidation does not pack the refs, and a unit test holds
+    `packed-refs` open through a consolidation and asserts that the name still gives the same file. A fetch of the node
+    does not replace `packed-refs`: it writes each ref that it moves as a loose file, and a loose ref that the node
+    moves by rename gave no failed read and no old value in the guest (0 of 484 and 0 of 400 reads in scratch pods).
+  - What stays: two writes of `config` whose content must change, a pin that drifted and the remote's url when the
+    Repo's url changed. Each is rare, and a fetch in a guest that opens `config` during that rename fails loudly. The
+    Worktree load asserts that no fetch fails. After the change of `config`, in four runs in a row of the Worktree load
+    on Kata, 0 of 1,335 fetches failed, and each cache's `config` was last written about 2 s after the cache was made,
+    while the agent fetched into it for about 100 s more. The load runs no consolidation, so the unit test, not the
+    load, holds the case of `packed-refs`.
+  - What also stays: the repack of the consolidation. `git repack -a -d -k` deletes the old packs and the loose objects
+    that the new pack holds, and a fetch in a guest that runs at that moment can fail to find an object
+    (`upload-pack: not our ref`) or a pack (`git-pack-objects died with error`). With a ref moved and the consolidation
+    run in a loop, about 37 times a second, 5 of 408 fetches in guests failed in three runs of scratch pods, and 0 of
+    5,777 in a regular container; with the ref unchanged and the repack in a loop, 0 of 1,141 in guests. The agent
+    consolidates a cache only when its packs or loose objects pass a count (ADR-0004), not on each fetch, so the rate of
+    a real cache is far lower. No object is lost: the next fetch finds it. A retry by jr2 cannot hide the failure: with
+    protocol v2, which the cache pins, `git upload-pack` has written to the connection before the error, so
+    `jr2-upload-pack` cannot run it again after its `exec`.
 - **`jr2 up` installs Kata itself, after it asks.** At a converge of an Instance whose Machines have a Workspace, when a
   Sandbox node with KVM has no Kata with jr2's handler, `jr2 up` applies the kata-deploy 4.3.1 chart, which jr2 renders
   at its build into a manifest that the CLI ships, as it ships Multus, with kubectl alone. It uses kata-deploy's job
