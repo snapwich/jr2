@@ -35,7 +35,7 @@ type Guest struct {
 
 // seccompMode reads the `Seccomp:` line of /proc/self/status.
 func seccompMode(status string) string {
-	for _, line := range strings.Split(status, "\n") {
+	for line := range strings.SplitSeq(status, "\n") {
 		if v, ok := strings.CutPrefix(line, "Seccomp:"); ok {
 			return strings.TrimSpace(v)
 		}
@@ -46,7 +46,7 @@ func seccompMode(status string) string {
 // mountOf reads /proc/self/mountinfo for the mount on `path`: its file system type and its source.
 // The last mount on a path is the one that the path shows.
 func mountOf(mountinfo, path string) (fsType, source string) {
-	for _, line := range strings.Split(mountinfo, "\n") {
+	for line := range strings.SplitSeq(mountinfo, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 10 || unescapeMount(fields[4]) != path {
 			continue

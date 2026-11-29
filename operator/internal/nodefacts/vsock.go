@@ -7,9 +7,10 @@ SPDX-License-Identifier: MIT
 package nodefacts
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
-	"sort"
+	"slices"
 )
 
 // The sock_diag request and answer for AF_VSOCK (linux/vm_sockets_diag.h, linux/sock_diag.h, linux/netlink.h).
@@ -91,10 +92,7 @@ func parseDump(buf []byte) ([]Listener, bool, error) {
 			}
 		}
 		// Each message is aligned to 4 bytes.
-		next := (n + 3) &^ 3
-		if next > len(buf) {
-			next = len(buf)
-		}
+		next := min((n+3)&^3, len(buf))
 		buf = buf[next:]
 	}
 	return out, false, nil
@@ -102,11 +100,11 @@ func parseDump(buf []byte) ([]Listener, bool, error) {
 
 // sortListeners orders the listeners by port, then CID, with no two the same.
 func sortListeners(ls []Listener) []Listener {
-	sort.Slice(ls, func(i, j int) bool {
-		if ls[i].Port != ls[j].Port {
-			return ls[i].Port < ls[j].Port
+	slices.SortFunc(ls, func(a, b Listener) int {
+		if c := cmp.Compare(a.Port, b.Port); c != 0 {
+			return c
 		}
-		return ls[i].CID < ls[j].CID
+		return cmp.Compare(a.CID, b.CID)
 	})
 	out := ls[:0]
 	for i, l := range ls {

@@ -127,7 +127,7 @@ func TestConsolidationFoldsEveryPackIntoOneAndDeletesNoObject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("setup: the clone must write packed-refs: %v", err)
 	}
-	defer packedRefs.Close()
+	defer func() { _ = packedRefs.Close() }()
 	held, err := packedRefs.Stat()
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ package repoview
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,9 +43,9 @@ func (f *fake) ops() ops {
 			if f.failRO {
 				return errors.New("EPERM")
 			}
-			for i := len(f.lines) - 1; i >= 0; i-- {
-				if strings.Contains(f.lines[i], " "+target+" ") {
-					f.lines[i] = strings.Replace(f.lines[i], " rw,relatime", " ro,nosuid,nodev,relatime", 1)
+			for i, v := range slices.Backward(f.lines) {
+				if strings.Contains(v, " "+target+" ") {
+					f.lines[i] = strings.Replace(v, " rw,relatime", " ro,nosuid,nodev,relatime", 1)
 					return nil
 				}
 			}
@@ -52,8 +53,8 @@ func (f *fake) ops() ops {
 		},
 		unmount: func(target string) error {
 			f.calls = append(f.calls, "umount "+target)
-			for i := len(f.lines) - 1; i >= 0; i-- {
-				if strings.Contains(f.lines[i], " "+target+" ") {
+			for i, v := range slices.Backward(f.lines) {
+				if strings.Contains(v, " "+target+" ") {
 					f.lines = append(f.lines[:i], f.lines[i+1:]...)
 					return nil
 				}

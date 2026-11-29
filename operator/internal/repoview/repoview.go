@@ -42,7 +42,7 @@ const Prefix = "jr2.repo-view "
 // read-only. A path that has two mounts on top of each other gives the state of the last, which is the one that the
 // path shows.
 func mountAt(mountinfo, path string) (mounted, readOnly bool, count int) {
-	for _, line := range strings.Split(mountinfo, "\n") {
+	for line := range strings.SplitSeq(mountinfo, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 6 || unescape(fields[4]) != path {
 			continue
@@ -50,7 +50,7 @@ func mountAt(mountinfo, path string) (mounted, readOnly bool, count int) {
 		mounted = true
 		count++
 		readOnly = false
-		for _, opt := range strings.Split(fields[5], ",") {
+		for opt := range strings.SplitSeq(fields[5], ",") {
 			if opt == "ro" {
 				readOnly = true
 			}
@@ -144,7 +144,7 @@ func checkReadOnly(o ops, view string) error {
 // removeMounts unmounts each mount on `path`, the last first, and says whether there was one.
 func removeMounts(o ops, path string) (bool, error) {
 	removed := false
-	for i := 0; i < 16; i++ {
+	for range 16 {
 		err := o.unmount(path)
 		if errors.Is(err, errNotMounted) {
 			return removed, nil
