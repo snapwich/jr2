@@ -158,6 +158,7 @@ jobs:
       # allocates 4 and kube-system holds one, so four at once leave every Sandbox Pending on
       # `Insufficient cpu` (v0.4.0's run: 16 of 47 failed that way). The recipe has the arithmetic.
       # The shard is cucumber's: every fourth scenario, so the four shards run each scenario once.
+      # The recipe runs the `@docker` scenarios after the others, in the first shard only (it says why).
       - name: "@kind tier"
         run: just e2e-kind 2 ${{ matrix.shard }}/4
 

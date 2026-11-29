@@ -153,9 +153,17 @@ e2e-kind-nokvm-down:
 # own `--shard`. The release job runs the tier as four shards on four runners, each with its own
 # cluster, because two workers on one runner took 37 minutes (v0.5.0). The n shards together run
 # every scenario once.
+#
+# The tier converges two Instances: the kind instance, and the `@docker` scenarios' Instance with Docker access
+# (features/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
+# converge at once take each other's images between a `kind load` and the image map (ADR-0039). So the `@docker`
+# scenarios run in a second run (the `kind-docker` profile) after the first ends, and the recipe fails when either run
+# fails. A shard of that run with no scenario makes cucumber's parallel coordinator wait forever (see
+# `e2e-kind-warm`), so the second run is not sharded: the first shard runs all of it, and the n shards together still
+# run every scenario once.
 e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; just _isolation {{ cluster }}; exit $rc
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; exit $rc
 
 # Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
 # KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata.

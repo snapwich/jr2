@@ -12,6 +12,7 @@
     "test:unit": "node --test --test-global-setup=../scripts/test-tmpdir.ts lib/*.test.ts",
     "test:e2e": "cucumber-js",
     "test:e2e:kind": "cucumber-js --profile kind",
+    "test:e2e:kind-docker": "cucumber-js --profile kind-docker",
     "test:e2e:kind-nokvm": "cucumber-js --profile kind-nokvm",
     "test:e2e:dist": "cucumber-js --profile dist",
     "test:e2e:model": "cucumber-js --profile model",

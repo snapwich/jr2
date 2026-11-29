@@ -811,8 +811,9 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    *   reach it at `DOCKER_HOST=tcp://127.0.0.1:2375`, which is in their env. The Sandbox Image
    *   brings the `docker` CLI: jr2 adds none, and the Sandbox does not start without it. The
    *   daemon mounts `/work` and each `/repos/<key>` at the same paths, so `-v /work/...:/...` names
-   *   the same files. A file that a container of the daemon writes on `/work` belongs to the
-   *   work group, so the Agent can change it. A container that runs git on a Worktree also needs
+   *   the same files. A file that a container of the daemon writes in a repo tree on `/work`
+   *   belongs to the work group and is group-writable, so the Agent can change it; elsewhere it
+   *   has the mode that the container gives it. A container that runs git on a Worktree also needs
    *   `-v /repos:/repos:ro`. An image pull goes through the Egress list: list each name of the
    *   registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io` and
    *   `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
