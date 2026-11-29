@@ -54,10 +54,17 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   below its limit. jr2 tells the Agent that kill with its cause (ADR-0061). A split keeps the User Container's programs
   inside a limit of their own; an author need not give one. The Sandbox Effector, in a pod that has one
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), has no split and no limit of its own
-  and shares the pod budget the same way. The Harness container gets the rest as its own limit, so an OOM stays per
-  container where it can. Pod-level resources (KEP-2837) hold the whole-pod ceiling. A server with the PodLevelResources
-  gate off drops them without a word, so `jr2 up` dry-runs a pod that states them and refuses the cluster when they are
-  gone. `jr2 up` refuses a split that leaves the Harness below its floor (256Mi) and names the line.
+  and shares the pod budget the same way. In a Sandbox with Docker access the Docker daemon has a container of its own
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and each container
+  that the daemon starts runs in its cgroup. It takes its split if the Machine states one,
+  `docker: { access, resources }` in the shape of the User Container's, and otherwise shares the pod budget with no
+  limit of its own, as a User Container with no split does, and jr2 sets no default split. In rootless mode
+  `docker run --memory` and the other resource flags of Docker do nothing, because the rootless daemon has no cgroup
+  driver in the guest; in rootful mode they hold. The Harness container gets the rest as its own limit, so an OOM stays
+  per container where it can. Pod-level resources (KEP-2837) hold the whole-pod ceiling. A server with the
+  PodLevelResources gate off drops them without a word, so `jr2 up` dry-runs a pod that states them and refuses the
+  cluster when they are gone. `jr2 up` refuses a split that leaves the Harness below its floor (256Mi) and names the
+  line.
 - **Kit numbers.** Default Size: memory 2Gi, cpu 1. Node gives each process a V8 heap of about 55% of its container
   limit, and hono's `tsc` aborted with a heap error below about 1.1Gi, so 1Gi fails a common task. 2Gi covers `tsc` +
   vitest, `cargo build` and Playwright at 2 workers; Playwright at 4 workers and large monorepos state a Size. No

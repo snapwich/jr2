@@ -57,8 +57,10 @@ definition can state.
   `/work`, the clone's config and objects, one uid and one Landlock domain
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). Each one can write in each
   Worktree, make its own Worktrees and branches, and run its own programs and workflows. jr2 separates their identities
-  (the control credential, ADR-0076), not their files. The `workspace` value, the review Worktree, the cut's rules
-  (ADR-0075) and the rules for the project context
+  (the control credential, ADR-0076), not their files. It does so with no Docker access and with rootless Docker access;
+  with rootful Docker access, which only an author asks for by name, it does not promise it
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The `workspace`
+  value, the review Worktree, the cut's rules (ADR-0075) and the rules for the project context
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)) keep an honest Agent on its path. They do not
   stop an Agent that sets out to change what another Agent reads, and jr2 adds no defense whose only job is that.
 - **Everything that a Sandbox puts out is untrusted**: its commits and pushes, its Handoffs, its Menu picks and their
@@ -78,9 +80,10 @@ definition can state.
   Agent's Turns run can spend that secret, Workspace code can call every tool, so `jr2 up` refuses a list and takes only
   `"*"`. That is the case when the Sandbox's `workspace()` grants the secret, when a credentialed `command` of that
   Workspace names it, or when an `http` Effect of that Workspace whose body is a Worktree file names it: the Agent
-  writes that body ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A `"none"` Agent's
-  Turns run on the Instance Harness, where no Workspace code runs, so it keeps its list. A stdio server runs as
-  Workspace code and gets no list. The token's own scopes are the outer limit. This is not the shape of
+  writes that body ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). It is also the case
+  for each secret of a Sandbox with rootful Docker access, where Workspace code can read each Stand-in (ADR-0085). A
+  `"none"` Agent's Turns run on the Instance Harness, where no Workspace code runs, so it keeps its list. A stdio server
+  runs as Workspace code and gets no list. The token's own scopes are the outer limit. This is not the shape of
   `workspace: "read"` above: there the tool list is the hint, because `bash` can write; here the list is the guarantee,
   because no Workspace code can spend the secret.
 - **A state before the reviewing state cuts the review Worktree on each round.** The sha under review moves between

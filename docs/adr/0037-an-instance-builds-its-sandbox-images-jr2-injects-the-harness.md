@@ -103,7 +103,10 @@ every build) and promotes incidental image properties into contract items.
   unrecoverable (ADR-0031, the same line that puts unknown names at provision). So a broken toolchain image surfaces at
   its first provision, in the `preflight` init container's log, with an error that names the fix (because "node did not
   execute" is not actionable) — never as a mid-turn tool failure, and never as a converge refusal for a contract the
-  image was not under.
+  image was not under. When the `workspace()` has Docker access
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), the probe also proves
+  `docker` on the PATH: jr2 vendors no Docker client, so the Sandbox Image brings it, and the preflight fails the pod
+  with that fix.
 - **`workspace()` names the image as a STATIC OPTION, never from run input** — what the Sandbox is _made of_ is the
   wrapper's business in the same way its clones are, and it is a fact about the MACHINE, not about a run: `jr2 up` finds
   it by walking the registered Machines ([ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)), and no

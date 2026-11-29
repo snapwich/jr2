@@ -13,7 +13,10 @@ with less confinement is a second jr2, with a weaker boundary, to support and to
 ## Decision
 
 - **Landlock is a requirement of jr2 in the kernel that runs Workspace code, on every Sandbox node.** It holds where
-  Workspace code runs, which is also where the check reaches. No component has an unconfined branch, anywhere.
+  Workspace code runs, which is also where the check reaches. No component has an unconfined branch, anywhere. A
+  container that a Docker daemon of the Sandbox starts for Workspace code runs outside the Landlock domain; it is not a
+  component of jr2, and the daemon's container that holds it holds no credential
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **In the Kata case, `jr2 up`'s trial pod detects it in the guest kernel, on each Sandbox node.** The trial pod of
   [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md) runs on jr2's
   RuntimeClass on each node of jr2's Kata at each converge, so it runs in a guest as a Sandbox does, and it reports the

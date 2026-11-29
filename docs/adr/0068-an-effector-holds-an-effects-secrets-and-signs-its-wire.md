@@ -317,7 +317,13 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   cannot be swapped into a signature, and the push over ssh goes to a Tunneled host, where the Custodian does not see
   inside the connection. A credentialed command's secrets and a secret in a url's path stay values there too. Workspace
   code in the pod can reach a Stand-in of the Effector only as it can reach the Effector's other files: not at all,
-  because it executes nothing in that container (ADR-0005).
+  because it executes nothing in that container (ADR-0005). A Sandbox with rootful Docker access is the exception: there
+  Workspace code can be root in the guest, which reads each file of the Effector's container, its key, its Effect
+  secrets and Stand-ins, and the push and signing keys
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). With the key it can
+  sign a start of each Effect that the Effector holds; with a signing key it can sign a commit as the key's owner. So
+  `jr2 up` warns at each converge for such a Workspace, and names a signing key that its Effector holds. Rootless Docker
+  access keeps the Effector's files out of reach, as no Docker access does.
   - The Stand-in of a header secret is the Sandbox's own, which the provision writes into `<sandbox>-standins` and
     projects into the Effector's `/run/jr2/secrets` alone, never into the Harness container. The Stand-in of a push
     token is its `git.credentials` entry's: `jr2 up` writes it as `password` in the entry's push Secret, which the

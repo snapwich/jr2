@@ -28,9 +28,13 @@ and it replaces the Adapter.
   in the Harness container's env. It gives a model key's Stand-in to the engine in-process. A process that the Harness
   confines gets in its env only the Stand-ins of the secrets that its `workspace()`'s `secrets` list grants
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). So the Stand-in of a model
-  key is in reach of the Harness process alone, unless the author grants that key. Secrecy matters because confinement
-  makes it hold: a Stand-in that Workspace code can guess lets that code spend the secret. A call that code in `/work`
-  makes to the model directly is outside the Turn's Settlement, so it escapes the usage that jr2 records
+  key is in reach of the Harness process alone, unless the author grants that key, or gives the Workspace rootful Docker
+  access: there Workspace code can be root in the guest and read each Stand-in of its Sandbox, the control Stand-in and
+  the Sandbox Effector's among them
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and `jr2 up` lists
+  them in its warning. Secrecy matters because confinement makes it hold: a Stand-in that Workspace code can guess lets
+  that code spend the secret. A call that code in `/work` makes to the model directly is outside the Turn's Settlement,
+  so it escapes the usage that jr2 records
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)) and each ceiling on
   spend. A project whose own code needs a model gets a key that the author grants on purpose. The fetch Stand-in stays
   public (below): it can only ask for a fetch, for its own Sandbox.
@@ -464,9 +468,11 @@ and it replaces the Adapter.
 
 - **What this closes, and what it does not.** No Agent can take a model key or a Sandbox token: the Custodian holds
   them, outside every Sandbox. The Harness spends the model keys for the Turns. Workspace code can still **spend** a key
-  through the Custodian while its Sandbox lives, on any path `paths` allows, when the `workspace()` grants that key. A
-  key with admin rights can mint a new key, and a minted key is one the Agent can take away: use a key with no admin
-  rights, and narrow `paths`. The User Container is in the same Sandbox, and a human in it cannot read a key either.
+  through the Custodian while its Sandbox lives, on any path `paths` allows, when the `workspace()` grants that key, and
+  each key of its Sandbox when the `workspace()` has rootful Docker access (ADR-0085). Even then the key itself stays in
+  the Custodian. A key with admin rights can mint a new key, and a minted key is one the Agent can take away: use a key
+  with no admin rights, and narrow `paths`. The User Container is in the same Sandbox, and a human in it cannot read a
+  key either.
 - **Response echo.** Responses pass unchanged. An upstream that echoes the full credential in a response hands it to the
   Agent. Providers mask keys in errors; jr2 does not scrub responses.
 - **A Stand-in is worth nothing away from the Custodian.** Sent to a Tunneled host, it arrives as it left. A caller that
