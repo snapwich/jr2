@@ -13,9 +13,9 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
 ## Decision
 
 - **A Sandbox runs on a kernel of its own where its node has KVM.** Each Sandbox pod is one Kata Containers VM (Kata
-  4.3.1, the Rust runtime with QEMU), with a guest kernel of its own. Its containers, the Harness, the User Container
-  and the Sandbox Effector, run in the guest ([ADR-0005](0005-sandbox-pod-composition.md)). The Harness stays in the
-  Sandbox. Kata is the one mechanism for the kernel boundary.
+  4.3.1, the Rust runtime with QEMU), with a guest kernel of its own. Its containers, the Harness, the User Container,
+  the Sandbox Effector and the Docker daemon, run in the guest ([ADR-0005](0005-sandbox-pod-composition.md)). The
+  Harness stays in the Sandbox. Kata is the one mechanism for the kernel boundary.
 - **The Isolation case is a fact of the Instance, and `jr2 up` prints it at each converge.** It has two values. **A
   kernel of its own** (the Kata case): at least one Sandbox node has Kata with jr2's handler. **The node's kernel**: no
   Sandbox node has KVM, and each Sandbox is a pod of regular containers that share the node's kernel. `jr2 up` finds the
@@ -76,7 +76,7 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   container sees another folder, and nothing reports an error. Because each such volume costs ext4 metadata on the
   node's disk (below), a Sandbox has as few as it can: `/work`, and one Harness folder for the Harness container's own
   folders (its conversations, the socket of a person's shell and its output, ADR-0005), and one more for each of the
-  fallback seat's HOME and the Sandbox Effector's scratch.
+  fallback seat's HOME, the Sandbox Effector's scratch and Docker's data.
 - **The pod's seccomp profile holds in the guest.** jr2's pods state `RuntimeDefault`. Kata's default handler does not
   apply a pod's profile in the guest; jr2's handler does (`disable_guest_seccomp = false`), so the statement is true in
   each case, for each container but the Docker daemon's, which is privileged and gets no profile (below).
@@ -224,20 +224,21 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   then cannot give Workspace code root in the guest that the Machine's author did not ask for.
 - **Only a Sandbox on a kernel of its own can have Docker access.** In the node's-kernel case, `jr2 up` refuses each
   registered Machine whose `workspace()` asks for Docker access, and names the Machine, the Workspace and the case. The
-  provision refuses it too, with the same reason, because the case can change between converges (a node of jr2's Kata
-  leaves the Sandbox nodes). jr2 never gives such a Workspace less in silence: a Docker daemon needs a privileged
-  container (below), which on the node's kernel is root on the node, and a Workspace that got no Docker would fail later
-  for a reason that it cannot see.
+  provision refuses it too, with the same reason, as a second guard, as the admission policy below is: the Orchestrator
+  provisions in the case that the last converge found, so this refusal fails a Workspace with Docker access that a
+  defect of jr2 lets past the converge's refusal, with its cause and before it has a pod. jr2 never gives such a
+  Workspace less in silence: a Docker daemon needs a privileged container (below), which on the node's kernel is root on
+  the node, and a Workspace that got no Docker would fail later for a reason that it cannot see.
 - **The daemon is a container of the Sandbox pod, `dockerd`, from a Kit image of jr2's, `jr2-dockerd`.** The image is
   built from Docker's own rootless image at a version that jr2 pins (Docker 29.9.3 in the measured runs), with
   `newuidmap` and `newgidmap` set to run as their owner, root, because the rootless daemon needs them to map its uids.
   The container is privileged in the guest and starts as root: it makes the device `/dev/net/tun`, which the rootless
   network (`slirp4netns`) needs, and the rootless daemon's own process namespace (`--pidns`) needs the whole `/proc`,
-  which only a privileged container gets on Kata. Kata refuses a pod user namespace, so no smaller setting exists. The
-  privilege is privilege in the guest: the node is held by the guest's kernel boundary (above). A privileged container
-  gets no seccomp profile, so the daemon's container runs with the seccomp mode 0 also where guest seccomp is on
-  (measured: `Seccomp: 0` in it, `Seccomp: 2` in the Harness container of the same pod). The daemon's container holds no
-  credential: no Stand-in, nothing of `/run/jr2`, and no ServiceAccount token (the pod mounts none). It mounts:
+  which only a privileged container gets on Kata. The privilege is privilege in the guest: the node is held by the
+  guest's kernel boundary (above). A privileged container gets no seccomp profile, so the daemon's container runs with
+  the seccomp mode 0 also where guest seccomp is on (measured: `Seccomp: 0` in it, `Seccomp: 2` in the Harness container
+  of the same pod). The daemon's container holds no credential: no Stand-in, nothing of `/run/jr2`, and no
+  ServiceAccount token (the pod mounts none). It mounts:
   - `/work` at `/work`, so a bind mount of a path in `/work` names the same files on both sides;
   - each `/repos/<key>` of the Sandbox, read-only, at the same path, from the read-only view of the Repo cache (above),
     so its privilege in the guest cannot write the node's cache. A Worktree borrows its objects from the Repo cache
@@ -247,16 +248,15 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
     `/repos` beside `/work`;
   - its own emptyDir for Docker's data, which is a block device of the guest (above). Docker's default storage (the
     kernel's overlay, through containerd's snapshotter) works on it, with no setting. On virtio-fs it does not.
-- **The daemon listens on TCP on the pod's loopback, `127.0.0.1:2375`, with no TLS, in each mode.** The Harness
-  container has `DOCKER_HOST=tcp://127.0.0.1:2375` in its env, and the Landlock domain gets it, because it is not a name
-  of jr2's own ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). Neither
-  Landlock nor the seccomp profile stops a connect to it (measured from an Agent's `bash`). Only the processes of the
-  pod reach a loopback listener. TLS with a client certificate would put a secret in the Harness container that
-  Workspace code can read, so it would keep out nothing that the loopback does not. There is no Unix socket, so a tool
-  that only knows `/var/run/docker.sock` does not find the daemon; a tool that reads `DOCKER_HOST` does. Docker 29 logs,
-  also for a loopback address, that a TCP listener with no TLS becomes a refusal at the daemon's start in a future
-  version: the pin holds the version, and a move of the pin checks that the daemon still starts. The port 2375 is a port
-  of jr2's seats in such a pod ([ADR-0005](0005-sandbox-pod-composition.md)).
+- **The daemon listens on TCP on the pod's loopback, `127.0.0.1:2375`, with no TLS, rootless and rootful alike.** The
+  Harness container has `DOCKER_HOST=tcp://127.0.0.1:2375` in its env, and the Landlock domain gets it, because it is
+  not a name of jr2's own ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
+  Neither Landlock nor the seccomp profile stops a connect to it (measured from an Agent's `bash`). Only the processes
+  of the pod reach a loopback listener. There is no Unix socket, so a tool that only knows `/var/run/docker.sock` does
+  not find the daemon; a tool that reads `DOCKER_HOST` does. Docker 29 logs, also for a loopback address, that a TCP
+  listener with no TLS becomes a refusal at the daemon's start in a future version: the pin holds the version, and a
+  move of the pin checks that the daemon still starts. The port 2375 is a port of jr2's seats in such a pod
+  ([ADR-0005](0005-sandbox-pod-composition.md)).
 - **Rootless Docker access keeps ADR-0076's guarantee.** The daemon runs as a uid of jr2's own, which no seat of jr2
   uses, in a user namespace of its own. It is not 1000, the uid of Docker's own rootless image, because 1000 is the uid
   of the fallback seat ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)). Its primary
@@ -269,11 +269,13 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   no mount or process namespace with the Harness. So no Workspace code reaches the control Stand-in, and the boundary of
   ADR-0076 holds. The Harness must not run as the daemon's uid: with one uid, root in a container of the daemon is the
   Harness's uid in the guest, and a test of the design read a file of the Harness through a volume that the two shared;
-  with two uids it could not. A registry image's `USER` is not one that jr2 reads (ADR-0037), so jr2 reads the Harness
-  container's uid from the pod's status (`status.containerStatuses[].user.linux.uid`, which the kubelet reports for a
-  pod on jr2's RuntimeClass), and the provision fails a Workspace with Docker access whose Harness has the daemon's uid,
-  with the reason. A status with no uid fails it too: a fact that jr2 cannot read is never taken for a different uid.
-  `jr2 up` refuses a built Sandbox Image whose `USER` is the daemon's uid before that.
+  with two uids it could not. A registry image's `USER` is not one that jr2 reads (ADR-0037), so the operator reads the
+  Harness container's uid from the pod's status (`status.containerStatuses[].user.linux.uid`, which the kubelet reports
+  for a pod on jr2's RuntimeClass) and publishes it on the Sandbox's status, beside the Harness container's restarts:
+  the Orchestrator never reads a Pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The provision fails a
+  Workspace with Docker access whose Harness has the daemon's uid, with the reason, before any Turn. A Ready pod whose
+  status has no uid fails it too: a fact that jr2 cannot read is never taken for a different uid. `jr2 up` refuses a
+  built Sandbox Image whose `USER` is the daemon's uid before that.
 - **Rootful Docker access does not promise ADR-0076's guarantee, and `jr2 up` says so.** The daemon runs as root in the
   guest, and root in a container that it starts is root in the guest. A container that Workspace code starts with
   `--privileged` has each capability in the guest, and nothing that jr2 holds keeps it from the files and processes of
@@ -291,20 +293,20 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   Workspace code can spend there, that its code reaches the Harness's loopback port, and, when its Sandbox Effector
   holds a signing key, that its code can sign with that key. It does not refuse.
 - **The daemon's containers use memory of the daemon's container, and the daemon has no share of the Size unless the
-  author states one.** Each container that Docker starts runs in the cgroup of the daemon's container (measured, in each
-  mode). With no share, that container has no limit of its own and can use the pod's whole Size, as a User Container
-  with no split ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)). An author can state a
-  share, `docker: { access, resources }`, and the Harness then gets the rest. No record tells an author to state one: an
-  Agent's processes are what a memory kill must not take in silence, and a kernel kill of an Agent's process for the
-  guest's memory reaches the Agent with its cause
+  author states one.** Each container that Docker starts runs in the cgroup of the daemon's container (measured,
+  rootless and rootful). With no share, that container has no limit of its own and can use the pod's whole Size, as a
+  User Container with no split ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)). An author
+  can state a share, `docker: { access, resources }`, and the Harness then gets the rest. No record tells an author to
+  state one: an Agent's processes are what a memory kill must not take in silence, and a kernel kill of an Agent's
+  process for the guest's memory reaches the Agent with its cause
   ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)). Measured with no share at a Size of 3
   GiB: a container that Docker started reached the daemon container's limit and the kernel killed it there, alone; the
   Agent's `docker run` exited 137, `docker inspect` gave `OOMKilled=true`, and no notice followed, because it was not an
   Agent's process. When the same container grew while an Agent's process held 1.4 GiB, the guest ran out of memory, the
   kernel killed the Agent's process, which has the highest mark, and the Agent's next step boundary got the notice that
-  the Sandbox ran out of memory. In rootless mode `docker run --memory` and the other resource flags do nothing: the
-  rootless daemon in the guest has no cgroup driver (`Cgroup Driver: none`). In rootful mode they hold. An idle rootless
-  daemon used 37 MiB of anonymous memory, and 234 MiB with its page cache.
+  the Sandbox ran out of memory. With rootless Docker access, `docker run --memory` and the other resource flags do
+  nothing: the rootless daemon in the guest has no cgroup driver (`Cgroup Driver: none`). With rootful Docker access
+  they hold. An idle rootless daemon used about 36 MiB of anonymous memory, and 223 MiB with its page cache.
 - **An image pull goes through the Fence, and a registry is a Tunneled host.** jr2 adds no entry to the Egress list for
   Docker: the author lists each name of each registry that the Workspace pulls from, for Docker Hub
   `registry-1.docker.io`, `auth.docker.io` and its blob host `production.cloudfront.docker.com` (a pull with no entry
@@ -313,16 +315,20 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   own bearer token, which an anonymous pull also sends, never arrives, and the registry answers 401 (measured on
   `ghcr.io`). A Held secret bound to a registry is not part of this decision. In a container that Docker starts, the
   names of the list resolve as they do in the Landlock domain, a name that the list does not permit is refused, and the
-  list holds for an address (measured in each mode). A container that Docker starts does not trust the Sandbox's CA,
-  which is in the Harness container: Workspace code that needs an Intercepted host from such a container copies the
+  list holds for an address (measured rootless and rootful). A container that Docker starts does not trust the Sandbox's
+  CA, which is in the Harness container: Workspace code that needs an Intercepted host from such a container copies the
   bundle into `/work` and mounts it into the container.
 - **`docker run -p` publishes a port on each address of the pod**, also on the Fence's interface, unless the author
   writes `127.0.0.1:` before the port. On the Fence only the Custodian's uplink reaches the pod's address
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). In rootless mode, `--network=host` is the
-  daemon's own network namespace, which reaches the daemon and not the Harness's loopback port.
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). With rootless Docker access, `--network=host` is
+  the daemon's own network namespace, which reaches the daemon and not the Harness's loopback port.
 - **The pod is Ready only when the daemon answers.** The daemon's container has an exec probe that asks the daemon, so
   the first Turn finds Docker. The daemon answered 8 to 11 s after the pod's creation, about 3 s after the pod was Ready
-  with no such probe.
+  with no such probe. The operator publishes the daemon's container's restarts and last end on the Sandbox's status, as
+  it does the Harness's and the Sandbox Effector's ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the
+  provision fails on a daemon that ended before the pod was Ready, with its last terminated reason and its termination
+  message, which falls back to its last log lines, before any Turn. So a daemon that cannot start, such as a Docker that
+  refuses a TCP listener with no TLS (above), is named, and the provision does not wait with no cause.
 - **The Sandbox Image brings the `docker` CLI; jr2 vendors none.** With Docker access, the preflight of the Sandbox
   Image (ADR-0037) also proves that `docker` is on the PATH, and fails the pod with the fix when it is not.
 - **A privileged container of a Sandbox runs only on jr2's RuntimeClass, and the Instance's namespace must permit it.**
@@ -331,11 +337,22 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   and a privileged container, and that does not name the RuntimeClass `kata-jr2`. The Orchestrator never composes such a
   pod in the node's-kernel case; the policy holds if a defect of jr2 ever does. It judges a Sandbox's pods and not each
   pod of the namespace, because the init container of the cache agent that makes the Repo cache's view (above) is
-  privileged in the same namespace and runs on the node's kernel. `jr2 up` checks the policy with a server-side dry run,
-  which must be denied, as it checks the Fence's guard (ADR-0084), and `jr2 down --all` removes it with its binding. Pod
-  Security permits a privileged container only at the level `privileged`. So, for an Instance with a Workspace with
-  Docker access, `jr2 up` dry-runs a pod with a privileged container on jr2's RuntimeClass in the Instance's namespace,
-  and refuses with the cluster's reason and the label to set when the cluster refuses it.
+  privileged in the same namespace and runs on the node's kernel. `jr2 up` applies the policy at each converge of an
+  Instance whose Machines have a Workspace with Docker access, right after the Instance's namespace, with the Fence's
+  policies, and before the first pod of the Instance, so a newer Kit applies its version. A converge whose apply the
+  cluster refuses stops there. The first converge that applies it lists the policy and its binding under the
+  first-contact confirmation, as cluster-wide objects, with what they refuse, and says that a later converge of a newer
+  Kit changes them with no question and that `jr2 down --all` removes them; a converge that finds them asks nothing. The
+  policy stays after a converge of an Instance with no Docker access, and it judges the namespace of each Instance. Pod
+  Security permits a privileged container only at the level `privileged`. So, in the Kata case, after the Kata install
+  and before it applies the Custodian, as for the dry runs of the Fence's guard
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), `jr2 up` makes two server-side dry runs in the
+  Instance's namespace, which make nothing. First, a pod with a privileged container on jr2's RuntimeClass must be
+  admitted; when the cluster refuses it, `jr2 up` refuses with the cluster's reason and the label to set. Then a pod
+  with the label of a Sandbox's pod and a privileged container, which names no RuntimeClass, must be denied by
+  `jr2-sandbox-privileged`, and the denial must name it. A new policy can take some seconds to be in force, so an
+  admitted dry run of the policy is tried again for 30 s. Then a dry run of the policy that is admitted, or that
+  something else refuses, stops the converge.
 - **The Briefing does not tell an Agent its Docker access**
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an Agent finds `DOCKER_HOST` in its env, and
   `docker info` tells it the rest.
@@ -422,17 +439,17 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
 
 - **The vsock hole stays open, and it is a known limit.** A Sandbox can reach each vsock listener on its node. On a node
   with none, it reaches nothing. Guest seccomp narrows the hole for a Workspace with no Docker access, but a 32-bit
-  `socketcall` goes around the filter. The filter does not hold for a Workspace with Docker access, in each mode,
+  `socketcall` goes around the filter. The filter does not hold for a Workspace with Docker access, rootless or rootful,
   because Workspace code can ask the daemon for a container with no filter: measured, `socket(AF_VSOCK)` gives `EPERM`
   in the Landlock domain and in a container with Docker's default profile, and gives a socket in a container with
-  `--security-opt seccomp=unconfined` or `--privileged`, in rootless and in rootful mode. So the vsock line of `jr2 up`
-  matters most for an Instance with Docker access. A node check that refuses a listener, and a vsock namespace, are the
-  candidates to close it.
-- **Docker access gives Workspace code more of the guest's kernel.** In rootless mode the guest permits user namespaces
-  with no privilege, so a container that Docker starts reaches parts of the guest's kernel that the Landlock domain's
-  seccomp profile keeps from it. A bug there gives root in the guest, which is the rootful case: the node stays held by
-  the guest's kernel boundary. A container can also stop the rootless daemon, so Workspace code can restart its own
-  Docker; it gains nothing by that.
+  `--security-opt seccomp=unconfined` or `--privileged`, with rootless and with rootful Docker access. So the vsock line
+  of `jr2 up` matters most for an Instance with Docker access. A node check that refuses a listener, and a vsock
+  namespace, are the candidates to close it.
+- **Docker access gives Workspace code more of the guest's kernel.** With rootless Docker access, the guest permits user
+  namespaces with no privilege, so a container that Docker starts reaches parts of the guest's kernel that the Landlock
+  domain's seccomp profile keeps from it. A bug there gives root in the guest, which is the rootful case: the node stays
+  held by the guest's kernel boundary. A container can also stop the rootless daemon, so Workspace code can restart its
+  own Docker; it gains nothing by that.
 - **A Workspace with Docker access costs one more block device and one more container.** Docker's data is one more
   block-plain emptyDir (below), and the pod's Ready waits for the daemon, about 3 s.
 - **The node's-kernel case has no kernel boundary.** A bug of the node's kernel gives a process in a Sandbox the node.

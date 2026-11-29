@@ -118,16 +118,17 @@ another, whatever it writes.
   network: the Fence limits it for the whole Sandbox (ADR-0084). A request reaches a held credential only through the
   Custodian ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
 
-- **Docker access keeps the boundary in rootless mode and does not promise it in rootful mode.** A Sandbox with Docker
-  access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) has a daemon in
-  a container of its own, which the domain reaches at `127.0.0.1:2375`. Each container that it starts for Workspace code
-  runs outside the domain, in the daemon's container, which holds no credential and shares no mount or process namespace
-  with the Harness. In rootless mode root in such a container is a uid of the guest that is not the Harness's, so the
-  control Stand-in stays where no Workspace code runs, and the boundary holds. jr2 refuses a Sandbox whose Harness has
-  the daemon's uid. In rootful mode such a container can be root in the guest with each capability, which reaches the
-  files and processes of each container of the pod, the Harness's among them. There Workspace code can read the control
-  Stand-in and act as each Agent of its Sandbox, and `jr2 up` warns at each converge. It cannot act for an Agent of
-  another Sandbox: the control token stays in the Custodian, and each control Stand-in is good only in its own Sandbox.
+- **Docker access keeps the boundary when it is rootless and does not promise it when it is rootful.** A Sandbox with
+  Docker access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) has a
+  daemon in a container of its own, which the domain reaches at `127.0.0.1:2375`. Each container that it starts for
+  Workspace code runs outside the domain, in the daemon's container, which holds no credential and shares no mount or
+  process namespace with the Harness. With rootless Docker access, root in such a container is a uid of the guest that
+  is not the Harness's, so the control Stand-in stays where no Workspace code runs, and the boundary holds. jr2 refuses
+  a Sandbox whose Harness has the daemon's uid. With rootful Docker access, such a container can be root in the guest
+  with each capability, which reaches the files and processes of each container of the pod, the Harness's among them.
+  There Workspace code can read the control Stand-in and act as each Agent of its Sandbox, and `jr2 up` warns at each
+  converge. It cannot act for an Agent of another Sandbox: the control token stays in the Custodian, and each control
+  Stand-in is good only in its own Sandbox.
 - **No Harness pod reaches a cloud metadata address.** Where the metadata service of a node answers pods, it gives the
   node's cloud credential, which no `workspace()` grants. Each Harness pod, the Instance Harness and each check pod
   included, reaches no address but the Custodian (ADR-0084), and the Custodian's dial guard refuses each link-local

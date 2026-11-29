@@ -117,17 +117,20 @@ loudly narrated, safe to re-run:
   (ADR-0085); the Fence's probe pod also runs on jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM.
   For Docker access (ADR-0085), `up` refuses each Machine whose `workspace()` asks for it in the node's-kernel case, a
   built Sandbox Image of such a Workspace whose `USER` is the Docker daemon's uid, and an Instance whose namespace
-  refuses a privileged container on jr2's RuntimeClass (a server-side dry run), with the cluster's reason; it applies
-  the admission policy that keeps a privileged container of a Sandbox on jr2's RuntimeClass, and checks it with a dry
-  run that must be denied; and it warns at each converge for each Workspace with rootful Docker access, with the
-  Stand-ins that its code can spend and a signing key that its Sandbox Effector holds. `jr2 down --all` removes the Kata
-  that jr2 installed, and never a Kata of another owner, and the admission policy of Docker access with its binding; the
-  empty `imports = []` line in containerd's configuration, the empty `/opt/kata`, `/etc/crio` and `/run/lock`, the lock
-  file in `/run/lock`, the empty `/run/kata`, `/run/kata-containers` with the folders that Kata's runtime keeps for the
-  block-plain emptyDirs of the pods that ran on jr2's RuntimeClass (two to five for each Sandbox and one for each
-  converge's trial pod, until the node restarts), and the loaded modules stay. For each Instance, `up` also lists the
-  privileged init container of the cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox
-  node, under the first-contact confirmation.
+  refuses a privileged container on jr2's RuntimeClass (a server-side dry run), with the cluster's reason; at each
+  converge of an Instance with Docker access, right after the Instance's namespace, it applies the admission policy that
+  keeps a privileged container of a Sandbox on jr2's RuntimeClass, a cluster-wide object, which the first such converge
+  lists with what it refuses under the first-contact confirmation and a later converge of a newer Kit changes with no
+  question; before it applies the Custodian, it checks the policy with a dry run that must be denied by it, and a dry
+  run that is admitted, or that something else refuses, stops the converge; and it warns at each converge for each
+  Workspace with rootful Docker access, with the Stand-ins that its code can spend and a signing key that its Sandbox
+  Effector holds. `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of another owner, and the
+  admission policy of Docker access with its binding; the empty `imports = []` line in containerd's configuration, the
+  empty `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the empty `/run/kata`,
+  `/run/kata-containers` with the folders that Kata's runtime keeps for the block-plain emptyDirs of the pods that ran
+  on jr2's RuntimeClass (two to five for each Sandbox and one for each converge's trial pod, until the node restarts),
+  and the loaded modules stay. For each Instance, `up` also lists the privileged init container of the cache agent's
+  DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the first-contact confirmation.
 - **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
   kernel, and the trial pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node (ADR-0085). In the

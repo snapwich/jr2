@@ -532,7 +532,8 @@ cap)
 **User Container**:
 An optional container in a Sandbox pod: a user-owned image, named by the Workspace like the Sandbox Image, that runs its
 own entrypoint and shares the pod's checkouts and ports. It is the zero-contract seat for unattended services and for
-sessions whose credentials the Agent must not reach: jr2 puts nothing in its process, not even the Sandbox's trust
+sessions whose credentials the Agent must not reach (not with rootful Docker access, where Workspace code can reach each
+container's files: ADR-0085): jr2 puts nothing in its process, not even the Sandbox's trust
 bundle, and never commands or probes it.
 _Avoid_: sidecar (its deployment shape), debug container (a one-off attach, not a seat), dev container
 

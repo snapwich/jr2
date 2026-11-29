@@ -58,10 +58,10 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and each container
   that the daemon starts runs in its cgroup. It takes its split if the Machine states one,
   `docker: { access, resources }` in the shape of the User Container's, and otherwise shares the pod budget with no
-  limit of its own, as a User Container with no split does, and jr2 sets no default split. In rootless mode
+  limit of its own, as a User Container with no split does, and jr2 sets no default split. With rootless Docker access
   `docker run --memory` and the other resource flags of Docker do nothing, because the rootless daemon has no cgroup
-  driver in the guest; in rootful mode they hold. The Harness container gets the rest as its own limit, so an OOM stays
-  per container where it can. Pod-level resources (KEP-2837) hold the whole-pod ceiling. A server with the
+  driver in the guest; with rootful Docker access they hold. The Harness container gets the rest as its own limit, so an
+  OOM stays per container where it can. Pod-level resources (KEP-2837) hold the whole-pod ceiling. A server with the
   PodLevelResources gate off drops them without a word, so `jr2 up` dry-runs a pod that states them and refuses the
   cluster when they are gone. `jr2 up` refuses a split that leaves the Harness below its floor (256Mi) and names the
   line.

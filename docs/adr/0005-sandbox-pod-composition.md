@@ -54,9 +54,9 @@ A Sandbox pod composes up to four containers around one shared worktree volume (
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). In the pod it is the
   container named `dockerd`, from the Kit image `jr2-dockerd`. It runs the Docker daemon, which listens on
   `127.0.0.1:2375`; the Harness container's env has `DOCKER_HOST=tcp://127.0.0.1:2375`, so Workspace code reaches it. It
-  is privileged in the guest and starts as root, and in rootless mode the daemon runs as a uid of jr2's own with the
-  work group as its primary group. The Agent executes nothing in it, but each container that Workspace code asks the
-  daemon for runs in it, so it holds no credential. The Sandbox Image brings the `docker` CLI.
+  is privileged in the guest and starts as root, and with rootless Docker access the daemon runs as a uid of jr2's own
+  with the work group as its primary group. The Agent executes nothing in it, but each container that Workspace code
+  asks the daemon for runs in it, so it holds no credential. The Sandbox Image brings the `docker` CLI.
 
 The Harness and User containers mount `/work` read-write, **`/repos` read-only** — the node's Repo cache, one bare
 checkout per Repo the Sandbox names (ADR-0004, ADR-0051) — **and `/opt/jr2` read-only**, the runtime volume — so human
@@ -121,10 +121,10 @@ to own, unconditionally (both are inert when the uids already match):
   filesystem without POSIX ACL support the helper warns and changes nothing, and sharing degrades to the umask fallback
   below.
 
-A container that the Docker daemon starts (ADR-0085) writes through a bind mount of `/work` as a third writer. In
-rootless mode it writes as the daemon's uid, whose primary group is the work group, so its files in a repo tree are
-group-writable and the Harness changes them. In rootful mode it writes as root in the guest, and the Harness cannot
-change a file that root made with no group write; that is a cost of rootful mode.
+A container that the Docker daemon starts (ADR-0085) writes through a bind mount of `/work` as a third writer. With
+rootless Docker access it writes as the daemon's uid, whose primary group is the work group, so its files in a repo tree
+are group-writable and the Harness changes them. With rootful Docker access it writes as root in the guest, and the
+Harness cannot change a file that root made with no group write; that is a cost of rootful Docker access.
 
 Group _membership_ is the one thing an image can still owe. `kubectl exec` sessions and a non-root sshd's logins hold
 the work group automatically — both inherit the container's supplemental groups, where Kubernetes put the fsGroup. A
@@ -151,11 +151,12 @@ The seat is zero-_contract_, not zero-_physics_. What an image brought here must
   else is the image's. A process that binds `:8082` while the Sandbox Effector is down gets signed requests it can
   neither forge nor answer (ADR-0068): the Effect fails closed.
 - **Root is allowed.** The hardened security context (non-root, all capabilities dropped, no escalation) applies to the
-  seats jr2 owns — Harness and Sandbox Effector, per container — and deliberately not here: the seat's identity is "what
-  jr2 does not own", and hardening it is an opinion. A root sshd that binds `:22` and setuids sessions down to its login
-  user — the standard shape for managed access — runs unmodified; a platform that wants this seat hardened hardens its
-  own image or its namespace's Pod Security profile. The credential-visibility boundary never depended on this seat
-  being unprivileged, only on the Agent executing nothing in it.
+  seats jr2 owns — Harness and Sandbox Effector, per container, but not the Docker daemon's container (ADR-0085) — and
+  deliberately not here: the seat's identity is "what jr2 does not own", and hardening it is an opinion. A root sshd
+  that binds `:22` and setuids sessions down to its login user — the standard shape for managed access — runs
+  unmodified; a platform that wants this seat hardened hardens its own image or its namespace's Pod Security profile.
+  The credential-visibility boundary never depended on this seat being unprivileged, only on the Agent executing nothing
+  in it.
 
 ## Why separate containers, not one image
 

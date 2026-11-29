@@ -3,10 +3,11 @@
 The Sandbox is the security boundary
 ([ADR-0028](0028-what-an-agent-may-do-to-the-workspace-is-part-of-its-definition.md)). Inside one Sandbox the Agents
 have free rein, and jr2 separates only their identities
-([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). So a coder and a reviewer in
-one Workspace are a quick loop, not an independent review: the coder can change each file, each object of the clone and
-each Worktree that the reviewer reads. A final review that the author can trust needs a new Agent in a new Sandbox,
-which sees the commit under review and nothing else of the coder's Sandbox.
+([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)); with rootful Docker access,
+not even those ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). So a
+coder and a reviewer in one Workspace are a quick loop, not an independent review: the coder can change each file, each
+object of the clone and each Worktree that the reviewer reads. A final review that the author can trust needs a new
+Agent in a new Sandbox, which sees the commit under review and nothing else of the coder's Sandbox.
 
 A nested `workspace()` gives the new Sandbox: the body invokes it, and it ends when its parent stops it
 ([ADR-0012](0012-workspace-wrapper-machine.md)). Before this decision, the commit could reach it only through the

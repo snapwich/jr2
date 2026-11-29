@@ -277,7 +277,9 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
   rule, receipt, and ordering, and the credential split — restated in jr2 terms: the Harness's credentials live outside
   its pod (in the Custodian, ADR-0059, ADR-0084) _because working tools execute in the Harness container_, so the
   credential-isolation premise survives while `local()` leaves the vocabulary. The one credential that the Harness
-  process holds, the control Stand-in, is out of reach of the Working tools' children, which run confined (ADR-0076).
+  process holds, the control Stand-in, is out of reach of the Working tools' children, which run confined (ADR-0076),
+  except in a Sandbox with rootful Docker access
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **The `flue-contract` tier dissolves into the conformance suite.** Its rig — scripted OpenAI-compatible provider, the
   Menu over a real socket to a killable fake Orchestrator, real server — moves into `packages/harness/test/` and runs in
   the default `test` gate: the opt-in-ness existed only because the tier owned a foreign pin and build. Its claims

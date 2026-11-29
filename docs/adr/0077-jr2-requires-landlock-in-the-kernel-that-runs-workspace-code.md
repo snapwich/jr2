@@ -4,9 +4,10 @@ Two boundaries of jr2 are Landlock domains. [ADR-0068](0068-an-effector-holds-an
 confines the child of a credentialed `command` in the Effector, so that the Agent's code cannot read the Effector's key
 or a secret that the command does not name.
 [ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md) confines each process that the
-Harness starts in `/work`, so that no Workspace code can read the control credential and act as an Agent. On a node with
-no Landlock, neither boundary exists. The kernel that runs Workspace code is the guest kernel of a Sandbox that runs on
-a kernel of its own, and the node's kernel of a Sandbox that runs on the node's kernel
+Harness starts in `/work`, so that no Workspace code can read the control credential and act as an Agent (rootful Docker
+access is outside this guarantee, ADR-0085). On a node with no Landlock, neither boundary exists. The kernel that runs
+Workspace code is the guest kernel of a Sandbox that runs on a kernel of its own, and the node's kernel of a Sandbox
+that runs on the node's kernel
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A path that runs there
 with less confinement is a second jr2, with a weaker boundary, to support and to test.
 
