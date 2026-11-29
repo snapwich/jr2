@@ -317,4 +317,6 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   1.7 to 2.7 s, against 0.6 to 0.7 s for a regular container. jr2's own Sandbox pod, measured across the `@kind` tier,
   went from its creation to Ready in 10 s at the median (6 to 22 s, 90 pods) on Kata, against 4 s (0 to 7 s, 62 pods) as
   regular containers. Each exec probe through the guest's agent costs about 58 ms of CPU, and an idle Sandbox about 2 %
-  of one CPU.
+  of one CPU. On a host of 16 CPUs, the whole `@kind` tier at four workers took 44 minutes on Kata on one node (116
+  scenarios) and 47 minutes on Kata on two Sandbox nodes of a three-node cluster, against 33 minutes on the node's
+  kernel (113 scenarios).

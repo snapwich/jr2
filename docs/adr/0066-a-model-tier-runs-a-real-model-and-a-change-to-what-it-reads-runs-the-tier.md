@@ -168,17 +168,20 @@ recover, finish — are exercised only one scripted tool call at a time.
   every trial's latency and the runaway bound) and within what the host holds: about 0.85 CPU and 2.2 GiB per scenario,
   plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB
   host that three kind clusters share. The home-lab profile runs 4 × 4: a full run took 26.5 minutes on 2026-10-25,
-  against about 70 one scenario at a time; Haiku's runs 4 × 2, 10.6 minutes. Cucumber starts scenarios in file order, so
-  `model.feature` lists its longest Rules first. `chart-refusal` is the longest, 21 of the 26.5 minutes: its trials
-  write long answers and call `run_chart` up to 16 times. A step reads a run's status from the Orchestrator API that
-  `jr2 status` uses, with the same Instance token, over one port-forward per scenario, opened on the first read and
-  again when it dies; a `jr2 status` process per read every 2 s cost about 0.4 host cores per trial in flight. On a cold
-  host, `just e2e-model-warm` runs one converge first and serially (`features/model-warm.feature`, tagged `@warm` and
-  excluded from the `model` profile), as `e2e-kind-warm` does for `@kind`, so the workers do not each build the same
-  images. Converges on two clusters at the same moment share the host daemon, and one's sweep keeps only its own
-  cluster's images ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's fresh
-  Sandbox image before its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on; before
-  it did, 5 of 19 converges in one `workers: 4` run failed this way.
+  against about 70 one scenario at a time; Haiku's runs 4 × 2, 10.6 minutes. With each Sandbox on Kata
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), a full home-lab run
+  of the 23 scenarios took 32 minutes on 2026-11-29, and the host held it at 4 × 4: a sample each 30 s of the run's last
+  23 minutes saw at most 41 pods on the node and at most 18 GiB of the host's 45 GiB in use. Cucumber starts scenarios
+  in file order, so `model.feature` lists its longest Rules first. `chart-refusal` is the longest, 21 of the 26.5
+  minutes: its trials write long answers and call `run_chart` up to 16 times. A step reads a run's status from the
+  Orchestrator API that `jr2 status` uses, with the same Instance token, over one port-forward per scenario, opened on
+  the first read and again when it dies; a `jr2 status` process per read every 2 s cost about 0.4 host cores per trial
+  in flight. On a cold host, `just e2e-model-warm` runs one converge first and serially (`features/model-warm.feature`,
+  tagged `@warm` and excluded from the `model` profile), as `e2e-kind-warm` does for `@kind`, so the workers do not each
+  build the same images. Converges on two clusters at the same moment share the host daemon, and one's sweep keeps only
+  its own cluster's images ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's
+  fresh Sandbox image before its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on;
+  before it did, 5 of 19 converges in one `workers: 4` run failed this way.
 - Each trial's line in the failure list says how its run ended, whatever stopped the trial (a driver that threw prints
   what it threw, and names the run it had started, if any: `threw: <message> (run <id>)`). A run that ended `failed`
   also prints its Failure, and a run in error its fault, which carry the reason (`features/lib/model-status.ts`): the
