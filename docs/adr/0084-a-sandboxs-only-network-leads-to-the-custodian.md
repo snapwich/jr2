@@ -137,10 +137,10 @@ and that holds when Workspace code is root in the Sandbox.
   the port of its control process, and each dial carries the Instance's dial token, which the Custodian checks also on a
   cluster whose network enforces no policy. The bearer check stays as the second control
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The Orchestrator finds the Custodian pod on a Harness
-  pod's node from the EndpointSlices of the Custodian's headless Service. It finds a Sandbox's node in the Sandbox's
-  status, and the Instance Harness's node in the EndpointSlices of the headless Service that governs its StatefulSet,
-  which routes nothing; so it reads no Pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The kubelet's
-  probes of the pod's containers are exec probes.
+  pod's node from the EndpointSlices of the Custodian's headless Service. It finds a Sandbox's node from the pod in its
+  Pod watch ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the Instance Harness's node in the
+  EndpointSlices of the headless Service that governs its StatefulSet, which routes nothing. The kubelet's probes of the
+  pod's containers are exec probes.
 - **A refusal has a reason, and each one is logged.** A refused name gets a DNS refusal at once. A permitted name has
   only its placeholder address, so a query for another record of it, such as an IPv6 address, gets an empty answer at
   once, and a client that asks for both does not wait. A refused connection gets a TLS alert, an HTTP 403 or a line of
@@ -225,9 +225,8 @@ and that holds when Workspace code is root in the Sandbox.
     of the Instance, and the Custodian takes it for the Sandbox of that slot. A Sandbox CR of agent-sandbox is such a
     workload.
   - To change agent-sandbox's controller, its ServiceAccount or its rights: the controller can create pods in each
-    namespace ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The guard judges the pod that it makes, not its
-    maker, so a pod that the controller makes outside an Instance's namespace with an attachment of the Fence is refused
-    as any other pod is.
+    namespace ([ADR-0001](0001-operator-owned-generic-sandbox.md)), also in a namespace that admits privileged pods, so
+    who controls it can make a pod with the node's network or a host path.
   - To label or create namespaces.
   - To change the policies or their bindings.
 

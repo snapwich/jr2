@@ -150,9 +150,11 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
 - **The data plane is always wired.** `serverMain` decided at boot, from the walk, whether to wire Sandbox support at
   all; a reload can publish the first `workspace()`. The Orchestrator always wires its kube client, and a provision on a
   cluster that serves no Sandbox kind of agent-sandbox fails pointedly naming `jr2 up`. `jr2 up` keeps deciding what to
-  DEPLOY for the walk's Sandboxes from its host-side walk, the Sandbox Images and the cache agent; wiring a client is
-  free, deploying those is not. The watches of Sandboxes and their pods start when the current Assembly composes a
-  Sandbox, or at the first provision, so a cluster with no Sandbox kind is not watched for one.
+  DEPLOY for the walk's Sandboxes from its host-side walk, the Sandbox Images, the cache agent and agent-sandbox
+  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)); wiring a client is free, deploying those is
+  not. The watches of Sandboxes, their pods and Repos ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) start
+  when the current Assembly composes a Sandbox, or at the first provision, so a cluster with no Sandbox kind is not
+  watched for one.
 - **The seal simplifies.** [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)'s rule stands: the staged tree
   records nothing about where or when it was staged, so one hash names one Assembly. The `.bin` shims it rewrote are
   deleted instead: the Orchestrator runs no bin from an Assembly (an Effect runs in an Effector,

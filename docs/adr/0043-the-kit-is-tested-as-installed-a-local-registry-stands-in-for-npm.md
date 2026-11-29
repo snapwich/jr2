@@ -151,6 +151,9 @@ dispatch row plus its tests, no design change.
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)) and pulls nothing. The fixture seeds
   the registry with `just kit-push`, which builds Kit images only; a scenario that ran a Harness pod would need the
   Envoy image mirrored there too (`jr2 kit push` does it).
+- **No `@dist` scenario installs agent-sandbox.** The `ping` Instance has no Workspace, so `jr2 up` converges no
+  lifecycle controller and pulls no image of it
+  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).
 - Scaffolded instances pin exact and bump manually; a `jr2 upgrade` verb can exist later if that ever hurts.
 - The checkout's `pnpm-workspace.yaml` gains `linkWorkspacePackages: true`; `templates/default` trades `workspace:*` for
   the exact version literal.

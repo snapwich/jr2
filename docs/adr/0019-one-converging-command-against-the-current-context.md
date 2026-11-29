@@ -33,16 +33,35 @@ loudly narrated, safe to re-run:
   ([ADR-0001](0001-operator-owned-generic-sandbox.md)), from the core manifest of its pinned release that the CLI ships:
   the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and metrics Service, a
   ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's extensions. `up`
-  marks each object that it applies with the annotation `jr2.dev/agent-sandbox`, and it runs the controller with
-  `--cache-label-selectors=true`. The first install is under the first-contact confirmation, which lists each part and
-  says that the controller can make pods in each namespace of the cluster. A cluster that already serves
-  `agents.x-k8s.io/v1beta1` from objects without jr2's annotation has an agent-sandbox of another owner: `up` uses it as
-  it is and never changes it. A later converge of a newer Kit changes jr2's install with no question, as it does the
-  operator, and never downgrades it. With it, `up` applies two admission policies of jr2's, each bound to the namespaces
-  with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
-  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits what the
-  cache agent can change in a pod's status
-  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)).
+  converges this layer at each converge of an Instance whose Machines have a Workspace, as it does the kernel boundary,
+  and at no other converge: an Instance with no Workspace makes no Sandbox, so `up` installs nothing of agent-sandbox
+  for it and pulls no image of it. `up` marks each object that it applies with the annotation `jr2.dev/agent-sandbox`,
+  and it runs the controller with `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's
+  annotation is an agent-sandbox of another owner: `up` uses it as it is and never changes it, when the CRD serves
+  `agents.x-k8s.io/v1beta1` with each field of the spec that jr2 writes (`podTemplate`, `service`, `shutdownPolicy` and
+  `shutdownTime`). Otherwise it refuses, and names the version of agent-sandbox that the Kit pins as the version that
+  jr2 needs. `up` cannot read the version of another owner's controller, so it does not judge it. That is the limit that
+  `up` states at each converge that uses such an install: it prints that the agent-sandbox is another owner's and that
+  jr2 needs a controller of the pinned version or newer. A controller older than its CRD can, for example, ignore
+  `service: false` or `shutdownTime`; jr2 still reads each fact of Continuity from the pod
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's install with
+  no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
+  ValidatingAdmissionPolicies of jr2's, each with a ValidatingAdmissionPolicyBinding of the same name that binds it to
+  the namespaces with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
+  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits the cache
+  agent to the condition of the Repo readiness gate on a Sandbox pod
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)). The first install of a part is under
+  the first-contact confirmation, which lists each part: the objects of agent-sandbox when `up` installs it, with the
+  statement that the controller can make pods in each namespace of the cluster; and the two policies and their bindings,
+  which are cluster-wide objects, with what each refuses. Beside an agent-sandbox of another owner, the list names the
+  policies only, and `up` asks for them in the same way. A converge that finds each part asks nothing. `up` applies
+  `jr2-repo-gate` before the cache agent's Role gets `patch` on `pods/status`, and proves the policy before the cache
+  agent's DaemonSet rolls out: a server-side dry run, made as the cache agent's ServiceAccount, of a write through
+  `pods/status` that changes a label of the Orchestrator's pod (a pod that is not a Sandbox pod) must be denied by
+  `jr2-repo-gate`, and the denial must name it. The dry run comes after the Role, because the API server checks the
+  right before it runs a policy, so a dry run with no right proves nothing. An admitted dry run is tried again for 30 s,
+  as for the Fence's guard. Then a dry run that is admitted, or that something else refuses, removes the cache agent's
+  right on `pods/status` and stops the converge, because a binding that matches nothing leaves that right with no limit.
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
@@ -299,12 +318,12 @@ loudly narrated, safe to re-run:
     can let a check pass while a Turn of that pod fails.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
-takes the operator too, and the agent-sandbox that jr2 installed: the namespace `agent-sandbox-system` (with the
-controller's leader-election Lease), the ClusterRole and its binding, and jr2's two policies of the controller with
-their bindings. It deletes the CRD `sandboxes.agents.x-k8s.io` only while no Sandbox CR exists in a namespace without
-the label `jr2.dev/instance`, because a delete of the CRD deletes each Sandbox of each owner at once, with its pod
-(measured on kind, 2026-11-29); else the CRD stays and `down` names the Sandboxes that keep it. It never removes an
-agent-sandbox of another owner.
+takes the operator too, and jr2's two policies `jr2-sandbox-created-once` and `jr2-repo-gate` with their bindings, also
+when the agent-sandbox is another owner's. It takes the agent-sandbox that jr2 installed: the namespace
+`agent-sandbox-system` (with the controller's leader-election Lease) and the ClusterRole and its binding. It deletes the
+CRD `sandboxes.agents.x-k8s.io` only while no Sandbox CR exists in a namespace without the label `jr2.dev/instance`,
+because a delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind, 2026-11-29);
+else the CRD stays and `down` names the Sandboxes that keep it. It never removes an agent-sandbox of another owner.
 
 ## Addressing: cluster is address, namespace is identity, the cluster is the record
 

@@ -93,7 +93,7 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   and the body's policy decides (ADR-0021).
 - **jr2's own pods are kit-sized, with no config key**: memory request = limit, a CPU request, no CPU limit (a
   provisioning burst needs CPU, and no Substrate move applies to them). Orchestrator 500m / 1Gi. Instance Harness 250m /
-  1Gi (it frees every conversation no live run holds — ADR-0031). Operator 50m / 256Mi (it caches every Pod in the
+  1Gi (it frees every conversation no live run holds — ADR-0031). Operator 50m / 256Mi (it caches the Repos of the
   cluster). Instance Effector 50m / 128Mi. Repo cache agent 50m, memory request 128Mi and limit 1Gi — the one exception,
   since `git index-pack` spikes and its OOM costs only a refetch. The Custodian pod on each Sandbox node
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)): Envoy 50m / 1536Mi, the control process 50m /

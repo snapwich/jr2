@@ -48,9 +48,8 @@ built.
   placement (`sandbox.nodeSelector`, `sandbox.tolerations`,
   [ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)), so a Custodian pod is on
   its node. No Service routes to it: the StatefulSet keeps its headless governing Service, and the Orchestrator reads
-  the pod's node from that Service's EndpointSlices, which list the pod also while it drains, and reads no Pod
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). For this pod it holds what the `"none"` Agents it hosts
-  name — the keys their providers read, and the secrets of the remote MCP servers they name
+  the pod's node from that Service's EndpointSlices, which list the pod also while it drains. For this pod it holds what
+  the `"none"` Agents it hosts name — the keys their providers read, and the secrets of the remote MCP servers they name
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)) — and
   none of the held secrets a `workspace()` lists: a `"none"` Agent cannot execute code, so it had no way to use the
   rest. A `"none"` Agent names no stdio MCP server, because the Instance Harness has no Landlock domain to start one in.

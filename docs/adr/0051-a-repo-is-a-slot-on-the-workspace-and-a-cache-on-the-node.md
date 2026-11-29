@@ -218,21 +218,29 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   holds a credential (ADR-0005), and the same failure lets that fetch fall through to the cache's objects with a warning
   on stderr. A clone that fails on a cold node fails that provision pointedly, naming the repository and the error, and
   the readiness gate's condition on the pod carries it for `jr2 status` (ADR-0048's pattern).
-- **The cache agent sets the Repo readiness gate on the pod.** Each Sandbox pod declares the readiness gate
-  `jr2.dev/repos`, so the kubelet holds the pod's `Ready` until that condition is True. The cache agent on the pod's
-  node sets it, because it is the first to know that a cache is present and fetched. True means that every Repo the pod
-  mounts is present on the node and its first fetch since the pod's creation ended: with the reason `Fetched`, or with
-  `FetchFailed` and git's words for a warm cache whose fetch failed, which is stale and not absent (above). The agent
-  sets it True once and never sets it back, so the verdict stands for the pod's life. Before that the condition is False
-  with `RepoMissing`, `RepoPending` or `RepoCloneFailed` and git's words, and the Orchestrator fails a provision at once
-  on `RepoCloneFailed`. The cache agent's Role gets `patch` on `pods/status` in its own namespace, beside the `get`,
-  `list` and `watch` on pods that it has, and `get` on `pods/status` if its client reads before it writes. That right
-  covers the whole status of every pod of the namespace, the Orchestrator's, the Custodian's and the Instance Harness's
-  included, and the cache agent runs git on data from remotes. So a ValidatingAdmissionPolicy of jr2's, `jr2-repo-gate`,
-  limits it: a status write of the cache agent's ServiceAccount is refused unless the pod is a Sandbox pod (its
-  controller owner is a Sandbox of `agents.x-k8s.io`) and the write changes no field of the status but the condition
-  `jr2.dev/repos`. The Fence's guard still judges each status write of a pod
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+- **The cache agent sets the Repo readiness gate on the pod.** A Sandbox pod that mounts at least one Repo declares the
+  readiness gate `jr2.dev/repos`, so the kubelet holds the pod's `Ready` until that condition is True. A pod of a
+  Workspace with no Repo Slot mounts no Repo and declares no readiness gate, because nothing would set it. The cache
+  agent on the pod's node sets it, because it is the first to know that a cache is present and fetched. True means that
+  every Repo the pod mounts is present on the node and its first fetch since the pod's creation ended: with the reason
+  `Fetched`, or with `FetchFailed` and git's words for a warm cache whose fetch failed, which is stale and not absent
+  (above). The agent sets it True once and never sets it back, so the verdict stands for the pod's life. Before that the
+  condition is False with `RepoMissing`, `RepoPending` or `RepoCloneFailed` and git's words, and the Orchestrator fails
+  a provision at once on `RepoCloneFailed`. The cache agent's Role gets `patch` on `pods/status` in its own namespace,
+  beside the `get`, `list` and `watch` on pods that it has, and `get` on `pods/status` if its client reads before it
+  writes. That right covers the whole status of every pod of the namespace, the Orchestrator's, the Custodian's and the
+  Instance Harness's included, and also the pod's metadata: a merge patch through `pods/status` changed a pod's labels,
+  added an annotation and added a finalizer (measured on kind, Kubernetes v1.36.1, 2026-11-29). The cache agent runs git
+  on data from remotes. So a ValidatingAdmissionPolicy of jr2's, `jr2-repo-gate`, limits it: a write of the cache
+  agent's ServiceAccount through `pods/status` is refused unless the pod is a Sandbox pod (its controller owner is a
+  Sandbox of `agents.x-k8s.io`) and the write changes nothing of the pod but the condition `jr2.dev/repos` in
+  `status.conditions`: no other field of the status, and no label, annotation, finalizer or other field of `metadata`.
+  So the policy compares the whole old pod with the whole new pod. A policy that compared the status alone would let the
+  cache agent change `k8s.v1.cni.cncf.io/network-status`, which the Orchestrator reads before it counts a Sandbox Ready
+  on the Fence ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), the label that the Pod watch selects by, or a
+  finalizer that holds a pod from its delete. The Fence's guard still judges each status write of a pod
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). `jr2 up` proves that `jr2-repo-gate` is in force
+  before the cache agent can use the right ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).
 - **Eviction is reachability plus age.** `jr2 gc` deletes a `Repo` CR that no Machine of a held Assembly binds (the
   current one's, and every one a live run holds,
   [ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) and no run has attached
@@ -252,8 +260,9 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   — the cost the cache exists to avoid.
 - **The Repo controller sets the readiness gate.** Rejected: it is one controller for the cluster, so it would need
   `pods/status` in every namespace, and the cache agent knows first when a fetch has landed on its node.
-- **The cache agent's right to patch `pods/status` with no policy.** Rejected: it could change the status of every pod
-  of the Instance's namespace, and the cache agent runs git on data from remotes.
+- **The cache agent's right to patch `pods/status` with no policy.** Rejected: it could change the status, the labels,
+  the annotations and the finalizers of every pod of the Instance's namespace, and the cache agent runs git on data from
+  remotes.
 - **Urls from a per-run function of the `workspace()`, not the slot** (the shape before this decision, with a url in
   place of a name). Rejected: the walk cannot see inside a function, so a bound repository would be invisible to
   `jr2 up` and to prewarm, and `customize` would have nothing to bind.

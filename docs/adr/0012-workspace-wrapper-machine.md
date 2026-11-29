@@ -130,9 +130,9 @@ the same contract as a temp directory.
   context, so a restored run names the same CR, and a parent that invokes the same Machine again from the same state
   gives the new Workspace the same name.
 - **Lost workspace: the wrapper emits, the body decides.** While the body runs, a lease actor beside it renews the
-  Sandbox's shutdown time and follows the Sandbox watch for whether the workspace it attached to is still there
-  (ADR-0021, ADR-0063) — continuously, and on snapshot restore as the first tick of that same loop rather than a
-  separate restore-time path. Intact → carry on (same endpoint — deterministic per Sandbox name; in-flight turns
+  Sandbox's shutdown time and follows the watch of the Sandbox and its pod for whether the workspace it attached to is
+  still there (ADR-0021, ADR-0063) — continuously, and on snapshot restore as the first tick of that same loop rather
+  than a separate restore-time path. Intact → carry on (same endpoint — deterministic per Sandbox name; in-flight turns
   re-attach from the host ledger, ADR-0016). Lost — deleted at its shutdown time or by hand, its pod evicted or its node
   lost — → the pod-local clone and any unpushed commits are gone, so silently re-provisioning would resume into an
   inconsistent world (tickets closed, commits vanished); instead the wrapper delivers a **`workspace.lost`** event into

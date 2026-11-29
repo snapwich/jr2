@@ -44,8 +44,8 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
     ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). A refusal by the created-once policy shows on the same
     condition; it is not a wait, and the UID verdict judges it
     ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)).
-  - **Ready**: the pod's `Ready` condition, which includes the readiness gate of the Repo cache (ADR-0051), and the
-    pod's place on the Fence: the Orchestrator does not count a Sandbox Ready until Multus's
+  - **Ready**: the pod's `Ready` condition, which includes the readiness gate of the Repo cache when the pod mounts a
+    Repo (ADR-0051), and the pod's place on the Fence: the Orchestrator does not count a Sandbox Ready until Multus's
     `k8s.v1.cni.cncf.io/network-status` annotation on the pod names the Sandbox's attachment as the default network
     ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
   - **The pod's UID and its loss** (`Lost`, with the pod's reason and message): the pod's `metadata.uid`,
@@ -104,9 +104,8 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
 - **Keep `kubectl`, add `kubectl get -w`.** Fixes detection, not the process per write, and adds a long-lived child per
   watch.
 - **A status controller of jr2's that publishes the pod's facts on the Sandbox's status**, so the Orchestrator watches
-  Sandboxes only and never reads a Pod (this decision's earlier form, when jr2's operator made the pod). Rejected:
-  agent-sandbox makes the pod, and a second reconciler of jr2's for every pod, only to copy facts that the Pod already
-  holds, is the code that ADR-0001 removes.
+  Sandboxes only and never reads a Pod. Rejected: agent-sandbox makes the pod, and a second reconciler of jr2's for
+  every pod, only to copy facts that the Pod already holds, is the code that ADR-0001 removes.
 - **Read only agent-sandbox's status.** Rejected: it has no pod UID, no restart count and no last end, so it cannot
   judge Continuity or name a Harness restart.
 - **A jr2 WebSocket API.** Nothing to add: a Kubernetes watch is already a pushed stream of events.

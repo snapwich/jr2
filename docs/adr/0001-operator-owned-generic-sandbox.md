@@ -98,8 +98,9 @@ cluster runs.
 
 - **The lifecycle controller caches only its own pods.** jr2 runs agent-sandbox's controller with
   `--cache-label-selectors=true`, so its Pod and Service caches hold only the objects with agent-sandbox's own label,
-  which each pod that it makes carries. Sandbox CRs and Repos are cached whole. With 20 small Sandboxes made at once on
-  one kind cluster, agent-sandbox had all Ready in 13.3–16.0 s (4 runs) and jr2's own controller in 14.8–22.6 s (3
+  which each pod that it makes carries; it caches the Sandbox CRs whole. The operator caches the Repos. With 20 Sandbox
+  CRs made at once on one kind cluster, each with one busybox pod of `10m`/`16Mi` on runc (not a Sandbox with a Harness,
+  and not on Kata), agent-sandbox had all pods Ready in 13.3–16.0 s (4 runs) and jr2's own controller in 14.8–22.6 s (3
   runs); the pod start, not the controller, set the time (2026-11-29).
 - **The Repo controller runs 4 workers**, and the operator's client has a rate limit of 100 QPS with a burst of 200. Kit
   values, not config: nobody has a reading to tune them by, and the API server's own priority and fairness still
@@ -120,8 +121,8 @@ These are accepted gaps, recorded so that they are not forgotten.
   shutdown. The start is covered with no order: the Sandbox Effector's readiness probe holds the pod's Ready, so no
   Effect is sent before it serves (ADR-0068). Revisit if order becomes load-bearing.
 - **Consumers must gate on the pod's Ready.** Only the Ready of the pod with the recorded UID, which includes the Repo
-  readiness gate, on the Fence (ADR-0063), means "serving". agent-sandbox's own `Ready` condition on the CR also needs
-  the pod's IP; a pod on the Fence has its slot's address as its IP.
+  readiness gate when the pod mounts a Repo, on the Fence (ADR-0063), means "serving". agent-sandbox's own `Ready`
+  condition on the CR also needs the pod's IP; a pod on the Fence has its slot's address as its IP.
 - **agent-sandbox's controller can create pods in each namespace.** Its ClusterRole has `pods`, `services` and
   `persistentvolumeclaims` (all verbs) in each namespace, and no Secrets. So who can create a Sandbox CR in a namespace
   can make each pod that the namespace admits there; the Orchestrator gets that through `create` on Sandbox CRs, as each
