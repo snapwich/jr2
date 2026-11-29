@@ -24,7 +24,10 @@
 // part of the same spike, which the guard's report covers (every process of the Agent died). The
 // count is this container's alone: in the guest each container's cgroup namespace has its root at
 // its own cgroup, so the guard cannot read another container's count. Which process the kernel
-// killed, the guard cannot say. The planned successor is a child
+// killed, the guard cannot say. Why it killed, the guard can often say from the same file: `oom`
+// counts the times the container reached its own limit and the kernel had to kill for it. A kill
+// with no rise of `oom` was for memory outside that limit — the Sandbox ran out, for example
+// because a User Container with no split of the Size used it (ADR-0060). The planned successor is a child
 // cgroup for the Agent's processes (KEP-5474), which replaces this polling.
 //
 // The decision (`MemoryGuard`) takes its reads and its effects injected; the process side
@@ -33,7 +36,7 @@
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runIn, type ChildPolicy } from "./children.ts";
-import { MAX_KILLED_PROCESSES } from "./wire.ts";
+import { MAX_KILLED_PROCESSES, type KillCause } from "./wire.ts";
 
 /** How often the guard reads the cgroup. The lab won 6/6 on amd64 at
  * 10 ms (0.8% of a core) and only half at 50 ms (ADR-0061). Turn mechanics, not an author dial. */
@@ -58,9 +61,11 @@ export type CgroupRead = {
   limit(): number | undefined;
   /** anon + shmem from `memory.stat`, in bytes; undefined when it cannot be read. */
   usage(): number | undefined;
-  /** `oom_kill` from `memory.events`: how many processes of this cgroup the kernel has killed for
-   * memory. Undefined when it cannot be read, or omitted: no kernel kill is reported. */
-  kernelKills?(): number | undefined;
+  /** Two counts of `memory.events`, read together. `oomKill`: how many processes of this cgroup the
+   * kernel has killed for memory, for any cause; undefined when it cannot be read, or the method
+   * omitted: no kernel kill is reported. `oom`: how many times this cgroup reached its own limit and
+   * the kernel had to kill for it; undefined when it cannot be read: no cause is said. */
+  memoryEvents?(): { oomKill?: number; oom?: number } | undefined;
 };
 
 /** What the guard does when it fires. */
@@ -87,7 +92,7 @@ export type GuardOwner = { agent: string; instanceId: string };
  * has no id yet: the Harness gives it one (`killId`) when it puts the kill on the streams and in
  * the pod's list (ADR-0062). The Orchestrator's `StreamedKill` and `ListedKill` are what it reads
  * of those. */
-export type FiredKill = { seq: number; limit: string } & ({ peak: string } | { processes: number });
+export type FiredKill = { seq: number; limit: string } & ({ peak: string } | { processes: number; cause?: KillCause });
 
 export class MemoryGuard {
   readonly #read: CgroupRead;
@@ -104,8 +109,11 @@ export class MemoryGuard {
   #firedAt: number | undefined;
   /** The kernel's count when last read; undefined before the first read. */
   #kernelCount: number | undefined;
-  /** A rise of the kernel's count not yet reported: how many processes, and when it was seen. */
-  #kernelRise: { processes: number; since: number } | undefined;
+  /** A rise of the kernel's count not yet reported: how many processes, when it was seen, and the
+   * `oom` count from `FOLD_MS` before it (undefined when none was read). */
+  #kernelRise: { processes: number; since: number; oomBase: number | undefined } | undefined;
+  /** The reads of `oom` in the last `2 * FOLD_MS`, oldest first. */
+  #oomReads: Array<{ at: number; oom: number }> = [];
 
   constructor(read: CgroupRead, effects: GuardEffects, now: () => number = Date.now) {
     this.#read = read;
@@ -206,13 +214,28 @@ export class MemoryGuard {
    * guard cannot say whose process it was, and the call whose process died reads its exit code.
    */
   #countKernelKills(now: number): void {
-    const count = this.#read.kernelKills?.();
+    const events = this.#read.memoryEvents?.();
+    const count = events?.oomKill;
+    const oom = events?.oom;
+    // The base of `oom` for a rise is a read of an earlier poll, by `FOLD_MS` where one is kept: the
+    // kernel counts `oom` before the kill it makes for it, so a poll can see the first and not yet
+    // the second. Never this poll's read: a container at its limit stalls this process, so the poll
+    // that sees the kill can also be the first to see its `oom` (measured in a Kata guest: no poll
+    // for 3.7 s, then `oom` 0 -> 2 and `oom_kill` 0 -> 1 in one read).
+    const oomBase = this.#oomBefore(now - FOLD_MS);
+    if (oom !== undefined && Number.isSafeInteger(oom) && oom >= 0) {
+      this.#oomReads.push({ at: now, oom });
+      // Keep the reads of the last 2 * FOLD_MS, and the newest read before them.
+      while (this.#oomReads.length > 2 && this.#oomReads[1]!.at <= now - 2 * FOLD_MS) this.#oomReads.shift();
+    }
     if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
       // A count that went down is a new cgroup's: it is the new base.
       if (this.#kernelCount !== undefined && count > this.#kernelCount) {
+        const rise = this.#kernelRise;
         this.#kernelRise = {
-          processes: (this.#kernelRise?.processes ?? 0) + (count - this.#kernelCount),
-          since: this.#kernelRise?.since ?? now,
+          processes: (rise?.processes ?? 0) + (count - this.#kernelCount),
+          since: rise?.since ?? now,
+          oomBase: rise === undefined ? oomBase : rise.oomBase,
         };
       }
       this.#kernelCount = count;
@@ -226,14 +249,50 @@ export class MemoryGuard {
     if (now - rise.since < FOLD_MS || this.#limit === undefined) return;
     this.#kernelRise = undefined;
     const processes = Math.min(rise.processes, MAX_KILLED_PROCESSES);
+    const oomNow = this.#oomReads.at(-1)?.oom;
+    const cause = causeOf(
+      rise.processes,
+      rise.oomBase === undefined || oomNow === undefined ? undefined : oomNow - rise.oomBase,
+    );
+    const why =
+      cause === "limit"
+        ? "at its limit (oom rose with oom_kill in memory.events)"
+        : cause === "sandbox"
+          ? "below its limit: the Sandbox ran out of memory (oom_kill rose in memory.events, oom did not)"
+          : "and it cannot tell whether at its limit (oom_kill in memory.events)";
     this.#effects.log(
       `jr2 harness: the kernel killed ${processes === 1 ? "one process" : `${processes} processes`} of this ` +
-        `container for memory (oom_kill in memory.events, limit ${formatBytes(this.#limit)}); the guard did not ` +
-        "act first, and it cannot say which process (ADR-0061)",
+        `container for memory ${why}, limit ${formatBytes(this.#limit)}; the guard did not act first, and it ` +
+        "cannot say which process (ADR-0061)",
     );
-    const kill = { seq: ++this.#seq, limit: formatBytes(this.#limit), processes };
+    const kill = {
+      seq: ++this.#seq,
+      limit: formatBytes(this.#limit),
+      processes,
+      ...(cause === undefined ? {} : { cause }),
+    };
     for (const listener of this.#listeners) listener(kill);
   }
+
+  /** The `oom` count of an earlier poll, as last read at or before `at`; the oldest read kept when
+   * none is that old. Undefined when no read was kept. */
+  #oomBefore(at: number): number | undefined {
+    let found = this.#oomReads[0]?.oom;
+    for (const read of this.#oomReads) if (read.at <= at) found = read.oom;
+    return found;
+  }
+}
+
+/**
+ * Why the kernel killed `kills` processes, from the rise of the container's `oom` count over the
+ * same time (ADR-0061). No rise: no kill was for the container's own limit, so each was for memory
+ * outside it (`sandbox`). A rise of at least one for each kill: the container was at its limit
+ * (`limit`). A smaller rise, or none read: jr2 cannot tell, and says no cause.
+ */
+export function causeOf(kills: number, oomRise: number | undefined): KillCause | undefined {
+  if (oomRise === undefined || oomRise < 0) return undefined;
+  if (oomRise === 0) return "sandbox";
+  return oomRise >= kills ? "limit" : undefined;
 }
 
 /**
@@ -261,12 +320,21 @@ export function cgroupReader(root = CGROUP): CgroupRead {
       const n = Number(raw);
       return Number.isFinite(n) && n > 0 ? n : undefined;
     },
-    kernelKills: () => {
+    memoryEvents: () => {
       const events = readOr(join(root, "memory.events"));
-      const line = events?.split("\n").find((l) => l.startsWith("oom_kill "));
-      if (line === undefined) return undefined;
-      const n = Number(line.slice("oom_kill ".length));
-      return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+      if (events === undefined) return undefined;
+      const count = (key: string): number | undefined => {
+        const line = events.split("\n").find((l) => l.startsWith(`${key} `));
+        if (line === undefined) return undefined;
+        const n = Number(line.slice(key.length + 1));
+        return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+      };
+      const oomKill = count("oom_kill");
+      const oom = count("oom");
+      return {
+        ...(oomKill === undefined ? {} : { oomKill }),
+        ...(oom === undefined ? {} : { oom }),
+      };
     },
     usage: () => {
       const stat = readOr(join(root, "memory.stat"));

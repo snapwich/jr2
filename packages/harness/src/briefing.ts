@@ -266,14 +266,26 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
       // ADR-0061). The kernel kills one process at a time, so these kills ended those processes
       // alone, and /dev/shm was not cleared. The guard cannot say which processes they were, and
       // the text says so. It says nothing of a process that these kills did not end: jr2 counts
-      // the Harness container alone, and another kill may be told in a notice of its own.
+      // the Harness container alone, and another kill may be told in a notice of its own. The
+      // cause is said only where the guard could tell it: at the limit of the Agents' processes,
+      // or the Sandbox out of memory while they were below it — then a process outside them, in
+      // the Kata case a User Container with no split of the Size (ADR-0060), may have used it.
       if (notice.processes !== undefined) {
         const one = notice.processes === 1;
-        const killed = one ? "one process" : `${notice.processes} processes`;
+        const killed = `Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} in the Sandbox`;
         const limit = notice.limit === undefined ? "" : ` of ${notice.limit}`;
         const turn = notice.agent === undefined ? "" : ` during \`${notice.agent}\`'s Turn`;
+        const why =
+          notice.cause === "limit"
+            ? `${killed} at its memory limit${limit}${turn}. `
+            : notice.cause === "sandbox"
+              ? `${killed}${turn}, because the Sandbox ran out of memory. The Agents' processes used less than ` +
+                `their memory limit${limit}: a process outside them, for example in another container of the ` +
+                "Sandbox, may have used that memory. "
+              : `${killed} for memory${turn}. jr2 cannot say whether the Agents' processes were at their ` +
+                `memory limit${limit}. `;
         return (
-          `Notice: the kernel killed ${killed} in the Sandbox at its memory limit${limit}${turn}. ` +
+          why +
           `jr2 cannot say which ${one ? "process it was" : "processes they were"}. ` +
           `${one ? "This kill" : "These kills"} did not end the other processes, and /dev/shm was not cleared.`
         );

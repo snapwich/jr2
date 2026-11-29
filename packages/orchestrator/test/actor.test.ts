@@ -1465,6 +1465,29 @@ test("a kernel kill that the guard counted is told with its count; when it is th
     limit: "2Gi",
     processes: 1,
   });
+
+  // The cause rides with the count, on the stream and on the pod's list (ADR-0061).
+  live.guardKill({ id: "k-10", limit: "2Gi", processes: 1, cause: "sandbox" });
+  assert.deepEqual(notices.state().pending.find((p) => p.source === "ws-8@guard:k-10")?.notice, {
+    kind: "memory-limit",
+    scope: "workspace",
+    agent: baseInput.agentName,
+    limit: "2Gi",
+    processes: 1,
+    cause: "sandbox",
+  });
+  earlier(notices, "ws-11", "run-3/root/coder");
+  const caused = new MockFlueClient();
+  caused.podKills = [{ ...kernel("k-11", 1), cause: "limit" as const }];
+  harness(
+    caused,
+    { ...baseInput, instanceId: "run-3/root/coder", continuation: true, sandbox: "ws-11" },
+    undefined,
+    undefined,
+    binding,
+  );
+  await tick();
+  assert.deepEqual(caused.notices[0], [{ ...counted, processes: 1, cause: "limit" }]);
 });
 
 test("a nudge carries the guard kills that no bash call of its conversation answered (ADR-0016, ADR-0062)", async () => {

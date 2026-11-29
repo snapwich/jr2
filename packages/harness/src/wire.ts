@@ -54,8 +54,9 @@ export type NotKeptResponse = { error: string; kept: false };
  * the pod's list (`GET /memory-kills`): the list cannot say whose Turn a kill ended. `peak` is known
  * when the Harness's guard fired, not when the kernel did. `processes`: the kernel killed that many
  * processes and the Harness lived to count them (a Kata guest, ADR-0085), so the other processes and
- * `/dev/shm` were not touched; absent, every process in the Sandbox died. Sizes are written the way
- * a Size is (`2Gi`, `1.9Gi`). */
+ * `/dev/shm` were not touched; absent, every process in the Sandbox died. `cause`, only with
+ * `processes`: why the kernel killed, where the guard could tell (`KillCause`). Sizes are written the
+ * way a Size is (`2Gi`, `1.9Gi`). */
 export type MemoryLimitNotice = {
   kind: "memory-limit";
   scope: "workspace";
@@ -64,6 +65,7 @@ export type MemoryLimitNotice = {
   /** Absent with `peak` when the sizes read were not sizes: the notice says no sizes. */
   limit?: string;
   processes?: number;
+  cause?: KillCause;
 };
 
 /** This conversation is new and earlier context is gone — stated to that Agent's next Turn. */
@@ -214,6 +216,8 @@ export type MemoryLimitEvent = StreamChunk<"memory-limit"> & {
   peak?: string;
   limit: string;
   processes?: number;
+  /** Only with `processes`: why the kernel killed, where the guard could tell. */
+  cause?: KillCause;
 };
 
 /** One event on the durable stream (`GET ?offset=…&view=updates` → 200 JSON array). */
@@ -281,6 +285,8 @@ export type PodMemoryKill = {
   limit?: string;
   /** A kernel kill that the guard counted: how many processes, from 1 to `MAX_KILLED_PROCESSES`. */
   processes?: number;
+  /** Only with `processes`: why the kernel killed, where the guard could tell. */
+  cause?: KillCause;
   told: LiveConversation[];
 };
 
@@ -289,12 +295,23 @@ export type MemoryKillsResponse = { kills: PodMemoryKill[] };
 
 // The bounds of the list, the same on the two sides of the wire (ADR-0062). The Agent's uid can
 // write the file the list is read from, so the Harness keeps no kill, and no `told` entry, that the
-// Orchestrator drops. With these bounds the largest answer is 149,259 bytes, under the
-// Orchestrator's read of 256 KiB: 16 kills of 208 bytes and 32 `told` entries of 284 bytes each.
+// Orchestrator drops. With these bounds the largest answer is 149,387 bytes, under the
+// Orchestrator's read of 256 KiB: 16 kernel kills of 216 bytes (a kill of the guard, with its
+// peak and no count or cause, is 208) and 32 `told` entries of 284 bytes each.
 
-/** The most processes one kernel kill reports: far more than one spike ends. A kernel kill has no
- * `peak`, so with this bound it is shorter on the wire than a kill of the guard. */
+/** The most processes one kernel kill reports: far more than one spike ends. */
 export const MAX_KILLED_PROCESSES = 999;
+
+/**
+ * Why the kernel killed for memory, as the guard tells it from the Harness container's
+ * `memory.events` (ADR-0061): `limit`, the container was at its memory limit (its `oom` count rose
+ * with its `oom_kill`); `sandbox`, the Sandbox ran out of memory while the container was below its
+ * limit (its `oom_kill` rose and its `oom` did not) — in the Kata case a User Container with no
+ * split of the Size can use that memory (ADR-0060). A kill with no cause is one the guard could not
+ * tell: the notice then says only what is known.
+ */
+export const KILL_CAUSES = ["limit", "sandbox"] as const;
+export type KillCause = (typeof KILL_CAUSES)[number];
 /** How many kills the pod keeps. A guard kill is rare; a burst of them is one piece of news. */
 export const KEPT_KILLS = 16;
 /** The most conversations one kill's `told` holds: far more Agents than a Workspace runs. */

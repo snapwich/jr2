@@ -6,6 +6,7 @@
 
 import { Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { kernelKillNotice } from "../lib/kernel-notice.ts";
 import { kubectl, sandboxPodOf, toolResultWith, waitForAttached } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
@@ -238,22 +239,44 @@ Then("the Harness keeps one kill, the guard's, with its peak", { timeout: 60_000
 
 type ContainerStatus = { name: string; restartCount: number; lastState?: { terminated?: unknown } };
 
-/** The Harness container's memory.events counters and its memory.oom.group, as the guest's kernel keeps them. */
+/** A container's memory.events counters and its memory.oom.group, as the guest's kernel keeps them. */
 async function oomFacts(
   world: E2EWorld,
   pod: string,
-): Promise<{ oomKill: number; oomGroupKill: number; oomGroup: string }> {
+  container = "harness",
+): Promise<{ oom: number; oomKill: number; oomGroupKill: number; oomGroup: string }> {
   const out = await inContainer(
     world,
     pod,
-    "harness",
-    "sed -n 's/^\\(oom_kill\\|oom_group_kill\\) //p' /sys/fs/cgroup/memory.events | tr '\\n' ' '; " +
+    container,
+    "for k in oom oom_kill oom_group_kill; do sed -n \"s/^$k //p\" /sys/fs/cgroup/memory.events; done | tr '\\n' ' '; " +
       "echo; cat /sys/fs/cgroup/memory.oom.group",
   );
   const [events = "", oomGroup = ""] = out.trim().split("\n");
-  const [oomKill, oomGroupKill] = events.trim().split(/\s+/).map(Number);
-  assert.ok(Number.isFinite(oomKill) && Number.isFinite(oomGroupKill), `memory.events reads: ${out}`);
-  return { oomKill: oomKill!, oomGroupKill: oomGroupKill!, oomGroup: oomGroup.trim() };
+  const [oom, oomKill, oomGroupKill] = events.trim().split(/\s+/).map(Number);
+  assert.ok(
+    Number.isFinite(oom) && Number.isFinite(oomKill) && Number.isFinite(oomGroupKill),
+    `memory.events of ${container} reads: ${out}`,
+  );
+  return { oom: oom!, oomKill: oomKill!, oomGroupKill: oomGroupKill!, oomGroup: oomGroup.trim() };
+}
+
+/** The Harness container: it did not restart, and has no last end. The Sandbox publishes no last end of the Harness, so
+ * no `memory limit` fault comes from a kill of one process (layer 5 reads a last end `OOMKilled`): the Harness lives to
+ * report it itself. */
+async function harnessLives(world: E2EWorld, name: string): Promise<ContainerStatus[]> {
+  const pod = JSON.parse(await kubectl(world, ["get", "pod", name, "-o", "json"])) as {
+    status: { containerStatuses?: ContainerStatus[] };
+  };
+  const harness = pod.status.containerStatuses?.find((c) => c.name === "harness");
+  assert.equal(harness?.restartCount, 0, `the Harness container did not restart: ${JSON.stringify(harness)}`);
+  assert.equal(harness?.lastState?.terminated, undefined, "the Harness container has no last end");
+  const sb = JSON.parse(await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"])) as {
+    items: Array<{ status?: { harness?: { lastTerminated?: unknown } } }>;
+  };
+  assert.equal(sb.items.length, 1, "the run has one Sandbox");
+  assert.equal(sb.items[0]!.status?.harness?.lastTerminated, undefined, "the Sandbox publishes no last end");
+  return pod.status.containerStatuses ?? [];
 }
 
 When(
@@ -264,7 +287,7 @@ When(
     assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
     const before = await oomFacts(this, await sandboxPodOf(this));
     assert.equal(before.oomKill, 0, "no kernel kill in the Harness container before the spike");
-    this.oomKillBefore = before.oomKill;
+    this.oomBefore = before;
     // Buffers of 1 GiB, one byte written in each 2 MiB: each write costs a page of data (anon) and a page of page table,
     // which the cgroup charges and the guard does not read. In the guest this passes the limit in about a second, with
     // anon + shmem at about half of it (measured in a pod on kata-jr2 with a reader of memory.stat every 15 ms: 50 %).
@@ -277,83 +300,251 @@ When(
 );
 
 Then(
-  "the guest's kernel ended the one process, and the Harness lives",
+  "the guest's kernel ended the spike, and the Harness lives",
   { timeout: 360_000 },
   async function (this: E2EWorld): Promise<void> {
-    const said = await toolResultWith(this, "SPIKE-ENDED ");
-    // The model reads the exit code of the killed process, and the shell of the call lived to print it.
-    assert.match(said, /SPIKE-ENDED code=137/, `the spike ended by SIGKILL, and its shell lived: ${said}`);
+    // The call's answer: the spike's exit code, when the call's shell lived to print it; or pi's line for the call, when
+    // the kernel killed the call's shell too (each process of the call has the mark 1000, layer 3), which it did once
+    // under the tier's 4 workers (3 processes, the shell among them).
+    const said = await toolResultWith(this, /SPIKE-ENDED |Command exited with code /);
+    assert.match(
+      said,
+      /SPIKE-ENDED code=137|Command exited with code 137/,
+      `the spike ended by SIGKILL, said by its shell or by the call: ${said}`,
+    );
     // The guard did not fire: the call has no text of the guard, so the Harness holds no kill to tell.
     assert.doesNotMatch(said, /killed: memory limit/, `the guard did not act; the kernel did: ${said}`);
     const name = await sandboxPodOf(this);
     const after = await oomFacts(this, name);
-    // One kernel kill of one process: no group kill, because Kata's agent sets no memory.oom.group.
+    const before = this.oomBefore!;
+    // Kernel kills of single processes: no group kill, because Kata's agent sets no memory.oom.group.
     assert.equal(after.oomGroup, "0", "memory.oom.group is 0 in the guest");
-    assert.equal(after.oomKill, (this.oomKillBefore ?? 0) + 1, "the guest's kernel killed one process");
+    assert.ok(after.oomKill >= before.oomKill + 1, "the guest's kernel killed at least one process");
     assert.equal(after.oomGroupKill, 0, "the guest's kernel killed no group");
-    const pod = JSON.parse(await kubectl(this, ["get", "pod", name, "-o", "json"])) as {
-      status: { containerStatuses?: ContainerStatus[] };
-    };
-    const harness = pod.status.containerStatuses?.find((c) => c.name === "harness");
-    assert.equal(harness?.restartCount, 0, `the Harness container did not restart: ${JSON.stringify(harness)}`);
-    assert.equal(harness?.lastState?.terminated, undefined, "the Harness container has no last end");
-    // The Sandbox publishes no last end of the Harness, so no `memory limit` fault comes from this kill (layer 5 reads a
-    // last end `OOMKilled`): the Harness lives to report it itself (below).
-    const sb = JSON.parse(await kubectl(this, ["get", "sandbox", "-l", `jr2.dev/run=${this.runId}`, "-o", "json"])) as {
-      items: Array<{ status?: { harness?: { lastTerminated?: unknown } } }>;
-    };
-    assert.equal(sb.items.length, 1, "the run has one Sandbox");
-    assert.equal(sb.items[0]!.status?.harness?.lastTerminated, undefined, "the Sandbox publishes no last end");
+    await harnessLives(this, name);
+    this.oomAfter = after;
     console.log(
-      `kernel kill: the bash call got: ${JSON.stringify(said.trim().slice(-300))}; memory.events oom_kill ` +
-        `${this.oomKillBefore} -> ${after.oomKill}, oom_group_kill ${after.oomGroupKill}, memory.oom.group ` +
-        `${after.oomGroup}; Harness restartCount ${harness?.restartCount}; Sandbox lastTerminated none`,
+      `kernel kill: the bash call got: ${JSON.stringify(said.trim().slice(-300))}; memory.events oom ` +
+        `${before.oom} -> ${after.oom}, oom_kill ${before.oomKill} -> ${after.oomKill}, oom_group_kill ` +
+        `${after.oomGroupKill}, memory.oom.group ${after.oomGroup}; Harness restartCount 0; Sandbox lastTerminated none`,
     );
   },
 );
 
+/** The kernel kills that the Harness keeps, once it has reported them: the guard reports a kernel kill one second after
+ * it, if no kill of its own came (`FOLD_MS`). The list is read until it holds the processes that the kernel counted, then
+ * once more past the fold, so that a second report of the same kill would show. Silence fails. */
+async function keptKernelKills(
+  world: E2EWorld,
+  pod: string,
+  processes: number,
+): Promise<Array<Record<string, unknown>>> {
+  const counted = (kills: Array<Record<string, unknown>>) =>
+    kills.reduce((sum, k) => sum + (typeof k.processes === "number" ? k.processes : 0), 0);
+  let kills: Array<Record<string, unknown>> = [];
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
+    kills = await keptKills(world, pod);
+    if (counted(kills) >= processes) break;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  await new Promise((resolve) => setTimeout(resolve, FOLD_WAIT_MS));
+  kills = await keptKills(world, pod);
+  console.log(`kept kills: ${JSON.stringify(kills)}`);
+  assert.ok(kills.length > 0, "the Harness keeps the kernel's kill");
+  assert.equal(
+    counted(kills),
+    processes,
+    `the kept kills count each process that the kernel killed, once: ${JSON.stringify(kills)}`,
+  );
+  for (const kill of kills) {
+    assert.equal(typeof kill.processes, "number", `each kept kill is a kernel kill: ${JSON.stringify(kill)}`);
+    assert.equal(kill.peak, undefined, "the guard read no peak: it did not act");
+    assert.deepEqual(kill.told, [], "no bash call told it: the guard cannot say whose process it was");
+  }
+  return kills;
+}
+
 Then(
-  "the Harness keeps one kill, the kernel's, of one process",
+  "the Harness keeps the kernel's kills, as many processes as the kernel counted, at the container's limit",
   { timeout: 60_000 },
   async function (this: E2EWorld): Promise<void> {
     const pod = await sandboxPodOf(this);
-    // The guard counts the kernel's kill and reports it once no kill of its own came within FOLD_MS. Silence fails here.
-    let kills: Array<Record<string, unknown>> = [];
-    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
-      kills = await keptKills(this, pod);
-      if (kills.length > 0) break;
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const before = this.oomBefore!;
+    const after = this.oomAfter!;
+    const kills = await keptKernelKills(this, pod, after.oomKill - before.oomKill);
+    for (const kill of kills) {
+      assert.equal(kill.limit, "2Gi", "the limit is the Harness container's");
+      // The spike is the Harness container's own memory, so the container reached its limit: its `oom` rose.
+      assert.equal(kill.cause, "limit", `the kill was at the container's limit (oom ${before.oom} -> ${after.oom})`);
     }
-    console.log(`kept kills: ${JSON.stringify(kills)}`);
-    assert.equal(kills.length, 1, `the Harness keeps the kernel's kill, once: ${JSON.stringify(kills)}`);
-    const [kill] = kills;
-    assert.equal(kill!.processes, 1, "the kernel killed one process");
-    assert.equal(kill!.limit, "2Gi", "the limit is the Harness container's");
-    assert.equal(kill!.peak, undefined, "the guard read no peak: it did not act");
-    assert.deepEqual(kill!.told, [], "no bash call told it: the guard cannot say whose process it was");
+    this.kernelKills = kills;
   },
 );
 
-/** The notice of a kernel kill of one process during the coder's Turn (`packages/harness/src/briefing.ts`). */
-const KERNEL_KILL_NOTICE =
-  "Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn. " +
-  "jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.";
+/** Waits until a request to the model holds `notice`; fails after 90 s. */
+async function toldInTurn(world: E2EWorld, notice: string): Promise<void> {
+  assert.ok(world.provider, "the scenario's scripted model is running (World.setupKind)");
+  // The open Turn hears a Workspace notice at its next step boundary (ADR-0062): a request to the model after the kill.
+  const quoted = JSON.stringify(notice).slice(1, -1);
+  for (const deadline = Date.now() + 90_000; Date.now() < deadline; ) {
+    const told = world.provider.calls.filter((c) => c.raw.includes(quoted));
+    if (told.length > 0) {
+      console.log(`notice: ${told.length} request(s) to the model held: ${notice}`);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  assert.fail(`no request to the model held the notice of the kernel kill: ${notice}`);
+}
 
 Then(
-  "the Agent was told in its Turn that the kernel killed one process",
+  "the Agent was told in its Turn how many processes the kernel killed",
   { timeout: 120_000 },
   async function (this: E2EWorld): Promise<void> {
+    // Kills that reach one step boundary are one notice with the sum of their counts (ADR-0062).
+    const kills = this.kernelKills!;
+    const processes = kills.reduce((sum, k) => sum + (k.processes as number), 0);
+    await toldInTurn(this, kernelKillNotice(processes, "limit", "2Gi", "coder"));
+  },
+);
+
+// ---- an Agent's process killed because a User Container with no split used the guest's memory (ADR-0061, ADR-0060) ----
+
+/** The port of the Agent's server in the `seated` Rule. */
+const SEATED_SERVER_PORT = 8799;
+
+When(
+  "the Agent's bash starts a server that holds {int} MiB",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, mib: number): Promise<void> {
+    await waitForAttached(this);
     assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
-    // The open Turn hears a Workspace notice at its next step boundary (ADR-0062): a request to the model after the kill.
-    const quoted = JSON.stringify(KERNEL_KILL_NOTICE).slice(1, -1);
-    for (const deadline = Date.now() + 90_000; Date.now() < deadline; ) {
-      const told = this.provider.calls.filter((c) => c.raw.includes(quoted));
-      if (told.length > 0) {
-        console.log(`notice: ${told.length} request(s) to the model held: ${KERNEL_KILL_NOTICE}`);
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    // A process that outlives its call, as a dev server does. The bash tool gives it the mark 1000 (layer 3), so of the
+    // processes in the guest it is the one that the kernel kills first when the guest has no memory left; its memory
+    // makes the guest run out before the User Container reaches its own limit (Size 1Gi; guest about 1.3 GiB).
+    await this.provider.release("bash", {
+      command:
+        `nohup ${RUNTIME_NODE} -e 'const b=Buffer.alloc(${mib}<<20,1);` +
+        `require("http").createServer((q,r)=>r.end("up")).listen(${SEATED_SERVER_PORT});setInterval(()=>b[0]++,1000)' ` +
+        `>/tmp/jr2-server.log 2>&1 & sleep 2; echo "SERVER-UP adj=$(cat /proc/$!/oom_score_adj)"`,
+    });
+  },
+);
+
+/** Whether the Agent's server answers, asked from the Harness container. */
+async function serverAnswers(world: E2EWorld, pod: string): Promise<boolean> {
+  const out = await inContainer(
+    world,
+    pod,
+    "harness",
+    `${RUNTIME_NODE} -e 'fetch("http://127.0.0.1:${SEATED_SERVER_PORT}/").then(()=>console.log("up"),()=>console.log("down"))'`,
+  );
+  return out.trim() === "up";
+}
+
+Then("the server runs with the mark of an Agent's process", { timeout: 360_000 }, async function (this: E2EWorld) {
+  const said = await toolResultWith(this, "SERVER-UP ");
+  assert.match(said, /SERVER-UP adj=1000/, `the server has the mark 1000 (ADR-0061, layer 3): ${said}`);
+  const pod = await sandboxPodOf(this);
+  assert.ok(await serverAnswers(this, pod), "the server answers");
+  const harness = await oomFacts(this, pod);
+  const user = await oomFacts(this, pod, "user");
+  const limits = await Promise.all(
+    ["harness", "user"].map(async (c) => (await inContainer(this, pod, c, "cat /sys/fs/cgroup/memory.max")).trim()),
+  );
+  const memTotal = (await inContainer(this, pod, "harness", "sed -n 's/^MemTotal: *//p' /proc/meminfo")).trim();
+  console.log(
+    `seated: memory.max harness ${limits[0]}, user ${limits[1]}; guest MemTotal ${memTotal}; ` +
+      `oom/oom_kill harness ${harness.oom}/${harness.oomKill}, user ${user.oom}/${user.oomKill}`,
+  );
+  // A User Container with no split has the whole Size as its own limit in the guest, as the Harness container has: so the
+  // two can use more than the guest has (ADR-0060).
+  assert.equal(limits[0], String(2 ** 30), "the Harness container's limit is the Size");
+  assert.equal(
+    limits[1],
+    String(2 ** 30),
+    "the User Container with no split has the whole Size as its limit in the guest",
+  );
+  assert.equal(harness.oomKill, 0, "no kernel kill in the Harness container before the hog");
+  this.oomBefore = harness;
+  this.userOomBefore = user;
+});
+
+When("the User Container uses memory until the kernel kills", { timeout: 300_000 }, async function (this: E2EWorld) {
+  const pod = await sandboxPodOf(this);
+  // busybox `tail` of /dev/zero keeps one endless line in memory: anonymous memory, in the User Container.
+  const out = await inContainer(
+    this,
+    pod,
+    "user",
+    "timeout 120 tail /dev/zero >/dev/null; echo user-hog-code=$?",
+  ).catch((err: Error) => `the exec failed: ${err.message.slice(0, 300)}`);
+  this.userHog = out.trim();
+});
+
+Then(
+  "the guest's kernel killed the Agent's server for the Sandbox's memory, and the Harness lives",
+  { timeout: 120_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const pod = await sandboxPodOf(this);
+    const before = this.oomBefore!;
+    const after = await oomFacts(this, pod);
+    const user = await oomFacts(this, pod, "user");
+    const up = await serverAnswers(this, pod);
+    const statuses = await harnessLives(this, pod);
+    console.log(
+      `seated hog: ${this.userHog}; Harness oom ${before.oom} -> ${after.oom}, oom_kill ${before.oomKill} -> ` +
+        `${after.oomKill}; User Container oom ${this.userOomBefore!.oom} -> ${user.oom}, oom_kill ` +
+        `${this.userOomBefore!.oomKill} -> ${user.oomKill}; server ${up ? "up" : "down"}; restarts ` +
+        statuses.map((c) => `${c.name}:${c.restartCount}`).join(","),
+    );
+    // The guest ran out of memory: the kernel killed in the Harness container, which was below its own limit.
+    assert.ok(after.oomKill >= before.oomKill + 1, "the guest's kernel killed a process of the Harness container");
+    assert.equal(after.oom, before.oom, "the Harness container did not reach its own limit: its oom did not rise");
+    assert.equal(after.oomGroupKill, 0, "the guest's kernel killed no group");
+    assert.equal(up, false, "the Agent's server is gone");
+    this.oomAfter = after;
+  },
+);
+
+Then(
+  "the Harness keeps the kernel's kill, for the Sandbox's memory",
+  { timeout: 60_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const pod = await sandboxPodOf(this);
+    const kills = await keptKernelKills(this, pod, this.oomAfter!.oomKill - this.oomBefore!.oomKill);
+    for (const kill of kills) {
+      assert.equal(kill.limit, "1Gi", "the limit is the Harness container's");
+      assert.equal(kill.cause, "sandbox", "the kill was for memory outside the container's limit");
     }
-    assert.fail(`no request to the model held the notice of the kernel kill: ${KERNEL_KILL_NOTICE}`);
+    this.kernelKills = kills;
+  },
+);
+
+Then(
+  "the Agent was told in its Turn that the kernel killed its process because the Sandbox ran out of memory",
+  { timeout: 120_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const processes = this.kernelKills!.reduce((sum, k) => sum + (k.processes as number), 0);
+    await toldInTurn(this, kernelKillNotice(processes, "sandbox", "1Gi", "coder"));
+  },
+);
+
+Then(
+  "what a kill in the User Container alone leaves is recorded, and the Harness lives",
+  { timeout: 120_000 },
+  async function (this: E2EWorld): Promise<void> {
+    // For the record only (ADR-0061): with no process of the Agent's mark left, the User Container's hog reaches its own
+    // limit, and the kernel kills it there. The Harness cannot read the User Container's count, so nothing is reported.
+    const pod = await sandboxPodOf(this);
+    await new Promise((resolve) => setTimeout(resolve, FOLD_WAIT_MS));
+    const harness = await oomFacts(this, pod);
+    const user = await oomFacts(this, pod, "user");
+    const kills = await keptKills(this, pod);
+    await harnessLives(this, pod);
+    console.log(
+      `seated second hog (record only): ${this.userHog}; Harness oom/oom_kill ${harness.oom}/${harness.oomKill}; ` +
+        `User Container oom/oom_kill ${user.oom}/${user.oomKill}; kept kills ${JSON.stringify(kills)}`,
+    );
   },
 );

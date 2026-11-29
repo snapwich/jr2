@@ -17,6 +17,7 @@ import {
   type AdmissionResponse,
   type HistoryMessage,
   type HistoryView,
+  type KillCause,
   type Settlement,
   type SettlementError,
   type SettlementOutcome,
@@ -324,7 +325,13 @@ export class Conversation {
    * whether it was put on the stream. A Submission whose run ended and waits for its sweep runs
    * nothing, so a kill then is not its Turn's.
    */
-  reportMemoryLimit(kill: { id: string; peak?: string; limit: string; processes?: number }): boolean {
+  reportMemoryLimit(kill: {
+    id: string;
+    peak?: string;
+    limit: string;
+    processes?: number;
+    cause?: KillCause;
+  }): boolean {
     if (!this.active || this.active.record.settled || this.active.waiting !== undefined) return false;
     this.append({
       type: "memory-limit",
@@ -334,6 +341,7 @@ export class Conversation {
       ...(kill.peak === undefined ? {} : { peak: kill.peak }),
       limit: kill.limit,
       ...(kill.processes === undefined ? {} : { processes: kill.processes }),
+      ...(kill.cause === undefined ? {} : { cause: kill.cause }),
     });
     return true;
   }

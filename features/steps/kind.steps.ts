@@ -497,7 +497,7 @@ export async function podStandIns(world: E2EWorld): Promise<string[]> {
  * The text of the first tool result, in any request to the model, that holds `marker`. Only a
  * message with the `tool` role counts: the command that printed the marker holds it too.
  */
-export async function toolResultWith(world: E2EWorld, marker: string, ms = 300_000): Promise<string> {
+export async function toolResultWith(world: E2EWorld, marker: string | RegExp, ms = 300_000): Promise<string> {
   assert.ok(world.provider, "the scenario's scripted model is running");
   const textOf = (content: unknown): string =>
     typeof content === "string"
@@ -509,16 +509,17 @@ export async function toolResultWith(world: E2EWorld, marker: string, ms = 300_0
         : "";
   for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
     for (const c of world.provider.calls) {
-      if (!c.stream || !c.raw.includes(marker)) continue;
+      const has = (text: string): boolean => (typeof marker === "string" ? text.includes(marker) : marker.test(text));
+      if (!c.stream || !has(c.raw)) continue;
       const messages = (JSON.parse(c.raw) as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? [];
       const hit = messages
         .filter((m) => m.role === "tool")
         .map((m) => textOf(m.content))
-        .find((t) => t.includes(marker));
+        .find((t) => has(t));
       if (hit) return hit;
     }
   }
-  throw new Error(`no request to the model held a tool result with "${marker}"`);
+  throw new Error(`no request to the model held a tool result with "${String(marker)}"`);
 }
 
 /** The JSON a probe printed after `marker` on one line. */

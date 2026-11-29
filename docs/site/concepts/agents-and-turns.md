@@ -223,8 +223,9 @@ itself. It tells nothing about the task: the prompt tells the task. It has two p
 
 A notice tells a Turn what happened before it. For example: the conversation is new and the earlier context is gone, or
 the processes of the Sandbox stopped at its memory limit, or, in a Sandbox on a kernel of its own, the kernel stopped
-one process at that limit. A notice about a conversation goes to the next Turn of that conversation. A notice about the
-Workspace goes to each conversation that was in the Workspace when the processes stopped:
+one process, at that limit or because the Sandbox had no memory left. A notice about a conversation goes to the next
+Turn of that conversation. A notice about the Workspace goes to each conversation that was in the Workspace when the
+processes stopped:
 
 - A Turn that is open hears it before its next model request.
 - A continued conversation hears it at its next Turn.

@@ -36,11 +36,13 @@ import {
 import { join } from "node:path";
 import {
   KEPT_KILLS,
+  KILL_CAUSES,
   MAX_KILL_NAME,
   MAX_KILL_STAMP,
   MAX_KILLED_PROCESSES,
   MAX_KILLS_BODY,
   MAX_TOLD,
+  type KillCause,
   type LiveConversation,
   type PodMemoryKill,
 } from "./wire.ts";
@@ -180,13 +182,19 @@ export function isProcessCount(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= MAX_KILLED_PROCESSES;
 }
 
+/** Whether a value is a cause of a kernel kill as the guard writes one. */
+export function isKillCause(v: unknown): v is KillCause {
+  return typeof v === "string" && (KILL_CAUSES as readonly string[]).includes(v);
+}
+
 /** The kills a previous process kept. A missing file is none; a line that does not parse — the
  * torn last write of a restart — is dropped, as is a kill with no id or time, or with a time that
  * is not a time. The Agent's uid can write the file, so the bounds are the wire's (`wire.ts`):
- * the Harness keeps no kill and no `told` entry that the Orchestrator drops. `peak`, `limit` and
- * `processes` go into the next Agent's Briefing as they are: values that are not the guard's shape
- * are left out and said — the kill is kept, so a real one is never lost, and the Orchestrator words
- * a kill with no sizes. A kernel kill (`processes`) has a limit and no peak. */
+ * the Harness keeps no kill and no `told` entry that the Orchestrator drops. `peak`, `limit`,
+ * `processes` and `cause` go into the next Agent's Briefing as they are: values that are not the
+ * guard's shape are left out and said — the kill is kept, so a real one is never lost, and the
+ * Orchestrator words a kill with no sizes. A kernel kill (`processes`) has a limit and no peak, and
+ * a cause where the guard could tell it; no other kill has a cause. */
 function readKills(path: string, log: (line: string) => void): PodMemoryKill[] {
   const text = readTail(path, log);
   if (text === undefined) return [];
@@ -208,7 +216,12 @@ function readKills(path: string, log: (line: string) => void): PodMemoryKill[] {
     const sized = kernel ? kill.peak === undefined && size(kill.limit) : size(kill.peak) && size(kill.limit);
     // Absent sizes are a kill written without them — not a fault; wrong ones are, as is a count
     // that is not one.
-    if ((!sized && (kill.peak !== undefined || kill.limit !== undefined)) || (!kernel && kill.processes !== undefined))
+    const caused = kernel && isKillCause(kill.cause);
+    if (
+      (!sized && (kill.peak !== undefined || kill.limit !== undefined)) ||
+      (!kernel && kill.processes !== undefined) ||
+      (!caused && kill.cause !== undefined)
+    )
       bad++;
     const told = (Array.isArray(kill.told) ? kill.told.slice(0, MAX_TOLD) : [])
       .filter(
@@ -220,12 +233,13 @@ function readKills(path: string, log: (line: string) => void): PodMemoryKill[] {
       at: kill.at,
       ...(sized ? { ...(kernel ? {} : { peak: kill.peak as string }), limit: kill.limit as string } : {}),
       ...(kernel ? { processes: kill.processes as number } : {}),
+      ...(caused ? { cause: kill.cause as KillCause } : {}),
       told,
     });
   }
   if (bad > 0)
     log(
-      `jr2 harness: ${path}: ${bad} memory kill(s) with sizes or a count not in the guard's shape — kept without them (ADR-0062)`,
+      `jr2 harness: ${path}: ${bad} memory kill(s) with sizes, a count or a cause not in the guard's shape — kept without them (ADR-0062)`,
     );
   return kills;
 }

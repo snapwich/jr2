@@ -76,7 +76,7 @@ The pod has the Size as one limit. Inside the pod, jr2 divides it among the cont
 
 | Container                                                         | Its part                                                                                                         |
 | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| The [User Container](../reference/glossary.md#user-container)     | The part that `user.resources` gives. With no part, it shares the rest.                                          |
+| The [User Container](../reference/glossary.md#user-container)     | The part that `user.resources` gives. With no part, it shares the rest (see below).                              |
 | The [Sandbox Effector](../reference/glossary.md#sandbox-effector) | No part of its own. It shares the rest.                                                                          |
 | The `harness` container                                           | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and the `command`s run here. |
 
@@ -85,6 +85,12 @@ The pod has the Size as one limit. Inside the pod, jr2 divides it among the cont
 To give the User Container a part, write `user` as an object:
 `user: { image: import.meta.resolve("./shell"), resources: { limits: { memory: "256Mi", cpu: "250m" } } }`. The part
 comes out of the part of the `harness` container. It is not added to the Size.
+
+A User Container with no part has no limit of its own in the pod. When the Sandbox runs on a kernel of its own, it has
+the whole Size as its own limit, as the `harness` container has. So the two containers together can use more memory than
+the Sandbox has. Then the kernel stops a process of the Agent, which is the process that it stops first, and the
+`harness` container was not at its limit (see [When the memory is not enough](#when-the-memory-is-not-enough)). Give the
+User Container a part when a program in it can use much memory.
 
 The Size holds only memory and cpu. jr2 also sets these, and you cannot change them:
 
@@ -130,17 +136,28 @@ memory limit (OOMKilled, limit <memory>): the Workspace's processes passed the H
 Each conversation that was in the Workspace at the kill gets a notice of it one time, and so does the next Turn of the
 Agent whose Turn the kill cut. When you see either text again and again, state a larger Size.
 
-When the Sandbox runs on a kernel of its own, the kernel stops one process of the Agent, not the container. The Turn
-does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and the exit
-code 137 (`Command exited with code 137` when it was the last command of the call). The Harness counts the stops of the
-kernel, and jr2 tells them as it tells a stop by the Harness: a Turn that is open hears them before a later model
-request, and each other conversation that was in the Workspace hears them at its next Turn. When more than one stop
-comes before the same model request, one notice gives their sum. The notice gives the number of processes and the limit,
-because only those processes stopped:
+When the Sandbox runs on a kernel of its own, the kernel stops processes of the Agent one at a time, not the container.
+The Turn does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and
+the exit code 137 (`Command exited with code 137` when it was the last command of the call, or when the kernel stopped
+the call's shell too). The Harness counts the stops of the kernel, and jr2 tells them as it tells a stop by the Harness:
+a Turn that is open hears them before a later model request, and each other conversation that was in the Workspace hears
+them at its next Turn. When more than one stop comes before the same model request, one notice gives their sum. The
+notice gives the number of processes and the limit, because only those processes stopped. It also gives the cause, where
+the Harness can tell it. When the `harness` container was at its limit:
 
 ```text
 Notice: the kernel killed one process in the Sandbox at its memory limit of <limit> during `<agent>`'s Turn. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
 ```
+
+When the Sandbox had no memory left and the `harness` container was below its limit, for example because a User
+Container with no part used the memory:
+
+```text
+Notice: the kernel killed one process in the Sandbox during `<agent>`'s Turn, because the Sandbox ran out of memory. The Agents' processes used less than their memory limit of <limit>: a process outside them, for example in another container of the Sandbox, may have used that memory. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
+```
+
+When the Harness cannot tell the cause, the notice says that the kernel killed for memory, and that jr2 cannot say
+whether the Agents' processes were at their limit.
 
 jr2 cannot say which process stopped, and it counts only the processes of the `harness` container: a process of a
 [User Container](../reference/glossary.md#user-container) that the kernel stops is not told.

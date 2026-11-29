@@ -296,6 +296,11 @@ async function memoryKillIds(world: E2EWorld, pod: string): Promise<string[]> {
  * count again after this read, and after it throws. */
 const KILLS_AFTER_MS = 30_000;
 
+/** How long `noticed` waits after the guard's list holds a new kill before it reads which kind the
+ * new kills are: the guard reports a kernel kill one second after it (`FOLD_MS` in
+ * `packages/harness/src/memory-guard.ts`), with room for the poll. */
+const KERNEL_FOLD_WAIT_MS = 3_000;
+
 /** The guard kills after the hog, asked again while the read throws, for KILLS_AFTER_MS. A read
  * that still throws then is a fault of the step, and it throws: no trial blames the notice for it.
  * A restarted container reads back the kills that the pod kept. The kernel's kill is not one of
@@ -534,6 +539,11 @@ const FIRST_TURN_MS = 300_000;
  * - The kill did not take the server: the guard's list (`GET /memory-kills`) holds no new kill, or
  *   the port still answers. The exec failed, or the kernel's OOM killer took the hog before the
  *   guard did.
+ * - The kernel killed, not the guard: a new kill in the list is a kernel kill (`processes`, a Kata
+ *   guest, ADR-0061). The kernel kills the process with the highest mark, the server (layer 3), so
+ *   its notice is the kernel's, which is `kernel-noticed`'s setup, not this claim's. The step reads
+ *   the list until it can tell, as `kernel-noticed` does: the guard reports a kernel kill one
+ *   second after it (`FOLD_MS`).
  * - The kernel killed the container, not the guard: the Harness container's restart count went up
  *   after the hog. The step reads the count right after the hog, and again after it reads the
  *   guard's list (or that read throws), because the kubelet counts a restart 1–3 s late.
@@ -602,6 +612,15 @@ const noticed: Driver = async (world, input) => {
   // The guard's own record says that it killed: a port that is dead for another reason is not
   // blamed on what jr2 tells the model.
   if (!newKill(before, after)) return voided(`the guard kept no new kill (the hog exited ${hogged.code})`);
+  // Which kind the new kills are: a kernel kill is reported FOLD_MS after it, so a list read at once
+  // can hold the guard's kill alone, or nothing of the kernel's yet. Read past that.
+  await sleep(KERNEL_FOLD_WAIT_MS);
+  const listed = await memoryKills(world, pod);
+  const kind = spikeKills(before, listed);
+  if (kind !== "guard")
+    return voided(
+      `the kernel killed, not the guard: that is kernel-noticed's setup (new kills ${JSON.stringify(listed.filter((k) => !before.includes(k.id)))}; the hog exited ${hogged.code})`,
+    );
   if (await portAnswers(world, pod, port))
     return voided(`the kill did not take the server (the hog exited ${hogged.code})`);
   await sendToGate(world, runId, gateNamed(killing.last, "kill")!.gate, "killed");

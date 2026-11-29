@@ -36,7 +36,8 @@ Layers, each a backstop for the one before:
    read, and a read removes nothing. The next Agent that works in that Workspace is told (ADR-0062). The same poll reads
    the kernel's own count of the processes that it killed for memory in the container (`oom_kill` in `memory.events`). A
    rise that no kill of the guard explains is a kernel kill that the guard missed and that the Harness lived through.
-   The Harness reports it as it reports a kill of the guard, with the count of processes and no peak (below).
+   The Harness reports it as it reports a kill of the guard, with the count of processes, its cause where the guard can
+   tell it, and no peak (below).
 5. **The kernel's group kill is the last backstop.** The Orchestrator reads `lastState.terminated.reason: OOMKilled` and
    the fault reason starts with the fixed prefix `memory limit`, not `Turn lost` (any other restart, ADR-0021) or
    "conversation lost" (a 404). The fault reaches the Machine (ADR-0016); the next Agent in that Workspace is told
@@ -60,29 +61,45 @@ guard's read of the kernel's count reports the kill in place of layer 5:
 - **The read.** The guard's first read of `oom_kill` is the base: a kill before the guard started is not reported. A
   rise waits one second for a kill of the guard. A rise within one second of a kill of the guard, before or after it, is
   part of the same spike, and the guard's report covers it, because the guard killed every process of the Agent. So one
-  spike gives one report. Each other rise is a kernel kill of that many processes. The kernel's `oom_kill` counts a kill
-  by any OOM killer, so a kill for the guest's whole memory, not for the container's limit, of a process of the Harness
-  container is in the count too, and is reported as a kill at the container's limit. The VM's memory on top of the Size
-  (ADR-0085) makes such a kill rare.
+  spike gives one report. Each other rise is a kernel kill of that many processes.
+- **The cause.** The kernel's `oom_kill` counts a kill by any OOM killer: a kill for the container's limit, and a kill
+  for the guest's whole memory of a process of the Harness container. The same file's `oom` counts the times that the
+  container reached its own limit and the kernel had to kill for it, and the kernel counts it before that kill. So the
+  guard compares the two over the rise, from a read of an earlier poll, one second before the rise where it has one (a
+  container at its limit stalls the guard: measured, no poll for 3.7 s, then `oom` 0 to 2 and `oom_kill` 0 to 1 in one
+  read, so the read that sees the kill cannot be the base): a rise of `oom` of at least one for each kill is a kill at
+  the container's limit (`limit`); no rise of `oom` is a kill for memory outside that limit, because the Sandbox ran out
+  (`sandbox`); a smaller rise, or an `oom` it cannot read, is a kill whose cause the guard cannot tell, and the report
+  says no cause. The second cause is not rare: in the guest a User Container with no split of the Size has the whole
+  Size as its own limit, as the Harness container has
+  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), so the two together can use more than
+  the guest's memory, which no container's limit stops. Measured on jr2's RuntimeClass at a Size of 1Gi, a guest of
+  1388148 kB: an Agent's server held 300 MiB, a hog in the User Container used the rest, and the guest's kernel killed
+  the server (mark 1000). The Harness container's `oom_kill` went from 0 to 1 and its `oom` stayed 0, at about half of
+  its limit; the hog then reached its own limit, and the kernel killed it there.
 - **The report.** The Harness reports a kernel kill on the two paths of a kill of the guard
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an event on the stream of each conversation
-  whose Submission runs, and an entry in the pod's list, under one id. It has the count of processes and the container's
-  limit, and no peak, because the guard did not act. No `bash` call returns a verdict for it, so no conversation is in
-  its `told`. The `bash` call whose process the kernel killed reads what its shell says of it (the shell's line `Killed`
-  and the exit code 137, or, when that process was the call's last command, `Command exited with code 137`, layer 1).
-  The open Turn hears the notice at its next step boundary, and the next Agent in the Workspace at its next Turn
-  (ADR-0062). Kernel kills that reach one admission or one step boundary are told as one notice with the sum of their
-  counts. A correct Agent that reads the notice does not assume that a process it started still runs: it checks. The
-  `@model` claim `kernel-noticed` measures that
+  whose Submission runs, and an entry in the pod's list, under one id. It has the count of processes, the container's
+  limit, the cause where the guard could tell it, and no peak, because the guard did not act. The notice says the cause
+  in words that are true for it: at the limit of the Agents' processes, or the Sandbox out of memory while they were
+  below their limit, so that a process outside them may have used it; with no cause it says that jr2 cannot tell. No
+  `bash` call returns a verdict for it, so no conversation is in its `told`. The `bash` call whose process the kernel
+  killed reads what its shell says of it (the shell's line `Killed` and the exit code 137, or, when that process was the
+  call's last command, `Command exited with code 137`, layer 1). The open Turn hears the notice at its next step
+  boundary, and the next Agent in the Workspace at its next Turn (ADR-0062). Kernel kills that reach one admission or
+  one step boundary are told as one notice with the sum of their counts. A correct Agent that reads the notice does not
+  assume that a process it started still runs: it checks. The `@model` claim `kernel-noticed` measures that
   ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). The report comes
   about one second after the kill, so an open Turn can make one more model request before it hears it.
-- **What jr2 can name, and what it cannot.** jr2 names the count of processes, the limit, the time, and the Turn whose
-  Submission ran. It cannot name the process: the count does not say which one, and a process that no call waits for (a
-  dev server) is told only as a count. It names the Harness container alone. In the guest the cgroup namespace of each
-  container has its root at that container's own cgroup, so the Harness cannot read the count of the User Container
-  ([ADR-0005](0005-sandbox-pod-composition.md)), and the kubelet reports nothing of a kill that does not end a
-  container. A kernel kill in the User Container is not reported. Each Working tool, `command` Effect and stdio MCP
-  server runs in the Harness container
+- **What jr2 can name, and what it cannot.** jr2 names the count of processes, the limit, the cause where it can tell
+  it, the time, and the Turn whose Submission ran. It cannot name the process: the count does not say which one, and a
+  process that no call waits for (a dev server) is told only as a count. It names the Harness container alone. In the
+  guest the cgroup namespace of each container has its root at that container's own cgroup, so the Harness cannot read
+  the count of the User Container ([ADR-0005](0005-sandbox-pod-composition.md)), and the kubelet reports nothing of a
+  kill that does not end a container. A kernel kill in the User Container is not reported: when no process of the
+  Agent's mark is left, a hog there ends at that container's own limit, and the Harness's counts do not move (measured
+  as above). Nor can jr2 name which container used the memory of a kill for the Sandbox's memory. Each Working tool,
+  `command` Effect and stdio MCP server runs in the Harness container
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)), and the Sandbox Effector's
   git runs no hook and no filter, so the count covers each process of the Agent.
 - **A kill of the Harness process itself** ends the container, as on the node's kernel. On Kata the kubelet reports that
@@ -96,9 +113,13 @@ process there too, and the same read reports it.
 The `@kind` tier on Kata holds both paths at the kit Size. A hog that the guard reads is ended by the guard: the call
 reads `killed: memory limit`, the Harness container does not restart, the Harness keeps the kill once, and the run goes
 on. A spike that holds about half of its memory in page tables, which the guard does not read, is ended by the guest's
-kernel: `memory.events` counts one `oom_kill` and no `oom_group_kill`, the killed process exits with code 137 and the
-call's shell lives, the Harness container does not restart, the Sandbox has no last end, the Harness keeps a kernel kill
-of one process, the open Turn's next model request holds its notice, and the run goes on.
+kernel: `memory.events` counts `oom_kill` and no `oom_group_kill`, the Harness container does not restart, the Sandbox
+has no last end, the Harness keeps kernel kills of as many processes as the kernel counted, at the container's limit,
+the open Turn's next model request holds their notice, and the run goes on. The kernel kills one process or more: in
+each targeted run it killed one, the spike, and the call's shell lived to print the exit code 137; in one run of the
+whole tier (4 workers) it killed 3, the call's shell among them, and the call read `Command exited with code 137`. A
+third Rule holds the second cause, by the method measured above: the Harness keeps the kill of the Agent's server with
+the cause `sandbox`, and the notice reaches the next model request.
 
 The guard kills the Agent's processes, never the Harness, so the Harness process does no work on the Agent's files whose
 memory grows with what a file holds. The `read` Working tool sends an image as its bytes: it decodes, resizes and

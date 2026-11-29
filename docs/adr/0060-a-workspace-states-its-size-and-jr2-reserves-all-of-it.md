@@ -46,7 +46,13 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so it takes no part of the Size. The User
   Container takes its split if the Machine states one — `user` widens from a string to
   `{ image, resources?: { limits: { memory?, cpu? } } }` (ADR-0005 foresaw the widening) — and otherwise shares the pod
-  budget with no limit of its own. The Sandbox Effector, in a pod that has one
+  budget with no limit of its own. In the Kata case such a container has the whole Size as its own limit in the guest,
+  as the Harness container has (measured on jr2's RuntimeClass: `memory.max` is the Size in both). So the two together
+  can use more memory than the guest has, which no container's limit stops, and the guest's kernel then kills the
+  process with the highest mark, an Agent's
+  ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md), layer 3), while the Harness container is
+  below its limit. jr2 tells the Agent that kill with its cause (ADR-0061). A split keeps the User Container's programs
+  inside a limit of their own; an author need not give one. The Sandbox Effector, in a pod that has one
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), has no split and no limit of its own
   and shares the pod budget the same way. The Harness container gets the rest as its own limit, so an OOM stays per
   container where it can. Pod-level resources (KEP-2837) hold the whole-pod ceiling. A server with the PodLevelResources

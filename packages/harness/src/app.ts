@@ -70,6 +70,7 @@ import {
   type AttachResponse,
   type ExecRequest,
   type HistoryMessage,
+  type KillCause,
   type LiveConversation,
   type LiveSetResponse,
   type MemoryKillsResponse,
@@ -168,7 +169,7 @@ export type HarnessAppDeps = {
    * reads it and keeps a workspace notice (ADR-0062). Every kill is also kept for
    * `GET /memory-kills`, under the same id. Omitted, no kill is reported. */
   memoryKills?: (
-    listener: (kill: { seq?: number; peak?: string; limit: string; processes?: number }) => void,
+    listener: (kill: { seq?: number; peak?: string; limit: string; processes?: number; cause?: KillCause }) => void,
   ) => () => void;
   /** Hear when a `bash` call returned a kill's verdict to its model — `MemoryGuard.onTold` in
    * production: the conversation goes into that kill's `told` (ADR-0062). */
@@ -315,11 +316,12 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
       for (const seq of idOfSeq.keys()) if (idOfSeq.size > KEPT_KILLS) idOfSeq.delete(seq);
     }
     // A kill of the guard has its peak; a kernel kill that the guard counted has its count of
-    // processes instead.
+    // processes instead, and its cause where the guard could tell it.
     const what = {
       ...(kill.peak === undefined ? {} : { peak: kill.peak }),
       limit: kill.limit,
       ...(kill.processes === undefined ? {} : { processes: kill.processes }),
+      ...(kill.processes === undefined || kill.cause === undefined ? {} : { cause: kill.cause }),
     };
     // Kept first: a reader that sees the event on a stream can then always find it in the list.
     kills?.keep({ id, at: at.toISOString(), ...what, told: [] });

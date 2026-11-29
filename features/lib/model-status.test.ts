@@ -171,7 +171,7 @@ test("kernel-noticed's second Turn was told only when its prompt carries the ker
   assert.equal(nextTurnNoticed(prompt(""), ask, KERNEL_KILL_NOTICE), false);
   // The words are the Briefing's: this pins the copy against the source.
   const briefing = readFileSync(new URL("../../packages/harness/src/briefing.ts", import.meta.url), "utf8");
-  assert.ok(briefing.includes(`\`${KERNEL_KILL_NOTICE}\${killed}`), "the Briefing still writes the notice's words");
+  assert.ok(briefing.includes(`\`${KERNEL_KILL_NOTICE}\${one ?`), "the Briefing still writes the notice's words");
 });
 
 test("kernel-noticed's spike is measured only when every new kill on the pod's list is a kernel kill", () => {

@@ -312,6 +312,22 @@ test("kernel kills that the guard counted are said once, with the sum of their c
   assert.deepEqual(two.take({ conversation: "a", workspace: "ws-1" }).notices, [kernel(2)]);
 });
 
+test("kernel kills of two causes are two notices: a sum never joins a kill at the limit to one for the Sandbox's memory (ADR-0061)", () => {
+  const book = mkBook();
+  const atLimit: Notice = { ...kill, processes: 1, cause: "limit" };
+  const sandbox: Notice = { ...kill, processes: 1, cause: "sandbox" };
+  const unknown: Notice = { ...kill, processes: 1 };
+  book.raise(atLimit, "ws-1", "ws-1@guard:k-1");
+  book.raise(sandbox, "ws-1", "ws-1@guard:k-2");
+  book.raise(sandbox, "ws-1", "ws-1@guard:k-3");
+  book.raise(unknown, "ws-1", "ws-1@guard:k-4");
+  assert.deepEqual(book.take({ conversation: "a", workspace: "ws-1" }).notices, [
+    atLimit,
+    { ...sandbox, processes: 2 },
+    unknown,
+  ]);
+});
+
 // ---- The audience (ADR-0062, D4): an Agent hears a kill if it was there for it ----------------
 
 test("the audience is fixed at the raise: a conversation admitted after the kill does not hear it", () => {

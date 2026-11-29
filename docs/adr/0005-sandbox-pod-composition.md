@@ -148,7 +148,9 @@ The seat is zero-_contract_, not zero-_physics_. What an image brought here must
   contract-free because jr2 puts nothing in it. None bloats or constrains the others.
 - **Independent resource limits** — the Workspace's Size is one ceiling for the pod, and a Machine may split it so the
   User Container gets a limit of its own (ADR-0060); then a runaway build there can't starve the agent (and vice-versa).
-  Without a split the User Container shares the pod budget.
+  Without a split the User Container shares the pod budget. Where the Sandbox runs on a kernel of its own, it then has
+  the whole Size as its own limit in the guest, so a program there can use the memory that the Agent's processes need,
+  and the guest's kernel then kills an Agent's process (ADR-0060, ADR-0061).
 - **Lifecycle independence** — a Harness crash restarts only the Harness; an interactive session in the User Container
   survives, and vice-versa.
 

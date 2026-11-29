@@ -65,7 +65,7 @@ import {
   type PodMemoryKill,
   type SteeringMessage,
 } from "./wire.ts";
-import type { AbortCause } from "./wire.ts";
+import type { AbortCause, KillCause } from "./wire.ts";
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -398,15 +398,23 @@ export type AgentAdmitOptions = {
  * (`AgentRunPort.memoryKills`), so every witness of one kill is one notice. `legacy`: an older
  * Harness's event, which has no id; `id` is then the source the Orchestrator raised such an event
  * with before, its place on the stream, so a replayed read is still the same kill. */
-export type StreamedKill = { id: string; legacy?: true; peak?: string; limit?: string; processes?: number };
-
-/** A kill read from the pod's list, as the port answers it: the wire's, but `peak` and `limit` are
- * absent when the list's were not sizes, and `processes` when it was not a count — the kill is
- * kept, and worded with less (ADR-0062). */
-export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes"> & {
+export type StreamedKill = {
+  id: string;
+  legacy?: true;
   peak?: string;
   limit?: string;
   processes?: number;
+  cause?: KillCause;
+};
+
+/** A kill read from the pod's list, as the port answers it: the wire's, but `peak` and `limit` are
+ * absent when the list's were not sizes, `processes` when it was not a count, and `cause` when it
+ * was not a cause — the kill is kept, and worded with less (ADR-0062). */
+export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes" | "cause"> & {
+  peak?: string;
+  limit?: string;
+  processes?: number;
+  cause?: KillCause;
 };
 
 /** The source a guard kill's notice is raised with: the Workspace and the kill's id. Both paths use
@@ -893,23 +901,26 @@ export function agentActorWith(
     const conversationIid = (): string | undefined => (input.continuation ? instanceId : undefined);
     // No `agent`: the notice names no Turn — what the pod's list says (below).
     // No `limit`: the sizes read were not sizes, and the notice says none.
-    // `processes`: a kernel kill that the guard counted, which ended those processes alone.
+    // `processes`: a kernel kill that the guard counted, which ended those processes alone, and
+    // `cause`, why the kernel killed, where the guard could tell.
     const memoryLimit = ({
       limit,
       peak,
       agent,
       processes,
+      cause,
     }: {
       limit?: string;
       peak?: string;
       agent?: string;
       processes?: number;
+      cause?: KillCause;
     }): Notice => ({
       kind: "memory-limit",
       scope: "workspace",
       ...(agent === undefined ? {} : { agent }),
       ...(limit === undefined ? {} : { limit, ...(peak === undefined ? {} : { peak }) }),
-      ...(processes === undefined ? {} : { processes }),
+      ...(processes === undefined ? {} : { processes, ...(cause === undefined ? {} : { cause }) }),
     });
     // The Harness's guard killed this Workspace's processes while this Turn's Submission ran
     // (ADR-0061, layer 4), read on its stream while the wait is live — so the notice can name this
@@ -920,7 +931,13 @@ export function agentActorWith(
     const onMemoryLimit = (kill: StreamedKill): void => {
       if (stopped || noticeWorkspace === undefined) return;
       binding.raiseNotice?.(
-        memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes, agent: input.agentName }),
+        memoryLimit({
+          limit: kill.limit,
+          peak: kill.peak,
+          processes: kill.processes,
+          cause: kill.cause,
+          agent: input.agentName,
+        }),
         noticeWorkspace,
         kill.legacy ? kill.id : guardSource(noticeWorkspace, kill.id),
         [],
@@ -1008,7 +1025,7 @@ export function agentActorWith(
       const raised = newest.processes === undefined ? [newest] : kills.slice(Math.max(lastAll, 0));
       for (const kill of raised) {
         binding.raiseNotice?.(
-          memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes }),
+          memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes, cause: kill.cause }),
           noticeWorkspace,
           guardSource(noticeWorkspace, kill.id),
           kills.filter((k) => !raised.includes(k)).map((k) => guardSource(noticeWorkspace, k.id)),

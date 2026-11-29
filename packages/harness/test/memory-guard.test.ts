@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   agentPids,
+  causeOf,
   cgroupReader,
   clearShm,
   FOLD_MS,
@@ -245,9 +246,9 @@ test("a usage that is no number never fires the guard (ADR-0061)", () => {
 
 // ---- the kernel's count of its memory kills (ADR-0061: a kernel kill that the guard missed) ----
 
-/** A guard over a scripted cgroup and a scripted clock: `usage` and `count` are read in order (the
- * last value repeats), and `at` moves the clock. */
-function kernelRig(usage: number[], count: Array<number | undefined>) {
+/** A guard over a scripted cgroup and a scripted clock: `usage`, `count` (`oom_kill`) and `ooms`
+ * (`oom`; omitted, not read) are read in order (the last value repeats), and `at` moves the clock. */
+function kernelRig(usage: number[], count: Array<number | undefined>, ooms?: Array<number | undefined>) {
   const effects: string[] = [];
   let u = 0;
   let c = 0;
@@ -256,7 +257,12 @@ function kernelRig(usage: number[], count: Array<number | undefined>) {
     {
       limit: () => 2 * Gi,
       usage: () => usage[Math.min(u++, usage.length - 1)],
-      kernelKills: () => count[Math.min(c++, count.length - 1)],
+      memoryEvents: () => {
+        const i = Math.min(c++, count.length - 1);
+        const oomKill = count[i];
+        const oom = ooms?.[Math.min(i, ooms.length - 1)];
+        return { ...(oomKill === undefined ? {} : { oomKill }), ...(oom === undefined ? {} : { oom }) };
+      },
     },
     {
       killAgentProcesses: () => (effects.push("kill"), 1),
@@ -364,11 +370,118 @@ test("a kernel count that goes down is a new base, not a kill", () => {
   assert.deepEqual(kills, []);
 });
 
-test("the cgroup reader takes oom_kill from memory.events", async () => {
+test("the cgroup reader takes oom and oom_kill from memory.events", async () => {
   const root = await mkdtemp(join(tmpdir(), "jr2-cgroup-"));
   await writeFile(join(root, "memory.events"), "low 0\nhigh 0\nmax 12\noom 2\noom_kill 1\noom_group_kill 0\n");
-  assert.equal(cgroupReader(root).kernelKills?.(), 1);
+  assert.deepEqual(cgroupReader(root).memoryEvents?.(), { oomKill: 1, oom: 2 });
   await writeFile(join(root, "memory.events"), "low 0\noom 0\n");
-  assert.equal(cgroupReader(root).kernelKills?.(), undefined, "no oom_kill line, no count");
-  assert.equal(cgroupReader(join(root, "absent")).kernelKills?.(), undefined);
+  assert.deepEqual(cgroupReader(root).memoryEvents?.(), { oom: 0 }, "no oom_kill line, no count");
+  await writeFile(join(root, "memory.events"), "oom x\noom_kill 3\n");
+  assert.deepEqual(cgroupReader(root).memoryEvents?.(), { oomKill: 3 }, "a count that is no number is none");
+  assert.equal(cgroupReader(join(root, "absent")).memoryEvents?.(), undefined);
+});
+
+// ---- the cause of a kernel kill (ADR-0061): the container's limit, or the Sandbox out of memory ----
+
+test("a kernel kill with a rise of oom is at the container's limit; with none, the Sandbox ran out of memory (ADR-0061)", () => {
+  // Measured in a Kata guest: a spike in the Harness container raises oom and oom_kill; a User
+  // Container with no split that fills the guest raises the Harness container's oom_kill alone.
+  for (const [ooms, cause] of [
+    [[0, 1], "limit"],
+    [[0, 0], "sandbox"],
+  ] as const) {
+    const { guard, kills, effects, at } = kernelRig([100 * Mi], [0, 1], [...ooms]);
+    guard.check();
+    at(15);
+    guard.check();
+    at(FOLD_MS);
+    guard.check();
+    assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 1, cause }]);
+    assert.match(
+      effects.at(-1)!,
+      cause === "limit"
+        ? /for memory at its limit \(oom rose with oom_kill/
+        : /below its limit: the Sandbox ran out of memory/,
+    );
+  }
+});
+
+test("the kernel counts oom before the kill it makes for it: a rise of oom a poll before the kill is the kill's", () => {
+  const { guard, kills, at } = kernelRig([100 * Mi], [0, 0, 1], [0, 1, 1]);
+  guard.check();
+  at(15);
+  guard.check(); // oom rose; oom_kill not yet
+  at(15);
+  guard.check(); // oom_kill rose
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 1, cause: "limit" }]);
+});
+
+test("a guard that did not poll while its container was at its limit still tells the limit: the base is an earlier poll's read", () => {
+  // Measured in a Kata guest: at its limit the container stalls the guard; the first poll after
+  // 3.7 s reads oom 0 -> 2 and oom_kill 0 -> 1 together.
+  const { guard, kills, at } = kernelRig([100 * Mi], [0, 0, 1], [0, 0, 2]);
+  guard.check();
+  at(15);
+  guard.check();
+  at(3_700);
+  guard.check();
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 1, cause: "limit" }]);
+});
+
+test("a rise of oom long before a kernel kill is not its cause", () => {
+  const { guard, kills, at } = kernelRig([100 * Mi], [0, 0, 0, 1], [0, 1, 1, 1]);
+  guard.check();
+  at(15);
+  guard.check(); // oom rose, and no kill came for it
+  at(3 * FOLD_MS);
+  guard.check();
+  at(15);
+  guard.check(); // oom_kill rose, and oom did not
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 1, cause: "sandbox" }]);
+});
+
+test("where the guard cannot tell the cause, the kill has none: fewer oom than kills, or oom unread", () => {
+  {
+    const { guard, kills, effects, at } = kernelRig([100 * Mi], [0, 3], [0, 1]);
+    guard.check();
+    at(15);
+    guard.check();
+    at(FOLD_MS);
+    guard.check();
+    assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 3 }], "1 oom for 3 kills: some may be the Sandbox's");
+    assert.match(effects.at(-1)!, /cannot tell whether at its limit/);
+  }
+  {
+    const { guard, kills, at } = kernelRig([100 * Mi], [0, 1]);
+    guard.check();
+    at(15);
+    guard.check();
+    at(FOLD_MS);
+    guard.check();
+    assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 1 }], "no oom read, no cause");
+  }
+  {
+    const { guard, kills, at } = kernelRig([100 * Mi], [0, 2], [0, 5]);
+    guard.check();
+    at(15);
+    guard.check();
+    at(FOLD_MS);
+    guard.check();
+    assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 2, cause: "limit" }], "more oom than kills: the limit");
+  }
+});
+
+test("causeOf: no rise is the Sandbox's, a rise for each kill is the limit's, else none", () => {
+  assert.equal(causeOf(1, 0), "sandbox");
+  assert.equal(causeOf(1, 1), "limit");
+  assert.equal(causeOf(2, 3), "limit");
+  assert.equal(causeOf(3, 2), undefined);
+  assert.equal(causeOf(1, undefined), undefined);
+  assert.equal(causeOf(1, -1), undefined, "a count that went down is a new cgroup's: no cause");
 });
