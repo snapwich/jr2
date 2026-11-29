@@ -204,6 +204,7 @@ runs with no lock, because the lock only helps and must not fail a fetch.
 | Local, lock for the connection only                                    | 3%                    | 4%       |
 | Local, lock held to the end of the fetch                               | 0%                    | 0%       |
 | Real pod, same load, lock held to the end of the fetch: failed fetches | 0 of 349              | 0 of 725 |
+| The same on Kata (ADR-0085), four runs: failed fetches                 | 0 of 558              | 0 of 777 |
 | Real pod, same load, with the lock: fetch p95                          | 1066 ms               | 1078 ms  |
 | Real pod, same load, with the lock: cut p95                            | 4289 ms               | 8256 ms  |
 

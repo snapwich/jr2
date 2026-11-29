@@ -127,6 +127,19 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   can find it. As root on the node, `umount /var/lib/jr2/<namespace>/view`, then `rmdir` it, removes it. The e2e tiers,
   which delete the namespace of each scenario, remove the view first with the same removal form. This holds in each
   Isolation case, so the cache has one shape.
+- **The cache agent replaces no file of a cache whose content stays.** A Kata guest reads the Repo cache over virtio-fs.
+  A file that the node replaces by a rename can give a reader in the guest `ESTALE` (`Stale file handle`) when the
+  reader opens the name during the rename. A regular container reads the same folder through a bind mount on the node's
+  kernel, where a rename leaves no such window. Each fetch in a Sandbox reads the cache's `config`
+  ([ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)), and `git config`
+  replaces that file by a lock file and a rename also when the value does not change. When the agent wrote its pins and
+  its remote at each reconcile, 3 of 2,787 fetches of the Worktree load failed on Kata ("unknown error occurred while
+  reading the configuration files"), and 0 of 5,005 as regular containers; scratch pods that rewrote a `config` on the
+  node gave 133 failed reads of 1,361 in a guest, and 0 of 64,640 in a regular container. So the agent reads each key
+  first and writes it only when its value differs, and the Worktree load asserts that no fetch fails. A loose ref that a
+  fetch of the node moves by rename gave no failed read and no old value in the guest (0 of 484 and 0 of 400 reads in
+  scratch pods). After the change, in four runs in a row of the Worktree load on Kata, 0 of 1,335 fetches failed, and no
+  `config` of a cache on the node changed its inode while the load ran.
 - **`jr2 up` installs Kata itself, after it asks.** At a converge of an Instance whose Machines have a Workspace, when a
   Sandbox node with KVM has no Kata with jr2's handler, `jr2 up` applies the kata-deploy 4.3.1 chart, which jr2 renders
   at its build into a manifest that the CLI ships, as it ships Multus, with kubectl alone. It uses kata-deploy's job

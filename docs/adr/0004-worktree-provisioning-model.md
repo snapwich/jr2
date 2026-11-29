@@ -40,7 +40,9 @@ Enforcement, by side:
 - **The cache agent is the one writer per node, and it is config-pinned**: it sets `gc.auto=0`, `gc.pruneExpire=never`,
   and `maintenance.auto=false` on every checkout it clones **or adopts**, before any fetch — so neither its own fetches
   nor a human running git inside the checkout can trigger object deletion. Only a deliberate `git gc --prune=now`
-  defeats it, which is `rm -rf` territory.
+  defeats it, which is `rm -rf` territory. It checks the pins at each reconcile and writes a key only when its value
+  differs, because a write replaces the `config` file that a Sandbox reads
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **Maintenance that deletes no object is allowed, and it is the agent's** (scaling review R13, 2026-09-30). A cache
   that is only ever fetched accumulates a pack per fetch until every object lookup in every borrowing clone opens
   thousands of packs. So the agent consolidates on its interval, once loose objects or packs pass a count:

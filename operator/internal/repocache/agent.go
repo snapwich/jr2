@@ -559,10 +559,10 @@ func (a *Agent) refresh(ctx context.Context, repo *corev1alpha1.Repo, dir string
 // for any human running git in the directory — and fixes the protocol every
 // fetch from it speaks (ADR-0051). Idempotent and cheap, so it runs on every
 // reconcile of a present cache, which is how an adopted checkout gets pinned
-// too.
+// too. A key that already has its value is not written (ensureConfig).
 func (a *Agent) pin(ctx context.Context, dir string) error {
 	for _, kv := range slices.Concat(gcPins, wirePins) {
-		if err := a.config(ctx, dir, kv[0], kv[1]); err != nil {
+		if err := a.ensureConfig(ctx, dir, kv[0], []string{kv[1]}, []string{kv[0], kv[1]}); err != nil {
 			return err
 		}
 	}
@@ -596,23 +596,42 @@ const fetchRefspecKey = "remote.origin.fetch"
 // CR field a per-run url reaches, and git reads a leading `-` as an option
 // (`--upload-pack=<command>` runs a shell as this pod). The Orchestrator's
 // identity refuses that spelling first; this is the second lock.
+//
+// Each key is written only when it differs (ensureConfig); the refspec list is
+// compared whole, in order.
 func (a *Agent) configureRemote(ctx context.Context, dir, url string) error {
-	for _, args := range [][]string{
-		{"--", "remote.origin.url", url},
-		{"--replace-all", fetchRefspecKey, "+refs/heads/*:refs/heads/*"},
-		{"--add", fetchRefspecKey, "+refs/tags/*:refs/tags/*"},
-	} {
-		if err := a.config(ctx, dir, args...); err != nil {
+	const heads, tags = "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"
+	if err := a.ensureConfig(ctx, dir, "remote.origin.url", []string{url},
+		[]string{"--", "remote.origin.url", url}); err != nil {
+		return err
+	}
+	return a.ensureConfig(ctx, dir, fetchRefspecKey, []string{heads, tags},
+		[]string{"--replace-all", fetchRefspecKey, heads},
+		[]string{"--add", fetchRefspecKey, tags})
+}
+
+// ensureConfig makes the cache's own config hold exactly `want` for `key`, in
+// order: it reads the key first, and runs the `git config` writes only when
+// the values differ. A write replaces the whole config file by a lock file
+// and a rename, also when the value does not change, and a Sandbox reads that
+// file at each fetch (`git upload-pack`, ADR-0053). A Kata guest reads the
+// cache over virtio-fs, where a reader that opens the name during the rename
+// gets ESTALE, and its git dies with "unknown error occurred while reading the
+// configuration files" (ADR-0085). So a reconcile of a cache whose config is
+// right replaces no file. A read that fails (the key is absent, or git cannot
+// read the folder) leads to the writes, and a write that fails gives git's
+// words to the caller.
+func (a *Agent) ensureConfig(ctx context.Context, dir, key string, want []string, writes ...[]string) error {
+	got, err := a.Git.Run(ctx, dir, nil, "config", "--local", "--get-all", key)
+	if err == nil && slices.Equal(strings.Split(got, "\n"), want) {
+		return nil
+	}
+	for _, args := range writes {
+		if _, err := a.Git.Run(ctx, dir, nil, append([]string{"config"}, args...)...); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// config runs one `git config` write in the cache.
-func (a *Agent) config(ctx context.Context, dir string, args ...string) error {
-	_, err := a.Git.Run(ctx, dir, nil, append([]string{"config"}, args...)...)
-	return err
 }
 
 // Sweep walks the cache directory for clones no Repo names: one a pod on

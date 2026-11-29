@@ -1381,3 +1381,88 @@ func TestTheAgentWorksFourReposAtOnce(t *testing.T) {
 		t.Fatalf("the agent works four Repos at once on a node, got %d", concurrentRepos)
 	}
 }
+
+func TestAReconcileOfARightCacheReplacesNoConfigFile(t *testing.T) {
+	// ADR-0085: a Kata guest reads the cache over virtio-fs, and its
+	// `git upload-pack` reads `config` at each fetch (ADR-0053). `git config`
+	// replaces that file by a rename also when the value does not change, and
+	// a reader in the guest that opens the name during the rename gets ESTALE.
+	// So a reconcile of a pinned cache with the right remote writes no key:
+	// `config` keeps its inode, through a fetch and through a refresh that only
+	// pins.
+	isolateGit(t)
+	src := filepath.Join(t.TempDir(), "src")
+	realGit(t, "", "init", "--initial-branch=main", src)
+	realGit(t, src, "commit", "--allow-empty", "-m", "root")
+
+	old := fixedNow.Add(-time.Hour)
+	r := repo(1, corev1alpha1.RepoNodeStatus{Node: node, Present: true, Synced: true, Attempted: corev1alpha1.RepoAttemptFetch, LastAttempt: ts(old), LastFetched: ts(old), ObservedGeneration: 1})
+	r.Spec.URL = src
+	git := &recGit{inner: ExecGit()}
+	a := newAgent(t, &fakeGit{}, r, podOn("sb", node, old))
+	a.Git = git
+	realGit(t, "", "clone", "--bare", "--", src, a.dir(key))
+
+	// The first reconcile pins the cache and points origin at the Repo.
+	if _, err := reconcile1(t, a); err != nil {
+		t.Fatalf("first reconcile: %v", err)
+	}
+	if !git.wrote() {
+		t.Fatalf("a fresh clone has no pins, so the first reconcile must write them, got %v", git.calls)
+	}
+	for _, kv := range slices.Concat(gcPins, wirePins) {
+		if got := realGit(t, a.dir(key), "config", "--local", "--get", kv[0]); got != kv[1] {
+			t.Fatalf("%s: want %q, got %q", kv[0], kv[1], got)
+		}
+	}
+	if got := realGit(t, a.dir(key), "config", "--local", "--get-all", fetchRefspecKey); got != "+refs/heads/*:refs/heads/*\n+refs/tags/*:refs/tags/*" {
+		t.Fatalf("the refspecs must mirror branches and tags, got %q", got)
+	}
+	config := filepath.Join(a.dir(key), "config")
+	before, err := os.Stat(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The next reconciles: one with a fetch due (the interval passed), and one
+	// that only pins (nothing is due).
+	later := fixedNow.Add(time.Hour)
+	for i, now := range []time.Time{later, later.Add(time.Second)} {
+		a.Now = func() time.Time { return now }
+		git.calls = nil
+		if _, err := reconcile1(t, a); err != nil {
+			t.Fatalf("reconcile %d: %v", i+2, err)
+		}
+		if i == 0 && !slices.ContainsFunc(git.calls, func(c []string) bool { return c[0] == "fetch" }) {
+			t.Fatalf("the interval passed, so reconcile 2 must fetch, got %v", git.calls)
+		}
+		if git.wrote() {
+			t.Fatalf("reconcile %d of a right cache must write no config key, got %v", i+2, git.calls)
+		}
+		after, err := os.Stat(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatalf("reconcile %d replaced the cache's config file", i+2)
+		}
+	}
+
+	// A key that drifts is written again.
+	realGit(t, a.dir(key), "config", "gc.auto", "1")
+	git.calls = nil
+	if _, err := reconcile1(t, a); err != nil {
+		t.Fatalf("reconcile after drift: %v", err)
+	}
+	if !slices.ContainsFunc(git.calls, func(c []string) bool { return slices.Equal(c, pinned(gcPins[0])) }) {
+		t.Fatalf("a drifted pin must be written again, got %v", git.calls)
+	}
+}
+
+// wrote reports a `git config` call that writes: every config call of the
+// agent but the read of ensureConfig.
+func (g *recGit) wrote() bool {
+	return slices.ContainsFunc(g.calls, func(c []string) bool {
+		return c[0] == gitConfig && !slices.Contains(c, "--get-all")
+	})
+}
