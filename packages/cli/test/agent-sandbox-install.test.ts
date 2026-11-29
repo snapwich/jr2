@@ -12,6 +12,7 @@ import {
   describeAgentSandbox,
   foreignCrdRefusal,
   planAgentSandbox,
+  uninstallAgentSandbox,
 } from "../src/agent-sandbox-install.ts";
 import type { KubeObject } from "../src/kube.ts";
 
@@ -58,9 +59,11 @@ test("releases compare by their three numbers", () => {
 /** A cluster that has what `objects` holds, keyed `<namespace>/<kind>/<name>`, and no policy. */
 function cluster(objects: Record<string, Partial<KubeObject>>) {
   return {
-    getJson: async <T>(o: { kind: string; name: string; namespace?: string }) =>
-      objects[`${o.namespace ?? ""}/${o.kind}/${o.name}`] as T | undefined,
-    listJson: async <T>(): Promise<T[]> => [],
+    listJson: async <T>(o: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> => {
+      const name = /^metadata\.name=(.+)$/.exec(o.fieldSelector ?? "")?.[1];
+      const one = name !== undefined ? objects[`${o.namespace ?? ""}/${o.kind}/${name}`] : undefined;
+      return (one ? [one] : []) as T[];
+    },
   };
 }
 
@@ -120,4 +123,19 @@ test("the question lists what it installs, and a converge that finds each part a
   assert.match(beside.join("\n"), /never changes the cluster's agent-sandbox/);
   assert.equal(describeAgentSandbox({ install: "current", pinned: m.version, policies: "present" }), undefined);
   assert.equal(describeAgentSandbox({ install: "upgrade", pinned: m.version, policies: "present" }), undefined);
+});
+
+test("a read of the CRD that fails is never read as no agent-sandbox: the plan throws, and the removal warns and keeps it", async () => {
+  const failing = {
+    listJson: async (): Promise<never> => {
+      throw new Error("error: context was not found for specified context: kind-x");
+    },
+    deleteObject: async (o: { kind: string; name: string }): Promise<void> => void deleted.push(`${o.kind}/${o.name}`),
+  };
+  const deleted: string[] = [];
+  await assert.rejects(planAgentSandbox(failing, { manifest: m }), /context was not found/);
+  const said: string[] = [];
+  await uninstallAgentSandbox(failing, { log: (l) => said.push(l) });
+  assert.match(said.join("\n"), /warning: jr2 cannot read the CRD sandboxes\.agents\.x-k8s\.io/);
+  assert.ok(!deleted.some((d) => d.includes("agent-sandbox-controller") || d.startsWith("customresourcedefinition")));
 });

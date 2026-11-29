@@ -479,6 +479,14 @@ class FakeCluster implements KubeAdmin {
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
     if (opts.kind === "pod" && opts.selector === "sandbox.jr2.dev/name") return this.sandboxPods as T[];
+    if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
+      const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
+      return (crd ? [crd] : []) as T[];
+    }
+    if (opts.kind === "deployment" && opts.fieldSelector?.startsWith("metadata.name=") && opts.namespace) {
+      const one = this.objects.get(`${opts.namespace}/deployment/${opts.fieldSelector.slice(14)}`);
+      return (one ? [one] : []) as T[];
+    }
     if (opts.kind === "customresourcedefinition") {
       const name = "network-attachment-definitions.k8s.cni.cncf.io";
       const annotations = this.attachmentCrdJr2 ? { "jr2.dev/multus": MULTUS_VERSION } : {};

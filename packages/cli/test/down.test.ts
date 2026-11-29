@@ -87,6 +87,10 @@ function mkKube(
         const one = store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.fieldSelector.slice(14)}`);
         return (one ? [one] : []) as T[];
       }
+      if (o.kind === "customresourcedefinition" && o.fieldSelector?.startsWith("metadata.name=")) {
+        const one = store.get(`/customresourcedefinition/${o.fieldSelector.slice(14)}`);
+        return (one ? [one] : []) as T[];
+      }
       if (o.kind === "network-attachment-definitions.k8s.cni.cncf.io") {
         return [...store.entries()]
           .filter(([k]) => k.includes("/network-attachment-definitions.k8s.cni.cncf.io/"))

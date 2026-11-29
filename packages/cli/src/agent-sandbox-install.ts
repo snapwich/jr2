@@ -138,6 +138,17 @@ export function foreignCrdRefusal(crd: CrdObject, pinned: string): string | unde
   );
 }
 
+/** The CRD of agent-sandbox's Sandbox, or undefined when the cluster has none. A read that fails throws: a read
+ * that cannot look is not an absent CRD. */
+async function readCrd(kube: Pick<KubeAdmin, "listJson">, ctx: { context?: string }): Promise<CrdObject | undefined> {
+  const [crd] = await kube.listJson<CrdObject>({
+    kind: "customresourcedefinition",
+    fieldSelector: `metadata.name=${AGENT_SANDBOX_CRD}`,
+    ...ctx,
+  });
+  return crd;
+}
+
 /**
  * What the cluster has of agent-sandbox, read from the API only. The CRD says who owns it: no CRD is `install`; one
  * with jr2's annotation is jr2's, at the annotation's version (`install` again when its controller's Deployment is
@@ -145,13 +156,13 @@ export function foreignCrdRefusal(crd: CrdObject, pinned: string): string | unde
  * refuses (it throws, with the reason). Each read that it decides on throws when it fails.
  */
 export async function planAgentSandbox(
-  kube: Pick<KubeAdmin, "getJson" | "listJson">,
+  kube: Pick<KubeAdmin, "listJson">,
   opts: { manifest: AgentSandboxManifest; context?: string },
 ): Promise<AgentSandboxPlan> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
   const pinned = opts.manifest.version;
   const policies = await planSandboxPolicies(kube, ctx);
-  const crd = await kube.getJson<CrdObject>({ kind: "customresourcedefinition", name: AGENT_SANDBOX_CRD, ...ctx });
+  const crd = await readCrd(kube, ctx);
   if (crd === undefined) return { install: "install", pinned, policies };
   const deployed = crd.metadata.annotations?.[AGENT_SANDBOX_ANNOTATION];
   if (deployed === undefined) {
@@ -159,9 +170,9 @@ export async function planAgentSandbox(
     if (refusal !== undefined) throw new Error(refusal);
     return { install: "foreign", pinned, policies };
   }
-  const controller = await kube.getJson({
+  const [controller] = await kube.listJson({
     kind: "deployment",
-    name: AGENT_SANDBOX_CONTROLLER,
+    fieldSelector: `metadata.name=${AGENT_SANDBOX_CONTROLLER}`,
     namespace: AGENT_SANDBOX_NAMESPACE,
     ...ctx,
   });
@@ -255,14 +266,14 @@ const BY_HAND =
  * stays and a warning names why. An agent-sandbox of another owner stays.
  */
 export async function uninstallAgentSandbox(
-  kube: Pick<KubeAdmin, "getJson" | "listJson" | "deleteObject">,
+  kube: Pick<KubeAdmin, "listJson" | "deleteObject">,
   opts: { context?: string; log: (line: string) => void },
 ): Promise<void> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
   await removeSandboxPolicies(kube, { ...ctx, log: opts.log });
   let crd: KubeObject | undefined;
   try {
-    crd = await kube.getJson({ kind: "customresourcedefinition", name: AGENT_SANDBOX_CRD, ...ctx });
+    crd = await readCrd(kube, ctx);
   } catch (err) {
     opts.log(
       `warning: jr2 cannot read the CRD ${AGENT_SANDBOX_CRD} (${firstLine(err)}), so it did not remove an ` +
