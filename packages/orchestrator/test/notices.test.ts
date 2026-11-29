@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { NoticeLedger, STEERING_RECORD_MAX } from "../src/notices.ts";
-import type { Notice, SteeringMessage } from "../src/wire.ts";
+import { MAX_KILLED_PROCESSES, type Notice, type SteeringMessage } from "../src/wire.ts";
 
 const kill: Notice = { kind: "memory-limit", scope: "workspace", agent: "coder", limit: "1920Mi" };
 const fresh: Notice = { kind: "conversation-new", scope: "conversation", reason: "the last Turn faulted" };
@@ -279,6 +279,37 @@ test("idempotence is unchanged: one source raised twice is one notice; equal not
   const b = book.take({ conversation: "b", workspace: "ws-1" });
   assert.deepEqual(b.notices, [kill], "said once to B too");
   assert.equal(b.ids.length, 2);
+});
+
+test("kernel kills that the guard counted are said once, with the sum of their counts; the ledger keeps each count (ADR-0061, ADR-0062)", () => {
+  const book = mkBook();
+  const kernel = (processes: number): Notice => ({ ...kill, processes });
+  const guard: Notice = { ...kill, peak: "1.9Gi" };
+  // Two kills of one process each in one Turn: two equal notices. Then a kill of every process, a
+  // kernel kill of 2 processes on the pod's list (no `agent`), and a kernel kill of 998.
+  book.raise(kernel(1), "ws-1", "ws-1@guard:k-1");
+  book.raise(kernel(1), "ws-1", "ws-1@guard:k-2");
+  book.raise(guard, "ws-1", "ws-1@guard:k-3");
+  const listedKill: Notice = { kind: "memory-limit", scope: "workspace", limit: "1920Mi", processes: 2 };
+  book.raise(listedKill, "ws-1", "ws-1@guard:k-4");
+  book.raise(kernel(998), "ws-1", "ws-1@guard:k-5");
+  const a = book.take({ conversation: "a", workspace: "ws-1" });
+  assert.deepEqual(
+    a.notices,
+    [kernel(MAX_KILLED_PROCESSES), guard, listedKill],
+    "the kills of one Turn are one notice, its sum stops at the bound; a notice that tells another thing is its own",
+  );
+  assert.equal(a.ids.length, 5, "every kill is reserved");
+  assert.deepEqual(
+    a.raised?.map((r) => (r.notice as { processes?: number }).processes),
+    [1, 1, undefined, 2, 998],
+    "the ledger keeps each kill's own count, for a restore",
+  );
+  // Without the 998, two kills of one process are told as 2.
+  const two = mkBook();
+  two.raise(kernel(1), "ws-1", "ws-1@guard:k-1");
+  two.raise(kernel(1), "ws-1", "ws-1@guard:k-2");
+  assert.deepEqual(two.take({ conversation: "a", workspace: "ws-1" }).notices, [kernel(2)]);
 });
 
 // ---- The audience (ADR-0062, D4): an Agent hears a kill if it was there for it ----------------

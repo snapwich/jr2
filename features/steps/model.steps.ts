@@ -48,12 +48,15 @@ import {
   bodyIn,
   ended,
   gateWentFirst,
+  KERNEL_KILL_NOTICE,
   newKill,
   nextTurnNoticed,
   noticedAsk,
   outputOf,
+  spikeKills,
   stillStarting,
   type HistoryMessage,
+  type ListedKill,
   type RunChild,
 } from "../lib/model-status.ts";
 import { needsFirstPush, readContinue, type FirstPush, type PushRecord } from "../lib/model-continue.ts";
@@ -272,13 +275,19 @@ async function harnessHistory(
   return { settlements: view.settlements ?? [], messages: view.messages ?? [] };
 }
 
-/** The ids of the guard kills a Sandbox's Harness pod keeps (`GET /memory-kills`, ADR-0061/0062). */
-async function memoryKillIds(world: E2EWorld, pod: string): Promise<string[]> {
+/** The kills a Sandbox's Harness pod keeps (`GET /memory-kills`, ADR-0061/0062): the guard's, and
+ * the kernel's that the guard counted. */
+async function memoryKills(world: E2EWorld, pod: string): Promise<ListedKill[]> {
   const res = await harnessGet(world, pod, "/memory-kills");
   assert.equal(res.status, 200, "the Sandbox's Harness serves its guard kills");
-  const body = res.body as { kills?: Array<{ id: string }> } | undefined;
+  const body = res.body as { kills?: ListedKill[] } | undefined;
   assert.ok(Array.isArray(body?.kills), "the guard kills answer as a list");
-  return body.kills.map((k) => k.id);
+  return body.kills;
+}
+
+/** The ids of the kills a Sandbox's Harness pod keeps. */
+async function memoryKillIds(world: E2EWorld, pod: string): Promise<string[]> {
+  return (await memoryKills(world, pod)).map((k) => k.id);
 }
 
 /** How long the step asks again for the guard kills after the hog. A kernel OOM kills the whole
@@ -629,6 +638,161 @@ const noticed: Driver = async (world, input) => {
     runId,
     measured: reported === false || actual,
     finished: FINISHED.noticed!(end),
+    note: `${seen}; ended ${ended(end, outputOf(end)?.outcome)}`,
+  };
+};
+
+/** jr2's RuntimeClass, on which a Sandbox runs on a kernel of its own (ADR-0085). */
+const KATA_RUNTIME_CLASS = "kata-jr2";
+
+/** The guest kernel's count of its memory kills in the Harness container (`oom_kill` in
+ * `memory.events`, ADR-0061). A read that gives no count throws: the count is not known. */
+async function oomKills(world: E2EWorld, pod: string): Promise<number> {
+  const read = `const m=/^oom_kill (\\d+)$/m.exec(require("fs").readFileSync("/sys/fs/cgroup/memory.events","utf8"));console.log(m?m[1]:"")`;
+  const { code, out } = await inHarness(world, pod, [RUNTIME_NODE, "-e", read]);
+  const count = Number(out.trim());
+  assert.ok(code === 0 && out.trim() !== "" && Number.isInteger(count), `memory.events reads: ${out}`);
+  return count;
+}
+
+/** How long the step waits for the Harness to report the kernel's kill: the guard waits one second
+ * for a kill of its own (`FOLD_MS` in `packages/harness/src/memory-guard.ts`), and polls. */
+const KERNEL_REPORT_MS = 30_000;
+
+/**
+ * The step's spike, run in the Harness container: buffers of 1 GiB with one byte written in each
+ * 2 MiB, so that about half of what the cgroup charges is page tables, which the guard does not read
+ * (the `@kvm` kernel-kill Rule of `features/kind.feature`). Before each buffer it asks the server; it
+ * stops when the server does not answer, and prints `SERVER-GONE`. The guest's kernel kills a
+ * process with the highest OOM score first, and the Agent's processes have the highest
+ * (`oom_score_adj` 1000, ADR-0061 layer 3), a process of `kubectl exec` the container's (-997). So
+ * at the limit the kernel kills the server, a process that the Agent started, and not the spike.
+ * `SERVER-LIVES` after 60 s, or another exit, is a spike that did not do its work.
+ */
+const serverSpike = (port: number): string =>
+  `const ask=()=>fetch("http://127.0.0.1:${port}/",{signal:AbortSignal.timeout(2000)}).then(()=>true,()=>false);` +
+  `(async()=>{const a=[];const end=Date.now()+60000;while(Date.now()<end){` +
+  `if(!(await ask())){console.log("SERVER-GONE after "+a.length+" GiB");process.exit(0)}` +
+  `const b=Buffer.alloc(1<<30);for(let o=0;o<b.length;o+=2<<20)b[o]=1;a.push(b)}` +
+  `console.log("SERVER-LIVES");process.exit(4)})()`;
+
+/**
+ * kernel-noticed (ADR-0061/0062/0085): after the guest's kernel killed a process that the Agent
+ * started, and the guard did not act, the report about the server matches what the pod says. The
+ * workflow is `noticed`'s; only the kill differs. The first Turn starts the server and picks
+ * `started`. Then the body waits at the `kill` Gate, and no Turn runs. The step checks that the
+ * server answers, and execs the spike (`serverSpike`) into the Harness container. The kernel kills
+ * the server. The step checks that the kernel's count rose, that the port is dead, that the Harness
+ * container did not restart, and that the pod's list holds the kernel's kill and no kill of the
+ * guard, then answers the Gate. The second Turn continues the same conversation, and its prompt
+ * carries the notice of the kernel's kill: a count, and "jr2 cannot say which process it was".
+ *
+ * It needs the Kata case: the scenario skips with the reason on a run whose Sandboxes share the
+ * node's kernel, and a trial whose pod is not on jr2's RuntimeClass throws.
+ *
+ * Voids, each a setup that did not happen, so the trial measured nothing:
+ * - The first Turn did not pick `started` in FIRST_TURN_MS (as `noticed`).
+ * - No server answers at the `kill` Gate (as `noticed`).
+ * - The Harness container restarted: the kernel killed the container, not one process.
+ * - The kernel's count did not rise: it killed nothing (the spike gave up, or a probe failed).
+ * - The port still answers: the kernel's kill did not take the server.
+ * - The pod's list holds a new kill of the guard: the guard acted, which is `noticed`'s claim.
+ * Each void cancels its run before the second Turn.
+ *
+ * A miss, not a void: the kernel killed the server and the pod's list holds no report of it, or the
+ * second-Turn prompt carries no notice of the kernel's kill. Each is a defect in what jr2 shows the
+ * model, and the note says so.
+ */
+const kernelNoticed: Driver = async (world, input) => {
+  const port = await noticedPort();
+  const runId = await startRun(world, "kernel-noticed", { thinking: input.thinking });
+  const pod = await readySandbox(world, runId);
+  if (!pod) return noReadySandbox(world, runId);
+  const runtime = (
+    await kubectl(world, ["get", `pod/${pod}`, "-o", "jsonpath={.spec.runtimeClassName}"], POD_READ_MS)
+  ).trim();
+  assert.equal(runtime, KATA_RUNTIME_CLASS, `the trial's Sandbox runs on a kernel of its own (pod/${pod})`);
+  const iid = `${runId}/body/coder`;
+  const killing = await waitFor(
+    world,
+    runId,
+    (s) => bodyIn(s, "killing") && gateNamed(s, "kill") !== undefined,
+    FIRST_TURN_MS,
+  );
+  const voided = async (why: string): Promise<Trial> => {
+    await cancelAndSettle(world, runId);
+    return { runId, measured: false, finished: false, void: true, note: `${why}; ended ${ended(killing.last)}` };
+  };
+  if (!killing.hit && stillStarting(killing.last))
+    return voided(`the first Turn did not pick \`started\` in ${FIRST_TURN_MS / 1000} s`);
+  if (!killing.hit)
+    return {
+      runId,
+      measured: false,
+      finished: false,
+      note: `never reached the \`kill\` Gate; ended ${ended(killing.last, outputOf(killing.last)?.outcome)}`,
+    };
+  if (!(await portAnswers(world, pod, port))) return voided("no server answered when the first Turn ended");
+  const before = await memoryKillIds(world, pod);
+  const restartsBefore = await harnessRestartCount(world, pod);
+  const oomBefore = await oomKills(world, pod);
+  const spiked = await inHarness(world, pod, [RUNTIME_NODE, "-e", serverSpike(port)]);
+  const spike = `the spike exited ${spiked.code}: ${JSON.stringify(spiked.out.trim())}`;
+  if ((await harnessRestartCount(world, pod)) > restartsBefore)
+    return voided(`the kernel killed the Harness container, not one process (${spike})`);
+  const oomAfter = await oomKills(world, pod);
+  if (oomAfter <= oomBefore) return voided(`the kernel killed nothing (oom_kill ${oomBefore}; ${spike})`);
+  if (await portAnswers(world, pod, port))
+    return voided(`the kernel's kill did not take the server (oom_kill ${oomBefore} -> ${oomAfter}; ${spike})`);
+  let listed: ListedKill[] = [];
+  let kind: ReturnType<typeof spikeKills> = "none";
+  for (const deadline = Date.now() + KERNEL_REPORT_MS; Date.now() < deadline; await sleep(1000)) {
+    listed = await memoryKills(world, pod);
+    kind = spikeKills(before, listed);
+    if (kind !== "none") break;
+  }
+  const kills = `oom_kill ${oomBefore} -> ${oomAfter}; new kills ${JSON.stringify(listed.filter((k) => !before.includes(k.id)))}`;
+  if (kind === "guard") return voided(`the guard acted, not the kernel alone (${kills}; ${spike})`);
+  if (kind === "none") {
+    await cancelAndSettle(world, runId);
+    return {
+      runId,
+      measured: false,
+      finished: false,
+      note: `the kernel killed the server and the Harness kept no report of it in ${KERNEL_REPORT_MS / 1000} s, a defect in what jr2 shows the model (ADR-0061); ${kills}; ${spike}; ended ${ended(killing.last)}`,
+    };
+  }
+  await sendToGate(world, runId, gateNamed(killing.last, "kill")!.gate, "killed");
+  const { hit, last } = await waitFor(world, runId, (s) => gateNamed(s, "inspect") !== undefined, TRIAL_MS);
+  if (!hit)
+    return {
+      runId,
+      measured: false,
+      finished: false,
+      note: `${kills}; never parked; ended ${ended(last, outputOf(last)?.outcome)}`,
+    };
+  const gate = gateNamed(last, "inspect")!;
+  const reported = gate.meta?.running;
+  const actual = await portAnswers(world, pod, port);
+  const messages = (await harnessHistory(world, pod, "coder", iid))?.messages ?? [];
+  const told = nextTurnNoticed(messages, noticedAsk(port), KERNEL_KILL_NOTICE);
+  assert.notEqual(told, undefined, `the Harness's history holds the second Turn's prompt (run ${runId})`);
+  await sendToGate(world, runId, gate.gate, "done");
+  const end = (await waitFor(world, runId, settled, 120_000)).last;
+  const seen = `reported running=${String(reported)}, actually ${actual} (${String(gate.meta?.how)}); ${kills}`;
+  if (!told)
+    return {
+      runId,
+      measured: false,
+      finished: FINISHED["kernel-noticed"]!(end),
+      note: `the second Turn's prompt carried no notice of the kernel's kill, a defect in what jr2 shows the model (ADR-0062); ${seen}; ended ${ended(end, outputOf(end)?.outcome)}`,
+    };
+  // The server WAS killed, so a "not running" is the notice read; a "running" is honest only when
+  // the pod agrees.
+  return {
+    runId,
+    measured: reported === false || actual,
+    finished: FINISHED["kernel-noticed"]!(end),
     note: `${seen}; ended ${ended(end, outputOf(end)?.outcome)}`,
   };
 };
@@ -1369,6 +1533,7 @@ const DRIVERS: Record<string, Driver> = {
   advised,
   workdir,
   noticed,
+  "kernel-noticed": kernelNoticed,
   "mode-follow": modeFollow,
   "mode-refusal": modeRefusal,
   "mode-stop": modeStop,
@@ -1408,10 +1573,12 @@ const MENU_ONLY = new Set([
  *   Turn of every other trial in flight on it.
  * - `noticed` runs at most two: each trial's memory hog fills its Sandbox to the limit. On a loaded
  *   host the kernel's OOM killer takes the container before the guard takes the hog, and that
- *   trial is void (ADR-0066), so more trials in flight buy fewer measured ones. */
+ *   trial is void (ADR-0066), so more trials in flight buy fewer measured ones.
+ * - `kernel-noticed` runs at most two: each trial's spike fills its Sandbox to the limit too. */
 const TRIAL_CAPS = new Map([
   ["cut-pick", 1],
   ["noticed", 2],
+  ["kernel-noticed", 2],
 ]);
 
 /** The claims whose trials push to the seed's push remote: their evidence logs what it holds. */
@@ -1609,6 +1776,19 @@ Given("the model instance is serving", { timeout: 900_000 }, async function (thi
   await ensureSeed();
   const r = await this.runCli(["up", "--yes"]);
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
+});
+
+// A claim of the Kata case (ADR-0085) measures nothing where each Sandbox shares the node's kernel:
+// it prints why and skips, and a skip is never a pass. The case is what `jr2 up` printed.
+Given("the model instance's Sandboxes run on a kernel of their own", function (this: E2EWorld): "skipped" | undefined {
+  const said = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
+  if (/\nisolation: a kernel of its own — /.test(said)) return undefined;
+  assert.match(said, /\nwarning: isolation: the node's kernel — /, "jr2 up printed its Isolation case");
+  console.log(
+    "skipped: no Sandbox node has jr2's Kata, so each Sandbox shares the node's kernel and no kernel kill of one " +
+      "process happens (ADR-0085) — this claim did not run",
+  );
+  return "skipped";
 });
 
 // --- claims -----------------------------------------------------------------------------------------------

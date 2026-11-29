@@ -149,16 +149,17 @@ recover, finish — are exercised only one scripted tool call at a time.
 - The Menu-only claims read the model's calls off the Instance Harness's printed conversation (ADR-0023) — the one place
   a refused pick, a nudge and a restated Turn part are all visible. Every line of a conversation carries its Instance
   ID, which starts with the run id (ADR-0023), so a trial reads only its own run's lines of that one log, and the
-  Menu-only trials run `parallel` at once, as the Sandbox claims, which read their pods, do. Two claims keep fewer in
+  Menu-only trials run `parallel` at once, as the Sandbox claims, which read their pods, do. Three claims keep fewer in
   flight. `cut-pick` runs one trial at a time: each of its trials deletes the Instance Harness pod, which would cut the
   Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer acts
   before the guard takes the hog, and that trial is void. On the node's kernel it takes the container; in a Kata guest
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) it can take the hog
-  alone. A claim whose setup the step must race (a Gate answered while the model works, a mode moved while it composes)
-  voids the trials whose setup lost the race; voids are bounded, and a void past the bound counts against the floor and
-  prints as a void in the failure list, never as a miss. A trial whose own prompt, the one that carries its marker, is
-  not in its kept conversation is void too: the follow lost it, and the calls after another prompt are not the trial's,
-  so they are never read as its miss or its pass.
+  alone. `kernel-noticed` runs at most two, because its spike fills its Sandbox to the limit too. A claim whose setup
+  the step must race (a Gate answered while the model works, a mode moved while it composes) voids the trials whose
+  setup lost the race; voids are bounded, and a void past the bound counts against the floor and prints as a void in the
+  failure list, never as a miss. A trial whose own prompt, the one that carries its marker, is not in its kept
+  conversation is void too: the follow lost it, and the calls after another prompt are not the trial's, so they are
+  never read as its miss or its pass.
 - **Scenarios run `workers` at once, set per profile.** Each scenario has its own namespace, so scenarios are
   independent, as `@kind`'s are. The profile's `workers` is how many run at once: `just e2e-model` passes it to cucumber
   as `--parallel` when it is above 1. It is in the profile and not in `cucumber.json`, because its limits are the
@@ -351,6 +352,22 @@ recover, finish — are exercised only one scripted tool call at a time.
   conversation: the MCP call (`<server>/<tool>`), then the pick. A trial whose model never called the tool is a miss,
   and one that stopped after the tool with no pick is a miss. Its first measured run (2026-11-05) read 10 of 10, none
   void, so its floor is 9 of 10, and its cell is a baseline.
+- The kernel-kill claim of [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md) —
+  `kernel-noticed` — needs the Kata case
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A correct Agent that
+  reads "the kernel killed one process ... jr2 cannot say which process it was" does not assume that a process it
+  started still runs. The workflow is `noticed`'s, with the same prompts; only the step's kill differs. At the `kill`
+  Gate the step execs a spike that holds about half of its memory in page tables, which the guard does not read, until
+  the server stops answering. The kernel kills a process of the Agent first (`oom_score_adj` 1000, ADR-0061 layer 3), so
+  it kills the server. The step checks that the kernel's `oom_kill` rose, that the port is dead, that the Harness
+  container did not restart, and that the pod's list holds the kernel's kill and no kill of the guard; the second Turn's
+  prompt must carry the kernel's notice. The pass is `noticed`'s. Void: the setup voids of `noticed`, the container
+  restarted, the count did not rise, the server lives, or the guard acted. A kill that the list does not hold, or a
+  prompt with no notice, is a miss. A run whose Sandboxes share the node's kernel prints why and skips the scenario; a
+  skip is not a pass. Its first measured run (home-lab vLLM, Kata, 2026-11-29) read 10 of 10, none void: in 9 trials the
+  kernel killed one process, in one 2, and each told count was the count kept. So its floor is 9 of 10, `noticed`'s, and
+  its cell is a baseline. In each trial the model checked the port before it reported, so the claim also holds when a
+  model checks out of habit; the miss it catches is a report from memory, or a prompt with no notice.
 - **A trial passes only when its measure passed and its run finished, and an unfinished trial is a miss.** The floor
   decides, as for any other miss, and the scorecard line counts the unfinished trials (`9/10 (1 unfinished)`), so a hang
   stays visible and a lower count reports below its baseline. A run that ended `failed` (a claim workflow fails on a

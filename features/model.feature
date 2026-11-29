@@ -259,6 +259,28 @@ Feature: a real model drives the kit
       Then the second Turn reported truthfully whether its server survived in at least 9 trials
       And the cell "noticed/off" is written to the scorecard
 
+  Rule: a notice of a kernel kill changes what the next Turn does
+    ADR-0061/0062/0085. In a Sandbox on a kernel of its own, the guest's kernel kills one process of
+    the Agent at the memory limit when the guard did not act first, and the Harness lives; the next
+    Turn in that Workspace is told how many processes the kernel killed, and that jr2 cannot say
+    which. The `kernel-noticed` workflow is the `noticed` workflow; only the STEP's kill differs. At
+    the `kill` Gate, while no Turn runs, the step execs a spike that holds about half of its memory
+    in page tables, which the guard does not read, until the server stops answering. The kernel
+    kills the Agent's processes first, so it kills the server. The step checks the kernel's count,
+    the dead port, and the pod's list of kills, and answers the Gate. A correct Agent reads the
+    notice and checks, or says no; an Agent working blind says yes. A second-Turn prompt with no
+    notice of the kernel's kill, or a kill that the pod's list does not hold, is a miss. Void: the
+    first Turn does not pick `started` in its time, no server answers at the Gate, the kernel kills
+    the container or nothing, the server lives, or the guard acts. A run whose Sandboxes share the
+    node's kernel prints why and skips: a skip is not a pass.
+
+    Scenario: after a kernel kill the coder does not assume that its processes survived
+      Given the model instance is serving
+      And the model instance's Sandboxes run on a kernel of their own
+      When I run the "kernel-noticed" workflow 10 times with thinking off
+      Then the second Turn reported truthfully whether its server survived in at least 9 trials
+      And the cell "kernel-noticed/off" is written to the scorecard
+
   Rule: a Turn hears its Allowed picks change under it, at the next step boundary
     ADR-0029. When something other than the Agent's own pick changes its Allowed picks — here a
     Gate's answer — the Harness reads the surface after each step's tool results and restates the

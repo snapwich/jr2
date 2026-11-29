@@ -137,27 +137,28 @@ An agent starts `just e2e-model`, and each other long tier, with the Bash tool's
 completion notice. It never polls with `pgrep -f` on the command line: the pattern also matches the shell that polls, so
 the loop never ends.
 
-**What it runs.** Twenty-two scenarios in `features/model.feature`. Twenty are CLAIMS — an ADR's measured claim as N
-trials with a floor: `obedience` (Allowed picks obeyed, thinking off and on), `advised` (a Menu-only Agent's first call
-is its pick), `workdir` (a relative write lands in the Worktree), `noticed` (a memory-kill notice is acted on), the mode
-and step-boundary claims (`mode-follow`, `mode-refusal`, `mode-stop`, `wake`, `push-follow`), the held-answer claims
-(`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`, `unknown-outcome`), the push
-claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart claim (`chart-refusal`:
-after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set ahead of a measured run,
-and its measured rate is about 0.69, so a run below the floor is expected about two times in five and is not by itself a
-regression, ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
-`peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an
-Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are THE RUN — `ticket`:
-planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the named commit, tree
-clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier is about 27 minutes
-on the home lab (one run, 2026-10-25; about 70 one scenario at a time) and about 11 on Haiku 5.5. The scenarios run the
-profile's `workers` at once (the recipe passes it as `--parallel`), in file order, so `model.feature` lists its longest
-Rules first; `chart-refusal` is the longest, about 21 minutes. Each claim keeps the profile's `parallel` trials in
-flight, so `workers` × `parallel` runs are in flight. That product must stay within what the endpoint serves (the
-home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6
-GiB per Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind
-clusters share). One checkout runs one suite at a time: a second suite fails at once, whatever its profile, and two
-suites at once need two worktrees.
+**What it runs.** Twenty-three scenarios in `features/model.feature`. Twenty-one are CLAIMS — an ADR's measured claim as
+N trials with a floor: `obedience` (Allowed picks obeyed, thinking off and on), `advised` (a Menu-only Agent's first
+call is its pick), `workdir` (a relative write lands in the Worktree), `noticed` (a memory-kill notice is acted on),
+`kernel-noticed` (a notice of a kernel kill in a Kata guest is acted on; it skips, and does not pass, where no Sandbox
+has Kata), the mode and step-boundary claims (`mode-follow`, `mode-refusal`, `mode-stop`, `wake`, `push-follow`), the
+held-answer claims (`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`,
+`unknown-outcome`), the push claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart
+claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set
+ahead of a measured run, and its measured rate is about 0.69, so a run below the floor is expected about two times in
+five and is not by itself a regression, ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message
+in an open Turn is followed; `peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP
+claim (`mcp-then-pick`: an Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are
+THE RUN — `ticket`: planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the
+named commit, tree clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier
+is about 27 minutes on the home lab (one run, 2026-10-25; about 70 one scenario at a time) and about 11 on Haiku 5.5.
+The scenarios run the profile's `workers` at once (the recipe passes it as `--parallel`), in file order, so
+`model.feature` lists its longest Rules first; `chart-refusal` is the longest, about 21 minutes. Each claim keeps the
+profile's `parallel` trials in flight, so `workers` × `parallel` runs are in flight. That product must stay within what
+the endpoint serves (the home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per
+scenario, plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU,
+45 GB host that three kind clusters share). One checkout runs one suite at a time: a second suite fails at once,
+whatever its profile, and two suites at once need two worktrees.
 
 **Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed by model id, and printed as
 `scorecard: <model> <cell>: k/N`, with `(u unfinished)` when a trial's run did not finish. A trial passes only when its
@@ -191,8 +192,9 @@ pick is visible. Each trial reads only its own run's lines, by the Instance ID o
 `parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each trial
 deletes the Instance Harness pod, which would cut every other trial in flight there. `noticed` runs at most two: on a
 loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
-guest it can kill the hog alone), which voids the trial. A trial whose SETUP never happened (the claim measures a later
-Turn) is `void` and replaced, a bounded number of times; it is not a failure of the claim.
+guest it can kill the hog alone), which voids the trial. `kernel-noticed` runs at most two: its spike fills its Sandbox
+to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void` and replaced, a bounded
+number of times; it is not a failure of the claim.
 
 **What it is not.** Not a benchmark of the model, and not a gate in CI. A prompt in a claim workflow is fixed data:
 tuning it to pass would measure the prompt. The `ticket` run never asserts the diff, the commit message or the Turn

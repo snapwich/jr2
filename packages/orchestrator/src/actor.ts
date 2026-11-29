@@ -56,7 +56,7 @@ import type { HarnessRestarts, MemoryKill } from "./workspace.ts";
 import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
 import { SENDER_KEY } from "@jr2/agent-protocol";
 import { agentAddress, agentSlot, continuedIid, allowedPicks, resolveAccepts, runBindingOf } from "./registration.ts";
-import type { LedgerBody, NoticeScope } from "./notices.ts";
+import { sayOnce, type LedgerBody, type NoticeScope } from "./notices.ts";
 import { restOf } from "./rest.ts";
 import {
   SUBMISSION_HARNESS_RESTARTED,
@@ -995,12 +995,17 @@ export function agentActorWith(
       if (first) killMark = kills.at(-1)?.id ?? NO_KILLS;
       const newest = kills.at(-1);
       if (newest === undefined) return none;
-      // The newest kill tells what an older one told, with one exception: a kernel kill that the
-      // guard counted ended some processes alone, so when it is the newest, the newest kill that
-      // ended every process is raised too, first. The others are only marked seen.
-      const all =
-        newest.processes === undefined ? undefined : [...kills].reverse().find((kill) => kill.processes === undefined);
-      const raised = all === undefined ? [newest] : [all, newest];
+      // The newest kill of every process tells what each older kill told, and the older ones are
+      // only marked seen. A kernel kill that the guard counted (`processes`) ended those processes
+      // alone, so each one after the newest kill of every process is raised too, in order, under
+      // its own source: one that a stream raised already adds nothing, and the ledger says the
+      // others with the sum of their counts (`take`), so that the Agent does not hear less than
+      // happened. With no kill of every process in the list, each kernel kill in it is raised.
+      let lastAll = -1;
+      kills.forEach((kill, i) => {
+        if (kill.processes === undefined) lastAll = i;
+      });
+      const raised = newest.processes === undefined ? [newest] : kills.slice(Math.max(lastAll, 0));
       for (const kill of raised) {
         binding.raiseNotice?.(
           memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes }),
@@ -1063,17 +1068,18 @@ export function agentActorWith(
       if (stopped || iid !== currentIid) return [];
       const taken = binding.takeNotices(scope);
       const held = boundary.get(iid) ?? new Map();
-      const said = new Map<string, string>();
+      // Each notice is said once, as an admission says it (`sayOnce`, with the sum of the counts of
+      // kernel kills), under the id of the first notice it says; the others are held with it.
+      const raisedAll = taken.ids.map((_, i) => taken.raised?.[i] ?? { notice: taken.notices[i]! });
+      const { said, into } = sayOnce(raisedAll.map((r) => r.notice));
       const out: Array<{ id: string; notice: LedgerBody }> = [];
       taken.ids.forEach((id, i) => {
-        const raised = taken.raised?.[i] ?? { notice: taken.notices[i]! };
-        const key = JSON.stringify(raised.notice);
-        const first = said.get(key);
-        if (first === undefined) {
-          said.set(key, id);
+        const raised = raisedAll[i]!;
+        const place = into[i]!;
+        if (out[place] === undefined) {
           held.set(id, [{ id, raised }]);
-          out.push({ id, notice: raised.notice });
-        } else held.get(first)!.push({ id, raised });
+          out[place] = { id, notice: said[place]! };
+        } else held.get(out[place]!.id)!.push({ id, raised });
       });
       if (held.size > 0) boundary.set(iid, held);
       return out;

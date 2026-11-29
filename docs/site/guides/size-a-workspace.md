@@ -133,12 +133,13 @@ Agent whose Turn the kill cut. When you see either text again and again, state a
 When the Sandbox runs on a kernel of its own, the kernel stops one process of the Agent, not the container. The Turn
 does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and the exit
 code 137 (`Command exited with code 137` when it was the last command of the call). The Harness counts the stops of the
-kernel, and jr2 tells each one as it tells a stop by the Harness: a Turn that is open hears it before a later model
-request, and each other conversation that was in the Workspace hears it at its next Turn. The notice gives the number of
-processes and the limit, because only those processes stopped:
+kernel, and jr2 tells them as it tells a stop by the Harness: a Turn that is open hears them before a later model
+request, and each other conversation that was in the Workspace hears them at its next Turn. When more than one stop
+comes before the same model request, one notice gives their sum. The notice gives the number of processes and the limit,
+because only those processes stopped:
 
 ```text
-Notice: the kernel killed one process in the Sandbox at its memory limit of <limit> during `<agent>`'s Turn. jr2 cannot say which process it was. No other process was killed, and /dev/shm was not cleared.
+Notice: the kernel killed one process in the Sandbox at its memory limit of <limit> during `<agent>`'s Turn. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
 ```
 
 jr2 cannot say which process stopped, and it counts only the processes of the `harness` container: a process of a

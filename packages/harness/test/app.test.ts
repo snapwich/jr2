@@ -10,13 +10,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { harnessApp, type HarnessAppDeps } from "../src/app.ts";
 import type { AgentDefinition } from "../src/spec.ts";
-import type {
-  AdmissionRequest,
-  MemoryKillsResponse,
-  NotKeptResponse,
-  PodMemoryKill,
-  Settlement,
-  StreamEvent,
+import {
+  MAX_KILLED_PROCESSES,
+  type AdmissionRequest,
+  type MemoryKillsResponse,
+  type NotKeptResponse,
+  type PodMemoryKill,
+  type Settlement,
+  type StreamEvent,
 } from "../src/wire.ts";
 
 /** The definition every admission here carries (ADR-0049) — the Machine's slot, on the wire. */
@@ -368,6 +369,8 @@ test("the notices ride the admit body to the turn, typed; one this Harness canno
   // A guard kill while no Submission ran names no Agent; one whose sizes were not sizes has none.
   const idle = { kind: "memory-limit", scope: "workspace", peak: "1.9Gi", limit: "2Gi" };
   const unsized = { kind: "memory-limit", scope: "workspace" };
+  // A kernel kill that the guard counted (ADR-0061): a count from 1 to MAX_KILLED_PROCESSES.
+  const counted = { kind: "memory-limit", scope: "workspace", limit: "2Gi", processes: MAX_KILLED_PROCESSES };
   const fresh = { kind: "conversation-new", scope: "conversation", reason: "the last one was lost" };
   // A pick's answer that never reached its call (ADR-0024, ADR-0031): with a Gate's event, with a
   // child's output, and with no reply at all.
@@ -399,6 +402,12 @@ test("the notices ride the admit body to the turn, typed; one this Harness canno
         idle,
         unsized,
         { kind: "memory-limit", scope: "workspace", peak: "1Gi" },
+        counted,
+        // A count that cannot be said truly: none, a part, too many, a text.
+        { ...counted, processes: 0 },
+        { ...counted, processes: 1.5 },
+        { ...counted, processes: MAX_KILLED_PROCESSES + 1 },
+        { ...counted, processes: "3" },
         { kind: "disk-full", scope: "workspace" },
         { kind: "memory-limit", agent: "x" },
         fresh,
@@ -417,7 +426,7 @@ test("the notices ride the admit body to the turn, typed; one this Harness canno
   assert.deepEqual(runs[0]!.submission, {
     definition: CODER,
     message: "go",
-    notices: [memory, idle, unsized, fresh, cut, left, silent, stopped],
+    notices: [memory, idle, unsized, counted, fresh, cut, left, silent, stopped],
   });
   // Garbage in the slot is no notices, as a garbage dial is no dial.
   await app.request("/agents/coder/i2", {

@@ -38,7 +38,7 @@
 // sent. It RETIRES, recorded "not delivered", when its Machine instance ends (`retire`). The ledger
 // also keeps the record of each message (`steering`): its author and its outcome.
 
-import type { Notice, SteeringAuthor, SteeringMessage } from "./wire.ts";
+import { MAX_KILLED_PROCESSES, type Notice, type SteeringAuthor, type SteeringMessage } from "./wire.ts";
 
 /** One body of the ledger: a Notice (a fact with no author) or a Steering message (an author's
  * text). The body's `scope` is the kind of its address. */
@@ -67,6 +67,39 @@ export const STEERING_RECORD_MAX = 100;
 export const slotMachine = (slot: string): string => slot.slice(0, Math.max(0, slot.lastIndexOf("/")));
 
 const isSteering = (body: LedgerBody): body is SteeringMessage => body.kind === "steering";
+
+/** The count of a kernel kill that the guard counted (ADR-0061), or `undefined` for every other
+ * notice: a kill of every process, or a notice of another kind. */
+const countedKill = (body: LedgerBody): number | undefined =>
+  body.kind === "memory-limit" && body.processes !== undefined ? body.processes : undefined;
+
+/**
+ * What a conversation is told of `bodies`, taken together (ADR-0062): equal notices are said once,
+ * where the first was. The kernel kills that the guard counted (`processes`, ADR-0061) and that are
+ * equal in all else are said once with the sum of their counts, which stops at
+ * `MAX_KILLED_PROCESSES`. `into[i]` is the place in `said` of `bodies[i]`. A body is never changed: a
+ * sum is said in a copy.
+ */
+export function sayOnce(bodies: readonly LedgerBody[]): { said: LedgerBody[]; into: number[] } {
+  const said: LedgerBody[] = [];
+  const at = new Map<string, number>();
+  const into = bodies.map((body) => {
+    const counted = countedKill(body);
+    const key = JSON.stringify(counted === undefined ? body : { ...body, processes: 0 });
+    const first = at.get(key);
+    if (first === undefined) {
+      at.set(key, said.length);
+      said.push(counted === undefined ? body : { ...body });
+      return said.length - 1;
+    }
+    if (counted !== undefined) {
+      const sum = (said[first] as { processes: number }).processes + counted;
+      (said[first] as { processes: number }).processes = Math.min(sum, MAX_KILLED_PROCESSES);
+    }
+    return first;
+  });
+  return { said, into };
+}
 
 /** Whether a record is the record of this message to this slot: a message that an unheard
  * admission carried is put back as a new entry, and its record stays the same. */
@@ -325,7 +358,11 @@ export class NoticeLedger {
 
   /** Reserve every notice in this scope that this conversation may hear and has neither heard nor
    * reserved, in the order raised. Equal notices — two kills that tell the same thing — are said
-   * once, and every id is reserved. */
+   * once, and every id is reserved. A count is not a thing that two kills tell the same: the
+   * kernel kills that the guard counted (`processes`, ADR-0061) and that tell the same otherwise
+   * are said once with the sum of their counts, where the first of them was, so that the Agent
+   * does not hear less than happened (ADR-0062). The sum stops at `MAX_KILLED_PROCESSES`, as the
+   * guard's own count does. */
   take(scope: NoticeScope): TakenNotices {
     const taker = scope.taker ?? scope.conversation;
     this.#retryTold(scope, taker);
@@ -336,16 +373,9 @@ export class NoticeLedger {
       const retry = this.#retryFor(p, scope, taker);
       if (retry !== undefined) this.#asRetry.set(key, retry.slot);
     }
-    const said = new Set<string>();
-    const notices = taken.flatMap((p) => {
-      const key = JSON.stringify(p.notice);
-      if (said.has(key)) return [];
-      said.add(key);
-      return [p.notice];
-    });
     return {
       ids: taken.map((p) => p.id),
-      notices,
+      notices: sayOnce(taken.map((p) => p.notice)).said,
       raised: taken.map((p) => ({ notice: p.notice, ...(p.source === undefined ? {} : { source: p.source }) })),
     };
   }

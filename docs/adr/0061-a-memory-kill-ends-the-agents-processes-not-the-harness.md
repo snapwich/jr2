@@ -60,7 +60,10 @@ guard's read of the kernel's count reports the kill in place of layer 5:
 - **The read.** The guard's first read of `oom_kill` is the base: a kill before the guard started is not reported. A
   rise waits one second for a kill of the guard. A rise within one second of a kill of the guard, before or after it, is
   part of the same spike, and the guard's report covers it, because the guard killed every process of the Agent. So one
-  spike gives one report. Each other rise is a kernel kill of that many processes.
+  spike gives one report. Each other rise is a kernel kill of that many processes. The kernel's `oom_kill` counts a kill
+  by any OOM killer, so a kill for the guest's whole memory, not for the container's limit, of a process of the Harness
+  container is in the count too, and is reported as a kill at the container's limit. The VM's memory on top of the Size
+  (ADR-0085) makes such a kill rare.
 - **The report.** The Harness reports a kernel kill on the two paths of a kill of the guard
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an event on the stream of each conversation
   whose Submission runs, and an entry in the pod's list, under one id. It has the count of processes and the container's
@@ -68,8 +71,11 @@ guard's read of the kernel's count reports the kill in place of layer 5:
   its `told`. The `bash` call whose process the kernel killed reads what its shell says of it (the shell's line `Killed`
   and the exit code 137, or, when that process was the call's last command, `Command exited with code 137`, layer 1).
   The open Turn hears the notice at its next step boundary, and the next Agent in the Workspace at its next Turn
-  (ADR-0062). The report comes about one second after the kill, so an open Turn can make one more model request before
-  it hears it.
+  (ADR-0062). Kernel kills that reach one admission or one step boundary are told as one notice with the sum of their
+  counts. A correct Agent that reads the notice does not assume that a process it started still runs: it checks. The
+  `@model` claim `kernel-noticed` measures that
+  ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)). The report comes
+  about one second after the kill, so an open Turn can make one more model request before it hears it.
 - **What jr2 can name, and what it cannot.** jr2 names the count of processes, the limit, the time, and the Turn whose
   Submission ran. It cannot name the process: the count does not say which one, and a process that no call waits for (a
   dev server) is told only as a count. It names the Harness container alone. In the guest the cgroup namespace of each

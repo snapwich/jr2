@@ -337,7 +337,7 @@ Then(
 /** The notice of a kernel kill of one process during the coder's Turn (`packages/harness/src/briefing.ts`). */
 const KERNEL_KILL_NOTICE =
   "Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn. " +
-  "jr2 cannot say which process it was. No other process was killed, and /dev/shm was not cleared.";
+  "jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.";
 
 Then(
   "the Agent was told in its Turn that the kernel killed one process",

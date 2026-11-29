@@ -145,7 +145,7 @@ test("a kernel memory kill has no peak — the notice says the limit alone", () 
   assert.match(part, /Allowed now: none/);
 });
 
-test("a kernel kill that the guard counted says how many processes died, that jr2 cannot name them, and that no other died (ADR-0061, ADR-0062)", () => {
+test("a kernel kill that the guard counted says how many processes died, that jr2 cannot name them, and that the kill did not end the others (ADR-0061, ADR-0062)", () => {
   const part = (notice: Record<string, unknown>) =>
     turnPart({
       workspace: "write",
@@ -155,11 +155,11 @@ test("a kernel kill that the guard counted says how many processes died, that jr
     });
   assert.match(
     part({ agent: "coder", limit: "2Gi", processes: 1 }),
-    /Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn\. jr2 cannot say which process it was\. No other process was killed, and \/dev\/shm was not cleared\./,
+    /Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
   );
   assert.match(
     part({ limit: "2Gi", processes: 3 }),
-    /Notice: the kernel killed 3 processes in the Sandbox at its memory limit of 2Gi\. jr2 cannot say which processes they were\./,
+    /Notice: the kernel killed 3 processes in the Sandbox at its memory limit of 2Gi\. jr2 cannot say which processes they were\. These kills did not end the other processes, and \/dev\/shm was not cleared\./,
   );
   // Sizes that were not sizes are not said.
   assert.match(part({ processes: 1 }), /Notice: the kernel killed one process in the Sandbox at its memory limit\. /);

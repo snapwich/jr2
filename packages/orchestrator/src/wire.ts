@@ -108,8 +108,9 @@ export type StreamEvent = MessageAppendedEvent | SubmissionSettledEvent | Memory
 /** The Sandbox's processes were killed at its memory limit during `agent`'s Turn — by the
  * Harness's guard (`peak` known) or by the kernel (`peak` unknown). `agent` is absent for every
  * kill read from the pod's list, which cannot say whose Turn a kill ended. `processes`: the kernel
- * killed that many processes and the Harness lived to count them (ADR-0061), so no other process
- * died; absent, every process in the Sandbox died. Workspace scope: the next Turn of any Agent in
+ * killed that many processes and the Harness lived to count them (ADR-0061): these kills ended those
+ * processes alone. Kernel kills that tell the same otherwise are said as one notice with the sum
+ * (`NoticeLedger.take`). Absent, every process in the Sandbox died. Workspace scope: the next Turn of any Agent in
  * that Workspace. */
 export type MemoryLimitNotice = {
   kind: "memory-limit";
