@@ -36,11 +36,11 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   and it hung only on the machine that had one.) Nothing is shared across scenarios, so the suite is safe under
   `cucumber-js --parallel`.
 - **An opt-in `@kind` tier for the data plane** (added once the `workspace()` slice landed — ADR-0012). Workspaces are
-  always real Sandboxes, so the only way to test them is against a real cluster: the `@kind` scenarios drive the
-  operator's Sandbox CR, a pod, the node's read-only Repo cache, an in-pod git worktree, and the Harness endpoint —
-  faking only the LLM. (Originally the Sandbox ran a **dev Harness image**, a wire-compatible stub in a container with
-  `git`; [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md) retired it. The pod runs the STOCK Harness now — real
-  pi, the real Menu through the Custodian, real Working tools — and the substitution moved to the provider: a scripted
+  always real Sandboxes, so the only way to test them is against a real cluster: the `@kind` scenarios drive the Sandbox
+  CR of agent-sandbox, a pod, the node's read-only Repo cache, an in-pod git worktree, and the Harness endpoint — faking
+  only the LLM. (Originally the Sandbox ran a **dev Harness image**, a wire-compatible stub in a container with `git`;
+  [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md) retired it. The pod runs the STOCK Harness now — real pi, the
+  real Menu through the Custodian, real Working tools — and the substitution moved to the provider: a scripted
   OpenAI-compatible endpoint the World serves from the host. Which is what makes this tier a second pi canary.) They are
   tagged `@kind` and **excluded from the default profile**, so the everyday suite needs no docker. Bring-up is the
   product's own path (ADR-0019): one shared kind cluster with no image in it and nothing on its nodes, made from the
@@ -76,11 +76,11 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   [ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md) makes a warm scenario's converge build nothing
   (~13s fresh-namespace converge, every build disk-skipped); and connection retries at the seats that dial a path before
   anything else ever has — [ADR-0042](0042-ready-is-not-routable-an-admission-retries-its-connection.md) has the
-  diagnosis (a Sandbox CR at `phase: Ready` is not yet ROUTABLE, so an unretried first dial is a lost turn; the Menu
-  read was a second instance of the same defect). Parallelism does not create those windows, it only samples them more
-  often — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect
-  first, not as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a
-  sealed tree (serial: ~5m). **The wired default is now `--parallel 4`** (in the `kind` profile, so a direct
+  diagnosis (a Sandbox whose pod is Ready is not yet ROUTABLE, so an unretried first dial is a lost turn; the Menu read
+  was a second instance of the same defect). Parallelism does not create those windows, it only samples them more often
+  — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect first, not
+  as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a sealed tree
+  (serial: ~5m). **The wired default is now `--parallel 4`** (in the `kind` profile, so a direct
   `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. Three tier
   changes came out of the hunt and stay. A FAILED `@kind` scenario dumps its evidence (the provider's request count,
   `jr2 status`, the Harness's `?view=history`, every pod log with timestamps, events, EndpointSlices) to

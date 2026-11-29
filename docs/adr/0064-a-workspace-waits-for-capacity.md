@@ -19,7 +19,10 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
   wants a bound puts `after` on the state that holds the Workspace; stopping it is the body's policy, as for
   `workspace.lost` (ADR-0021).
 - **A quota refusal is the same wait.** A ResourceQuota (or Kueue) is the cluster owner's tool; jr2 neither writes one
-  nor replaces it. The operator publishes the refusal on the Sandbox's status and keeps retrying the pod create.
+  nor replaces it. agent-sandbox keeps trying the pod create with its own back-off, and the Sandbox CR's `Ready`
+  condition carries the refusal, with the reason `ReconcilerError` and the API server's words: no pod exists to carry
+  it, so the Orchestrator reads a message with `exceeded quota` there as this wait
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
 - **The Workspace Machine has a state for the wait: `placing`**, before `provisioning`. `placing` writes the CR and
   waits for the pod to be scheduled, with no deadline. `provisioning` waits for `Ready` under the 120-second budget,
   which now measures only what jr2 controls: the image pull, the Harness start and the Repos. A restart re-enters
@@ -34,8 +37,8 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
     clamped at 0. A changed reason updates `waiting`; it adds no feed line.
   - `jr2 runs` marks a run that has a Workspace in `placing`.
   - The Machine receives no event: scheduling detail is not the body's concern, and `after` covers a bound.
-- **The Lease covers the Sandbox from its write to its teardown**, in every state, so the idle GC reaps only what the
-  Orchestrator has abandoned (ADR-0001).
+- **The Lease covers the Sandbox from its write to its teardown**, in every state, so agent-sandbox deletes at the
+  shutdown time only what the Orchestrator has abandoned (ADR-0001).
 - **Delete what never ran; keep what a fault ended.** A Sandbox whose wait ends without a node — a parent `after`, a
   stopped run, a faulted run — is deleted at once, by the host, after its write in flight settles
   ([ADR-0012](0012-workspace-wrapper-machine.md)): nothing on it can be inspected, and left alone it could take a node
@@ -44,7 +47,7 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
   Workspace has placed it again
   ([ADR-0073](0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md)). A Sandbox that was
   placed and then faulted keeps ADR-0021's rule: it stays inspectable (`kubectl logs`, `jr2 workspace shell`) and ages
-  out at the idle timeout.
+  out at its shutdown time.
 - **jr2 caps nothing of its own.** Not live Workspaces (R4), not concurrent Turns per provider (R5). See the options.
 - **A provider's refusal is named.** A Turn that ends because the Harness's provider retries ran out has a fault reason
   with the fixed prefix `provider limit`, as a memory kill has `memory limit` (ADR-0061), so `jr2 status` and the
@@ -73,13 +76,11 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
   - A slow provider cannot make a Runaway: ADR-0035 counts steps and repeats, not time.
   - If a hosted provider's 429 storm is ever measured, the answer is shared backoff at the Custodian (Envoy's global
     rate limit), not a Turn count.
-- **Watch for a Pending pod from the Orchestrator.** Rejected by ADR-0063: the operator reads the pod and publishes the
-  scheduling condition.
 
 ## Consequences
 
 - ADR-0012's lifecycle gains `placing`. ADR-0021: the Lease is no longer only in `running`, so "attach must stay well
-  inside the idle timeout" goes away. ADR-0001: the operator publishes a quota refusal like an Unschedulable pod.
+  inside the idle timeout" goes away.
 - A Workspace parked in `placing` holds no node, only a CR and a Secret. A Workspace that waits a long time still holds
   its run's place in any `pool()`: the Pool's cap is the Machine's own concurrency policy.
 - GLOSSARY.md gains **Placing**, and **Lease** covers the Sandbox's whole life.

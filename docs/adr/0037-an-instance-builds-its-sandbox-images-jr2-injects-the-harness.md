@@ -36,10 +36,10 @@ every build) and promotes incidental image properties into contract items.
   appended layers, no rewritten Dockerfile, no jr2 knowledge inside it. Its own `USER` and `HOME` are respected — the
   human who execs in lands in the environment the image's author built, dotfiles included; its `ENTRYPOINT`/`CMD` simply
   do not run, because a container has one command and the Harness must own it (its death must be the container's death —
-  the Ready probe and restart semantics are the operator's contract at `:8080`). A **built** image that declares no user
-  runs as uid 1000 with `HOME=/home/jr2` on an emptyDir as the fallback — jr2 learns "declares none" for free at build
-  time (`docker inspect`) and records it beside the ref. It records the image user's context folder (`~/.pi/agent`)
-  there too, which the pod mounts again from the image, read-only
+  the Ready probe and restart semantics are the Sandbox pod's contract at `:8080`). A **built** image that declares no
+  user runs as uid 1000 with `HOME=/home/jr2` on an emptyDir as the fallback — jr2 learns "declares none" for free at
+  build time (`docker inspect`) and records it beside the ref. It records the image user's context folder
+  (`~/.pi/agent`) there too, which the pod mounts again from the image, read-only
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)). A **brought** ref is never inspected — that
   is the point of refs — so the fallback cannot apply: a ref must declare a numeric non-root `USER` itself, and one that
   would run as root fails at provision with an error that names that line (never as the kubelet's silent
@@ -144,9 +144,8 @@ every build) and promotes incidental image properties into contract items.
   accident.
 - **Keeping the image's own `CMD` as the container's main process** (the Harness as a second process, or supervised by
   the user's entrypoint). Rejected: the container's lifecycle must be the Harness's — a pod whose main process is the
-  user's entrypoint keeps "Running" through a Harness death, which makes the operator's Ready probe and restart
-  semantics lies. Unattended services belong in the User Container (ADR-0005), whose command jr2 deliberately does not
-  own.
+  user's entrypoint keeps "Running" through a Harness death, which makes the pod's Ready probe and restart semantics
+  lies. Unattended services belong in the User Container (ADR-0005), whose command jr2 deliberately does not own.
 - **An init container copies the runtime into an emptyDir** (`init-copy`, the first mechanism). Rejected on measurement
   (2026-09-27, home-lab Sandbox node, 4 cores): the copy is 272 MB in 18k files per pod, so its cost grows with how many
   pods start on the node together — 3s for one pod, a 37s median for 20 at once and 46s for 40, where the `image` volume

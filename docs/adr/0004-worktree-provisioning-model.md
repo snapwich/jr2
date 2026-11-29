@@ -90,11 +90,11 @@ chosen by a human; there is no name to derive twice or to orphan.
 
 The contract every Sandbox needs is narrow — _a read-only directory per repository it attaches, on the node it runs on_
 — and the writable side is always pod-local (`emptyDir`), which scales with agent count by construction. The backing is
-a **hostPath directory per node** that the Instance's cache agent (a DaemonSet) populates and the operator mounts
-read-only into Sandboxes, with a soft affinity toward nodes already holding the repositories a Sandbox names. A node
-that lacks one clones it on first need — the image-pull model, and the reason the cluster's node count is not a limit on
-Sandbox placement. A single-node cluster (kind) is the one-node case of the same model; there is no separate volume path
-to keep.
+a **hostPath directory per node** that the Instance's cache agent (a DaemonSet) populates and the Orchestrator mounts
+read-only into each Sandbox's pod, with a soft affinity toward nodes already holding the repositories a Sandbox names. A
+node that lacks one clones it on first need — the image-pull model, and the reason the cluster's node count is not a
+limit on Sandbox placement. A single-node cluster (kind) is the one-node case of the same model; there is no separate
+volume path to keep.
 
 Read-only-ness is load-bearing twice over: nobody can write the shared thing (no write contention), and nobody can `gc`
 it (the structural half of the invariant). Shell-in (`kubectl exec`) needs none of this — the cache exists purely for
@@ -102,9 +102,9 @@ fast setup.
 
 ## Where setup runs
 
-The clone is a post-`Ready` step owned by the Orchestrator: the Sandbox CRD names repositories by identity so the
-operator can place and mount them, but it knows nothing about clones or worktrees (ADR-0001, ADR-0051). `workspace()`'s
-attach is one idempotent in-pod script the Harness runs on `POST /attach` (ADR-0012,
+The clone is a post-`Ready` step owned by the Orchestrator: the Sandbox CR's pod template mounts the caches and prefers
+the nodes that hold them, but it knows nothing about clones or worktrees (ADR-0001, ADR-0051). `workspace()`'s attach is
+one idempotent in-pod script the Harness runs on `POST /attach` (ADR-0012,
 [ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), once `Ready` says every cache is present and fetched. The
 attach only clones. A Machine cuts each Worktree with the kit Effect `worktree()`
 ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)).

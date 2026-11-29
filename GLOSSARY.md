@@ -561,8 +561,9 @@ _Avoid_: pending (a Pod phase, and the Gate's word), queued, parked (a Gate's), 
 
 **Lease**:
 The assertion that a Workspace is still wanted, renewed for the whole life of its Sandbox; a Sandbox whose Lease lapses
-can be reaped as abandoned. It only asserts: the run learns nothing about Continuity from the Lease.
-_Avoid_: heartbeat (the timer it replaced), keepalive (the annotation, not the concept)
+is deleted as abandoned. It only asserts: the run learns nothing about Continuity from the Lease.
+_Avoid_: heartbeat (the timer it replaced), keepalive (the annotation it replaced), shutdown time (the field that it
+moves, not the concept)
 
 **Continuity**:
 Whether a Workspace is still the one that its body Machine attached to. It is not existence: a Sandbox can still exist

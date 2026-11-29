@@ -44,21 +44,21 @@ and that holds when Workspace code is root in the Sandbox.
   that no pod answers on the slot's VLAN. A Custodian pod that does not answer stops the reuse of every slot. The
   Orchestrator may not read Secrets, so after it starts again, a slot whose Sandbox went before the start waits for the
   word of the Custodian pods alone, and not for its 2 minutes. The Orchestrator asks the Custodian pods that the
-  EndpointSlices of `jr2-custodian` name, and may not read Pods, so a Custodian pod with no address yet (one that a
-  rollout replaces, or one that is Pending) is not asked. Then the 2 minutes alone keep the slot: they cover a pod of a
-  deleted Sandbox, which leaves its node in its grace period. The uplink of an Instance has the trunk of its own range
-  only, and no port of a pod on the bridge is a member of VLAN 1. So, against each person whom jr2 does not trust
-  (below), a frame of one Instance never reaches the uplink or a Harness pod of another. An Instance keeps its range
-  until `jr2 down`, also while it has no Harness pod, because a pod of it can still be on a VLAN of the range: a held
-  run's Sandbox ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), or an
-  Instance Harness pod that drains. For the same reason, `jr2 up` deletes the Custodian of an Instance with no Harness
-  pod only when its namespace has no Sandbox and no Instance Harness pod left. An Orchestrator that `jr2 up` gave no
-  range refuses each Sandbox provision, with a reason that names `jr2 up`, so the next Sandbox of a held run after such
-  a converge is not on the cluster's network. `jr2 down` gives the range back when the namespace is NotFound, and only
-  the claim that it read: a claim that another Instance took in the meantime stays. `jr2 up` takes a range again only
-  when the namespace that holds it is NotFound: while that namespace is Terminating, a pod of it can still be on a VLAN
-  of the range. The claims are in `jr2-system`, which goes with the operator, so `jr2 down --all` refuses while another
-  namespace on the cluster holds a range.
+  EndpointSlices of `jr2-custodian` name, so a Custodian pod with no address yet (one that a rollout replaces, or one
+  that is Pending) is not asked. Then the 2 minutes alone keep the slot: they cover a pod of a deleted Sandbox, which
+  leaves its node in its grace period. The uplink of an Instance has the trunk of its own range only, and no port of a
+  pod on the bridge is a member of VLAN 1. So, against each person whom jr2 does not trust (below), a frame of one
+  Instance never reaches the uplink or a Harness pod of another. An Instance keeps its range until `jr2 down`, also
+  while it has no Harness pod, because a pod of it can still be on a VLAN of the range: a held run's Sandbox
+  ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), or an Instance Harness
+  pod that drains. For the same reason, `jr2 up` deletes the Custodian of an Instance with no Harness pod only when its
+  namespace has no Sandbox and no Instance Harness pod left. An Orchestrator that `jr2 up` gave no range refuses each
+  Sandbox provision, with a reason that names `jr2 up`, so the next Sandbox of a held run after such a converge is not
+  on the cluster's network. `jr2 down` gives the range back when the namespace is NotFound, and only the claim that it
+  read: a claim that another Instance took in the meantime stays. `jr2 up` takes a range again only when the namespace
+  that holds it is NotFound: while that namespace is Terminating, a pod of it can still be on a VLAN of the range. The
+  claims are in `jr2-system`, which goes with the operator, so `jr2 down --all` refuses while another namespace on the
+  cluster holds a range.
 - **The uplink gives all traffic to the Custodian.** It sends each TCP connection to the Custodian and each DNS query to
   the Custodian's resolver, whatever address the Sandbox dialed. It drops all else: UDP, QUIC, ICMP, IPv6 and frames of
   another type. No tool needs a proxy setting, and `HTTPS_PROXY` is not set.
@@ -222,7 +222,12 @@ and that holds when Workspace code is root in the Sandbox.
   - To create a pod with the node's network, or with a capability that `baseline` does not permit (such as `NET_ADMIN`
     or `NET_RAW`): this needs a namespace that enforces no level stricter than `privileged`.
   - To create a pod, or a workload that makes pods, in the Instance's own namespace. Such a pod can name an attachment
-    of the Instance, and the Custodian takes it for the Sandbox of that slot.
+    of the Instance, and the Custodian takes it for the Sandbox of that slot. A Sandbox CR of agent-sandbox is such a
+    workload.
+  - To change agent-sandbox's controller, its ServiceAccount or its rights: the controller can create pods in each
+    namespace ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The guard judges the pod that it makes, not its
+    maker, so a pod that the controller makes outside an Instance's namespace with an attachment of the Fence is refused
+    as any other pod is.
   - To label or create namespaces.
   - To change the policies or their bindings.
 
@@ -339,9 +344,9 @@ and that holds when Workspace code is root in the Sandbox.
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The probe pod has no
   privilege: no node network, no capability and no token. So it sees the effect of the VLAN state and of the rule table,
   not the state; the version check of the `bridge` plugin covers what the effect does not show. The Sandbox node set
-  changes between converges, so the operator also does not count a Sandbox Ready until Multus reports its attachment as
-  the pod's default network: on a node where Multus did not act, the pod has the cluster's network, and its exec probe
-  passes there too.
+  changes between converges, so the Orchestrator also does not count a Sandbox Ready until Multus reports its attachment
+  as the pod's default network ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)): on a node where Multus did
+  not act, the pod has the cluster's network, and its exec probe passes there too.
 - **One node setting is optional, and nothing checks it.** An `unreachable` route for the segment makes a dial from the
   node, or from a pod on the cluster's network, to a Sandbox's address fail at once, not after a timeout. The move guide
   gives it.
@@ -414,8 +419,9 @@ and that holds when Workspace code is root in the Sandbox.
 
 ## Consequences
 
-- **A Sandbox has no part in the cluster's network.** No Service names it, no NetworkPolicy or service mesh applies to
-  it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
+- **A Sandbox has no part in the cluster's network.** No Service names it: the Orchestrator writes `service: false` on
+  each Sandbox CR, so agent-sandbox makes none ([ADR-0001](0001-operator-owned-generic-sandbox.md)). No NetworkPolicy or
+  service mesh applies to it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
 - **vsock is a channel to the node outside the Fence.** A Sandbox on a kernel of its own can connect to each vsock
   listener of its node, and no part of the Fence sees vsock: it is not a network. `jr2 up` prints each such listener at
   each converge (ADR-0085).
@@ -510,7 +516,7 @@ and that holds when Workspace code is root in the Sandbox.
   answer, and the VLAN state still keeps the Sandbox off the node and off other pods. The plugins are files on the
   node's disk. The thick Multus deletes its CNI configuration (`00-multus.conf`) when it stops in order, and writes it
   again when its pod starts again. Until then, the node's runtime can make a new pod with the primary CNI alone, on the
-  cluster's network. The operator does not count a Sandbox Ready until Multus reports its attachment as the pod's
+  cluster's network. The Orchestrator does not count a Sandbox Ready until Multus reports its attachment as the pod's
   default network. Only the optional route must be made at boot (a unit, or the node's provisioning).
 - **An Instance with no Workspace needs the Fence too,** because its Instance Harness is behind one. So the first model
   call of a new Instance needs the prerequisites on a node.

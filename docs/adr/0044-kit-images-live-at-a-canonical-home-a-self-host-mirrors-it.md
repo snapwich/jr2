@@ -20,12 +20,15 @@ never names it.
   `docker.io/envoyproxy/envoy:<tag>@<digest>` becoming `<kitRegistry>/envoy:<tag>@<digest>`, and each image that the
   kata-deploy manifest names, which `jr2 up` applies to install Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)): the image of its node
-  Jobs and of its dispatcher, each by the last segment of its name, at the same tag and digest. A mirror-only cluster
-  needs them as much as the Harness, and the digest does not move with the registry. It is deliberately **separate from
-  `registry`**: the two keys answer different questions — `registry` says where images _this converge builds_ go;
-  `kitRegistry` says where _published artifacts_ live. One key for both would force every private-`registry` user to
-  mirror Kit images they could have pulled from the home, making the common corporate case pay the rare air-gapped
-  case's cost. Like `registry`, it is deployment-varying → env.
+  Jobs and of its dispatcher, each by the last segment of its name, at the same tag and digest, and agent-sandbox's
+  controller ([ADR-0001](0001-operator-owned-generic-sandbox.md)),
+  `registry.k8s.io/agent-sandbox/agent-sandbox-controller:<tag>@<digest>` becoming
+  `<kitRegistry>/agent-sandbox-controller:<tag>@<digest>`. A mirror-only cluster needs them as much as the Harness, and
+  the digest does not move with the registry. It is deliberately **separate from `registry`**: the two keys answer
+  different questions — `registry` says where images _this converge builds_ go; `kitRegistry` says where _published
+  artifacts_ live. One key for both would force every private-`registry` user to mirror Kit images they could have
+  pulled from the home, making the common corporate case pay the rare air-gapped case's cost. Like `registry`, it is
+  deployment-varying → env.
 - **Getting Kit images into a self-hosted registry is deliberate and instance-less — never part of `jr2 up`.** Kit
   images are shared by every instance on a cluster (and possibly by every instance in an org); updating them is a
   deliberate act, not a side effect of converging one instance. Two arms, split by what each audience holds:
@@ -42,7 +45,8 @@ never names it.
     images from source **multi-arch** (`docker buildx build --platform linux/amd64,linux/arm64 --push`) at the published
     names into the given registry. This is how the canonical home gets its images at release — and how a dev-loop
     registry gets images the home does not have yet. Single-arch pushes here would make the mirror faithfully copy the
-    deficiency to every self-host. It does not touch the Pinned images: it builds, and jr2 builds no Envoy and no Kata.
+    deficiency to every self-host. It does not touch the Pinned images: it builds, and jr2 builds no Envoy, no Kata and
+    no agent-sandbox.
 - **The `@dist` tier pulls Kit images through a real registry**
   ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)'s rule — fake the registry,
   never the mechanism — applied to the second registry the product touches). The tier's kind bring-up adds a local OCI

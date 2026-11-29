@@ -56,11 +56,11 @@ later adds the third: runaway):
 
 - **Infra faults** (stream drop, pod restart, provider error): provider-stream retry lives inside the turn in the
   Harness, and `wait` reconnects from the offset ledger without a deadline; a restarted Harness or a lost Workspace ends
-  the Turn through the Sandbox watch (ADR-0021), and a Harness that answers 404 is a lost conversation (ADR-0027). The
-  one exception is a restarted Harness while the Agent's state is busy, or with a pick's answer unread: that cuts the
-  Turn and faults nothing — the actor waits for Rest and **re-admits** on the same conversation, with the answer as a
-  notice (ADR-0024, ADR-0031). A re-admission is mechanism, like a nudge: telemetry on the feed, no marker, and it
-  spends no budget, because the model did nothing wrong.
+  the Turn through the watch of the Sandbox and its pod (ADR-0021), and a Harness that answers 404 is a lost
+  conversation (ADR-0027). The one exception is a restarted Harness while the Agent's state is busy, or with a pick's
+  answer unread: that cuts the Turn and faults nothing — the actor waits for Rest and **re-admits** on the same
+  conversation, with the answer as a notice (ADR-0024, ADR-0031). A re-admission is mechanism, like a nudge: telemetry
+  on the feed, no marker, and it spends no budget, because the model did nothing wrong.
 - **No-signal** (the agent stops while its Turn is still open — jr's dominant failure mode): the wire treats that as a
   normal completed Submission, so recovery is jr2's. **The ask-again rule**: while the Turn is open, a model that
   stopped is asked again once its Allowed picks are not empty, and never with an empty list. A delivered pick does not

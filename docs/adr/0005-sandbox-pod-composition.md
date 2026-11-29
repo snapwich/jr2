@@ -2,7 +2,7 @@
 
 A Sandbox pod composes up to three containers around one shared worktree volume (`/work`):
 
-- **Harness container** — the CR's primary container: the Sandbox Image (user-built or user-brought,
+- **Harness container** — the pod's primary container: the Sandbox Image (user-built or user-brought,
   [ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)) with jr2's runtime mounted at
   `/opt/jr2` and the command overridden to start the Harness. The Agent's toolchain lives here because the Working tools
   (read/write/edit/bash) execute here — the tools the Agent can reach are this image's. It is also where a human
@@ -60,11 +60,11 @@ volume holds checkouts whose `git fetch` dies.
 
 What each container mounts of the credentials, stated once:
 
-| Container  | Mounts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `harness`  | the trust bundles at `/etc/jr2/ca`: `ca.crt` from `jr2-ca`, and the pod's own `extra.crt` and `bundle.crt` (ADR-0020, ADR-0059); the Stand-ins — the control one and each held secret's — as files under `/run/jr2/` that only the Harness process reads and no process it confines can (ADR-0059, ADR-0076); no Stand-in is in its env.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `user`     | the checkouts' three volumes, and nothing else.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `effector` | `/work`, `/repos/<key>` and `/opt/jr2` read-only; at `/run/jr2/secrets` (0400) the secrets its Effects name, or the Stand-in of each that the Custodian holds — its pod's `jr2-effector-<pod>` literals, each user `secretKeyRef` by reference — and at `@git/<name>/` each `git.credentials` entry's push Secret the Sandbox CR names (`gitCredentials`), which the operator projects from that entry's Secret by reference into this container alone (`@` is no character of a secret's name, so no secret's file takes that directory), where a push token's file holds its Stand-in, because the Custodian holds the token; at `/run/jr2/effector` its key (its own `<sandbox>-effector`) and `effector.json`; an emptyDir at `/run/jr2/scratch` as `$HOME`; at `/etc/jr2/effector-ca`, read-only, the instance's caBundle ConfigMap when the instance ships one, and the CA of its Sandbox (ADR-0020, ADR-0068). |
+| Container  | Mounts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `harness`  | the trust bundles at `/etc/jr2/ca`: `ca.crt` from `jr2-ca`, and the pod's own `extra.crt` and `bundle.crt` (ADR-0020, ADR-0059); the Stand-ins — the control one and each held secret's — as files under `/run/jr2/` that only the Harness process reads and no process it confines can (ADR-0059, ADR-0076); no Stand-in is in its env.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `user`     | the checkouts' three volumes, and nothing else.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `effector` | `/work`, `/repos/<key>` and `/opt/jr2` read-only; at `/run/jr2/secrets` (0400) the secrets its Effects name, or the Stand-in of each that the Custodian holds — its pod's `jr2-effector-<pod>` literals, each user `secretKeyRef` by reference — and at `@git/<name>/` each `git.credentials` entry's push Secret that the Sandbox's pushes spend, which the Orchestrator projects from that entry's Secret by reference into this container alone, in the pod template (`@` is no character of a secret's name, so no secret's file takes that directory), where a push token's file holds its Stand-in, because the Custodian holds the token; at `/run/jr2/effector` its key (its own `<sandbox>-effector`) and `effector.json`; an emptyDir at `/run/jr2/scratch` as `$HOME`; at `/etc/jr2/effector-ca`, read-only, the instance's caBundle ConfigMap when the instance ships one, and the CA of its Sandbox (ADR-0020, ADR-0068). |
 
 One git wall stays the image's own: git's dubious-ownership guard fires in the User Container whenever its uid differs
 from the Harness's (the attach created the trees), and `safe.directory` is honored only from system/global config —
@@ -82,8 +82,8 @@ https, and nothing else plumbs it. A push from the Harness or the User Container
 caller supplies the credential — a human's forwarded agent in the User Container — and never for the Agent, because no
 container it executes in holds one (the credential-visibility story above, unchanged). An UNATTENDED publish is the
 Machine's `push()` Effect (ADR-0067): it runs in the Sandbox Effector, which holds the push credential of the
-`git.credentials` entry the Repo Slot's url falls under — the provision names that entry's Secret on the Sandbox CR and
-the operator projects it (ADR-0051) — and pushes to that url, never to origin's push url from the Agent's config. A
+`git.credentials` entry the Repo Slot's url falls under — the provision projects that entry's Secret into it in the
+Sandbox CR's pod template (ADR-0051) — and pushes to that url, never to origin's push url from the Agent's config. A
 `git.credentials` entry's credentials never enter the Orchestrator: `jr2 up` writes the push credential — a
 `push: { token }` or `push: { sshKey }`, or the clone credential where the entry has no `push` field — into that entry's
 own push Secret (`jr2-git-push-<hash of match>`), which only the Effector is given, and the clone token into the clone
@@ -209,14 +209,14 @@ jr2's code, and each process it starts in `/work` is confined from that Stand-in
 
 ## Consequences
 
-- The generic `Sandbox` CRD composes all of this as plain container specs
-  ([ADR-0001](0001-operator-owned-generic-sandbox.md) holds — the operator stays agent-agnostic); the Orchestrator's
-  `kubeSandbox` supplies the images. The pod runs one container, plus `user` when the `workspace()` names one and
-  `effector` when an Effect is placed there. Its one network is the Fence (ADR-0084): all that its containers send
-  arrives at the Custodian, and the kubelet's probes of its containers are exec probes. In the Kata case the pod names
-  jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM, each of its emptyDirs on disk, `/work` among them, is an ext4
-  block device in the guest (the memory-backed `/dev/shm` is a tmpfs there), the `fsGroup` below holds on it, and the
-  `RuntimeDefault` seccomp profile of jr2's containers holds in the guest.
+- The Orchestrator's `kubeSandbox` composes all of this into the pod template of the Sandbox CR, and agent-sandbox makes
+  the pod from it and understands none of it ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The pod runs one
+  container, plus `user` when the `workspace()` names one and `effector` when an Effect is placed there. Its one network
+  is the Fence (ADR-0084): all that its containers send arrives at the Custodian, and the kubelet's probes of its
+  containers are exec probes. In the Kata case the pod names jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM,
+  each of its emptyDirs on disk, `/work` among them, is an ext4 block device in the guest (the memory-backed `/dev/shm`
+  is a tmpfs there), the `fsGroup` below holds on it, and the `RuntimeDefault` seccomp profile of jr2's containers holds
+  in the guest.
 - The Harness container's own folders are folders of one emptyDir, the Harness folder at `/run/jr2/harness`: its
   conversations (ADR-0031), the socket of a person's shell and the whole output of a long `bash` call (ADR-0076). The
   Harness makes them at its start. One volume, not one for each folder, because in the Kata case each emptyDir on disk
@@ -230,12 +230,12 @@ jr2's code, and each process it starts in `/work` is confined from that Stand-in
   (`sizeLimit` 25% of its share); the User Container keeps the pod's default.
 - jr2 does not gate readiness on the User Container and never restarts the pod for it; it lives and dies by the pod's
   own policy.
-- **Operator**: `runAsNonRoot` moves from the pod level to the jr2-owned containers — the Harness and the Sandbox
-  Effector; the hardened-by-default rule for sidecar specs exempts the `user` container; the pod gains `fsGroup`
-  (`spec.workGroup ?? 2000`). **Orchestrator**: the attach script stamps the default ACL on each repo root _before_ the
-  clone that fills it — inheritance happens at creation, never retroactively. **Harness image**: vendors the static
-  `work-acl` into `/opt/jr2/bin` (ADR-0037's surface). **Harness**: sets `umask 002` at startup. `shareProcessNamespace`
-  stays off — ever — because the credential-visibility boundary depends on it.
+- **Pod template**: `runAsNonRoot` is on the jr2-owned containers — the Harness and the Sandbox Effector — not at the
+  pod level; the `user` container gets no hardened default; the pod has `fsGroup` (the `workGroup` option, or 2000).
+  **Orchestrator**: the attach script stamps the default ACL on each repo root _before_ the clone that fills it —
+  inheritance happens at creation, never retroactively. **Harness image**: vendors the static `work-acl` into
+  `/opt/jr2/bin` (ADR-0037's surface). **Harness**: sets `umask 002` at startup. `shareProcessNamespace` stays off —
+  ever — because the credential-visibility boundary depends on it.
 - The Harness container's `/work` writes being group-writable widens nothing: every process that could abuse group
   access already runs in the same trust domain, and the work group exists only inside this pod.
 - **Routable access is a follow-up, deliberately untaken**: a Sandbox has no Service and no address on the cluster's

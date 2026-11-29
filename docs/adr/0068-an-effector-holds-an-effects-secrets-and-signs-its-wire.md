@@ -69,16 +69,16 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   Orchestrator reads the row before it starts the Effect, and with no row it sends nothing and settles the kind's own
   outcome ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). Its env names where its mount
   holds the rest: `JR2_EFFECTOR_REPOS` (the node's Repo caches, read-only), `JR2_EFFECTOR_GIT` (the push credentials:
-  one directory per `git.credentials` entry the Sandbox's pushes spend, the entry's own Secret as the operator projects
-  it — `entry.json`, what the entry is; `identity` and `known_hosts` for an ssh key; `password` for a token, which holds
-  its Stand-in, because the Custodian holds the token (below); `sign.identity` or `sign.private.asc` for the signing
-  key; see the Sandbox Effector's objects below), `JR2_EFFECTOR_SCRATCH` (its own writable scratch). What jr2 guarantees
-  is stated per kind: for `push` and a file body, git never takes config or hooks from the Agent's repository and no
-  program the Agent's files name runs — the clean-repository procedure of ADR-0067 and the opener below. jr2's own
-  programs (`git`, `ssh`, `ssh-keygen`, `gpg`, `gpg-agent`) run by an absolute path found in one fixed PATH,
-  `/usr/local/bin:/usr/bin:/bin`, never by the PATH the image set: an image that puts a directory of its own first does
-  not choose which `git` runs. For a credentialed `command` the Agent's files are the author's choice to run, and the
-  claims are the next bullet's.
+  one directory per `git.credentials` entry the Sandbox's pushes spend, the entry's own Secret as the Orchestrator
+  projects it in the pod template — `entry.json`, what the entry is; `identity` and `known_hosts` for an ssh key;
+  `password` for a token, which holds its Stand-in, because the Custodian holds the token (below); `sign.identity` or
+  `sign.private.asc` for the signing key; see the Sandbox Effector's objects below), `JR2_EFFECTOR_SCRATCH` (its own
+  writable scratch). What jr2 guarantees is stated per kind: for `push` and a file body, git never takes config or hooks
+  from the Agent's repository and no program the Agent's files name runs — the clean-repository procedure of ADR-0067
+  and the opener below. jr2's own programs (`git`, `ssh`, `ssh-keygen`, `gpg`, `gpg-agent`) run by an absolute path
+  found in one fixed PATH, `/usr/local/bin:/usr/bin:/bin`, never by the PATH the image set: an image that puts a
+  directory of its own first does not choose which `git` runs. For a credentialed `command` the Agent's files are the
+  author's choice to run, and the claims are the next bullet's.
 - **The Instance Effector serves the Hook door with two operations, and the Orchestrator never holds a Hook's secret.**
   A Hook with a `mac` verifier
   ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)) names its secret as an
@@ -185,10 +185,11 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   Effector confines nothing and does not probe. When the probe fails, the Sandbox Effector does not become ready: it
   ends, and its termination message — written to `/dev/termination-log`, the container's `FallbackToLogsOnError` the
   fallback — says `landlock: unavailable on node <node> (<why>)`, with the node from the downward API (`NODE_NAME`). The
-  operator copies the Sandbox Effector container's restarts and last end onto the Sandbox's status (`status.effector`),
-  and the provision fails on an Effector that ended before the pod was Ready, in those words, before any Turn. The pod's
-  probe is the backstop for a node that joins after the converge. A Node's `kernelVersion` does not say whether
-  `landlock` is in its LSM list, so only a probe on the node can tell.
+  Orchestrator reads the Sandbox Effector container's restarts and last end from its Pod watch
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the provision fails on an Effector that ended before
+  the pod was Ready, in those words, before any Turn. The pod's probe is the backstop for a node that joins after the
+  converge. A Node's `kernelVersion` does not say whether `landlock` is in its LSM list, so only a probe on the node can
+  tell.
 - **The wire.** `POST /effects/<id>` starts an Effect and answers at once (202, `state: running`). A second `POST` with
   the same id starts nothing and attaches (200). The answer to a `push` start names the commit it runs against
   (`pinned`), read before the answer, so the Orchestrator writes it to the ledger's intent row. `GET /effects/<id>`
@@ -223,18 +224,18 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   holds a git credential or an Effect secret: the placements' (`jr2-instance-effector`, `jr2-effector-<pod>`) and, for
   each `git.credentials` entry, its clone Secret (`jr2-git-<hash>`, Flux's `username`/`password`, the token from `.env`)
   and its push Secret (`jr2-git-push-<hash>`, ADR-0051). The Orchestrator matches, names and renders: it matches a url
-  against `git.credentials` and names the entry's Secret — a Repo CR's `secretRef`, from `git-clone.json`; a Sandbox
-  CR's `gitCredentials`, from `git-push.json` — and renders a pod's files at provision. No git token, no push key, no
-  commit-signing key and no Effect secret is in its process, its env or its own Secret. What it does hold is jr2's own:
-  its Secret `jr2-instance` (its env) carries the signing key, the Instance token and the Instance Harness's token
-  (ADR-0013, ADR-0058), and from the signing key it derives, at provision, each Sandbox's token and each Sandbox
-  Effector's per-pod key, which it writes into that Sandbox's own slot Secret `jr2-custodian-slot-<i>` (ADR-0084) and
-  `<sandbox>-effector` (below; the Role section). A trusted jr2 component beside the Agent spends: the operator's cache
-  agent for a fetch (ADR-0051, ADR-0053: at provision and on a pod's `git fetch`), the Sandbox Effector for a push, a
-  file-body `http` and a credentialed command, on a pick. The Agent's container holds nothing on either side. A clone is
-  not an Effect: nothing in the Machine picks it, and the cache is per node, made before the pod exists, so the cache
-  agent stays its spender. A rotated token reaches the cache at the next `jr2 up`. A bearer, Basic or header secret of a
-  file-body `http` is spent through the Custodian, which holds its value (below).
+  against `git.credentials` and names the entry's Secret — a Repo CR's `secretRef`, from `git-clone.json`; the projected
+  push Secret of a Sandbox CR's pod template, from `git-push.json` — and renders a pod's files at provision. No git
+  token, no push key, no commit-signing key and no Effect secret is in its process, its env or its own Secret. What it
+  does hold is jr2's own: its Secret `jr2-instance` (its env) carries the signing key, the Instance token and the
+  Instance Harness's token (ADR-0013, ADR-0058), and from the signing key it derives, at provision, each Sandbox's token
+  and each Sandbox Effector's per-pod key, which it writes into that Sandbox's own slot Secret `jr2-custodian-slot-<i>`
+  (ADR-0084) and `<sandbox>-effector` (below; the Role section). A trusted jr2 component beside the Agent spends: the
+  operator's cache agent for a fetch (ADR-0051, ADR-0053: at provision and on a pod's `git fetch`), the Sandbox Effector
+  for a push, a file-body `http` and a credentialed command, on a pick. The Agent's container holds nothing on either
+  side. A clone is not an Effect: nothing in the Machine picks it, and the cache is per node, made before the pod
+  exists, so the cache agent stays its spender. A rotated token reaches the cache at the next `jr2 up`. A bearer, Basic
+  or header secret of a file-body `http` is spent through the Custodian, which holds its value (below).
 - **Hand-written types, and golden fixtures.** There is no code generator. The types are Go structs in
   `effector/internal/wire` and zod schemas in `@jr2/orchestrator`, the one definition each TypeScript type is inferred
   from. Go decodes with unknown fields disallowed. The golden fixtures in `effector/testdata/wire/` keep the two equal:
@@ -321,9 +322,9 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   - The Stand-in of a header secret is the Sandbox's own, which the provision writes into `<sandbox>-standins` and
     projects into the Effector's `/run/jr2/secrets` alone, never into the Harness container. The Stand-in of a push
     token is its `git.credentials` entry's: `jr2 up` writes it as `password` in the entry's push Secret, which the
-    operator projects, and writes the token alone into the entry's token Secret, `jr2-git-push-<hash>-token`, which the
-    operator does not project and the Custodian reads. The Custodian's Role names the token Secret and never the push
-    Secret: the push Secret holds the ssh push key and the signing key, which stay the Effector's.
+    Orchestrator projects, and writes the token alone into the entry's token Secret, `jr2-git-push-<hash>-token`, which
+    the Orchestrator does not project and the Custodian reads. The Custodian's Role names the token Secret and never the
+    push Secret: the push Secret holds the ssh push key and the signing key, which stay the Effector's.
   - The Custodian swaps only what it can find (ADR-0059): the Stand-in alone, one scheme and the Stand-in, or the
     password of a Basic pair. `jr2 up` refuses, with the fix, a header of a file-body `http` that holds a secret in
     another form (a Basic user from a secret, text on both sides of it), and a secret that such a header holds and that
@@ -463,10 +464,9 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
 
   No push credential is placed per Workspace (ADR-0051). `jr2 up` writes each `git.credentials` entry's push and sign
   credentials into that entry's own Secret (ADR-0051), and at provision the Orchestrator matches each pushed slot's url
-  — static, per-run or `customize()`-bound, one path — to its entry and names that entry's Secret on the Sandbox CR
-  (`gitCredentials`). The operator projects it into the Effector's `/run/jr2/secrets` at `@git/<name>/` — a directory no
-  secret's file can take, since `@` is no character of a secret's name — and into no other container. The Orchestrator
-  reads no value.
+  — static, per-run or `customize()`-bound, one path — to its entry and projects that entry's Secret, in the pod
+  template of the Sandbox CR, into the Effector's `/run/jr2/secrets` at `@git/<name>/` — a directory no secret's file
+  can take, since `@` is no character of a secret's name — and into no other container. The Orchestrator reads no value.
 
   The provision reads the pod's manifest, as it reads its Held one, and adds the `effector` container when one is there
   (ADR-0005): its image is the `workspace()`'s `effector: { image }`, resolved like the User Container's, or the Sandbox
@@ -567,9 +567,10 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   Secrets and the plain read, so a fault that gives code execution in the Orchestrator does not reach the Effect
   secrets, the clone and push Secrets or a user's Secret through `get`
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). Two residuals stay: a PATCH answers with the object,
-  so a caller that knows a Secret's name can still read it; and a Role that creates pods (the operator makes the
-  Sandbox's pod from the CR it writes) can mount a Secret into one — the shape every Kubernetes operator shares. Closing
-  the first fully means the operator makes the per-Sandbox Secrets instead of the Orchestrator, a later decision.
+  so a caller that knows a Secret's name can still read it; and a Role that creates pods (agent-sandbox makes the
+  Sandbox's pod from the template that the Orchestrator writes) can mount a Secret into one — the shape every Kubernetes
+  controller shares. Closing the first fully means that a component of jr2 other than the Orchestrator makes the
+  per-Sandbox Secrets, a later decision.
 - **The start time asks the clocks to agree.** A replica refuses a request signed before its process started, by the
   Orchestrator's clock against its own. If the Orchestrator's clock is behind by more than the time between a replica's
   start and the first request it gets, that request is refused as unsigned: to the Orchestrator an answer lost, so every

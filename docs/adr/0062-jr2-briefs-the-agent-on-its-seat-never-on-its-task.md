@@ -223,14 +223,14 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   container (ADR-0061, layer 5) has two paths, under one source, the Workspace and the time the Harness container ended.
   A Turn that the kill ended faults on it, and the fault raises the notice with the Turn's Agent. A kill while no Turn
   runs faults nothing, so before each admission into a Workspace the Agent actor also reads the container's last end
-  from the Sandbox watch, which the operator publishes: a last end `OOMKilled` raises the notice, which names no Turn.
-  The ledger's `seen` makes the two paths one notice. An actor whose own watch saw the restart reads the last end only
-  when it re-admits the Turn after the cut. When the Turn faults, the fault's notice names the Turn's Agent. A watch
-  that has not listed yet says nothing, and the next admission reads again: the last end stays until the container ends
-  again. A nudge and a wake take no kernel kill; it stays for the next Turn. The re-admission after a cut takes it, as
-  it takes every notice in scope that is not a guard kill. The Harness reports a guard kill (ADR-0061) on two paths,
-  under one id that the Harness gives the kill. A kernel kill that the guard counted is reported as a guard kill: the
-  same two paths, the same source and the same rules below, with no `told`, because no `bash` call answered it:
+  from the Pod watch: a last end `OOMKilled` raises the notice, which names no Turn. The ledger's `seen` makes the two
+  paths one notice. An actor whose own watch saw the restart reads the last end only when it re-admits the Turn after
+  the cut. When the Turn faults, the fault's notice names the Turn's Agent. A watch that has not listed yet says
+  nothing, and the next admission reads again: the last end stays until the container ends again. A nudge and a wake
+  take no kernel kill; it stays for the next Turn. The re-admission after a cut takes it, as it takes every notice in
+  scope that is not a guard kill. The Harness reports a guard kill (ADR-0061) on two paths, under one id that the
+  Harness gives the kill. A kernel kill that the guard counted is reported as a guard kill: the same two paths, the same
+  source and the same rules below, with no `told`, because no `bash` call answered it:
   - **On a stream.** While a Submission runs, the kill is an event on that conversation's updates stream. The Agent
     actor reads a stream while it waits on the Submission. It stops when the Agent's state exits, before its abort
     reaches the Harness. So a stream does not always reach a reader: a kill in that window is on a stream that no one
@@ -438,8 +438,8 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
 - **The Harness pushes the kill to the Orchestrator.** Rejected: the Harness container is the Agent's, and ADR-0013
   closes a route from it to the Orchestrator. A push also needs a retry and an acknowledgement, and an idempotent read
   does not.
-- **Read the kill on the Sandbox watch.** Rejected: the operator publishes what the kubelet says about the container,
-  and a guard kill does not end the container. The Harness has no Kubernetes credentials to publish it.
+- **Read the kill on the Pod watch.** Rejected: the pod carries what the kubelet says about the container, and a guard
+  kill does not end the container. The Harness has no Kubernetes credentials to publish it.
 - **A Steering message as a kind of notice.** Rejected: a notice is a fact with no author, and the Harness words it. A
   Steering message is an author's text, and the model must weigh a Caller's instruction and a peer's word differently.
   Folded into a notice, the author and that difference have no place.

@@ -29,6 +29,20 @@ loudly narrated, safe to re-run:
   operator and **never downgrades** — if another instance upgraded it past this kit's pin, warn and leave it (CRD
   versioning is the skew contract). `operator.manage: false` skips the layer to run the controller loop in the
   foreground (kit development).
+- **The lifecycle controller** (per-cluster, shared): agent-sandbox
+  ([ADR-0001](0001-operator-owned-generic-sandbox.md)), from the core manifest of its pinned release that the CLI ships:
+  the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and metrics Service, a
+  ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's extensions. `up`
+  marks each object that it applies with the annotation `jr2.dev/agent-sandbox`, and it runs the controller with
+  `--cache-label-selectors=true`. The first install is under the first-contact confirmation, which lists each part and
+  says that the controller can make pods in each namespace of the cluster. A cluster that already serves
+  `agents.x-k8s.io/v1beta1` from objects without jr2's annotation has an agent-sandbox of another owner: `up` uses it as
+  it is and never changes it. A later converge of a newer Kit changes jr2's install with no question, as it does the
+  operator, and never downgrades it. With it, `up` applies two admission policies of jr2's, each bound to the namespaces
+  with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
+  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits what the
+  cache agent can change in a pod's status
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)).
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
@@ -238,14 +252,14 @@ loudly narrated, safe to re-run:
     before them, because the check pod needs them: the namespace and its label, the PriorityClasses, the images that
     `up` builds and delivers, the Fence's prerequisites (the namespace `jr2-system`, the admission policies, the
     DaemonSet `jr2-fence-node` and Multus, ADR-0084), and the Custodian, its uplink and its resolver, which the check
-    pod's calls cross. The operator (its CRDs, RBAC and Deployment, its label and its rollout), a deploy key and the
-    wait for its registration (ADR-0047), the trust bundles, the held objects and the instance List come after every
-    check passes.
+    pod's calls cross. The operator (its CRDs, RBAC and Deployment, its label and its rollout), agent-sandbox and jr2's
+    policies of it, a deploy key and the wait for its registration (ADR-0047), the trust bundles, the held objects and
+    the instance List come after every check passes.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
     objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
-    Fence's prerequisites stay, as when the DaemonSet refuses a node (above). The operator, the Orchestrator, its
-    Assembly and every pod of the Instance continue to run as before. Nothing else is deleted, and no Assembly is
-    published.
+    Fence's prerequisites stay, as when the DaemonSet refuses a node (above). The operator, agent-sandbox, the
+    Orchestrator, its Assembly and every pod of the Instance continue to run as before. Nothing else is deleted, and no
+    Assembly is published.
   - **The pod.** `up` reports every failure of the check pod in one error. When the cluster refuses the check pod (a
     quota, a Pod Security level, a webhook), the check of each of its models fails. In a new namespace, `up` waits up to
     10 s for the `default` ServiceAccount before it calls a refusal a refusal. The check container writes a start line
@@ -285,7 +299,12 @@ loudly narrated, safe to re-run:
     can let a check pass while a Turn of that pod fails.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
-takes the operator too.
+takes the operator too, and the agent-sandbox that jr2 installed: the namespace `agent-sandbox-system` (with the
+controller's leader-election Lease), the ClusterRole and its binding, and jr2's two policies of the controller with
+their bindings. It deletes the CRD `sandboxes.agents.x-k8s.io` only while no Sandbox CR exists in a namespace without
+the label `jr2.dev/instance`, because a delete of the CRD deletes each Sandbox of each owner at once, with its pod
+(measured on kind, 2026-11-29); else the CRD stays and `down` names the Sandboxes that keep it. It never removes an
+agent-sandbox of another owner.
 
 ## Addressing: cluster is address, namespace is identity, the cluster is the record
 

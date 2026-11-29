@@ -43,10 +43,10 @@ Layers, each a backstop for the one before:
    "conversation lost" (a 404). The fault reaches the Machine (ADR-0016); the next Agent in that Workspace is told
    through the Briefing ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)), never through the
    Frame (ADR-0057). The kit's Machines pass the reason into their retry Turn as the example for authors. A kernel kill
-   while no Submission runs faults no Turn, because the restarted Harness rebuilds its conversations. The operator
-   publishes the container's last end on the Sandbox all the same, so before each admission into the Workspace the
-   Orchestrator reads it from the Sandbox watch, and a last end `OOMKilled` that no notice told yet tells the next Agent
-   (ADR-0062).
+   while no Submission runs faults no Turn, because the restarted Harness rebuilds its conversations. The pod keeps the
+   container's last end all the same, so before each admission into the Workspace the Orchestrator reads it from the Pod
+   watch ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and a last end `OOMKilled` that no notice told yet
+   tells the next Agent (ADR-0062).
 
 **In the Kata case the layers run in the guest**
 ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The Harness container's
@@ -55,8 +55,8 @@ facts differ there. The guest's own kernel and agent use memory of the VM, so th
 (ADR-0060), else the guest kills before the container reaches its limit, which the guard never sees. And Kata's agent
 sets no `memory.oom.group` (it is 0 in the Harness container in the guest), so a kernel kill in the guest ends one
 process, not the whole container: layer 3's mark picks an Agent's process, and the Harness lives. The container does not
-end, so layer 5 does not act: the Sandbox publishes no last end `OOMKilled`, and the Orchestrator faults no Turn. The
-guard's read of the kernel's count reports the kill in place of layer 5:
+end, so layer 5 does not act: the pod has no last end `OOMKilled`, and the Orchestrator faults no Turn. The guard's read
+of the kernel's count reports the kill in place of layer 5:
 
 - **The read.** The guard's first read of `oom_kill` is the base: a kill before the guard started is not reported. A
   rise waits one second for a kill of the guard. A rise within one second of a kill of the guard, before or after it, is

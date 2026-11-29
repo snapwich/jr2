@@ -14,13 +14,13 @@ through the Custodian's uplink, which accepts a dial toward a Harness pod from t
 ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), on a path that starts to matter when the pod
 starts. The attach ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), or the admission when a Workspace has no
 Repo Slot, is the FIRST HTTP request that jr2 sends on that path to a Sandbox, and the admission to the Instance Harness
-is the first after that pod restarts. The wrapper waits on the Sandbox CR's `phase: Ready`, which the operator computes
-from the POD's readiness, and that does not prove the path dialable; no measurement says when it first answers. The
-surface read goes through the Custodian to the Orchestrator's Service, which is between EndpointSlices every time its
-pod restarts, and restarting is ordinary ([ADR-0007](0007-durable-machine-state.md)'s restore is built on it).
-Kubernetes programs the EndpointSlice behind a ClusterIP **after** the pod passes its probe, and until it does,
-kube-proxy REJECTs. **Ready is a statement about a pod; routable is a statement about the path to it, and a call that
-reads the first as the second loses a turn — at both ends of the same turn.**
+is the first after that pod restarts. The wrapper waits on the Sandbox pod's Ready, which the Orchestrator reads off the
+Pod watch, and that does not prove the path dialable; no measurement says when it first answers. The surface read goes
+through the Custodian to the Orchestrator's Service, which is between EndpointSlices every time its pod restarts, and
+restarting is ordinary ([ADR-0007](0007-durable-machine-state.md)'s restore is built on it). Kubernetes programs the
+EndpointSlice behind a ClusterIP **after** the pod passes its probe, and until it does, kube-proxy REJECTs. **Ready is a
+statement about a pod; routable is a statement about the path to it, and a call that reads the first as the second loses
+a turn — at both ends of the same turn.**
 
 Measured: this is what cost the `@kind` tier its parallel default ([ADR-0010](0010-bdd-acceptance-tests.md)). Roughly
 one parallel run in three lost a scenario whose first turn never reached the scripted model, and the symptom was read
@@ -179,8 +179,8 @@ runtime ends the run `error`, with a `fault` that names the event, the state and
 - **This is the ecosystem's answer, not a jr2 workaround**, which is worth recording because "retry" reads as a patch.
   [kind#2280](https://github.com/kubernetes-sigs/kind/issues/2280) is this defect exactly — EndpointSlices populated,
   connection still refused, up to 77s — and it establishes that waiting for the EndpointSlice is NOT sufficient, which
-  retires gating the CR's `phase: Ready` on it as a narrowing rather than a fix. Knative's activator arrives at the same
-  place from the other side: it
+  retires gating the pod's Ready on it as a narrowing rather than a fix. Knative's activator arrives at the same place
+  from the other side: it
   [probes the pod itself and treats its own successful probe as authoritative](https://knative.dev/blog/articles/demystifying-activator-on-path/)
   regardless of what Kubernetes says, exactly so traffic can start before the control plane catches up. jr2's version is
   that with one fewer moving part — the first real request IS the probe — which is only safe because `neverDelivered` is

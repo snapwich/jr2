@@ -35,8 +35,8 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
 - **jr2 owns its Harness: `@jr2/harness` at `packages/harness`**, built on `@earendil-works/pi-agent-core` +
   `@earendil-works/pi-ai` (pinned exact; a minor can break, and pi 1.0 removed the session, Compaction and the coding
   tools from pi-agent-core) and Hono, which the repo already uses. The stock image keeps its tag
-  (`jr2-harness:<kitversion>`) and every operator contract: numeric uid, binding `:8080` is Ready, `git` in the image —
-  plus `ripgrep` for the `grep` and `find` tools.
+  (`jr2-harness:<kitversion>`) and every contract of the Sandbox pod: numeric uid, binding `:8080` is Ready, `git` in
+  the image — plus `ripgrep` for the `grep` and `find` tools.
 - **pi is the engine, not the contract.** The Harness keeps its contract in jr2's own shapes. One seam (`Engine`,
   `engine.ts`) is the interface between the Turn and the engine. The Turn gives the engine one Submission's run: the
   model, the thinking level, the system prompt, the tools, the context and the prompt. It hears the run as events

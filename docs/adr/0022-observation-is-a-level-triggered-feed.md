@@ -90,9 +90,9 @@ only, scoped to one workflow the caller can already name, and no store read-thro
 
 ## Consequences
 
-- **Kill-detection latency is untouched** and remains the ~5-minute Lease poll (ADR-0021). The feed reports what the
-  Orchestrator believes; a workspace lost 4 minutes ago is still believed live, and now says so in real time. Lowering
-  that interval, or watching Sandbox CRs, is a separate decision.
+- **Kill-detection latency is not this decision's.** The watch of the Sandboxes and their pods gives it
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)); the feed reports what the Orchestrator believes, in real
+  time.
 - A body machine cannot ignore `workspace.lost`: `workspace()` refuses a body with no route for it, and an event that no
   transition takes faults the run
   ([ADR-0074](0074-an-unrouted-mechanism-event-is-refused-at-load-and-faults-the-run.md)). The feed reports the machine;
