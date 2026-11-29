@@ -15,6 +15,7 @@ import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   IMAGES_CONFIGMAP,
@@ -460,6 +461,27 @@ Then("the published @jr2\\/orchestrator tarball holds the docs bundle", async fu
   } finally {
     await rm(out, { recursive: true, force: true });
   }
+});
+
+/**
+ * What this tier proves of Kata (ADR-0043, ADR-0085): the `@jr2/cli` that the Instance installed from
+ * the registry holds the kata-deploy manifest that `jr2 up` installs on a Sandbox node, byte for byte
+ * the file of the tree that ships. A `files:` list that left out `manifests` would ship a CLI that
+ * cannot install Kata. No scenario of the tier has a Sandbox, so it does not prove the install itself.
+ */
+Then("the installed @jr2\\/cli holds the Kata manifest of this tree", async function (this: E2EWorld): Promise<void> {
+  const rel = join("manifests", "kata", "kata-deploy.json");
+  const installed = join(this.dir, "node_modules", "@jr2", "cli", rel);
+  const packed = await readFile(installed, "utf8").catch((err: Error) => {
+    throw new Error(`the installed @jr2/cli packs no ${rel} (ADR-0085): ${err.message}`);
+  });
+  const shipped = await readFile(fileURLToPath(new URL(`../../packages/cli/${rel}`, import.meta.url)), "utf8");
+  assert.ok(packed === shipped, `the installed @jr2/cli's ${rel} differs from packages/cli/${rel}`);
+  const m = JSON.parse(packed) as { version?: string; install?: unknown[]; cleanup?: unknown[] };
+  assert.ok(
+    m.version && m.install?.length && m.cleanup?.length,
+    `the packed ${rel} has no version, install or cleanup`,
+  );
 });
 
 /**

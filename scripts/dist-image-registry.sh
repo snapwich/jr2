@@ -94,13 +94,13 @@ case "${1:-}" in
 
     for node in $(kind get nodes --name "$cluster"); do
       # containerd reads a hosts.toml only where it has been TOLD to look, and kind's default config
-      # says nothing — deploy/kind.yaml carries the `config_path` patch that makes /etc/containerd/
-      # certs.d live. A cluster created before that patch ignores everything below in silence and
+      # says nothing — deploy/kind.yaml and `just e2e-dist-up` carry the `config_path` patch that makes
+      # /etc/containerd/certs.d live. A cluster created without that patch ignores everything below in silence and
       # resolves `localhost:<port>/jr2-harness:...` against the node itself, so the failure would land
       # minutes later as an ImagePullBackOff pointing at nothing.
       if ! docker exec "$node" grep -q 'certs.d' /etc/containerd/config.toml; then
-        echo "node $node has no containerd registry config_path — this cluster predates deploy/kind.yaml's" >&2
-        echo "patch; recreate it: kind delete cluster --name $cluster && just e2e-dist-up" >&2
+        echo "node $node has no containerd registry config_path — this cluster was made without the patch of" >&2
+        echo "deploy/kind.yaml or of \`just e2e-dist-up\`; recreate it: kind delete cluster --name $cluster && just e2e-dist-up" >&2
         exit 1
       fi
       docker exec "$node" mkdir -p "/etc/containerd/certs.d/$address"
