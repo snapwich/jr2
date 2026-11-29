@@ -1,7 +1,7 @@
 # The light gate (ADR-0055): everything that needs no docker, on every push and PR. Minutes.
-# The heavy tiers — @kind and @dist, which need a kind cluster, network, and docker builds —
-# run on the release tag (release.yml) and by hand (`just e2e-kind`, `just e2e-dist`) when a
-# change touches build, deploy, or dist code.
+# The heavy tiers — @kind and @dist, which need a kind cluster, KVM for Kata, network, and docker
+# builds — run on the release tag (release.yml) and by hand (`just e2e-kind`, `just e2e-dist`) when
+# a change touches build, deploy, or dist code. No job here makes a kind cluster.
 name: kit / CI
 
 on:

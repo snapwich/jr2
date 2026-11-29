@@ -82,21 +82,23 @@ drives that INSTALLED binary — `jr2 init` a temp dir outside any checkout or g
 or pnpm (the other), `jr2 up`, `jr2 run ping`, and (npm) `jr2 down`. So `npm pack`, the `files:` lists, the
 exact-version pin the scaffold writes, the lockfile-dispatched bundle install, and installed mode itself execute here
 and in no other tier. Publish is once per suite run, so the profile is deliberately serial; scenarios isolate by
-namespace like `@kind`. Two commands: `just e2e-dist-up`, then `just e2e-dist` — and `just dist-up` is the same loop
-with a human at the wheel. **`@console` (opt-in, needs a Playwright chromium):** browser scenarios for the Console's UX
-— a Playwright page held inside Cucumber steps against the same per-scenario orchestrator; no docker, except the login
-scenario, also tagged `@dex`, which runs Dex in a container (ADR-0010 as amended, ADR-0032). The `console` profile runs
-it; on a host with no docker, add `--tags "@console and not @dex"`. Excluded from the default e2e profile; store logic
-stays unit-tested in `console-store.test.ts`. **Harness conformance (ADR-0027; in `@jr2/harness`, no infra):** the
-claims the socket-free tests cannot see, driven through the real turn loop — pi at the exact pin, the Menu over a real
-socket to the Custodian's address, a scripted provider that chooses each turn's shape. Not a separate tier: it runs in
-the default `test` gate as part of `pnpm -r test`. `@jr2/harness` owns the pi pin; conformance is the canary for pi
-bumps (a minor can break), and since ADR-0038 `@kind` is a **second** canary — it drives the same turn loop in a real
-pod — so **run both before bumping pi** — and the `@model` tier below, the third canary. **`@model` (ADR-0066;
-opt-in):** a REAL model behind each scenario's Custodian — see [Model-tier testing](#model-tier-testing-adr-0066) below.
-**Custodian suite (ADR-0059; opt-in, needs docker):** the Custodian's claims against the pinned Envoy image itself — the
-swap, the strip, the refusals, the dial guard, SSE, abort, and the Anthropic SDK with no proxy setting —
-`just custodian-test`; not in `pnpm -r test`. Run it before moving the Envoy pin.
+namespace like `@kind`. Its cluster comes from the kind config file that the install page gives, as a user makes one. No
+scenario has a Sandbox, so of Kata it proves only the packed manifest. Two commands: `just e2e-dist-up`, then
+`just e2e-dist` — and `just dist-up` is the same loop with a human at the wheel. **`@console` (opt-in, needs a
+Playwright chromium):** browser scenarios for the Console's UX — a Playwright page held inside Cucumber steps against
+the same per-scenario orchestrator; no docker, except the login scenario, also tagged `@dex`, which runs Dex in a
+container (ADR-0010 as amended, ADR-0032). The `console` profile runs it; on a host with no docker, add
+`--tags "@console and not @dex"`. Excluded from the default e2e profile; store logic stays unit-tested in
+`console-store.test.ts`. **Harness conformance (ADR-0027; in `@jr2/harness`, no infra):** the claims the socket-free
+tests cannot see, driven through the real turn loop — pi at the exact pin, the Menu over a real socket to the
+Custodian's address, a scripted provider that chooses each turn's shape. Not a separate tier: it runs in the default
+`test` gate as part of `pnpm -r test`. `@jr2/harness` owns the pi pin; conformance is the canary for pi bumps (a minor
+can break), and since ADR-0038 `@kind` is a **second** canary — it drives the same turn loop in a real pod — so **run
+both before bumping pi** — and the `@model` tier below, the third canary. **`@model` (ADR-0066; opt-in):** a REAL model
+behind each scenario's Custodian — see [Model-tier testing](#model-tier-testing-adr-0066) below. **Custodian suite
+(ADR-0059; opt-in, needs docker):** the Custodian's claims against the pinned Envoy image itself — the swap, the strip,
+the refusals, the dial guard, SSE, abort, and the Anthropic SDK with no proxy setting — `just custodian-test`; not in
+`pnpm -r test`. Run it before moving the Envoy pin.
 
 ## Model-tier testing (ADR-0066)
 
@@ -117,7 +119,7 @@ and `@kind`. If you are reviewing a feature or refactor that touched one of thes
 **How.**
 
 ```
-just e2e-kind-up                              # once; the same vanilla kind cluster @kind uses
+just e2e-kind-up                              # once; the same kind cluster @kind uses (deploy/kind.yaml)
 just e2e-model-warm                           # on a cold host, before a profile with workers above 1
 just e2e-model                                # JR2_MODEL_ENDPOINT=homelab by default
 JR2_MODEL_ENDPOINT=<name> just e2e-model      # another profile in features/model-endpoints/

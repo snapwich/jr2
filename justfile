@@ -2,7 +2,7 @@
 set shell := ["bash", "-uc"]
 
 cluster := "jr2"
-# The @dist tier's own kind cluster: a stock one, which no recipe prepares (see `e2e-dist-up`).
+# The @dist tier's own kind cluster: made from the install page's kind config file, as a user makes it (see `e2e-dist-up`).
 dist_cluster := "jr2-dist"
 
 # install JS deps
@@ -42,7 +42,7 @@ kind-down:
 # --- the Fence on kind (ADR-0084; requires docker + kind) ---
 #
 # A kind cluster with three nodes, so that a test can put two Sandboxes of one Instance on two nodes.
-# It is a stock cluster: the Fence's prerequisites (jr2's admission policies, Multus, and the DaemonSet
+# It holds none of the Fence's prerequisites: they (jr2's admission policies, Multus, and the DaemonSet
 # jr2-fence-node that puts the CNI plugins bridge, static and tuning on each node and loads the rule table) are not this
 # recipe's, because `jr2 up` installs each one that the cluster lacks (packages/cli/src/fence-install.ts). The command names the cluster's own kubeconfig file, never the
 # shell's current context.
@@ -142,24 +142,26 @@ e2e-kind-nokvm-down:
 # at once ask a node for 5.8 cpu. A 4-vCPU hosted runner allocates 4, of which the system pods ask
 # 1,050m with Multus (100m and 300Mi on each node; measured on jr2-control-plane), and the pod of
 # jr2-fence-node asks 10m (v0.4.0's run:
-# every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). Two at once ask 2.9, which
-# fits and leaves about 50m; the release job passes 2. Measured on a kind node capped at 4 allocatable cpu: 4 workers fail 34
-# of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered for a runner.
-# On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks 1.7 cpu and two
-# at once ask 3.4: with the system pods' 1,060m, more than the 4 cpu of a 4-vCPU runner. The numbers above are for regular
-# containers; how CI runs the tier on Kata is not decided yet.
+# every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the
+# node's kernel, two at once ask 2.9, which fits and leaves about 50m. Measured on a kind node capped at 4 allocatable
+# cpu: 4 workers fail 34 of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered
+# for a runner. On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks
+# 1.7 cpu and two at once ask 3.4: with the system pods' 1,060m, more than the 4 cpu of a 4-vCPU runner. So the release
+# job, which runs each Sandbox on Kata, passes 1: one scenario asks 1.7 cpu, or 2.45 with two Sandboxes at once, and
+# fits beside the system pods.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
-# own `--shard`. The release job runs the tier as four shards on four runners, each with its own
-# cluster, because two workers on one runner took 37 minutes (v0.5.0). The n shards together run
-# every scenario once.
+# own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own
+# cluster and one worker, because two workers on one runner took 37 minutes (v0.5.0) and Kata leaves room for only
+# one worker on a runner. The n shards together run every scenario once.
 e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
     KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; just _isolation {{ cluster }}; exit $rc
 
 # Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
-# KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata.
-_isolation name:
+# KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata. With
+# `require=kata` it also fails in the node's-kernel case.
+_isolation name require="":
     #!/usr/bin/env bash
     kc={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ name }}
     nodes=$(command kubectl --kubeconfig "$kc" get nodes -l katacontainers.io/kata-runtime=true -o name 2>/dev/null | sed 's|node/||' | tr '\n' ' ')
@@ -167,7 +169,15 @@ _isolation name:
       echo "isolation of this run: a kernel of its own where a Sandbox node has jr2's Kata ($nodes)"
     else
       echo "isolation of this run: the node's kernel (no Sandbox node has jr2's Kata)"
+      if [ "{{ require }}" = kata ]; then
+        echo "this run must run each Sandbox on Kata, and no Sandbox node of {{ name }} has jr2's Kata (ADR-0085): read the first converge's output" >&2
+        exit 1
+      fi
     fi
+
+# fail unless the tier's cluster runs each Sandbox on jr2's Kata (the release job runs it after its warm converge)
+e2e-kind-require-kata:
+    just _isolation {{ cluster }} kata
 
 # A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
@@ -277,6 +287,10 @@ sandbox-sample:
 # very mode this loop exists to skip (ADR-0043; scripts/dist-publish.sh refuses it outright).
 dist_dir := env_var_or_default("TMPDIR", "/tmp") / "jr2-dist"
 
+# the kind cluster for `dist-up` and for the walk of the output blocks: the install page's kind config file and the registry patch; it refuses when the cluster exists
+dist-kind-up: (_install-page-kind-config "features/.tmp/kind-" + cluster + "-installed.yaml")
+    kind create cluster --config features/.tmp/kind-{{ cluster }}-installed.yaml --name {{ cluster }}
+
 # publish the kit locally, push its images at the published tags, install the CLI globally
 dist-up:
     #!/usr/bin/env bash
@@ -368,20 +382,36 @@ dist-down:
 # default to the same two: the tier refuses to start while a manual loop holds them
 # (`just dist-down`).
 #
-# The cluster is the tier's own, `jr2-dist`: a STOCK one-node kind cluster, as a user makes it with
-# `kind create cluster`, with no prerequisite of the Fence. So the tier's first `jr2 up` is the one
-# that installs them (ADR-0084), as on a user's computer, and no recipe of this repo hides a step
-# the user would miss. deploy/kind.yaml tells containerd that per-registry config exists (ADR-0044),
-# which is what lets the fixture point the node at its own registry; a cluster created before the
-# containerd patch is refused by name at bring-up, not diagnosed later as a pull failure. The
-# cluster is made fresh, so `e2e-dist-up` deletes one that a run left; `e2e-dist-down` deletes it.
+# The cluster is the tier's own, `jr2-dist`: a one-node kind cluster made from the kind config file
+# that the install page gives (docs/site/examples/get-started/install/kind-jr2.yaml), as a user makes
+# it, with no prerequisite of the Fence and no Kata. So the tier's first `jr2 up` is the one that
+# installs the Fence's prerequisites (ADR-0084), as on a user's computer, and no recipe of this repo
+# hides a step the user would miss. The recipe adds one patch to that file, and only for the stand-in
+# registry: it tells containerd that per-registry config exists (ADR-0044), which is what lets the
+# fixture point the node at its own registry; a cluster created without it is refused by name at
+# bring-up, not diagnosed later as a pull failure. The cluster is made fresh, so `e2e-dist-up`
+# deletes one that a run left; `e2e-dist-down` deletes it.
 
-# a fresh stock kind cluster for the @dist tier, with no image and no prerequisite of the Fence in it
-e2e-dist-up:
-    mkdir -p features/.tmp
+# write the install page's kind config file to `out`, with the one patch that the stand-in Kit image registry needs
+_install-page-kind-config out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "$(dirname '{{ out }}')"
+    config=docs/site/examples/get-started/install/kind-jr2.yaml
+    # The patch is one more item of the file's last key; a file whose last key is another one is refused, not mended.
+    if [ "$(grep -E '^[A-Za-z]' "$config" | tail -1)" != "containerdConfigPatches:" ]; then
+      echo "$config no longer ends with containerdConfigPatches: change _install-page-kind-config to add the registry patch there" >&2
+      exit 1
+    fi
+    { cat "$config"; printf '%s\n' '  - |-' '    [plugins."io.containerd.grpc.v1.cri".registry]' '      config_path = "/etc/containerd/certs.d"'; } > '{{ out }}'
+
+# a fresh kind cluster for the @dist tier from the install page's kind config file, with no image and no prerequisite of the Fence in it
+e2e-dist-up: (_install-page-kind-config "features/.tmp/kind-" + dist_cluster + ".yaml")
+    #!/usr/bin/env bash
+    set -euo pipefail
     kind delete cluster --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
-    kind create cluster --config deploy/kind.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
-    @echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"
+    kind create cluster --config features/.tmp/kind-{{ dist_cluster }}.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
+    echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"
 
 # run the @dist e2e tier (needs `just e2e-dist-up`, and network on every run — the storage is wiped)
 e2e-dist:
@@ -473,7 +503,7 @@ _e2e-model cucumber_profile:
 # never rewritten at publish time. The recipe bumps, runs the unit gate, commits `release: <ver>`
 # and tags `v<ver>`; the human pushes `main` and the tag, and .github/workflows/release.yml does
 # the rest in order — check the tag against the manifests and every refusal of the publish, every
-# tier (each heavy tier on its own runner kind cluster, @kind as four shards), Kit images to their
+# tier (each heavy tier on its own runner kind cluster with each Sandbox on Kata, @kind as eight shards), Kit images to their
 # home, THEN the packages STAGED on npm — a 2FA approval per package makes them
 # live. `just publish` is the same irreversible half run by hand from the pushed tag, for a 0.x
 # release that cannot wait on the job: a 2FA prompt per package instead of an approval, and the

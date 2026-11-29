@@ -154,6 +154,17 @@ dispatch row plus its tests, no design change.
 - **No `@dist` scenario installs agent-sandbox.** The `ping` Instance has no Workspace, so `jr2 up` converges no
   lifecycle controller and pulls no image of it
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).
+- **The tier's cluster is made from the kind config file that the install page gives**
+  (`docs/site/examples/get-started/install/kind-jr2.yaml`), as a user makes a kind cluster, with one more patch that
+  only the stand-in Kit image registry needs: containerd's per-registry config path
+  ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)). Of Kata
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) the tier proves the
+  packed manifest: the installed `@jr2/cli` holds `manifests/kata/kata-deploy.json`, the same file as the tree that
+  ships. It does not prove that an installed Kit installs Kata, finds the Isolation case, or runs a Sandbox on it,
+  because no scenario of the tier has a Sandbox. The walk of the output blocks before a release
+  ([ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)) runs the installed Kit's
+  tutorial, whose Agent works in a Sandbox, on a kind cluster made from the same file and the same patch
+  (`just dist-kind-up`), so on a host with KVM it runs that Sandbox on Kata.
 - Scaffolded instances pin exact and bump manually; a `jr2 upgrade` verb can exist later if that ever hurts.
 - The checkout's `pnpm-workspace.yaml` gains `linkWorkspacePackages: true`; `templates/default` trades `workspace:*` for
   the exact version literal.
