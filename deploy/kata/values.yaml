@@ -27,7 +27,7 @@ customRuntimes:
     jr2:
       baseConfig: qemu-runtime-rs
       # - `overhead_memory`: the guest's own kernel and agent, which Kata adds to the VM's memory on top of the pod's
-      #   limit, so that a container can reach its own limit (ADR-0060, ADR-0085). Measured on kind x86-64 (A4): with
+      #   limit, so that a container can reach its own limit (ADR-0060, ADR-0085). Measured on kind x86-64: with
       #   448 MiB a container reaches its whole limit at a Size of 2, 8 and 12 GiB; at 160 MiB the guest killed a
       #   container of 2 GiB at 2000 MiB, and at 288 MiB one of 8 GiB at 8080 MiB.
       # - `disable_guest_seccomp = false`: the pod's seccomp profile holds in the guest. Under [runtime] only: in another
