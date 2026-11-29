@@ -252,30 +252,31 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   Harness container has `DOCKER_HOST=tcp://127.0.0.1:2375` in its env, and the Landlock domain gets it, because it is
   not a name of jr2's own ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
   Neither Landlock nor the seccomp profile stops a connect to it (measured from an Agent's `bash`). Only the processes
-  of the pod reach a loopback listener. There is no Unix socket, so a tool that only knows `/var/run/docker.sock` does
-  not find the daemon; a tool that reads `DOCKER_HOST` does. Docker 29 logs, also for a loopback address, that a TCP
-  listener with no TLS becomes a refusal at the daemon's start in a future version: the pin holds the version, and a
-  move of the pin checks that the daemon still starts. The port 2375 is a port of jr2's seats in such a pod
-  ([ADR-0005](0005-sandbox-pod-composition.md)).
-- **Rootless Docker access keeps ADR-0076's guarantee.** The daemon runs as a uid of jr2's own, which no seat of jr2
-  uses, in a user namespace of its own. It is not 1000, the uid of Docker's own rootless image, because 1000 is the uid
-  of the fallback seat ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)). Its primary
-  group is the pod's work group (`fsGroup`, ADR-0005). Root in a container that the daemon starts is the daemon's uid in
-  the guest: a file that such a container writes in a repo tree on `/work` belongs to that uid and the work group, the
-  repo tree's default ACL makes it group-writable, and the Harness can change and remove it (measured). In a test of the
-  design, a container that Workspace code started could not write `core_pattern` or another setting of the guest kernel
-  that has no namespace, and `-v /:/host` gave it the daemon container's files, where no credential is. Workspace code
-  that runs in such a container is outside the Landlock domain, but in a container that holds no credential and shares
-  no mount or process namespace with the Harness. So no Workspace code reaches the control Stand-in, and the boundary of
-  ADR-0076 holds. The Harness must not run as the daemon's uid: with one uid, root in a container of the daemon is the
-  Harness's uid in the guest, and a test of the design read a file of the Harness through a volume that the two shared;
-  with two uids it could not. A registry image's `USER` is not one that jr2 reads (ADR-0037), so the operator reads the
-  Harness container's uid from the pod's status (`status.containerStatuses[].user.linux.uid`, which the kubelet reports
-  for a pod on jr2's RuntimeClass) and publishes it on the Sandbox's status, beside the Harness container's restarts:
-  the Orchestrator never reads a Pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The provision fails a
-  Workspace with Docker access whose Harness has the daemon's uid, with the reason, before any Turn. A Ready pod whose
-  status has no uid fails it too: a fact that jr2 cannot read is never taken for a different uid. `jr2 up` refuses a
-  built Sandbox Image whose `USER` is the daemon's uid before that.
+  of the pod reach a loopback listener. The daemon's Unix socket stays in a folder of its own container that no other
+  container mounts, so a tool that only knows `/var/run/docker.sock` does not find the daemon; a tool that reads
+  `DOCKER_HOST` does. Docker 29 logs, also for a loopback address, that a TCP listener with no TLS becomes a refusal at
+  the daemon's start in a future version: the pin holds the version, and a move of the pin checks that the daemon still
+  starts. The port 2375 is a port of jr2's seats in such a pod ([ADR-0005](0005-sandbox-pod-composition.md)).
+- **Rootless Docker access keeps ADR-0076's guarantee.** The daemon runs as a uid of jr2's own, 2375, which no seat of
+  jr2 uses, in a user namespace of its own. It is not 1000, the uid of Docker's own rootless image, because 1000 is the
+  uid of the fallback seat ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)). Its
+  primary group is the pod's work group (`fsGroup`, ADR-0005). Root in a container that the daemon starts is the
+  daemon's uid in the guest: a file that such a container writes in a repo tree on `/work` belongs to that uid and the
+  work group, the repo tree's default ACL makes it group-writable, and the Harness can change and remove it (measured).
+  In a test of the design, a container that Workspace code started could not write `core_pattern` or another setting of
+  the guest kernel that has no namespace, and `-v /:/host` gave it the daemon container's files, where no credential is.
+  Workspace code that runs in such a container is outside the Landlock domain, but in a container that holds no
+  credential and shares no mount or process namespace with the Harness. So no Workspace code reaches the control
+  Stand-in, and the boundary of ADR-0076 holds. The Harness must not run as the daemon's uid: with one uid, root in a
+  container of the daemon is the Harness's uid in the guest, and a test of the design read a file of the Harness through
+  a volume that the two shared; with two uids it could not. A registry image's `USER` is not one that jr2 reads
+  (ADR-0037), so the operator reads the Harness container's uid from the pod's status
+  (`status.containerStatuses[].user.linux.uid`, which the kubelet reports for a pod on jr2's RuntimeClass) and publishes
+  it on the Sandbox's status, beside the Harness container's restarts: the Orchestrator never reads a Pod
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The provision fails a Workspace with Docker access whose
+  Harness has the daemon's uid, with the reason, before any Turn. A Ready pod whose status has no uid fails it too: a
+  fact that jr2 cannot read is never taken for a different uid. `jr2 up` refuses a built Sandbox Image whose `USER` is
+  the daemon's uid before that.
 - **Rootful Docker access does not promise ADR-0076's guarantee, and `jr2 up` says so.** The daemon runs as root in the
   guest, and root in a container that it starts is root in the guest. A container that Workspace code starts with
   `--privileged` has each capability in the guest, and nothing that jr2 holds keeps it from the files and processes of

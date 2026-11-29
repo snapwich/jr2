@@ -322,7 +322,7 @@ export async function assertEmulation(port: BuildPort, platforms: readonly strin
 
 /** The images the KIT owns and builds. An Instance deploys them but never authors them. The
  * Orchestrator joined them in ADR-0069: an Instance publishes an Assembly, and builds no image. */
-export type KitImageName = "harness" | "operator" | "orchestrator";
+export type KitImageName = "harness" | "operator" | "orchestrator" | "dockerd";
 export type KitImageRefs = Record<KitImageName, string>;
 
 type KitImage = {
@@ -401,6 +401,15 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     sources: ["packages/orchestrator", "packages/agent-protocol", "deploy/orchestrator"],
     exclude: KIT_ORCHESTRATOR_EXCLUDE,
   },
+  // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's rootless image at jr2's
+  // pin, and jr2's start. Built and delivered only by a converge that has such a Workspace.
+  dockerd: {
+    repo: "jr2-dockerd",
+    dockerfile: "deploy/dockerd/Dockerfile",
+    context: "deploy/dockerd",
+    sources: ["deploy/dockerd"],
+    exclude: new Set(),
+  },
 };
 
 /**
@@ -432,6 +441,7 @@ export function publishedKitRefs(kitRegistry?: string): KitImageRefs {
     harness: `${home}/jr2-harness:${KIT_VERSION}`,
     operator: `${home}/jr2-operator:${KIT_VERSION}`,
     orchestrator: `${home}/jr2-orchestrator:${KIT_VERSION}`,
+    dockerd: `${home}/jr2-dockerd:${KIT_VERSION}`,
   };
 }
 

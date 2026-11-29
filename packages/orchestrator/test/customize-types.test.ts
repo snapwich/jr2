@@ -131,6 +131,17 @@ function refusedSizes(): void {
   void customize(wrapped, { user: { image: "ghcr.io/acme/sshd:1", env: [] } });
 }
 
+// Docker access (ADR-0085): a composer lowers it, or raises "none" to "rootless".
+void customize(wrapped, { docker: "rootless" });
+void customize(wrapped, { docker: "none" });
+
+function refusedDockerAccess(): void {
+  // @ts-expect-error a composer never gives Workspace code root in the guest that the author did not ask for
+  void customize(wrapped, { docker: "rootful" });
+  // @ts-expect-error and Docker access is one of its names, not a flag
+  void customize(wrapped, { docker: true });
+}
+
 function refusedThroughTheWrapper(): void {
   // @ts-expect-error `body` is jr2's own slot: the transparency is the whole point, so it is not on
   // offer as a child to customize.

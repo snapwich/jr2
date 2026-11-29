@@ -109,6 +109,11 @@ const (
 	// effectorContainerName names the Sandbox Effector in `sidecars` (ADR-0068): the
 	// one container the push Secrets of spec.gitCredentials are projected into.
 	effectorContainerName = "effector"
+	// dockerdContainerName names the Docker daemon in `sidecars` (ADR-0085): a
+	// container that states its own securityContext (privileged in the
+	// guest), which the operator leaves as it is, and whose restarts and last
+	// end it publishes on the Sandbox's status.
+	dockerdContainerName = "dockerd"
 	// effectorSecretsPath is where that container mounts its secrets; the
 	// push Secrets sit beside them, under effectorGitDir.
 	effectorSecretsPath = "/run/jr2/secrets"
@@ -1116,6 +1121,9 @@ func (r *SandboxReconciler) reconcileStatus(ctx context.Context, sandbox *corev1
 	// a node whose kernel cannot confine a credentialed command's child —
 	// says why in its termination message, and the provision fails on it.
 	sandbox.Status.Effector = containerStatus(pod, effectorContainerName)
+	// The Docker daemon's too (ADR-0085): a daemon that cannot start says why
+	// in its termination message, and the provision fails on it.
+	sandbox.Status.Dockerd = containerStatus(pod, dockerdContainerName)
 	sandbox.Status.Waiting = containerWaiting(pod)
 	meta.SetStatusCondition(&sandbox.Status.Conditions, scheduledCondition(pod, sandbox.Generation))
 
@@ -1217,14 +1225,18 @@ func onTheFence(sandbox *corev1alpha1.Sandbox, pod *corev1.Pod) bool {
 	return false
 }
 
-// containerStatus copies one container's restarts and last end off the Pod
-// (ADR-0063), or nil while the kubelet has not reported the container.
+// containerStatus copies one container's restarts, last end and uid off the
+// Pod (ADR-0063, ADR-0085), or nil while the kubelet has not reported the
+// container.
 func containerStatus(pod *corev1.Pod, name string) *corev1alpha1.SandboxHarnessStatus {
 	for _, c := range pod.Status.ContainerStatuses {
 		if c.Name != name {
 			continue
 		}
 		out := &corev1alpha1.SandboxHarnessStatus{RestartCount: c.RestartCount}
+		if c.User != nil && c.User.Linux != nil {
+			out.UID = ptr.To(c.User.Linux.UID)
+		}
 		if t := c.LastTerminationState.Terminated; t != nil {
 			out.LastTerminated = &corev1alpha1.SandboxTermination{Reason: t.Reason, ExitCode: t.ExitCode, Message: t.Message}
 			if !t.FinishedAt.IsZero() {

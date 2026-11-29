@@ -57,6 +57,7 @@ test("the mirror's ends are the home and the kitRegistry re-homing of it", () =>
     harness: `reg.example.com/jr2-harness:${KIT_VERSION}`,
     operator: `reg.example.com/jr2-operator:${KIT_VERSION}`,
     orchestrator: `reg.example.com/jr2-orchestrator:${KIT_VERSION}`,
+    dockerd: `reg.example.com/jr2-dockerd:${KIT_VERSION}`,
   });
   assert.match(envoy.source, /^docker\.io\/envoyproxy\/envoy:distroless-v[\d.]+@sha256:[0-9a-f]{64}$/);
   assert.equal(envoy.target, envoy.source.replace("docker.io/envoyproxy/", "reg.example.com/"));
@@ -85,6 +86,7 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
       ["buildx", "imagetools", "create", "-t", targets.harness, sources.harness],
       ["buildx", "imagetools", "create", "-t", targets.operator, sources.operator],
       ["buildx", "imagetools", "create", "-t", targets.orchestrator, sources.orchestrator],
+      ["buildx", "imagetools", "create", "-t", targets.dockerd, sources.dockerd],
       // Pushed by its tag from the digest-pinned source: the copy lands at that same digest.
       ["buildx", "imagetools", "create", "-t", envoyTag, envoy.source],
       ...kata.map((k) => [
@@ -102,7 +104,7 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
     !calls.some((c) => c[0] === "pull" || c[0] === "push"),
     "a daemon-side pull/push would flatten the manifest list",
   );
-  assert.match(err(), new RegExp(`mirrored ${4 + kata.length} image\\(s\\), 0 already present`));
+  assert.match(err(), new RegExp(`mirrored ${5 + kata.length} image\\(s\\), 0 already present`));
 
   // The one machine-readable line names what a `kitRegistry` should now be set to.
   assert.deepEqual(JSON.parse(out()), {
@@ -130,13 +132,14 @@ test("a tag already in the target is skipped — a published version tag never m
       ["buildx", "imagetools", "inspect", targets.harness],
       ["buildx", "imagetools", "inspect", targets.operator],
       ["buildx", "imagetools", "inspect", targets.orchestrator],
+      ["buildx", "imagetools", "inspect", targets.dockerd],
       ["buildx", "imagetools", "inspect", envoy.target],
       ...kataTargets.map((t) => ["buildx", "imagetools", "inspect", t]),
     ],
     "the target is inspected, and nothing else happens",
   );
   assert.match(err(), /harness: already present/);
-  assert.match(err(), new RegExp(`mirrored 0 image\\(s\\), ${4 + kata.length} already present`));
+  assert.match(err(), new RegExp(`mirrored 0 image\\(s\\), ${5 + kata.length} already present`));
 });
 
 test("a partly-filled registry copies only what is missing", async () => {
@@ -152,9 +155,9 @@ test("a partly-filled registry copies only what is missing", async () => {
   assert.equal(await kit(["push", "reg.example.com"], io, docker), 0);
   assert.deepEqual(
     calls.filter((c) => c[2] === "create").map((c) => c[4]),
-    [targets.operator, targets.orchestrator, envoyTag],
+    [targets.operator, targets.orchestrator, targets.dockerd, envoyTag],
   );
-  assert.match(err(), new RegExp(`mirrored 3 image\\(s\\), ${1 + kata.length} already present`));
+  assert.match(err(), new RegExp(`mirrored 4 image\\(s\\), ${1 + kata.length} already present`));
 });
 
 test("a source the home does not hold fails by name, pointing at the checkout-side seeder", async () => {

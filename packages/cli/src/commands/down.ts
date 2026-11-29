@@ -11,7 +11,7 @@
 // there holds one. Each Instance that needs the Fence holds a range, so past that refusal no
 // Instance needs what `--all` removes. The plugin files and the kernel module 8021q stay on the nodes. `--all`
 // also removes the Kata Containers that jr2 installed (ADR-0085), by kata-deploy's cleanup; a Kata of another owner
-// stays.
+// stays. And the admission policy of Docker access, `jr2-sandbox-privileged`, with its binding (ADR-0085).
 //
 // Each `jr2 down` removes the read-only view of the Instance's Repo cache from each node first (ADR-0085): the cache
 // agent's DaemonSet, in its removal form, unmounts it, and then the namespace goes.
@@ -33,10 +33,11 @@
 // bounded by the node's disk; on kind they live inside the node container and go with the cluster.
 
 import { basename } from "node:path";
-import { loadConfig } from "@jr2/orchestrator/internal";
+import { loadConfig, SANDBOX_PRIVILEGED_POLICY } from "@jr2/orchestrator/internal";
 import { pnpmDockerBuild } from "../build.ts";
 import { otherHolders, releaseRanges } from "../fence.ts";
 import { uninstallFence } from "../fence-install.ts";
+import { removeDockerGuard } from "../docker-guard.ts";
 import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../kata-install.ts";
 import { removeRepoView } from "../repo-view.ts";
 import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../deploy.ts";
@@ -97,7 +98,8 @@ export async function down(args: string[], io: Io): Promise<number> {
       "empty imports = [] line in its config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the " +
       "empty file kata-deploy.lock, the empty folder /run/kata that Kata's runtime made, " +
       `${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the loaded modules ` +
-      "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads"
+      "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission " +
+      `policy of Docker access ${SANDBOX_PRIVILEGED_POLICY} with its binding`
     : "";
   const ok =
     values.yes === true ||
@@ -130,6 +132,8 @@ export async function down(args: string[], io: Io): Promise<number> {
       log: (line) => activity(io, line),
     });
     await uninstallFence(kube, { ...ctx, log: (line) => activity(io, line) });
+    // The admission policy of Docker access (ADR-0085): no Instance is left for it to judge.
+    await removeDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
     activity(io, "uninstalling the operator (jr2-system)");
     // The image ref doesn't matter for a delete-by-manifest; the object names do.
     await kube.deleteManifest({ manifest: await operatorManifest(`jr2-operator:${KIT_VERSION}`), ...ctx });

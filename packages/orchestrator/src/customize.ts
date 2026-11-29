@@ -68,6 +68,7 @@ import {
   type SandboxParts,
 } from "./parts.ts";
 import { assertSize, assertUserSeat, layerSize, type Size, type UserContainer } from "./size.ts";
+import { assertDockerAccess, type DockerAccess } from "./docker.ts";
 import {
   attachInputSchema,
   attachLoadWarnings,
@@ -364,6 +365,11 @@ export type Customize<M extends AnyStateMachine> = {
    * Container, its part of the Size included. When the Machine composes no `workspace()`,
    * `customize()` refuses it at run time. */
   user?: string | UserContainer;
+  // Docker access (ADR-0085). Replaces the `workspace()`'s value whole.
+  /** The Docker access of the `workspace()`: `"none"` or `"rootless"`. It can lower the Machine's
+   * value, or raise `"none"` to `"rootless"`. It replaces the value of the `workspace()`. When the
+   * Machine composes no `workspace()`, `customize()` refuses it at run time. */
+  docker?: "none" | "rootless";
   // The Size (ADR-0060), layered over the `workspace()`'s own: the composer's Repo may be bigger
   // than the author's.
   /** The Size, layered field by field over the Size of the `workspace()`: `{ limits: { memory } }`
@@ -400,6 +406,7 @@ type LooseParts = {
   actors?: Record<string, LooseParts | undefined>;
   image?: string;
   user?: string | UserContainer;
+  docker?: DockerAccess;
   repos?: Record<string, RepoSlot | undefined>;
   resources?: Size;
 };
@@ -428,7 +435,9 @@ type LooseParts = {
  * - `customize(): machine "<id>" declares its Repo Slots open as a map — name at least one`
  * - `` customize(): `repos` say what a SANDBOX is made of, how big it is and which Repos it
  *   attaches, and machine "<id>" composes none `` (for `resources`, the text starts
- *   `` customize(): `resources` ``; for `image` or `user`, it starts `` customize(): `image`/`user` ``)
+ *   `` customize(): `resources` ``; for `docker`, `` customize(): `docker` ``; for `image` or `user`, it
+ *   starts `` customize(): `image`/`user` ``)
+ * - `` customize(): `docker` is "none" or "rootless" (got <value>) — … `` (ADR-0085)
  * - `customize(): machine "<id>": <errors>`, when an Effect argv that you bind fails the checks
  *   that the Machine passed when it was built
  * - the refusals of {@link EffectBinding}, {@link RepoSlot}, {@link Size} and
@@ -458,7 +467,7 @@ type LooseParts = {
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function customize<M extends AnyStateMachine>(machine: M, parts: Customize<M>): M {
-  const { agents, effects, gates, actors, image, user, repos, resources } = parts as LooseParts;
+  const { agents, effects, gates, actors, image, user, docker, repos, resources } = parts as LooseParts;
   let out: AnyStateMachine = machine;
   // Order matters in one direction only: the Sandbox seats and slots REBUILD the wrapper, so they
   // go last and carry the retuned implementations with them.
@@ -466,11 +475,13 @@ export function customize<M extends AnyStateMachine>(machine: M, parts: Customiz
   const seats: Seats = {
     ...(image !== undefined ? { image } : {}),
     ...(user !== undefined ? { user } : {}),
+    ...(docker !== undefined ? { docker } : {}),
     ...(repos !== undefined ? { repos } : {}),
     ...(resources !== undefined ? { resources } : {}),
   };
   // Refused where the composer wrote them, by field (ADR-0060), before any wrapper is rebuilt.
   if (seats.user !== undefined) assertUserSeat("customize()", seats.user);
+  if (seats.docker !== undefined) assertDockerAccess("customize()", seats.docker);
   if (seats.resources !== undefined) assertSize("customize(): resources", seats.resources);
   if (Object.keys(seats).length > 0) out = reseat(out, seats);
   return out as M;
@@ -481,6 +492,7 @@ export function customize<M extends AnyStateMachine>(machine: M, parts: Customiz
 type Seats = {
   image?: string;
   user?: string | UserContainer;
+  docker?: DockerAccess;
   repos?: Record<string, RepoSlot | undefined>;
   resources?: Size;
 };
@@ -722,14 +734,15 @@ function recheck(before: AnyStateMachine, machine: AnyStateMachine): string[] {
 /** The Sandbox seats and slots, applied to the `workspace()` the chain reaches. */
 function reseat(machine: AnyStateMachine, seats: Seats): AnyStateMachine {
   if (composesSandbox(machine)) {
-    const { repos: override, resources, ...images } = seats;
+    // The image seats and the Docker access replace the Machine's values whole.
+    const { repos: override, resources, ...whole } = seats;
     const parts = sandboxPartsOf(machine);
     // The Size layers over the author's, field by field — a composer who raises memory keeps the
     // author's cpu (ADR-0060).
     const size = layerSize(parts.resources, resources);
     const sized = size !== undefined ? { resources: size } : {};
     if (parts.repos === open)
-      return rebuild(machine, { ...parts, ...images, ...sized, repos: nameSlots(machine, override) });
+      return rebuild(machine, { ...parts, ...whole, ...sized, repos: nameSlots(machine, override) });
     const repos = { ...parts.repos };
     // Only DECLARED slots can be bound (ADR-0051): the Machine's own word for each Repo is the
     // key, and a key it never declared would attach a repository the body has no handle for.
@@ -749,12 +762,18 @@ function reseat(machine: AnyStateMachine, seats: Seats): AnyStateMachine {
       assertRepoSlot("customize()", slot, value);
       repos[slot] = value;
     }
-    return rebuild(machine, { ...parts, ...images, ...sized, repos });
+    return rebuild(machine, { ...parts, ...whole, ...sized, repos });
   }
   const inner = bodyOf(machine);
   if (!inner) {
     const named =
-      seats.repos !== undefined ? "`repos`" : seats.resources !== undefined ? "`resources`" : "`image`/`user`";
+      seats.repos !== undefined
+        ? "`repos`"
+        : seats.resources !== undefined
+          ? "`resources`"
+          : seats.docker !== undefined
+            ? "`docker`"
+            : "`image`/`user`";
     throw new Error(
       `customize(): ${named} say what a SANDBOX is made of, how big it is and which Repos it attaches, and ` +
         `machine "${machine.id}" composes none — only a workspace() wrapper carries those seats, that Size ` +

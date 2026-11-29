@@ -62,7 +62,7 @@ export const KATA_DIRECT_VOLUMES = "/run/kata-containers/shared/direct-volumes";
 /** What Kata's runtime keeps in {@link KATA_DIRECT_VOLUMES}: the same words in the question and in `jr2 down --all`. */
 export const KATA_DIRECT_VOLUME_FOLDERS =
   `one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on ${KATA_RUNTIME_CLASS} ` +
-  "(two to four for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the " +
+  "(two to five for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the " +
   "node restarts";
 /** The section of the install page that gives the kind config file (ADR-0085). */
 export const KIND_CONFIG_URL = "https://snapwich.github.io/jr2/get-started/install.html#make-the-kind-cluster";

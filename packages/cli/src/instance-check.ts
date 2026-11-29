@@ -53,6 +53,9 @@ export type CheckedInstance = {
   placementWalk: PlacementWalk;
   /** The Size of each `workspace()`, resolved and split as the provision does it. */
   sizes: Array<{ workflow: string; size: ResolvedSize }>;
+  /** Each `workspace()` with Docker access (ADR-0085), in walk order: its Workflow, the `customize()`
+   * route to its Machine, and its Sandbox Image as it names one. */
+  docker: Array<{ workflow: string; path: readonly string[] | undefined; image?: string }>;
   /** The Chart files under `workflows/`, as `<wrapper>/<name>`. */
   chartFiles: string[];
 };
@@ -278,17 +281,19 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // Machine and the number to change, rather than at the first provision of a run. The check
   // returns the resolved Sizes, and `jr2 up` uses them for its Sandbox-node warning.
   const sizes: Array<{ workflow: string; size: ResolvedSize }> = [];
+  const docker: CheckedInstance["docker"] = [];
   for (const w of workflows) {
-    for (const { path, resources, user } of partsOf([w.machine]).sizes) {
+    for (const { path, resources, user, docker: access, image } of partsOf([w.machine]).sizes) {
+      if (access === "rootless") {
+        docker.push({ workflow: w.name, path, ...(image !== undefined ? { image } : {}) });
+        activity(io, `docker: workflow "${w.name}"${onMachine(path)}: rootless Docker access (ADR-0085)`);
+      }
       try {
         const size = resolveSize(resources, config.sandbox?.resources);
         splitSize(size, user);
         sizes.push({ workflow: w.name, size });
       } catch (e) {
-        const where =
-          path !== undefined && path.length
-            ? ` (on the Machine composed as ${path.map((k) => `"${k}"`).join(" → ")})`
-            : "";
+        const where = onMachine(path);
         const fix =
           path === undefined
             ? ""
@@ -327,7 +332,14 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       `chart wrapper "${w.name}": lends ${lends.join(", ") || "nothing"}; allows ${models.size} model(s); ${files} Chart file(s)`,
     );
   }
-  return { workflows, carried, placementWalk, sizes, chartFiles };
+  return { workflows, carried, placementWalk, sizes, docker, chartFiles };
+}
+
+/** Where a composed Machine is under its registered root, for a line that names it. */
+export function onMachine(path: readonly string[] | undefined): string {
+  return path !== undefined && path.length
+    ? ` (on the Machine composed as ${path.map((k) => `"${k}"`).join(" → ")})`
+    : "";
 }
 
 /**

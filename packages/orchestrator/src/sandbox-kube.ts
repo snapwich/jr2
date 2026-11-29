@@ -154,6 +154,7 @@ import {
   type SandboxWatch,
 } from "./sandbox-watch.ts";
 import { effectorKey, harnessToken, harnessTokenDigest } from "./tokens.ts";
+import { DOCKER_DATA_MOUNT, DOCKER_DATA_VOLUME, DOCKER_HOST, DOCKERD_CONTAINER, DOCKERD_UID } from "./docker.ts";
 import type { AttachError, AttachRequest, AttachResponse } from "./wire.ts";
 import type { Continuity, MemoryKill, PlacingWait, ProvisionedRepo, SandboxLoss, SandboxPort } from "./workspace.ts";
 
@@ -470,6 +471,22 @@ const PREFLIGHT_SCRIPT = [
 ].join("\n");
 
 /**
+ * The preflight of a Sandbox with Docker access (ADR-0085, ADR-0037): the floor, and then `docker` on
+ * the image's own PATH. jr2 vendors no Docker client, so the Sandbox Image brings it, and a Sandbox
+ * whose Agents would find no `docker` fails here, with the fix, before any Turn.
+ */
+const DOCKER_PREFLIGHT_SCRIPT = [
+  `${preflightShell()} || { echo "jr2: this Sandbox Image does not meet the floor (ADR-0037): a glibc base no ` +
+    `older than jr2's node (musl is out entirely), git on the system PATH, a writable HOME for the image's ` +
+    `USER, and /opt/jr2 + /work + :8080 unclaimed. jr2 vendors the rest." >&2; exit 1; }`,
+  `command -v docker >/dev/null 2>&1 && exit 0`,
+  `echo "jr2: this Workspace has Docker access, and its Sandbox Image has no docker on its PATH (ADR-0085): ` +
+    `jr2 vendors no Docker client. Add one to the image, for example ` +
+    `COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker" >&2`,
+  `exit 1`,
+].join("\n");
+
+/**
  * The one init step (ADR-0037): `preflight`, the USER'S image with the runtime volume mounted,
  * running the probe. It is a plain container fragment the operator schedules without
  * understanding, exactly like a sidecar — the operator stays agent-agnostic (ADR-0001), so "how a
@@ -480,12 +497,12 @@ const PREFLIGHT_SCRIPT = [
  * will get — the image's own user, or ADR-0037's fallback — because a probe that proved a
  * different uid's `$HOME` proved nothing.
  */
-function initContainersFor(seat: Seat, split: SizeSplit) {
+function initContainersFor(seat: Seat, split: SizeSplit, docker: boolean) {
   return [
     {
       name: "preflight",
       image: seat.image,
-      command: ["/bin/sh", "-c", PREFLIGHT_SCRIPT],
+      command: ["/bin/sh", "-c", docker ? DOCKER_PREFLIGHT_SCRIPT : PREFLIGHT_SCRIPT],
       ...(seat.env.length ? { env: seat.env } : {}),
       volumeMounts: [RUNTIME_VOLUME_MOUNT, ...seat.homeMount],
       // Small and fixed, inside the pod's budget (ADR-0060): it runs before the others start.
@@ -537,12 +554,52 @@ export type PodComposition = {
 
 /** The pod's sidecar list (ADR-0001: opaque fragments the operator schedules verbatim), in order:
  * the User Container when the spec named one, the Sandbox Effector when `jr2 up` placed an Effect
- * there. */
+ * there, the Docker daemon when the Workspace has Docker access. */
 export function sandboxSidecars(
   user?: Record<string, unknown>,
   effector?: Record<string, unknown>,
+  dockerd?: Record<string, unknown>,
 ): Array<Record<string, unknown>> {
-  return [...(user !== undefined ? [user] : []), ...(effector !== undefined ? [effector] : [])];
+  return [
+    ...(user !== undefined ? [user] : []),
+    ...(effector !== undefined ? [effector] : []),
+    ...(dockerd !== undefined ? [dockerd] : []),
+  ];
+}
+
+/**
+ * The Docker daemon's container (ADR-0085, ADR-0005), for the Sandbox CR's `sidecars`: the Kit image
+ * `jr2-dockerd`, privileged in the guest of the Sandbox's VM, root at its start. Its own start drops
+ * the daemon to uid {@link DOCKERD_UID} in a user namespace of its own. It holds no credential: no
+ * Stand-in, nothing of `/run/jr2`, no trust bundle, no `/opt/jr2`, and the pod mounts no
+ * ServiceAccount token. Its mounts: `/work` at `/work`, so a bind mount of a path in `/work` names the
+ * same files on both sides; each `/repos/<key>` read-only at the same path, so git in a container of
+ * the daemon finds the objects that a Worktree borrows; and its own emptyDir for Docker's data, a
+ * block device of the guest. No share of the Size: its containers use the pod's.
+ *
+ * The pod is Ready only when the daemon answers: an exec probe of `docker version` against its
+ * listener, each second until it first answers, then each 10 s, as the operator probes the Harness.
+ * It says why it ended in its termination message (its last log lines), which the operator
+ * publishes on the Sandbox's status (`status.dockerd`).
+ */
+export function dockerdContainer(opts: { image: string; keys: readonly string[] }) {
+  const probe = ["docker", "--host", DOCKER_HOST, "version", "--format", "{{.Server.Version}}"];
+  return {
+    name: DOCKERD_CONTAINER,
+    image: opts.image,
+    // Privileged in the guest (ADR-0085): the rootless network needs `/dev/net/tun`, which the start
+    // makes, and the daemon's own process namespace needs the whole `/proc`. The guest's kernel
+    // boundary holds the node; the admission policy keeps such a container on jr2's RuntimeClass.
+    securityContext: { privileged: true, runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: true },
+    startupProbe: { exec: { command: probe }, timeoutSeconds: 2, periodSeconds: 1, failureThreshold: 600 },
+    readinessProbe: { exec: { command: probe }, timeoutSeconds: 2, periodSeconds: 10 },
+    terminationMessagePolicy: "FallbackToLogsOnError",
+    volumeMounts: [
+      { name: "work", mountPath: WORK_ROOT },
+      ...opts.keys.map((key) => ({ name: repoVolumeName(key), mountPath: repoMountPath(key), readOnly: true })),
+      { name: DOCKER_DATA_VOLUME, mountPath: DOCKER_DATA_MOUNT },
+    ],
+  };
 }
 
 /** What `sandboxCr` composes a Sandbox CR from: each part resolved, so the composition is pure. */
@@ -556,6 +613,9 @@ export type SandboxCrInput = {
   /** The sidecars, in order (ADR-0001): the User Container, the Sandbox Effector. */
   sidecars: Array<Record<string, unknown>>;
   effectorVolumes?: Array<Record<string, unknown>>;
+  /** The Workspace has Docker access (ADR-0085): the preflight also proves `docker`, and the pod
+   * gets the volume of Docker's data. The daemon's container is in `sidecars`. */
+  docker?: boolean;
   /** The Harness container's env, marked (`markHarnessEnv`, ADR-0076). */
   env: HarnessEnvVar[];
   envFrom: HarnessEnvFromSource[];
@@ -646,7 +706,7 @@ export function sandboxCr(input: SandboxCrInput) {
       // group-READ, which is the trap. Both are inert when the uids match.
       fsGroup: req.workGroup ?? DEFAULT_WORK_GROUP,
       // Before any container starts: prove the image on the mounted `/opt/jr2`.
-      initContainers: initContainersFor(seat, split),
+      initContainers: initContainersFor(seat, split, input.docker === true),
       // Never empty: the Custodian's URL is unconditional. The seat's own vars (the fallback
       // `HOME`) come FIRST, so the instance's `harness.env` can still override them the way it
       // overrides anything the image set.
@@ -700,6 +760,9 @@ export function sandboxCr(input: SandboxCrInput) {
         ...pod.volumes,
         // The Sandbox Effector's (ADR-0068): its secrets, its key and config, its scratch.
         ...(input.effectorVolumes ?? []),
+        // Docker's data (ADR-0085): an emptyDir that only the daemon's container mounts, a block
+        // device of the guest on jr2's RuntimeClass, where the kernel's overlay works.
+        ...(input.docker ? [{ name: DOCKER_DATA_VOLUME, emptyDir: {} }] : []),
       ],
       // CR-level volumeMounts land on the HARNESS container only (the operator's contract): the
       // trust bundles and the Stand-ins. The Repo caches are not listed: the
@@ -1042,7 +1105,13 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     held: HeldImageScope | undefined,
     user?: string,
     effector?: Record<string, unknown>,
-  ) => sandboxSidecars(user !== undefined ? await userSidecar(refs, user, keys, split, held) : undefined, effector);
+    dockerd?: Record<string, unknown>,
+  ) =>
+    sandboxSidecars(
+      user !== undefined ? await userSidecar(refs, user, keys, split, held) : undefined,
+      effector,
+      dockerd,
+    );
 
   /**
    * The Sandbox Effector (ADR-0068), when `jr2 up` placed an Effect there: its
@@ -1100,6 +1169,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     hints: HarnessEnvVar[],
     projectContext: "worktree" | "workspace",
     userContext: string | undefined,
+    docker: boolean,
   ): HarnessEnvVar[] => {
     if (!opts.signingKey) throw new Error("kubeSandbox: a Harness needs a signingKey to check its bearer");
     return [
@@ -1108,6 +1178,9 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // The CPU hints (ADR-0060) are mechanism: they say what the Size gives, so they win over a
       // `harness.env` entry of the same name.
       ...hints,
+      // The Docker daemon's listener (ADR-0085), in a pod with Docker access: not a name of jr2's
+      // own, so the Agents' programs get it, and `docker` finds the daemon with no setting.
+      ...(docker ? [{ name: "DOCKER_HOST", value: DOCKER_HOST }] : []),
       // How far up the Harness reads an Agent's context files (ADR-0062): the `workspace()`'s
       // word, so no `harness.env` entry chooses it.
       { name: PROJECT_CONTEXT_ENV, value: projectContext },
@@ -1180,6 +1253,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       effector?: string;
       assembly?: string;
       projectContext?: "worktree" | "workspace";
+      docker?: "rootless";
     },
     refs: ImageRefs,
     repos: FencedRepo[],
@@ -1199,9 +1273,23 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     const seat = await seatFor(refs, req.image, held);
     const keys = repos.map((r) => r.key);
     const effector = effectorManifest ? await effectorFor(req, refs, keys, seat, effectorManifest, held) : undefined;
-    const sidecars = await sidecarsFor(refs, keys, split, held, req.user, effector?.container);
+    const docker = req.docker === "rootless";
+    // The daemon's Kit image (ADR-0085): `jr2 up` delivers it and writes it in the map when a
+    // registered Machine has Docker access. A map without it is of a converge that saw none.
+    if (docker && refs.dockerd === undefined) {
+      throw new Error(
+        `Sandbox "${req.name}" cannot be provisioned: its Workspace has Docker access, and the image map names no ` +
+          "`dockerd` image. `jr2 up` delivers the Docker daemon's Kit image when a registered Machine has Docker " +
+          "access: run `jr2 up` again (ADR-0085).",
+      );
+    }
+    const dockerd = docker ? dockerdContainer({ image: refs.dockerd!, keys }) : undefined;
+    const sidecars = await sidecarsFor(refs, keys, split, held, req.user, effector?.container, dockerd);
     const marked = markHarnessEnv(
-      [...seat.env, ...harnessEnv(req.name, pod, cpuHintEnv(), req.projectContext ?? "worktree", seat.userContext)],
+      [
+        ...seat.env,
+        ...harnessEnv(req.name, pod, cpuHintEnv(), req.projectContext ?? "worktree", seat.userContext, docker),
+      ],
       cfg().envFrom ?? [],
     );
     return sandboxCr({
@@ -1213,6 +1301,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       split,
       sidecars,
       ...(effector ? { effectorVolumes: effector.volumes } : {}),
+      ...(docker ? { docker } : {}),
       env: marked.env,
       envFrom: marked.envFrom,
       harnessImage: refs.harness,
@@ -1501,6 +1590,18 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
 
   return {
     async place(req, { onWait, signal }) {
+      // Docker access needs a Sandbox on a kernel of its own (ADR-0085): the daemon's container is
+      // privileged, which on the node's kernel is root on the node. `jr2 up` refuses such a Machine in
+      // the node's-kernel case; this second guard refuses one that a defect lets past it, before
+      // anything is written, and never gives the Workspace less in silence.
+      if (req.docker !== undefined && !opts.runtimeClassName) {
+        throw new Error(
+          `Sandbox "${req.name}" cannot be provisioned: its Workspace has Docker access ("${req.docker}"), and this ` +
+            "Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so a Sandbox has no " +
+            "kernel of its own, and the Docker daemon's privileged container would be root on the node. Run the " +
+            'Instance on nodes with KVM, or set `docker: "none"` on the `workspace()` (ADR-0085).',
+        );
+      }
       // The credentials fence first: a refused url costs nothing — no map read, no Secret, no CR.
       const repos = fencedRepos(req.name, req.repos);
       // The Size next (ADR-0060), for the same price: the Machine's, then the Instance default, then
@@ -1666,8 +1767,20 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           // which no retry mends. Named at once, before any Turn.
           const effector = status?.effector?.lastTerminated;
           if (status?.phase !== "Ready" && effector !== undefined) throw new Error(effectorStartError(name, effector));
+          // A Docker daemon that ended before the pod was ever Ready (ADR-0085): one that cannot start —
+          // a Docker that refuses its listener, a guest that refuses its namespaces — says why in its
+          // termination message, and the provision names it at once, before any Turn.
+          const dockerd = status?.dockerd?.lastTerminated;
+          if (status?.phase !== "Ready" && dockerd !== undefined) throw new Error(dockerdStartError(name, dockerd));
           if (ready?.reason !== undefined && REPO_HELD.has(ready.reason)) held = true;
           if (status?.phase !== "Ready") return undefined;
+          // Rootless Docker access keeps ADR-0076's guarantee only when the Harness does not run as the
+          // daemon's uid (ADR-0085). A registry image's `USER` is not read, so the uid is the kubelet's
+          // word, which the operator publishes; a uid that it does not report is never taken for another.
+          if (hasDockerd(sandbox)) {
+            const fault = dockerUidFault(name, status.harness?.uid);
+            if (fault) throw new Error(fault);
+          }
           // Only `phase: Ready` means serving (ADR-0001). The address is the slot's, which the CR
           // names (ADR-0084).
           const endpoint = endpointOf(sandbox);
@@ -1978,6 +2091,54 @@ function effectorStartError(
     `(${last.reason ?? "?"}, exit ${last.exitCode ?? "?"})` +
     (words ? `: ${words}` : "") +
     ` — see \`kubectl logs ${name} -c effector --previous\` (ADR-0068)`
+  );
+}
+
+/** A Docker daemon that could not start, in its own words (its termination message: its last log
+ * lines, ADR-0085). */
+function dockerdStartError(
+  name: string,
+  last: NonNullable<NonNullable<NonNullable<SandboxObject["status"]>["dockerd"]>["lastTerminated"]>,
+): string {
+  const words = last.message?.trim();
+  return (
+    `Sandbox "${name}" cannot start: its Docker daemon ended before the pod was Ready ` +
+    `(${last.reason ?? "?"}, exit ${last.exitCode ?? "?"})` +
+    (words
+      ? `. Its last output:\n${words
+          .split("\n")
+          .map((line) => `  ${line}`)
+          .join("\n")}\n`
+      : " — ") +
+    `see \`kubectl logs ${name} -c ${DOCKERD_CONTAINER} --previous\` (ADR-0085)`
+  );
+}
+
+/** Whether the Sandbox's pod has the Docker daemon's container: what its CR names (ADR-0085). */
+function hasDockerd(sandbox: SandboxObject | undefined): boolean {
+  return sandbox?.spec?.sidecars?.some((c) => c.name === DOCKERD_CONTAINER) === true;
+}
+
+/**
+ * The provision's verdict on the Harness's uid in a pod with Docker access (ADR-0085), or undefined
+ * when it may serve. With one uid, root in a container of the daemon is the Harness's uid in the
+ * guest; with no uid reported, jr2 cannot tell, and a fact that it cannot read is never taken for a
+ * different uid.
+ */
+export function dockerUidFault(name: string, uid: number | undefined): string | undefined {
+  if (uid === undefined) {
+    return (
+      `Sandbox "${name}" cannot serve its Workspace's Docker access: the pod's status gives no uid for its Harness ` +
+      "container (`status.containerStatuses[].user.linux.uid`), so jr2 cannot see that the Harness does not run as " +
+      `the Docker daemon's uid, ${DOCKERD_UID}. The kubelet reports it for a pod on jr2's RuntimeClass; a cluster ` +
+      "whose kubelet or container runtime reports none cannot give a Workspace Docker access (ADR-0085)."
+    );
+  }
+  if (uid !== DOCKERD_UID) return undefined;
+  return (
+    `Sandbox "${name}" cannot serve its Workspace's Docker access: its Harness runs as uid ${uid}, the Docker ` +
+    "daemon's uid, so root in a container of the daemon would be the Harness's uid. Give the Sandbox Image another " +
+    "`USER` (ADR-0085)."
   );
 }
 

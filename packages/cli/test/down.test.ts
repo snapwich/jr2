@@ -230,6 +230,8 @@ test("down deletes the instance's namespace; --all takes the operator too, BEFOR
     "/validatingadmissionpolicybinding/jr2-fence-guard-attachments",
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
+    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
+    "/validatingadmissionpolicy/jr2-sandbox-privileged",
     "(operator manifest)",
   ]);
   assert.deepEqual(sweep.listed, ["host", "node test"], "the stores are read only once both roots are gone");
@@ -256,7 +258,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   assert.equal(await down(["--all"], w.io), 0);
   assert.match(
     w.confirms[0]!,
-    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to four for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads\)\?$/,
+    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to five for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission policy of Docker access jr2-sandbox-privileged with its binding\)\?$/,
   );
   // The table goes first: the removal form of the DaemonSet, with the image that it runs.
   assert.equal(all.applied.length, 1);
@@ -275,6 +277,8 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
     "(multus manifest)",
+    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
+    "/validatingadmissionpolicy/jr2-sandbox-privileged",
     "(operator manifest)",
   ]);
   const err = w.err.join("");
@@ -312,6 +316,8 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
     "/validatingadmissionpolicybinding/jr2-fence-guard-attachments",
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
+    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
+    "/validatingadmissionpolicy/jr2-sandbox-privileged",
     "(operator manifest)",
   ]);
 });

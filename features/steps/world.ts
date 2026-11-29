@@ -70,6 +70,10 @@ const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
  * into a fresh one (`-n`), and namespace deletion is the teardown.
  */
 const KIND_DIR = fileURLToPath(new URL("../kind-instance/", import.meta.url));
+/** @kind @docker: the Instance with Docker access (ADR-0085), shared like KIND_DIR. Its own, because
+ * `jr2 up` refuses a Machine with Docker access in the node's-kernel case, which the no-KVM profile
+ * converges the kind instance in. */
+const DOCKER_DIR = fileURLToPath(new URL("../docker-instance/", import.meta.url));
 /**
  * The @model tier's instance (ADR-0066): the kind instance's shape with a REAL model endpoint
  * behind it. Shared like KIND_DIR — scenarios isolate by namespace — and its `model-endpoint.json`
@@ -402,6 +406,12 @@ export class E2EWorld {
     this.extraEnv.JR2_MCP_B_KEY = keyB;
   }
 
+  /** @kind @docker: the kind tier's setup, on the Instance with Docker access (ADR-0085). */
+  async setupDocker(): Promise<void> {
+    await this.setupKind();
+    this.dir = DOCKER_DIR;
+  }
+
   /**
    * @kind: the scripted model's name, `model` in the scenario's namespace (ADR-0084): a Service with
    * no selector and an EndpointSlice whose one endpoint is this host, at the model's port, as the
@@ -531,7 +541,7 @@ export class E2EWorld {
     // @kind's instance folder is the ONE exception: it is a workspace package shared by every
     // scenario, so its scenarios own a namespace and nothing on disk. @dist's temp folder is its
     // own, and goes.
-    if (this.dir && this.dir !== KIND_DIR && this.dir !== MODEL_DIR) {
+    if (this.dir && this.dir !== KIND_DIR && this.dir !== MODEL_DIR && this.dir !== DOCKER_DIR) {
       await rm(this.dir, { recursive: true, force: true });
     }
   }

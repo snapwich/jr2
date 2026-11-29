@@ -356,6 +356,14 @@ type SandboxStatus struct {
 	// +optional
 	Effector *SandboxHarnessStatus `json:"effector,omitempty"`
 
+	// Dockerd is the same report for the sidecar named "dockerd", the Docker
+	// daemon of a Sandbox with Docker access (ADR-0085): its restarts and how
+	// it last ended. A daemon that cannot start says why in its termination
+	// message, its last log lines, so a provision fails on it before any Turn.
+	// Absent when the pod has no Docker daemon, or until the kubelet reports it.
+	// +optional
+	Dockerd *SandboxHarnessStatus `json:"dockerd,omitempty"`
+
 	// Waiting is every container of the current Pod that is waiting, init
 	// containers first, with the kubelet's reason and message (ADR-0063). A
 	// container that never starts — a root image under runAsNonRoot, a bad
@@ -381,13 +389,22 @@ type SandboxStatus struct {
 }
 
 // SandboxHarnessStatus is one container's restarts and last end — the
-// primary container's, or the Sandbox Effector's — as the kubelet reports
-// them on the Pod (ADR-0063). The operator copies them; it reads no meaning
-// into them.
+// primary container's, the Sandbox Effector's, or the Docker daemon's — as
+// the kubelet reports them on the Pod (ADR-0063). The operator copies them;
+// it reads no meaning into them.
 type SandboxHarnessStatus struct {
 	// RestartCount is the container's restartCount on the Sandbox's Pod.
 	// +optional
 	RestartCount int32 `json:"restartCount"`
+
+	// UID is the uid of the container's first process, as the kubelet
+	// reports it (`user.linux.uid` of the container's status). The
+	// Orchestrator reads it for the primary container: a Sandbox with Docker
+	// access is refused when the Harness runs as the Docker daemon's uid, or
+	// when no uid is reported (ADR-0085). Absent where the kubelet reports
+	// none.
+	// +optional
+	UID *int64 `json:"uid,omitempty"`
 
 	// LastTerminated is how the container's previous run ended — the Pod's
 	// `lastState.terminated`. Absent while the container has never restarted.

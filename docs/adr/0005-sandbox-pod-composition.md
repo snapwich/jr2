@@ -255,12 +255,13 @@ jr2's code, and each process it starts in `/work` is confined from that Stand-in
 - jr2 does not gate readiness on the User Container and never restarts the pod for it; it lives and dies by the pod's
   own policy.
 - **Operator**: `runAsNonRoot` moves from the pod level to the jr2-owned containers — the Harness and the Sandbox
-  Effector; the hardened-by-default rule for sidecar specs exempts the `user` container and the `dockerd` container,
-  which jr2 composes privileged, because the daemon needs it (ADR-0085); the pod gains `fsGroup`
-  (`spec.workGroup ?? 2000`). **Orchestrator**: the attach script stamps the default ACL on each repo root _before_ the
-  clone that fills it — inheritance happens at creation, never retroactively. **Harness image**: vendors the static
-  `work-acl` into `/opt/jr2/bin` (ADR-0037's surface). **Harness**: sets `umask 002` at startup. `shareProcessNamespace`
-  stays off — ever — because the credential-visibility boundary depends on it.
+  Effector; the hardened-by-default rule for sidecar specs exempts the `user` container by its name, and keeps the
+  `securityContext` that a sidecar states as it is written, so the `dockerd` container keeps the privileged one that jr2
+  composes for it, because the daemon needs it (ADR-0085); the pod gains `fsGroup` (`spec.workGroup ?? 2000`).
+  **Orchestrator**: the attach script stamps the default ACL on each repo root _before_ the clone that fills it —
+  inheritance happens at creation, never retroactively. **Harness image**: vendors the static `work-acl` into
+  `/opt/jr2/bin` (ADR-0037's surface). **Harness**: sets `umask 002` at startup. `shareProcessNamespace` stays off —
+  ever — because the credential-visibility boundary depends on it.
 - The Harness container's `/work` writes being group-writable widens nothing: every process that could abuse group
   access already runs in the same trust domain, and the work group exists only inside this pod.
 - **Routable access is a follow-up, deliberately untaken**: a Sandbox has no Service and no address on the cluster's

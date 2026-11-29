@@ -6343,6 +6343,55 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              dockerd:
+                description: |-
+                  Dockerd is the same report for the sidecar named "dockerd", the Docker
+                  daemon of a Sandbox with Docker access (ADR-0085): its restarts and how
+                  it last ended. A daemon that cannot start says why in its termination
+                  message, its last log lines, so a provision fails on it before any Turn.
+                  Absent when the pod has no Docker daemon, or until the kubelet reports it.
+                properties:
+                  lastTerminated:
+                    description: |-
+                      LastTerminated is how the container's previous run ended — the Pod's
+                      `lastState.terminated`. Absent while the container has never restarted.
+                    properties:
+                      exitCode:
+                        description: ExitCode is the run's exit code (137 for a kernel
+                          kill).
+                        format: int32
+                        type: integer
+                      finishedAt:
+                        description: FinishedAt is when the run ended.
+                        format: date-time
+                        type: string
+                      message:
+                        description: |-
+                          Message is the kubelet's termination message. For the Harness container
+                          it is the run's last log lines (`FallbackToLogsOnError`, ADR-0063), so a
+                          Harness that dies before Ready is named in its own words.
+                        type: string
+                      reason:
+                        description: Reason is the kubelet's reason, e.g. `OOMKilled`,
+                          `Error`, `Completed`.
+                        type: string
+                    type: object
+                  restartCount:
+                    description: RestartCount is the container's restartCount on the
+                      Sandbox's Pod.
+                    format: int32
+                    type: integer
+                  uid:
+                    description: |-
+                      UID is the uid of the container's first process, as the kubelet
+                      reports it (`user.linux.uid` of the container's status). The
+                      Orchestrator reads it for the primary container: a Sandbox with Docker
+                      access is refused when the Harness runs as the Docker daemon's uid, or
+                      when no uid is reported (ADR-0085). Absent where the kubelet reports
+                      none.
+                    format: int64
+                    type: integer
+                type: object
               effector:
                 description: |-
                   Effector is the same report for the sidecar named "effector", the
@@ -6383,6 +6432,16 @@ spec:
                       Sandbox's Pod.
                     format: int32
                     type: integer
+                  uid:
+                    description: |-
+                      UID is the uid of the container's first process, as the kubelet
+                      reports it (`user.linux.uid` of the container's status). The
+                      Orchestrator reads it for the primary container: a Sandbox with Docker
+                      access is refused when the Harness runs as the Docker daemon's uid, or
+                      when no uid is reported (ADR-0085). Absent where the kubelet reports
+                      none.
+                    format: int64
+                    type: integer
                 type: object
               harness:
                 description: |-
@@ -6421,6 +6480,16 @@ spec:
                     description: RestartCount is the container's restartCount on the
                       Sandbox's Pod.
                     format: int32
+                    type: integer
+                  uid:
+                    description: |-
+                      UID is the uid of the container's first process, as the kubelet
+                      reports it (`user.linux.uid` of the container's status). The
+                      Orchestrator reads it for the primary container: a Sandbox with Docker
+                      access is refused when the Harness runs as the Docker daemon's uid, or
+                      when no uid is reported (ADR-0085). Absent where the kubelet reports
+                      none.
+                    format: int64
                     type: integer
                 type: object
               node:

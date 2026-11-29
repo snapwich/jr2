@@ -44,6 +44,10 @@ export type ImageRefs = {
    * `kitRegistry` when one is set. Every Harness pod runs one (it carries the Menu, ADR-0013), so
    * this is required: a map without it fails the provision rather than shipping a mute pod. */
   custodian: string;
+  /** The Docker daemon's Kit image, `jr2-dockerd` (ADR-0085): present when the converge that wrote the
+   * map saw a registered Machine with Docker access, and absent otherwise. A provision of a Workspace
+   * with Docker access fails on a map without it. */
+  dockerd?: string;
   /** Built Sandbox Images by their build context's CONTENT DIGEST (ADR-0049), plus the reserved
    * key `default` — the Instance's `images/default`, ADR-0037's middle leg. Empty when the
    * instance ships no context and scaffolded no default. */
@@ -143,7 +147,17 @@ export async function readImageRefs(path: string): Promise<ImageRefs> {
       bad(`\`sandboxUserContext.${name}\` is not an absolute folder (got ${JSON.stringify(value)})`);
     sandboxUserContext[name] = value as string;
   }
-  return { harness, custodian, sandbox, sandboxUser, sandboxUserContext };
+  const dockerd = map["dockerd"];
+  if (dockerd !== undefined && (typeof dockerd !== "string" || !dockerd))
+    bad(`\`dockerd\` is not a ref (got ${JSON.stringify(dockerd)})`);
+  return {
+    harness,
+    custodian,
+    ...(dockerd !== undefined ? { dockerd: dockerd as string } : {}),
+    sandbox,
+    sandboxUser,
+    sandboxUserContext,
+  };
 }
 
 /** An absolute path with no `.`, `..` or empty part and no `/` at its end, and not `/` itself: a

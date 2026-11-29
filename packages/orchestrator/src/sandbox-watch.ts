@@ -29,6 +29,8 @@ export type SandboxObject = KubeObject & {
     resources?: { limits?: { memory?: string; cpu?: string } };
     /** The pod's place on the Fence (ADR-0084): its slot's attachment, `jr2-fence-<i>`. */
     network?: { attachment?: string; nameserver?: string };
+    /** The pod's other containers (ADR-0001), by name: `user`, `effector`, `dockerd`. */
+    sidecars?: Array<{ name?: string }>;
   };
   status?: SandboxStatus;
 };
@@ -60,6 +62,10 @@ export type SandboxStatus = {
     /** `message` is the kubelet's termination message — the Harness's last log lines, by the
      * operator's `FallbackToLogsOnError` (ADR-0063). */
     lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string; message?: string };
+    /** The uid of the Harness container's first process, as the kubelet reports it in the pod's
+     * status (`user.linux.uid`). Absent where the kubelet reports none. A Workspace with Docker
+     * access is refused when it is the Docker daemon's uid, or absent (ADR-0085). */
+    uid?: number;
   };
   /** Every waiting container of the current pod, init containers first, in the kubelet's words
    * (ADR-0063) — the only evidence of a container that never starts. */
@@ -67,6 +73,12 @@ export type SandboxStatus = {
   /** The Sandbox Effector's restarts and last end (ADR-0068): `message` is its termination
    * message — why it could not serve, `landlock: unavailable on node <node> (...)` among them. */
   effector?: {
+    restartCount?: number;
+    lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string; message?: string };
+  };
+  /** The Docker daemon's restarts and last end (ADR-0085), in a pod with Docker access: `message`
+   * is its termination message, which falls back to its last log lines. */
+  dockerd?: {
     restartCount?: number;
     lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string; message?: string };
   };

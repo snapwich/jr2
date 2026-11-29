@@ -86,6 +86,44 @@ func TestHarnessStatus(t *testing.T) {
 	}
 }
 
+// TestContainerUIDAndDockerd: the uid of a container's first process is the
+// kubelet's word (`user.linux.uid`), copied, and absent where the kubelet
+// gives none, never a guess (ADR-0085). The Docker daemon's container is
+// reported under its own name, beside the Harness's.
+func TestContainerUIDAndDockerd(t *testing.T) {
+	user := func(uid int64) *corev1.ContainerUser {
+		return &corev1.ContainerUser{Linux: &corev1.LinuxContainerUser{UID: uid, GID: uid}}
+	}
+	pod := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+		{Name: "harness", User: user(1000)},
+		{Name: "dockerd", RestartCount: 1, User: user(0), LastTerminationState: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 1, Message: "failed to start daemon\n"},
+		}},
+		{Name: "effector"},
+	}}}
+	if got := containerStatus(pod, harnessContainerName); got == nil || got.UID == nil || *got.UID != 1000 {
+		t.Fatalf("the Harness's uid = %+v, want 1000", got)
+	}
+	got := containerStatus(pod, dockerdContainerName)
+	want := &corev1alpha1.SandboxHarnessStatus{
+		RestartCount:   1,
+		UID:            ptrInt64(0),
+		LastTerminated: &corev1alpha1.SandboxTermination{Reason: "Error", ExitCode: 1, Message: "failed to start daemon\n"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("dockerd = %+v, want %+v", got, want)
+	}
+	if e := containerStatus(pod, effectorContainerName); e == nil || e.UID != nil {
+		t.Fatalf("a container with no reported user has no uid, got %+v", e)
+	}
+	none := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "harness"}}}}
+	if d := containerStatus(none, dockerdContainerName); d != nil {
+		t.Fatalf("a pod with no Docker daemon reports none, got %+v", d)
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }
+
 // TestContainerWaiting: every container of the Pod that is waiting, init
 // containers first, in the kubelet's words (ADR-0063). A container that never
 // starts — a root image under runAsNonRoot, a bad image name, a pull that

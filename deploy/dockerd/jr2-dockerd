@@ -1,0 +1,57 @@
+#!/bin/sh
+# The start of the container `dockerd` of a Sandbox with rootless Docker access (ADR-0085).
+#
+# It runs as root, privileged in the guest of the Sandbox's VM. It makes the device `/dev/net/tun`,
+# which the rootless network (slirp4netns) needs, and adds the daemon's user: uid 2375, which no
+# seat of jr2 uses, with the pod's work group (the group of `/work`) as its primary group, so that a
+# file that a container of the daemon writes on `/work` is the work group's and the Harness can
+# change it. Then it starts Docker's own rootless start script as that user. The daemon listens on
+# the pod's loopback alone, `127.0.0.1:2375`, with no TLS, and has its own process namespace.
+#
+# Docker's data is on `/var/lib/jr2-docker`, an emptyDir of this container alone, which is a block
+# device of the guest. A line says when the daemon first answers, from the container's start.
+set -eu
+
+uid=2375
+data=/var/lib/jr2-docker
+start=$(date +%s)
+log() { echo "jr2-dockerd: $*"; }
+
+group=$(stat -c %g /work)
+log "start: uid $uid, work group $group, kernel $(uname -r)"
+
+mkdir -p /dev/net
+[ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
+chmod 0666 /dev/net/tun
+
+# The daemon's user, once for the life of the container's file system. Its subordinate range maps
+# root and the other uids of the daemon's containers.
+if ! grep -q '^jr2d:' /etc/passwd; then
+  grep -q "^[^:]*:[^:]*:$group:" /etc/group || echo "jr2work:x:$group:" >>/etc/group
+  echo "jr2d:x:$uid:$group:jr2 Docker daemon:$data:/bin/sh" >>/etc/passwd
+  echo "jr2d:100000:65536" >>/etc/subuid
+  echo "jr2d:100000:65536" >>/etc/subgid
+fi
+
+mkdir -p "$data/.local/share/docker" "$data/.config/docker" "/run/user/$uid"
+chown "$uid:$group" "$data" "$data/.local" "$data/.local/share" "$data/.local/share/docker" "$data/.config" \
+  "$data/.config/docker"
+mountpoint -q "/run/user/$uid" || mount -t tmpfs -o "mode=0700,uid=$uid,gid=$group" tmpfs "/run/user/$uid"
+
+# Say when the daemon first answers: the time a Workspace waits for Docker.
+(
+  i=0
+  while [ "$i" -lt 1200 ]; do
+    if docker --host tcp://127.0.0.1:2375 version >/dev/null 2>&1; then
+      log "the daemon answers on 127.0.0.1:2375, $(($(date +%s) - start)) s after the start"
+      exit 0
+    fi
+    i=$((i + 1))
+    sleep 0.25
+  done
+  log "the daemon did not answer in 300 s"
+) &
+
+exec su jr2d -s /bin/sh -c "export HOME=$data XDG_RUNTIME_DIR=/run/user/$uid PATH=$PATH \
+DOCKERD_ROOTLESS_ROOTLESSKIT_FLAGS='--pidns -p 127.0.0.1:2375:2375/tcp'; \
+exec dockerd-entrypoint.sh dockerd --host=unix:///run/user/$uid/docker.sock --host=tcp://127.0.0.1:2375 --tls=false"
