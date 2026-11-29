@@ -577,7 +577,10 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
   nodes agree far closer than that.
 - **A step back of a clock is the same disagreement.** A request carries only a wall time, and the start is compared on
   the wall clock. When a replica's clock steps back right after its start (a host's clock sync; a WSL2 host steps it
-  back about 1.6 s every 30.7 s), a request signed in the step's length after the start can read as signed before it,
-  and is refused: the answer lost above, never a start taken. The reverse is the guard's limit: a start signed by a
-  clock that reads later than the replica's start, by more than the time between the signing and that start, reads as
-  signed after it. The guard holds as far as the clocks agree.
+  back by 1.6 s to 2.9 s about every 30 s), a request signed in the step's length after the start can read as signed
+  before it, and is refused: the answer lost above, never a start taken. The reverse is the guard's limit: a start
+  signed by a clock that reads later than the replica's start, by more than the time between the signing and that start,
+  reads as signed after it. The guard holds as far as the clocks agree. On a WSL2 host, the `@kind` tier meets the first
+  case: a scenario that calls the Instance Effector in the first second after `jr2 up` gets the refusal, and fails.
+  Three of four runs of the whole tier had one such failure (2026-11-29; the Effector's own clock read 0.36 s before its
+  start at the refusal).
