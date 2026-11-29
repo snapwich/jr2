@@ -313,7 +313,8 @@ export class Conversation {
   }
 
   /**
-   * The Harness's guard killed the Agent's processes at the memory limit (ADR-0061, layer 4). Put
+   * The Harness's guard killed the Agent's processes at the memory limit (ADR-0061, layer 4), or
+   * counted a kernel kill of `processes` of them that it did not act on first. Put
    * on the stream only while a Submission runs and is not yet settled: the Orchestrator reads a
    * stream from an Admission's offset while it waits on that Submission, so that wait is the one
    * reader that can see it, and the notice it keeps names THIS conversation's Agent as the one whose
@@ -323,15 +324,16 @@ export class Conversation {
    * whether it was put on the stream. A Submission whose run ended and waits for its sweep runs
    * nothing, so a kill then is not its Turn's.
    */
-  reportMemoryLimit(kill: { id: string; peak: string; limit: string }): boolean {
+  reportMemoryLimit(kill: { id: string; peak?: string; limit: string; processes?: number }): boolean {
     if (!this.active || this.active.record.settled || this.active.waiting !== undefined) return false;
     this.append({
       type: "memory-limit",
       conversationId: this.instanceId,
       position: this.nextPosition(),
       id: kill.id,
-      peak: kill.peak,
+      ...(kill.peak === undefined ? {} : { peak: kill.peak }),
       limit: kill.limit,
+      ...(kill.processes === undefined ? {} : { processes: kill.processes }),
     });
     return true;
   }

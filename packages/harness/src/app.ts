@@ -162,11 +162,14 @@ export type HarnessAppDeps = {
   /** The execs a `command` Effect runs as (ADR-0067) — one `Execs` per process in production.
    * Omitted, `/exec/*` answers 501: this Harness runs no command. */
   execs?: Execs;
-  /** Hear the memory guard's kills (ADR-0061, layer 4) — `MemoryGuard.onKill` in production. Each
+  /** Hear the memory guard's kills (ADR-0061, layer 4) — `MemoryGuard.onKill` in production: its
+   * own, with a `peak`, and the kernel's that it counted, with `processes`. Each
    * lands on the stream of every conversation whose Submission is running, where the Orchestrator
    * reads it and keeps a workspace notice (ADR-0062). Every kill is also kept for
    * `GET /memory-kills`, under the same id. Omitted, no kill is reported. */
-  memoryKills?: (listener: (kill: { seq?: number; peak: string; limit: string }) => void) => () => void;
+  memoryKills?: (
+    listener: (kill: { seq?: number; peak?: string; limit: string; processes?: number }) => void,
+  ) => () => void;
   /** Hear when a `bash` call returned a kill's verdict to its model — `MemoryGuard.onTold` in
    * production: the conversation goes into that kill's `told` (ADR-0062). */
   memoryTold?: (teller: (seq: number, owner: LiveConversation) => void) => () => void;
@@ -311,10 +314,17 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
       idOfSeq.set(kill.seq, id);
       for (const seq of idOfSeq.keys()) if (idOfSeq.size > KEPT_KILLS) idOfSeq.delete(seq);
     }
+    // A kill of the guard has its peak; a kernel kill that the guard counted has its count of
+    // processes instead.
+    const what = {
+      ...(kill.peak === undefined ? {} : { peak: kill.peak }),
+      limit: kill.limit,
+      ...(kill.processes === undefined ? {} : { processes: kill.processes }),
+    };
     // Kept first: a reader that sees the event on a stream can then always find it in the list.
-    kills?.keep({ id, at: at.toISOString(), peak: kill.peak, limit: kill.limit, told: [] });
+    kills?.keep({ id, at: at.toISOString(), ...what, told: [] });
     for (const conversation of conversations.values()) {
-      conversation.reportMemoryLimit({ id, peak: kill.peak, limit: kill.limit });
+      conversation.reportMemoryLimit({ id, ...what });
     }
   });
   deps.memoryTold?.((seq, owner) => {

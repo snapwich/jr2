@@ -201,7 +201,40 @@ Then(
   },
 );
 
-// ---- a kernel memory kill in the guest (ADR-0061 layer 5, ADR-0085) ----------------------------------------------
+// ---- what the Harness keeps of a memory kill (ADR-0061, ADR-0062) --------------------------------------------------
+
+/** The kills that the Sandbox's Harness keeps for `GET /memory-kills`: its file beside the conversations, as the
+ * Orchestrator reads it through that route. */
+async function keptKills(world: E2EWorld, pod: string): Promise<Array<Record<string, unknown>>> {
+  const out = await inContainer(
+    world,
+    pod,
+    "harness",
+    'cat "$JR2_CONVERSATIONS_DIR/memory-kills.jsonl" 2>/dev/null; true',
+  );
+  return out
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** How long a kernel kill waits for a kill of the guard before the guard reports it alone (`FOLD_MS` of
+ * `packages/harness/src/memory-guard.ts`), with room for the poll. */
+const FOLD_WAIT_MS = 3_000;
+
+Then("the Harness keeps one kill, the guard's, with its peak", { timeout: 60_000 }, async function (this: E2EWorld) {
+  const pod = await sandboxPodOf(this);
+  // Past the time in which a kernel kill of the same spike is folded into the guard's: one spike, one report.
+  await new Promise((resolve) => setTimeout(resolve, FOLD_WAIT_MS));
+  const kills = await keptKills(this, pod);
+  console.log(`kept kills: ${JSON.stringify(kills)}`);
+  assert.equal(kills.length, 1, `the guard's kill is kept once: ${JSON.stringify(kills)}`);
+  assert.match(String(kills[0]!.peak), /^\d+(\.\d+)?(Mi|Gi)$/, "a kill of the guard has its peak");
+  assert.equal(kills[0]!.limit, "2Gi");
+  assert.equal(kills[0]!.processes, undefined, "a kill of the guard is no kernel kill");
+});
+
+// ---- a kernel memory kill in the guest (ADR-0061, ADR-0085) --------------------------------------------------------
 
 type ContainerStatus = { name: string; restartCount: number; lastState?: { terminated?: unknown } };
 
@@ -264,8 +297,8 @@ Then(
     const harness = pod.status.containerStatuses?.find((c) => c.name === "harness");
     assert.equal(harness?.restartCount, 0, `the Harness container did not restart: ${JSON.stringify(harness)}`);
     assert.equal(harness?.lastState?.terminated, undefined, "the Harness container has no last end");
-    // What the Orchestrator reads: the Sandbox publishes no last end of the Harness, so no `memory limit` fault and no
-    // notice comes from this kill (ADR-0061 layer 5 reads a last end `OOMKilled`).
+    // The Sandbox publishes no last end of the Harness, so no `memory limit` fault comes from this kill (layer 5 reads a
+    // last end `OOMKilled`): the Harness lives to report it itself (below).
     const sb = JSON.parse(await kubectl(this, ["get", "sandbox", "-l", `jr2.dev/run=${this.runId}`, "-o", "json"])) as {
       items: Array<{ status?: { harness?: { lastTerminated?: unknown } } }>;
     };
@@ -276,5 +309,51 @@ Then(
         `${this.oomKillBefore} -> ${after.oomKill}, oom_group_kill ${after.oomGroupKill}, memory.oom.group ` +
         `${after.oomGroup}; Harness restartCount ${harness?.restartCount}; Sandbox lastTerminated none`,
     );
+  },
+);
+
+Then(
+  "the Harness keeps one kill, the kernel's, of one process",
+  { timeout: 60_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const pod = await sandboxPodOf(this);
+    // The guard counts the kernel's kill and reports it once no kill of its own came within FOLD_MS. Silence fails here.
+    let kills: Array<Record<string, unknown>> = [];
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
+      kills = await keptKills(this, pod);
+      if (kills.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    console.log(`kept kills: ${JSON.stringify(kills)}`);
+    assert.equal(kills.length, 1, `the Harness keeps the kernel's kill, once: ${JSON.stringify(kills)}`);
+    const [kill] = kills;
+    assert.equal(kill!.processes, 1, "the kernel killed one process");
+    assert.equal(kill!.limit, "2Gi", "the limit is the Harness container's");
+    assert.equal(kill!.peak, undefined, "the guard read no peak: it did not act");
+    assert.deepEqual(kill!.told, [], "no bash call told it: the guard cannot say whose process it was");
+  },
+);
+
+/** The notice of a kernel kill of one process during the coder's Turn (`packages/harness/src/briefing.ts`). */
+const KERNEL_KILL_NOTICE =
+  "Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn. " +
+  "jr2 cannot say which process it was. No other process was killed, and /dev/shm was not cleared.";
+
+Then(
+  "the Agent was told in its Turn that the kernel killed one process",
+  { timeout: 120_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+    // The open Turn hears a Workspace notice at its next step boundary (ADR-0062): a request to the model after the kill.
+    const quoted = JSON.stringify(KERNEL_KILL_NOTICE).slice(1, -1);
+    for (const deadline = Date.now() + 90_000; Date.now() < deadline; ) {
+      const told = this.provider.calls.filter((c) => c.raw.includes(quoted));
+      if (told.length > 0) {
+        console.log(`notice: ${told.length} request(s) to the model held: ${KERNEL_KILL_NOTICE}`);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+    assert.fail(`no request to the model held the notice of the kernel kill: ${KERNEL_KILL_NOTICE}`);
   },
 );

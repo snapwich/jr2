@@ -193,14 +193,19 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
     Each member hears the notice once. The notice retires when every member has heard it. A conversation that starts
     after the kill does not hear it, except the retry of (2). So a Pool of coders in one Workspace
     ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)) all hear a kill that cut their work.
-    Only a kill read on a stream while its wait is live names the Turn whose Submission ran. Both forms end with the
-    whole Sandbox, because every process in it died, a shared Workspace's too, and in the past tense, because the Agent
-    may hear it after processes started again. A kill read from the pod's list names no Turn and says nothing of when or
-    whose: "the Sandbox's processes were killed at its memory limit (peak X of Y); /dev/shm was cleared. Anything that
-    was running in the Sandbox at that time is gone." The list cannot say whose Turn a kill ended: the kill may land
-    after a state exits, or end an attach, a sync or a command. A kernel kill read from the Sandbox's last end (below)
-    says the same, with the limit and no peak: "the Sandbox's processes were killed at its memory limit of Y; …". A
-    Menu-only Agent outside a Workspace receives conversation notices only.
+    Only a kill read on a stream while its wait is live names the Turn whose Submission ran. The forms of a kill that
+    ended every process end with the whole Sandbox, because every process in it died, a shared Workspace's too, and in
+    the past tense, because the Agent may hear it after processes started again. A kill read from the pod's list names
+    no Turn and says nothing of when or whose: "the Sandbox's processes were killed at its memory limit (peak X of Y);
+    /dev/shm was cleared. Anything that was running in the Sandbox at that time is gone." The list cannot say whose Turn
+    a kill ended: the kill may land after a state exits, or end an attach, a sync or a command. A kernel kill read from
+    the Sandbox's last end (below) says the same, with the limit and no peak: "the Sandbox's processes were killed at
+    its memory limit of Y; …". A kernel kill that the guard counted in a Kata guest
+    ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)) ended some processes alone, so its
+    notice gives the count and the limit, no peak, and what jr2 cannot name: "the kernel killed one process in the
+    Sandbox at its memory limit of Y during `coder`'s Turn. jr2 cannot say which process it was. No other process was
+    killed, and /dev/shm was not cleared." Read from the pod's list, it names no Turn. A Menu-only Agent outside a
+    Workspace receives conversation notices only.
 
   - A notice never replaces a fault. The Machine still receives `agent.fault` and decides (ADR-0016); the notice makes
     sure the next Agent is not working blind.
@@ -216,7 +221,8 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   that has not listed yet says nothing, and the next admission reads again: the last end stays until the container ends
   again. A nudge and a wake take no kernel kill; it stays for the next Turn. The re-admission after a cut takes it, as
   it takes every notice in scope that is not a guard kill. The Harness reports a guard kill (ADR-0061) on two paths,
-  under one id that the Harness gives the kill:
+  under one id that the Harness gives the kill. A kernel kill that the guard counted is reported as a guard kill: the
+  same two paths, the same source and the same rules below, with no `told`, because no `bash` call answered it:
   - **On a stream.** While a Submission runs, the kill is an event on that conversation's updates stream. The Agent
     actor reads a stream while it waits on the Submission. It stops when the Agent's state exits, before its abort
     reaches the Harness. So a stream does not always reach a reader: a kill in that window is on a stream that no one
@@ -243,7 +249,9 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   Both paths raise the notice with the same source, the Workspace and the kill's id. The ledger keeps every source it
   raised (`seen`) in the run's persisted state. So a kill read on both paths, or on two streams, is one notice. Each
   read of the list raises one notice at most: the newest kill's, unless it is raised already. The read marks the older
-  kills in it seen, and they give no notice, so a burst of kills in one read tells the Agent one thing. Kills read on a
+  kills in it seen, and they give no notice, so a burst of kills in one read tells the Agent one thing. One exception:
+  when the newest kill is a kernel kill that the guard counted, which ended some processes alone, the read also raises
+  the newest kill that ended every process, first, so that the Agent does not hear less than happened. Kills read on a
   stream are not folded: each one with different sizes gives its own notice. Two notices with the same words keep two
   entries in the ledger, and an admission that takes both says them once. The run is saved when a raise changes the
   ledger, and only then. A read removes nothing, so a crash between the read and the save that keeps it loses no kill. A
@@ -252,12 +260,14 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   (ADR-0021). The list keeps the newest 16 kills, each with at most 32 conversations in `told`, and the Orchestrator
   reads at most 256 KiB of it. The two sides hold the same bounds: an `id` and an `at` of at most 64, an `agent` and an
   `instanceId` of at most 128, and an `at` that parses as a time. A kill outside them is dropped, and a `told` entry
-  outside them is left out. The Harness counts the bytes of the JSON text, and the Orchestrator counts characters, which
-  are never more, so the Harness keeps no kill that the Orchestrator drops. The Harness reads at most the last 256 KiB
-  of the file. With these bounds the largest list is 149,259 bytes. When more come between two admissions, the oldest is
-  lost, and a newer kill tells the same thing. When more than 16 come in one Turn, the Turn's mark leaves the list too,
-  and every kill in the list then counts as after the mark; a nudge or a wake of that Turn may then carry a kill from
-  before it. The Instance Harness keeps no kill, because it holds no Workspace.
+  outside them is left out. A kernel kill's count is a whole number from 1 to 999, and it has no peak; a count outside
+  that, or a peak beside a count, is left out and logged, as a size is. The Harness counts the bytes of the JSON text,
+  and the Orchestrator counts characters, which are never more, so the Harness keeps no kill that the Orchestrator
+  drops. The Harness reads at most the last 256 KiB of the file. With these bounds the largest list is 149,259 bytes.
+  When more come between two admissions, the oldest is lost, and a newer kill tells the same thing. When more than 16
+  come in one Turn, the Turn's mark leaves the list too, and every kill in the list then counts as after the mark; a
+  nudge or a wake of that Turn may then carry a kill from before it. The Instance Harness keeps no kill, because it
+  holds no Workspace.
 
   A notice counts as delivered when its admission is ledgered, so a restart before that point delivers it again and a
   restart after it does not. A notice at a step boundary has no admission. The surface read of the open Turn reserves it

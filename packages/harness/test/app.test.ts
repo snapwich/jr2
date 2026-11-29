@@ -460,7 +460,7 @@ test("a pick's answer rides the admit body as a notice — the cut call's, and a
 });
 
 /** A Harness over `root` whose guard the test fires by hand. */
-type Fired = { seq?: number; peak: string; limit: string };
+type Fired = { seq?: number; peak?: string; limit: string; processes?: number };
 type Owner = { agent: string; instanceId: string };
 
 function guarded(root?: string) {
@@ -536,6 +536,21 @@ test("a guard kill while no Submission runs is kept for GET /memory-kills, told 
   assert.ok(kept!.id.length > 0 && !Number.isNaN(Date.parse(kept!.at)));
   // A read changes nothing: the Orchestrator keeps the ids it has raised.
   assert.deepEqual(await kills(app), [kept]);
+});
+
+test("a kernel kill that the guard counted lands on the running streams and in the pod's list with its count and no peak (ADR-0061/0062)", async () => {
+  const { app, runs, kill } = guarded();
+  await admit(app, "/agents/coder/i1");
+  kill({ seq: 1, limit: "2Gi", processes: 1 });
+  const [onCoder, ...others] = await memoryEvents(app, "/agents/coder/i1");
+  assert.deepEqual(others, []);
+  assert.equal(onCoder!.processes, 1);
+  assert.equal(onCoder!.limit, "2Gi");
+  assert.equal("peak" in onCoder!, false, "the guard read no peak");
+  const [kept] = await kills(app);
+  assert.equal(kept!.id, onCoder!.id);
+  assert.deepEqual({ ...kept!, id: "", at: "" }, { id: "", at: "", limit: "2Gi", processes: 1, told: [] });
+  runs[0]!.resolve();
 });
 
 test("a guard kill outlives a Harness restart on the same volume (ADR-0031, ADR-0062)", async () => {

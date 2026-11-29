@@ -570,8 +570,8 @@ const noticed: Driver = async (world, input) => {
   // A kernel OOM kills the whole Harness container, and the container restarts
   // (`packages/harness/src/memory-guard.ts`). That kill is the kernel's, not the guard's. The
   // kubelet counts the restart 1–3 s after the kill, so the count is read now (a fast path), and
-  // again after the guard's list is read. The guard's list is the backstop: a kernel kill leaves no
-  // new guard record, so a rise that does not show yet makes the trial the "no new kill" void. It
+  // again after the guard's list is read. The guard's list is the backstop: a kernel kill of the
+  // container leaves no new record, so a rise that does not show yet makes the trial the "no new kill" void. It
   // is a void either way, never a miss.
   const kernel = async () => (await harnessRestartCount(world, pod)) > restartsBefore;
   const kernelKill = () => voided(`the kernel killed the container, not the guard (the hog exited ${hogged.code})`);

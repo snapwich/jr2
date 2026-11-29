@@ -390,18 +390,24 @@ export type AgentAdmitOptions = {
   kept?: boolean;
 };
 
-/** A memory kill by the Harness's own guard (ADR-0061, layer 4), as the Orchestrator reads it on
+/** A memory kill by the Harness's own guard (ADR-0061, layer 4), or a kernel kill that the guard
+ * counted (`processes`), as the Orchestrator reads it on
  * an updates stream — the twin of {@link ListedKill}, which it reads in the pod's list:
  * the guard's `peak` and `limit` — absent when what the stream said was not a size — and the
  * kill's `id`, the same on every stream that carries it and in the pod's list
  * (`AgentRunPort.memoryKills`), so every witness of one kill is one notice. `legacy`: an older
  * Harness's event, which has no id; `id` is then the source the Orchestrator raised such an event
  * with before, its place on the stream, so a replayed read is still the same kill. */
-export type StreamedKill = { id: string; legacy?: true; peak?: string; limit?: string };
+export type StreamedKill = { id: string; legacy?: true; peak?: string; limit?: string; processes?: number };
 
 /** A kill read from the pod's list, as the port answers it: the wire's, but `peak` and `limit` are
- * absent when the list's were not sizes — the kill is kept, and worded with no sizes (ADR-0062). */
-export type ListedKill = Omit<PodMemoryKill, "peak" | "limit"> & { peak?: string; limit?: string };
+ * absent when the list's were not sizes, and `processes` when it was not a count — the kill is
+ * kept, and worded with less (ADR-0062). */
+export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes"> & {
+  peak?: string;
+  limit?: string;
+  processes?: number;
+};
 
 /** The source a guard kill's notice is raised with: the Workspace and the kill's id. Both paths use
  * it — the stream and the pod's list — so the ledger's `seen` makes them one notice. */
@@ -887,11 +893,23 @@ export function agentActorWith(
     const conversationIid = (): string | undefined => (input.continuation ? instanceId : undefined);
     // No `agent`: the notice names no Turn — what the pod's list says (below).
     // No `limit`: the sizes read were not sizes, and the notice says none.
-    const memoryLimit = ({ limit, peak, agent }: { limit?: string; peak?: string; agent?: string }): Notice => ({
+    // `processes`: a kernel kill that the guard counted, which ended those processes alone.
+    const memoryLimit = ({
+      limit,
+      peak,
+      agent,
+      processes,
+    }: {
+      limit?: string;
+      peak?: string;
+      agent?: string;
+      processes?: number;
+    }): Notice => ({
       kind: "memory-limit",
       scope: "workspace",
       ...(agent === undefined ? {} : { agent }),
       ...(limit === undefined ? {} : { limit, ...(peak === undefined ? {} : { peak }) }),
+      ...(processes === undefined ? {} : { processes }),
     });
     // The Harness's guard killed this Workspace's processes while this Turn's Submission ran
     // (ADR-0061, layer 4), read on its stream while the wait is live — so the notice can name this
@@ -902,7 +920,7 @@ export function agentActorWith(
     const onMemoryLimit = (kill: StreamedKill): void => {
       if (stopped || noticeWorkspace === undefined) return;
       binding.raiseNotice?.(
-        memoryLimit({ limit: kill.limit, peak: kill.peak, agent: input.agentName }),
+        memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes, agent: input.agentName }),
         noticeWorkspace,
         kill.legacy ? kill.id : guardSource(noticeWorkspace, kill.id),
         [],
@@ -916,9 +934,10 @@ export function agentActorWith(
     // taken, and this admission carries what it finds. Keyed as on the stream: the ledger's `seen`,
     // persisted with the run, makes a kill read on both paths, or read again after a restart of
     // either side, one notice. The notice names no Turn: the list cannot say whose Turn a kill
-    // ended. One read raises at most one notice, the newest kill's; the older kills in it are only
-    // marked seen, so they never give a notice. A read that fails or times out is none: the list
-    // keeps the kill, and the next admission reads again.
+    // ended. One read raises the newest kill's notice, and the older kills in it are only marked
+    // seen, so they never give a notice — except, when the newest is a kernel kill that the guard
+    // counted (ADR-0061), the newest kill that ended every process. A read that fails or times out
+    // is none: the list keeps the kill, and the next admission reads again.
     //
     // The Turn's first read sets its `killMark`, the newest kill it saw, ledgered with every
     // admission of the Turn. Answers the sources a nudge or a wake of THIS conversation may carry:
@@ -976,13 +995,21 @@ export function agentActorWith(
       if (first) killMark = kills.at(-1)?.id ?? NO_KILLS;
       const newest = kills.at(-1);
       if (newest === undefined) return none;
-      binding.raiseNotice?.(
-        memoryLimit({ limit: newest.limit, peak: newest.peak }),
-        noticeWorkspace,
-        guardSource(noticeWorkspace, newest.id),
-        kills.slice(0, -1).map((kill) => guardSource(noticeWorkspace, kill.id)),
-        { at: newest.at, told: newest.told.map((t) => t.instanceId) },
-      );
+      // The newest kill tells what an older one told, with one exception: a kernel kill that the
+      // guard counted ended some processes alone, so when it is the newest, the newest kill that
+      // ended every process is raised too, first. The others are only marked seen.
+      const all =
+        newest.processes === undefined ? undefined : [...kills].reverse().find((kill) => kill.processes === undefined);
+      const raised = all === undefined ? [newest] : [all, newest];
+      for (const kill of raised) {
+        binding.raiseNotice?.(
+          memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes }),
+          noticeWorkspace,
+          guardSource(noticeWorkspace, kill.id),
+          kills.filter((k) => !raised.includes(k)).map((k) => guardSource(noticeWorkspace, k.id)),
+          { at: kill.at, told: kill.told.map((t) => t.instanceId) },
+        );
+      }
       applyTold(kills);
       const toldHere = (kill: ListedKill): boolean =>
         kill.told.some((t) => t.agent === input.agentName && t.instanceId === currentIid);

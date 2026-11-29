@@ -131,9 +131,18 @@ Each conversation that was in the Workspace at the kill gets a notice of it one 
 Agent whose Turn the kill cut. When you see either text again and again, state a larger Size.
 
 When the Sandbox runs on a kernel of its own, the kernel stops one process of the Agent, not the container. The Turn
-does not fault, and jr2 gives no notice. The Agent's `bash` call reads only what its shell says of that process: a line
-with `Killed`, and the exit code 137 (`Command exited with code 137` when it was the last command of the call). A
-process that no `bash` call waits for, such as a dev server, stops and no one is told.
+does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and the exit
+code 137 (`Command exited with code 137` when it was the last command of the call). The Harness counts the stops of the
+kernel, and jr2 tells each one as it tells a stop by the Harness: a Turn that is open hears it before a later model
+request, and each other conversation that was in the Workspace hears it at its next Turn. The notice gives the number of
+processes and the limit, because only those processes stopped:
+
+```text
+Notice: the kernel killed one process in the Sandbox at its memory limit of <limit> during `<agent>`'s Turn. jr2 cannot say which process it was. No other process was killed, and /dev/shm was not cleared.
+```
+
+jr2 cannot say which process stopped, and it counts only the processes of the `harness` container: a process of a
+[User Container](../reference/glossary.md#user-container) that the kernel stops is not told.
 
 ## Rules
 

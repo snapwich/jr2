@@ -12,6 +12,7 @@ import {
   agentPids,
   cgroupReader,
   clearShm,
+  FOLD_MS,
   formatBytes,
   MEMORY_LIMIT_KILLED,
   MemoryGuard,
@@ -240,4 +241,134 @@ test("a usage that is no number never fires the guard (ADR-0061)", () => {
   guard.check();
   assert.deepEqual(effects, []);
   assert.deepEqual(kills, []);
+});
+
+// ---- the kernel's count of its memory kills (ADR-0061: a kernel kill that the guard missed) ----
+
+/** A guard over a scripted cgroup and a scripted clock: `usage` and `count` are read in order (the
+ * last value repeats), and `at` moves the clock. */
+function kernelRig(usage: number[], count: Array<number | undefined>) {
+  const effects: string[] = [];
+  let u = 0;
+  let c = 0;
+  let now = 1_000_000;
+  const guard = new MemoryGuard(
+    {
+      limit: () => 2 * Gi,
+      usage: () => usage[Math.min(u++, usage.length - 1)],
+      kernelKills: () => count[Math.min(c++, count.length - 1)],
+    },
+    {
+      killAgentProcesses: () => (effects.push("kill"), 1),
+      clearShm: () => void effects.push("clear-shm"),
+      log: (line) => void effects.push(`log: ${line}`),
+    },
+    () => now,
+  );
+  const kills: unknown[] = [];
+  guard.onKill((kill) => kills.push(kill));
+  return { guard, effects, kills, at: (ms: number) => void (now += ms) };
+}
+
+test("a kernel kill that the guard missed is reported once, with the count of processes and no peak (ADR-0061)", () => {
+  // The guard never reads usage near the limit (page tables it does not read); the kernel's count
+  // goes from 0 to 1.
+  const { guard, kills, effects, at } = kernelRig([100 * Mi], [0, 1]);
+  const watch = guard.watch({ agent: "coder", instanceId: "run/body/coder" });
+  guard.check(); // the base: 0
+  at(15);
+  guard.check(); // the rise: held for a kill of the guard
+  assert.deepEqual(kills, [], "a rise waits FOLD_MS for a kill of the guard");
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 1 }]);
+  assert.ok(!effects.includes("kill"), "the guard killed nothing: the kernel did");
+  assert.match(effects.at(-1)!, /^log: jr2 harness: the kernel killed one process of this container for memory/);
+  at(FOLD_MS);
+  guard.check();
+  assert.equal(kills.length, 1, "one rise, one report");
+  watch.end();
+  assert.equal(watch.verdict(), undefined, "no bash call gets a verdict: the guard cannot say whose process died");
+});
+
+test("the first read of the kernel's count is the base: a kill before the guard started is not reported", () => {
+  const { guard, kills, at } = kernelRig([100 * Mi], [3]);
+  guard.check();
+  at(2 * FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, []);
+});
+
+test("rises before the report add up, and a count that cannot be read keeps what was seen", () => {
+  const { guard, kills, at } = kernelRig([100 * Mi], [0, 1, undefined, 3]);
+  guard.check();
+  at(15);
+  guard.check(); // +1
+  at(15);
+  guard.check(); // unreadable: the rise stays
+  at(15);
+  guard.check(); // +2
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, limit: "2Gi", processes: 3 }]);
+});
+
+test("a kernel kill just after a kill of the guard is the same spike: one report, the guard's (ADR-0061)", () => {
+  // The guard fires at the second poll; the kernel's count rises on the third.
+  const { guard, kills, at } = kernelRig([100 * Mi, Math.floor(1.9 * Gi), 100 * Mi], [0, 0, 1]);
+  guard.check();
+  at(15);
+  guard.check();
+  at(15);
+  guard.check();
+  at(2 * FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, peak: "1.9Gi", limit: "2Gi" }], "the guard's kill, and no second report");
+});
+
+test("a kernel kill just before a kill of the guard is the same spike: one report, the guard's (ADR-0061)", () => {
+  // The kernel's count rises at the second poll; the guard fires at the third.
+  const { guard, kills, at } = kernelRig([100 * Mi, 100 * Mi, Math.floor(1.9 * Gi), 100 * Mi], [0, 1]);
+  guard.check();
+  at(15);
+  guard.check();
+  at(15);
+  guard.check();
+  at(2 * FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, peak: "1.9Gi", limit: "2Gi" }]);
+});
+
+test("a kernel kill well after a kill of the guard is a kill of its own", () => {
+  const { guard, kills, at } = kernelRig([Math.floor(1.9 * Gi), 100 * Mi], [0, 0, 1]);
+  guard.check(); // the guard fires; the base is 0
+  at(2 * FOLD_MS);
+  guard.check();
+  at(15);
+  guard.check(); // the rise
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [
+    { seq: 1, peak: "1.9Gi", limit: "2Gi" },
+    { seq: 2, limit: "2Gi", processes: 1 },
+  ]);
+});
+
+test("a kernel count that goes down is a new base, not a kill", () => {
+  const { guard, kills, at } = kernelRig([100 * Mi], [5, 0, 0]);
+  guard.check();
+  at(15);
+  guard.check();
+  at(2 * FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, []);
+});
+
+test("the cgroup reader takes oom_kill from memory.events", async () => {
+  const root = await mkdtemp(join(tmpdir(), "jr2-cgroup-"));
+  await writeFile(join(root, "memory.events"), "low 0\nhigh 0\nmax 12\noom 2\noom_kill 1\noom_group_kill 0\n");
+  assert.equal(cgroupReader(root).kernelKills?.(), 1);
+  await writeFile(join(root, "memory.events"), "low 0\noom 0\n");
+  assert.equal(cgroupReader(root).kernelKills?.(), undefined, "no oom_kill line, no count");
+  assert.equal(cgroupReader(join(root, "absent")).kernelKills?.(), undefined);
 });

@@ -1402,6 +1402,52 @@ test("a Turn admitted into a Workspace first reads the pod's guard kills, and a 
   assert.deepEqual(notices.state().pending, [], "no second notice");
 });
 
+test("a kernel kill that the guard counted is told with its count; when it is the newest, the newest kill of every process is told too (ADR-0061, ADR-0062)", async () => {
+  const { notices, binding } = ledgerBinding();
+  earlier(notices, "ws-7", "run-1/root/coder");
+  const kernel = (id: string, processes: number) => ({
+    id,
+    at: new Date().toISOString(),
+    limit: "2Gi",
+    processes,
+    told: [],
+  });
+  const mock = new MockFlueClient();
+  // An older guard kill of every process, then two kernel kills of one process each, all while the
+  // workflow waited at a Gate.
+  mock.podKills = [podKill("k-0", [], "1.7Gi"), podKill("k-1"), kernel("k-2", 1), kernel("k-3", 2)];
+  harness(
+    mock,
+    { ...baseInput, instanceId: "run-1/root/coder", continuation: true, sandbox: "ws-7" },
+    undefined,
+    undefined,
+    binding,
+  );
+  await tick();
+  const counted = { kind: "memory-limit" as const, scope: "workspace" as const, limit: "2Gi", processes: 2 };
+  assert.deepEqual(mock.notices[0], [listed(), counted], "the newest kill of every process, then the newest kill");
+  assert.deepEqual(notices.state().seen.sort(), [
+    "ws-7@guard:k-0",
+    "ws-7@guard:k-1",
+    "ws-7@guard:k-2",
+    "ws-7@guard:k-3",
+  ]);
+
+  // A kernel kill on a live stream names the Turn, with its count.
+  const live = new MockFlueClient();
+  harness(live, { ...baseInput, instanceId: "inst-50", sandbox: "ws-8" }, undefined, undefined, binding);
+  await tick();
+  live.guardKill({ id: "k-9", limit: "2Gi", processes: 1 });
+  const pending = notices.state().pending.find((p) => p.source === "ws-8@guard:k-9");
+  assert.deepEqual(pending?.notice, {
+    kind: "memory-limit",
+    scope: "workspace",
+    agent: baseInput.agentName,
+    limit: "2Gi",
+    processes: 1,
+  });
+});
+
 test("a nudge carries the guard kills that no bash call of its conversation answered (ADR-0016, ADR-0062)", async () => {
   const { binding } = ledgerBinding();
   const mock = new MockFlueClient();

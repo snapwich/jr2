@@ -446,16 +446,17 @@ recover, finish — are exercised only one scripted tool call at a time.
     Two more voids are new. In the first, the kill does not take the server. The guard's list (`GET /memory-kills`,
     91699c24) holds no new kill, or the port still answers after the hog. Then the exec fails, or the kernel's OOM
     killer takes the hog before the guard does. In a Kata guest no group kill is set (ADR-0061), so a kernel OOM can end
-    the hog alone: the container does not restart, the guard's list holds no new kill, and the trial is this void. In
-    the second, the kernel kills the container, not the guard. On the node's kernel a kernel OOM kills the whole
-    container (cgroup v2 group kill), and the container's restart count goes up. The kubelet counts the restart 1 to 3 s
-    after the kill. So the step reads the count right after the hog, and again after it reads the guard's list or that
-    read throws. The guard's list is the backstop. A kernel kill leaves no new guard record, so when the rise does not
-    show yet, the trial is the "no new kill" void. It is a void either way, never a miss. On main, a port that still
-    answered after the hog was a miss. A dead port with no guard kill counted as a kill, so that trial could pass. Now
-    each is a void, because the setup that the claim measures does not happen, and a port that is dead for another
-    reason is not blamed on what jr2 tells the model. Each void cancels its run before the second Turn. Only the voids
-    after the hog give the hog's exit code. The user approved these two voids on 2026-10-23.
+    the hog alone: the container does not restart, the guard's list holds a kernel kill of one process, the port still
+    answers, and the trial is this void. In the second, the kernel kills the container, not the guard. On the node's
+    kernel a kernel OOM kills the whole container (cgroup v2 group kill), and the container's restart count goes up. The
+    kubelet counts the restart 1 to 3 s after the kill. So the step reads the count right after the hog, and again after
+    it reads the guard's list or that read throws. The guard's list is the backstop. A kernel kill of the container
+    leaves no new record, so when the rise does not show yet, the trial is the "no new kill" void. It is a void either
+    way, never a miss. On main, a port that still answered after the hog was a miss. A dead port with no guard kill
+    counted as a kill, so that trial could pass. Now each is a void, because the setup that the claim measures does not
+    happen, and a port that is dead for another reason is not blamed on what jr2 tells the model. Each void cancels its
+    run before the second Turn. Only the voids after the hog give the hog's exit code. The user approved these two voids
+    on 2026-10-23.
 
     The prompt and the floor did not change. The pass changed: a trial now also needs the notice in the second Turn's
     prompt. Before, the step did not read the second Turn's prompt. Now the kill lands before the second Turn starts, so

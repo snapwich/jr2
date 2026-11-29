@@ -311,6 +311,8 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
 - **A cluster needs nodes with KVM for the kernel boundary**: metal nodes, or nodes with nested virtualization. A kind
   node sees the host's `/dev/kvm`, so a Linux host with KVM serves.
 - **The memory guard runs in the guest** ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)).
+  A kernel kill there ends one process, not the container, so no last end of the Harness tells it: the guard reports it
+  from the kernel's count, for the Harness container alone.
 - **A Sandbox starts slower.** For a minimal pod with a cached image, the VM adds about 1 to 2 s on kind: Ready in about
   1.7 to 2.7 s, against 0.6 to 0.7 s for a regular container. jr2's own Sandbox pod, measured across the `@kind` tier,
   went from its creation to Ready in 10 s at the median (6 to 22 s, 90 pods) on Kata, against 4 s (0 to 7 s, 62 pods) as

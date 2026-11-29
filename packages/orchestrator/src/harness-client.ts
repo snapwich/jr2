@@ -82,6 +82,7 @@ import {
   type NotKeptResponse,
   MAX_KILL_NAME,
   MAX_KILL_STAMP,
+  MAX_KILLED_PROCESSES,
   MAX_KILLS_BODY,
   MAX_TOLD,
   type Notice,
@@ -244,6 +245,32 @@ function isSize(value: unknown): value is string {
   return typeof value === "string" && value.length <= 16 && /^\d{1,6}(\.\d{1,3})?(Ki|Mi|Gi|Ti)$/.test(value);
 }
 
+/** A count of killed processes as the guard writes one: a kernel kill that the guard counted
+ * (ADR-0061). It goes into the next Agent's Briefing as it is, so nothing else passes. */
+function isProcessCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_KILLED_PROCESSES;
+}
+
+/** The sizes and the count of one kill, as this process can use them: a kill of the guard has a
+ * peak and a limit; a kernel kill that the guard counted has a count, a limit and no peak. What is
+ * not in its shape is left out (`sized`/`counted` false): the kill is kept, worded with less. */
+function killFacts(
+  peak: unknown,
+  limit: unknown,
+  processes: unknown,
+): { facts: { peak?: string; limit?: string; processes?: number }; whole: boolean } {
+  const counted = isProcessCount(processes);
+  const sized = counted ? peak === undefined && isSize(limit) : isSize(peak) && isSize(limit);
+  const facts = {
+    ...(sized ? { ...(counted ? {} : { peak: peak as string }), limit: limit as string } : {}),
+    ...(counted ? { processes } : {}),
+  };
+  // Sizes the pod left out are no fault; sizes it sent that are not sizes are, as is a count that
+  // is not one.
+  const whole = (sized || (peak === undefined && limit === undefined)) && (counted || processes === undefined);
+  return { facts, whole };
+}
+
 /** A string no longer than `max` characters. The bounds are the wire's (`wire.ts`), the same as
  * the Harness's: the Harness counts the bytes of the JSON text, which are never fewer, so a kill it
  * keeps is one this process keeps. An answer larger than `MAX_KILLS_BODY` is no list to act on:
@@ -257,27 +284,30 @@ const fits = (v: unknown, max: number): v is string => typeof v === "string" && 
  * `told`. */
 function listedKill(value: unknown): ListedKill | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { id, at, peak, limit, told } = value as Record<string, unknown>;
+  const { id, at, peak, limit, processes, told } = value as Record<string, unknown>;
   if (!fits(id, MAX_KILL_STAMP) || !fits(at, MAX_KILL_STAMP) || Number.isNaN(Date.parse(at))) return undefined;
   const conversations = (Array.isArray(told) ? told.slice(0, MAX_TOLD) : []).filter(
     (t): t is { agent: string; instanceId: string } =>
       typeof t === "object" && t !== null && fits(t.agent, MAX_KILL_NAME) && fits(t.instanceId, MAX_KILL_NAME),
   );
-  const sized = isSize(peak) && isSize(limit);
   return {
     id,
     at,
     told: conversations.map(({ agent, instanceId }) => ({ agent, instanceId })),
-    ...(sized ? { peak, limit } : {}),
+    ...killFacts(peak, limit, processes).facts,
   };
 }
 
 /** Whether a listed kill came through as the wire states it. */
 function whole(raw: unknown, kill: ListedKill | undefined): boolean {
   if (kill === undefined) return false;
-  const { peak, limit, told } = raw as { peak?: unknown; limit?: unknown; told?: unknown };
-  // Sizes the pod left out are no fault; sizes it sent that are not sizes are.
-  if (kill.limit === undefined && (peak !== undefined || limit !== undefined)) return false;
+  const { peak, limit, processes, told } = raw as {
+    peak?: unknown;
+    limit?: unknown;
+    processes?: unknown;
+    told?: unknown;
+  };
+  if (!killFacts(peak, limit, processes).whole) return false;
   return Array.isArray(told) && Math.min(told.length, MAX_TOLD) === kill.told.length && told.length <= MAX_TOLD;
 }
 
@@ -487,19 +517,24 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
 
         for (const event of events) {
           if (event.type === "memory-limit") {
-            const { id, peak, limit, conversationId, position } = event;
-            // A size that is not one is not put in a Briefing (the Agent's uid can write the record):
-            // the kill is kept, with no sizes, and the fault is said.
-            const sized = isSize(peak) && isSize(limit);
-            if (!sized)
-              badKill(baseUrl, log, "a memory kill on a stream has sizes that are not sizes — kept without them");
+            const { id, peak, limit, processes, conversationId, position } = event;
+            // A size or a count that is not one is not put in a Briefing (the Agent's uid can write
+            // the record): the kill is kept without it, and the fault is said. A stream event always
+            // has its limit.
+            const { facts, whole: shaped } = killFacts(peak, limit, processes);
+            if (!shaped || facts.limit === undefined)
+              badKill(
+                baseUrl,
+                log,
+                "a memory kill on a stream has sizes that are not sizes, or a count that is not one — kept without them",
+              );
             // An older Harness's event has no id: keyed by its place on the stream, exactly as the
             // Orchestrator before raised it, so a replayed read is the same kill and it can never
             // mark a later kill seen. An id too long to be one is no id.
             const kill = fits(id, MAX_KILL_STAMP)
               ? { id }
               : { id: `${conversationId}@${position.batch}.${position.index}`, legacy: true as const };
-            opts?.onMemoryLimit?.({ ...kill, ...(sized ? { peak, limit } : {}) });
+            opts?.onMemoryLimit?.({ ...kill, ...facts });
             continue;
           }
           if (event.type !== "submission-settled" || event.submissionId !== admission.submissionId) continue;

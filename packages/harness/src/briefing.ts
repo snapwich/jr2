@@ -262,6 +262,19 @@ export function codeSpan(text: string): string {
 export function noticeText(notice: Notice, toolName: (name: string) => string = (name) => name): string {
   switch (notice.kind) {
     case "memory-limit": {
+      // The kernel killed some processes and the Harness lived to count them (a Kata guest,
+      // ADR-0061): only those processes died, and /dev/shm was not cleared. The guard cannot say
+      // which processes they were, and the text says so.
+      if (notice.processes !== undefined) {
+        const killed = notice.processes === 1 ? "one process" : `${notice.processes} processes`;
+        const limit = notice.limit === undefined ? "" : ` of ${notice.limit}`;
+        const turn = notice.agent === undefined ? "" : ` during \`${notice.agent}\`'s Turn`;
+        return (
+          `Notice: the kernel killed ${killed} in the Sandbox at its memory limit${limit}${turn}. ` +
+          `jr2 cannot say which ${notice.processes === 1 ? "process it was" : "processes they were"}. ` +
+          "No other process was killed, and /dev/shm was not cleared."
+        );
+      }
       // No `limit`: the sizes the Orchestrator read were not sizes, and are not said.
       const at =
         notice.limit === undefined
