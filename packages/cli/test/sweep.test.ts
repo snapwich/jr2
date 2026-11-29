@@ -52,6 +52,7 @@ function mkKube(listing: Listing): KubeAdmin & { queries: string[] } {
     awaitPodEnd: async () => assert.fail("the sweep runs no check pod") as never,
     serverVersion: async () => assert.fail("the sweep reads no version") as never,
     dryRunCreate: async () => assert.fail("the sweep dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("the sweep dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,

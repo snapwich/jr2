@@ -275,7 +275,7 @@ export class TrialEvidence {
       try {
         const names = await this.ctx.probes.kubectl([
           "get",
-          "sandbox",
+          "sandboxes.core.jr2.dev",
           "-l",
           `jr2.dev/run=${this.runId}`,
           "-o",

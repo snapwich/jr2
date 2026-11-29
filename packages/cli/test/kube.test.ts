@@ -125,6 +125,7 @@ function mkKube(opts: {
     awaitPodEnd: async () => assert.fail("a diagnosis runs no pods") as never,
     serverVersion: async () => assert.fail("a diagnosis reads no version") as never,
     dryRunCreate: async () => assert.fail("a diagnosis dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("a diagnosis dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,

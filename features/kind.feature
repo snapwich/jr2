@@ -445,6 +445,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "shared" workflow in mode "job" detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox names no Repo
+      And the run's Sandbox pod declares no readiness gate
       When the Agent writes "notes.md" through its write Working tool
       And the Agent in the Sandbox calls "drafted" with summary "wrote the notes"
       And the Agent runs "cat data.txt notes.md > report.txt && echo shared-in-$(pwd)" through its bash Working tool
@@ -887,6 +888,49 @@ Feature: a workspace() run drives a real Sandbox on kind
         | kube-system | check           | macvlan on jr2fence0              | deny   |
         | default     | check           | bridge jr2fence0 through an escape | deny   |
         | default     | check           | bridge br0                        | admit  |
+
+  Rule: agent-sandbox makes a Sandbox's pod once, and with no Service
+    ADR-0019, ADR-0021, ADR-0001. `jr2 up` installs agent-sandbox, the lifecycle controller, from the core manifest
+    that the CLI ships, and jr2's two admission policies beside it, bound to the namespaces of the Instances.
+    agent-sandbox makes a pod again under the same name when the pod is gone; that pod would start with an empty
+    /work. So jr2-sandbox-created-once refuses the CREATE of a pod whose controller owner is an agent-sandbox Sandbox
+    and whose labels carry jr2.dev/pod-created, which the pod template gets after the first pod. A stand-in Sandbox
+    runs `pause`: the policy judges a pod by its owner and its label, not by what it runs. `service: false` makes no
+    Service: jr2 dials a Sandbox through the Custodian's uplink.
+
+    Scenario: a second pod of an agent-sandbox Sandbox is refused, and the Sandbox says why
+      Given the kind instance is serving
+      Then jr2 up installed agent-sandbox and jr2's two policies of it
+      When an agent-sandbox Sandbox of the namespace has its pod
+      Then agent-sandbox made no Service for the Sandbox
+      When the Sandbox's pod template carries the label jr2.dev/pod-created and its pod is deleted
+      Then agent-sandbox makes no second pod for the Sandbox, and its Ready names jr2's refusal
+
+  Rule: the cache agent sets the Repo readiness gate of a Sandbox pod, and may change nothing else of a pod
+    ADR-0051. A Sandbox pod that mounts a Repo declares the readiness gate jr2.dev/repos, and the cache agent on its
+    node sets the condition True when each Repo is present and fetched since the pod was made. Its right to patch
+    pods/status covers each pod of the namespace, status and metadata, so jr2-repo-gate refuses each write of it that
+    changes more than that condition of a Sandbox pod. Each check is a server-side dry run, which makes nothing, as the
+    ServiceAccount of the proof that `jr2 up` makes, which jr2-repo-gate judges as it judges the cache agent's.
+
+    Scenario: the gate opens the pod, and the policy admits the gate's condition of a Sandbox pod alone
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox pod declares the Repo readiness gate, which the cache agent set True with the reason "Fetched"
+      And the API server answers each server-side dry run of a write through pods/status as the table says
+        | pod       | write                | answer |
+        | Sandbox   | the gate's condition | admit  |
+        | Sandbox   | a label              | deny   |
+        | Sandbox   | an annotation        | deny   |
+        | Sandbox   | a finalizer          | deny   |
+        | Sandbox   | another condition    | deny   |
+        | Sandbox   | the status message   | deny   |
+        | Custodian | the gate's condition | deny   |
+        | Custodian | a label              | deny   |
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+      And the run's Sandbox is destroyed
 
   Rule: an Agent's turn ends when the state that asked for it stops waiting
     ADR-0024. Leaving an Agent invoke means "I am no longer interested in this answer", so the

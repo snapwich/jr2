@@ -5,7 +5,8 @@
 // needs those refs at its own address, which is what `kitRegistry` names in the config. This
 // command is how the bytes get there. It moves one more image the same way: the Custodian's, the
 // pinned upstream Envoy every Harness pod runs (ADR-0059), which jr2 deploys and never builds — a
-// mirror-only cluster needs it just as much, and `kitRegistry` re-homes it the same way.
+// mirror-only cluster needs it just as much, and `kitRegistry` re-homes it the same way. So are the images of
+// the kata-deploy manifest (ADR-0085) and agent-sandbox's controller (ADR-0001).
 //
 // It is deliberately INSTANCE-LESS: no `jr2.config.ts`, no kube context, no namespace. Kit images are
 // shared by every instance on a cluster (and possibly by every instance in an org), so moving them
@@ -27,6 +28,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { custodianRef, KIT_VERSION } from "@jr2/orchestrator/internal";
 import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../build.ts";
+import { agentSandboxMirrorRef } from "../agent-sandbox-install.ts";
 import { kataMirrorRefs } from "../kata-install.ts";
 import { activity, result, type Io } from "../output.ts";
 import { commandNamed, parseCommand, renderCommand } from "../command-table.ts";
@@ -82,6 +84,9 @@ export async function kit(args: string[], io: Io, docker: RunDocker = dockerCli)
   // The images of the kata-deploy manifest that `jr2 up` applies to install Kata (ADR-0085), each pinned by digest:
   // `kitRegistry` re-homes each by the last part of its name, at the same tag and digest.
   for (const k of await kataMirrorRefs(target)) rows.push(await mirror(io, docker, k.name, k.source, k.target));
+  // agent-sandbox's controller (ADR-0001), pinned by digest, which `kitRegistry` re-homes in the same way.
+  const as = await agentSandboxMirrorRef(target);
+  rows.push(await mirror(io, docker, as.name, as.source, as.target));
 
   const copied = rows.filter((r) => r.copied).length;
   activity(io, `mirrored ${copied} image(s), ${rows.length - copied} already present`);

@@ -129,7 +129,9 @@ type Agent struct {
 
 // The agent's RBAC is `jr2 up`'s to grant (the DaemonSet's Role, not the
 // operator's): repos get/list/watch, repos/status get/update/patch, pods
-// get/list/watch, secrets get — all namespaced.
+// get/list/watch, pods/status patch (the Repo readiness gate, which jr2's
+// admission policy jr2-repo-gate limits, ADR-0051), secrets get — all
+// namespaced.
 
 // Reconcile brings `<cache-dir>/<key>` to what the Repo and the pods on this
 // node ask for (ADR-0051):
@@ -289,7 +291,13 @@ func (a *Agent) mounts(pod *corev1.Pod, key string) bool {
 // Instance's view — the leaf of `ViewPath(namespace, key)` — or under its
 // cache folder, as a pod of an earlier operator names it.
 func (a *Agent) keysOf(pod *corev1.Pod) []string {
-	prefixes := []string{ViewDir(a.Namespace) + "/", HostDir(a.Namespace) + "/"}
+	return keysOf(a.Namespace, pod)
+}
+
+// keysOf lists the Repo keys that a pod of the namespace mounts, in the order
+// of its volumes, which is the order of its Workspace's Repos.
+func keysOf(namespace string, pod *corev1.Pod) []string {
+	prefixes := []string{ViewDir(namespace) + "/", HostDir(namespace) + "/"}
 	var keys []string
 	for _, volume := range pod.Spec.Volumes {
 		if volume.HostPath == nil {

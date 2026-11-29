@@ -213,6 +213,13 @@ import {
 import { claimRange, ensureNamespace, makeSlotLive, type LiveKube } from "../fence.ts";
 import { checkFenceApi, FOREIGN_MULTUS_NOTE, fenceRefusal, probeFenceNodes } from "../fence-probe.ts";
 import { applyFenceGuard } from "../fence-guard.ts";
+import {
+  agentSandboxManifest,
+  describeAgentSandbox,
+  installAgentSandbox,
+  planAgentSandbox,
+} from "../agent-sandbox-install.ts";
+import { applySandboxPolicies, checkRepoGate } from "../sandbox-policies.ts";
 import { describeInstall, installFence, planFenceInstall } from "../fence-install.ts";
 import {
   convergeKata,
@@ -472,20 +479,37 @@ export async function up(args: string[], io: Io): Promise<number> {
     carried.composesSandbox && (!ns || !owner || (await repoViewIsNew(kube, { namespace, ...ctx })))
       ? describeRepoView(namespace)
       : undefined;
+  // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
+  // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
+  // jr2 writes refuses here. Its install, and the policies, are parts of the same question.
+  const sandboxManifest = carried.composesSandbox ? await agentSandboxManifest() : undefined;
+  const sandboxPlan =
+    sandboxManifest !== undefined ? await planAgentSandbox(kube, { manifest: sandboxManifest, ...ctx }) : undefined;
+  const sandboxList = sandboxPlan !== undefined ? describeAgentSandbox(sandboxPlan) : undefined;
 
-  if (!ns || !owner || fenceList !== undefined || kataList !== undefined || viewList !== undefined) {
-    for (const line of [...(fenceList ?? []), ...(kataList ?? []), ...(viewList ?? [])]) activity(io, line);
+  if (
+    !ns ||
+    !owner ||
+    fenceList !== undefined ||
+    kataList !== undefined ||
+    viewList !== undefined ||
+    sandboxList !== undefined
+  ) {
+    for (const line of [...(fenceList ?? []), ...(kataList ?? []), ...(viewList ?? []), ...(sandboxList ?? [])]) {
+      activity(io, line);
+    }
     const fenceAsk = "install the Fence's prerequisites in the list above";
     const what = [
       ...(!ns ? [`create namespace "${namespace}"`] : !owner ? [`adopt existing namespace "${namespace}"`] : []),
       ...(fenceList !== undefined ? [fenceAsk] : []),
       ...(kataList !== undefined ? ["install Kata on each Sandbox node with KVM in the list above"] : []),
       ...(viewList !== undefined && ns && owner ? ["add the privileged init container of the Repo cache above"] : []),
+      ...(sandboxList !== undefined ? ["install agent-sandbox and its admission policies in the list above"] : []),
     ].join("; ");
     const question =
       !ns || !owner
         ? `first contact: deploy instance "${name}" to context ${context} (${what})?`
-        : kataList === undefined && viewList === undefined
+        : kataList === undefined && viewList === undefined && sandboxList === undefined
           ? `first setup of the Fence on context ${context}: ${what}?`
           : `setup on context ${context}: ${what}?`;
     const ok = values.yes === true || (await confirmOrBail(io, question));
@@ -1316,6 +1340,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
   }
 
+  // --- the lifecycle controller (ADR-0001, ADR-0019): after the provider preflight, with the operator -------------
+  // agent-sandbox, which jr2 installs or uses as another owner's, and jr2's two admission policies beside it: one that
+  // refuses a second pod for a Sandbox (ADR-0021), and one that limits the cache agent's right on pods/status
+  // (ADR-0051). Each converge applies the policies, so a newer Kit applies its version.
+  if (sandboxPlan !== undefined) {
+    await installAgentSandbox(kube, sandboxPlan, {
+      manifest: sandboxManifest!,
+      ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
+      ...ctx,
+      log: (line) => activity(io, line),
+    });
+    await applySandboxPolicies(kube, { ...ctx, log: (line) => activity(io, line) });
+  }
+
   // --- git over ssh: where the key comes from (ADR-0019, ADR-0047) -------------------------------
   // Runs BEFORE the apply, because a missing key source is a converge that must not start, and the
   // notice it hands back is owed to the END of the converge — a generated key is dead until a human
@@ -1337,6 +1375,28 @@ export async function up(args: string[], io: Io): Promise<number> {
 
   // --- dispatch preflight (ADR-0071): each foreign target's door, from the host ------------------
   await preflightDispatch(io, carried.effects);
+
+  // --- the proof of jr2-repo-gate (ADR-0019, ADR-0051): before the cache agent's Role gets its right ----------------
+  // The instance List below gives the cache agent's Role `patch` on pods/status. jr2-repo-gate must be in force first:
+  // a ServiceAccount of jr2's with the same right and no pod dry-runs a write that sets a label on the Custodian's
+  // pod, which is not a Sandbox pod, and the policy must deny it. Else the converge stops here, and jr2 removes the
+  // cache agent's Role, so that no running agent keeps the right with no limit.
+  if (sandboxPlan !== undefined) {
+    const [custodianPod] = await kube.listJson<KubeObject>({
+      kind: "pod",
+      selector: `app=${CUSTODIAN_SERVICE}`,
+      namespace,
+      ...ctx,
+    });
+    if (custodianPod === undefined) {
+      throw new Error(
+        `agent-sandbox: the Instance has no pod of the Custodian ${CUSTODIAN_SERVICE}, on which jr2 proves its ` +
+          "admission policy jr2-repo-gate before the cache agent gets its right on pods/status (ADR-0051). Run " +
+          "`jr2 up` again.",
+      );
+    }
+    await checkRepoGate(kube, { namespace, pod: custodianPod.metadata.name, ...ctx });
+  }
 
   // --- apply + rollout ---------------------------------------------------------------------------
   // The trust ConfigMap first, and server-side: every pod that mounts it must find it. With no

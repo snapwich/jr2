@@ -230,6 +230,12 @@ export const REPO_CACHE = "jr2-repo-cache";
 export const REPO_CACHE_HOSTPATH = "/var/lib/jr2";
 /** Where a Sandbox sees the node's caches: `/repos/<key>`, one mount per Repo the CR names. */
 export const REPOS_MOUNT = "/repos";
+/** The Repo readiness gate (ADR-0051): the pod condition that the cache agent on the pod's node sets, and the
+ * readiness gate that a Sandbox pod which mounts a Repo declares. */
+export const REPO_GATE_CONDITION = "jr2.dev/repos";
+/** The label on an agent-sandbox Sandbox's pod template after its first pod (ADR-0021): a later pod of that Sandbox
+ * carries it, and jr2's admission policy `jr2-sandbox-created-once` refuses that pod. */
+export const LABEL_POD_CREATED = "jr2.dev/pod-created";
 
 /** Metadata the Orchestrator writes on a `Repo` resource (ADR-0051). `bound` is set when a
  * registered Machine binds the Repo, so `jr2 gc` never evicts it; the identity is what every

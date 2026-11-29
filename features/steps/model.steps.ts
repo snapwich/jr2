@@ -176,7 +176,7 @@ const settled = (s: Status): boolean => isSettled(s.status);
 const parked = (s: Status): boolean => (s.gates?.length ?? 0) > 0;
 
 async function sandboxesFor(world: E2EWorld, runId: string): Promise<SandboxCR[]> {
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
+  const out = await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
 }
 

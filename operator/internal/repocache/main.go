@@ -108,6 +108,13 @@ func Main(args []string) int {
 		return 1
 	}
 
+	// The Repo readiness gate of each Sandbox pod on this node (ADR-0051).
+	repoGate := &RepoGate{Client: mgr.GetClient(), Namespace: *namespace, Node: *node}
+	if err := repoGate.SetupWithManager(mgr); err != nil {
+		log.Error(err, "Failed to create controller", "controller", "repo-gate")
+		return 1
+	}
+
 	landlockSaid := any(abi)
 	if !*landlock {
 		landlockSaid = "not checked: the guest's kernel runs Workspace code (ADR-0085)"

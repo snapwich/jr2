@@ -869,7 +869,8 @@ function repoCacheObjects(opts: {
   return [
     { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(REPO_CACHE) },
     {
-      // What one agent writes on the API is its own node's entry in each Repo's status; it reads
+      // What one agent writes on the API is its own node's entry in each Repo's status and the Repo readiness gate's
+      // condition of each Sandbox pod on its node; it reads
       // the Repos, the pods on its node that mount their caches (demand and eviction are a pod's
       // mount, not a Sandbox resource — ADR-0051), and the credential Secret a Repo's `secretRef`
       // names — nothing it could create or delete.
@@ -880,6 +881,10 @@ function repoCacheObjects(opts: {
         { apiGroups: ["core.jr2.dev"], resources: ["repos"], verbs: ["get", "list", "watch"] },
         { apiGroups: ["core.jr2.dev"], resources: ["repos/status"], verbs: ["get", "patch", "update"] },
         { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] },
+        // The Repo readiness gate of each Sandbox pod on its node (ADR-0051). The right covers the status and the
+        // metadata of each pod of the namespace, so jr2's admission policy jr2-repo-gate limits it to the condition
+        // jr2.dev/repos of a Sandbox pod, and `jr2 up` proves the policy before it applies this Role.
+        { apiGroups: [""], resources: ["pods/status"], verbs: ["patch"] },
         { apiGroups: [""], resources: ["secrets"], verbs: ["get"] },
       ],
     },

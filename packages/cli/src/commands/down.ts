@@ -11,7 +11,9 @@
 // there holds one. Each Instance that needs the Fence holds a range, so past that refusal no
 // Instance needs what `--all` removes. The plugin files and the kernel module 8021q stay on the nodes. `--all`
 // also removes the Kata Containers that jr2 installed (ADR-0085), by kata-deploy's cleanup; a Kata of another owner
-// stays.
+// stays. And jr2's admission policies of agent-sandbox, in each case, and the agent-sandbox that jr2 installed
+// (ADR-0019): its CRD only while no Sandbox of another owner exists, because a delete of the CRD deletes each Sandbox
+// of each owner at once; an agent-sandbox of another owner stays.
 //
 // Each `jr2 down` removes the read-only view of the Instance's Repo cache from each node first (ADR-0085): the cache
 // agent's DaemonSet, in its removal form, unmounts it, and then the namespace goes.
@@ -36,6 +38,7 @@ import { basename } from "node:path";
 import { loadConfig } from "@jr2/orchestrator/internal";
 import { pnpmDockerBuild } from "../build.ts";
 import { otherHolders, releaseRanges } from "../fence.ts";
+import { uninstallAgentSandbox } from "../agent-sandbox-install.ts";
 import { uninstallFence } from "../fence-install.ts";
 import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../kata-install.ts";
 import { removeRepoView } from "../repo-view.ts";
@@ -97,7 +100,9 @@ export async function down(args: string[], io: Io): Promise<number> {
       "empty imports = [] line in its config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the " +
       "empty file kata-deploy.lock, the empty folder /run/kata that Kata's runtime made, " +
       `${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the loaded modules ` +
-      "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads"
+      "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission " +
+      "policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 " +
+      "installed, with its CRD unless the cluster has a Sandbox of another owner (then the CRD stays, with a warning)"
     : "";
   const ok =
     values.yes === true ||
@@ -130,6 +135,7 @@ export async function down(args: string[], io: Io): Promise<number> {
       log: (line) => activity(io, line),
     });
     await uninstallFence(kube, { ...ctx, log: (line) => activity(io, line) });
+    await uninstallAgentSandbox(kube, { ...ctx, log: (line) => activity(io, line) });
     activity(io, "uninstalling the operator (jr2-system)");
     // The image ref doesn't matter for a delete-by-manifest; the object names do.
     await kube.deleteManifest({ manifest: await operatorManifest(`jr2-operator:${KIT_VERSION}`), ...ctx });

@@ -314,9 +314,14 @@ async function watchAsks(world: E2EWorld, stop: Promise<unknown>): Promise<AskSe
   let done = false;
   void stop.finally(() => (done = true));
   while (!done) {
-    const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]).catch(
-      () => '{"items":[]}',
-    );
+    const out = await kubectl(world, [
+      "get",
+      "sandboxes.core.jr2.dev",
+      "-l",
+      `jr2.dev/run=${world.runId}`,
+      "-o",
+      "json",
+    ]).catch(() => '{"items":[]}');
     const now = Date.now();
     type Item = { status?: { repos?: Array<{ lfs?: { asked: string; answered?: string; error?: string } }> } };
     for (const item of (JSON.parse(out) as { items: Item[] }).items) {
@@ -455,7 +460,7 @@ When(
 
 /** The LFS marks on the run's Sandbox (ADR-0053): each mark's `base` and `objects`. */
 async function lfsMarks(world: E2EWorld): Promise<Array<{ base?: string; objects?: string[] }>> {
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const out = await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
   type Item = { metadata: { annotations?: Record<string, string> } };
   return (JSON.parse(out) as { items: Item[] }).items.flatMap((it) =>
     Object.entries(it.metadata.annotations ?? {})

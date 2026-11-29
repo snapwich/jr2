@@ -112,6 +112,7 @@ function mkKube(
     awaitPodEnd: async () => assert.fail("down runs no check pod") as never,
     serverVersion: async () => assert.fail("down reads no version") as never,
     dryRunCreate: async () => assert.fail("down dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("down dry-runs no status write") as never,
     create: async () => assert.fail("down creates nothing") as never,
     replace: async () => assert.fail("down replaces nothing") as never,
     // A claim's delete is conditional (ADR-0084); this one always finds the claim it read.
@@ -230,6 +231,10 @@ test("down deletes the instance's namespace; --all takes the operator too, BEFOR
     "/validatingadmissionpolicybinding/jr2-fence-guard-attachments",
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
+    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
+    "/validatingadmissionpolicybinding/jr2-repo-gate",
+    "/validatingadmissionpolicy/jr2-sandbox-created-once",
+    "/validatingadmissionpolicy/jr2-repo-gate",
     "(operator manifest)",
   ]);
   assert.deepEqual(sweep.listed, ["host", "node test"], "the stores are read only once both roots are gone");
@@ -256,7 +261,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   assert.equal(await down(["--all"], w.io), 0);
   assert.match(
     w.confirms[0]!,
-    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to four for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads\)\?$/,
+    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to four for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 installed, with its CRD unless the cluster has a Sandbox of another owner \(then the CRD stays, with a warning\)\)\?$/,
   );
   // The table goes first: the removal form of the DaemonSet, with the image that it runs.
   assert.equal(all.applied.length, 1);
@@ -275,6 +280,10 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
     "(multus manifest)",
+    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
+    "/validatingadmissionpolicybinding/jr2-repo-gate",
+    "/validatingadmissionpolicy/jr2-sandbox-created-once",
+    "/validatingadmissionpolicy/jr2-repo-gate",
     "(operator manifest)",
   ]);
   const err = w.err.join("");
@@ -312,8 +321,53 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
     "/validatingadmissionpolicybinding/jr2-fence-guard-attachments",
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
+    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
+    "/validatingadmissionpolicybinding/jr2-repo-gate",
+    "/validatingadmissionpolicy/jr2-sandbox-created-once",
+    "/validatingadmissionpolicy/jr2-repo-gate",
     "(operator manifest)",
   ]);
+});
+
+test("--all removes jr2's agent-sandbox and keeps its CRD while the cluster has a Sandbox of another owner; another owner's agent-sandbox stays (ADR-0019)", async () => {
+  const crd = (annotations?: Record<string, string>) => ({
+    "/customresourcedefinition/sandboxes.agents.x-k8s.io": {
+      metadata: { name: "sandboxes.agents.x-k8s.io", ...(annotations ? { annotations } : {}) },
+    } as Partial<KubeObject>,
+  });
+  const jr2s = crd({ "jr2.dev/agent-sandbox": "v1.0.12" });
+  const removed = [
+    "/namespace/agent-sandbox-system",
+    "/clusterrolebinding/agent-sandbox-controller",
+    "/clusterrole/agent-sandbox-controller",
+  ];
+
+  // No Sandbox of another owner: each part goes, the CRD last.
+  const alone = mkKube({ ...ownNs, ...jr2s });
+  const w = await mkWorld(alone, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  const after = alone.deleted.slice(alone.deleted.indexOf("/validatingadmissionpolicy/jr2-repo-gate") + 1);
+  assert.deepEqual(after, [...removed, "/customresourcedefinition/sandboxes.agents.x-k8s.io", "(operator manifest)"]);
+
+  // A Sandbox in a namespace that is not an Instance's: the CRD stays, named with the Sandbox; the rest goes.
+  const shared = mkKube(
+    { ...ownNs, ...jr2s },
+    { roots: { sandboxes: [{ metadata: { name: "theirs", namespace: "team" } }] } },
+  );
+  const sw = await mkWorld(shared, true);
+  assert.equal(await down(["--all"], sw.io), 0);
+  assert.ok(removed.every((r) => shared.deleted.includes(r)));
+  assert.ok(!shared.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
+  assert.match(
+    sw.err.join(""),
+    /warning: the cluster has Sandboxes of another owner \(team\/theirs\), so jr2 keeps the CRD sandboxes\.agents\.x-k8s\.io/,
+  );
+
+  // Another owner's agent-sandbox: only jr2's policies go.
+  const foreign = mkKube({ ...ownNs, ...crd() });
+  assert.equal(await down(["--all"], (await mkWorld(foreign, true)).io), 0);
+  assert.ok(foreign.deleted.includes("/validatingadmissionpolicy/jr2-repo-gate"));
+  assert.ok(!foreign.deleted.some((d) => d.includes("agent-sandbox") || d.includes("sandboxes.agents")));
 });
 
 test("down gives back the Instance's VLAN range of the Fence, after its namespace is gone, and no other (ADR-0084)", async () => {

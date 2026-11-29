@@ -132,7 +132,7 @@ export async function scaleOrchestrator(world: E2EWorld, replicas: 0 | 1): Promi
 /** Every Sandbox CR labeled with this run. */
 async function sandboxesFor(world: E2EWorld): Promise<SandboxCR[]> {
   assert.ok(world.runId, "a runId was carried from a prior step");
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const out = await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
 }
 
@@ -296,7 +296,7 @@ When("the orchestrator stops", async function (this: E2EWorld): Promise<void> {
 When("the run's Sandbox is reaped behind its back", async function (this: E2EWorld): Promise<void> {
   assert.ok(this.sandboxBefore, "the Sandbox name was captured while the orchestrator was up");
   // What an idle-timeout GC or a lost node does, done deterministically.
-  await kubectl(this, ["delete", "sandbox", this.sandboxBefore, "--wait=true"]);
+  await kubectl(this, ["delete", "sandboxes.core.jr2.dev", this.sandboxBefore, "--wait=true"]);
 });
 
 When("the orchestrator starts again", async function (this: E2EWorld): Promise<void> {
@@ -1727,7 +1727,7 @@ export async function fenceOf(
   world: E2EWorld,
 ): Promise<{ pod: FencePod; node: string; slot: number; attachment: string }> {
   const name = (await waitForReadySandbox(world)).metadata.name;
-  const cr = JSON.parse(await kubectl(world, ["get", "sandbox", name, "-o", "json"])) as {
+  const cr = JSON.parse(await kubectl(world, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as {
     spec: { network?: { attachment?: string } };
   };
   const attachment = cr.spec.network?.attachment ?? "";
@@ -2425,7 +2425,7 @@ Then(
   async function (this: E2EWorld, url: string): Promise<void> {
     const key = repoKey(url);
     const name = (await waitForReadySandbox(this)).metadata.name;
-    const cr = JSON.parse(await kubectl(this, ["get", "sandbox", name, "-o", "json"])) as SandboxCR;
+    const cr = JSON.parse(await kubectl(this, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as SandboxCR;
     const mark = cr.metadata.annotations?.[`jr2.dev/asked-${key}`];
     assert.ok(
       mark,
@@ -3339,7 +3339,7 @@ async function dumpKindDiagnostics(world: E2EWorld, scenarioName: string): Promi
       iid ? probe(() => harnessHistory(world, iid)) : "<no runId to derive a conversation from>\n",
     ],
     ["pods.txt", probe(() => kubectl(world, ["get", "pods", "-o", "wide"]))],
-    ["sandboxes.yaml", probe(() => kubectl(world, ["get", "sandbox", "-o", "yaml"]))],
+    ["sandboxes.yaml", probe(() => kubectl(world, ["get", "sandboxes.core.jr2.dev", "-o", "yaml"]))],
     // The other side of an ask (ADR-0051/0053): the cache agent writes its per-node verdict here —
     // when it last fetched, when it last attempted, and git's own words when that failed. A
     // Sandbox entry that never answered an ask is explained on this resource and nowhere else.
@@ -3395,7 +3395,13 @@ After({ tags: "@kind" }, async function (this: E2EWorld, scenario: ITestCaseHook
     await exec("docker", ["exec", node, "ctr", "-n", "k8s.io", "images", "rm", ...refs]).catch(() => {});
   }
   if (!this.runId) return;
-  await kubectl(this, ["delete", "sandbox", "-l", `jr2.dev/run=${this.runId}`, "--ignore-not-found"]).catch(() => {});
+  await kubectl(this, [
+    "delete",
+    "sandboxes.core.jr2.dev",
+    "-l",
+    `jr2.dev/run=${this.runId}`,
+    "--ignore-not-found",
+  ]).catch(() => {});
 });
 
 // The failure dump, for @model scenarios too (ADR-0066): their namespace goes at teardown the same
@@ -3853,7 +3859,7 @@ Then(
 /** A Workspace with no Repo Slot (ADR-0051): the Sandbox CR the provision wrote names no Repo, so
  * the operator mounts no cache and gates on none. */
 Then("the run's Sandbox names no Repo", async function (this: E2EWorld): Promise<void> {
-  const out = await kubectl(this, ["get", "sandbox", "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]);
+  const out = await kubectl(this, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]);
   const [sandbox] = (JSON.parse(out) as { items: Array<{ spec?: { repos?: unknown[] } }> }).items;
   assert.ok(sandbox, "the run has a Sandbox");
   assert.deepEqual(sandbox.spec?.repos ?? [], [], "a Workspace with no Repo Slot names no Repo");

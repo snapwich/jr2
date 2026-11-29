@@ -25,7 +25,7 @@ async function sandboxCr(
   world: E2EWorld,
 ): Promise<{ metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string> } }> {
   const name = (await waitForReadySandbox(world)).metadata.name;
-  return JSON.parse(await kubectl(world, ["get", "sandbox", name, "-o", "json"])) as {
+  return JSON.parse(await kubectl(world, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as {
     metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string> };
   };
 }
@@ -53,7 +53,7 @@ Then(
     // The label is for a selector: kubectl finds the Sandbox by it.
     const found = await kubectl(this, [
       "get",
-      "sandbox",
+      "sandboxes.core.jr2.dev",
       "-l",
       `${LABEL_SANDBOX_WORKSPACE}=${label},jr2.dev/run=${this.runId}`,
       "-o",

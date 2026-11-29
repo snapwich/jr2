@@ -271,7 +271,9 @@ async function harnessLives(world: E2EWorld, name: string): Promise<ContainerSta
   const harness = pod.status.containerStatuses?.find((c) => c.name === "harness");
   assert.equal(harness?.restartCount, 0, `the Harness container did not restart: ${JSON.stringify(harness)}`);
   assert.equal(harness?.lastState?.terminated, undefined, "the Harness container has no last end");
-  const sb = JSON.parse(await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"])) as {
+  const sb = JSON.parse(
+    await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]),
+  ) as {
     items: Array<{ status?: { harness?: { lastTerminated?: unknown } } }>;
   };
   assert.equal(sb.items.length, 1, "the run has one Sandbox");

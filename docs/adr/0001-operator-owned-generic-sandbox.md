@@ -50,7 +50,8 @@ except for those additions and the per-Sandbox token hash, on Kata and behind th
 
 The CR names nothing of clones, Worktrees or Agents. The Orchestrator layers those on after the pod is Ready, through
 the Harness's attach (ADR-0063). The Sandbox CR is the durable desired state: a Sandbox outlives an Orchestrator
-restart, and its end at its shutdown time needs no live Orchestrator.
+restart, and its end at its shutdown time needs no live Orchestrator (with an agent-sandbox of the pinned version or
+newer, [ADR-0019](0019-one-converging-command-against-the-current-context.md)).
 
 The **operator** is jr2's controller of Repos: the `Repo` CRD, the Repo controller and the cache agent, the one part of
 jr2 that knows git as infrastructure (ADR-0051). Its image also runs the DaemonSet `jr2-fence-node` (ADR-0084).

@@ -460,6 +460,10 @@ func TestBuildPodMountsRepoCaches(t *testing.T) {
 	if got := pod.Spec.Containers[1].VolumeMounts; len(got) != 0 {
 		t.Fatalf("a sidecar gets no cache mount unless it asks by name, got %+v", got)
 	}
+	// The Repo readiness gate (ADR-0051): one, for all the Repos it mounts.
+	if want := []corev1.PodReadinessGate{{ConditionType: "jr2.dev/repos"}}; !reflect.DeepEqual(pod.Spec.ReadinessGates, want) {
+		t.Fatalf("a pod that mounts a Repo declares the gate jr2.dev/repos, got %+v", pod.Spec.ReadinessGates)
+	}
 }
 
 // TestBuildPodPrefersNodesHoldingTheCaches pins the placement half of ADR-0051:
@@ -537,6 +541,9 @@ func TestBuildPodWithoutCachesAddsNothing(t *testing.T) {
 	}
 	if len(plain.Spec.Volumes) != 0 || len(plain.Spec.Containers[0].VolumeMounts) != 0 {
 		t.Fatalf("no Repo means no cache volume or mount, got %+v / %+v", plain.Spec.Volumes, plain.Spec.Containers[0].VolumeMounts)
+	}
+	if plain.Spec.ReadinessGates != nil {
+		t.Fatalf("no Repo means no readiness gate, which nothing would set, got %+v", plain.Spec.ReadinessGates)
 	}
 
 	cold := r.buildPod(sandboxFor(corev1alpha1.SandboxSpec{

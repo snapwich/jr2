@@ -55,6 +55,7 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): KubeAdmin & { dele
     awaitPodEnd: async () => assert.fail("gc runs no check pod") as never,
     serverVersion: async () => assert.fail("gc reads no version") as never,
     dryRunCreate: async () => assert.fail("gc dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("gc dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,

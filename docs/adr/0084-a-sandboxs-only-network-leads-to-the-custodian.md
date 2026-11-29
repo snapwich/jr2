@@ -419,8 +419,11 @@ and that holds when Workspace code is root in the Sandbox.
 ## Consequences
 
 - **A Sandbox has no part in the cluster's network.** No Service names it: the Orchestrator writes `service: false` on
-  each Sandbox CR, so agent-sandbox makes none ([ADR-0001](0001-operator-owned-generic-sandbox.md)). No NetworkPolicy or
-  service mesh applies to it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
+  each Sandbox CR, so agent-sandbox of the version that jr2 pins, or newer, makes none
+  ([ADR-0001](0001-operator-owned-generic-sandbox.md)); an older controller of another owner can make one, whose
+  endpoint is the slot's address, which nothing on the cluster's network reaches
+  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). No NetworkPolicy or service mesh applies to
+  it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
 - **vsock is a channel to the node outside the Fence.** A Sandbox on a kernel of its own can connect to each vsock
   listener of its node, and no part of the Fence sees vsock: it is not a network. `jr2 up` prints each such listener at
   each converge (ADR-0085).

@@ -471,7 +471,11 @@ var _ = Describe("Sandbox Controller", func() {
 			Expect(k8sClient.SubResource("binding").Create(ctx, pod, binding)).To(Succeed())
 			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
 			pod.Status.Phase = corev1.PodRunning
-			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			// The cache agent passed the pod's Repo gate (ADR-0051), and the kubelet then counts the pod Ready.
+			pod.Status.Conditions = []corev1.PodCondition{
+				{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+				{Type: "jr2.dev/repos", Status: corev1.ConditionTrue, Reason: "Fetched"},
+			}
 			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 
 			By("reaching Ready on a cache fetched since creation — a creation is an ask")
@@ -537,11 +541,12 @@ var _ = Describe("Sandbox Controller", func() {
 			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxReady))
 		})
 
-		It("holds Ready until every Repo it names is on its node, and reports whether it is fresh", func() {
-			// ADR-0051's gate: the pod being Ready is necessary, not sufficient. The
-			// cache the attach will clone from must be present on THIS node; whether
-			// it was fetched since this Sandbox asked is reported beside Ready, never
-			// in place of it.
+		It("declares the Repo gate on the pod, reads the cache agent's verdict there, and reports whether it is fresh", func() {
+			// ADR-0051's gate: the pod declares the readiness gate jr2.dev/repos, the
+			// cache agent on its node sets the condition, and the kubelet holds the
+			// pod's Ready until it is True. The operator restates the verdict: the
+			// gate's reason while it holds the pod, and whether the caches were
+			// fresh beside Ready, never in place of it.
 			const repoKey = "app-0a1b2c3d"
 			sandbox := &corev1alpha1.Sandbox{}
 			Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
@@ -560,7 +565,7 @@ var _ = Describe("Sandbox Controller", func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("mounting the node cache read-only into the primary container")
+			By("mounting the node cache read-only into the primary container, and declaring the gate")
 			pod := &corev1.Pod{}
 			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
 			Expect(pod.Spec.Volumes).To(ContainElement(HaveField("Name", "repo-"+repoKey)))
@@ -568,73 +573,82 @@ var _ = Describe("Sandbox Controller", func() {
 				HaveField("MountPath", "/repos/"+repoKey),
 				HaveField("ReadOnly", BeTrue()),
 			)))
+			Expect(pod.Spec.ReadinessGates).To(Equal([]corev1.PodReadinessGate{{ConditionType: "jr2.dev/repos"}}))
 
-			By("scheduling the pod and bringing it up Ready — which is not yet enough")
+			// What the kubelet and the cache agent write: the containers are
+			// Ready, the gate has its condition, and the pod's Ready is True only
+			// when the gate's is.
+			setPod := func(gate *corev1.PodCondition) {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
+				pod.Status.Phase = corev1.PodRunning
+				status := func(b bool) corev1.ConditionStatus {
+					if b {
+						return corev1.ConditionTrue
+					}
+					return corev1.ConditionFalse
+				}
+				podReady := gate != nil && gate.Status == corev1.ConditionTrue
+				pod.Status.Conditions = []corev1.PodCondition{
+					{Type: corev1.ContainersReady, Status: corev1.ConditionTrue},
+					{Type: corev1.PodReady, Status: status(podReady)},
+				}
+				if gate != nil {
+					pod.Status.Conditions = append(pod.Status.Conditions, *gate)
+				}
+				Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
+			}
+			gate := func(status corev1.ConditionStatus, reason, message string) *corev1.PodCondition {
+				return &corev1.PodCondition{Type: "jr2.dev/repos", Status: status, Reason: reason, Message: message}
+			}
+
+			By("scheduling the pod, whose containers are Ready before the cache agent judged it")
 			binding := &corev1.Binding{
 				ObjectMeta: metav1.ObjectMeta{Name: pod.Name, Namespace: pod.Namespace},
 				Target:     corev1.ObjectReference{Kind: "Node", Name: "node-a"},
 			}
 			Expect(k8sClient.SubResource("binding").Create(ctx, pod, binding)).To(Succeed())
-			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
-			Expect(pod.Spec.NodeName).To(Equal("node-a"))
-			pod.Status.Phase = corev1.PodRunning
-			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
-
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
+			setPod(nil)
 			// status.node is the Pod's node, published as a reader's key into each
-			// Repo's status.nodes[] — the operator itself gates on the Pod.
-			Expect(sandbox.Status.Node).To(Equal(pod.Spec.NodeName))
+			// Repo's status.nodes[].
+			Expect(sandbox.Status.Node).To(Equal("node-a"))
 			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxPending))
 			ready := meta.FindStatusCondition(sandbox.Status.Conditions, conditionReady)
 			Expect(ready).NotTo(BeNil())
 			Expect(ready.Reason).To(Equal("RepoPending"))
-			Expect(ready.Message).To(ContainSubstring(`Repo "app-0a1b2c3d" is not on node node-a yet`))
+			Expect(ready.Message).To(ContainSubstring("the cache agent on node node-a has not judged"))
 			Expect(meta.FindStatusCondition(sandbox.Status.Conditions, conditionReposFresh)).To(BeNil())
 
-			By("staying Pending when the node's probe failed since creation — no clone was tried")
-			// The Orchestrator creates the Repo just before the Sandbox, so the node's
-			// probe lands after creation; its failure is `jr2 status`'s signal, and the
-			// pod's arrival makes the agent clone. Only that clone's failure is terminal.
-			now := metav1.Now()
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: repoKey, Namespace: resourceNamespace}, repo)).To(Succeed())
-			repo.Status.Nodes = []corev1alpha1.RepoNodeStatus{{Node: "node-a", Present: false, Synced: false, Attempted: corev1alpha1.RepoAttemptProbe, LastError: "fatal: unable to access: Could not resolve host", LastAttempt: &now}}
-			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
-
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
+			By("restating the gate's reason and words while it holds the pod")
+			setPod(gate(corev1.ConditionFalse, "RepoPending", `Repo "app-0a1b2c3d" is not on node node-a yet`))
 			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxPending))
 			ready = meta.FindStatusCondition(sandbox.Status.Conditions, conditionReady)
 			Expect(ready.Reason).To(Equal("RepoPending"))
+			Expect(ready.Message).To(Equal(`Repo "app-0a1b2c3d" is not on node node-a yet`))
 
-			By("holding with RepoCloneFailed and git's words once the clone onto its node failed")
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: repoKey, Namespace: resourceNamespace}, repo)).To(Succeed())
-			repo.Status.Nodes = []corev1alpha1.RepoNodeStatus{{Node: "node-a", Present: false, Synced: false, Attempted: corev1alpha1.RepoAttemptClone, LastError: "fatal: repository not found", LastAttempt: &now}}
-			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
-
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
+			setPod(gate(corev1.ConditionFalse, "RepoCloneFailed", `Repo "app-0a1b2c3d" could not be cloned onto node node-a: fatal: repository not found`))
 			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxPending))
 			ready = meta.FindStatusCondition(sandbox.Status.Conditions, conditionReady)
 			Expect(ready.Reason).To(Equal("RepoCloneFailed"))
 			Expect(ready.Message).To(Equal(`Repo "app-0a1b2c3d" could not be cloned onto node node-a: fatal: repository not found`))
 
-			By("becoming Ready — stale — once the cache is present but its refresh since creation failed")
-			// Freshness degrades, absence does not (ADR-0051): a warm cache whose
-			// on-demand fetch failed still lets the attach proceed on the objects it
-			// holds, and says so with git's own words.
-			earlier := metav1.NewTime(sandbox.CreationTimestamp.Add(-time.Hour))
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: repoKey, Namespace: resourceNamespace}, repo)).To(Succeed())
-			repo.Status.Nodes = []corev1alpha1.RepoNodeStatus{{Node: "node-a", Present: true, Synced: false, Attempted: corev1alpha1.RepoAttemptFetch, LastError: "fatal: unable to access: timed out", LastAttempt: &now, LastFetched: &earlier}}
-			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
-
+			By("never counting a pod Ready whose gate is not True, whatever the pod says")
+			Expect(k8sClient.Get(ctx, key, pod)).To(Succeed())
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
+			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxPending))
+
+			By("becoming Ready — stale — when the gate passed with FetchFailed")
+			// Freshness degrades, absence does not (ADR-0051): a warm cache whose
+			// on-demand fetch failed still lets the attach proceed on the objects it
+			// holds, and says so with git's own words.
+			setPod(gate(corev1.ConditionTrue, "FetchFailed", `Repo "app-0a1b2c3d" on node node-a is stale: fatal: unable to access: timed out`))
 			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxReady))
 			fresh := meta.FindStatusCondition(sandbox.Status.Conditions, conditionReposFresh)
 			Expect(fresh).NotTo(BeNil())
@@ -642,20 +656,11 @@ var _ = Describe("Sandbox Controller", func() {
 			Expect(fresh.Reason).To(Equal("FetchFailed"))
 			Expect(fresh.Message).To(ContainSubstring("timed out"))
 
-			Expect(nodeEntry(repo, sandbox.Status.Node)).To(Equal(&repo.Status.Nodes[0]), "status.node keys the Repo's entry a reader joins on")
-
-			By("keeping that verdict once granted: a fetch that lands later does not move it")
-			// The gate is asked until it passes for the pod, and its verdict then
-			// stands: the attach read its inputs at Ready, and a verdict that moved
-			// afterwards would describe an attach that never happened.
-			later := metav1.NewTime(now.Add(time.Minute))
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: repoKey, Namespace: resourceNamespace}, repo)).To(Succeed())
-			repo.Status.Nodes = []corev1alpha1.RepoNodeStatus{{Node: "node-a", Present: true, Synced: true, Attempted: corev1alpha1.RepoAttemptFetch, LastAttempt: &later, LastFetched: &later}}
-			Expect(k8sClient.Status().Update(ctx, repo)).To(Succeed())
-
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(k8sClient.Get(ctx, key, sandbox)).To(Succeed())
+			By("keeping that verdict once granted, also when a later status says otherwise")
+			// The verdict stands for the pod's life: the attach read its inputs at
+			// Ready, and a verdict that moved afterwards would describe an attach
+			// that never happened.
+			setPod(gate(corev1.ConditionTrue, "Fetched", "every Repo was fetched since this Sandbox was created"))
 			Expect(sandbox.Status.Phase).To(Equal(corev1alpha1.SandboxReady))
 			fresh = meta.FindStatusCondition(sandbox.Status.Conditions, conditionReposFresh)
 			Expect(fresh).NotTo(BeNil())

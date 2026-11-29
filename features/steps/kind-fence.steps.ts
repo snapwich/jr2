@@ -131,7 +131,9 @@ async function nodeAddress(world: E2EWorld, node: string): Promise<string> {
 /** The Ready Sandbox of a run, and its pod's address. */
 async function readySandboxOfRun(world: E2EWorld, runId: string): Promise<{ name: string; ip: string }> {
   for (let i = 0; i < 240; i++) {
-    const out = JSON.parse(await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${runId}`, "-o", "json"])) as {
+    const out = JSON.parse(
+      await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${runId}`, "-o", "json"]),
+    ) as {
       items: Array<{ metadata: { name: string }; status?: { phase?: string } }>;
     };
     const ready = out.items.find((s) => s.status?.phase === "Ready");

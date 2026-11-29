@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
+	"github.com/snapwich/jr2/operator/internal/repogate"
 )
 
 const (
@@ -80,17 +81,10 @@ const (
 	reasonPodFailed    = "PodFailed"
 	reasonPodSucceeded = "PodSucceeded"
 
-	// Ready reasons a Repo cache can hold a Sandbox at, and the two ReposFresh
-	// reasons. The Orchestrator's port keys on RepoCloneFailed to fail a
-	// provision at once instead of burning its Ready budget (ADR-0051).
-	reasonRepoMissing = "RepoMissing"
-	reasonRepoPending = "RepoPending"
 	// reasonUnschedulable is the scheduler's own reason for a Pod no node
-	// admits (ADR-0052), restated when its condition carries none.
-	reasonUnschedulable   = "Unschedulable"
-	reasonRepoCloneFailed = "RepoCloneFailed"
-	reasonFetched         = "Fetched"
-	reasonFetchFailed     = "FetchFailed"
+	// admits (ADR-0052), restated when its condition carries none. The Ready
+	// reasons of the Repo gate are repogate's (ADR-0051).
+	reasonUnschedulable = "Unschedulable"
 	// reasonNotOnTheFence holds a Sandbox with spec.network whose Pod is
 	// Ready while Multus does not report the attachment as its default
 	// network (ADR-0084).
@@ -372,7 +366,7 @@ func repoStatuses(ctx context.Context, sandbox *corev1alpha1.Sandbox, node strin
 		// own budget decides when waiting is over; a missing Repo is the Ready
 		// gate's verdict to give, not this entry's.
 		if repo := repos[ref.Key]; repo != nil {
-			if entry := nodeEntry(repo, node); entry != nil {
+			if entry := repogate.NodeEntry(repo, node); entry != nil {
 				// `fetched` and `attempted` are the node's own stamps, reported
 				// whatever they say: a reader compares them against `asked` in
 				// the same entry, and a landing OLDER than the ask is exactly
@@ -418,7 +412,7 @@ func lfsStatus(ctx context.Context, sandbox *corev1alpha1.Sandbox, key, node str
 	if repo == nil {
 		return status
 	}
-	entry := nodeEntry(repo, node)
+	entry := repogate.NodeEntry(repo, node)
 	if entry == nil {
 		return status
 	}
@@ -749,6 +743,10 @@ func (r *SandboxReconciler) buildPod(sandbox *corev1alpha1.Sandbox, repos map[st
 			// Bare pod, long-lived and interactive: no Deployment-style
 			// resurrection (ADR-0001); restart crashed containers in place.
 			RestartPolicy: corev1.RestartPolicyAlways,
+			// The Repo readiness gate (ADR-0051): the kubelet holds the Pod's
+			// Ready until the cache agent on its node sets the condition True.
+			// A Pod that mounts no Repo declares none, since nothing would set it.
+			ReadinessGates: repoReadinessGatesFor(sandbox),
 			// Verbatim, in order, before any container starts. The operator adds
 			// nothing here — not even the hardened default — because an init
 			// step is composed by whoever built the spec (ADR-0037's runtime
@@ -909,6 +907,15 @@ func repoVolumesFor(sandbox *corev1alpha1.Sandbox) ([]corev1.Volume, []corev1.Vo
 		})
 	}
 	return volumes, mounts
+}
+
+// repoReadinessGatesFor is the Repo gate of a Sandbox that mounts a Repo,
+// and none otherwise (ADR-0051).
+func repoReadinessGatesFor(sandbox *corev1alpha1.Sandbox) []corev1.PodReadinessGate {
+	if len(sandbox.Spec.Repos) == 0 {
+		return nil
+	}
+	return []corev1.PodReadinessGate{{ConditionType: repogate.ConditionType}}
 }
 
 // repoAffinityFor prefers nodes whose Repo status reports a cache present: one
@@ -1153,7 +1160,34 @@ func (r *SandboxReconciler) reconcileStatus(ctx context.Context, sandbox *corev1
 			"(annotation %s): the pod is not on the Fence; check Multus on node %s",
 			sandbox.Namespace, sandbox.Spec.Network.Attachment, networkStatusAnnotation, pod.Spec.NodeName)
 	}
-	if ready && !admitted {
+	switch {
+	case len(sandbox.Spec.Repos) == 0 || admitted:
+		// No Repo, or the gate already passed for this Pod: its verdict stands.
+	case repogate.Declares(pod):
+		// The cache agent's verdict on the Pod (ADR-0051): the kubelet holds the
+		// Pod's Ready until the gate's condition is True, so a Ready Pod passed it.
+		gate := repogate.Condition(pod)
+		switch {
+		case gate != nil && gate.Status == corev1.ConditionTrue:
+			if ready {
+				fresh = freshCondition(gate.Reason, gate.Message)
+			}
+		case ready:
+			// The kubelet does not count a gate whose condition is not True; a
+			// Pod that says Ready here was not judged by the cache agent.
+			ready = false
+			cond.Reason = repogate.ReasonRepoPending
+			cond.Message = fmt.Sprintf("the cache agent on node %s has not judged the pod's Repos yet", pod.Spec.NodeName)
+		case gate != nil:
+			cond.Reason = gate.Reason
+			cond.Message = gate.Message
+		case containersReady(pod):
+			cond.Reason = repogate.ReasonRepoPending
+			cond.Message = fmt.Sprintf("the cache agent on node %s has not judged the pod's Repos yet", pod.Spec.NodeName)
+		}
+	case ready:
+		// A Pod made before the Pod carried the gate: the operator judges its
+		// Repos itself, from their status on the Pod's node.
 		var reason, message string
 		ready, reason, message, fresh = reposReadiness(sandbox, pod.Spec.NodeName, repos)
 		if !ready {
@@ -1292,85 +1326,44 @@ func reposAdmitted(sandbox *corev1alpha1.Sandbox, pod *corev1.Pod) bool {
 	return sandbox.Status.PodUID == pod.UID && meta.FindStatusCondition(sandbox.Status.Conditions, conditionReposFresh) != nil
 }
 
-// reposReadiness decides whether the Repos a Sandbox names hold it back from
-// Ready, and once they do not, whether their caches are fresh (ADR-0051). It
-// is pure: the Sandbox, the node its Pod runs on, and the Repo resources by
-// key. Per key, in declaration order, the first that is not ready wins:
-//
-//   - no Repo resource → RepoMissing;
-//   - no entry for the node, or not present and no failed clone since the
-//     Sandbox was created → RepoPending (the agent has not cloned it yet);
-//   - not present and a clone since creation failed → RepoCloneFailed with
-//     git's words — a cold node that cannot clone fails this provision. Only
-//     a Clone counts: the agent probes a Repo before any pod on the node
-//     mounts it, and a probe's failure is `jr2 status`'s signal, not this
-//     Sandbox's verdict — the pod's arrival makes the agent clone, and that
-//     clone may succeed;
-//   - present and fetched since creation → ready and fresh;
-//   - present and an attempt since creation failed → ready but stale: the
-//     attach proceeds on the objects the cache holds (freshness degrades,
-//     absence does not);
-//   - present with no attempt since creation → RepoPending (the on-demand
-//     fetch has not run).
-//
-// "Since creation" is `!t.Before(creation)` on second-granular timestamps: a
-// fetch that finished in the same second the Sandbox was created counts, which
-// is fresh within a second and therefore harmless. The freshness condition is
-// returned only when ready and at least one Repo is named.
+// reposReadiness is the Repo gate of a Pod that declares no readiness gate
+// (ADR-0051): repogate.Decide, from the Sandbox's creation, and its verdict
+// as the Ready reason or the ReposFresh condition. A Pod that declares the
+// gate gets the same verdict from the cache agent on its node.
 func reposReadiness(sandbox *corev1alpha1.Sandbox, node string, repos map[string]*corev1alpha1.Repo) (ready bool, reason, message string, fresh *metav1.Condition) {
-	creation := sandbox.CreationTimestamp
-	since := func(t *metav1.Time) bool { return t != nil && !t.Before(&creation) }
-	var stale []string
-	for _, ref := range sandbox.Spec.Repos {
-		repo := repos[ref.Key]
-		if repo == nil {
-			return false, reasonRepoMissing, fmt.Sprintf("Repo %q (%s) does not exist in namespace %s", ref.Key, ref.URL, sandbox.Namespace), nil
-		}
-		entry := nodeEntry(repo, node)
-		if entry == nil || !entry.Present {
-			if entry != nil && entry.Attempted == corev1alpha1.RepoAttemptClone && entry.LastError != "" && since(entry.LastAttempt) {
-				return false, reasonRepoCloneFailed, fmt.Sprintf("Repo %q could not be cloned onto node %s: %s", ref.Key, node, entry.LastError), nil
-			}
-			return false, reasonRepoPending, fmt.Sprintf("Repo %q is not on node %s yet", ref.Key, node), nil
-		}
-		switch {
-		case since(entry.LastFetched):
-			// Fresh: fetched since this Sandbox asked.
-		case since(entry.LastAttempt) && !entry.Synced:
-			stale = append(stale, fmt.Sprintf("Repo %q on node %s is stale: %s", ref.Key, node, entry.LastError))
-		default:
-			return false, reasonRepoPending, fmt.Sprintf("fetching Repo %q on node %s", ref.Key, node), nil
-		}
-	}
 	if len(sandbox.Spec.Repos) == 0 {
 		return true, "", "", nil
 	}
-	fresh = &metav1.Condition{
-		Type:    conditionReposFresh,
-		Status:  metav1.ConditionTrue,
-		Reason:  reasonFetched,
-		Message: "every Repo was fetched since this Sandbox was created",
+	refs := make([]repogate.Ref, 0, len(sandbox.Spec.Repos))
+	for _, ref := range sandbox.Spec.Repos {
+		refs = append(refs, repogate.Ref{Key: ref.Key, URL: ref.URL})
 	}
-	if len(stale) > 0 {
-		fresh.Status = metav1.ConditionFalse
-		fresh.Reason = reasonFetchFailed
-		fresh.Message = strings.Join(stale, "; ")
+	verdict := repogate.Decide(sandbox.CreationTimestamp, sandbox.Namespace, node, refs, repos)
+	if !verdict.Ready {
+		return false, verdict.Reason, verdict.Message, nil
 	}
-	return true, "", "", fresh
+	return true, "", "", freshCondition(verdict.Reason, verdict.Message)
 }
 
-// nodeEntry is the Repo's status entry for one node, or nil when that node's
-// cache agent has not reported.
-func nodeEntry(repo *corev1alpha1.Repo, node string) *corev1alpha1.RepoNodeStatus {
-	if node == "" {
-		return nil
+// freshCondition is the ReposFresh condition of a gate that passed: True
+// with Fetched, or False with FetchFailed and git's words.
+func freshCondition(reason, message string) *metav1.Condition {
+	status := metav1.ConditionTrue
+	if reason != repogate.ReasonFetched {
+		status = metav1.ConditionFalse
 	}
-	for i := range repo.Status.Nodes {
-		if repo.Status.Nodes[i].Node == node {
-			return &repo.Status.Nodes[i]
+	return &metav1.Condition{Type: conditionReposFresh, Status: status, Reason: reason, Message: message}
+}
+
+// containersReady reports whether the kubelet counts each container of the
+// Pod Ready: what is left of the Pod's Ready is its readiness gates.
+func containersReady(pod *corev1.Pod) bool {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.ContainersReady {
+			return c.Status == corev1.ConditionTrue
 		}
 	}
-	return nil
+	return false
 }
 
 // sandboxesNamingRepo maps a Repo to the Sandboxes in its namespace that name

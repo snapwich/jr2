@@ -31,7 +31,7 @@ function runOf(world: E2EWorld, label: string): string {
 }
 
 async function sandboxesOf(world: E2EWorld, runId: string): Promise<Sandbox[]> {
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
+  const out = await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
   const items = (
     JSON.parse(out) as {
       items: Array<{

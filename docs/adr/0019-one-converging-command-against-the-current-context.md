@@ -43,9 +43,12 @@ loudly narrated, safe to re-run:
   jr2 needs. `up` cannot read the version of another owner's controller, so it does not judge it. That is the limit that
   `up` states at each converge that uses such an install: it prints that the agent-sandbox is another owner's and that
   jr2 needs a controller of the pinned version or newer. A controller older than its CRD can, for example, ignore
-  `service: false` or `shutdownTime`; jr2 still reads each fact of Continuity from the pod
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's install with
-  no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
+  `service: false` or `shutdownTime`. Then it can make a Service for a Sandbox, whose endpoint is the slot's address,
+  which nothing on the cluster's network reaches ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md));
+  and it can keep a Sandbox after its shutdown time, so a Sandbox whose Orchestrator is gone holds its Size until a
+  person deletes it, while the Orchestrator's own teardown still deletes it. jr2 still reads each fact of Continuity
+  from the pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's
+  install with no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
   ValidatingAdmissionPolicies of jr2's, each with a ValidatingAdmissionPolicyBinding of the same name that binds it to
   the namespaces with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
   ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits the cache
@@ -55,13 +58,19 @@ loudly narrated, safe to re-run:
   statement that the controller can make pods in each namespace of the cluster; and the two policies and their bindings,
   which are cluster-wide objects, with what each refuses. Beside an agent-sandbox of another owner, the list names the
   policies only, and `up` asks for them in the same way. A converge that finds each part asks nothing. `up` applies
-  `jr2-repo-gate` before the cache agent's Role gets `patch` on `pods/status`, and proves the policy before the cache
-  agent's DaemonSet rolls out: a server-side dry run, made as the cache agent's ServiceAccount, of a write through
-  `pods/status` that changes a label of the Orchestrator's pod (a pod that is not a Sandbox pod) must be denied by
-  `jr2-repo-gate`, and the denial must name it. The dry run comes after the Role, because the API server checks the
-  right before it runs a policy, so a dry run with no right proves nothing. An admitted dry run is tried again for 30 s,
-  as for the Fence's guard. Then a dry run that is admitted, or that something else refuses, removes the cache agent's
-  right on `pods/status` and stops the converge, because a binding that matches nothing leaves that right with no limit.
+  agent-sandbox and the policies after every check of the converge passed, with the operator, and proves `jr2-repo-gate`
+  before the instance's objects give the cache agent's Role `patch` on `pods/status`: a ServiceAccount of jr2's,
+  `jr2-repo-gate-check`, with `get` and `patch` on `pods/status` in the Instance's namespace, no token and no pod, makes
+  a server-side dry run of a write through `pods/status` that sets a label on a pod of the Custodian, which is not a
+  Sandbox pod. `jr2-repo-gate` judges that ServiceAccount as it judges the cache agent's, and it must deny the write and
+  be named. The proof has its own ServiceAccount because the API server checks the right before it runs a policy, so a
+  dry run with no right proves nothing, and the cache agent's own ServiceAccount gets the right only from the objects
+  that the proof comes before. So no pod of the cache agent holds the right before the proof, also on a converge that
+  adds the right to an Instance whose cache agent runs. The user of the context needs the right to impersonate a
+  ServiceAccount of the Instance's namespace. An admitted dry run, or one that RBAC refuses while the new Role settles,
+  is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A dry run that is
+  admitted, or that something else refuses, removes the cache agent's Role and stops the converge, because a binding
+  that matches nothing leaves that right with no limit.
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
