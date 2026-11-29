@@ -165,7 +165,8 @@ jobs:
       # one, so two at once leave a Sandbox Pending on `Insufficient cpu` (v0.4.0's run on the
       # node's kernel: four workers, 16 of 47 failed that way). The recipe has the arithmetic. Guest
       # memory is in the runner's /dev/shm (7.9 GiB): a Sandbox of the tier's Size holds 1.4 GiB
-      # there, and one worker runs at most two at once. The shard is cucumber's: every eighth
+      # there, the tier's largest (2 GiB, 1 cpu) about 2.4 GiB, and one worker runs at most two at
+      # once. The shard is cucumber's: every eighth
       # scenario, so the eight shards run each scenario once.
       - name: "@kind tier"
         run: just e2e-kind 1 ${{ matrix.shard }}/8

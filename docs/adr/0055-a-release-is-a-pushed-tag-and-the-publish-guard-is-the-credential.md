@@ -60,8 +60,9 @@ version, images, gate, trigger.
   kernel with seccomp mode 2. On Kata a scenario asks its node for about 1.7 cpu (one Sandbox and the RuntimeClass's
   250m overhead), and two at once with the system pods' 1,060m ask more than the 4 cpu of the runner, so each shard runs
   one worker, and the shards are twice as many as two workers needed. A Sandbox of the tier's Size keeps 1.4 GiB of
-  guest memory in `/dev/shm`, and one worker runs at most two Sandboxes at once, so the runner's 7.9 GiB holds them. The
-  `@dist` tier has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an install of Kata
+  guest memory in `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps about 2.4 GiB and asks 1.25 cpu
+  with the overhead. One worker runs at most two Sandboxes at once, so the runner's 7.9 GiB holds them. The `@dist` tier
+  has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an install of Kata
   ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 - **The job stages; the maintainer approves.** Each trusted publisher is configured for `npm stage publish` only, so the
   tag produces one staged tarball per public package and one 2FA approval per package (`npm stage approve`, dependencies

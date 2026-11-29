@@ -283,6 +283,10 @@ sandbox-sample:
 # very mode this loop exists to skip (ADR-0043; scripts/dist-publish.sh refuses it outright).
 dist_dir := env_var_or_default("TMPDIR", "/tmp") / "jr2-dist"
 
+# the kind cluster for `dist-up` and for the walk of the output blocks: the install page's kind config file and the registry patch; it refuses when the cluster exists
+dist-kind-up: (_install-page-kind-config "features/.tmp/kind-" + cluster + "-installed.yaml")
+    kind create cluster --config features/.tmp/kind-{{ cluster }}-installed.yaml --name {{ cluster }}
+
 # publish the kit locally, push its images at the published tags, install the CLI globally
 dist-up:
     #!/usr/bin/env bash
@@ -384,18 +388,23 @@ dist-down:
 # bring-up, not diagnosed later as a pull failure. The cluster is made fresh, so `e2e-dist-up`
 # deletes one that a run left; `e2e-dist-down` deletes it.
 
-# a fresh kind cluster for the @dist tier from the install page's kind config file, with no image and no prerequisite of the Fence in it
-e2e-dist-up:
+# write the install page's kind config file to `out`, with the one patch that the stand-in Kit image registry needs
+_install-page-kind-config out:
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p features/.tmp
+    mkdir -p "$(dirname '{{ out }}')"
     config=docs/site/examples/get-started/install/kind-jr2.yaml
     # The patch is one more item of the file's last key; a file whose last key is another one is refused, not mended.
     if [ "$(grep -E '^[A-Za-z]' "$config" | tail -1)" != "containerdConfigPatches:" ]; then
-      echo "$config no longer ends with containerdConfigPatches: change e2e-dist-up to add the registry patch there" >&2
+      echo "$config no longer ends with containerdConfigPatches: change _install-page-kind-config to add the registry patch there" >&2
       exit 1
     fi
-    { cat "$config"; printf '%s\n' '  - |-' '    [plugins."io.containerd.grpc.v1.cri".registry]' '      config_path = "/etc/containerd/certs.d"'; } > features/.tmp/kind-{{ dist_cluster }}.yaml
+    { cat "$config"; printf '%s\n' '  - |-' '    [plugins."io.containerd.grpc.v1.cri".registry]' '      config_path = "/etc/containerd/certs.d"'; } > '{{ out }}'
+
+# a fresh kind cluster for the @dist tier from the install page's kind config file, with no image and no prerequisite of the Fence in it
+e2e-dist-up: (_install-page-kind-config "features/.tmp/kind-" + dist_cluster + ".yaml")
+    #!/usr/bin/env bash
+    set -euo pipefail
     kind delete cluster --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
     kind create cluster --config features/.tmp/kind-{{ dist_cluster }}.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
     echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"

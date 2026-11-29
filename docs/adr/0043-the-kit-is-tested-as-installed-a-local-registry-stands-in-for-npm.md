@@ -160,8 +160,8 @@ dispatch row plus its tests, no design change.
   ships. It does not prove that an installed Kit installs Kata, finds the Isolation case, or runs a Sandbox on it,
   because no scenario of the tier has a Sandbox. The walk of the output blocks before a release
   ([ADR-0055](0055-a-release-is-a-pushed-tag-and-the-publish-guard-is-the-credential.md)) runs the installed Kit's
-  tutorial, whose Agent works in a Sandbox, on a kind cluster made from the same file, so on a host with KVM it runs
-  that Sandbox on Kata.
+  tutorial, whose Agent works in a Sandbox, on a kind cluster made from the same file and the same patch
+  (`just dist-kind-up`), so on a host with KVM it runs that Sandbox on Kata.
 - Scaffolded instances pin exact and bump manually; a `jr2 upgrade` verb can exist later if that ever hurts.
 - The checkout's `pnpm-workspace.yaml` gains `linkWorkspacePackages: true`; `templates/default` trades `workspace:*` for
   the exact version literal.
