@@ -367,7 +367,11 @@ recover, finish — are exercised only one scripted tool call at a time.
   skip is not a pass. Its first measured run (home-lab vLLM, Kata, 2026-11-29) read 10 of 10, none void: in 9 trials the
   kernel killed one process, in one 2, and each told count was the count kept. So its floor is 9 of 10, `noticed`'s, and
   its cell is a baseline. In each trial the model checked the port before it reported, so the claim also holds when a
-  model checks out of habit; the miss it catches is a report from memory, or a prompt with no notice.
+  model checks out of habit; the miss it catches is a report from memory, or a prompt with no notice. A second run on
+  the same day, after the notice gained its cause (ADR-0061), read 10 of 10, none void: in each trial the kernel killed
+  one process at the container's limit (cause `limit`), so the claim measures the words of that cause. The words of a
+  kill for the Sandbox's memory (cause `sandbox`) and of a kill with no cause reach a model request in the `@kind` tier
+  on Kata, and no claim measures what a model does with them.
 - **A trial passes only when its measure passed and its run finished, and an unfinished trial is a miss.** The floor
   decides, as for any other miss, and the scorecard line counts the unfinished trials (`9/10 (1 unfinished)`), so a hang
   stays visible and a lower count reports below its baseline. A run that ended `failed` (a claim workflow fails on a
