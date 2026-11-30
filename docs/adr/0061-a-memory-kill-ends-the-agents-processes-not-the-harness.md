@@ -67,16 +67,17 @@ of the kernel's count reports the kill in place of layer 5:
   container reached its own limit and the kernel had to kill for it, and the kernel counts it before that kill. So the
   guard compares the two over the rise, from a read of an earlier poll, one second before the rise where it has one (a
   container at its limit stalls the guard: measured, no poll for 3.7 s, then `oom` 0 to 2 and `oom_kill` 0 to 1 in one
-  read, so the read that sees the kill cannot be the base): a rise of `oom` of at least one for each kill is a kill at
-  the container's limit (`limit`); no rise of `oom` is a kill for memory outside that limit, because the Sandbox ran out
-  (`sandbox`); a smaller rise, or an `oom` it cannot read, is a kill whose cause the guard cannot tell, and the report
-  says no cause. The second cause is not rare: in the guest a User Container with no split of the Size has the whole
-  Size as its own limit, as the Harness container has
-  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), so the two together can use more than
-  the guest's memory, which no container's limit stops. Measured on jr2's RuntimeClass at a Size of 1Gi, a guest of
-  1388148 kB: an Agent's server held 300 MiB, a hog in the User Container used the rest, and the guest's kernel killed
-  the server (mark 1000). The Harness container's `oom_kill` went from 0 to 1 and its `oom` stayed 0, at about half of
-  its limit; the hog then reached its own limit, and the kernel killed it there.
+  read, so the read that sees the kill cannot be the base), and never from a read before the last kill that the guard
+  counted (its own, a kernel kill of its spike, or a kernel kill that it reported), because a rise of `oom` before that
+  kill is that kill's: a rise of `oom` of at least one for each kill is a kill at the container's limit (`limit`); no
+  rise of `oom` is a kill for memory outside that limit, because the Sandbox ran out (`sandbox`); a smaller rise, or an
+  `oom` it cannot read, is a kill whose cause the guard cannot tell, and the report says no cause. The second cause is
+  not rare: in the guest a User Container with no split of the Size has the whole Size as its own limit, as the Harness
+  container has ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), so the two together can
+  use more than the guest's memory, which no container's limit stops. Measured on jr2's RuntimeClass at a Size of 1Gi, a
+  guest of 1388148 kB: an Agent's server held 300 MiB, a hog in the User Container used the rest, and the guest's kernel
+  killed the server (mark 1000). The Harness container's `oom_kill` went from 0 to 1 and its `oom` stayed 0, at about
+  half of its limit; the hog then reached its own limit, and the kernel killed it there.
 - **The report.** The Harness reports a kernel kill on the two paths of a kill of the guard
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an event on the stream of each conversation
   whose Submission runs, and an entry in the pod's list, under one id. It has the count of processes, the container's

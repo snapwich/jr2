@@ -485,3 +485,61 @@ test("causeOf: no rise is the Sandbox's, a rise for each kill is the limit's, el
   assert.equal(causeOf(1, undefined), undefined);
   assert.equal(causeOf(1, -1), undefined, "a count that went down is a new cgroup's: no cause");
 });
+
+test("a rise of oom that a kill of the guard covered is not the cause of a kernel kill just after it", () => {
+  // The guard fires at the second poll; the kernel's kill of the same spike, with its oom, comes at
+  // the third and is the guard's. A kill just past FOLD_MS of the guard's is a kill of its own, and
+  // oom did not rise for it: the Sandbox's.
+  const { guard, kills, at } = kernelRig([100 * Mi, Math.floor(1.9 * Gi), 100 * Mi], [0, 0, 1, 2], [0, 0, 1, 1]);
+  guard.check();
+  at(15);
+  guard.check(); // the guard fires
+  at(15);
+  guard.check(); // oom and oom_kill rise: the guard's spike
+  at(FOLD_MS - 10);
+  guard.check(); // oom_kill rises again, and oom does not
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [
+    { seq: 1, peak: "1.9Gi", limit: "2Gi" },
+    { seq: 2, limit: "2Gi", processes: 1, cause: "sandbox" },
+  ]);
+});
+
+test("the guard's default clock is monotonic: a step of the wall clock does not split one spike in two", (t) => {
+  let mono = 1_000;
+  let wall = 1_700_000_000_000;
+  t.mock.method(performance, "now", () => mono);
+  t.mock.method(Date, "now", () => wall);
+  const usage = [100 * Mi, Math.floor(1.9 * Gi), 100 * Mi];
+  const counts = [0, 0, 1];
+  let u = 0;
+  let c = 0;
+  const guard = new MemoryGuard(
+    {
+      limit: () => 2 * Gi,
+      usage: () => usage[Math.min(u++, usage.length - 1)],
+      memoryEvents: () => ({ oomKill: counts[Math.min(c++, counts.length - 1)]! }),
+    },
+    { killAgentProcesses: () => 1, clearShm: () => {}, log: () => {} },
+  );
+  const kills: unknown[] = [];
+  guard.onKill((kill) => kills.push(kill));
+  const step = (ms: number, wallMs = ms) => ((mono += ms), (wall += wallMs));
+  guard.check();
+  step(15);
+  guard.check(); // the guard fires
+  step(15, 2_900); // the host's clock steps forward (a WSL2 host, ADR-0068)
+  guard.check(); // the kernel's kill of the same spike
+  step(2 * FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [{ seq: 1, peak: "1.9Gi", limit: "2Gi" }], "one spike, one report");
+});
+
+test("a line of memory.events with no number is no count, not a count of 0", async () => {
+  const root = await mkdtemp(join(tmpdir(), "jr2-cgroup-"));
+  await writeFile(join(root, "memory.events"), "oom \noom_kill \n");
+  assert.deepEqual(cgroupReader(root).memoryEvents?.(), {});
+  await writeFile(join(root, "memory.events"), "oom 1.5\noom_kill -1\n");
+  assert.deepEqual(cgroupReader(root).memoryEvents?.(), {});
+});

@@ -114,8 +114,15 @@ export class MemoryGuard {
   #kernelRise: { processes: number; since: number; oomBase: number | undefined } | undefined;
   /** The reads of `oom` in the last `2 * FOLD_MS`, oldest first. */
   #oomReads: Array<{ at: number; oom: number }> = [];
+  /** The poll at which the last kill was accounted for: a kill of the guard, a kernel kill that is
+   * part of its spike, or a kernel kill reported alone. Each rise of `oom` read at or before it is
+   * that kill's, and is not the cause of a later one. */
+  #oomFloorAt: number | undefined;
 
-  constructor(read: CgroupRead, effects: GuardEffects, now: () => number = Date.now) {
+  /** `now` is a monotonic clock in ms (default `performance.now`). Each time that the guard keeps
+   * is compared with another time of the same clock alone, and a step of the wall clock (NTP, a
+   * WSL2 host, ADR-0068) must not join two spikes or split one. */
+  constructor(read: CgroupRead, effects: GuardEffects, now: () => number = () => performance.now()) {
     this.#read = read;
     this.#effects = effects;
     this.#now = now;
@@ -221,8 +228,9 @@ export class MemoryGuard {
     // kernel counts `oom` before the kill it makes for it, so a poll can see the first and not yet
     // the second. Never this poll's read: a container at its limit stalls this process, so the poll
     // that sees the kill can also be the first to see its `oom` (measured in a Kata guest: no poll
-    // for 3.7 s, then `oom` 0 -> 2 and `oom_kill` 0 -> 1 in one read).
-    const oomBase = this.#oomBefore(now - FOLD_MS);
+    // for 3.7 s, then `oom` 0 -> 2 and `oom_kill` 0 -> 1 in one read). And never a read before the
+    // last kill was accounted for: a rise of `oom` before it is that kill's.
+    const oomBase = this.#oomBefore(Math.max(now - FOLD_MS, this.#oomFloorAt ?? -Infinity));
     if (oom !== undefined && Number.isSafeInteger(oom) && oom >= 0) {
       this.#oomReads.push({ at: now, oom });
       // Keep the reads of the last 2 * FOLD_MS, and the newest read before them.
@@ -240,14 +248,18 @@ export class MemoryGuard {
       }
       this.#kernelCount = count;
     }
+    // A kill of the guard at this poll: each `oom` read until now is its spike's.
+    if (this.#firedAt === now) this.#oomFloorAt = now;
     const rise = this.#kernelRise;
     if (rise === undefined) return;
     if (this.#firedAt !== undefined && Math.abs(rise.since - this.#firedAt) <= FOLD_MS) {
       this.#kernelRise = undefined;
+      this.#oomFloorAt = now;
       return;
     }
     if (now - rise.since < FOLD_MS || this.#limit === undefined) return;
     this.#kernelRise = undefined;
+    this.#oomFloorAt = now;
     const processes = Math.min(rise.processes, MAX_KILLED_PROCESSES);
     const oomNow = this.#oomReads.at(-1)?.oom;
     const cause = causeOf(
@@ -326,8 +338,11 @@ export function cgroupReader(root = CGROUP): CgroupRead {
       const count = (key: string): number | undefined => {
         const line = events.split("\n").find((l) => l.startsWith(`${key} `));
         if (line === undefined) return undefined;
-        const n = Number(line.slice(key.length + 1));
-        return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+        // Digits alone: `Number("")` is 0, and a line with no number would read as a count of 0,
+        // which the guard takes as a new cgroup's base, and the next read as a rise of each kill.
+        const text = line.slice(key.length + 1).trim();
+        const n = Number(text);
+        return /^\d+$/.test(text) && Number.isSafeInteger(n) ? n : undefined;
       };
       const oomKill = count("oom_kill");
       const oom = count("oom");
