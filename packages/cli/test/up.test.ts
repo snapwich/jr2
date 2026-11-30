@@ -8204,6 +8204,11 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   assert.match(w.err.join(""), /docker: workflow "dockered": rootless Docker access \(ADR-0085\)/);
+  // The proof says one line when it passes, as each layer does (ADR-0019).
+  assert.match(
+    w.err.join(""),
+    /docker: jr2-sandbox-privileged is in force: a server-side dry run of a privileged container on kata-jr2 was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it \(ADR-0085\)/,
+  );
   // After the namespace and the Fence's policies, before any pod of the Instance.
   const namespace = w.kube.applied.findIndex((m) => m.includes('"kind":"Namespace"'));
   const policy = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-sandbox-privileged"'));

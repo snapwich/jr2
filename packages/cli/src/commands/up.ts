@@ -87,6 +87,7 @@ import {
   packAssembly,
   partsOf,
   DOCKERD_UID,
+  SANDBOX_PRIVILEGED_POLICY,
   isDockerdUser,
   LABEL_EFFECTOR_POD,
   LABEL_GIT_PUSH,
@@ -1232,7 +1233,15 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
   // The admission policy of Docker access (ADR-0085), in the Kata case, before the Custodian as the Fence's guard is:
   // the namespace admits a privileged container on jr2's RuntimeClass, and jr2's policy denies one without it.
-  if (docker.length > 0 && isolation?.case === "kata") await checkDockerGuard(kube, { namespace, ...ctx });
+  // One line when it passes, as each layer says what it proved (ADR-0019).
+  if (docker.length > 0 && isolation?.case === "kata") {
+    await checkDockerGuard(kube, { namespace, ...ctx });
+    activity(
+      io,
+      `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a privileged container on ` +
+        `${KATA_RUNTIME_CLASS} was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)`,
+    );
+  }
   if (fenced || custodianLeft !== undefined) {
     fenceRange = await claimRange(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
   }
