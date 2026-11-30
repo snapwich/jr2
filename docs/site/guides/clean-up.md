@@ -166,8 +166,9 @@ jr2 did not install stays, and so do the files of the CNI plugins in `/opt/cni/b
 from files that a different tool put there. The files that jr2's Multus wrote on each node also stay, as the line of
 Multus says. Those in `/run` stay until the node restarts. The kernel module `8021q` stays loaded, because a different
 user of the node can need it. A plain `jr2 down` removes none of the rule table, the bridge, the DaemonSet, the
-policies, Multus and agent-sandbox. `jr2 down --all` removes the policy of Docker access with no line of its own. When
-it cannot delete it, it writes
+policies, Multus and agent-sandbox. `jr2 down --all` removes the policy of Docker access and its binding in each case,
+and prints the line `uninstalling the admission policy of Docker access jr2-sandbox-privileged and its binding`. When it
+cannot delete one of them, it writes
 `warning: jr2 could not delete the <kind> jr2-sandbox-privileged (<reason>); delete it with kubectl`.
 
 When `jr2 up` installed Kata, `jr2 down --all` runs the cleanup of kata-deploy on each node where it installed Kata. The
@@ -193,8 +194,8 @@ The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a n
 - In `/run/kata-containers/shared/direct-volumes`, one folder for each block-plain emptyDir of each pod that ran on
   `kata-jr2`: two to five for each Sandbox, and one for the trial pod of each `jr2 up`. The runtime of Kata writes the
   folder when the pod starts and does not remove it when the pod ends, so the count grows for as long as the node runs.
-  Each folder is about 4 KiB. One run of the `@kind` tier left 483 folders, 1.9 MiB. They go when the node restarts. Do
-  not delete them by hand while Kata runs on the node: they are files of Kata.
+  Each folder is about 4 KiB, so 500 folders are about 2 MiB. They go when the node restarts. Do not delete them by hand
+  while Kata runs on the node: they are files of Kata.
 - The kernel modules `vhost`, `vhost_net` and `vhost_vsock`. They stay loaded until the node restarts. A kind node uses
   the kernel of your computer, or of the virtual machine of Docker, so on kind they stay loaded in that kernel.
 - The kernel module `vsock_diag`. The install did not load it: the read of each node by `jr2 up` loads it where the
