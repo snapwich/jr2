@@ -226,8 +226,8 @@ is. [Converge](converge.md#the-lifecycle-controller) tells how.
 
 The Orchestrator writes one Sandbox resource of agent-sandbox for each Sandbox. The resource holds the whole pod: its
 containers, its Size, its place on the Fence, its mounts and its labels. agent-sandbox makes that pod and changes
-nothing in it. It makes no Service. agent-sandbox knows nothing about Agents, Turns or Worktrees. The Orchestrator does
-that work after the pod is ready.
+nothing in its spec. It adds only its own label, two annotations and its owner reference. It makes no Service.
+agent-sandbox knows nothing about Agents, Turns or Worktrees. The Orchestrator does that work after the pod is ready.
 
 The Orchestrator watches each Sandbox resource and its pod, and reads each fact of the pod from the pod itself. It
 records the UID of the first pod on the Sandbox resource. When that pod is gone or has ended, or a pod with a different
@@ -265,9 +265,10 @@ fetch. Then the Repo cache fetches from the host of the Repo, with the clone cre
 container needs no git credential to fetch.
 
 The pod of a Sandbox that mounts a Repo has a readiness gate, `jr2.dev/repos`. The Repo cache on the node of the pod
-sets it when the node has a fresh cache of each Repo of the pod. Until then, the pod is not ready. The Repo cache sets
-the gate through the status of the pod. An admission policy of jr2, `jr2-repo-gate`, permits it to change only that
-condition, and only on the pod of a Sandbox.
+sets it when each Repo of the pod is on the node and its first fetch since the pod was made has ended. When that fetch
+fails, the pod starts with the older copy. Until then, the pod is not ready. The Repo cache sets the gate through the
+status of the pod. An admission policy of jr2, `jr2-repo-gate`, permits it to change only that condition, and only on
+the pod of a Sandbox.
 
 ### Large files in the Repo cache
 

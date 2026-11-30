@@ -43,11 +43,11 @@ WORKSPACE      SANDBOX                        WORKFLOW  PHASE  AGE  RUN
 - `SANDBOX` is the name of the Sandbox, here `ws-4fed0b50-x-16-70285a90bcd3`. Your name is different. The pod has the
   same name.
 - A run that has two Workspaces at the same time has two rows.
-- `PHASE` is `Pending` until the pod is ready and its node has a fresh cache of each
-  [Repo](../reference/glossary.md#repo). Then it is `Ready`. It is `Lost` when the Orchestrator found that the pod is
-  gone, has ended or is not the first pod of the Sandbox, and a `Lost` Sandbox does not get a new pod. The Orchestrator
-  writes this verdict on the Sandbox, so `jr2 workspace ls` shows it also when the Orchestrator is down. A delete
-  removes the Sandbox at once, so you seldom see the phase `Terminating`.
+- `PHASE` is `Pending` until the pod is ready, each [Repo](../reference/glossary.md#repo) of the pod is on its node, and
+  the first fetch of each since the pod was made has ended. Then it is `Ready`. It is `Lost` when the Orchestrator found
+  that the pod is gone, has ended or is not the first pod of the Sandbox, and a `Lost` Sandbox does not get a new pod.
+  The Orchestrator writes this verdict on the Sandbox, so `jr2 workspace ls` shows it also when the Orchestrator is
+  down. A delete removes the Sandbox at once, so you seldom see the phase `Terminating`.
 - `RUN` tells if a run holds the Sandbox. `held`: a run holds it, or an Orchestrator that stopped held it. `released`:
   its run does not hold it now. `idle`: nothing renewed its [Lease](../reference/glossary.md#lease) for 30 minutes, and
   agent-sandbox deletes it. `unknown`: the Sandbox has no mark.

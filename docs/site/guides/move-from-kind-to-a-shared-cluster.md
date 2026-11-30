@@ -325,10 +325,11 @@ the Instances:
 
 - `jr2-sandbox-created-once` refuses a second pod for a Sandbox. A second pod would start with an empty `/work`.
 - `jr2-repo-gate` limits what the Repo cache may write. On each Sandbox node, the Repo cache sets the readiness gate
-  `jr2.dev/repos` on each Sandbox pod that mounts a Repo, when the node has a fresh cache of its Repos. To do this, its
-  Role has `patch` on `pods/status` in the namespace of the Instance. That right covers the whole status of each pod of
-  the namespace, and the Repo cache runs git on data from remotes. So the policy permits the Repo cache to change only
-  the condition `jr2.dev/repos`, only on the pod of a Sandbox, and nothing else of the pod.
+  `jr2.dev/repos` on each Sandbox pod that mounts a Repo, when each of its Repos is on the node and its first fetch
+  since the pod was made has ended. To do this, its Role has `patch` on `pods/status` in the namespace of the Instance.
+  That right covers the whole status and the labels, annotations and finalizers of each pod of the namespace, and the
+  Repo cache runs git on data from remotes. So the policy permits the Repo cache to change only the condition
+  `jr2.dev/repos`, only on the pod of a Sandbox, and nothing else of the pod.
 
 Beside an agent-sandbox of another owner, the list of the question names the policies only. Before the Repo cache gets
 its right, `jr2 up` proves `jr2-repo-gate`. A ServiceAccount of jr2's, `jr2-repo-gate-check`, with the same right and no
@@ -372,7 +373,8 @@ credentials on the nodes or with anonymous pulls.
 
 The [Kit images](../reference/glossary.md#kit-image) do not go to `registry`. The image of the
 [Orchestrator](../reference/glossary.md#orchestrator) is one of them. The nodes pull them from `ghcr.io/snapwich`, the
-Envoy image of the Custodian from `docker.io`, and the controller of agent-sandbox from `registry.k8s.io`. When the
+Envoy image of the Custodian from `docker.io`, and the controller of agent-sandbox from `registry.k8s.io`. When `jr2 up`
+installs Kata, the nodes also pull the images of kata-deploy from `ghcr.io/kata-containers` and `quay.io`. When the
 nodes cannot reach those registries, see [Mirror the Kit images](mirror-the-kit-images.md).
 
 `jr2 up` also checks each model that an [Agent](../reference/glossary.md#agent) names, from a pod in the cluster. That
