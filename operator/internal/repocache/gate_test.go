@@ -154,31 +154,36 @@ func TestTheGateFollowsTheCacheOnThisNode(t *testing.T) {
 		t.Fatalf("a write after the gate was True: %v", bodies[n:])
 	}
 
-	// Each write is a strategic merge patch of the one condition: of the
-	// metadata only the resourceVersion, which is the precondition, no other
-	// field of the status, no other condition.
 	for _, b := range bodies {
-		typ, data, _ := cut(b)
-		if typ != string(types.StrategicMergePatchType) {
-			t.Fatalf("patch type %s", typ)
-		}
-		var body struct {
-			Status struct {
-				Conditions []corev1.PodCondition `json:"conditions"`
-			} `json:"status"`
-		}
-		if err := json.Unmarshal([]byte(data), &body); err != nil {
-			t.Fatal(err)
-		}
-		var whole map[string]map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(data), &whole); err != nil {
-			t.Fatal(err)
-		}
-		if len(whole) != 2 || len(whole["metadata"]) != 1 || string(whole["metadata"]["resourceVersion"]) == `""` ||
-			len(whole["status"]) != 1 || len(body.Status.Conditions) != 1 ||
-			body.Status.Conditions[0].Type != repogate.ConditionType {
-			t.Fatalf("the patch writes more than the gate's condition: %s", data)
-		}
+		checkGatePatch(t, b)
+	}
+}
+
+// checkGatePatch pins each write as a strategic merge patch of the one
+// condition: of the metadata only the resourceVersion, which is the
+// precondition, no other field of the status, no other condition.
+func checkGatePatch(t *testing.T, b string) {
+	t.Helper()
+	typ, data, _ := cut(b)
+	if typ != string(types.StrategicMergePatchType) {
+		t.Fatalf("patch type %s", typ)
+	}
+	var body struct {
+		Status struct {
+			Conditions []corev1.PodCondition `json:"conditions"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(data), &body); err != nil {
+		t.Fatal(err)
+	}
+	var whole map[string]map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &whole); err != nil {
+		t.Fatal(err)
+	}
+	if len(whole) != 2 || len(whole["metadata"]) != 1 || string(whole["metadata"]["resourceVersion"]) == `""` ||
+		len(whole["status"]) != 1 || len(body.Status.Conditions) != 1 ||
+		body.Status.Conditions[0].Type != repogate.ConditionType {
+		t.Fatalf("the patch writes more than the gate's condition: %s", data)
 	}
 }
 
