@@ -351,14 +351,14 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). With rootless Docker access, `--network=host` is
   the daemon's own network namespace, which reaches the daemon and not the Harness's loopback port.
 - **The pod is Ready only when the daemon answers.** The daemon's container has an exec probe that asks the daemon, so
-  the first Turn finds Docker. With jr2's daemon container, a rootless daemon answered 7 to 15 s after its container
-  started (fourteen Sandboxes; 15 s in a run of the whole `@kind` tier at four workers), and a rootful daemon 5 to 10 s
-  after it (eight Sandboxes); in one run with five Sandboxes on one node, the pod was Ready 18 s after its creation. The
-  operator publishes the daemon's container's restarts and last end on the Sandbox's status, as it does the Harness's
-  and the Sandbox Effector's ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the provision fails on a
-  daemon that ended before the pod was Ready, with its last terminated reason and its termination message, which falls
-  back to its last log lines, before any Turn. So a daemon that cannot start, such as a Docker that refuses a TCP
-  listener with no TLS (above), is named, and the provision does not wait with no cause.
+  the first Turn finds Docker. With jr2's daemon container, a rootless daemon answered 6 to 15 s after its container
+  started (eighteen Sandboxes; 15 s in a run of the whole `@kind` tier at four workers), and a rootful daemon 5 to 10 s
+  after it (eleven Sandboxes); in one run with five Sandboxes on one node, the pod was Ready 18 s after its creation.
+  The operator publishes the daemon's container's restarts and last end on the Sandbox's status, as it does the
+  Harness's and the Sandbox Effector's ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the provision
+  fails on a daemon that ended before the pod was Ready, with its last terminated reason and its termination message,
+  which falls back to its last log lines, before any Turn. So a daemon that cannot start, such as a Docker that refuses
+  a TCP listener with no TLS (above), is named, and the provision does not wait with no cause.
 - **The Sandbox Image brings the `docker` CLI; jr2 vendors none.** With Docker access, the preflight of the Sandbox
   Image (ADR-0037) also proves that `docker` is on the PATH, and fails the pod with the fix when it is not.
 - **A privileged container of a Sandbox runs only on jr2's RuntimeClass, and the Instance's namespace must permit it.**
