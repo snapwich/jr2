@@ -2018,7 +2018,9 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           // cache agent's own verdict — which Repo, on which node — and that it is still at it.
           expire: (last) =>
             new Error(
-              held ? repoWaitError(name, repoTimeoutMs, conditionOf(last, "Ready")) : notReadyError(name, last),
+              held
+                ? repoWaitError(name, repoTimeoutMs, conditionOf(last, "Ready"))
+                : notReadyError(name, last, readyTimeoutMs),
             ),
         }),
       );
@@ -2417,9 +2419,25 @@ function rootImageError(name: string, fault: string): string {
  * INSIDE the preflight, on jr2's own message; a root image never starts it. The budget starts once
  * the pod is scheduled (ADR-0064), so the scheduler is never the answer here.
  */
-function notReadyError(name: string, last: SandboxObject | undefined): string {
+function notReadyError(name: string, last: SandboxObject | undefined, timeoutMs: number): string {
   const said = (c: Condition | undefined) => (c?.message ? `${c.reason ?? "?"}: ${c.message}` : undefined);
   const ready = said(last?.status?.conditions?.find((c) => c.type === "Ready"));
+  // A pod that the kubelet never got a sandbox for (ADR-0063, ADR-0085): no container started, so
+  // the image is not the question. The pod's status cannot tell the two causes apart: the kubelet
+  // waits on a volume of the pod (`FailedMount`) before it asks the runtime, or the runtime failed to
+  // make the sandbox (`FailedCreatePodSandBox`; on jr2's Kata, a guest that did not start, which the
+  // kubelet tries again). Only the pod's events name which, so the words name both and point there.
+  const started = last?.status?.conditions?.find((c) => c.type === "ReadyToStartContainers");
+  if (started?.status === "False") {
+    return (
+      `Sandbox "${name}" never reached Ready (last phase: ${last?.status?.phase ?? "absent"}) — the kubelet ` +
+      `got no sandbox for its pod in ${Math.round(timeoutMs / 1000)} s: it waits on a volume of the pod ` +
+      `(FailedMount), or the container runtime failed to make the sandbox (FailedCreatePodSandBox; on jr2's ` +
+      `Kata, the guest that holds the pod did not start, ADR-0085); the pod's events name which: ` +
+      `\`kubectl describe pod ${name}\`` +
+      (ready ? `\n  its Ready condition says: ${ready}` : "")
+    );
+  }
   // Routine waits (the init step still running) say nothing; anything else is what the kubelet
   // was stuck on — a failing pull, a config error.
   const stuck = (last?.status?.waiting ?? [])

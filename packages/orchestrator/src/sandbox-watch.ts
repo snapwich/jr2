@@ -156,9 +156,11 @@ export type SandboxStatus = {
   node?: string;
   /** `Ready`, `ReposFresh`; `Scheduled` — the pod's scheduling, `False` with the scheduler's reason
    * (`Unschedulable`) or a quota's refusal of the create (`QuotaExceeded`) and their own words
-   * (ADR-0063, ADR-0064); and `Lost`, `True` once the phase is Lost, with the pod's reason
-   * (`Evicted`, `NodeShutdown`, ...) or jr2's (`PodDeleted`, `NodeLost`, `PodFailed`,
-   * `PodSucceeded`) and the pod's message. */
+   * (ADR-0063, ADR-0064); `ReadyToStartContainers` — the pod's `PodReadyToStartContainers`, `False`
+   * while the kubelet has no sandbox of the pod from the container runtime (it waits on a volume,
+   * or the runtime failed to make it; on jr2's Kata, the guest did not start, ADR-0085); and
+   * `Lost`, `True` once the phase is Lost, with the pod's reason (`Evicted`, `NodeShutdown`, ...) or
+   * jr2's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`) and the pod's message. */
   conditions?: Condition[];
   /** Per Repo key, what the node cache did about the latest ask (ADR-0053). */
   repos?: SandboxRepoStatus[];
@@ -549,6 +551,15 @@ export function judgeSandbox(
     return out;
   }
   set(scheduledOf(cr, pod));
+  const sandboxMade = pod === undefined ? undefined : conditionIn(pod.status?.conditions, "PodReadyToStartContainers");
+  if (sandboxMade !== undefined) {
+    set({
+      type: "ReadyToStartContainers",
+      status: sandboxMade.status,
+      ...(sandboxMade.reason ? { reason: sandboxMade.reason } : {}),
+      ...(sandboxMade.message ? { message: sandboxMade.message } : {}),
+    });
+  }
   const ready: Condition = { type: "Ready", status: "False", reason: "PodNotReady", message: "pod is not yet Ready" };
   if (pod === undefined) {
     const theirs = conditionIn(cr.status?.conditions, "Ready");

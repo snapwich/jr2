@@ -440,7 +440,8 @@ _Avoid_: placeholder (an Open part's word), dummy key, fake key, token, mask
 
 **Sandbox token**:
 A credential that jr2 makes for one Sandbox, which the Custodian alone holds. There are two. The **control token** lets
-the Harness read each Agent's Menu and deliver its picks, for the Agent that the Harness names. The **fetch token** lets
+the Harness read each Agent's Menu, deliver its picks, mark its notices heard and send the entries of its conversation,
+for the Agent that the Harness names. The **fetch token** lets
 a process in the Sandbox ask for a fetch of a Repo that the Sandbox holds. Each one is good only for its own work and in its
 own Sandbox, and neither one reaches a Gate.
 _Avoid_: pod token, agent token, slot token, Instance token (the Caller's credential)

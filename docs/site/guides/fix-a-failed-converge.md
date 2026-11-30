@@ -105,7 +105,8 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
 [Use a local model](use-a-local-model.md) gives the refusals of `caBundle`.
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#rules) gives the refusals of a Workspace with
 [Docker access](../reference/glossary.md#docker-access): in the case of the node's kernel, for the `USER` of its Sandbox
-Image, for the Pod Security level of the namespace, and for the admission policy `jr2-sandbox-privileged`.
+Image, for the Pod Security level of the namespace, for the admission policy `jr2-sandbox-privileged`, and for a trial
+pod on jr2's RuntimeClass that reports no uid.
 
 - `jr2 up` runs only in an Instance folder:
   `error: not inside a jr2 instance — no jr2.config.ts found walking up from cwd`
@@ -429,8 +430,9 @@ Image, for the Pod Security level of the namespace, and for the admission policy
   kernel of its own, and `jr2 up` installs Kata on that node. `jr2 up` refuses to converge, and names the node, the
   cause and the fix, in these cases:
   - A node has KVM, but Kata cannot run there: a short pod on jr2's RuntimeClass cannot start on the node, or runs on
-    the kernel of the node. When the pod cannot start, the error gives the event of the runtime. On kind, make the
-    cluster with the file `kind-jr2.yaml` of [Install](../get-started/install.md).
+    the kernel of the node. When the pod cannot start, the error gives the event of the runtime. The kubelet tries again
+    after a failure, so `jr2 up` refuses only when the runtime failed the pod two times. On kind, make the cluster with
+    the file `kind-jr2.yaml` of [Install](../get-started/install.md).
   - The short pod on jr2's RuntimeClass runs in a VM, but the VM has a seccomp mode other than 2, has Landlock below ABI
     3, or has an emptyDir that is not a disk of the VM. The settings of the node do not cause this, also on kind. The
     kernel of the VM and the configuration of the handler `kata-jr2` cause it. For a Kata of another owner, its owner

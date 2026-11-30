@@ -65,6 +65,8 @@ class FakeKata {
   private jobUid = 0;
   deletedManifests: string[] = [];
   pods = new Map<string, Json>();
+  /** The trial pods whose first sandbox failed, with the reads of the pod left before it passes. */
+  late = new Map<string, number>();
   jobs = new Map<string, Json>();
   constructor(nodes: Array<string | NodeObject>) {
     this.nodes = nodes.map((n) => (typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
@@ -95,6 +97,16 @@ class FakeKata {
         const said =
           this.checks[node] ??
           'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}';
+        if (said === "late") {
+          // A guest that did not answer in time once (ADR-0085): one FailedCreatePodSandBox, then the kubelet makes the
+          // sandbox again and the trial passes.
+          this.late.set(o.metadata.name, 3);
+          this.pods.set(o.metadata.name, {
+            metadata: { name: o.metadata.name },
+            status: { phase: "Pending", containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }] },
+          });
+          continue;
+        }
         this.pods.set(
           o.metadata.name,
           said === "stuck"
@@ -169,7 +181,32 @@ class FakeKata {
     return "deleted";
   }
   async getJson<T>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
-    if (opts.kind === "pod") return this.pods.get(opts.name) as T | undefined;
+    if (opts.kind === "pod") {
+      const left = this.late.get(opts.name);
+      if (left !== undefined) {
+        this.late.set(opts.name, left - 1);
+        if (left <= 1) {
+          this.late.delete(opts.name);
+          this.pods.set(opts.name, {
+            status: {
+              phase: "Succeeded",
+              containerStatuses: [
+                {
+                  state: {
+                    terminated: {
+                      message:
+                        'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}',
+                    },
+                  },
+                  user: { linux: { uid: 1000 } },
+                },
+              ],
+            },
+          });
+        }
+      }
+      return this.pods.get(opts.name) as T | undefined;
+    }
     if (opts.kind === "job") return this.jobs.get(opts.name) as T | undefined;
     if (opts.kind === "runtimeclass") return this.classes.find((c) => c.metadata.name === opts.name) as T | undefined;
     return undefined;
@@ -181,9 +218,12 @@ class FakeKata {
       return (this.record ? [{ metadata: { name: KATA_RECORD }, data: this.record }] : []) as T[];
     if (opts.kind === "event") {
       const name = opts.fieldSelector?.split("=")[1] ?? "";
+      if (this.late.has(name)) {
+        return [{ reason: "FailedCreatePodSandBox", message: "vsock: failed to connect within 30s", count: 1 }] as T[];
+      }
       return (
         this.pods.get(name)?.status?.phase === "Pending"
-          ? [{ reason: "FailedCreatePodSandBox", message: "systemd dbus error: No such file or directory" }]
+          ? [{ reason: "FailedCreatePodSandBox", message: "systemd dbus error: No such file or directory", count: 2 }]
           : []
       ) as T[];
     }
@@ -503,12 +543,29 @@ test("a node with KVM where Kata cannot run is refused with the node, the cause 
       assert.match(err.message, /a Sandbox node has KVM, and jr2's Kata cannot run a pod there/);
       assert.match(
         err.message,
-        /a: a pod on the RuntimeClass kata-jr2 cannot start: FailedCreatePodSandBox: systemd dbus error/,
+        /a: a pod on the RuntimeClass kata-jr2 cannot start: FailedCreatePodSandBox \(2 tries\): systemd dbus error/,
       );
       assert.ok(err.message.includes(KIND_CONFIG_URL));
       return true;
     },
   );
+});
+
+test("a trial pod whose first sandbox fails passes at the kubelet's next try, and its node is not refused", async () => {
+  const k = new FakeKata(["a"]);
+  k.checks.a = "late";
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: () => {},
+    pollMs: 0,
+    now: fastClock(),
+  });
+  assert.equal(found.case, "kata");
+  assert.deepEqual(found.case === "kata" ? found.nodes : [], ["a"]);
+  assert.equal(k.late.size, 0, "the converge waited past the first failure until the trial pod passed");
 });
 
 test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock or no block device, is a gap", () => {

@@ -52,6 +52,11 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
     `deletionTimestamp`, `DisruptionTarget` condition, phase, `status.reason` and `status.message`, and its DELETED
     event (ADR-0021).
   - **The node**: the pod's `spec.nodeName`.
+  - **Whether the kubelet has the pod's sandbox** from the container runtime: the pod's `PodReadyToStartContainers`
+    condition, restated as `ReadyToStartContainers`. It is `False` while the kubelet waits on a volume of the pod and
+    while the runtime fails to make the sandbox (on jr2's Kata, a guest that did not start, ADR-0085). The pod's status
+    does not tell these two apart; only the pod's events (`FailedMount`, `FailedCreatePodSandBox`) do, and the
+    Orchestrator reads no event.
   - **Each container's restarts, last end and uid**, read the same way for each container by its name (the Harness, the
     Sandbox Effector, the Docker daemon, [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
     [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and what each
@@ -71,19 +76,20 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
 
 - **The watch drives everything that polled.**
   - Placing and provisioning wait on watch events: an Unschedulable pod or a quota refusal is a wait with its reason
-    (ADR-0064), a crash-looping Harness is seen as it happens — and named: the Harness container's termination message
-    falls back to its last log lines (`terminationMessagePolicy: FallbackToLogsOnError`), so the fault that ends the
-    provision carries the Harness's own last words, and the Harness says them plainly at startup (a port another
-    container in the pod took: `EADDRINUSE` names the port and the cause). No reason is invented for what a log line
-    already says. And readiness proves the Harness, not the port: the probe asks the Harness's own `/healthz`, because a
-    pod has one network namespace and a socket probe passes for whatever listens there — the nginx that took `:8080`
-    made the pod Ready and the attach met its 404 page (scaling review R16, 2026-09-30). In each Harness pod, a Sandbox
-    or the Instance Harness, the probe is an exec probe, which asks `/healthz` from inside the container: no HTTP or TCP
-    probe of the kubelet reaches a pod on the Fence
-    ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). Each exec probe is a process that the runtime
-    starts in the container, at about ten times the CPU of an HTTP probe, so a startup probe asks every second until the
-    Harness first answers and the readiness probe asks every 10 s after that. A pod with a Sandbox Effector is Ready
-    only when that Effector serves too: its container's exec probe asks its own `/healthz` (ADR-0068).
+    (ADR-0064), and a pod that the kubelet has no sandbox for when the provision's bound runs out is named as that, with
+    both causes and the pod whose events name which, never as an image that failed its check. A crash-looping Harness is
+    seen as it happens — and named: the Harness container's termination message falls back to its last log lines
+    (`terminationMessagePolicy: FallbackToLogsOnError`), so the fault that ends the provision carries the Harness's own
+    last words, and the Harness says them plainly at startup (a port another container in the pod took: `EADDRINUSE`
+    names the port and the cause). No reason is invented for what a log line already says. And readiness proves the
+    Harness, not the port: the probe asks the Harness's own `/healthz`, because a pod has one network namespace and a
+    socket probe passes for whatever listens there — the nginx that took `:8080` made the pod Ready and the attach met
+    its 404 page (scaling review R16, 2026-09-30). In each Harness pod, a Sandbox or the Instance Harness, the probe is
+    an exec probe, which asks `/healthz` from inside the container: no HTTP or TCP probe of the kubelet reaches a pod on
+    the Fence ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). Each exec probe is a process that
+    the runtime starts in the container, at about ten times the CPU of an HTTP probe, so a startup probe asks every
+    second until the Harness first answers and the readiness probe asks every 10 s after that. A pod with a Sandbox
+    Effector is Ready only when that Effector serves too: its container's exec probe asks its own `/healthz` (ADR-0068).
   - Continuity: a gone Sandbox, or a pod that ADR-0021 judges `Lost`, is `workspace.lost` within seconds, and a Harness
     restart ends the Turns waiting on it (ADR-0021). A dropped watch is unknown, never loss; the loop re-lists and
     reconciles.

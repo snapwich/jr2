@@ -223,15 +223,19 @@ token. What else the code can do depends on the value:
 
 - **Rootless.** Root in the container is a user with no privilege in the kernel of the Sandbox. It shares no folder of
   the Harness but `/work` and the read-only Repo caches, and it cannot see the Harness's processes. Thus it cannot read
-  a Stand-in, and the protection of the control token holds, as it does with no Docker access. The Harness must not run
-  as the uid of the daemon, `2375`, and jr2 refuses a Sandbox where it does.
+  a Stand-in, and the protection of the control token holds, as it does with no Docker access. No container of the pod
+  but the daemon's may run as the uid of the daemon, `2375`: not the Harness, not a Sandbox Effector with its own image,
+  and not a User Container. jr2 refuses a Sandbox where one does (see the
+  [Rules of Docker access](../guides/give-a-workspace-docker-access.md#rules)).
 - **Rootful.** Root in the container can be root in the kernel of the Sandbox. A container with `--privileged` can read
   and change each file of the pod's other containers. Thus the token protection is off: Workspace code can act as each
   Agent of the Sandbox, spend each Stand-in of the Sandbox at the host that its secret is bound to, change the
-  conversations that the Harness keeps, and read the key, the Effect secrets, the push credentials and the signing keys
-  of the Sandbox Effector. `jr2 up` warns at each converge, and names each of them. Workspace code can also reach the
-  files and processes of the [User Container](../reference/glossary.md#user-container), and thus the credentials of a
-  session there, such as a forwarded ssh agent. jr2 does not see these, and the warning does not name them.
+  conversations that the Harness keeps, send entries to the conversations that the Orchestrator keeps, and read the key,
+  the Effect secrets, the push credentials and the signing keys of the Sandbox Effector. `jr2 up` warns at each
+  converge, and names each of them. Workspace code can also reach the files and processes of the
+  [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
+  forwarded ssh agent. jr2 does not see these credentials: the warning names the User Container, not what a session
+  there holds.
 
 These hold in each case: the value of each Held secret and of each token of the Sandbox stays in the Custodian, outside
 the Sandbox. Workspace code cannot act for an Agent of a different Sandbox. The Orchestrator checks each pick against

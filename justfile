@@ -210,8 +210,10 @@ e2e-kind-require-kata:
 # the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
 # release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
 # that the first `@docker` scenario does not build both inside its bound. A converge of the kind
-# instance later sweeps those images from the node, not from the host's docker, so the `@docker`
-# scenarios only load them again.
+# instance later sweeps those images from the node AND from the host's docker, because no live
+# Instance names them then (one keep set for both, ADR-0039), so the first `@docker` converge builds
+# them again from BuildKit's cache, which no sweep touches, and loads them. The warm still saves the
+# pulls of their base images and the cold build.
 e2e-kind-warm instance="kind":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
     KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as the daemon.s uid, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
@@ -222,9 +224,11 @@ operator-manifest:
 
 # render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
 # with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release; deploy/kata/render.py splits
-# the render by Helm hook, pins each image to its digest and adds jr2's annotation.
-kata-manifest:
-    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml > packages/cli/manifests/kata/kata-deploy.json
+# the render by Helm hook, pins each image to its digest and adds jr2's annotation. An image that the shipped manifest
+# pins keeps its digest; `just kata-manifest refresh=1` reads each digest from its registry again.
+kata-manifest refresh="":
+    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json {{ if refresh == "" { "" } else { "--refresh" } }} > packages/cli/manifests/kata/kata-deploy.json.new
+    mv packages/cli/manifests/kata/kata-deploy.json.new packages/cli/manifests/kata/kata-deploy.json
 
 # render the agent-sandbox manifest shipped inside the npm package from the core manifest of its pinned release (ADR-0001, ADR-0019; check in the result)
 agent-sandbox-manifest version="v1.0.12":

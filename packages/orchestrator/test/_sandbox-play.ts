@@ -86,6 +86,9 @@ export function playSandbox(api: FakeKube, name: string, state: Played, namespac
       ...(scheduled.message ? { message: scheduled.message } : {}),
     });
   } else if (placed) conditions.push({ type: "PodScheduled", status: "True" });
+  // The kubelet's own condition: whether it has the pod's sandbox from the container runtime.
+  const started = cond(state, "ReadyToStartContainers");
+  if (started !== undefined) conditions.push({ type: "PodReadyToStartContainers", status: started.status });
   conditions.push({ type: "ContainersReady", status: ready || repoHeld ? "True" : "False" });
   conditions.push({ type: "Ready", status: ready ? "True" : "False" });
   if (declares && ready) {

@@ -75,6 +75,25 @@ const pod = (
 const none = new Map<string, RepoObject>();
 const cond = (o: ReturnType<typeof judgeSandbox>, type: string) => o.status?.conditions?.find((c) => c.type === type);
 
+test("the pod's PodReadyToStartContainers is restated as ReadyToStartContainers; a pod with none has none", () => {
+  const waiting = judgeSandbox(
+    cr(RECORDED),
+    pod({
+      phase: "Pending",
+      conditions: [
+        { type: "PodScheduled", status: "True" },
+        { type: "PodReadyToStartContainers", status: "False" },
+        { type: "Ready", status: "False" },
+      ],
+    }),
+    none,
+    NS,
+  );
+  assert.equal(waiting.status?.phase, "Pending");
+  assert.deepEqual(cond(waiting, "ReadyToStartContainers"), { type: "ReadyToStartContainers", status: "False" });
+  assert.equal(cond(judgeSandbox(cr(RECORDED), pod(), none, NS), "ReadyToStartContainers"), undefined);
+});
+
 test("Ready is the recorded pod's Ready, with the Repo gate, on the Fence; the pod's facts come with it", () => {
   const ready = judgeSandbox(cr(RECORDED), pod(), none, NS);
   assert.equal(ready.status?.phase, "Ready");

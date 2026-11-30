@@ -306,9 +306,12 @@ Then(
     console.error(`${this.namespace}: ${out.slice(from, out.indexOf("token protection.", from) + 17)}`);
     assert.match(
       out,
-      /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu and deliver its picks/,
+      /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard, so that the Agent never gets them/,
     );
-    assert.match(out, /change the Harness's record of the conversations of the Sandbox/);
+    assert.match(
+      out,
+      /change the Harness's record of the conversations of the Sandbox, and send entries to the record of each Agent's conversation that the Orchestrator keeps/,
+    );
   },
 );
 
