@@ -79,7 +79,7 @@ function custodian(opts: { live?: (slot: number) => Promise<string>; reports?: (
   return { client, live, asked };
 }
 
-/** The fake API with the operator played: an applied CR is placed on node w1, then Ready. */
+/** The fake API with agent-sandbox and the kubelet played: an applied CR's pod is placed on node w1, then Ready. */
 function cluster(c: CustodianClient, fenceOpts: Partial<FenceWiring> = {}) {
   const api = fakeKube();
   const client = kubeClient({ baseUrl: "https://kube.test", fetch: api.fetch, token: async () => api.token });

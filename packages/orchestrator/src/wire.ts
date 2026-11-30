@@ -311,7 +311,7 @@ export type EchoRequest = { events: EchoEvent[] };
 
 /** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` and cache `key`
  * (repo-identity.ts) — the Harness never re-derives them, so the cache it clones from and the node
- * cache the operator mounted agree by construction (ADR-0051). `url` is the Binding's own spelling,
+ * cache that the pod template mounted agree by construction (ADR-0051). `url` is the Binding's own spelling,
  * the push url (ADR-0005); `ref` is the base that `default/` stays on and a new branch starts from,
  * omitted for the Repo's default branch. */
 export type AttachSlot = { slot: string; url: string; identity: string; key: string; ref?: string };

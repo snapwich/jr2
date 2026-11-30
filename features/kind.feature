@@ -67,7 +67,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0053. `origin`'s fetch url is a COMMAND, not a path: git runs the program on the runtime
     volume, which asks the Custodian at jr2's own name (`custodian.jr2.internal`, ADR-0084), waits
     for the landing, and only then execs `git upload-pack` against the node cache. So the ask
-    crosses the Fence, a Sandbox-token route, an annotation on the CR, the operator's copy of it
+    crosses the Fence, a Sandbox-token route, an annotation in the pod template, agent-sandbox's copy of it
     onto the pod, a DaemonSet, and a real remote — and every one of those is real only here. What it buys is the case the grill took: a
     human pushes a fix, and the Agent's next `git fetch` has it, in seconds rather than at the
     5-minute interval or the next attach.

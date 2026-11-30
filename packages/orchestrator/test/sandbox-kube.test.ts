@@ -1,12 +1,12 @@
 // kubeSandbox — the CR MAPPING and the waits, against the fake API server (_fake-kube.ts) with
-// the operator played by the test (the cluster itself is the kind e2e tier's job). What matters
+// agent-sandbox, the kubelet and the cache agent played by the test (the cluster itself is the kind e2e tier's job). What matters
 // here: the CR carries the run labels and names its Repos by cache key (ADR-0051), Ready gates
 // provisioning on WATCH EVENTS (ADR-0063) and returns its slot's address (ADR-0084), the attach is
 // the Harness's `POST /attach` with the Harness bearer (ADR-0058, ADR-0063), every Repo's resource
-// is ensured before the CR names it and the operator's Ready verdict on it is read (a clone that
+// is ensured before the CR names it and the cache agent's Repo gate on the pod is read (a clone that
 // failed fails the provision by name; a fetch that failed makes the attach stale), the credentials
 // fence refuses a per-run url no entry admits before anything is applied, the lease is a merge
-// patch and Continuity is the watch's (ADR-0021), a memory kill is named from the operator's
+// patch and Continuity is the watch's (ADR-0021), a memory kill is named from the pod's
 // status (ADR-0061), and — since ADR-0037/0038/0049 — `spec.image` is RESOLVED from the mounted
 // image map on every provision rather than pinned at construction, by the CONTENT DIGEST of the
 // `file:` context the `workspace()` named.
@@ -90,7 +90,7 @@ const stops: Array<() => void> = [];
 after(() => stops.forEach((stop) => stop()));
 
 /**
- * A scripted status the way the operator writes it for a pod that has a node: a script that says
+ * A scripted status the way the Pod watch reads it for a pod that has a node: a script that says
  * nothing about scheduling is about what comes AFTER it (the Ready wait, ADR-0064), so it gets
  * `Scheduled=True` — the placing tests script their own `Scheduled`.
  */
@@ -101,9 +101,9 @@ function placed(status: object): object {
 }
 
 /**
- * The fake API server with the operator played: every Sandbox APPLIED is answered by each status
+ * The fake API server with agent-sandbox, the kubelet and the cache agent played: every Sandbox APPLIED is answered by each status
  * in `script`, one watch event apiece, in order — `[READY]` unless a test says otherwise, `[]` for
- * an operator that never answers. `exec` is what the port is wired with (the client, the watch,
+ * a cluster that never answers. `exec` is what the port is wired with (the client, the watch,
  * and a fake Harness for the attach); `calls` is every write the port made.
  */
 function cluster(script: object[] = [READY], harness?: (req: AttachRequest, auth: string | null) => Response) {
@@ -323,7 +323,7 @@ test("the Instance's `sandbox` placement rides the CR verbatim; absent, the CR s
   const port = kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, placement, ...placed.exec });
   await port.provision({ name: "sb-p", runId: "run-1", workflow: "coding", ...withApp });
   const spec = crOf(placed.calls).spec;
-  // Raw pod-spec shapes, copied by the operator onto the pod with nothing merged in — its own soft
+  // Raw pod-spec shapes, copied into the pod template with nothing merged in — the template's own soft
   // affinity toward nodes holding the caches is a preference, and never meets these requirements.
   assert.deepEqual(spec.nodeSelector, { pool: "agents" });
   assert.deepEqual(spec.tolerations, [{ key: "gpu", operator: "Exists", effect: "NoSchedule" }]);
@@ -442,7 +442,7 @@ test("a Sandbox's Harness persists its conversations to an emptyDir no other con
         e.name === "JR2_CONVERSATIONS_DIR" && e.value === "/run/jr2/harness/conversations",
     ),
   );
-  // CR-level volumeMounts are the Harness container's (the operator's contract); every other
+  // CR-level volumeMounts are the Harness container's (the pod template's contract); every other
   // container — the User Container, the preflight — mounts it nowhere.
   assert.ok(applied.spec.volumeMounts.some((m: { name: string }) => m.name === "harness"));
   for (const c of [...applied.spec.sidecars, ...applied.spec.initContainers]) {
@@ -619,7 +619,7 @@ test("the Harness arrives at POD time: an /opt/jr2 image volume and a command ov
 
   const applied = crOf(calls);
   // The one thing jr2 takes from the image. A container has one command and it must be the
-  // Harness's, or the operator's Ready probe and restart semantics are lies.
+  // Harness's, or the pod template's Ready probe and restart semantics are lies.
   // `tini` is PID 1 (ADR-0061): a tree the memory guard kills leaves no zombies. A confined child
   // can still signal the Harness below Landlock ABI 6 (ADR-0076): no core file, and no inspector
   // on SIGUSR1.
@@ -657,7 +657,7 @@ test("the Harness arrives at POD time: an /opt/jr2 image volume and a command ov
   assert.match(script, /export PATH="\$PATH:\/opt\/jr2\/bin"/, "APPENDED, never prepended");
   assert.match(script, /ADR-0037/, "the failure names the fix, not `node did not execute`");
 
-  // The jr2-owned init step carries the hardened context itself: the operator schedules init
+  // The jr2-owned init step carries the hardened context itself: the pod template carries init
   // containers verbatim (ADR-0001), so nothing else would supply one.
   for (const c of applied.spec.initContainers) {
     assert.equal(c.securityContext.runAsNonRoot, true, `${c.name} runs non-root`);
@@ -710,7 +710,7 @@ test("the User Container is the zero-contract seat: own entrypoint, /work, and N
     // resolve objects from (ADR-0004/0051) — /work without /repos/<key> is a checkout with every
     // borrowed object missing — and the runtime volume, because `origin`'s fetch url is a program
     // on it (ADR-0053), so /work without /opt/jr2 is a checkout whose `git fetch` dies. Mounted by
-    // the volume NAME the operator defines per key. Still no env: `ext::` names the program by
+    // the volume NAME the pod template defines per key. Still no env: `ext::` names the program by
     // absolute path, and safe.directory stays the image's own line (ADR-0005).
     volumeMounts: [
       { name: "work", mountPath: "/work" },
@@ -718,7 +718,7 @@ test("the User Container is the zero-contract seat: own entrypoint, /work, and N
       { name: `repo-${APP_KEY}`, mountPath: `/repos/${APP_KEY}`, readOnly: true },
     ],
   });
-  // And no securityContext, which is how the operator reads the exemption: root is allowed here.
+  // And no securityContext, which is how the pod template states the exemption: root is allowed here.
   assert.ok(!("securityContext" in user), "the seat jr2 does not own is not hardened by jr2");
 
   // Absent → the Harness container alone.
@@ -1519,7 +1519,7 @@ test("the Sandbox Effector joins the pod when jr2 up placed an Effect there: its
   ]);
   // The Harness container mounts none of them.
   for (const m of spec.volumeMounts) assert.ok(!String(m.name).startsWith("effector"), m.name);
-  // The push credential (ADR-0051): the matched entry's push Secret, by name, for the operator to
+  // The push credential (ADR-0051): the matched entry's push Secret, by name, for the pod template to
   // project into the Effector alone — no value, no key of it, in the CR.
   assert.deepEqual(spec.gitCredentials, [{ name: gitPushSecretName("*") }]);
   assert.ok(!JSON.stringify(spec).includes("password"));
@@ -1884,7 +1884,7 @@ test("caBundle, nothing held: the jr2-ca ConfigMap's ca.crt joins the HARNESS co
   const ca = (cr: { spec: { volumes: Array<{ name: string }> } }) =>
     JSON.stringify(cr.spec.volumes.find((v) => v.name === "ca"));
   assert.match(ca(applied), /"sb-ca-trust".*"jr2-ca".*"ca\.crt"/);
-  // CR-level volumeMounts land on the HARNESS container only (operator contract).
+  // CR-level volumeMounts land on the HARNESS container only (the pod template's contract).
   assert.ok(
     applied.spec.volumeMounts.some(
       (m: { name: string; mountPath: string }) => m.name === "ca" && m.mountPath === "/etc/jr2/ca",
@@ -2198,7 +2198,7 @@ test("a STATIC binding is admitted without a match; a matching entry — or the 
   assert.ok(crOf(any.calls));
 });
 
-// --- the Repo resources and the operator's verdict on them (ADR-0051) -------------------------------
+// --- the Repo resources and the cache agent's verdict on them (ADR-0051) -------------------------------
 
 test("provision ENSURES every Repo's resource — per key, identity and boundness resolved — before the Secret and the CR", async () => {
   // The Repo readiness gate holds Ready until every key the CR names exists as a `Repo` resource, and
@@ -2284,7 +2284,7 @@ test("the CR records the Binding's base of each Repo whose Binding names one, th
 });
 
 test("a port with NO Repo-resource port refuses to provision, naming what would otherwise happen", async () => {
-  // Without it the CR names keys no resource backs, and the operator parks the Sandbox on
+  // Without it the CR names keys no resource backs, and the cache agent holds the pod's gate on
   // `RepoMissing` for the whole Ready budget — a hang with a cause nobody printed.
   const { exec, calls } = cluster();
   const { repos: _omitted, ...rest } = provisionable;
@@ -2309,8 +2309,8 @@ const heldOn = (reason: string, message: string) => ({
 
 test("Ready held with reason RepoCloneFailed fails the provision BY NAME, not as a timeout", async () => {
   // ADR-0051: absence does not degrade — a clone that fails on a cold node fails that provision
-  // pointedly, naming the repository and git's error. The operator's condition carries all three
-  // (key, node, error); the port adds what the operator cannot know: the agent keeps retrying,
+  // pointedly, naming the repository and git's error. The cache agent's condition carries all three
+  // (key, node, error); the port adds what the cache agent cannot know: the agent keeps retrying,
   // `jr2 status` shows the same line, and where the credential is configured.
   const { exec } = cluster([
     heldOn("RepoPending", `Repo "${APP_KEY}" is not on node kind-worker yet`),
@@ -2362,9 +2362,9 @@ test("a Sandbox that the Repo gate holds waits on the REPO budget, not the pod's
   assert.equal(out.endpoint, SLOT_ENDPOINT);
 });
 
-test("the Repo budget runs out BY NAME: the operator's verdict, the node, and where to look — never the preflight", async () => {
+test("the Repo budget runs out BY NAME: the cache agent's verdict, the node, and where to look — never the preflight", async () => {
   // The pod came up, so the preflight passed; a timeout that pointed at the image would lie. The
-  // operator's condition names the Repo and the node, and the port adds that the agent is still
+  // cache agent's condition names the Repo and the node, and the port adds that the agent is still
   // at it, that `jr2 status` shows it per node, and that the budget is the port's own.
   const { exec } = cluster([heldOn("RepoPending", `Repo "${APP_KEY}" is not on node kind-worker yet`)]);
   const port = kubeSandbox({
@@ -2392,7 +2392,7 @@ test("the Repo budget runs out BY NAME: the operator's verdict, the node, and wh
 });
 
 test("a pod that never comes up is still the POD budget's timeout, with the preflight hint", async () => {
-  // The Repo budget applies only once the operator has held the Sandbox on a Repo reason, which
+  // The Repo budget applies only once the cache agent has held the pod on a Repo reason, which
   // it reports after the pod is Ready. A placed pod stuck before that — PodNotReady, or no
   // condition at all — runs out the pod budget and gets the image hint, Repo budget untouched.
   const { exec } = cluster([heldOn("PodNotReady", "pod is not yet Ready")]);
@@ -2419,7 +2419,7 @@ test("a pod that never comes up is still the POD budget's timeout, with the pref
 test("Ready with ReposFresh=False makes the attach STALE per slot, with git's own error; fresh → no stale", async () => {
   // Freshness degrades, absence does not (ADR-0051): the caches are there but the fetch since
   // this Sandbox asked failed, so the attach proceeds on the objects the node holds and says so.
-  // The operator's clause names the KEY; the port keys it back to the slot the body knows.
+  // The cache agent's clause names the KEY; the port keys it back to the slot the body knows.
   const infraUrl = "https://example.test/infra.git";
   const infraKey = repoKey(infraUrl);
   const staleReady = {
@@ -2461,7 +2461,6 @@ test("Ready with ReposFresh=False makes the attach STALE per slot, with git's ow
 
 // --- the attach (ADR-0004, ADR-0051, ADR-0063) ------------------------------------------------------
 
-/** A Sandbox the operator already reports Ready, in the store before the port is built. */
 /** A Sandbox CR on slot 3 whose pod is recorded, in `status` (`_sandbox-play.ts`). */
 function readySandbox(name: string, status: object = READY) {
   const c = cluster([]);
@@ -2501,7 +2500,7 @@ test("attach is the Harness's POST /attach at the Sandbox's endpoint, with the H
   assert.equal(call!.url, `${SLOT_ENDPOINT}/attach`);
   assert.equal(call!.auth, `Bearer ${harnessToken(provisionable.signingKey, "sb-3")}`, "the bearer for THIS pod");
   // The identity and cache key are resolved HERE, so the cache the Harness clones from is the one
-  // the operator mounted — the Harness never re-derives them (ADR-0051).
+  // the pod template mounted — the Harness never re-derives them (ADR-0051).
   assert.deepEqual(call!.body, {
     slots: [
       { slot: "app", url: APP_URL, identity: "example.test/app", key: APP_KEY },
@@ -2859,7 +2858,7 @@ test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector
   assert.equal(sandboxEffectorKeySecret("ws-a-b"), "ws-a-b-effector");
 });
 
-test("a secret named `git` takes no path of the push credentials, which the operator projects at @git in the same mount", () => {
+test("a secret named `git` takes no path of the push credentials, which the pod template projects at @git in the same mount", () => {
   const plan = {
     placement: "sandbox" as const,
     pod: workspaceHeldPod({ workflow: "w", route: [] }),
@@ -2897,7 +2896,7 @@ test("a secret named `git` takes no path of the push credentials, which the oper
   });
   const gitVar = container.env.find((e) => e.name === "JR2_EFFECTOR_GIT");
   const gitDir = gitVar && "value" in gitVar ? gitVar.value : "";
-  // Where the operator projects them: `@git` under the secrets mount, a name no secret can take.
+  // Where the pod template projects them: `@git` under the secrets mount, a name no secret can take.
   assert.equal(gitDir, "/run/jr2/secrets/@git");
 });
 
@@ -2984,7 +2983,7 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
         `shape ${i}: ${path} is mounted`,
       );
     }
-    // The operator's Repo mounts are read-only: a Sandbox names its Repos, so the list is not empty.
+    // The pod template's Repo mounts are read-only: a Sandbox names its Repos, so the list is not empty.
     assert.ok(composedMounts(spec).some((m) => m.mountPath.startsWith("/repos/") && m.readOnly === true));
   }
   // The classifier itself: a writable mount outside `/run/jr2` and the Workspace's own fails it.

@@ -7125,7 +7125,7 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
   );
   assert.equal(data.username, "x-access-token");
-  // The operator projects `password`, the entry's Stand-in, into the Effector. The token is in the
+  // The Orchestrator's pod template projects `password`, the entry's Stand-in, into the Effector. The token is in the
   // entry's token Secret alone, which only the Custodian reads: its Role names that Secret and
   // never the push Secret, which holds the ssh push key and the signing key (ADR-0068).
   assert.match(data.password!, /^jr2-held-password\./);

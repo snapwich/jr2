@@ -2273,8 +2273,8 @@ Then("every node still holds the images this instance's map names", async functi
 // `origin`'s fetch url is a PROGRAM on the runtime volume, not a path: git runs it, it asks the
 // Custodian at `custodian.jr2.internal` (ADR-0084), the ask rides the Sandbox CR onto the pod, the
 // node's cache agent fetches the remote, and only then does `git upload-pack` serve the cache. Every
-// leg of that exists nowhere else — a static binary on a mounted volume, the Fence, a CR annotation the
-// operator copies onto the pod, a DaemonSet, and a real remote — so this is the one tier that can
+// leg of that exists nowhere else — a static binary on a mounted volume, the Fence, an annotation of the pod template
+// that agent-sandbox copies onto the pod, a DaemonSet, and a real remote — so this is the one tier that can
 // watch a commit pushed a moment ago arrive on the next `git fetch`.
 
 /** How long a fetch inside the pod may take before it stops being evidence. The Orchestrator's own
@@ -3200,7 +3200,7 @@ async function harnessHistory(world: E2EWorld, iid: string): Promise<string> {
 }
 
 /** Every container of every pod in the namespace, timestamped. Named pod by pod rather than by
- * label: the Sandbox's pod carries the operator's labels, not the run's, and a selector that
+ * label: the Sandbox's pod carries its pod template's labels, not the run's, and a selector that
  * silently matches nothing writes an empty file that reads exactly like a silent container. */
 async function allPodLogs(world: E2EWorld): Promise<string> {
   const names = (await kubectl(world, ["get", "pods", "-o", "name"])).split("\n").filter(Boolean);

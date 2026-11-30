@@ -819,7 +819,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // the scheduler will use, at this moment. Empty WARNS and the converge goes on — a pool that
   // autoscales from zero, a node cordoned mid-converge, a GPU box joining tomorrow are all the
   // ordinary case, and a refusal would make `jr2 up` a point-in-time check of a moving set. The
-  // truth while a run waits is the operator's: a Pending Sandbox carries the scheduler's own
+  // truth while a run waits is the Pod watch's: a Pending Sandbox carries the scheduler's own
   // words in its Ready condition, and `jr2 status` shows them. In the Kata case only the Sandbox
   // nodes with jr2's Kata count (ADR-0085), so the line and the check come after the case is known.
   if (carried.composesSandbox && config.platforms === undefined) {

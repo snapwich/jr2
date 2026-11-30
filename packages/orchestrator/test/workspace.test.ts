@@ -53,7 +53,7 @@ class FakeSandbox implements SandboxPort {
     this._present = v;
     this.tell();
   }
-  /** The operator's Lost verdict (ADR-0021): set it to simulate an eviction or a node loss — same
+  /** The Pod watch's Lost verdict (ADR-0021): set it to simulate an eviction or a node loss — same
    * CR, same name, same endpoint, and a pod that ended with the `work` volume on it. */
   get lost(): SandboxLoss | undefined {
     return this._lost;
@@ -77,7 +77,7 @@ class FakeSandbox implements SandboxPort {
     resolve: () => void;
     reject: (err: unknown) => void;
   }>();
-  /** Say why the held Sandboxes wait, as the operator does on its status. */
+  /** Say why the held Sandboxes wait, as the Pod watch does. */
   waitFor(wait: PlacingWait): void {
     for (const p of this.placing) p.onWait(wait);
   }
@@ -773,8 +773,8 @@ test("live Lost: same CR, its one pod ended → workspace.lost carrying the pod'
   await waitFor(() => host.gates(runId).length === 1);
 
   // Eviction or node loss: the CR is present and the endpoint still resolves — but the pod that
-  // held `work` ended, and the operator never gives the Sandbox another (ADR-0021). Presence alone
-  // cannot see this; the operator's Lost verdict can.
+  // held `work` ended, and the Sandbox never gets another (ADR-0021). Presence alone
+  // cannot see this; the Pod watch's Lost verdict can.
   sandbox.lost = { reason: "Evicted", message: "The node was low on resource: memory." };
 
   await waitFor(() => host.status(runId) === undefined);
@@ -2324,7 +2324,7 @@ test("placing: a Sandbox Lost before its node faults the run by name, and is del
   assert.deepEqual(lifecycle(sandbox), ["place", "destroy"]);
 });
 
-test("attaching: a Sandbox Lost under the attach faults the run at once, naming the operator's reason", async () => {
+test("attaching: a Sandbox Lost under the attach faults the run at once, naming the Pod watch's reason", async () => {
   const sandbox = new FakeSandbox();
   let attaching!: () => void;
   const entered = new Promise<void>((r) => (attaching = r));

@@ -11,7 +11,8 @@ view of the cache, the DaemonSet `jr2-fence-node` and `jr2 up`'s reads of a Sand
 
 A Sandbox is agent-sandbox's `Sandbox` (`agents.x-k8s.io`), not a kind of this module: the Orchestrator composes its pod
 template, agent-sandbox makes the pod, and the Orchestrator judges the pod from its Pod watch (ADR-0001, ADR-0063). The
-operator reads no pod and makes none.
+operator's controller reads no pod and makes none; the cache agent reads the pods of its node and writes their
+Repo gate.
 
 ## The Repo CRD (ADR-0051)
 

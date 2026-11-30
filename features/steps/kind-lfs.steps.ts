@@ -307,7 +307,7 @@ type AskSeen = { asked: string; answeredSeenAt?: number; error?: string };
 /**
  * Watch the run's Sandbox status for LFS asks until `stop` resolves (ADR-0053). `asked` is the time of
  * the Orchestrator's mark, and the answer is seen when `answered` reaches it: the time between the two
- * is the ask's way through the operator and the cache agent, to within one poll. The kind node and this
+ * is the ask's way through agent-sandbox and the cache agent, to within one poll. The kind node and this
  * host share one clock.
  */
 async function watchAsks(world: E2EWorld, stop: Promise<unknown>): Promise<AskSeen[]> {

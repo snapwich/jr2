@@ -507,7 +507,7 @@ test("a lost conversation on a Harness the kernel OOM-killed is a fault NAMED `m
 });
 
 /** A Sandbox port that plays the watch's word on its Harness (ADR-0021): `restart()` publishes a
- * new restart count to every listener, as the operator's status write does. */
+ * new restart count to every listener, as the Pod watch does when the Harness container restarts. */
 function restartingSandbox(kill?: { reason: string; limit: string; at: string }) {
   const listeners = new Set<(seen: HarnessRestarts) => void>();
   let seen: HarnessRestarts = { restartCount: 0 };

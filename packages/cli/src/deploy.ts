@@ -620,7 +620,7 @@ export function instanceObjects(opts: {
       }),
     ),
     // Each entry's push Secret (ADR-0051): what it pushes and signs with, in Flux's key names where
-    // Flux has them. The operator projects one into the Sandbox Effector of a Sandbox whose push
+    // Flux has them. The Orchestrator's pod template projects one into the Sandbox Effector of a Sandbox whose push
     // the entry's match covers; nothing else mounts it. And each entry's token Secret, which holds
     // the push token alone: only the Custodian reads it (ADR-0068).
     ...(opts.gitPush?.secrets ?? []).map(
@@ -839,8 +839,8 @@ const REPO_CACHE_HOME = "/home/jr2";
 
 /**
  * The data plane's node half (ADR-0051, ADR-0004): the cache agent as a DaemonSet, one pod per Sandbox node,
- * each the one writer of `/var/lib/jr2/<namespace>/repos` on its node — the hostPath the operator
- * mounts one leaf of, read-only, into every Sandbox there that names the key. It runs the operator
+ * each the one writer of `/var/lib/jr2/<namespace>/repos` on its node — the hostPath that the
+ * Orchestrator's pod template mounts one leaf of, read-only, into every Sandbox there that names the key. It runs the operator
  * image (`/manager repo-cache`), so the kit's operator ref is resolved even when the operator layer
  * itself is unmanaged.
  *
@@ -1683,7 +1683,7 @@ export function instanceHarnessObjects(opts: {
               seccompProfile: { type: "RuntimeDefault" },
               fsGroup: INSTANCE_HARNESS_FS_GROUP,
             },
-            // On the Fence, the uplink's nameserver alone, as the operator gives a Sandbox.
+            // On the Fence, the uplink's nameserver alone, as the Orchestrator's pod template gives a Sandbox.
             dnsPolicy: network.dnsPolicy,
             dnsConfig: network.dnsConfig,
             volumes: fence.volumes,

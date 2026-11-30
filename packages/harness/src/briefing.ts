@@ -38,7 +38,7 @@ export type SeatFacts = {
   memoryBytes?: number;
 };
 
-/** Read the seat's facts: `JR2_CPUS` from the env the operator sets through the Downward API, and
+/** Read the seat's facts: `JR2_CPUS` from the env that the Orchestrator's pod template sets through the Downward API, and
  * `memory.max` from this container's cgroup (cgroup v2). `max`, unreadable, or not a positive
  * number reads as unknown. */
 export function seatFacts(env: Record<string, string | undefined>, cgroupRoot = "/sys/fs/cgroup"): SeatFacts {

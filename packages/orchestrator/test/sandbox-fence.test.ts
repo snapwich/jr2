@@ -502,7 +502,7 @@ test("a push over https: the provision binds the entry's token toward the url's 
     /the push to localhost:443 cannot go through the Fence/,
   );
   // The slot holds the entry's Stand-in, which the push Secret holds as `password`; the Sandbox's
-  // Stand-ins hold none of it: the operator projects the entry's own.
+  // Stand-ins hold none of it: the pod template projects the entry's own.
   const { standIns, slotSecret } = objectsOf({ manifest: pushed });
   assert.equal(text(slotSecret.data[`values.${standInValueFile("push_0a1b2c3d")}`]!), gitPushStandIn(KEY, secret));
   assert.equal(standIns.data[heldStandInKey("push_0a1b2c3d")], undefined);

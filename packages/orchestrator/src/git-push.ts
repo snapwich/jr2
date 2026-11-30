@@ -49,7 +49,7 @@ export function gitPushTokenSecretName(pushSecret: string): string {
 /** The one key of an entry's token Secret (`gitPushTokenSecretName`). */
 export const GIT_PUSH_TOKEN_KEY = "token";
 
-/** The keys of an entry's push Secret — the operator projects each when present. The token is not
+/** The keys of an entry's push Secret — the pod template projects each when present. The token is not
  * one: it is in the entry's token Secret (`gitPushTokenSecretName`, ADR-0068). */
 export const GIT_PUSH_KEYS = {
   entry: "entry.json",
