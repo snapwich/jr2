@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { kubeClient } from "../src/kube-client.ts";
 import {
   judgeSandbox,
@@ -477,4 +478,30 @@ test("a pod lost while no Orchestrator ran gets its verdict from the first list 
   t.after(() => watch.stop());
   await waitFor(() => api.object("sandboxes", "sb").metadata.annotations["jr2.dev/lost"] !== undefined);
   await waitFor(() => watch.get("sb")?.status?.phase === "Lost");
+});
+
+test("a record that the API server refuses again and again keeps no listener of each try", async (t) => {
+  const { api, client } = cluster();
+  api.seed("sandboxes", cr() as never);
+  const refusing = {
+    ...client,
+    patch: async () => {
+      throw new Error("the API server cannot be reached");
+    },
+  } as typeof client;
+  // Each signal that gets an abort listener, so that its listeners can be counted.
+  const signals = new Set<AbortSignal>();
+  const add = AbortSignal.prototype.addEventListener;
+  t.mock.method(AbortSignal.prototype, "addEventListener", function (this: AbortSignal, ...args: unknown[]) {
+    signals.add(this);
+    return (add as (...a: unknown[]) => void).apply(this, args);
+  });
+  const tries: string[] = [];
+  const watch = watchSandboxes(refusing, { namespace: NS, backoffMs: 5, judgeRetryMs: 1, log: (l) => tries.push(l) });
+  t.after(() => watch.stop());
+  await watch.synced();
+  api.seed("pods", podObject("u1"));
+  await waitFor(() => tries.filter((l) => /record of Sandbox "sb" failed/.test(l)).length > 20);
+  const most = Math.max(...[...signals].map((s) => getEventListeners(s, "abort").length));
+  assert.ok(most < 10, `at most a few abort listeners on one signal, not one for each try: ${most}`);
 });

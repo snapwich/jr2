@@ -286,8 +286,14 @@ export function watchSandboxes(client: KubeClient, opts: SandboxWatchOptions): S
     void record(name)
       .catch((err: unknown) => {
         log(`jr2: the record of Sandbox "${name}" failed, retrying in ${judgeRetryMs}ms: ${(err as Error).message}`);
-        const timer = setTimeout(() => judge(name), judgeRetryMs);
-        controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+        // The stop clears the timer; a timer that fired takes its listener away, or each try of a
+        // long refusal would add one more to the signal.
+        const cancel = () => clearTimeout(timer);
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", cancel);
+          judge(name);
+        }, judgeRetryMs);
+        controller.signal.addEventListener("abort", cancel, { once: true });
       })
       .finally(() => {
         judging.delete(name);
