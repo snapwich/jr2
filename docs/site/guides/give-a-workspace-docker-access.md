@@ -9,9 +9,10 @@ Give the programs of a [Workspace](../reference/glossary.md#workspace) a Docker 
 [Docker access](../reference/glossary.md#docker-access) is the `docker` option of
 [`workspace()`](../reference/authoring-surface/workspace.md). With `docker: "rootless"`, the Sandbox pod gets a Docker
 daemon in a container of its own. The Agent's [Working tools](../reference/glossary.md#working-tools) and each
-[`command`](../reference/authoring-surface/command.md) of the Workspace can then build images and run containers, for
-example a database for the integration tests. In this example, the [Workflow](../reference/glossary.md#workflow)
-`workflows/integration.ts` starts the database of the Repo with `docker compose`, and runs the tests:
+[`command`](../reference/authoring-surface/command.md) of the Workspace that names no Effect secret can then build
+images and run containers, for example a database for the integration tests. In this example, the
+[Workflow](../reference/glossary.md#workflow) `workflows/integration.ts` starts the database of the Repo with
+`docker compose`, and runs the tests:
 
 <<< @/examples/guides/give-a-workspace-docker-access/workflows/integration.ts
 
@@ -62,7 +63,8 @@ Machine of a package.
   runs Docker 29.9.3. It is privileged in the virtual machine of the Sandbox, not on the node. Because it is privileged,
   it has no seccomp profile.
 - `DOCKER_HOST=tcp://127.0.0.1:2375` in the environment of the `harness` container. The Agent's programs and each
-  `command` get it. Thus `docker` and each tool that reads `DOCKER_HOST` find the daemon with no setting.
+  `command` that names no Effect secret get it. Thus `docker` and each tool that reads `DOCKER_HOST` find the daemon
+  with no setting.
 - The daemon listens on the loopback of the pod only, with no TLS. Only the processes of the pod reach it.
 - The daemon mounts `/work` at `/work`, and each `/repos/<key>` of the Sandbox, read-only, at the same path.
 - Docker keeps its images and its containers on a disk of its own in the virtual machine. The disk is not part of the
@@ -129,9 +131,9 @@ the mode that the container gives it.
 
 ## Publish a port
 
-`docker run -p 8080:80` publishes the port on each address of the pod. The Agent's programs reach it at
-`127.0.0.1:8080`. On the Fence, only the Custodian can reach the other addresses of the pod. To publish on the loopback
-only, write `-p 127.0.0.1:8080:80`, or `127.0.0.1:5432:5432` in the `ports` of `compose.yaml`.
+`docker run -p 3000:80` publishes the port on each address of the pod. The Agent's programs reach it at
+`127.0.0.1:3000`. On the Fence, only the Custodian can reach the other addresses of the pod. To publish on the loopback
+only, write `-p 127.0.0.1:3000:80`, or `127.0.0.1:5432:5432` in the `ports` of `compose.yaml`.
 
 The User Container and a published port cannot use the ports of jr2's containers: `8080`, `8082` and `2375`.
 
@@ -227,6 +229,10 @@ have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-
 
 - The daemon has no Unix socket in the `harness` container. A tool that only knows `/var/run/docker.sock` does not find
   the daemon. A tool that reads `DOCKER_HOST` does.
+- A `command` that names an [Effect secret](../reference/glossary.md#effect-secret) runs in the
+  [Sandbox Effector](../reference/glossary.md#sandbox-effector), not in the `harness` container. Its environment has no
+  `DOCKER_HOST`, and it runs in a checkout of a pinned commit, not in `/work`. Thus `docker` in such a command does not
+  find the daemon.
 - A container that Docker starts with `--privileged` or with no seccomp profile can open a vsock socket, which the Fence
   does not see. Read the vsock line of `jr2 up` for each Sandbox node.
 - The daemon of a rootless Sandbox has no cgroup driver. `docker info` says

@@ -294,7 +294,8 @@ large files with the push credential, by the same rules
 - A Harness accepts a call only from the Orchestrator, with the bearer of its own pod. Only its health check needs no
   bearer.
 - The Agent executes code only in the Harness container, and in the containers of the Docker daemon of a Workspace with
-  Docker access. It executes nothing in the Custodian or in the Effector.
+  Docker access. It executes nothing in the Custodian or in the Instance Effector, and nothing in the Sandbox Effector
+  except with rootful Docker access ([Secrets and trust](secrets-and-trust.md#docker-access)).
 - A Sandbox reaches only the Custodian. It reaches no other Sandbox, no node, no pod and no Service of the cluster.
 - In the Harness container, each program that the Harness starts runs confined. It cannot read what the Harness holds.
   With rootful Docker access, a container that it starts can.

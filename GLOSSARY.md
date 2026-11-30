@@ -465,11 +465,11 @@ _Avoid_: probe, probe pod, preflight pod, test pod, Harness (it runs none)
 
 **Effector**:
 The container where jr2's own process holds the secrets that the Orchestrator must not hold and makes the calls to the
-outside that jr2 makes for a Machine or a Hook, and where the Agent executes nothing: a Sandbox Effector or the Instance
-Effector. It serves a Machine's Effects and, in the Instance Effector, the Hook door, and it knows no Hook kind or
-service. Every Effect runs in it except a command that names no secret, which runs beside the Agent, and a dispatch that
-names no target, which runs in the Orchestrator's own process; a command that runs in it sees a pinned commit, never the
-live Worktree.
+outside that jr2 makes for a Machine or a Hook, and where the Agent executes nothing (except in the Sandbox Effector of a
+Workspace with rootful Docker access): a Sandbox Effector or the Instance Effector. It serves a Machine's Effects and,
+in the Instance Effector, the Hook door, and it knows no Hook kind or service. Every Effect runs in it except a command
+that names no secret, which runs beside the Agent, and a dispatch that names no target, which runs in the Orchestrator's
+own process; a command that runs in it sees a pinned commit, never the live Worktree.
 _Avoid_: Courier, Actuator, Clerk, machine container, tool image
 
 **Sandbox Effector**:

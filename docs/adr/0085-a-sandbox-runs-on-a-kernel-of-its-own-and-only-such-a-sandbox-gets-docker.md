@@ -336,8 +336,8 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   the daemon's own network namespace, which reaches the daemon and not the Harness's loopback port.
 - **The pod is Ready only when the daemon answers.** The daemon's container has an exec probe that asks the daemon, so
   the first Turn finds Docker. With jr2's daemon container, a rootless daemon answered 7 to 15 s after its container
-  started (twelve Sandboxes; 15 s in a run of the whole `@kind` tier at four workers), and a rootful daemon 5 to 8 s
-  after it (six Sandboxes); in one run with five Sandboxes on one node, the pod was Ready 18 s after its creation. The
+  started (fourteen Sandboxes; 15 s in a run of the whole `@kind` tier at four workers), and a rootful daemon 5 to 10 s
+  after it (eight Sandboxes); in one run with five Sandboxes on one node, the pod was Ready 18 s after its creation. The
   operator publishes the daemon's container's restarts and last end on the Sandbox's status, as it does the Harness's
   and the Sandbox Effector's ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the provision fails on a
   daemon that ended before the pod was Ready, with its last terminated reason and its termination message, which falls

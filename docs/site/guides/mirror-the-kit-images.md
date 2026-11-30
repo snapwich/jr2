@@ -48,14 +48,16 @@ operator: copied ghcr.io/snapwich/jr2-operator:<version> → <registry>/jr2-oper
 orchestrator: copied ghcr.io/snapwich/jr2-orchestrator:<version> → <registry>/jr2-orchestrator:<version>
 dockerd: copied ghcr.io/snapwich/jr2-dockerd:<version> → <registry>/jr2-dockerd:<version>
 custodian: copied docker.io/envoyproxy/envoy:<tag>@<digest> → <registry>/envoy:<tag>@<digest>
-mirrored 5 image(s), 0 already present
-{"registry":"<registry>","version":"<version>","images":{"harness":"<registry>/jr2-harness:<version>","operator":"<registry>/jr2-operator:<version>","orchestrator":"<registry>/jr2-orchestrator:<version>","dockerd":"<registry>/jr2-dockerd:<version>","custodian":"<registry>/envoy:<tag>@<digest>"}}
+…
+mirrored <n> image(s), 0 already present
+{"registry":"<registry>","version":"<version>","images":{"harness":"<registry>/jr2-harness:<version>","operator":"<registry>/jr2-operator:<version>","orchestrator":"<registry>/jr2-orchestrator:<version>","dockerd":"<registry>/jr2-dockerd:<version>","custodian":"<registry>/envoy:<tag>@<digest>",…}}
 ```
 
 `<version>` is the Kit version. `<tag>` and `<digest>` are the tag and the digest of the Envoy image that this Kit
-version pins. Each image of kata-deploy has a line of its own, with the tag and the digest that this Kit version pins.
-The first line (`…`) is the `.env` line, when `.env` sets a variable that your shell does not set. The last line is on
-stdout. The other lines are on stderr.
+version pins. Each image of kata-deploy has a line of its own, with the tag and the digest that this Kit version pins,
+and a key of its own in the last line. The `…` after the `custodian` line stands for those lines. `<n>` is five and one
+more for each image of kata-deploy. The first line (`…`) is the `.env` line, when `.env` sets a variable that your shell
+does not set. The last line is on stdout. The other lines are on stderr.
 
 `jr2 kit push` copies the images from registry to registry. It copies each platform of an image, with the same digests,
 and it does not put the images on your computer.
@@ -77,7 +79,8 @@ operator: already present — <registry>/jr2-operator:<version>
 orchestrator: already present — <registry>/jr2-orchestrator:<version>
 dockerd: already present — <registry>/jr2-dockerd:<version>
 custodian: already present — <registry>/envoy:<tag>@<digest>
-mirrored 0 image(s), 5 already present
+…
+mirrored 0 image(s), <n> already present
 …
 ```
 

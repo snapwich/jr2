@@ -42,14 +42,15 @@ A Sandbox pod composes up to four containers around one shared worktree volume (
   the Sandbox Image unless the `workspace()` names `effector: { image }` — a `file:` context or a registry ref, resolved
   like the User Container's — for the tools and the credentials kept out of the Agent's image. Its command is jr2's
   binary on the runtime volume (`/opt/jr2/bin/effector`); it runs as its image's own `USER` (ADR-0037's 1000 fallback
-  included), hardened like the Harness. The Agent executes nothing in it: it holds the secrets its Effects name — for a
-  bearer, Basic or header secret, the Stand-in of a value that the Custodian holds (ADR-0068) — and the credentials its
-  pushes spend, which the Agent never reads. With the default image it runs as the Agent's uid, and that is the rule,
-  not a gap: the containers share no mount namespace and no `/proc`, so the barrier is the container and the read-only
-  mount, not the uid. Inside it, a credentialed command's child — the author's argv, often running the Agent's code —
-  shares the Effector's uid, so the Effector confines it with Landlock to the image's system paths, its own scratch (its
-  `TMPDIR` included; never `/tmp`) and the secret files it names, and ends every process it left before its Effect
-  settles (ADR-0068). No `harness.env`, and no env beyond where its mounts are and its pod's name, address and node.
+  included), hardened like the Harness. The Agent executes nothing in it, except in a Sandbox with rootful Docker access
+  (ADR-0085): it holds the secrets its Effects name — for a bearer, Basic or header secret, the Stand-in of a value that
+  the Custodian holds (ADR-0068) — and the credentials its pushes spend, which the Agent never reads. With the default
+  image it runs as the Agent's uid, and that is the rule, not a gap: the containers share no mount namespace and no
+  `/proc`, so the barrier is the container and the read-only mount, not the uid. Inside it, a credentialed command's
+  child — the author's argv, often running the Agent's code — shares the Effector's uid, so the Effector confines it
+  with Landlock to the image's system paths, its own scratch (its `TMPDIR` included; never `/tmp`) and the secret files
+  it names, and ends every process it left before its Effect settles (ADR-0068). No `harness.env`, and no env beyond
+  where its mounts are and its pod's name, address and node.
 - **Docker daemon** — a jr2-composed container, added only when the `workspace()` has Docker access, rootless or
   rootful, which only a Sandbox on a kernel of its own can have
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). In the pod it is the
