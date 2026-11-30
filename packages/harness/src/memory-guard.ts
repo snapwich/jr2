@@ -109,15 +109,20 @@ export class MemoryGuard {
   #firedAt: number | undefined;
   /** The kernel's count when last read; undefined before the first read. */
   #kernelCount: number | undefined;
-  /** A rise of the kernel's count not yet reported: how many processes, when it was seen, and the
-   * `oom` count from `FOLD_MS` before it (undefined when none was read). */
-  #kernelRise: { processes: number; since: number; oomBase: number | undefined } | undefined;
+  /** A rise of the kernel's count not yet reported: how many processes, when it was seen, the
+   * `oom` count from before it (undefined when none was read), and the `oom` count of the last poll
+   * that saw the count rise (undefined when that poll read none). */
+  #kernelRise:
+    | { processes: number; since: number; oomBase: number | undefined; oomSeen: number | undefined }
+    | undefined;
   /** The reads of `oom` in the last `2 * FOLD_MS`, oldest first. */
   #oomReads: Array<{ at: number; oom: number }> = [];
-  /** The poll at which the last kill was accounted for: a kill of the guard, a kernel kill that is
-   * part of its spike, or a kernel kill reported alone. Each rise of `oom` read at or before it is
-   * that kill's, and is not the cause of a later one. */
-  #oomFloorAt: number | undefined;
+  /** The `oom` count that the kills accounted for until now took: the count read when the guard
+   * killed, when a kernel kill joined the guard's spike, or at the poll that saw a kernel kill that
+   * was reported alone. A rise of `oom` up to it is one of those kills', and is not the cause of a
+   * later one. It is a count and not a time: a report comes `FOLD_MS` after its kill, and an `oom`
+   * read in that time can be the next kill's. */
+  #oomTaken: number | undefined;
 
   /** `now` is a monotonic clock in ms (default `performance.now`). Each time that the guard keeps
    * is compared with another time of the same clock alone, and a step of the wall clock (NTP, a
@@ -228,10 +233,18 @@ export class MemoryGuard {
     // kernel counts `oom` before the kill it makes for it, so a poll can see the first and not yet
     // the second. Never this poll's read: a container at its limit stalls this process, so the poll
     // that sees the kill can also be the first to see its `oom` (measured in a Kata guest: no poll
-    // for 3.7 s, then `oom` 0 -> 2 and `oom_kill` 0 -> 1 in one read). And never a read before the
-    // last kill was accounted for: a rise of `oom` before it is that kill's.
-    const oomBase = this.#oomBefore(Math.max(now - FOLD_MS, this.#oomFloorAt ?? -Infinity));
+    // for 3.7 s, then `oom` 0 -> 2 and `oom_kill` 0 -> 1 in one read). And never less than the
+    // count that the kills accounted for until now took: a rise of `oom` up to it is one of theirs.
+    const earlier = this.#oomBefore(now - FOLD_MS);
+    const oomBase =
+      earlier === undefined || this.#oomTaken === undefined
+        ? (earlier ?? this.#oomTaken)
+        : Math.max(earlier, this.#oomTaken);
+    let oomRead: number | undefined;
     if (oom !== undefined && Number.isSafeInteger(oom) && oom >= 0) {
+      oomRead = oom;
+      // A count that went down is a new cgroup's: nothing of it is taken.
+      if (this.#oomTaken !== undefined && oom < this.#oomTaken) this.#oomTaken = undefined;
       this.#oomReads.push({ at: now, oom });
       // Keep the reads of the last 2 * FOLD_MS, and the newest read before them.
       while (this.#oomReads.length > 2 && this.#oomReads[1]!.at <= now - 2 * FOLD_MS) this.#oomReads.shift();
@@ -244,22 +257,26 @@ export class MemoryGuard {
           processes: (rise?.processes ?? 0) + (count - this.#kernelCount),
           since: rise?.since ?? now,
           oomBase: rise === undefined ? oomBase : rise.oomBase,
+          // The kernel counts `oom` before its kill, so the read that sees the kill holds its `oom`.
+          oomSeen: oomRead,
         };
       }
       this.#kernelCount = count;
     }
     // A kill of the guard at this poll: each `oom` read until now is its spike's.
-    if (this.#firedAt === now) this.#oomFloorAt = now;
+    if (this.#firedAt === now) this.#takeOom(this.#oomReads.at(-1)?.oom);
     const rise = this.#kernelRise;
     if (rise === undefined) return;
     if (this.#firedAt !== undefined && Math.abs(rise.since - this.#firedAt) <= FOLD_MS) {
       this.#kernelRise = undefined;
-      this.#oomFloorAt = now;
+      this.#takeOom(this.#oomReads.at(-1)?.oom);
       return;
     }
     if (now - rise.since < FOLD_MS || this.#limit === undefined) return;
     this.#kernelRise = undefined;
-    this.#oomFloorAt = now;
+    // The count at the poll that saw the kill, not this poll's: an `oom` read since then can be the
+    // next kill's, which the kernel has counted and not yet made.
+    this.#takeOom(rise.oomSeen);
     const processes = Math.min(rise.processes, MAX_KILLED_PROCESSES);
     const oomNow = this.#oomReads.at(-1)?.oom;
     const cause = causeOf(
@@ -284,6 +301,12 @@ export class MemoryGuard {
       ...(cause === undefined ? {} : { cause }),
     };
     for (const listener of this.#listeners) listener(kill);
+  }
+
+  /** Count `oom` up to `count` as taken by a kill that is accounted for. */
+  #takeOom(count: number | undefined): void {
+    if (count === undefined) return;
+    this.#oomTaken = this.#oomTaken === undefined ? count : Math.max(this.#oomTaken, count);
   }
 
   /** The `oom` count of an earlier poll, as last read at or before `at`; the oldest read kept when

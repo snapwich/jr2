@@ -506,6 +506,43 @@ test("a rise of oom that a kill of the guard covered is not the cause of a kerne
   ]);
 });
 
+test("an oom that the kernel counts while an earlier kill waits for its report is the next kill's cause", () => {
+  // Two kills at the limit, about 1 s apart. The second spike's oom is in the read of the poll that
+  // reports the first kill, and its kill is in the next read: that oom is the second kill's.
+  const { guard, kills, at } = kernelRig([100 * Mi], [0, 1, 1, 2, 2], [0, 1, 2, 2, 2]);
+  guard.check();
+  at(15);
+  guard.check(); // the first kill, with its oom
+  at(FOLD_MS);
+  guard.check(); // the first kill is reported; the second spike's oom is counted
+  at(15);
+  guard.check(); // the second kill
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [
+    { seq: 1, limit: "2Gi", processes: 1, cause: "limit" },
+    { seq: 2, limit: "2Gi", processes: 1, cause: "limit" },
+  ]);
+});
+
+test("a rise of oom that a reported kernel kill took is not the cause of a kill after it", () => {
+  // A kill at the limit, reported. A kill past FOLD_MS of it, for which oom did not rise: the Sandbox's.
+  const { guard, kills, at } = kernelRig([100 * Mi], [0, 1, 1, 2, 2], [0, 1, 1, 1, 1]);
+  guard.check();
+  at(15);
+  guard.check(); // the first kill, with its oom
+  at(FOLD_MS);
+  guard.check(); // reported
+  at(15);
+  guard.check(); // the second kill; oom did not rise
+  at(FOLD_MS);
+  guard.check();
+  assert.deepEqual(kills, [
+    { seq: 1, limit: "2Gi", processes: 1, cause: "limit" },
+    { seq: 2, limit: "2Gi", processes: 1, cause: "sandbox" },
+  ]);
+});
+
 test("the guard's default clock is monotonic: a step of the wall clock does not split one spike in two", (t) => {
   let mono = 1_000;
   let wall = 1_700_000_000_000;
