@@ -85,9 +85,10 @@ The author writes plain xstate `after`; there is no kit timer actor, and `after`
   outstanding pick's stopped answer needs that difference (ADR-0024). Raw-xstate tests that show xstate itself dropping
   the timer are the canary for an xstate bump. xstate 6 persists timers in the snapshot and re-arms them with the same
   deadline and clamp; on xstate 6 the timer table is deleted.
-- **Reconcile against the live world before re-attaching.** Restore is not blind resume: a present Sandbox CR →
-  re-attach; an absent one → the defined failure path (`workspace.lost` into the body — ADR-0012), never a silent
-  re-provision.
+- **Reconcile against the live world before re-attaching.** Restore is not blind resume: a Sandbox whose CR is present
+  and whose pod is the pod of the recorded UID → re-attach; a CR that is gone, or a Sandbox that is `Lost` (another pod,
+  or the recorded pod gone or ended, ADR-0021) → the defined failure path (`workspace.lost` into the body — ADR-0012),
+  never a silent re-provision.
 - **Reconcile against the MACHINE too** (added 2026-08-02,
   [ADR-0030](0030-a-snapshot-names-the-machine-it-was-written-under.md)). "Reconstructable from a persisted snapshot"
   was only ever true of the Machine that WROTE it, and a run resolves its workflow by filename while the state volume

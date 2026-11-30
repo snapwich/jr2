@@ -40,9 +40,10 @@ In this repository:
 | `packages/agent-protocol/` | TS   | The Orchestrator↔Agent wire: `defineEvent` and nothing else — a pure leaf.                                             |
 | `operator/`                | Go   | Kubernetes operator: the `Repo` CRD, its controller, and the per-node cache agent (ADR-0051).                          |
 
-`packages/*` are pnpm workspace packages; `operator/` is a standalone Go module. `harness` and `operator` ship as the
-Kit images (ADR-0038). Every Harness pod also runs a Custodian (ADR-0059): upstream Envoy, pinned by digest, which jr2
-configures and never builds.
+`packages/*` are pnpm workspace packages; `operator/` is a standalone Go module. `harness`, `operator`, `orchestrator`
+and `dockerd` ship as the Kit images (ADR-0038). Each Instance also runs one Custodian, outside every Sandbox (ADR-0059,
+ADR-0084): upstream Envoy, a Pinned image, which jr2 configures and never builds. The other Pinned images are
+agent-sandbox's controller (ADR-0001) and the three images of kata-deploy (ADR-0085).
 
 ## Status
 

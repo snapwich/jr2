@@ -21,8 +21,9 @@ parsing names.
 - **Garbage is defined by reachability, not age or naming.** An image is needed iff a live root names it:
   1. the `jr2-images` ConfigMap of **every** jr2 instance on the cluster (namespaces labeled `jr2.dev/instance`) — what
      future Sandboxes will run;
-  2. every image of each Sandbox CR's pod template in those namespaces — a parked Workspace must survive a pod restart
-     (`IfNotPresent` cannot re-pull a local tag);
+  2. every image of each Sandbox CR's pod template in those namespaces — a container of a parked Workspace's pod must
+     survive a restart (`IfNotPresent` cannot re-pull a local tag; a pod made again is `Lost`, ADR-0021, so the
+     container restart is the case);
   3. every pod's container images in those namespaces plus `jr2-system` — the orchestrator, Instance Harness, Custodian,
      and operator actually running, mid-roll pods included, without naming Deployments one by one. The keep set is the
      union, matched by whole ref after the one containerd normalization ADR-0038 already fixed (strip
@@ -31,10 +32,12 @@ parsing names.
      instance's map names it, and when the last instance leaves the cluster, kit images collect like everything else
      instead of being permanent by fiat. A Pinned image — the Custodian's Envoy
      ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), agent-sandbox's controller
-     ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)) — is never
-     taken at all: jr2 did not build it, so it carries no stamp, and what jr2 did not stamp, jr2 does not sweep. The
-     Envoy is a root besides (the map's `custodian` key, the Custodian's own pod), so no sweep would take it from under
-     a live pod even if it were stamped.
+     ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)), the three
+     images of kata-deploy
+     ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) — is never taken at
+     all: jr2 did not build it, so it carries no stamp, and what jr2 did not stamp, jr2 does not sweep. The Envoy is a
+     root besides (the map's `custodian` key, the Custodian's own pod), so no sweep would take it from under a live pod
+     even if it were stamped.
 - **`jr2 up` sweeps after a successful converge** — the moment the root set moves, which is where the iteration garbage
   comes from. Nodes get a **one-generation grace**: refs named by the map this converge replaced stay one more round, so
   the ConfigMap's kubelet propagation window cannot provision a just-swept ref. The **host daemon is swept

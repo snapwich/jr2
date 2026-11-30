@@ -14,14 +14,16 @@ build-it-yourself-first image on top of that.
 
 - **Every image `jr2 up` deploys, `jr2 up` builds — when its source is visible.** The CLI detects a kit checkout by
   resolving from its own module URL and requiring _both_ `deploy/harness/Dockerfile` and `packages/harness/package.json`
-  naming `@jr2/harness`. In a checkout it builds the Harness and operator images; installed from npm those paths do not
-  resolve, so a real instance takes the published-`<kitversion>` path and never needs docker for kit images. **The
-  checkout is the signal** — no flag, no config key, no env. A CLI loaded from under `node_modules` is never a checkout,
-  even when a checkout contains it: an instance inside the repository that installs `@jr2/*` from npm takes its pinned
-  version's published images, never a build of HEAD beside an Orchestrator at the pin. The `just` recipes survive as
-  shortcuts for building one image without a converge, never as prerequisites. A registry-ref Sandbox Image (ADR-0037)
-  is the one deployed image whose source is nobody's here: never built, labeled, or delivered by jr2 — the cluster pulls
-  it, and its tag discipline is its owner's.
+  naming `@jr2/harness`. In a checkout it builds the four Kit images — `harness`, `operator`, `orchestrator`
+  ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) and `dockerd`
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); installed from npm
+  those paths do not resolve, so a real instance takes the published-`<kitversion>` path and never needs docker for kit
+  images. **The checkout is the signal** — no flag, no config key, no env. A CLI loaded from under `node_modules` is
+  never a checkout, even when a checkout contains it: an instance inside the repository that installs `@jr2/*` from npm
+  takes its pinned version's published images, never a build of HEAD beside an Orchestrator at the pin. The `just`
+  recipes survive as shortcuts for building one image without a converge, never as prerequisites. A registry-ref Sandbox
+  Image (ADR-0037) is the one deployed image whose source is nobody's here: never built, labeled, or delivered by jr2 —
+  the cluster pulls it, and its tag discipline is its owner's.
 - **A Pinned image is deployed and never built.** The Custodian runs upstream Envoy
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): jr2 writes its configuration and
   none of its code, so there is no source to build from and a jr2-built Envoy would be a fork to maintain. The kit names
@@ -30,9 +32,12 @@ build-it-yourself-first image on top of that.
   content-addressed tag is. `jr2 up` resolves its ref into the image map (the `custodian` key) — re-homed onto
   `kitRegistry` when one is set ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)) — and
   delivers nothing: a node pulls it. It is not a Kit image (GLOSSARY.md: "Pinned image"), and moving the pin is a kit
-  change.
-- **Every tag is a content address.** Orchestrator, Sandbox, Harness, operator — each addressed by its own inputs and
-  its platform set, the platform as a visible tag suffix
+  change. The other Pinned images follow the same rule: agent-sandbox's controller
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)) and the three
+  images of kata-deploy ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
+  Each is named by tag and digest in the manifest that the CLI ships, and re-homed onto `kitRegistry` when one is set.
+- **Every tag is a content address.** Orchestrator, Sandbox, Harness, operator, dockerd — each addressed by its own
+  inputs and its platform set, the platform as a visible tag suffix
   ([ADR-0045](0045-the-platform-joins-the-image-address-and-the-cluster-chooses-it.md)). Three things follow:
   `imagePullPolicy: IfNotPresent` becomes _correct_ rather than lucky (a unique tag per content means "present" implies
   "current"), which is what makes kind and a real cluster behave identically instead of needing `Never` on one and
