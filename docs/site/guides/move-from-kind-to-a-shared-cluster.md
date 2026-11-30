@@ -466,6 +466,10 @@ warning: no Sandbox node right now — a Sandbox stays Pending until one appears
 The Repo cache runs only on the Sandbox nodes, so it has no pod either. `jr2 up` says so later in its output:
 `repo cache: WARNING — rollout succeeded but no pod matched app=jr2-repo-cache (nothing verified)`.
 
+With no Sandbox node, `jr2 up` cannot find the [Isolation case](../reference/glossary.md#isolation-case). When an
+earlier converge found it, the Orchestrator keeps that case, and `jr2 up` says so. For the Kata case:
+`isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps the case of an earlier converge: a kernel of its own, on jr2's RuntimeClass kata-jr2 (ADR-0085)`.
+
 When no Sandbox node can hold the Size of a Workspace now, `jr2 up` also gives a warning and continues. In this output,
 the Workflow `hold` asks for a Size of 512Gi of memory and 64 cpus. The node has KVM, so each Sandbox runs in a VM, and
 the line adds the memory and cpu of the VM. With no KVM, the line ends after the Size:

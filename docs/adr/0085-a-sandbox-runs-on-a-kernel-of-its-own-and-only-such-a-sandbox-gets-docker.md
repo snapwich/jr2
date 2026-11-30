@@ -20,12 +20,17 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   kernel of its own** (the Kata case): at least one Sandbox node has Kata with jr2's handler. **The node's kernel**: no
   Sandbox node has KVM, and each Sandbox is a pod of regular containers that share the node's kernel. `jr2 up` finds the
   case once at each converge of an Instance whose Machines have a Workspace, and prints it each time; in the
-  node's-kernel case the line is a warning that says that a Sandbox there has no kernel boundary. It is not a fact of
-  one Sandbox, and no Sandbox chooses it. No setting of the admin refuses the node's-kernel case. A read of a node's KVM
-  or of its Kata that fails stops the converge, with the node and the cause: a fact that jr2 cannot read is never taken
-  for "no KVM" or "no Kata" (as ADR-0084 holds for the Fence's parts), so a failed read never gives the node's-kernel
-  case. A Sandbox keeps the kernel that it started on: when the case turns to the Kata case (a node with KVM joins, or a
-  Kit brings Kata), a live Sandbox of the node's-kernel case keeps running on the node's kernel until it ends. So in the
+  node's-kernel case the line is a warning that says that a Sandbox there has no kernel boundary. A converge that does
+  not find the case, because no Machine has a Workspace or because no Sandbox node is there now, keeps the case that the
+  Orchestrator has from an earlier converge, and when a Machine has a Workspace it says so in one line. A held run
+  ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) can make a Sandbox after
+  a converge whose Machines have none, and a Sandbox that waits for a node can land on a node that no converge read; so
+  neither gets a lower case in silence. A case that a converge finds replaces the kept one. It is not a fact of one
+  Sandbox, and no Sandbox chooses it. No setting of the admin refuses the node's-kernel case. A read of a node's KVM or
+  of its Kata that fails stops the converge, with the node and the cause: a fact that jr2 cannot read is never taken for
+  "no KVM" or "no Kata" (as ADR-0084 holds for the Fence's parts), so a failed read never gives the node's-kernel case.
+  A Sandbox keeps the kernel that it started on: when the case turns to the Kata case (a node with KVM joins, or a Kit
+  brings Kata), a live Sandbox of the node's-kernel case keeps running on the node's kernel until it ends. So in the
   Kata case the line also names each live Sandbox whose pod is not on jr2's RuntimeClass, and says that it has no kernel
   boundary.
 - **In the Kata case, the Sandbox nodes are the nodes where jr2's Kata runs.** In a cluster with nodes that have KVM and

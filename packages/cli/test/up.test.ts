@@ -8169,6 +8169,70 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   assert.match(record, /the node has no \/dev\/kvm/);
 });
 
+/** The Orchestrator of an earlier converge, with the Isolation case that it found. */
+function orchestratorOfKata(w: World): void {
+  w.kube.set("myinst", "deployment", "jr2-orchestrator", {
+    spec: {
+      template: {
+        spec: {
+          containers: [
+            {
+              name: "orchestrator",
+              env: [
+                { name: "JR2_ISOLATION_CASE", value: "kata" },
+                { name: "JR2_RUNTIME_CLASS", value: "kata-jr2" },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  } as Partial<KubeObject>);
+}
+
+test("a converge that does not find the Isolation case keeps the Orchestrator's case, so a held run's Sandbox keeps its kernel boundary (ADR-0085, ADR-0069)", async () => {
+  const caseOf = (w: World) =>
+    ["JR2_ISOLATION_CASE", "JR2_RUNTIME_CLASS"].flatMap((n) => {
+      const e = orchestratorEnv(w)[n];
+      return e ? [`${n}=${e.value}`] : [];
+    });
+  // No Machine has a Workspace now, and a held run of an earlier Assembly can still provision a Sandbox.
+  const noWorkspace = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  orchestratorOfKata(noWorkspace);
+  assert.equal(await up(["--yes"], noWorkspace.io), 0);
+  assert.deepEqual(caseOf(noWorkspace), ["JR2_ISOLATION_CASE=kata", "JR2_RUNTIME_CLASS=kata-jr2"]);
+  // No Sandbox node right now: the case is not found, and the Kata case of the earlier converge stays, with a line.
+  const selective = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", sandbox: { nodeSelector: { pool: "agents" } } };\n`),
+  );
+  const noNode = mkWorld(selective);
+  orchestratorOfKata(noNode);
+  assert.equal(await up(["--yes"], noNode.io), 0);
+  assert.deepEqual(caseOf(noNode), ["JR2_ISOLATION_CASE=kata", "JR2_RUNTIME_CLASS=kata-jr2"]);
+  assert.match(
+    noNode.err.join("\n"),
+    /isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps the case of an earlier converge: a kernel of its own, on jr2's RuntimeClass kata-jr2 \(ADR-0085\)/,
+  );
+  // A case that the converge finds replaces the kept one: here, the node's kernel.
+  const found = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  orchestratorOfKata(found);
+  found.kube.runtimeClasses = [];
+  found.kube.nodes[0]!.metadata.labels = {};
+  found.kube.kvm["kind-test-control-plane"] = "no";
+  assert.equal(await up(["--yes"], found.io), 0);
+  assert.deepEqual(caseOf(found), ["JR2_ISOLATION_CASE=node"]);
+  assert.doesNotMatch(found.err.join("\n"), /the Orchestrator keeps the case/);
+});
+
+test("with no Machine composing a Sandbox, the cache agent stays while a Sandbox of the namespace is left, as the Custodian does (ADR-0051, ADR-0069)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.sandboxes = [{ metadata: { name: "ticket-a1b2c", namespace: "myinst" } }];
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(!w.kube.deleted.some((d) => d.includes("jr2-repo-cache")), `deleted: ${w.kube.deleted.join(", ")}`);
+  assert.ok(!w.kube.applied.some((m) => m.includes('"repo-view"')), "the view stays");
+  assert.match(w.err.join("\n"), /repo cache: kept — 1 Sandbox still use it; a later `jr2 up` deletes it/);
+});
+
 test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes with jr2's Kata, after the case (ADR-0085)", async () => {
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);

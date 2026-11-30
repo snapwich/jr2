@@ -255,6 +255,29 @@ export function compareVersions(a: string, b: string): number {
 
 type Labeled = { metadata: { name: string; labels?: Record<string, string> } };
 
+/** The Isolation case as the Orchestrator gets it (ADR-0085): in the Kata case, with jr2's RuntimeClass. */
+export type InstanceIsolation = { case: "kata"; runtimeClass: string } | { case: "node" };
+
+/**
+ * The Isolation case that the Orchestrator Deployment `orch` has, from the env that an earlier converge gave it
+ * (`JR2_ISOLATION_CASE`, and `JR2_RUNTIME_CLASS` in the Kata case), or `undefined` when it has none. A converge that
+ * does not find the case keeps this one, so that a Sandbox of a held run (ADR-0069), or one that waits for a Sandbox
+ * node, never gets a lower case in silence.
+ */
+export function deployedIsolation(orch?: Record<string, unknown>): InstanceIsolation | undefined {
+  type Env = Array<{ name?: string; value?: string }>;
+  const containers = (
+    orch as { spec?: { template?: { spec?: { containers?: Array<{ name?: string; env?: Env }> } } } } | undefined
+  )?.spec?.template?.spec?.containers;
+  const env = containers?.find((c) => c.name === "orchestrator")?.env ?? [];
+  const value = (name: string): string | undefined => env.find((e) => e.name === name)?.value;
+  const found = value("JR2_ISOLATION_CASE");
+  const runtimeClass = value("JR2_RUNTIME_CLASS");
+  if (found === "kata" && runtimeClass) return { case: "kata", runtimeClass };
+  if (found === "node") return { case: "node" };
+  return undefined;
+}
+
 /**
  * The items of a List of jr2's cluster-wide ValidatingAdmissionPolicies and their bindings that this Kit applies:
  * each item but one that the cluster has with a newer `jr2.dev/version`. An older Kit does not write over a newer
@@ -507,9 +530,10 @@ export function instanceObjects(opts: {
   /** The Instance's Custodian (ADR-0084), when it has one: the Orchestrator provisions each Sandbox
    * on the Fence and dials it through the Custodian. Its env changes with it, so the pod rolls. */
   fence?: { range: number; ranges: FenceRanges };
-  /** The Isolation case that this converge found (ADR-0085), when a Machine has a Sandbox: in the Kata case, the
-   * name of jr2's RuntimeClass, on which each Sandbox runs. */
-  isolation?: { case: "kata"; runtimeClass: string } | { case: "node" };
+  /** The Isolation case of the Instance (ADR-0085): the case that this converge found, or else the case that the
+   * Orchestrator has from an earlier converge (`deployedIsolation`). In the Kata case, the name of jr2's RuntimeClass,
+   * on which each Sandbox runs. */
+  isolation?: InstanceIsolation;
 }): string {
   const labels = { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" };
   const priority = priorityClassNames(opts.priorityClasses);

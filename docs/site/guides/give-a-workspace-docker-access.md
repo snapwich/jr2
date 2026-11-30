@@ -278,6 +278,8 @@ such a Workspace cannot have an allowlist of MCP tools: see [Give an Agent MCP t
   ``Sandbox "<sandbox>" cannot be provisioned: its Workspace has Docker access ("<access>"), and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so a Sandbox has no kernel of its own, and the Docker daemon's privileged container would be root on the node. Run the Instance on nodes with KVM, or set `docker: "none"` on the `workspace()` (ADR-0085).``
 - When no Sandbox node is there, `jr2 up` warns and continues:
   `warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)`.
+  When an earlier converge found the Kata case, the Orchestrator keeps it, and the warning is
+  `warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`.
 - `jr2 up` refuses a built image of a Workspace with rootless Docker access whose `USER` is a uid of the daemon.
   `<image>` is `Sandbox Image`, `User Container's image` or `Sandbox Effector's image`, and `<seat>` is the container
   that runs it:

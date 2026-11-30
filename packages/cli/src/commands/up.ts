@@ -176,6 +176,7 @@ import {
 import {
   ANNOTATION_IMAGES,
   compareVersions,
+  deployedIsolation,
   INSTANCE_HARNESS_DRAIN_SECONDS,
   INSTANCE_HARNESS_PODS_SERVICE,
   INSTANCE_HARNESS_PVC,
@@ -834,6 +835,21 @@ export async function up(args: string[], io: Io): Promise<number> {
       }
     }
   }
+  // A converge that does not find the case (no Machine has a Workspace, or no Sandbox node is there now) keeps the case
+  // that the Orchestrator has from an earlier converge (ADR-0085): a Sandbox of a held run (ADR-0069), or one that waits
+  // for a Sandbox node, never gets a lower case in silence. A case that this converge finds replaces it.
+  const keptIsolation = isolation === undefined ? deployedIsolation(orch) : undefined;
+  if (carried.composesSandbox && keptIsolation !== undefined) {
+    activity(
+      io,
+      "isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps " +
+        "the case of an earlier converge: " +
+        (keptIsolation.case === "kata"
+          ? `a kernel of its own, on jr2's RuntimeClass ${keptIsolation.runtimeClass}`
+          : "the node's kernel") +
+        " (ADR-0085)",
+    );
+  }
   // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods behind the Fence that
   // are regular containers (the Instance Harness, the check pod), the Custodian, the Fence's probe and the cache agent
   // select them as jr2's RuntimeClass does, by kata-deploy's node label.
@@ -876,8 +892,11 @@ export async function up(args: string[], io: Io): Promise<number> {
   if (docker.length > 0 && isolation === undefined) {
     activity(
       io,
-      "warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker access " +
-        "is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)",
+      keptIsolation?.case === "kata"
+        ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so " +
+            `a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`
+        : "warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker " +
+            "access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)",
     );
   }
 
@@ -1557,7 +1576,9 @@ export async function up(args: string[], io: Io): Promise<number> {
               ? { case: "kata" as const, runtimeClass: isolation.runtimeClass }
               : { case: "node" as const },
         }
-      : {}),
+      : keptIsolation !== undefined
+        ? { isolation: keptIsolation }
+        : {}),
   });
   activity(io, `orchestrator: applying (image ${refs.orchestrator})`);
   await kube.apply({ manifest: instanceList, warn: (line) => activity(io, line), ...ctx });
@@ -1697,10 +1718,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     // `/var/lib/jr2/<ns>/repos` outlive the agent that would evict them — inert, like the ones
     // `jr2 down` leaves (down.ts), and swept by the agent's own walk if a `workspace()` ever
     // returns here.
-    // The read-only view of the cache goes first, from each node (ADR-0085): the DaemonSet's removal form.
-    await removeRepoView(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
-    for (const kind of ["daemonset", "rolebinding", "role", "serviceaccount"]) {
-      await kube.deleteObject({ kind, name: REPO_CACHE, namespace, ...ctx });
+    // A Sandbox of the namespace (a held run keeps its own, ADR-0069) fetches through the cache agent on its node
+    // (ADR-0053) and mounts its Repo from the view, so the agent stays, as the Custodian does, while one is left.
+    const left = await sandboxesLeft(kube, namespace, ctx);
+    if (left > 0) {
+      activity(
+        io,
+        `repo cache: kept — ${left} Sandbox${left === 1 ? "" : "es"} still use it; a later \`jr2 up\` deletes it`,
+      );
+    } else {
+      // The read-only view of the cache goes first, from each node (ADR-0085): the DaemonSet's removal form.
+      await removeRepoView(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
+      for (const kind of ["daemonset", "rolebinding", "role", "serviceaccount"]) {
+        await kube.deleteObject({ kind, name: REPO_CACHE, namespace, ...ctx });
+      }
     }
   }
 
@@ -2393,18 +2424,24 @@ async function harnessPodsLeft(
   namespace: string,
   ctx: { context?: string },
 ): Promise<string | undefined> {
-  let sandboxes = 0;
-  try {
-    sandboxes = (await kube.listJson({ kind: "sandboxes.agents.x-k8s.io", namespace, ...ctx })).length;
-  } catch (err) {
-    if (!/doesn't have a resource type/.test((err as Error).message)) throw err;
-  }
+  const sandboxes = await sandboxesLeft(kube, namespace, ctx);
   const harness = await kube.listJson({ kind: "pod", selector: `app=${INSTANCE_HARNESS_SERVICE}`, namespace, ...ctx });
   const parts = [
     ...(sandboxes > 0 ? [`${sandboxes} Sandbox${sandboxes === 1 ? "" : "es"}`] : []),
     ...(harness.length > 0 ? ["the Instance Harness pod"] : []),
   ];
   return parts.length > 0 ? parts.join(" and ") : undefined;
+}
+
+/** The count of the namespace's Sandboxes of agent-sandbox. A Sandbox kind that the cluster does not know counts as no
+ * Sandbox; another failed read throws. */
+async function sandboxesLeft(kube: KubeAdmin, namespace: string, ctx: { context?: string }): Promise<number> {
+  try {
+    return (await kube.listJson({ kind: "sandboxes.agents.x-k8s.io", namespace, ...ctx })).length;
+  } catch (err) {
+    if (!/doesn't have a resource type/.test((err as Error).message)) throw err;
+    return 0;
+  }
 }
 
 /** The NetworkPolicies that selected each Sandbox pod before the Fence (ADR-0084). */
