@@ -434,7 +434,7 @@ const PART: Record<NonNullable<ProbeResult["part"]>, string> = {
 };
 
 type ProbePod = {
-  metadata?: { name?: string; deletionTimestamp?: string };
+  metadata?: { name?: string; uid?: string; deletionTimestamp?: string };
   spec?: { nodeName?: string };
   status?: {
     phase?: string;
@@ -707,16 +707,25 @@ export async function probeFenceNodes(
         const waited = now() - started;
         // A pod that gets no network says why only in its events (FailedCreatePodSandBox). The kubelet tries again,
         // and one failure can be a guest that did not start in time, so it counts from the second (`failedSandbox`).
-        if (!running && waited >= SANDBOX_GRACE_MS) {
+        // The pod's name is the same at each converge, and the events of an earlier pod of that name stay for the
+        // API server's event TTL, so only the events of THIS pod, by its uid, count.
+        const uid = pod?.metadata?.uid;
+        if (!running && waited >= SANDBOX_GRACE_MS && uid !== undefined) {
           const events = await kube
-            .listJson<{ reason?: string; message?: string; count?: number; lastTimestamp?: string }>({
+            .listJson<{
+              reason?: string;
+              message?: string;
+              count?: number;
+              lastTimestamp?: string;
+              involvedObject?: { uid?: string };
+            }>({
               kind: "event",
-              fieldSelector: `involvedObject.name=${w.pod}`,
+              fieldSelector: `involvedObject.name=${w.pod},involvedObject.uid=${uid}`,
               namespace: opts.namespace,
               ...ctx,
             })
             .catch(() => []);
-          const failed = failedSandbox(events);
+          const failed = failedSandbox(events.filter((e) => e.involvedObject?.uid === uid));
           if (failed) {
             ended.set(w.pod, pod ?? {});
             gaps.push({

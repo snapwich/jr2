@@ -7997,7 +7997,11 @@ test("rootful Docker access converges with a warning of what its Workspace code 
     err,
     /warning: docker: workflow "dockered" has a workspace\(\) with rootful Docker access, so the token protection is off in its Sandbox/,
   );
-  assert.match(err, /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu/);
+  assert.match(
+    err,
+    /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard/,
+  );
+  assert.match(err, /send entries to the record of each Agent's conversation that the Orchestrator keeps/);
   // The converge's placements have a Held plan for each Workspace, also one that holds nothing.
   assert.match(err, /spend the Stand-in of no Held secret: the Sandbox holds none/);
   assert.match(err, /reach the files and processes of the User Container/);

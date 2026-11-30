@@ -2,7 +2,8 @@
 // says, for each `workspace()` with rootful Docker access, what Workspace code in its Sandbox can do.
 // The daemon runs as root in the guest, so a container that Workspace code starts with `--privileged`
 // can read and change each file of the pod's other containers and stop their processes: the
-// Harness's Stand-ins and its record of the conversations, the Sandbox Effector's key, its Effect
+// Harness's Stand-ins (with the control Stand-in, each request that the Harness makes for its
+// Agents) and its record of the conversations, the Sandbox Effector's key, its Effect
 // secrets and its push and signing keys, and a User Container with what a person's session holds
 // there. The warning names each of them from the placements that the converge read, and it does not
 // refuse: the Machine's author wrote "rootful".
@@ -36,10 +37,13 @@ export function rootfulWarnings(
         "Sandbox, Workspace code can:",
     );
     lines.push(
-      "  - act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu and " +
-        "deliver its picks",
+      "  - act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, " +
+        "deliver its picks, and mark its notices heard, so that the Agent never gets them",
     );
-    lines.push("  - change the Harness's record of the conversations of the Sandbox");
+    lines.push(
+      "  - change the Harness's record of the conversations of the Sandbox, and send entries to the record of each " +
+        "Agent's conversation that the Orchestrator keeps",
+    );
     // Each Workspace has a Held plan, also one that holds nothing (`SecretPlacements.held`); a missing
     // plan is a defect of jr2, and then the warning cannot name the Held secrets.
     if (held === undefined) {

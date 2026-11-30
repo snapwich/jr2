@@ -42,9 +42,12 @@ test("rootful Docker access: each thing that Workspace code can do, from the pla
   const text = lines.join("\n");
   assert.match(
     text,
-    /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu and deliver its picks/,
+    /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard, so that the Agent never gets them/,
   );
-  assert.match(text, /change the Harness's record of the conversations of the Sandbox/);
+  assert.match(
+    text,
+    /change the Harness's record of the conversations of the Sandbox, and send entries to the record of each Agent's conversation that the Orchestrator keeps/,
+  );
   assert.match(text, /spend the Stand-in of each Held secret of the Sandbox .*: "ANTHROPIC_API_KEY", "NPM_TOKEN"/);
   assert.match(
     text,

@@ -602,10 +602,13 @@ test("a probe pod that gets no network ends with the kubelet's reason", async ()
     async listJson<T>(opts: { kind: string; selector?: string }): Promise<T[]> {
       if (opts.selector === "app=jr2-custodian") return [{ metadata: { name: "c" }, spec: { nodeName: "n" } }] as T[];
       if (opts.kind === "event") {
-        return [
-          { reason: "FailedCreatePodSandBox", message: "plugin type=multus failed (add): no bridge", count: 1 },
-          { reason: "FailedCreatePodSandBox", message: "plugin type=multus failed (add): no bridge", count: 1 },
-        ] as T[];
+        const failed = {
+          reason: "FailedCreatePodSandBox",
+          message: "plugin type=multus failed (add): no bridge",
+          count: 1,
+          involvedObject: { uid: "uid-now" },
+        };
+        return [failed, failed] as T[];
       }
       return [];
     },
@@ -613,6 +616,7 @@ test("a probe pod that gets no network ends with the kubelet's reason", async ()
     async getJson<T>(opts: { kind: string }): Promise<T | undefined> {
       if (opts.kind === "service") return { spec: { clusterIP: "10.96.0.1", ports: [{ port: 443 }] } } as T;
       return {
+        metadata: { uid: "uid-now" },
         status: { phase: "Pending", containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }] },
       } as T;
     },
@@ -648,7 +652,14 @@ test("a probe pod whose first sandbox fails starts at the kubelet's next try, an
     async listJson<T>(opts: { kind: string; selector?: string }): Promise<T[]> {
       if (opts.selector === "app=jr2-custodian") return [{ metadata: { name: "c" }, spec: { nodeName: "n" } }] as T[];
       if (opts.kind === "event") {
-        return [{ reason: "FailedCreatePodSandBox", message: "vsock: failed to connect within 10s", count: 1 }] as T[];
+        return [
+          {
+            reason: "FailedCreatePodSandBox",
+            message: "vsock: failed to connect within 10s",
+            count: 1,
+            involvedObject: { uid: "uid-now" },
+          },
+        ] as T[];
       }
       return [];
     },
@@ -657,6 +668,7 @@ test("a probe pod whose first sandbox fails starts at the kubelet's next try, an
       if (opts.kind === "service") return { spec: { clusterIP: "10.96.0.1", ports: [{ port: 443 }] } } as T;
       if (++polls < 4) {
         return {
+          metadata: { uid: "uid-now" },
           status: { phase: "Pending", containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }] },
         } as T;
       }
@@ -680,6 +692,62 @@ test("a probe pod whose first sandbox fails starts at the kubelet's next try, an
     false,
     JSON.stringify(gaps),
   );
+});
+
+test("the failures of an earlier probe pod of the same name do not count for the pod of this converge", async () => {
+  // The probe pod's name is the same at each converge, and the API server keeps the events of a deleted pod for its
+  // event TTL. Two failures of the earlier pod, then this pod waits, and then it runs its probe: no gap of the attachment.
+  let polls = 0;
+  const selectors: string[] = [];
+  const kube: ProbeKube = {
+    async listJson<T>(opts: { kind: string; selector?: string; fieldSelector?: string }): Promise<T[]> {
+      if (opts.selector === "app=jr2-custodian") return [{ metadata: { name: "c" }, spec: { nodeName: "n" } }] as T[];
+      if (opts.kind === "event") {
+        selectors.push(opts.fieldSelector ?? "");
+        const earlier = {
+          reason: "FailedCreatePodSandBox",
+          message: "plugin type=multus failed (add): no bridge",
+          count: 1,
+          involvedObject: { uid: "uid-earlier" },
+        };
+        return [earlier, earlier] as T[];
+      }
+      return [];
+    },
+    async apply() {},
+    async getJson<T>(opts: { kind: string }): Promise<T | undefined> {
+      if (opts.kind === "service") return { spec: { clusterIP: "10.96.0.1", ports: [{ port: 443 }] } } as T;
+      if (++polls < 4) {
+        return {
+          metadata: { uid: "uid-now" },
+          status: { phase: "Pending", containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }] },
+        } as T;
+      }
+      return {
+        metadata: { uid: "uid-now" },
+        status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: "" } } }] },
+      } as T;
+    },
+    async deleteObject() {},
+  };
+  let t = 0;
+  const gaps = await probeFenceNodes(kube, {
+    name: "i",
+    namespace: "ns",
+    range: 0,
+    ranges: fenceRangesOf(undefined),
+    image: "img",
+    log: () => {},
+    pollMs: 1,
+    now: () => (t += 20_000),
+  });
+  assert.equal(
+    gaps.some((g) => g.part === "Multus or the attachment"),
+    false,
+    JSON.stringify(gaps),
+  );
+  assert.ok(selectors.length > 0, "the probe read the events while its pod waited");
+  for (const s of selectors) assert.equal(s, `involvedObject.name=${probePodName("n")},involvedObject.uid=uid-now`);
 });
 
 test("no Custodian pod: nothing to probe", async () => {

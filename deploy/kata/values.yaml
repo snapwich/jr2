@@ -35,7 +35,7 @@ customRuntimes:
       # - `emptydir_mode = "block-plain"`: each emptyDir on disk is a block device of the guest, not virtio-fs.
       # - `reconnect_timeout_ms`: how long the runtime dials the agent of a new guest before it fails the pod's start.
       #   The runtime takes at least 10 s. Measured on kind x86-64, ten pods at a time on a busy node: at 10 s, 8 of
-      #   729 starts failed there; at 30 s, none of 543, and 11 guests answered after more than 10 s (at most 15 s).
+      #   729 starts failed there; at 30 s, none of 543, and 9 guests answered after more than 10 s (at most 14 s).
       dropIn: |
         [hypervisor.qemu]
         overhead_memory = 448

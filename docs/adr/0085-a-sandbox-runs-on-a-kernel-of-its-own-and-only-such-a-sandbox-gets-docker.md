@@ -44,19 +44,20 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   device of the guest. A wrong section of the handler's configuration fails open, with no error, so the trial checks
   what the guest does, not the file. When it cannot start, the cause is the runtime's event for it, from the runtime's
   second failure: the kubelet makes the pod again after one, and one can be a guest that started late (below). The
-  Fence's probe pod counts the same way. The node's-kernel case is only for a node with no KVM: the case follows the
-  hardware, not a setup step that a person can fix. No setting of Kata or of kata-deploy removes the node settings that
-  Kata needs on a kind node, so a kind config file that jr2 ships holds them, and the install page gives it
-  (`kind create cluster --name jr2 --config <file>`). That file mounts no device of the host: a kind node is privileged
-  and sees the host's `/dev/kvm`, and at its start the node's systemd gives each device at its `/dev/kvm`,
-  `/dev/vhost-net` and `/dev/vhost-vsock` the node's own group and the mode 0660, so a device of the host mounted there
-  changes on the host. jr2's Kata keeps the memory of each VM in a file in the node's `/dev/shm` (the pod's memory limit
-  and the guest's own memory, `overhead_memory`). So a node with KVM whose `/dev/shm` is smaller than the VM of one
-  Sandbox of the Instance's largest Size is a refusal before the install, with the size that the read saw and the size
-  that the VM needs. A kind node's own `/dev/shm` is 64 MiB; the kind config file mounts the host's `/dev/shm` there, so
-  on kind the host's `/dev/shm` holds the memory of each VM that runs at once. The check sees one VM, not the Sandboxes
-  that run at once: a `/dev/shm` that holds one and not the next fails that Sandbox's start, and the install page tells
-  how to see its size (`df -h /dev/shm`).
+  Fence's probe pod counts the same way, and only the events of its own pod, by the pod's uid: its name is the same at
+  each converge, and the events of an earlier pod of that name stay for the API server's event TTL. The node's-kernel
+  case is only for a node with no KVM: the case follows the hardware, not a setup step that a person can fix. No setting
+  of Kata or of kata-deploy removes the node settings that Kata needs on a kind node, so a kind config file that jr2
+  ships holds them, and the install page gives it (`kind create cluster --name jr2 --config <file>`). That file mounts
+  no device of the host: a kind node is privileged and sees the host's `/dev/kvm`, and at its start the node's systemd
+  gives each device at its `/dev/kvm`, `/dev/vhost-net` and `/dev/vhost-vsock` the node's own group and the mode 0660,
+  so a device of the host mounted there changes on the host. jr2's Kata keeps the memory of each VM in a file in the
+  node's `/dev/shm` (the pod's memory limit and the guest's own memory, `overhead_memory`). So a node with KVM whose
+  `/dev/shm` is smaller than the VM of one Sandbox of the Instance's largest Size is a refusal before the install, with
+  the size that the read saw and the size that the VM needs. A kind node's own `/dev/shm` is 64 MiB; the kind config
+  file mounts the host's `/dev/shm` there, so on kind the host's `/dev/shm` holds the memory of each VM that runs at
+  once. The check sees one VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails
+  that Sandbox's start, and the install page tells how to see its size (`df -h /dev/shm`).
 - **jr2's handler is a custom runtime of kata-deploy, named `kata-jr2`.** Its base is the `qemu-runtime-rs`
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false`, a measured
   `overhead_memory` and a measured `reconnect_timeout_ms` (below). Its RuntimeClass `kata-jr2` has a measured
@@ -308,16 +309,17 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   a warning for each Workspace with rootful Docker access, from the placements of the Held secrets and Effect secrets
   that the converge reads: that the token protection is off there, and what its Workspace code can do there. It can read
   and change each file of the pod's other containers and stop their processes; act as each Agent of the Sandbox with the
-  Stand-in of the control token, that is, read each Agent's Menu and deliver its picks; change the Harness's record of
-  the conversations; and spend the Stand-in of each Held secret of the Sandbox, which the warning names. When the
-  Workspace has a Sandbox Effector, the warning also names each Effect secret whose Stand-in it holds, each Effect
-  secret that it holds as a value, its key, the `git.credentials` entry of each push, and, for a signed push, that the
-  code can sign with that entry's signing key. When the Workspace has a User Container, the warning says that the code
-  can reach it, and so the credentials of a person's session there, which jr2 does not see. A converge that finds no
-  plan of the Sandbox's Held secrets, which is a defect of jr2, says that jr2 cannot name them, never that there are
-  none. It does not refuse. A file that root in a container writes under a Repo Slot's folder on `/work` is root's, with
-  the work group, and the folder's default ACL makes it group-writable, so the Harness can change it (measured);
-  elsewhere it has the mode that the container gives it.
+  Stand-in of the control token, that is, read each Agent's Menu, deliver its picks, and mark its notices heard, so that
+  the Agent never gets them; change the Harness's record of the conversations, and send entries to the record of each
+  Agent's conversation that the Orchestrator keeps; and spend the Stand-in of each Held secret of the Sandbox, which the
+  warning names. When the Workspace has a Sandbox Effector, the warning also names each Effect secret whose Stand-in it
+  holds, each Effect secret that it holds as a value, its key, the `git.credentials` entry of each push, and, for a
+  signed push, that the code can sign with that entry's signing key. When the Workspace has a User Container, the
+  warning says that the code can reach it, and so the credentials of a person's session there, which jr2 does not see. A
+  converge that finds no plan of the Sandbox's Held secrets, which is a defect of jr2, says that jr2 cannot name them,
+  never that there are none. It does not refuse. A file that root in a container writes under a Repo Slot's folder on
+  `/work` is root's, with the work group, and the folder's default ACL makes it group-writable, so the Harness can
+  change it (measured); elsewhere it has the mode that the container gives it.
 - **The daemon's containers use memory of the daemon's container, and the daemon has no share of the Size unless the
   author states one.** Each container that Docker starts runs in the cgroup of the daemon's container (measured,
   rootless and rootful). With no share, that container has no limit of its own and can use the pod's whole Size, as a
@@ -332,14 +334,15 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   Agent's `docker run` exited 137, `docker inspect` gave `OOMKilled=true`, and no notice followed, because it was not an
   Agent's process. When the same container grew while an Agent's process held 1.4 GiB, the guest ran out of memory, the
   kernel killed the Agent's process, which has the highest mark, and the Agent's next step boundary got the notice that
-  the Sandbox ran out of memory. Measured with a share of 512 MiB and rootless Docker access, at a Size of 2 GiB (two
-  runs): the kubelet and Kata accepted the limit of the daemon's container (`memory.max` of its cgroup in the guest was
-  512 MiB, and the Harness container's limit the rest, 1,536 MiB); a container that Docker started and that held 900 MiB
-  was killed at the daemon's limit, alone (`docker run` exited 137, `docker inspect` gave `OOMKilled=true`, and the
-  daemon container's cgroup counted the kill); the daemon answered after it, and neither the daemon's container nor the
-  Harness restarted. With rootless Docker access, `docker run --memory` and the other resource flags do nothing: the
-  rootless daemon in the guest has no cgroup driver (`Cgroup Driver: none`). With rootful Docker access they hold. An
-  idle rootless daemon used about 36 MiB of anonymous memory, and 223 MiB with its page cache.
+  the Sandbox ran out of memory. Measured with a share of 512 MiB and rootless Docker access, at a Size of 2 GiB (six
+  runs, each with the same result): the kubelet and Kata accepted the limit of the daemon's container (`memory.max` of
+  its cgroup in the guest was 512 MiB, and the Harness container's limit the rest, 1,536 MiB); a container that Docker
+  started and that asked for 900 MiB was killed at the daemon's limit, alone (`docker run` exited 137, `docker inspect`
+  gave `OOMKilled=true`, and the daemon container's cgroup counted the kill); the daemon answered after it, and neither
+  the daemon's container nor the Harness restarted. With rootless Docker access, `docker run --memory` and the other
+  resource flags do nothing: the rootless daemon in the guest has no cgroup driver (`Cgroup Driver: none`). With rootful
+  Docker access they hold. An idle rootless daemon used about 36 MiB of anonymous memory, and 223 MiB with its page
+  cache.
 - **An image pull goes through the Fence, and a registry is a Tunneled host.** jr2 adds no entry to the Egress list for
   Docker: the author lists each name of each registry that the Workspace pulls from, for Docker Hub
   `registry-1.docker.io`, `auth.docker.io` and its blob host `production.cloudfront.docker.com` (a pull with no entry
@@ -535,14 +538,15 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   (10 s), and `jr2 up` refused on that one failure. Measured on kind x86-64 with ten pods of three disk volumes started
   at a time, two guests that keep a vCPU busy and a busy node: at 10 s, 8 of 729 starts failed at the dial, all in one
   round of ten, and each pod started at the kubelet's next try, 20 to 25 s after its create; at 30 s, none of 543 failed
-  there, and 11 guests answered after more than 10 s, the slowest after 15 s. So jr2's drop-in sets 30 s, and the trial
-  pod and the probe pod count the runtime's reason from its second failure (above). A guest that never starts still
-  fails: the kubelet's second try fails too, 30 s later. A second kind of failure stays: in 2 of about 3,700 starts on
-  Kata (one in the tier runs, one in the measure above), Kata 4.3.1's runtime stopped in its setup of the pod's network,
-  before the guest started, with no bound of its own. The kubelet ended the call after 4 minutes and made the pod again,
-  and that try started it. A Sandbox's provision has its own bound of 2 minutes, so its run fails there, with the cause:
-  the operator restates the pod's `PodReadyToStartContainers` condition on the Sandbox, and a provision whose pod the
-  runtime has not made says so, names the pod whose events hold the runtime's reason, and does not blame the image
+  there, and 9 guests answered the dial after more than 10 s, the slowest after 14 s. So jr2's drop-in sets 30 s, and
+  the trial pod and the probe pod count the runtime's reason from its second failure (above). A guest that never starts
+  still fails: the kubelet's second try fails too, about 45 s after the first (the kubelet waits 11 to 14 s before it
+  tries again, and the dial waits 30 s). A second kind of failure stays: in 2 of about 3,700 starts on Kata (one in the
+  tier runs, one in the measure above), Kata 4.3.1's runtime stopped in its setup of the pod's network, before the guest
+  started, with no bound of its own. The kubelet ended the call after 4 minutes and made the pod again, and a later try
+  started it. A Sandbox's provision has its own bound of 2 minutes, so its run fails there, with the cause: the operator
+  restates the pod's `PodReadyToStartContainers` condition on the Sandbox, and a provision whose pod the runtime has not
+  made says so, names the pod whose events hold the runtime's reason, and does not blame the image
   ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The cause of that stop in Kata's runtime is not known. A
   third kind, a race in Kata's runtime that fails at once with `prepare vm: File exists`, came in 2 of those starts; the
   kubelet's next try started each.

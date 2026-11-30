@@ -82,8 +82,10 @@ jr2 adds no Docker client to the Sandbox. The Sandbox Image brings it, as the ex
 `docker` on its `PATH`, the pod does not start. [Add tools to the Sandbox](add-tools-to-the-sandbox.md) tells how to
 make the image.
 
-With `"rootless"`, the Harness must not run as the uid of the daemon, `2375`. Give the image a different `USER`. An
-image that `jr2 up` builds can also have no `USER`: then jr2 runs it as uid `1000`.
+With `"rootless"`, no container of the pod but the daemon's may run as the uid of the daemon, `2375`: not the Harness,
+not a Sandbox Effector with its own image, and not a User Container. jr2 refuses such a Sandbox (see [Rules](#rules)).
+Give each such image a different `USER`. An image that `jr2 up` builds can also have no `USER`: then jr2 runs it as uid
+`1000`.
 
 ## Pull images through the Fence
 
@@ -189,8 +191,8 @@ do. It does not stop:
 docker: workflow "integration": rootful Docker access (ADR-0085)
 …
 warning: docker: workflow "integration" has a workspace() with rootful Docker access, so the token protection is off in its Sandbox: Workspace code can be root in the Sandbox's kernel, read and change each file of the pod's other containers, and stop their processes (ADR-0085, ADR-0076). In that Sandbox, Workspace code can:
-  - act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu and deliver its picks
-  - change the Harness's record of the conversations of the Sandbox
+  - act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard, so that the Agent never gets them
+  - change the Harness's record of the conversations of the Sandbox, and send entries to the record of each Agent's conversation that the Orchestrator keeps
   - spend the Stand-in of no Held secret: the Sandbox holds none
   Write docker: "rootless" on that workspace() to keep the token protection.
 …

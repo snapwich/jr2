@@ -160,9 +160,11 @@ jobs:
         run: just e2e-kind-require-kata
 
       # The first shard also runs the `@docker` scenarios (the recipe says why), which converge a second
-      # Instance: one of its scenarios first, serially, builds the daemon's Kit image and its Sandbox
-      # Image once, as the warm above does for the kind instance. The time of the first shard, measured on
-      # a 16-cpu host: this warm about 2 min with the images built; the six `@docker` scenarios 8.5 to 9
+      # Instance: one of its scenarios first, serially, pulls the base images of the daemon's Kit image
+      # and of its Sandbox Image and builds both once, as the warm above does for the kind instance. A
+      # later converge of the kind instance sweeps both from the node and from the host, so the first
+      # `@docker` converge builds them again from BuildKit's cache (seconds) and loads them. The time
+      # of the first shard, measured on a 16-cpu host: this warm about 2 min with the images built; the six `@docker` scenarios 8.5 to 9
       # min of scenario time; and its eighth of the tier, about 15 scenarios of about 1.6 min each, about
       # 24 min. With the two warms and the cluster, about 40 min, so the 75-minute bound leaves about 35
       # min for a slower runner and for the cold pulls of the base images of the daemon's image and of

@@ -105,7 +105,8 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
 [Use a local model](use-a-local-model.md) gives the refusals of `caBundle`.
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#rules) gives the refusals of a Workspace with
 [Docker access](../reference/glossary.md#docker-access): in the case of the node's kernel, for the `USER` of its Sandbox
-Image, for the Pod Security level of the namespace, and for the admission policy `jr2-sandbox-privileged`.
+Image, for the Pod Security level of the namespace, for the admission policy `jr2-sandbox-privileged`, and for a trial
+pod on jr2's RuntimeClass that reports no uid.
 
 - `jr2 up` runs only in an Instance folder:
   `error: not inside a jr2 instance — no jr2.config.ts found walking up from cwd`

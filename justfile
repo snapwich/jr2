@@ -210,8 +210,10 @@ e2e-kind-require-kata:
 # the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
 # release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
 # that the first `@docker` scenario does not build both inside its bound. A converge of the kind
-# instance later sweeps those images from the node, not from the host's docker, so the `@docker`
-# scenarios only load them again.
+# instance later sweeps those images from the node AND from the host's docker, because no live
+# Instance names them then (one keep set for both, ADR-0039), so the first `@docker` converge builds
+# them again from BuildKit's cache, which no sweep touches, and loads them. The warm still saves the
+# pulls of their base images and the cold build.
 e2e-kind-warm instance="kind":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
     KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as the daemon.s uid, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
