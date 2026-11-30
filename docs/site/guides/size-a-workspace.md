@@ -41,11 +41,11 @@ warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi
 ```
 
 When a Sandbox runs on a kernel of its own, its VM costs memory and cpu on the node on top of the Size. jr2 states this
-cost as the overhead of its RuntimeClass (640 MiB of memory and 250m of cpu), so the scheduler and a quota of the
-cluster count it with the Size. The Harness still gets its whole part of the Size: jr2 measured this up to a Size of 12
-GiB. With a larger Size, the kernel of the VM can keep more memory for itself than jr2 adds, and a process can be killed
-a little below its limit. `jr2 up` adds the overhead when it checks that a node can hold a Size, and prints it. When the
-Sandboxes share the kernel of the node, there is no overhead.
+cost as the overhead of its RuntimeClass: 640 MiB of memory and 250m of cpu. Thus the scheduler and a quota of the
+cluster count it with the Size. The [Harness](../reference/glossary.md#harness) still gets its whole part of the Size:
+jr2 measured this up to a Size of 12 GiB. With a larger Size, the kernel of the VM can keep more memory for itself than
+jr2 adds. Then a process can be killed a little below its limit. `jr2 up` adds the overhead when it checks that a node
+can hold a Size, and prints it. When the Sandboxes share the kernel of the node, there is no overhead.
 
 ## Where the Size comes from
 
@@ -101,8 +101,8 @@ with no part can. [Give a Workspace Docker access](give-a-workspace-docker-acces
 The Size holds only memory and cpu. jr2 also sets these, and you cannot change them:
 
 - `/dev/shm` in the `harness` container is 25% of the container's memory, and not less than `64Mi`. It counts in that
-  memory. To get more, state a larger Size. When the Sandbox runs on a kernel of its own, the 25% does not hold:
-  `/dev/shm` is about half of the memory of the Sandbox's VM, and a full `/dev/shm` gives the error "No space left on
+  memory. To get more, state a larger Size. When the Sandbox runs on a kernel of its own, the 25% does not hold. There,
+  `/dev/shm` is about half of the memory of the Sandbox's VM. A full `/dev/shm` gives the error "No space left on
   device" at that size. It still counts in the memory of the container. When the container's memory is full, jr2 stops
   the programs of the Agent, empties `/dev/shm`, and the `bash` call says why. The Harness keeps running.
 - `/work` has a disk request of `10Gi`, with no limit. The disk is not part of the Size. When the Sandbox runs on a
@@ -121,19 +121,19 @@ the example gives `--workers=$JR2_CPUS`. A `command` sees these variables.
 
 ## When the memory is not enough
 
-The [Harness](../reference/glossary.md#harness) watches the memory of its container. Near the limit, it stops all of the
-Agent's processes. Then the Agent's `bash` call returns this text, and the Agent can try again with less:
+The Harness watches the memory of its container. Near the limit, it stops all of the Agent's processes. Then the Agent's
+`bash` call returns this text, and the Agent can try again with less:
 
 ```text
 killed: memory limit (peak <peak> of <limit>); use fewer workers or a larger Size
 ```
 
-The Harness also watches when no `bash` call runs. A process that a Turn left running, such as a dev server, can pass
-the limit while the workflow waits at a [Gate](../reference/glossary.md#gate). Then no `bash` call returns the text. jr2
+The Harness also watches when no `bash` call runs. A process that a [Turn](../reference/glossary.md#turn) left running,
+such as a dev server, can pass the limit while the workflow waits at a Gate. Then no `bash` call returns the text. jr2
 tells the next Agent that works in the Workspace: the next Turn, or an open Turn that jr2 asks again.
 
 The Harness can miss a fast increase. When the Sandbox uses the kernel of its node, the kernel then stops the whole
-container, and the [Turn](../reference/glossary.md#turn) faults. The reason starts with `memory limit`:
+container, and the Turn faults. The reason starts with `memory limit`:
 
 ```text
 memory limit (OOMKilled, limit <memory>): the Workspace's processes passed the Harness container's memory limit and the kernel killed the container, the conversation with it. Use fewer workers, or give the Workspace a larger Size (ADR-0060, ADR-0061).
@@ -145,8 +145,8 @@ Agent whose Turn the kill cut. When you see either text again and again, state a
 When the Sandbox runs on a kernel of its own, the kernel stops processes of the Agent one at a time, not the container.
 The Turn does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and
 the exit code 137 (`Command exited with code 137` when it was the last command of the call, or when the kernel stopped
-the call's shell too). The Harness counts the stops of the kernel, and jr2 tells them as it tells a stop by the Harness:
-a Turn that is open hears them before a later model request, and each other conversation that was in the Workspace hears
+the call's shell too). The Harness counts the stops of the kernel, and jr2 tells them as it tells a stop by the Harness.
+A Turn that is open hears them before a later model request. Each other conversation that was in the Workspace hears
 them at its next Turn. When more than one stop comes before the same model request, one notice gives their sum. The
 notice gives the number of processes and the limit, because only those processes stopped. It also gives the cause, where
 the Harness can tell it. When the `harness` container was at its limit:
@@ -165,9 +165,9 @@ Notice: the kernel killed one process in the Sandbox during `<agent>`'s Turn, be
 When the Harness cannot tell the cause, the notice says that the kernel killed for memory, and that jr2 cannot say
 whether the Agents' processes were at their limit.
 
-jr2 cannot say which process stopped, and it counts only the processes of the `harness` container: a process of a
-[User Container](../reference/glossary.md#user-container), or of a container that Docker started, that the kernel stops
-is not told. Such a container of Docker exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
+jr2 cannot say which process stopped, and it counts only the processes of the `harness` container. When the kernel stops
+a process of a User Container, or of a container that Docker started, jr2 does not tell it. Such a container of Docker
+exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 
 ## Rules
 
@@ -214,3 +214,5 @@ is not told. Such a container of Docker exits with the code 137, and `docker ins
 - [ADR-0061](../reference/decisions/0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md): a memory kill ends
   the Agent's processes, not the Harness.
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): a Workspace waits for capacity.
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  the overhead of the virtual machine of a Sandbox, and the part of the Docker daemon.

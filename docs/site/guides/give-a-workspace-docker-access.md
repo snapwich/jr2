@@ -8,22 +8,25 @@ Give the programs of a [Workspace](../reference/glossary.md#workspace) a Docker 
 
 [Docker access](../reference/glossary.md#docker-access) is the `docker` option of
 [`workspace()`](../reference/authoring-surface/workspace.md). With `docker: "rootless"`, the Sandbox pod gets a Docker
-daemon in a container of its own. The Agent's [Working tools](../reference/glossary.md#working-tools) and each
-[`command`](../reference/authoring-surface/command.md) of the Workspace that names no Effect secret can then build
-images and run containers, for example a database for the integration tests. In this example, the
-[Workflow](../reference/glossary.md#workflow) `workflows/integration.ts` starts the database of the Repo with
-`docker compose`, and runs the tests:
+daemon in a container of its own. The [Agent](../reference/glossary.md#agent)'s
+[Working tools](../reference/glossary.md#working-tools) and each [`command`](../reference/authoring-surface/command.md)
+of the Workspace that names no [Effect secret](../reference/glossary.md#effect-secret) can then build images and run
+containers. For example, they can run a database for the integration tests. In this example, the
+[Workflow](../reference/glossary.md#workflow) `workflows/integration.ts` starts the database of the
+[Repo](../reference/glossary.md#repo) with `docker compose`, and runs the tests:
 
 <<< @/examples/guides/give-a-workspace-docker-access/workflows/integration.ts
 
-The Sandbox Image needs the `docker` CLI. Save this file as `workflows/docker-cli/Dockerfile`:
+The [Sandbox Image](../reference/glossary.md#sandbox-image) needs the `docker` CLI. Save this file as
+`workflows/docker-cli/Dockerfile`:
 
 <<< @/examples/guides/give-a-workspace-docker-access/workflows/docker-cli/Dockerfile{dockerfile}
 
-Docker access needs a Sandbox on a kernel of its own: a cluster whose Sandbox nodes have KVM. The
+Docker access needs a Sandbox on a kernel of its own: a cluster whose
+[Sandbox nodes](../reference/glossary.md#sandbox-node) have KVM. The
 [Isolation case](../reference/glossary.md#isolation-case) that `jr2 up` prints tells you. Then run `jr2 up`. It prints
-one line for each Workspace with Docker access. Before it applies the Custodian, it prints one more line when its
-admission policy is in force (see [The cluster](#the-cluster)):
+one line for each Workspace with Docker access. Before it applies the [Custodian](../reference/glossary.md#custodian),
+it prints one more line when its admission policy is in force (see [The cluster](#the-cluster)):
 
 ```sh
 jr2 up
@@ -50,8 +53,8 @@ docker: jr2-sandbox-privileged is in force: a server-side dry run of a privilege
 
 With `"rootless"`, a container that the daemon starts runs as a user with no privilege in the Sandbox's kernel. It holds
 no credential, and it cannot read what the [Harness](../reference/glossary.md#harness) holds. Thus code in it cannot act
-as an [Agent](../reference/glossary.md#agent). Rootless does the work that a Workspace usually needs: a run, a
-multi-stage build, a bind mount of a Worktree, a published port, and a pull through the
+as an Agent. Rootless does the usual work of a Workspace: a run, a multi-stage build, a bind mount of a
+[Worktree](../reference/glossary.md#worktree), a published port, and a pull through the
 [Fence](../reference/glossary.md#fence).
 
 Docker access is a fact of the [Machine](../reference/glossary.md#machine), as its Sandbox Image is. A run cannot change
@@ -64,9 +67,10 @@ Machine of a package.
 
 - A container `dockerd` in the Sandbox pod, from the [Kit image](../reference/glossary.md#kit-image) `jr2-dockerd`. It
   runs Docker 29.9.3. It is privileged in the virtual machine of the Sandbox, not on the node. Because it is privileged,
-  it has no seccomp profile. The Orchestrator puts it in the pod that it composes, and agent-sandbox makes the pod (see
-  [Workspaces](../concepts/workspaces.md#the-pod)). The Orchestrator reads the restarts, the last end and the uid of the
-  daemon's container from the status of the pod, as it does for each container of the pod.
+  it has no seccomp profile. The [Orchestrator](../reference/glossary.md#orchestrator) puts it in the pod that it
+  composes, and agent-sandbox makes the pod (see [Workspaces](../concepts/workspaces.md#the-pod)). The Orchestrator
+  reads the restarts, the last end and the uid of the daemon's container from the status of the pod. It does this for
+  each container of the pod.
 - `DOCKER_HOST=tcp://127.0.0.1:2375` in the environment of the `harness` container. The Agent's programs and each
   `command` that names no Effect secret get it. Thus `docker` and each tool that reads `DOCKER_HOST` find the daemon
   with no setting.
@@ -74,8 +78,8 @@ Machine of a package.
 - The daemon mounts `/work` at `/work`, and each `/repos/<key>` of the Sandbox, read-only, at the same path.
 - Docker keeps its images and its containers on a disk of its own in the virtual machine. The disk is not part of the
   Size.
-- The pod is ready only when the daemon answers. Thus the first Turn finds Docker. The daemon answers about 5 to 15
-  seconds after its container starts, and up to about 30 seconds on a busy node.
+- The pod is ready only when the daemon answers. Thus the first [Turn](../reference/glossary.md#turn) finds Docker. The
+  daemon answers about 5 to 15 seconds after its container starts, and up to about 30 seconds on a busy node.
 
 The [Briefing](../reference/glossary.md#briefing) of an Agent does not tell it that it has Docker. An Agent finds
 `DOCKER_HOST` in its environment, and `docker info` tells it the rest. Tell the Agent in its instructions when your task
@@ -89,10 +93,11 @@ make the image.
 
 With `"rootless"`, the daemon has the uid `2375` and the uids from `100000` to `165535`. Root in a container of the
 daemon can read and change the files of each of these uids. Thus no container of the pod but the daemon's may run as one
-of these uids: not the Harness, not a Sandbox Effector with its own image, and not a User Container. jr2 refuses such a
-Sandbox (see [Rules](#rules)). Give each such image a different `USER`. A Sandbox Image or a Sandbox Effector's image
-that `jr2 up` builds can also have no `USER`: then jr2 runs it as uid `1000`. A User Container runs as the `USER` of its
-image, and as root when the image has none. Root is not a uid of the daemon.
+of these uids: not the Harness, not a [Sandbox Effector](../reference/glossary.md#sandbox-effector) with its own image,
+and not a [User Container](../reference/glossary.md#user-container). jr2 refuses such a Sandbox (see [Rules](#rules)).
+Give each such image a different `USER`. A Sandbox Image or a Sandbox Effector's image that `jr2 up` builds can also
+have no `USER`: then jr2 runs it as uid `1000`. A User Container runs as the `USER` of its image, and as root when the
+image has none. Root is not a uid of the daemon.
 
 ## Pull images through the Fence
 
@@ -130,9 +135,8 @@ of the command at the same path:
 docker run --rm -v "$PWD:$PWD" -w "$PWD" node:24-slim npm test
 ```
 
-A [Worktree](../reference/glossary.md#worktree) gets its git objects from the Repo cache at `/repos`. Thus git in a
-container needs `/repos` too. Add `-v /repos:/repos:ro`, or git fails with
-`unable to normalize alternate object path: /repos/<key>/objects`.
+A Worktree gets its git objects from the Repo cache at `/repos`. Thus git in a container needs `/repos` too. Add
+`-v /repos:/repos:ro`, or git fails with `unable to normalize alternate object path: /repos/<key>/objects`.
 
 A file that a container writes in a folder of a [Repo Slot](../reference/glossary.md#repo-slot) belongs to the work
 group of the Sandbox and is group-writable. Thus the Agent can change it and remove it. Outside those folders, it has
@@ -176,18 +180,18 @@ refuses a part that leaves the `harness` container less than `256Mi` of memory, 
 `docker: "rootful"` runs the daemon as root in the kernel of the Sandbox. A container that it starts can be root there.
 Use it only for a program that rootless cannot run, and only with Agents and Repos that you trust.
 
-With `"rootful"`, the token protection of jr2 is off in the Sandbox. A container that Workspace code starts with
-`--privileged` can read and change each file of the pod's other containers. Thus
-[Workspace code](../reference/glossary.md#workspace-code) can act as each Agent of the Sandbox, spend each
+With `"rootful"`, the token protection of jr2 is off in the Sandbox. A container that
+[Workspace code](../reference/glossary.md#workspace-code) starts with `--privileged` can read and change each file of
+the pod's other containers. Thus Workspace code can act as each Agent of the Sandbox, spend each
 [Stand-in](../reference/glossary.md#stand-in) of the Sandbox at the host that its secret is bound to, and read the key,
-the Effect secrets and the signing keys of the [Sandbox Effector](../reference/glossary.md#sandbox-effector). With the
-key of the Sandbox Effector, it can stop the Effector and give the Orchestrator an outcome of its choice for each Effect
-of the Effector. It can also reach the files and processes of the
-[User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
-forwarded ssh agent. jr2 does not see these credentials: the warning below names the User Container, not what a session
-there holds. `--network=host` joins the network of the pod, and reaches each port on its loopback. These still hold: the
-real value of each Held secret stays in the Custodian, the Fence holds, the kernel of the Sandbox keeps the node safe,
-and the Orchestrator checks each pick against the Allowed picks of its Turn.
+the Effect secrets and the signing keys of the Sandbox Effector. With the key of the Sandbox Effector, it can stop the
+Effector and give the Orchestrator an outcome of its choice for each Effect of the Effector. It can also reach the files
+and processes of the User Container, and thus the credentials of a session there, such as a forwarded ssh agent. jr2
+does not see these credentials: the warning below names the User Container, not what a session there holds.
+`--network=host` joins the network of the pod, and reaches each port on its loopback. These still hold: the real value
+of each [Held secret](../reference/glossary.md#held-secret) stays in the Custodian, the Fence holds, the kernel of the
+Sandbox keeps the node safe, and the Orchestrator checks each pick against the
+[Allowed picks](../reference/glossary.md#allowed-picks) of its Turn.
 
 At each converge, `jr2 up` warns for each Workspace with rootful Docker access, and lists what its Workspace code can
 do. It does not stop:
@@ -212,7 +216,8 @@ the signing key of the entry also for a `push` that does not sign. When it has a
 Workspace code can reach it, and the credentials of a session there.
 
 With `"rootful"`, the daemon runs as root, so the `USER` of an image can be a uid that `"rootless"` refuses. An Agent of
-such a Workspace cannot have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-tools.md).
+such a Workspace cannot have an allowlist of [MCP tools](../reference/glossary.md#mcp-tools): see
+[Give an Agent MCP tools](give-an-agent-mcp-tools.md).
 
 ## The cluster
 
@@ -244,10 +249,9 @@ such a Workspace cannot have an allowlist of MCP tools: see [Give an Agent MCP t
 
 - The daemon has no Unix socket in the `harness` container. A tool that only knows `/var/run/docker.sock` does not find
   the daemon. A tool that reads `DOCKER_HOST` does.
-- A `command` that names an [Effect secret](../reference/glossary.md#effect-secret) runs in the
-  [Sandbox Effector](../reference/glossary.md#sandbox-effector), not in the `harness` container. Its environment has no
-  `DOCKER_HOST`, and it runs in a checkout of a pinned commit, not in `/work`. Thus `docker` in such a command does not
-  find the daemon.
+- A `command` that names an Effect secret runs in the Sandbox Effector, not in the `harness` container. Its environment
+  has no `DOCKER_HOST`, and it runs in a checkout of a pinned commit, not in `/work`. Thus `docker` in such a command
+  does not find the daemon.
 - A container that Docker starts with `--privileged` or with no seccomp profile can open a vsock socket, which the Fence
   does not see. Read the vsock line of `jr2 up` for each Sandbox node.
 - The daemon of a rootless Sandbox has no cgroup driver. `docker info` says
@@ -257,8 +261,10 @@ such a Workspace cannot have an allowlist of MCP tools: see [Give an Agent MCP t
 
 ## Rules
 
-- `workspace()` and `customize()` refuse a `docker` that is not one of the values. `<where>` is `workspace()` or
-  `customize()`. For `customize()`, the list has no `"rootful"`:
+In the next three refusals, `<where>` is `workspace()` or `customize()`. For `customize()`, each list of values in the
+text has no `"rootful"`.
+
+- `workspace()` and `customize()` refuse a `docker` that is not one of the values:
   ``<where>: `docker` is "none", "rootless", "rootful" or { access, resources? } (got <value>) — "rootless" gives the Sandbox a Docker daemon in a container of its pod, and it needs a Sandbox on a kernel of its own (ADR-0085).``
 - They refuse a key of the object form other than `access` and `resources`:
   `<where>: docker.<key> is not accepted — Docker access is "none", "rootless", "rootful" or { access, resources? } (ADR-0085)`.

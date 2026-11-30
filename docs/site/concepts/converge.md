@@ -5,14 +5,15 @@ description: What jr2 up makes in the cluster from your Instance folder, and the
 
 To converge is to make a cluster agree with your [Instance](../reference/glossary.md#instance) folder. One command does
 it: [`jr2 up`](../reference/cli.md#up). It reads the folder, builds the images that the folder needs, and applies the
-objects to the cluster of your current kubectl context. Then it publishes your Workflows to the
-[Orchestrator](../reference/glossary.md#orchestrator) as an [Assembly](../reference/glossary.md#assembly). You can run
-it again at any time. When nothing changed, it changes nothing.
+objects to the cluster of your current kubectl context. Then it publishes your
+[Workflows](../reference/glossary.md#workflow) to the [Orchestrator](../reference/glossary.md#orchestrator) as an
+[Assembly](../reference/glossary.md#assembly). You can run it again at any time. When nothing changed, it changes
+nothing.
 
 ## Why one command
 
-A [Workflow](../reference/glossary.md#workflow) needs many parts in the cluster: the Orchestrator, its Secret, its
-images, the [Custodian](../reference/glossary.md#custodian) and the operator. Some Workflows also need a
+A Workflow needs many parts in the cluster: the Orchestrator, its Secret, its images, the
+[Custodian](../reference/glossary.md#custodian) and the operator. Some Workflows also need a
 [Sandbox Image](../reference/glossary.md#sandbox-image), agent-sandbox or the
 [Instance Harness](../reference/glossary.md#instance-harness). If you put each part there by hand, you must remember the
 steps and their order. When you forget a step, the cluster is not correct, and you find the problem only when a run
@@ -84,20 +85,21 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
    it writes a list of each part that it will install, and asks in the question of step 6. A Multus that jr2 did not
    install is used as it is: jr2 reads none of its settings and never changes it. Before it applies anything, it refuses
    Cilium with `cni-exclusive: "true"`, and a read that fails. This is the same on each cluster, kind or not. When a
-   Machine has a Sandbox, it also reads from the API which Sandbox nodes have Kata Containers with jr2's handler. When a
-   Sandbox node has no such Kata, and jr2 has not recorded it as a node with no KVM, it lists each part of the Kata
-   install in the same question, and says that the install restarts the container runtime of each such node. It refuses
-   a Kata that jr2 did not install and that has no handler of jr2's, and prints the values that the owner of that Kata
-   adds. It cannot know before the question which nodes have KVM: step 10 reads that. When a Machine has a Sandbox and
-   the Instance does not have the read-only view of its Repo cache yet, it lists the privileged init container of the
-   Repo cache that makes the view on each Sandbox node (see [The Repo cache](architecture.md#the-repo-cache)). When a
-   Machine has a Sandbox, it also reads agent-sandbox and jr2's two admission policies of it from the cluster. When one
-   is missing, it lists each part in the same question. It refuses an agent-sandbox of another owner that does not serve
-   what jr2 writes on each Sandbox. See [The lifecycle controller](#the-lifecycle-controller). When a Machine has a
-   Workspace with [Docker access](../reference/glossary.md#docker-access) and the cluster has no admission policy
-   `jr2-sandbox-privileged`, it lists that policy in the same question too. The list and the question name the parts in
-   this order: the Fence, Kata, the read-only view, agent-sandbox with its two policies, and the policy of Docker
-   access.
+   Machine has a Sandbox, it also reads from the API which [Sandbox nodes](../reference/glossary.md#sandbox-node) have
+   Kata Containers with jr2's handler. When a Sandbox node has no such Kata, and jr2 has not recorded it as a node with
+   no KVM, it lists each part of the Kata install in the same question, and says that the install restarts the container
+   runtime of each such node. It refuses a Kata that jr2 did not install and that has no handler of jr2's, and prints
+   the values that the owner of that Kata adds. It cannot know before the question which nodes have KVM: step 10 reads
+   that. When a Machine has a Sandbox and the Instance does not have the read-only view of its Repo cache yet, it lists
+   the privileged init container of the Repo cache that makes the view on each Sandbox node (see
+   [The Repo cache](architecture.md#the-repo-cache)). When a Machine has a Sandbox, it also reads agent-sandbox and
+   jr2's two admission policies of it from the cluster. When one is missing, it lists each part in the same question. It
+   refuses an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox. See
+   [The lifecycle controller](#the-lifecycle-controller). When a Machine has a
+   [Workspace](../reference/glossary.md#workspace) with [Docker access](../reference/glossary.md#docker-access) and the
+   cluster has no admission policy `jr2-sandbox-privileged`, it lists that policy in the same question too. The list and
+   the question name the parts in this order: the Fence, Kata, the read-only view, agent-sandbox with its two policies,
+   and the policy of Docker access.
 8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the Fence's two
    admission policies, before any pod of the Instance. When a Machine has a Workspace with Docker access, it also
    applies the policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a privileged container that does not
@@ -142,13 +144,14 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
     reports its kernel, its Landlock, its seccomp mode and the file system of its folders. The pod has no privilege, so
     it sees what the bridge and the table do, not its VLANs. While a Sandbox node fails, the converge fails, and the
     error names the node, the part and the likely causes.
-13. It checks each model that an Agent uses: one pod on a Sandbox node, behind the Fence as each Harness pod is, asks
-    the provider through the Custodian for one tool call for each model. Until each check passes, `jr2 up` writes
-    nothing else that the Instance or the operator reads. The pod has up to 5 minutes to start, and each model has up to
-    6 minutes. `jr2 up` writes each model's result as it comes. With `--skip-provider-preflight`, no pod checks the
-    models, and `jr2 up` writes a warning that names each model that it did not check. The same pod asks each remote MCP
-    server that an Agent names for its tools, through the Custodian. `jr2 up` refuses an allowlisted tool that the
-    server does not list, and a server that refuses the token. The flag skips this check too.
+13. It checks each model that an Agent uses: one pod on a Sandbox node, behind the Fence as each
+    [Harness](../reference/glossary.md#harness) pod is, asks the provider through the Custodian for one tool call for
+    each model. Until each check passes, `jr2 up` writes nothing else that the Instance or the operator reads. The pod
+    has up to 5 minutes to start, and each model has up to 6 minutes. `jr2 up` writes each model's result as it comes.
+    With `--skip-provider-preflight`, no pod checks the models, and `jr2 up` writes a warning that names each model that
+    it did not check. The same pod asks each remote MCP server that an Agent names for its tools, through the Custodian.
+    `jr2 up` refuses an allowlisted tool that the server does not list, and a server that refuses the token. The flag
+    skips this check too.
 14. It applies the operator. When a Machine has a Sandbox, it then installs agent-sandbox, or uses the agent-sandbox of
     another owner, and applies jr2's two admission policies of it. For a Repo with an ssh url, it asks where the deploy
     key comes from.
@@ -165,8 +168,8 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
 
 `jr2 up` also refuses to converge while a host that jr2 uses with no secret has no entry on the Egress list, such as a
 model endpoint with no key or an MCP server with no token. A secret in the path of a url does not count, because the
-Effector holds it, not the Custodian. The error prints the entry to add. A host that no entry can name, such as
-`localhost` or an IPv6 address, is refused with the reason.
+[Effector](../reference/glossary.md#effector) holds it, not the Custodian. The error prints the entry to add. A host
+that no entry can name, such as `localhost` or an IPv6 address, is refused with the reason.
 
 `jr2 up` says `converged` only when each pod that it rolled out runs the image that it expected. The labels and the
 records that `jr2 up` writes help it to skip work. They do not prove that the cluster is correct. The pods do.
@@ -192,9 +195,9 @@ Each image that a converge uses is one of these kinds:
 | Sandbox Image, from a `file:` URL                     | You         | It builds the folder that a [`workspace()`](../reference/authoring-surface/workspace.md) names, and the `images/default/` folder that [`jr2 init`](../reference/cli.md#init) writes. |
 | Sandbox Image, from a registry                        | You         | It builds nothing. The cluster pulls the image.                                                                                                                                      |
 
-The Custodian is one part of the Instance, outside every Sandbox. Each [Harness](../reference/glossary.md#harness) of
-the Instance uses it ([Architecture](architecture.md#the-custodian)). [Workspaces](workspaces.md#the-sandbox-image)
-explains what a Sandbox Image holds.
+The Custodian is one part of the Instance, outside every Sandbox. Each Harness of the Instance uses it
+([Architecture](architecture.md#the-custodian)). [Workspaces](workspaces.md#the-sandbox-image) explains what a Sandbox
+Image holds.
 
 The tag of each image that `jr2 up` builds is a hash of the inputs of that image and of its platforms. Thus a new tag
 means new content, and the same tag means the same content. This rule has three results:
@@ -218,7 +221,7 @@ changes where the cluster pulls the Pinned images, and `jr2 kit push` copies the
 
 A change to a Sandbox Image changes only the Sandboxes that start after the converge. A Sandbox that runs keeps its
 image, because a new pod would lose its [Worktrees](../reference/glossary.md#worktree) and the commits that you did not
-push. `jr2 up` tells you how many running [Workspaces](../reference/glossary.md#workspace) keep each older image.
+push. `jr2 up` tells you how many running Workspaces keep each older image.
 
 `jr2 up` uses Docker only to build a Sandbox Image. When no registered Machine makes a Sandbox, it builds no image, and
 your computer does not need Docker for `jr2 up`.
@@ -234,7 +237,7 @@ Orchestrator that runs.
   starts no pod again. Thus a port forward to the [Console](../reference/glossary.md#console) stays open.
 - **The Kit packages come from the image.** `jr2 up` removes `@jr2/orchestrator` and each package that it needs, such as
   `xstate` and `zod`, from the Assembly. The Orchestrator uses its own copies. A second copy of one of these packages
-  makes Machines whose Menus are empty, so `jr2 up` refuses it.
+  makes Machines whose [Menus](../reference/glossary.md#menu) are empty, so `jr2 up` refuses it.
 - **One hash for each Assembly.** The hash comes from the files and the paths of the Assembly. When the Orchestrator
   already has the Assembly with this hash, `jr2 up` does not publish it again.
 - **The Orchestrator checks it again.** Before it makes an Assembly current, the Orchestrator loads each Workflow and
@@ -270,25 +273,25 @@ installed.
 
 ## The lifecycle controller
 
-agent-sandbox is the lifecycle controller of each Sandbox: it makes the pod that the Orchestrator composes, and it
+agent-sandbox is the lifecycle controller of each Sandbox. It makes the pod that the Orchestrator composes, and it
 deletes the Sandbox when its [Lease](../reference/glossary.md#lease) lapses
 ([Architecture](architecture.md#agent-sandbox)). `jr2 up` converges it when a Machine of the Instance has a Sandbox, and
 at no other converge.
 
 - **No agent-sandbox on the cluster.** `jr2 up` installs the core release that the Kit pins, v1.0.12, from the manifest
-  that the CLI ships: the namespace `agent-sandbox-system` with the controller, its ClusterRole and its binding, and the
-  cluster-wide CustomResourceDefinition `sandboxes.agents.x-k8s.io`. It installs none of the extensions of
-  agent-sandbox. It lists each part, and asks before it installs. The list says that the controller can make pods in
+  that the CLI ships. The release is the namespace `agent-sandbox-system` with the controller, its ClusterRole and its
+  binding, and the cluster-wide CustomResourceDefinition `sandboxes.agents.x-k8s.io`. It installs none of the extensions
+  of agent-sandbox. It lists each part, and asks before it installs. The list says that the controller can make pods in
   each namespace of the cluster.
 - **An agent-sandbox of another owner.** A CustomResourceDefinition `sandboxes.agents.x-k8s.io` that has no annotation
-  `jr2.dev/agent-sandbox` is the agent-sandbox of another owner. `jr2 up` uses it as it is, and never changes it, when
-  it serves each field that jr2 writes on a Sandbox. Else it refuses. `jr2 up` cannot read the version of that
+  `jr2.dev/agent-sandbox` is the agent-sandbox of another owner. When it serves each field that jr2 writes on a Sandbox,
+  `jr2 up` uses it as it is, and never changes it. Else `jr2 up` refuses. `jr2 up` cannot read the version of that
   controller. At each converge, it prints that jr2 needs v1.0.12 or later.
 - **The admission policies.** In each case, `jr2 up` applies two admission policies of jr2, each with a binding to the
   namespaces of the Instances. `jr2-sandbox-created-once` refuses a second pod for a Sandbox, which would start with an
   empty `/work`. `jr2-repo-gate` permits the Repo cache to change only the condition of its readiness gate, and only on
   the pod of a Sandbox. Beside an agent-sandbox of another owner, the list of the question names the policies only.
-  `jr2 up` proves `jr2-repo-gate` before the Repo cache gets its right: a ServiceAccount of jr2's, with the same right
+  `jr2 up` proves `jr2-repo-gate` before the Repo cache gets its right. A ServiceAccount of jr2's, with the same right
   and no pod, asks for a server-side dry run of a write that the policy must deny. The proof is one line of the output.
 
 A converge that finds each part asks nothing. A later `jr2 up` of a newer Kit changes jr2's agent-sandbox and the
@@ -342,7 +345,7 @@ installed. It keeps that agent-sandbox while the cluster has a Sandbox of anothe
   that does not serve what jr2 writes on each Sandbox. It refuses to converge while `jr2-repo-gate` does not deny its
   dry run.
 - `jr2 up` refuses a cluster that is not kind when `registry` is not set and it must build an image. When no registered
-  Machine makes a [Sandbox](../reference/glossary.md#sandbox), `jr2 up` builds no image and needs no `registry`.
+  Machine makes a Sandbox, `jr2 up` builds no image and needs no `registry`.
 - Each verb that reads the Instance, other than `jr2 version`, refuses when the Instance and the CLI do not use the same
   copy of `@jr2/orchestrator`.
 - `jr2 up` never downgrades the operator or the agent-sandbox that it installed.
@@ -387,3 +390,5 @@ installed. It keeps that agent-sandbox while the cluster has a Sandbox of anothe
   Orchestrator is a Kit image, and an Instance publishes its Assembly
 - [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): `jr2 up` installs the
   Custodian, its uplink and its resolver, installs the prerequisites of the Fence, and checks the Fence
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  `jr2 up` installs Kata Containers, and applies the admission policy of Docker access

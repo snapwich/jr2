@@ -185,4 +185,6 @@ jr2 sets no image pull secret on its pods. The nodes must pull from the mirror w
   and its Envoy image.
 - [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
   agent-sandbox, whose controller image is a Pinned image.
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  Kata Containers, whose kata-deploy images are Pinned images, and the Kit image `jr2-dockerd`.
 - [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md)

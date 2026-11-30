@@ -36,7 +36,8 @@ would sweep 1 image(s) (336.5 MB)
 repos: would sweep nothing — every Repo resource is bound by a Machine or was attached within 7d
 ```
 
-Here, the image is an old Sandbox Image that the last `jr2 up` kept on the kind node.
+Here, the image is an old [Sandbox Image](../reference/glossary.md#sandbox-image) that the last `jr2 up` kept on the
+kind node.
 
 `jr2 gc` reads the cluster of the current kubectl context. It does not read an Instance folder, so you can run it from
 any folder. It reads each Instance on the cluster, so it has no `-n` option. To use a different cluster, add
@@ -112,8 +113,8 @@ Sandboxes. To find the view, it runs a short pod on each node that the Sandboxes
 never ran, that pod leaves the empty folder `/var/lib/jr2/<namespace>`. On kind, they are in the node container, and
 they go when you delete the cluster.
 
-Only `jr2 down` removes the read-only view. When you delete the namespace of an Instance in another way, for example
-with `kubectl delete namespace`, the view stays mounted on each node until the node restarts, and no `jr2` command can
+Only `jr2 down` removes the read-only view. You can delete the namespace of an Instance in another way, for example with
+`kubectl delete namespace`. Then the view stays mounted on each node until the node restarts, and no `jr2` command can
 find it. To remove it, run these commands as root on each node that keeps it:
 
 ```sh
@@ -127,13 +128,13 @@ To remove the Instance in CI, add `--yes`. To remove it from a different namespa
 ## Remove the shared parts too
 
 The operator is in the namespace `jr2-system`. All the Instances on a cluster share it, and the prerequisites of the
-[Fence](../reference/glossary.md#fence) that `jr2 up` installed: the DaemonSet `jr2-system/jr2-fence-node` and the rule
-table that it loaded into each node, the bridge `jr2fence0` that the bridge plugin made on each node where a pod joined
-the Fence, the two admission policies of the Fence with their bindings, and Multus when the cluster had none. They also
-share Kata Containers, when `jr2 up` installed it on the nodes that have KVM, and the admission policy
-`jr2-sandbox-privileged` of [Docker access](../reference/glossary.md#docker-access) with its binding, and agent-sandbox,
-the lifecycle controller of each Sandbox, with jr2's two admission policies of it. When you remove the last Instance,
-run `jr2 down --all` in place of `jr2 down`:
+Fence that `jr2 up` installed: the DaemonSet `jr2-system/jr2-fence-node` and the rule table that it loaded into each
+node, the bridge `jr2fence0` that the bridge plugin made on each node where a pod joined the Fence, the two admission
+policies of the Fence with their bindings, and Multus when the cluster had none. They also share Kata Containers, when
+`jr2 up` installed it on the nodes that have KVM. They share the admission policy `jr2-sandbox-privileged` of
+[Docker access](../reference/glossary.md#docker-access) with its binding. And they share agent-sandbox, the lifecycle
+controller of each Sandbox, with jr2's two admission policies of it. When you remove the last Instance, run
+`jr2 down --all` in place of `jr2 down`:
 
 ```sh
 jr2 down --all
@@ -172,10 +173,10 @@ cannot delete one of them, it writes
 `warning: jr2 could not delete the <kind> jr2-sandbox-privileged (<reason>); delete it with kubectl`.
 
 When `jr2 up` installed Kata, `jr2 down --all` runs the cleanup of kata-deploy on each node where it installed Kata. The
-cleanup removes the files in `/opt/kata`, the entry and the drop-in of Kata in the configuration of containerd, the
-files of Kata in `/etc/modules-load.d` and the node labels and the node annotation of Kata, and restarts containerd on
-the node once. Then `jr2 down --all` removes the RuntimeClass `kata-jr2` and the other objects of the install. A Kata
-that jr2 did not install stays.
+cleanup removes the files in `/opt/kata`, and the entry and the drop-in of Kata in the configuration of containerd. It
+also removes the files of Kata in `/etc/modules-load.d`, and the node labels and the node annotation of Kata. Then it
+restarts containerd on the node once. Then `jr2 down --all` removes the RuntimeClass `kata-jr2` and the other objects of
+the install. A Kata that jr2 did not install stays.
 
 When a step of the removal of Kata fails, `jr2 down --all` writes a warning with the step, the cause and what stays.
 Then it goes on with the other removals. When the cleanup of kata-deploy does not pass, the RuntimeClass `kata-jr2` and
@@ -193,9 +194,9 @@ The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a n
   on `kata-jr2`. They are in `/run` too.
 - In `/run/kata-containers/shared/direct-volumes`, one folder for each block-plain emptyDir of each pod that ran on
   `kata-jr2`: two to five for each Sandbox, and one for the trial pod of each `jr2 up`. The runtime of Kata writes the
-  folder when the pod starts and does not remove it when the pod ends, so the count grows for as long as the node runs.
-  Each folder is about 4 KiB, so 500 folders are about 2 MiB. They go when the node restarts. Do not delete them by hand
-  while Kata runs on the node: they are files of Kata.
+  folder when the pod starts, and does not remove it when the pod ends. Thus the count grows for as long as the node
+  runs. Each folder is about 4 KiB, so 500 folders are about 2 MiB. They go when the node restarts. Do not delete them
+  by hand while Kata runs on the node: they are files of Kata.
 - The kernel modules `vhost`, `vhost_net` and `vhost_vsock`. They stay loaded until the node restarts. A kind node uses
   the kernel of your computer, or of the virtual machine of Docker, so on kind they stay loaded in that kernel.
 - The kernel module `vsock_diag`. The install did not load it: the read of each node by `jr2 up` loads it where the
@@ -211,12 +212,12 @@ never deleted at its end. It writes a warning that names those Sandboxes, and gi
 agent-sandbox when nothing uses it. It does the same when it cannot list the Sandboxes. An agent-sandbox that jr2 did
 not install stays.
 
-A cluster that an older Kit converged can still have the Sandbox kind that jr2 had before agent-sandbox: the
-CustomResourceDefinition `sandboxes.core.jr2.dev`, with the ClusterRoles `jr2-sandbox-admin-role`,
+A cluster that an older Kit converged can still have the Sandbox kind that jr2 had before agent-sandbox. This kind is
+the CustomResourceDefinition `sandboxes.core.jr2.dev`, with the ClusterRoles `jr2-sandbox-admin-role`,
 `jr2-sandbox-editor-role` and `jr2-sandbox-viewer-role`. `jr2 down --all`, after it removes the operator, removes them
 when no object of that kind is left. `jr2 up` does the same after the rollout of the operator. While an object is left,
-each keeps them and writes a warning that names each object, because the removal of the definition deletes each object
-at once, with its pod. No controller ends such an object. Delete each one when nobody needs its work:
+each keeps them and writes a warning that names each object. The removal of the definition would delete each object at
+once, with its pod. No controller ends such an object. Delete each one when nobody needs its work:
 
 ```sh
 kubectl delete sandboxes.core.jr2.dev -n <namespace> <name>
@@ -326,5 +327,9 @@ build cache of docker.
   removes a Repo resource when no Machine binds it and no run attached it in the last 7 days.
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): why `jr2 down` asks you
   to confirm.
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
+  the agent-sandbox that `jr2 down --all` removes, and its admission policies.
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  the Kata Containers that `jr2 down --all` removes, and the admission policy of Docker access.
 - [`jr2 gc`](../reference/cli.md#gc), [`jr2 down`](../reference/cli.md#down)
 - [Cancel a run](cancel-a-run.md)
