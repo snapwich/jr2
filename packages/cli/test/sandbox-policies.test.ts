@@ -78,7 +78,7 @@ test("jr2-repo-gate judges the cache agent's and the proof's writes through pods
   assert.equal(p.spec.validations.length, 2);
 });
 
-test("the proof's ServiceAccount has the cache agent's right on pods/status, with get for kubectl, and no token", () => {
+test("the proof's ServiceAccount has the cache agent's right on pods/status, with get for kubectl, and no token; its pod never runs", () => {
   const list = (repoGateCheckObjects("myinst") as { items: Obj[] }).items;
   assert.deepEqual(
     list.map((i) => `${i.kind}/${i.metadata.namespace}/${i.metadata.name}`),
@@ -86,10 +86,18 @@ test("the proof's ServiceAccount has the cache agent's right on pods/status, wit
       `ServiceAccount/myinst/${REPO_GATE_CHECK}`,
       `Role/myinst/${REPO_GATE_CHECK}`,
       `RoleBinding/myinst/${REPO_GATE_CHECK}`,
+      `Pod/myinst/${REPO_GATE_CHECK}`,
     ],
   );
   assert.equal(list[0]!.automountServiceAccountToken, false);
   assert.deepEqual(list[1]!.rules, [{ apiGroups: [""], resources: ["pods/status"], verbs: ["get", "patch"] }]);
+  // The pod of the proof: no node takes it (a scheduling gate, so no scheduler or autoscaler acts on it), no owner, so
+  // it is not a Sandbox pod, and no token.
+  const pod = list[3]!;
+  assert.deepEqual(pod.spec.schedulingGates, [{ name: "jr2.dev/repo-gate-check" }]);
+  assert.equal(pod.metadata.ownerReferences, undefined);
+  assert.equal(pod.spec.automountServiceAccountToken, false);
+  assert.equal(pod.spec.nodeName, undefined);
 });
 
 /** A cluster for the proof: each dry run answers with the next of `answers` (an Error is a refusal), and the last
@@ -117,12 +125,12 @@ const denied = new Error(
   `The pods "jr2-custodian-x" is invalid: : ValidatingAdmissionPolicy '${REPO_GATE}' with binding '${REPO_GATE}' denied request: no`,
 );
 
-test("the proof passes when jr2-repo-gate denies a label write on a pod that is not a Sandbox pod, and its objects go", async () => {
+test("the proof passes when jr2-repo-gate denies a label write on its own pod, which is not a Sandbox pod, and its objects go", async () => {
   const { calls, kube } = proofCluster([denied]);
-  await checkRepoGate(kube, { namespace: "myinst", pod: "jr2-custodian-x", settleMs: 0, pollMs: 0 });
+  await checkRepoGate(kube, { namespace: "myinst", settleMs: 0, pollMs: 0 });
   assert.deepEqual(calls, [
-    "apply 3",
-    `dry-run system:serviceaccount:myinst:${REPO_GATE_CHECK} myinst/jr2-custodian-x {"metadata":{"labels":{"jr2.dev/repo-gate-check":"true"}}}`,
+    "apply 4",
+    `dry-run system:serviceaccount:myinst:${REPO_GATE_CHECK} myinst/${REPO_GATE_CHECK} {"metadata":{"labels":{"jr2.dev/repo-gate-check":"true"}}}`,
     "delete proof",
   ]);
 });
@@ -130,7 +138,7 @@ test("the proof passes when jr2-repo-gate denies a label write on a pod that is 
 test("a new policy, Role or binding may take a moment: an admitted or RBAC-refused dry run is tried again", async () => {
   const rbac = new Error('pods "x" is forbidden: User "system:serviceaccount:myinst:jr2-repo-gate-check" cannot get');
   const { calls, kube } = proofCluster([rbac, "admitted", denied]);
-  await checkRepoGate(kube, { namespace: "myinst", pod: "p", settleMs: 60_000, pollMs: 0 });
+  await checkRepoGate(kube, { namespace: "myinst", settleMs: 60_000, pollMs: 0 });
   assert.equal(calls.filter((c) => c.startsWith("dry-run")).length, 3);
 });
 
@@ -138,7 +146,7 @@ test("an admitted dry run past the wait removes the cache agent's Role and refus
   const { calls, kube } = proofCluster(["admitted"]);
   let t = 0;
   await assert.rejects(
-    checkRepoGate(kube, { namespace: "myinst", pod: "p", settleMs: 2, pollMs: 0, now: () => t++ }),
+    checkRepoGate(kube, { namespace: "myinst", settleMs: 2, pollMs: 0, now: () => t++ }),
     /admits a write through pods\/status.*jr2-repo-gate is not in force.*jr2 removed the cache agent's Role jr2-repo-cache/s,
   );
   assert.deepEqual(calls.slice(-2), ["delete proof", "delete myinst/role/jr2-repo-cache"]);
@@ -147,7 +155,7 @@ test("an admitted dry run past the wait removes the cache agent's Role and refus
 test("a denial by something else is no proof: the Role goes, and the refusal quotes it", async () => {
   const { calls, kube } = proofCluster([new Error('admission webhook "x.example.com" denied the request')]);
   await assert.rejects(
-    checkRepoGate(kube, { namespace: "myinst", pod: "p", settleMs: 60_000, pollMs: 0 }),
+    checkRepoGate(kube, { namespace: "myinst", settleMs: 60_000, pollMs: 0 }),
     /cannot see its admission policy jr2-repo-gate in force.*x\.example\.com/s,
   );
   assert.equal(calls.filter((c) => c.startsWith("dry-run")).length, 1, "not tried again");

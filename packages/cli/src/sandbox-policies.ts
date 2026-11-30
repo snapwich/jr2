@@ -13,8 +13,9 @@
 //                             metadata of each pod of the namespace, and the cache agent runs git on data from remotes.
 //
 // `jr2 up` proves jr2-repo-gate before the cache agent's Role gets the right in a converge (`checkRepoGate`): a
-// server-side dry run, made as a ServiceAccount of jr2's that has the same right and no pod, of a write that the policy
-// must refuse. The API server checks the right before it runs a policy, so a dry run with no right proves nothing.
+// server-side dry run, made as a ServiceAccount of jr2's that has the same right and no pod that runs, of a write that
+// the policy must refuse, on a pod of the proof that a scheduling gate keeps from each node. The API server checks the
+// right before it runs a policy, so a dry run with no right proves nothing.
 
 import { LABEL_POD_CREATED, REPO_CACHE, REPO_GATE_CONDITION } from "@jr2/orchestrator/internal";
 import { KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, policyItemsToApply } from "./deploy.ts";
@@ -25,8 +26,8 @@ export const CREATED_ONCE = "jr2-sandbox-created-once";
 /** The policy (and its binding) that limits the cache agent's right on pods/status. */
 export const REPO_GATE = "jr2-repo-gate";
 export const SANDBOX_POLICY_NAMES = [CREATED_ONCE, REPO_GATE] as const;
-/** The ServiceAccount of the proof: the same right on pods/status as the cache agent, and no pod. The policy judges
- * it as it judges the cache agent. */
+/** The ServiceAccount of the proof, and the name of its pod: the same right on pods/status as the cache agent, and no
+ * pod that runs. The policy judges it as it judges the cache agent. */
 export const REPO_GATE_CHECK = "jr2-repo-gate-check";
 /** The label that the proof's write would set on a pod that is not a Sandbox pod. */
 const CHECK_LABEL = "jr2.dev/repo-gate-check";
@@ -223,8 +224,10 @@ export async function applySandboxPolicies(
   }
 }
 
-/** The ServiceAccount of the proof, with a Role of `get` and `patch` on pods/status and its binding, in the
- * Instance's namespace. `kubectl patch` reads the pod before it writes, so the Role has `get` too. */
+/** The ServiceAccount of the proof, with a Role of `get` and `patch` on pods/status and its binding, and the pod
+ * that the proof writes to, in the Instance's namespace. `kubectl patch` reads the pod before it writes, so the Role
+ * has `get` too. The pod is not a Sandbox pod, and its scheduling gate keeps it from each node, so it never runs and
+ * the proof needs no Sandbox node (ADR-0052) and no other pod of the Instance. */
 export function repoGateCheckObjects(namespace: string): Json {
   const meta = { name: REPO_GATE_CHECK, namespace, labels: labels() };
   return {
@@ -245,6 +248,26 @@ export function repoGateCheckObjects(namespace: string): Json {
         roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: REPO_GATE_CHECK },
         subjects: [{ kind: "ServiceAccount", name: REPO_GATE_CHECK, namespace }],
       },
+      {
+        apiVersion: "v1",
+        kind: "Pod",
+        metadata: meta,
+        spec: {
+          serviceAccountName: REPO_GATE_CHECK,
+          automountServiceAccountToken: false,
+          schedulingGates: [{ name: CHECK_LABEL }],
+          // What each Pod Security level admits: the pod never runs, but admission judges its spec.
+          securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: "RuntimeDefault" } },
+          containers: [
+            {
+              name: "check",
+              image: "registry.k8s.io/pause:3.10",
+              resources: { requests: { cpu: "1m", memory: "1Mi" }, limits: { cpu: "1m", memory: "1Mi" } },
+              securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
+            },
+          ],
+        },
+      },
     ],
   };
 }
@@ -254,16 +277,16 @@ export const repoGateCheckUser = (namespace: string): string => `system:servicea
 
 /**
  * Prove that jr2-repo-gate is in force in the Instance's namespace, before the cache agent's Role gets its right on
- * pods/status in this converge (ADR-0019, ADR-0051): the ServiceAccount of the proof, with the same right and no pod,
- * makes a server-side dry run, which makes nothing, of a write through pods/status that sets a label on `pod`, a pod of
- * the Instance that is not a Sandbox pod. jr2-repo-gate must deny it and be named. A new policy can take a moment to be
- * in force, so an admitted dry run is tried again for up to `settleMs`. The proof's objects go after it, in each case.
- * Then an admitted dry run, or a denial by something else, removes the cache agent's Role, so that no pod of this
- * Instance keeps the right with no limit, and refuses the converge.
+ * pods/status in this converge (ADR-0019, ADR-0051): the ServiceAccount of the proof, with the same right and no pod
+ * that runs, makes a server-side dry run, which makes nothing, of a write through pods/status that sets a label on the
+ * proof's own pod, which is not a Sandbox pod and never runs. jr2-repo-gate must deny it and be named. A new policy can
+ * take a moment to be in force, so an admitted dry run is tried again for up to `settleMs`. The proof's objects go
+ * after it, in each case. Then an admitted dry run, or a denial by something else, removes the cache agent's Role, so
+ * that no pod of this Instance keeps the right with no limit, and refuses the converge.
  */
 export async function checkRepoGate(
   kube: Pick<KubeAdmin, "apply" | "deleteManifest" | "deleteObject" | "dryRunPatchStatus">,
-  opts: { namespace: string; pod: string; context?: string; settleMs?: number; pollMs?: number; now?: () => number },
+  opts: { namespace: string; context?: string; settleMs?: number; pollMs?: number; now?: () => number },
 ): Promise<void> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
   const now = opts.now ?? Date.now;
@@ -276,7 +299,7 @@ export async function checkRepoGate(
       try {
         await kube.dryRunPatchStatus({
           namespace: opts.namespace,
-          name: opts.pod,
+          name: REPO_GATE_CHECK,
           patch: JSON.stringify({ metadata: { labels: { [CHECK_LABEL]: "true" } } }),
           as: repoGateCheckUser(opts.namespace),
           ...ctx,
@@ -298,7 +321,7 @@ export async function checkRepoGate(
     await kube.deleteManifest({ manifest: objects, ...ctx }).catch(() => {});
   }
   await kube.deleteObject({ kind: "role", name: REPO_CACHE, namespace: opts.namespace, ...ctx });
-  const what = `a write through pods/status, as ${repoGateCheckUser(opts.namespace)}, that sets a label on the pod ${opts.pod}`;
+  const what = `a write through pods/status, as ${repoGateCheckUser(opts.namespace)}, that sets a label on the pod ${REPO_GATE_CHECK}`;
   throw new Error(
     said === "admitted"
       ? `agent-sandbox: the cluster admits ${what} (a server-side dry run, which makes nothing), so jr2's admission ` +

@@ -69,19 +69,21 @@ loudly narrated, safe to re-run:
   policies only, and `up` asks for them in the same way. A converge that finds each part asks nothing. `up` applies
   agent-sandbox and the policies after every check of the converge passed, with the operator, and proves `jr2-repo-gate`
   before the instance's objects give the cache agent's Role `patch` on `pods/status`: a ServiceAccount of jr2's,
-  `jr2-repo-gate-check`, with `get` and `patch` on `pods/status` in the Instance's namespace, no token and no pod, makes
-  a server-side dry run of a write through `pods/status` that sets a label on a pod of the Custodian, which is not a
-  Sandbox pod. `jr2-repo-gate` judges that ServiceAccount as it judges the cache agent's, and it must deny the write and
-  be named. The proof has its own ServiceAccount because the API server checks the right before it runs a policy, so a
-  dry run with no right proves nothing, and the cache agent's own ServiceAccount gets the right only from the objects
-  that the proof comes before. So no pod of the cache agent holds the right before the proof, also on a converge that
-  adds the right to an Instance whose cache agent runs. The user of the context needs the right to impersonate a
-  ServiceAccount of the Instance's namespace. An admitted dry run, or one that RBAC refuses while the new Role settles,
-  is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A proof that passes is
-  one line of the converge, as each layer is. A dry run that is admitted, or that something else refuses, removes the
-  cache agent's Role and stops the converge, because a binding that matches nothing leaves that right with no limit.
-  `up` makes no proof of `jr2-sandbox-created-once`: the Orchestrator's verdict by the pod's UID does not depend on it,
-  and a second pod is `Lost` whatever the policy did (ADR-0021).
+  `jr2-repo-gate-check`, with `get` and `patch` on `pods/status` in the Instance's namespace, no token and no pod that
+  runs, makes a server-side dry run of a write through `pods/status` that sets a label on the proof's own pod of that
+  name, which is not a Sandbox pod. A scheduling gate keeps that pod from each node, so it never runs, and the proof
+  needs no Sandbox node ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)) and
+  no other pod of the Instance. `jr2-repo-gate` judges that ServiceAccount as it judges the cache agent's, and it must
+  deny the write and be named. The proof has its own ServiceAccount because the API server checks the right before it
+  runs a policy, so a dry run with no right proves nothing, and the cache agent's own ServiceAccount gets the right only
+  from the objects that the proof comes before. So no pod of the cache agent holds the right before the proof, also on a
+  converge that adds the right to an Instance whose cache agent runs. The user of the context needs the right to
+  impersonate a ServiceAccount of the Instance's namespace. An admitted dry run, or one that RBAC refuses while the new
+  Role settles, is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A proof
+  that passes is one line of the converge, as each layer is. A dry run that is admitted, or that something else refuses,
+  removes the cache agent's Role and stops the converge, because a binding that matches nothing leaves that right with
+  no limit. `up` makes no proof of `jr2-sandbox-created-once`: the Orchestrator's verdict by the pod's UID does not
+  depend on it, and a second pod is `Lost` whatever the policy did (ADR-0021).
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API

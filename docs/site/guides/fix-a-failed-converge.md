@@ -473,7 +473,7 @@ pod on jr2's RuntimeClass that reports no uid.
     ValidatingAdmissionPolicyBindings, or ask the owner of the cluster to run `jr2 up` once. Then run `jr2 up` again.
   - Before the Repo cache gets its right on the status of a pod, `jr2 up` proves `jr2-repo-gate` with a server-side dry
     run, which makes nothing. When the cluster admits the dry run, the error starts with
-    `agent-sandbox: the cluster admits a write through pods/status, as system:serviceaccount:<namespace>:jr2-repo-gate-check, that sets a label on the pod <pod>`.
+    `agent-sandbox: the cluster admits a write through pods/status, as system:serviceaccount:<namespace>:jr2-repo-gate-check, that sets a label on the pod jr2-repo-gate-check`.
     Read `kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding jr2-repo-gate`. When something other
     than the policy refuses the dry run, the error starts with
     `agent-sandbox: jr2 cannot see its admission policy jr2-repo-gate in force:`, and names the refusal. The user of

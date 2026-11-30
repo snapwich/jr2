@@ -338,11 +338,11 @@ the Instances:
   `jr2.dev/repos`, only on the pod of a Sandbox, and nothing else of the pod.
 
 Beside an agent-sandbox of another owner, the list of the question names the policies only. Before the Repo cache gets
-its right, `jr2 up` proves `jr2-repo-gate`. A ServiceAccount of jr2's, `jr2-repo-gate-check`, with the same right and no
-pod, asks for a server-side dry run of a write that sets a label on the pod of the Custodian. The policy must deny it.
-For this, your kubectl user needs the right to impersonate a ServiceAccount of the namespace of the Instance. When the
-proof fails, `jr2 up` removes the Role of the Repo cache and stops. See
-[Fix a failed converge](fix-a-failed-converge.md#rules).
+its right, `jr2 up` proves `jr2-repo-gate`. A ServiceAccount of jr2's, `jr2-repo-gate-check`, with the same right, asks
+for a server-side dry run of a write that sets a label on a pod of the same name. The policy must deny it. A scheduling
+gate keeps that pod from each node, so it never runs, and `jr2 up` deletes it after the proof. For this, your kubectl
+user needs the right to impersonate a ServiceAccount of the namespace of the Instance. When the proof fails, `jr2 up`
+removes the Role of the Repo cache and stops. See [Fix a failed converge](fix-a-failed-converge.md#rules).
 
 `jr2 down --all` removes the policies, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
 cluster has a Sandbox in a namespace that is not the namespace of an Instance, because the removal of its

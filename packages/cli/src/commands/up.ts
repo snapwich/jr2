@@ -1503,24 +1503,12 @@ export async function up(args: string[], io: Io): Promise<number> {
 
   // --- the proof of jr2-repo-gate (ADR-0019, ADR-0051): before the cache agent's Role gets its right ----------------
   // The instance List below gives the cache agent's Role `patch` on pods/status. jr2-repo-gate must be in force first:
-  // a ServiceAccount of jr2's with the same right and no pod dry-runs a write that sets a label on the Custodian's
-  // pod, which is not a Sandbox pod, and the policy must deny it. Else the converge stops here, and jr2 removes the
-  // cache agent's Role, so that no running agent keeps the right with no limit.
+  // a ServiceAccount of jr2's with the same right and no pod that runs dry-runs a write that sets a label on the
+  // proof's own pod, which is not a Sandbox pod and never runs, and the policy must deny it. So the proof needs no
+  // Sandbox node (ADR-0052) and no pod of the Custodian. Else the converge stops here, and jr2 removes the cache
+  // agent's Role, so that no running agent keeps the right with no limit.
   if (sandboxPlan !== undefined) {
-    const [custodianPod] = await kube.listJson<KubeObject>({
-      kind: "pod",
-      selector: `app=${CUSTODIAN_SERVICE}`,
-      namespace,
-      ...ctx,
-    });
-    if (custodianPod === undefined) {
-      throw new Error(
-        `agent-sandbox: the Instance has no pod of the Custodian ${CUSTODIAN_SERVICE}, on which jr2 proves its ` +
-          "admission policy jr2-repo-gate before the cache agent gets its right on pods/status (ADR-0051). Run " +
-          "`jr2 up` again.",
-      );
-    }
-    await checkRepoGate(kube, { namespace, pod: custodianPod.metadata.name, ...ctx });
+    await checkRepoGate(kube, { namespace, ...ctx });
     activity(
       io,
       "agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition " +

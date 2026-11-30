@@ -2941,10 +2941,13 @@ test("a first converge with a Workspace installs agent-sandbox and its two polic
       ["jr2-repo-gate", { matchExpressions: [{ key: "jr2.dev/instance", operator: "Exists" }] }],
     ],
   );
-  // The proof: as jr2's own ServiceAccount, on a pod of the Custodian, before the instance List gives the cache
-  // agent its right. Its objects go after it.
+  // The proof: as jr2's own ServiceAccount, on the proof's own pod, before the instance List gives the cache agent
+  // its right. Its objects go after it.
   assert.equal(w.kube.statusDryRuns.length, 1);
-  assert.match(w.kube.statusDryRuns[0]!, /^system:serviceaccount:myinst:jr2-repo-gate-check myinst\/pod-1 /);
+  assert.match(
+    w.kube.statusDryRuns[0]!,
+    /^system:serviceaccount:myinst:jr2-repo-gate-check myinst\/jr2-repo-gate-check /,
+  );
   const proofObjects = w.kube.applied.findIndex((a) => a.includes('"name":"jr2-repo-gate-check"'));
   const instanceList = w.kube.applied.findIndex(isInstanceList);
   const policyApply = w.kube.applied.indexOf(policies);
@@ -3012,6 +3015,21 @@ test("an agent-sandbox of another owner is used as it is, with its limit said, a
   refused.kube.setAgentSandbox("foreign", ["podTemplate", "shutdownPolicy", "shutdownTime"]);
   await assert.rejects(up(["--yes"], refused.io), /its v1beta1 spec has no field service[\s\S]*Nothing was applied/);
   assert.deepEqual(refused.kube.applied, [], "refused before anything is applied");
+});
+
+test("the proof of jr2-repo-gate needs no pod of the Custodian: with no Sandbox node, the converge goes on (ADR-0052, ADR-0051)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  // No Sandbox node right now: the Custodian's DaemonSet has no pod, and a terminating one is no target either.
+  w.kube.failedPods["app=jr2-custodian"] = [];
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.deepEqual(
+    w.kube.statusDryRuns.map((d) => d.split(" ")[1]),
+    ["myinst/jr2-repo-gate-check"],
+    "the dry run writes to the proof's own pod",
+  );
+  assert.ok(!w.kube.deleted.includes("myinst/role/jr2-repo-cache"), "the cache agent keeps its Role");
+  assert.match(w.err.join("\n"), /agent-sandbox: jr2-repo-gate is in force/);
 });
 
 test("jr2-repo-gate not seen in force: the converge stops before the cache agent's right, and removes the cache agent's Role (ADR-0051)", async () => {
