@@ -75,7 +75,7 @@ Machine of a package.
 - Docker keeps its images and its containers on a disk of its own in the virtual machine. The disk is not part of the
   Size.
 - The pod is ready only when the daemon answers. Thus the first Turn finds Docker. The daemon answers about 5 to 15
-  seconds after its container starts.
+  seconds after its container starts, and up to about 30 seconds on a busy node.
 
 The [Briefing](../reference/glossary.md#briefing) of an Agent does not tell it that it has Docker. An Agent finds
 `DOCKER_HOST` in its environment, and `docker info` tells it the rest. Tell the Agent in its instructions when your task
