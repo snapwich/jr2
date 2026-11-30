@@ -1887,25 +1887,37 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       }
       // A slot last (ADR-0084): each refusal above costs no slot. The Sandbox keeps it for its life;
       // its CR names it, so a provision again takes the same one.
-      const slot = await (await slots()).take(req.name);
-      const composition: PodComposition = fenceComposition(manifest, {
-        sandbox: req.name,
-        slot,
-        ranges: fence.ranges,
-        ...(req.secrets?.length ? { granted: req.secrets } : {}),
-        caBundle: cfg().caBundle === true,
-      });
-      const cr = await crFor(req, refs, repos, composition, split, effectorManifest, gitCredentials);
+      const allocated = await slots();
+      // A Sandbox that is watched has a CR that names its slot: the watch gives that slot back.
+      // Otherwise this take gives a slot that no CR names until the apply below is sent, and a
+      // failure before that gives it back here. The `destroy` of the Workspace's end cannot do it
+      // when the API server cannot be reached, and nothing else would.
+      const fresh = !watched.has(req.name);
+      const slot = await allocated.take(req.name);
+      let cr: Awaited<ReturnType<typeof crFor>>;
+      try {
+        const composition: PodComposition = fenceComposition(manifest, {
+          sandbox: req.name,
+          slot,
+          ranges: fence.ranges,
+          ...(req.secrets?.length ? { granted: req.secrets } : {}),
+          caBundle: cfg().caBundle === true,
+        });
+        cr = await crFor(req, refs, repos, composition, split, effectorManifest, gitCredentials);
 
-      // The Repo resources, BEFORE the CR names them (ADR-0051): a bound one already exists from
-      // the boot and only its eviction clock moves — this run's spelling never rewrites the spec
-      // the boot stated; a per-run one is created here, at its first attach, and every later
-      // attach anywhere finds it and restates its credential, so the `git.credentials` fix
-      // `repoCloneError` names reaches the cache at the next run. After the image resolution, so
-      // a refused image still costs nothing; before the CR and its token Secret, so neither exists
-      // for a Sandbox whose Repo could not be recorded.
-      for (const { base: _base, ...repo } of repos) {
-        await opts.repos.ensure(repo).catch(noOperator(req.name, "Repo"));
+        // The Repo resources, BEFORE the CR names them (ADR-0051): a bound one already exists from
+        // the boot and only its eviction clock moves — this run's spelling never rewrites the spec
+        // the boot stated; a per-run one is created here, at its first attach, and every later
+        // attach anywhere finds it and restates its credential, so the `git.credentials` fix
+        // `repoCloneError` names reaches the cache at the next run. After the image resolution, so
+        // a refused image still costs nothing; before the CR and its token Secret, so neither exists
+        // for a Sandbox whose Repo could not be recorded.
+        for (const { base: _base, ...repo } of repos) {
+          await opts.repos.ensure(repo).catch(noOperator(req.name, "Repo"));
+        }
+      } catch (err) {
+        if (fresh) allocated.release(req.name);
+        throw err;
       }
 
       // The watch is started before the write (on first use), and it is level-based: whatever it
@@ -1913,8 +1925,10 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // Sandbox can fall between the write and the wait. Not awaited: an API server that cannot
       // be reached fails the apply below at once, rather than hanging on a list.
       sandboxes();
+      // The slot's watch, before the write too: an apply that fails can have written the CR, so
+      // its slot is given back when that CR goes, and not before.
+      watchSlot(req.name, allocated);
       const applied = await kube().apply(SANDBOXES, ns, cr).catch(noOperator(req.name, "Sandbox"));
-      watchSlot(req.name, await slots());
       // After the CR: its uid owns them, so they go when it goes. No Service: the Orchestrator
       // reaches the pod's Harness and Effector at its slot's address, through the Custodian (ADR-0084).
       await writeFenceObjects(req.name, applied as unknown as AgentSandbox, slot, manifest, pod);
