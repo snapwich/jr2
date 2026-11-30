@@ -243,12 +243,14 @@ export async function checkDockerGuard(
   }
 }
 
-/** Delete the binding and the policy (`jr2 down --all`). A delete that fails warns. */
+/** Delete the binding and the policy (`jr2 down --all`), and say so, as each other removal of `jr2 down --all`
+ * does. A delete that fails warns. */
 export async function removeDockerGuard(
   kube: Pick<KubeAdmin, "deleteObject">,
   opts: { context?: string; log: (line: string) => void },
 ): Promise<void> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
+  opts.log(`uninstalling the admission policy of Docker access ${SANDBOX_PRIVILEGED_POLICY} and its binding`);
   for (const kind of ["validatingadmissionpolicybinding", "validatingadmissionpolicy"]) {
     try {
       await kube.deleteObject({ kind, name: SANDBOX_PRIVILEGED_POLICY, ...ctx });

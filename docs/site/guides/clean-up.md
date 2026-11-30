@@ -152,6 +152,7 @@ removing the rule table "inet jr2_fence" and the bridge jr2fence0 from each node
 uninstalling the DaemonSet jr2-system/jr2-fence-node; the CNI plugins bridge, static, tuning stay in /opt/cni/bin on each node
 uninstalling the admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments and their bindings
 uninstalling Multus (kube-system), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions.k8s.cni.cncf.io; the files multus-shim and passthru in /opt/cni/bin, the folders /etc/cni/multus and /var/lib/cni/multus, and in /run the folder multus with its socket and the folder k8s.cni.cncf.io stay on each node, those in /run until the node restarts
+uninstalling the admission policy of Docker access jr2-sandbox-privileged and its binding
 uninstalling the admission policies jr2-sandbox-created-once and jr2-repo-gate and their bindings
 uninstalling agent-sandbox (agent-sandbox-system, the ClusterRole and ClusterRoleBinding agent-sandbox-controller, the CRD sandboxes.agents.x-k8s.io), which jr2 installed
 uninstalling the operator (jr2-system)

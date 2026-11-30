@@ -115,5 +115,6 @@ test("jr2 down --all deletes the binding, then the policy, and a failed delete w
     "validatingadmissionpolicybinding/jr2-sandbox-privileged",
     "validatingadmissionpolicy/jr2-sandbox-privileged",
   ]);
+  assert.equal(lines[0], "uninstalling the admission policy of Docker access jr2-sandbox-privileged and its binding");
   assert.match(lines.join("\n"), /warning: jr2 could not delete the validatingadmissionpolicy jr2-sandbox-privileged/);
 });
