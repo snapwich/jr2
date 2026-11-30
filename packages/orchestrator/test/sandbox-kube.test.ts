@@ -2231,6 +2231,37 @@ test("a pod that never comes up is still the POD budget's timeout, with the pref
   );
 });
 
+test("a pod whose sandbox the runtime never made is named as that, not as the image (ADR-0063, ADR-0085)", async () => {
+  // A guest of jr2's Kata that does not start: no container ever waits on anything but
+  // PodInitializing, and the operator restates the pod's PodReadyToStartContainers as False.
+  const { exec } = cluster([
+    {
+      phase: "Pending",
+      podRef: { name: "sb-guest" },
+      waiting: [{ container: "preflight", reason: "PodInitializing" }],
+      conditions: [
+        { type: "Scheduled", status: "True", reason: "Scheduled" },
+        { type: "ReadyToStartContainers", status: "False", reason: "RuntimeStarting" },
+        { type: "Ready", status: "False", reason: "PodNotReady", message: "pod is not yet Ready" },
+      ],
+    },
+  ]);
+  const port = kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, readyTimeoutMs: 5, ...exec });
+  await assert.rejects(
+    () => port.provision({ name: "sb-guest", runId: "r", workflow: "w", ...withApp }),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /never reached Ready \(last phase: Pending\) — the container runtime did not start its pod/,
+      );
+      assert.match(err.message, /on jr2's Kata, the guest that holds the pod did not start/);
+      assert.match(err.message, /`kubectl describe pod sb-guest`/);
+      assert.doesNotMatch(err.message, /preflight/, "no container started, so the image is not the question");
+      return true;
+    },
+  );
+});
+
 test("Ready with ReposFresh=False makes the attach STALE per slot, with git's own error; fresh → no stale", async () => {
   // Freshness degrades, absence does not (ADR-0051): the caches are there but the fetch since
   // this Sandbox asked failed, so the attach proceeds on the objects the node holds and says so.

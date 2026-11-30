@@ -54,7 +54,7 @@ import {
 import { OPERATOR_NAMESPACE } from "./deploy.ts";
 import { auditFenceGuard, checkFenceGuard } from "./fence-guard.ts";
 import type { FenceInstallPlan } from "./fence-install.ts";
-import type { KubeAdmin } from "./kube.ts";
+import { failedSandbox, type KubeAdmin } from "./kube.ts";
 
 /** The slot of the Fence probe in each range (ADR-0084: slot 0 the Instance Harness, slot 1 the check
  * pod, slot 2 the node probes). */
@@ -705,23 +705,24 @@ export async function probeFenceNodes(
         }
         const running = pod?.status?.containerStatuses?.[0]?.state?.terminated === undefined && phase === "Running";
         const waited = now() - started;
-        // A pod that gets no network says why only in its events (FailedCreatePodSandBox).
+        // A pod that gets no network says why only in its events (FailedCreatePodSandBox). The kubelet tries again,
+        // and one failure can be a guest that did not start in time, so it counts from the second (`failedSandbox`).
         if (!running && waited >= SANDBOX_GRACE_MS) {
           const events = await kube
-            .listJson<{ reason?: string; message?: string }>({
+            .listJson<{ reason?: string; message?: string; count?: number; lastTimestamp?: string }>({
               kind: "event",
               fieldSelector: `involvedObject.name=${w.pod}`,
               namespace: opts.namespace,
               ...ctx,
             })
             .catch(() => []);
-          const failed = events.filter((e) => e.reason === "FailedCreatePodSandBox").pop();
+          const failed = failedSandbox(events);
           if (failed) {
             ended.set(w.pod, pod ?? {});
             gaps.push({
               node: w.node,
               part: PART.attachment,
-              why: `the probe pod got no network: ${(failed.message ?? "").slice(0, 400)}`,
+              why: `the probe pod got no network in ${failed.tries} tries: ${failed.message.slice(0, 400)}`,
             });
             continue;
           }

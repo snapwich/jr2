@@ -391,8 +391,11 @@ type SandboxStatus struct {
 	// PodScheduled condition restated with the scheduler's own reason and
 	// message, or QuotaExceeded with the API server's words while a
 	// ResourceQuota refuses the Pod, so a Pending Sandbox says why it waits
-	// (ADR-0063, ADR-0064) — and Lost, True with the reason and the Pod's own
-	// words once the phase is Lost (ADR-0021).
+	// (ADR-0063, ADR-0064) — ReadyToStartContainers, the Pod's
+	// PodReadyToStartContainers condition restated, False while the container
+	// runtime has not made the pod's sandbox and its network (on jr2's Kata,
+	// while the guest has not started, ADR-0085) — and Lost, True with the
+	// reason and the Pod's own words once the phase is Lost (ADR-0021).
 	// +listType=map
 	// +listMapKey=type
 	// +optional

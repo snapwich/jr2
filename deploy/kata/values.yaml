@@ -33,6 +33,9 @@ customRuntimes:
       # - `disable_guest_seccomp = false`: the pod's seccomp profile holds in the guest. Under [runtime] only: in another
       #   section Kata ignores the key and says nothing.
       # - `emptydir_mode = "block-plain"`: each emptyDir on disk is a block device of the guest, not virtio-fs.
+      # - `reconnect_timeout_ms`: how long the runtime dials the agent of a new guest before it fails the pod's start.
+      #   The runtime takes at least 10 s. Measured on kind x86-64, ten pods at a time on a busy node: at 10 s, 8 of
+      #   729 starts failed there; at 30 s, none of 543, and 11 guests answered after more than 10 s (at most 15 s).
       dropIn: |
         [hypervisor.qemu]
         overhead_memory = 448
@@ -40,6 +43,9 @@ customRuntimes:
         [runtime]
         disable_guest_seccomp = false
         emptydir_mode = "block-plain"
+
+        [agent.kata]
+        reconnect_timeout_ms = 30000
       # `overhead.podFixed` holds the guest's added memory (`overhead_memory`) and the VM's own processes on the node
       # (QEMU, the shim, virtiofsd): the guest's memory is memory of QEMU in the pod's cgroup on the node. Measured:
       # in a heavy Turn of jr2's Sandbox pod at the kit Size the guest touched all its memory, and the pod's cgroup on

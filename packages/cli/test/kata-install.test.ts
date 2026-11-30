@@ -183,7 +183,7 @@ class FakeKata {
       const name = opts.fieldSelector?.split("=")[1] ?? "";
       return (
         this.pods.get(name)?.status?.phase === "Pending"
-          ? [{ reason: "FailedCreatePodSandBox", message: "systemd dbus error: No such file or directory" }]
+          ? [{ reason: "FailedCreatePodSandBox", message: "systemd dbus error: No such file or directory", count: 2 }]
           : []
       ) as T[];
     }
@@ -503,7 +503,7 @@ test("a node with KVM where Kata cannot run is refused with the node, the cause 
       assert.match(err.message, /a Sandbox node has KVM, and jr2's Kata cannot run a pod there/);
       assert.match(
         err.message,
-        /a: a pod on the RuntimeClass kata-jr2 cannot start: FailedCreatePodSandBox: systemd dbus error/,
+        /a: a pod on the RuntimeClass kata-jr2 cannot start: FailedCreatePodSandBox \(2 tries\): systemd dbus error/,
       );
       assert.ok(err.message.includes(KIND_CONFIG_URL));
       return true;

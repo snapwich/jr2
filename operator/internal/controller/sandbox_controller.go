@@ -58,6 +58,18 @@ const (
 	// before it has looked at the Pod there is no condition at all.
 	reasonScheduled         = "Scheduled"
 	reasonSchedulingPending = "SchedulingPending"
+	// conditionStarted restates the Pod's PodReadyToStartContainers condition
+	// (ADR-0063): whether the container runtime has made the pod's sandbox and
+	// its network, so that the kubelet can start its containers. On jr2's Kata
+	// that is the start of the guest that holds the pod (ADR-0085). A Sandbox
+	// whose pod stays here says so, where a waiting init container says only
+	// PodInitializing; the runtime's own words are in the pod's events.
+	conditionStarted = "ReadyToStartContainers"
+	// The ReadyToStartContainers reasons the operator supplies itself: the
+	// kubelet writes the condition with no reason.
+	reasonRuntimeStarted  = "RuntimeStarted"
+	reasonRuntimeStarting = "RuntimeStarting"
+	reasonRuntimePending  = "RuntimePending"
 	// reasonQuotaExceeded is the Scheduled (and Ready) reason while a
 	// ResourceQuota refuses the Pod's create (ADR-0064): the same wait as
 	// Unschedulable, in the API server's words, and the create is retried.
@@ -1129,6 +1141,7 @@ func (r *SandboxReconciler) reconcileStatus(ctx context.Context, sandbox *corev1
 	sandbox.Status.UIDs = containerUIDs(pod)
 	sandbox.Status.Waiting = containerWaiting(pod)
 	meta.SetStatusCondition(&sandbox.Status.Conditions, scheduledCondition(pod, sandbox.Generation))
+	meta.SetStatusCondition(&sandbox.Status.Conditions, startedCondition(pod, sandbox.Generation))
 
 	cond := metav1.Condition{
 		Type:               conditionReady,
@@ -1303,6 +1316,33 @@ func scheduledCondition(pod *corev1.Pod, generation int64) metav1.Condition {
 			if c.Status == corev1.ConditionTrue {
 				cond.Reason = reasonScheduled
 			}
+		}
+	}
+	return cond
+}
+
+// startedCondition restates the Pod's PodReadyToStartContainers condition
+// (ADR-0063, ADR-0085): True once the container runtime made the pod's
+// sandbox and its network, False while it has not (the kubelet keeps trying),
+// Unknown until the kubelet has written it.
+func startedCondition(pod *corev1.Pod, generation int64) metav1.Condition {
+	cond := metav1.Condition{
+		Type:               conditionStarted,
+		ObservedGeneration: generation,
+		Status:             metav1.ConditionUnknown,
+		Reason:             reasonRuntimePending,
+		Message:            "the kubelet has not reported the pod's sandbox yet",
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type != corev1.PodReadyToStartContainers {
+			continue
+		}
+		cond.Status = metav1.ConditionStatus(c.Status)
+		switch c.Status {
+		case corev1.ConditionTrue:
+			cond.Reason, cond.Message = reasonRuntimeStarted, "the container runtime made the pod's sandbox and its network"
+		case corev1.ConditionFalse:
+			cond.Reason, cond.Message = reasonRuntimeStarting, "the container runtime has not made the pod's sandbox and its network"
 		}
 	}
 	return cond

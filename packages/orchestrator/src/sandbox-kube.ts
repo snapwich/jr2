@@ -1818,7 +1818,9 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           // operator's own verdict — which Repo, on which node — and that the agent is still at it.
           expire: (last) =>
             new Error(
-              held ? repoWaitError(name, repoTimeoutMs, conditionOf(last, "Ready")) : notReadyError(name, last),
+              held
+                ? repoWaitError(name, repoTimeoutMs, conditionOf(last, "Ready"))
+                : notReadyError(name, last, readyTimeoutMs),
             ),
         }),
       );
@@ -2226,9 +2228,22 @@ function rootImageError(name: string, fault: string): string {
  * INSIDE the preflight, on jr2's own message; a root image never starts it. The budget starts once
  * the pod is scheduled (ADR-0064), so the scheduler is never the answer here.
  */
-function notReadyError(name: string, last: SandboxObject | undefined): string {
+function notReadyError(name: string, last: SandboxObject | undefined, timeoutMs: number): string {
   const said = (c: Condition | undefined) => (c?.message ? `${c.reason ?? "?"}: ${c.message}` : undefined);
   const ready = said(last?.status?.conditions?.find((c) => c.type === "Ready"));
+  // A pod whose sandbox the container runtime never made (ADR-0063, ADR-0085): no container
+  // started, so the image is not the question. On jr2's Kata it is a guest that did not start, which
+  // the kubelet tries again; its words are only in the pod's events.
+  const started = last?.status?.conditions?.find((c) => c.type === "ReadyToStartContainers");
+  if (started?.status === "False") {
+    const pod = last?.status?.podRef?.name ?? name;
+    return (
+      `Sandbox "${name}" never reached Ready (last phase: ${last?.status?.phase ?? "absent"}) — the container ` +
+      `runtime did not start its pod in ${Math.round(timeoutMs / 1000)} s (on jr2's Kata, the guest that holds the ` +
+      `pod did not start, ADR-0085); the runtime's reason is in the pod's events: \`kubectl describe pod ${pod}\`` +
+      (ready ? `\n  the operator's Ready condition says: ${ready}` : "")
+    );
+  }
   // Routine waits (the init step still running) say nothing; anything else is what the kubelet
   // was stuck on — a failing pull, a config error.
   const stuck = (last?.status?.waiting ?? [])

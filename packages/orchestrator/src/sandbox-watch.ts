@@ -45,12 +45,16 @@ export type SandboxStatus = {
   /** The pod the operator created for this Sandbox — its once-only record that it did. The
    * Orchestrator judges no identity from it: Lost is the operator's verdict (ADR-0021). */
   podUID?: string;
+  /** The name of that pod. */
+  podRef?: { name?: string };
   /** The node of the Sandbox's pod, once the scheduler placed it: on the Fence, where the
    * Orchestrator's dial to the pod goes through that node's Custodian pod (ADR-0084). */
   node?: string;
   /** `Ready`, `ReposFresh`; `Scheduled` — the pod's scheduling restated, `False` with the
    * scheduler's reason (`Unschedulable`) or a quota's refusal of the create (`QuotaExceeded`) and
-   * their own words (ADR-0063, ADR-0064); and `Lost`, `True` once the phase is Lost, with the pod's
+   * their own words (ADR-0063, ADR-0064); `ReadyToStartContainers` — the pod's own condition
+   * restated, `False` while the container runtime has not made the pod's sandbox (on jr2's Kata,
+   * while the guest has not started, ADR-0085); and `Lost`, `True` once the phase is Lost, with the pod's
    * reason (`Evicted`, `NodeShutdown`, ...) or the operator's (`PodDeleted`, `NodeLost`,
    * `PodFailed`, `PodSucceeded`) and the pod's message. */
   conditions?: Condition[];

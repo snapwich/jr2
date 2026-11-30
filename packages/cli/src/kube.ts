@@ -267,6 +267,22 @@ export function podPending(pod: CheckPodObject | undefined): string | undefined 
   return pod?.status?.phase === "Running" ? undefined : pod?.status?.phase;
 }
 
+/** A pod whose sandbox the container runtime did not make: the kubelet says why in a FailedCreatePodSandBox event
+ * alone, keeps the pod waiting, and makes the sandbox again. One failure can be a guest of jr2's Kata that did not start
+ * in time while the node was busy, or a race in the runtime, and the next try starts it (ADR-0085); a cause that holds
+ * (a Multus that does not run, a node setting that Kata needs) fails each try. So it counts from the second failure: the
+ * counts of the pod's FailedCreatePodSandBox events add to two or more. The result has the number of tries and the
+ * last event's message. */
+export function failedSandbox(
+  events: ReadonlyArray<{ reason?: string; message?: string; count?: number; lastTimestamp?: string }>,
+): { tries: number; message: string } | undefined {
+  const failed = events.filter((e) => e.reason === "FailedCreatePodSandBox");
+  const tries = failed.reduce((n, e) => n + (e.count ?? 1), 0);
+  if (tries < 2) return undefined;
+  const last = failed.reduce((a, b) => ((b.lastTimestamp ?? "") >= (a.lastTimestamp ?? "") ? b : a));
+  return { tries, message: (last.message ?? "").trim() };
+}
+
 /** A volume a pod cannot mount because a Secret, a ConfigMap or a key it names is missing: the
  * kubelet keeps the pod in ContainerCreating and says so in a FailedMount event alone — `secret "x"
  * not found`, `references non-existent secret key: y`, `configmap references non-existent config

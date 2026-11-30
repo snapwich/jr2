@@ -35,7 +35,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
 import { readConfigMap } from "./fence-install.ts";
-import type { KubeAdmin, KubeObject } from "./kube.ts";
+import { failedSandbox, type KubeAdmin, type KubeObject } from "./kube.ts";
 import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. */
@@ -497,7 +497,7 @@ export function guestReadOf(message: string | undefined): GuestRead | undefined 
   }
 }
 
-type EventObject = { reason?: string; message?: string };
+type EventObject = { reason?: string; message?: string; count?: number; lastTimestamp?: string };
 
 /**
  * Apply one short pod on each node, wait for each to end, and give each node's pod as it ended (or the kubelet's
@@ -543,7 +543,9 @@ async function runShortPods(
         const creating = pod?.status?.containerStatuses?.[0]?.state?.waiting;
         if (waited >= POD_GRACE_MS && (creating === undefined || creating.reason === "ContainerCreating")) {
           // A pod that cannot start says why only in its events: the runtime's (FailedCreatePodSandBox), a volume's
-          // (FailedMount), or the kubelet's admission. Its container waits in ContainerCreating meanwhile.
+          // (FailedMount), or the kubelet's admission. Its container waits in ContainerCreating meanwhile. The kubelet
+          // makes a failed sandbox again, and one failure can be a guest that did not start in time, so the runtime's
+          // reason counts from its second failure (`failedSandbox`).
           const events = await kube
             .listJson<EventObject>({
               kind: "event",
@@ -552,10 +554,15 @@ async function runShortPods(
               ...ctx,
             })
             .catch(() => [] as EventObject[]);
+          const sandbox = failedSandbox(events);
+          if (sandbox) {
+            out.set(node, {
+              stuck: `FailedCreatePodSandBox (${sandbox.tries} tries): ${sandbox.message.slice(0, 600)}`,
+            });
+            continue;
+          }
           const failed = events
-            .filter((e) =>
-              ["FailedCreatePodSandBox", "FailedMount", "UnexpectedAdmissionError"].includes(e.reason ?? ""),
-            )
+            .filter((e) => ["FailedMount", "UnexpectedAdmissionError"].includes(e.reason ?? ""))
             .pop();
           if (failed) {
             out.set(node, { stuck: `${failed.reason}: ${(failed.message ?? "").trim().slice(0, 600)}` });

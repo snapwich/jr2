@@ -429,8 +429,9 @@ Image, for the Pod Security level of the namespace, and for the admission policy
   kernel of its own, and `jr2 up` installs Kata on that node. `jr2 up` refuses to converge, and names the node, the
   cause and the fix, in these cases:
   - A node has KVM, but Kata cannot run there: a short pod on jr2's RuntimeClass cannot start on the node, or runs on
-    the kernel of the node. When the pod cannot start, the error gives the event of the runtime. On kind, make the
-    cluster with the file `kind-jr2.yaml` of [Install](../get-started/install.md).
+    the kernel of the node. When the pod cannot start, the error gives the event of the runtime. The kubelet tries again
+    after a failure, so `jr2 up` refuses only when the runtime failed the pod two times. On kind, make the cluster with
+    the file `kind-jr2.yaml` of [Install](../get-started/install.md).
   - The short pod on jr2's RuntimeClass runs in a VM, but the VM has a seccomp mode other than 2, has Landlock below ABI
     3, or has an emptyDir that is not a disk of the VM. The settings of the node do not cause this, also on kind. The
     kernel of the VM and the configuration of the handler `kata-jr2` cause it. For a Kata of another owner, its owner

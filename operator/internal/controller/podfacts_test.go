@@ -212,6 +212,42 @@ func TestScheduledCondition(t *testing.T) {
 	}
 }
 
+// TestStartedCondition: the Pod's PodReadyToStartContainers condition,
+// restated on the Sandbox (ADR-0063, ADR-0085): a pod whose sandbox the
+// runtime has not made says so, and one that the kubelet has not reported is
+// Unknown.
+func TestStartedCondition(t *testing.T) {
+	cases := []struct {
+		name       string
+		conditions []corev1.PodCondition
+		status     metav1.ConditionStatus
+		reason     string
+	}{
+		{name: "not yet reported", status: metav1.ConditionUnknown, reason: "RuntimePending"},
+		{
+			name:       "made",
+			conditions: []corev1.PodCondition{{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionTrue}},
+			status:     metav1.ConditionTrue, reason: "RuntimeStarted",
+		},
+		{
+			name: "not made",
+			conditions: []corev1.PodCondition{
+				{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+				{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse},
+			},
+			status: metav1.ConditionFalse, reason: "RuntimeStarting",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := startedCondition(&corev1.Pod{Status: corev1.PodStatus{Conditions: tc.conditions}}, 3)
+			if got.Type != conditionStarted || got.Status != tc.status || got.Reason != tc.reason || got.ObservedGeneration != 3 {
+				t.Fatalf("got %+v, want type %s status %s reason %s gen 3", got, conditionStarted, tc.status, tc.reason)
+			}
+		})
+	}
+}
+
 // TestPodLost: a Sandbox has one Pod for its life (ADR-0021). The Pod the
 // operator created is lost when it is gone, replaced, being deleted, or
 // terminal — with the Pod's own words when it has any. A Pod never created is
