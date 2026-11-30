@@ -547,17 +547,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     }),
     ...ctx,
   });
-  // The admission policies of the Fence (ADR-0084), before the first pod of the Instance and before
-  // any attachment of the Fence. Each converge applies them, so a newer Kit applies its version; one
-  // that the cluster refuses stops the converge here.
-  if (fencePlan !== undefined) await applyFenceGuard(kube, { ...ctx, log: (line) => activity(io, line) });
-  // The admission policy of Docker access (ADR-0085), with the Fence's, before the first pod of the Instance: a
-  // privileged container of a Sandbox runs only on jr2's RuntimeClass. One that the cluster refuses stops here.
-  if (docker.length > 0) await applyDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
-
   // --- pod-level resources (ADR-0060): the whole Size is one pod-level ceiling (KEP-2837) ------
   // A server with the PodLevelResources gate off drops `spec.resources` silently, and every
-  // Sandbox runs Burstable. A server-side dry-run shows it; it needs the namespace, so it runs here.
+  // Sandbox runs Burstable. A server-side dry-run shows it; it needs the namespace, so it runs here,
+  // before anything else is applied, as its refusal says.
   try {
     const admitted = await kube.dryRunCreate({ manifest: JSON.stringify(podResourcesProbe(namespace)), ...ctx });
     if (admitted.spec?.resources === undefined) {
@@ -570,6 +563,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   } catch (e) {
     activity(io, `warning: could not confirm pod-level resources on ${context}: ${(e as Error).message}`);
   }
+
+  // The admission policies of the Fence (ADR-0084), before the first pod of the Instance and before
+  // any attachment of the Fence. Each converge applies them, so a newer Kit applies its version; one
+  // that the cluster refuses stops the converge here.
+  if (fencePlan !== undefined) await applyFenceGuard(kube, { ...ctx, log: (line) => activity(io, line) });
+  // The admission policy of Docker access (ADR-0085), with the Fence's, before the first pod of the Instance: a
+  // privileged container of a Sandbox runs only on jr2's RuntimeClass. One that the cluster refuses stops here.
+  if (docker.length > 0) await applyDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
 
   // --- image resolution (ADR-0038): decide every ref BEFORE any layer spends a build -----------
   const registry = config.registry;

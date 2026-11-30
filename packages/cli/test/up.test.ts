@@ -1256,6 +1256,17 @@ test("up refuses a cluster that drops pod-level resources, naming the version (A
   assert.match(said, /v1\.35\.0/, "the version the server reported");
   assert.match(said, /PodLevelResources/, "and the gate the owner turned off");
   assert.deepEqual(off.built, ["bundle"], "the Assembly was staged (ADR-0069); nothing was built");
+  // The refusal says that only the namespace was applied, and it is so: also for an Instance on the Fence with Docker
+  // access, whose admission policies are cluster-wide.
+  assert.match(said, /The namespace was created; nothing else was applied\./);
+  const docker = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`)));
+  docker.kube.podResourcesDropped = true;
+  assert.equal(await up(["--yes"], docker.io), 1);
+  assert.deepEqual(
+    docker.kube.applied.map((m) => (JSON.parse(m) as { kind: string }).kind),
+    ["Namespace"],
+    "the namespace alone",
+  );
   const probe = JSON.parse(off.kube.dryRuns[0]!);
   assert.equal(probe.kind, "Pod");
   assert.ok(probe.spec.resources?.limits?.memory, "the probe states pod-level limits");
@@ -2960,11 +2971,16 @@ test("a first converge with a Workspace installs agent-sandbox and its two polic
   assert.match(said, /agent-sandbox: jr2-repo-gate is in force: a server-side dry run .* was denied/);
 });
 
-test("the question names the install of agent-sandbox only when the converge installs it", () => {
+test("the question names the install of agent-sandbox, and of its policies, only when the converge installs it", () => {
   const pinned = AGENT_SANDBOX_VERSION;
   assert.equal(
     agentSandboxQuestion({ install: "install", pinned, policies: "install" }),
     "install agent-sandbox and its admission policies in the list above",
+  );
+  // The policies are there, and the controller is not: the list names the controller only, and so does the question.
+  assert.equal(
+    agentSandboxQuestion({ install: "install", pinned, policies: "present" }),
+    "install agent-sandbox in the list above",
   );
   // Beside another owner's agent-sandbox, and with jr2's current install and a policy missing: the policies only.
   for (const install of ["foreign", "current"] as const) {

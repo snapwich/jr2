@@ -215,11 +215,12 @@ export function describeAgentSandbox(plan: AgentSandboxPlan): string[] | undefin
 }
 
 /** What the first-time question asks of the plan, in its words: the install of agent-sandbox only when the plan
- * installs it. */
+ * installs it, and of the policies only when the cluster does not have them, as the list above says. */
 export function agentSandboxQuestion(plan: AgentSandboxPlan): string {
-  return plan.install === "install"
+  if (plan.install !== "install") return "install jr2's admission policies of agent-sandbox in the list above";
+  return plan.policies === "install"
     ? "install agent-sandbox and its admission policies in the list above"
-    : "install jr2's admission policies of agent-sandbox in the list above";
+    : "install agent-sandbox in the list above";
 }
 
 /**
