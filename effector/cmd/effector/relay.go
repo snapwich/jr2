@@ -46,9 +46,12 @@ func relay(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	tcp, _ := conn.(*net.TCPConn)
 
 	// stdin to the connection. Its end closes the write half, so the other end reads an EOF and the
-	// answer still comes back. A failed write is the connection's end, which the read below sees.
+	// answer still comes back. The copy gives its result before it closes the write half, so the
+	// result is there when the other end answers that close by its own.
+	sent := make(chan error, 1)
 	go func() {
-		_, _ = io.Copy(conn, stdin)
+		_, err := io.Copy(conn, stdin)
+		sent <- err
 		if tcp != nil {
 			_ = tcp.CloseWrite()
 		}
@@ -59,6 +62,17 @@ func relay(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if _, err := io.Copy(stdout, conn); err != nil && !errors.Is(err, net.ErrClosed) {
 		_, _ = fmt.Fprintf(stderr, "effector relay: %v\n", err)
 		return 1
+	}
+	// A copy from stdin that failed is a failure, also when the other end then closed cleanly: the
+	// client's bytes did not all arrive. A copy that is not done is no failure: the other end closed
+	// first, and stdin can stay open.
+	select {
+	case err := <-sent:
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "effector relay: %v\n", err)
+			return 1
+		}
+	default:
 	}
 	return 0
 }

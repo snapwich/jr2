@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -130,5 +131,32 @@ func TestRelayRefusesWithTheReason(t *testing.T) {
 		if !strings.Contains(stderr.String(), "relay") {
 			t.Fatalf("%q: the reason: %q", args, stderr.String())
 		}
+	}
+}
+
+// failingReader gives its bytes, then a read error that is not an EOF.
+type failingReader struct{ given bool }
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if !f.given {
+		f.given = true
+		return copy(p, "part"), nil
+	}
+	return 0, errors.New("the exec's stdin broke")
+}
+
+// A copy from stdin that fails is a failure of the relay, also when the server then answers and
+// closes cleanly: the bytes that the client sent did not all arrive.
+func TestRelayFailsWhenTheCopyFromStdinFails(t *testing.T) {
+	addr := listen(t, func(c net.Conn) {
+		got, _ := io.ReadAll(c)
+		_, _ = c.Write([]byte("got " + string(got)))
+	})
+	var stdout, stderr bytes.Buffer
+	if code := relay([]string{addr}, &failingReader{}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d, want 1; stdout %q", code, stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "the exec's stdin broke") {
+		t.Fatalf("the reason: %q", stderr.String())
 	}
 }
