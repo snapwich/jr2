@@ -154,8 +154,9 @@ func TestTheGateFollowsTheCacheOnThisNode(t *testing.T) {
 		t.Fatalf("a write after the gate was True: %v", bodies[n:])
 	}
 
-	// Each write is a strategic merge patch of the one condition: nothing of
-	// the metadata, no other field of the status, no other condition.
+	// Each write is a strategic merge patch of the one condition: of the
+	// metadata only the resourceVersion, which is the precondition, no other
+	// field of the status, no other condition.
 	for _, b := range bodies {
 		typ, data, _ := cut(b)
 		if typ != string(types.StrategicMergePatchType) {
@@ -173,7 +174,8 @@ func TestTheGateFollowsTheCacheOnThisNode(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &whole); err != nil {
 			t.Fatal(err)
 		}
-		if len(whole) != 1 || len(whole["status"]) != 1 || len(body.Status.Conditions) != 1 ||
+		if len(whole) != 2 || len(whole["metadata"]) != 1 || string(whole["metadata"]["resourceVersion"]) == `""` ||
+			len(whole["status"]) != 1 || len(body.Status.Conditions) != 1 ||
 			body.Status.Conditions[0].Type != repogate.ConditionType {
 			t.Fatalf("the patch writes more than the gate's condition: %s", data)
 		}
@@ -242,5 +244,54 @@ func TestAChangeOfARepoWakesThePodsThatWaitOnIt(t *testing.T) {
 	reqs := g.podsOfRepo(context.Background(), &corev1alpha1.Repo{ObjectMeta: metav1.ObjectMeta{Name: key, Namespace: ns}})
 	if len(reqs) != 1 || reqs[0].Name != "waiting" {
 		t.Fatalf("woken: %v", reqs)
+	}
+}
+
+// staleReader answers each read of a pod with the copy that it kept, as an informer cache does
+// before it sees a write.
+type staleReader struct {
+	client.Client
+	pods map[string]*corev1.Pod
+}
+
+func (c staleReader) Get(ctx context.Context, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if p, ok := obj.(*corev1.Pod); ok && c.pods[k.Name] != nil {
+		c.pods[k.Name].DeepCopyInto(p)
+		return nil
+	}
+	return c.Client.Get(ctx, k, obj, opts...)
+}
+
+// TestTheGateIsNotSetBackFromAStaleRead pins "never sets it back" when the
+// cache is late: a second judgement that reads the pod as it was before the
+// True write, and a verdict that is now False, does not write over True.
+func TestTheGateIsNotSetBackFromAStaleRead(t *testing.T) {
+	created := fixedNow.Add(-time.Minute)
+	var bodies []string
+	r := repo(1, corev1alpha1.RepoNodeStatus{Node: node, Present: true, Synced: true,
+		Attempted: corev1alpha1.RepoAttemptFetch, LastAttempt: ts(fixedNow), LastFetched: ts(fixedNow)})
+	g := newRepoGate(t, &bodies, gatedPod("sb", node, created, key), r)
+	ctx := context.Background()
+	var before corev1.Pod
+	if err := g.Get(ctx, types.NamespacedName{Namespace: ns, Name: "sb"}, &before); err != nil {
+		t.Fatal(err)
+	}
+	if got := repogate.Condition(judge(t, g, "sb")); got == nil || got.Status != corev1.ConditionTrue {
+		t.Fatalf("a fetched Repo: %+v", got)
+	}
+	// The Repo goes, and the next judgement reads the pod from before the True write.
+	if err := g.Delete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	stale := &RepoGate{Client: staleReader{g.Client, map[string]*corev1.Pod{"sb": &before}},
+		Namespace: ns, Node: node, Now: g.Now}
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "sb"}}
+	_, _ = stale.Reconcile(ctx, req)
+	var after corev1.Pod
+	if err := g.Get(ctx, req.NamespacedName, &after); err != nil {
+		t.Fatal(err)
+	}
+	if got := repogate.Condition(&after); got == nil || got.Status != corev1.ConditionTrue {
+		t.Fatalf("the gate was set back: %+v", got)
 	}
 }

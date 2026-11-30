@@ -228,23 +228,25 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   (above). The agent sets it True once and never sets it back, so the verdict stands for the pod's life. Before that the
   condition is False with `RepoMissing`, `RepoPending` or `RepoCloneFailed` and git's words, and the Orchestrator fails
   a provision at once on `RepoCloneFailed`. The agent writes the condition with a strategic merge patch of that one
-  condition, which leaves each other condition and their order as they are. The cache agent's Role gets `patch` on
-  `pods/status` in its own namespace, beside the `get`, `list` and `watch` on pods that it has; its client writes with
-  no read. That right covers the whole status of every pod of the namespace, the Orchestrator's, the Custodian's and the
-  Instance Harness's included, and also the pod's metadata: a merge patch through `pods/status` changed a pod's labels,
-  added an annotation and added a finalizer (measured on kind, Kubernetes v1.36.1, 2026-11-29). The cache agent runs git
-  on data from remotes. So a ValidatingAdmissionPolicy of jr2's, `jr2-repo-gate`, limits it: a write of the cache
-  agent's ServiceAccount through `pods/status` is refused unless the pod is a Sandbox pod (its controller owner is a
-  Sandbox of `agents.x-k8s.io`) and the write changes nothing of the pod but the condition `jr2.dev/repos` in
-  `status.conditions`: no other field of the status, no other condition and no change of their order, and no label,
-  annotation, finalizer or other field of `metadata`. So the policy compares the whole old pod with the whole new pod,
-  with two parts left out: that condition, and `metadata.managedFields`, which the API server writes for each write
-  before admission. No other field changes on such a write: a server-side dry run of a write of that condition alone was
-  admitted, and each write that also changed a label, an annotation, a finalizer, another condition or another field of
-  the status was refused (measured on kind, Kubernetes v1.36.1, 2026-11-29). A policy that compared the status alone
-  would let the cache agent change `k8s.v1.cni.cncf.io/network-status`, which the Orchestrator reads before it counts a
-  Sandbox Ready on the Fence ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), the label that the Pod watch
-  selects by, or a finalizer that holds a pod from its delete. The Fence's guard still judges each status write of a pod
+  condition, which leaves each other condition and their order as they are, and which has the pod's `resourceVersion` as
+  its precondition: the agent reads the pod from its cache, and a verdict from a read that has not seen the True must
+  not write over it. The cache agent's Role gets `patch` on `pods/status` in its own namespace, beside the `get`, `list`
+  and `watch` on pods that it has; its client writes with no read. That right covers the whole status of every pod of
+  the namespace, the Orchestrator's, the Custodian's and the Instance Harness's included, and also the pod's metadata: a
+  merge patch through `pods/status` changed a pod's labels, added an annotation and added a finalizer (measured on kind,
+  Kubernetes v1.36.1, 2026-11-29). The cache agent runs git on data from remotes. So a ValidatingAdmissionPolicy of
+  jr2's, `jr2-repo-gate`, limits it: a write of the cache agent's ServiceAccount through `pods/status` is refused unless
+  the pod is a Sandbox pod (its controller owner is a Sandbox of `agents.x-k8s.io`) and the write changes nothing of the
+  pod but the condition `jr2.dev/repos` in `status.conditions`: no other field of the status, no other condition and no
+  change of their order, and no label, annotation, finalizer or other field of `metadata`. So the policy compares the
+  whole old pod with the whole new pod, with two parts left out: that condition, and `metadata.managedFields`, which the
+  API server writes for each write before admission. No other field changes on such a write: a server-side dry run of a
+  write of that condition alone was admitted, and each write that also changed a label, an annotation, a finalizer,
+  another condition or another field of the status was refused (measured on kind, Kubernetes v1.36.1, 2026-11-29). A
+  policy that compared the status alone would let the cache agent change `k8s.v1.cni.cncf.io/network-status`, which the
+  Orchestrator reads before it counts a Sandbox Ready on the Fence
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), the label that the Pod watch selects by, or a finalizer
+  that holds a pod from its delete. The Fence's guard still judges each status write of a pod
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). `jr2 up` proves that `jr2-repo-gate` is in force
   before the cache agent's Role gets the right in a converge
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).

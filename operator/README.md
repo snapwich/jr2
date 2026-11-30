@@ -38,7 +38,7 @@ finishes terminating. Credentials come from `spec.secretRef` alone: an https tok
 helper in the environment, a deploy key is written to `$HOME/.ssh/<key>`. It writes two things on the API: its own entry
 in `status.nodes` of each Repo, under an optimistic lock; and the condition `jr2.dev/repos` of each pod on its node that
 declares the Repo readiness gate (`internal/repocache/gate.go`), by a strategic merge patch of that one condition
-through `pods/status`. It judges the gate from the pod's creation: each Repo the pod mounts present on the node and
+through `pods/status`, with the pod's `resourceVersion` as its precondition. It judges the gate from the pod's creation: each Repo the pod mounts present on the node and
 fetched since then (`Fetched`), or present and stale (`FetchFailed`, still True), or held (`RepoMissing`, `RepoPending`,
 `RepoCloneFailed`). It sets the condition True once and never sets it back. jr2's admission policy `jr2-repo-gate`
 refuses each other write of its ServiceAccount through `pods/status` (ADR-0051). To run one by hand against the current

@@ -38,7 +38,8 @@ import (
 //
 // It writes one thing: the condition jr2.dev/repos in the pod's status, by a
 // strategic merge patch of that one condition, which leaves each other
-// condition, and their order, as it is. jr2's admission policy jr2-repo-gate
+// condition, and their order, as it is, with the pod's resourceVersion as its
+// precondition. jr2's admission policy jr2-repo-gate
 // refuses any other write of this ServiceAccount through pods/status. It sets
 // the condition True once and never sets it back, so the verdict stands for
 // the pod's life: the attach read its inputs at Ready.
@@ -93,13 +94,22 @@ func (g *RepoGate) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result
 	if current != nil && current.Status == condition.Status {
 		condition.LastTransitionTime = current.LastTransitionTime
 	}
-	patch, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": []corev1.PodCondition{condition}}})
+	// The pod's resourceVersion is the patch's precondition. The pod was read from the cache, which can be
+	// older than the last write of this gate: a verdict from that read must not write over a True that it
+	// did not see. A pod that changed since the read is a conflict, and the next judgement reads it again.
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"resourceVersion": pod.ResourceVersion},
+		"status":   map[string]any{"conditions": []corev1.PodCondition{condition}},
+	})
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := g.Status().Patch(ctx, &pod, client.RawPatch(types.StrategicMergePatchType, patch)); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
+		}
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("set the Repo gate of pod %s: %w", pod.Name, err)
 	}
