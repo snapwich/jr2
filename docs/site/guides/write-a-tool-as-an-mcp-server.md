@@ -115,6 +115,10 @@ A stdio server is [Workspace code](../reference/glossary.md#workspace-code), as 
 - It runs as one process for each conversation of the Agent, from the first Turn to the end of the conversation. When it
   stops, its call fails, and the next call starts it again.
 
+In a Sandbox with rootful [Docker access](../reference/glossary.md#docker-access), the first two limits do not hold.
+Workspace code can start a container that reads each file of the pod, `/run/jr2` too, and each Stand-in of the Sandbox.
+See [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker).
+
 The Agent's other programs run in the same confinement. They can trace the server and write to its stdin. Thus trust the
 result of the server as much as the output of a command that the Agent runs, and no more.
 [Secrets and trust](../concepts/secrets-and-trust.md#confined-programs) tells what the confinement stops.
