@@ -22,14 +22,16 @@
 //                 after the read, and jr2 deletes it.
 //   the install   on each Sandbox node with KVM and no Kata, and on each node of jr2's Kata whose containerd lists no
 //                 handler `kata-jr2` (a run of the node's provisioning wrote containerd's configuration again): the
-//                 manifest, with the node list of this converge.
+//                 manifest, with the node list of this converge. A node with KVM that has no label of jr2's Kata
+//                 after the install is a refusal.
 //   the trial     a short pod on jr2's RuntimeClass on each node where jr2's Kata is (`/manager guest-read`): it must
 //                 start, run on a kernel other than the node's, have the seccomp mode 2 and Landlock ABI 3 or later,
 //                 and see its emptyDir as a block device of the guest. A node where it cannot start is a node with
 //                 KVM where Kata cannot run: a refusal, with the node, the cause and the fix.
 //
 // The Isolation case is the Kata case when at least one Sandbox node has jr2's Kata, and the node's-kernel case when
-// none has KVM. A node with no KVM is named, and recorded, so that a later converge does not ask again for it.
+// none has KVM. A node with no KVM is named, and recorded, so that a later converge does not ask again for it. A node
+// with KVM never gives the node's-kernel case: with a Kata of another owner on no Sandbox node, it is a refusal.
 
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -1028,8 +1030,13 @@ const pollOpts = (o: { pollMs?: number; now?: () => number }) => ({
  * on the node's kernel (`trial`, the default); the trial pod ran in a VM whose guest lacks a fact that a Sandbox needs:
  * the seccomp mode 2, Landlock ABI 3 or later, or an emptyDir on a block device (`guest`); the node's /dev/shm cannot
  * hold one VM (`shm`); the node has Kata and no KVM (`no-kvm`); the node has the label of a Kata of another owner, and
- * its containerd lists no handler `kata-jr2` (`no-handler`). */
-export type KataGap = { node: string; why: string; cause?: "trial" | "guest" | "shm" | "no-kvm" | "no-handler" };
+ * its containerd lists no handler `kata-jr2` (`no-handler`); the node has KVM and no label of jr2's Kata after the
+ * install (`not-installed`); the node has KVM, and no Sandbox node has the Kata of another owner (`no-kata`). */
+export type KataGap = {
+  node: string;
+  why: string;
+  cause?: "trial" | "guest" | "shm" | "no-kvm" | "no-handler" | "not-installed" | "no-kata";
+};
 
 const MIB = 2 ** 20;
 const mib = (bytes: number): string =>
@@ -1130,6 +1137,26 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
       "A run of the node's provisioning that writes containerd's configuration again removes kata-deploy's imports " +
       "line. jr2 never changes a Kata of another owner: its owner installs it again on the node (its kata-deploy), " +
       "or the node leaves the Sandbox nodes by sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.",
+  );
+  part(
+    "not-installed",
+    (n) =>
+      `kata: ${nodes(n, "has", "have")} KVM and no Kata with jr2's handler after the install, and the node's-kernel ` +
+      "case is only for a node with no KVM (ADR-0085):",
+    () =>
+      `kata-deploy puts the label ${KATA_NODE_LABEL} on each node where its install passed. See its Jobs in ` +
+      `${KATA_NAMESPACE} (kubectl -n ${KATA_NAMESPACE} get jobs; kata-deploy deletes each one 10 minutes after it ` +
+      "ends) and their logs. Fix the cause, then run `jr2 up` again: it asks, and installs Kata on the node again. Or " +
+      "keep the node out of the Sandbox nodes with sandbox.nodeSelector or a taint (ADR-0052).",
+  );
+  part(
+    "no-kata",
+    (n) =>
+      `kata: ${nodes(n, "has", "have")} KVM and no Kata, and no Sandbox node has the Kata that jr2 did not install; ` +
+      "the node's-kernel case is only for a node with no KVM (ADR-0085):",
+    () =>
+      "jr2 never changes a Kata of another owner. Its owner installs that Kata on the node (its kata-deploy), or the " +
+      "node leaves the Sandbox nodes by sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again.",
   );
   return new Error(lines.join("\n"));
 }
@@ -1393,10 +1420,11 @@ export async function convergeKata(
     });
     if (small.length > 0) throw kataRefusal(small, kindNodes);
   }
+  const upgrade = plan.owner === "jr2" && !plan.current;
+  const again = plan.owner === "jr2" && !upgrade ? plan.noHandler.filter((n) => withKvm.includes(n)) : [];
+  const targets =
+    plan.owner === "foreign" ? [] : withKvm.filter((n) => upgrade || !plan.kataNodes.includes(n) || again.includes(n));
   if (plan.owner !== "foreign") {
-    const upgrade = plan.owner === "jr2" && !plan.current;
-    const again = plan.owner === "jr2" && !upgrade ? plan.noHandler.filter((n) => withKvm.includes(n)) : [];
-    const targets = withKvm.filter((n) => upgrade || !plan.kataNodes.includes(n) || again.includes(n));
     if (targets.length > 0) {
       // A node that this converge did not ask for (the record named it, and it has KVM now) is not installed on
       // without the question.
@@ -1432,6 +1460,33 @@ export async function convergeKata(
       const r = reads.get(n.metadata.name)!;
       return { node: n.metadata.name, why: r.kvm === "no" ? (r.kvmWhy ?? "no KVM") : "no Kata on the node" };
     });
+  // The node's-kernel case is only for a Sandbox node with no KVM (ADR-0085). A node with KVM and no Kata after the
+  // install is a refusal: jr2 installed on it, or it had jr2's Kata when this converge read it. With a Kata of another
+  // owner, which jr2 never installs, such a node is left out while another Sandbox node has that Kata, and is a
+  // refusal when none has it.
+  const kvmNoKata = withKvm.filter((n) => !kataNodes.some((k) => k.metadata.name === n));
+  if (plan.owner !== "foreign" && kvmNoKata.length > 0) {
+    throw kataRefusal(
+      kvmNoKata.map((n) => ({
+        node: n,
+        cause: "not-installed" as const,
+        why: targets.includes(n)
+          ? `the install of this converge ended, and the node has no label ${KATA_NODE_LABEL}`
+          : `the node had the label ${KATA_NODE_LABEL} when this converge read it, and has none now`,
+      })),
+      kindNodes,
+    );
+  }
+  if (plan.owner === "foreign" && kataNodes.length === 0 && kvmNoKata.length > 0) {
+    throw kataRefusal(
+      kvmNoKata.map((n) => ({
+        node: n,
+        cause: "no-kata" as const,
+        why: `the node has no label ${KATA_NODE_LABEL} of the Kata that jr2 did not install`,
+      })),
+      kindNodes,
+    );
+  }
   if (kataNodes.length === 0) {
     // A node of jr2's Kata (kata-deploy's label, and a RuntimeClass kata-jr2 in the cluster) that is cordoned or
     // tainted now: the case follows the Sandbox nodes, so the warning names it and why.

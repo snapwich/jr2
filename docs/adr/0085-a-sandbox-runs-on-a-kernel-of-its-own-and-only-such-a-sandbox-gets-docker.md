@@ -37,9 +37,10 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   (`katacontainers.io/kata-runtime`), so the scheduler keeps a Sandbox off a node with no Kata, and jr2 writes no node
   label of its own ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)).
 - **A node that has KVM and cannot run jr2's Kata is a refusal.** `jr2 up` refuses to converge, and names the node, the
-  cause and the fix. At each converge, before it applies the Instance's pods, it runs a short pod on jr2's RuntimeClass
-  on each node with jr2's Kata, with no privilege, the trial pod: it must start, run on a kernel other than the node's
-  (a node that reports no kernel version fails it), have the seccomp mode 2 and Landlock ABI 3 or later
+  cause and the fix. A node with KVM that has no label of jr2's Kata after the install is such a node. At each converge,
+  before it applies the Instance's pods, it runs a short pod on jr2's RuntimeClass on each node with jr2's Kata, with no
+  privilege, the trial pod: it must start, run on a kernel other than the node's (a node that reports no kernel version
+  fails it), have the seccomp mode 2 and Landlock ABI 3 or later
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), and see its emptyDir as a block
   device of the guest. A wrong section of the handler's configuration fails open, with no error, so the trial checks
   what the guest does, not the file. When it cannot start, the cause is the runtime's event for it, from the runtime's
@@ -212,7 +213,9 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   with that Kata's label and no KVM is a refusal that names the cause, because the RuntimeClass would place Sandboxes
   where they cannot start: its owner removes Kata there, or the node leaves the Sandbox nodes. A node with that label
   whose containerd lists no handler `kata-jr2` is a refusal that names that cause, and its owner installs that Kata
-  there again.
+  there again. A Sandbox node with KVM and no label of that Kata is left out while another Sandbox node has that Kata.
+  When no Sandbox node has it, such a node is a refusal, because the node's-kernel case is only for a node with no KVM:
+  its owner installs that Kata there, or the node leaves the Sandbox nodes.
 - **A Sandbox can reach the node's vsock listeners, and `jr2 up` says so at each converge.** A process in a Kata guest
   can connect to each vsock listener of its node with no privilege, and no rule of the Fence sees vsock. At each
   converge, `jr2 up` prints, for each Sandbox node with Kata, the port of each vsock listener in the node's network

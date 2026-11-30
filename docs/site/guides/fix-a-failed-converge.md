@@ -446,6 +446,12 @@ pod on jr2's RuntimeClass that reports no uid.
   - A node has the label of a Kata of another owner, but has no KVM, or its containerd has no runtime handler
     `kata-jr2`. jr2 does not change that Kata. Its owner removes Kata from the node or installs it again there, or you
     keep the node out of the Sandbox nodes.
+  - A node has KVM, but no Sandbox node has the Kata of another owner. The owner of that Kata installs it on the node,
+    or you keep the node out of the Sandbox nodes. While another Sandbox node has that Kata, `jr2 up` leaves the node
+    out and names it.
+  - A node has KVM, but it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata. The Jobs of
+    kata-deploy in `kube-system` and their logs give the cause. Fix it, and run `jr2 up` again: it asks to install there
+    again.
   - `jr2 up` cannot read whether a node has KVM: the short pod that reads the node did not answer. A Pod Security level
     or a policy that refuses that pod in `jr2-system` causes this.
   - The cluster has a Kata of another owner and no RuntimeClass `kata-jr2`. The error prints the `customRuntimes` values

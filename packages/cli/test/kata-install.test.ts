@@ -68,6 +68,8 @@ class FakeKata {
   readFails: Record<string, number> = {};
   /** Runs at each read of jr2's RuntimeClass: another converge changes it while this one waits. */
   onClassRead?: () => void;
+  /** The nodes where the install's Job ends Complete and kata-deploy puts no label. */
+  noLabel: string[] = [];
   /** kata-deploy's cleanup ends Failed. */
   cleanupFails = false;
   /** An apply or a delete of a manifest that this answers true for throws, as kubectl does on a refusal. */
@@ -162,7 +164,9 @@ class FakeKata {
       .slice("--nodes=".length)
       .split(",");
     if (!this.installFails) {
-      for (const n of this.nodes.filter((n) => nodes.includes(n.metadata.name))) {
+      for (const n of this.nodes.filter(
+        (n) => nodes.includes(n.metadata.name) && !this.noLabel.includes(n.metadata.name),
+      )) {
         n.metadata.labels = { ...n.metadata.labels, [KATA_NODE_LABEL]: "true" };
         const status = n.status as Json | undefined;
         if (status?.runtimeHandlers && !status.runtimeHandlers.some((h: Json) => h.name === KATA_RUNTIME_CLASS)) {
@@ -1008,6 +1012,64 @@ test("caseLines of the Kata case name each node left out", () => {
 const dispatcherFor = (nodes: string[]): Json => JSON.parse(kataObjects(m, "install", { nodes })).items.at(-1);
 const versionOf = (k: FakeKata) =>
   k.classes.find((c) => c.metadata.name === KATA_RUNTIME_CLASS)?.metadata.annotations?.[KATA_ANNOTATION];
+
+test("a Sandbox node with KVM is never the node's-kernel case: with a Kata of another owner on no Sandbox node, the converge refuses and names the node", async () => {
+  const k = new FakeKata(["a"]);
+  k.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.owner, "foreign");
+  const lines: string[] = [];
+  await assert.rejects(
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: (l) => lines.push(l), ...quiet }),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /^kata: a Sandbox node has KVM and no Kata, and no Sandbox node has the Kata that jr2 did not install; the node's-kernel case is only for a node with no KVM \(ADR-0085\):\n {2}a: the node has no label katacontainers\.io\/kata-runtime of the Kata that jr2 did not install\n/,
+      );
+      assert.match(err.message, /Its owner installs that Kata on the node/);
+      return true;
+    },
+  );
+  assert.ok(!lines.some((l) => /no Sandbox node has KVM/.test(l)), "no false line of the node's-kernel case");
+  assert.equal(k.created.length, 0, "jr2 never installs over a Kata of another owner");
+  // With that Kata on another Sandbox node, the case is the Kata case, and the node is left out with its cause.
+  const two = new FakeKata([{ metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject, "a"]);
+  two.classes = k.classes;
+  const found = await convergeKata(asKube(two), await planKata(asKube(two), { nodes: two.nodes, manifest: m }), {
+    manifest: m,
+    nodes: two.nodes,
+    image: "op",
+    log: () => {},
+    ...quiet,
+  });
+  assert.deepEqual(found, {
+    case: "kata",
+    runtimeClass: KATA_RUNTIME_CLASS,
+    nodes: ["b"],
+    left: [{ node: "a", why: "no Kata on the node" }],
+  });
+});
+
+test("a node with KVM that has no label of jr2's Kata after the install is refused, also beside a node where the install passed", async () => {
+  for (const nodes of [["a"], ["b", "a"]]) {
+    const k = new FakeKata(nodes);
+    k.noLabel = ["a"];
+    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+    const lines: string[] = [];
+    await assert.rejects(
+      convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: (l) => lines.push(l), ...quiet }),
+      (err: Error) => {
+        assert.match(
+          err.message,
+          /^kata: a Sandbox node has KVM and no Kata with jr2's handler after the install, and the node's-kernel case is only for a node with no KVM \(ADR-0085\):\n {2}a: the install of this converge ended, and the node has no label katacontainers\.io\/kata-runtime\n/,
+        );
+        assert.match(err.message, /run `jr2 up` again: it asks, and installs Kata on the node again/);
+        return true;
+      },
+    );
+    assert.ok(!lines.some((l) => /^(warning: )?isolation:/.test(l)), `no case is printed (${nodes.join(",")})`);
+  }
+});
 
 test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version: the next converge asks, and a converge after it installs again", async () => {
   const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject]);

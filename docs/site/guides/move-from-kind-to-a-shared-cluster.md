@@ -280,6 +280,10 @@ the node. Then remove the label `katacontainers.io/kata-runtime` from the node
   prints the `customRuntimes` values that the owner of that Kata adds to its kata-deploy release.
 - A node has the label of a Kata of another owner and no KVM, or its containerd has no runtime handler `kata-jr2`. The
   owner of that Kata removes it from the node or installs it there again, or the node leaves the Sandbox nodes.
+- A node has KVM, and no Sandbox node has the Kata of another owner. The owner of that Kata installs it on the node, or
+  the node leaves the Sandbox nodes. While another Sandbox node has that Kata, `jr2 up` leaves the node out and names
+  it.
+- A node has KVM, and it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata.
 
 At each converge, `jr2 up` also prints the vsock listeners that it finds on the network of each Sandbox node, with the
 node and the port. A program in the VM of a Sandbox can connect to each vsock listener of the kernel of its node, and
