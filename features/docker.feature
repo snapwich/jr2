@@ -65,6 +65,22 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
       Then the run's status shows "done"
 
   @kvm
+  Rule: a share of the Size for the daemon is the limit of the containers that Docker starts
+    With `docker: { access, resources }` the daemon's container gets the share as its own limit, and the Harness
+    container the rest of the Size. Each container that Docker starts runs in the cgroup of the daemon's container, so
+    a container that grows past the share is killed there by the guest's kernel, and the daemon and the Harness live.
+
+    Scenario: a container that grows past the daemon's share is killed at it, and the daemon and the Harness live
+      Given the kind instance is serving
+      When I start the "dockered-share" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the daemon's container of the run's Sandbox has a memory limit of 512 MiB in the pod and in the guest
+      When the Agent's bash runs a container that grows past the daemon's memory limit
+      Then the container was killed at the daemon's limit, and the daemon and the Harness live
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @kvm
   Rule: a namespace whose Pod Security refuses a privileged container stops the converge of an Instance with Docker access
     The Docker daemon of a Sandbox is a privileged container in the guest, and Pod Security permits it only at the
     level `privileged`. So `jr2 up` makes a server-side dry run of such a pod on jr2's RuntimeClass in the Instance's

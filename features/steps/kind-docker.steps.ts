@@ -4,8 +4,10 @@
 // that the model reads. The probes print one marker line of JSON each; the rest of each command's
 // output goes to a file, so that the line is in the part of the output that the model is shown.
 //
-// The images are public and pinned by tag. Each pull goes through the Fence: each registry name is
-// on the Egress list of `features/docker-instance/jr2.config.ts`.
+// The images are public and pinned by tag, from Docker's official images on ECR Public, which limits a
+// pull with no login by its rate and not by a count for each address: the release job's hosted runners
+// share their addresses, and Docker Hub's count for each address would fail its runs. Each pull goes
+// through the Fence: each registry name is on the Egress list of `features/docker-instance/jr2.config.ts`.
 
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
@@ -13,9 +15,10 @@ import { E2EWorld } from "./world.ts";
 import { kubectl, probeJson, toolResultWith, waitForAttached, waitForReadySandbox } from "./kind.steps.ts";
 
 const RUNTIME_NODE = "/opt/jr2/bin/node";
-const BUSYBOX = "docker.io/library/busybox:1.37";
-const PYTHON = "docker.io/library/python:3.13-slim";
-const GIT = "docker.io/alpine/git:v2.49.1";
+const BUSYBOX = "public.ecr.aws/docker/library/busybox:1.37";
+const PYTHON = "public.ecr.aws/docker/library/python:3.13-slim";
+/** An official image with git (Debian's), as no small official image has it. */
+const GIT = "public.ecr.aws/docker/library/buildpack-deps:bookworm-scm";
 /** The Docker daemon's uid in the guest (ADR-0085, `packages/orchestrator/src/docker.ts`). */
 const DOCKERD_UID = 2375;
 /** How long one Docker call of the Agent may take: a pull of a registry through the Fence. */
@@ -33,6 +36,10 @@ async function bash(world: E2EWorld, command: string): Promise<void> {
 /** A shell line that runs `cmd`, keeps its output in `$log`, and sets `$<key>` to its exit code. */
 const step = (key: string, cmd: string): string => `${cmd} >>"$log" 2>&1; ${key}=$?`;
 
+/** The start of each probe: its log file, and `pull <image>`, which tries a pull three times, because
+ * ECR Public answers a burst of requests with no login with 429. Each failed try stays in the log. */
+const START = `log=$(mktemp); pull() { for i in 1 2 3; do docker pull "$1" && return 0; sleep 5; done; return 1; }`;
+
 /** The tail of the probe's log, as one JSON string, for a failure message. */
 const LOG_TAIL = `"$(tail -c 1500 "$log" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')"`;
 
@@ -43,19 +50,22 @@ Then(
     const name = (await waitForReadySandbox(this)).metadata.name;
     const cr = JSON.parse(await kubectl(this, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as {
       spec: { runtimeClassName?: string; sidecars?: Array<{ name: string }> };
-      status: { harness?: { uid?: number }; dockerd?: { restartCount?: number } };
+      status: { uids?: Array<{ container: string; uid?: number }>; dockerd?: { restartCount?: number } };
     };
     assert.equal(cr.spec.runtimeClassName, "kata-jr2", "a Sandbox with Docker access runs on jr2's RuntimeClass");
     assert.ok(
       cr.spec.sidecars?.some((c) => c.name === "dockerd"),
       "the pod has the container dockerd",
     );
+    const harness = cr.status.uids?.find((u) => u.container === "harness")?.uid;
+    assert.equal(typeof harness, "number", `the operator published the Harness's uid: ${JSON.stringify(cr.status)}`);
+    assert.notEqual(harness, DOCKERD_UID, "the Harness does not run as the daemon's uid");
+    // The kubelet reports the uid of each container on jr2's RuntimeClass; the daemon's container starts as root.
     assert.equal(
-      typeof cr.status.harness?.uid,
-      "number",
-      `the operator published the Harness's uid: ${JSON.stringify(cr.status)}`,
+      cr.status.uids?.find((u) => u.container === "dockerd")?.uid,
+      0,
+      `the operator published the daemon container's uid: ${JSON.stringify(cr.status.uids)}`,
     );
-    assert.notEqual(cr.status.harness!.uid, DOCKERD_UID, "the Harness does not run as the daemon's uid");
     assert.equal(
       cr.status.dockerd?.restartCount,
       0,
@@ -87,8 +97,8 @@ When(
     await bash(
       this,
       [
-        `log=$(mktemp); cd ${TREE}`,
-        step("pull", `docker pull ${BUSYBOX}`),
+        `${START}; cd ${TREE}`,
+        step("pull", `pull ${BUSYBOX}`),
         `nested=$(docker run --rm -v ${TREE}:/x ${BUSYBOX} sh -c 'echo nested > /x/from-docker.txt; cat /proc/self/uid_map | tr -s " " | head -1; uname -r' 2>>"$log")`,
         `run=$?`,
         `owner=$(stat -c '%u:%g' from-docker.txt 2>>"$log")`,
@@ -176,10 +186,10 @@ When(
       this,
       [
         // The folder of a bind mount must be one that the daemon's container has: a path in /work (ADR-0085).
-        `log=$(mktemp); ctx=/work/e2e-docker-build; mkdir -p "$ctx"`,
+        `${START}; ctx=/work/e2e-docker-build; mkdir -p "$ctx"`,
         `cat > "$ctx/Dockerfile" <<'JR2_DOCKERFILE'\n${dockerfile}\nJR2_DOCKERFILE`,
         `start=$(date +%s)`,
-        step("pull", `docker pull ${PYTHON}`),
+        step("pull", `pull ${PYTHON}`),
         `pulled=$(( $(date +%s) - start ))`,
         `size=$(docker image inspect --format '{{.Size}}' ${PYTHON} 2>>"$log")`,
         `start=$(date +%s)`,
@@ -242,8 +252,8 @@ When(
     await bash(
       this,
       [
-        `log=$(mktemp); cd ${TREE}`,
-        step("pull", `docker pull ${GIT}`),
+        `${START}; cd ${TREE}`,
+        step("pull", `pull ${GIT}`),
         `head=$(git rev-parse HEAD)`,
         `with=$(docker run --rm -v /work:/work -v /repos:/repos:ro -w ${TREE} --entrypoint git ${GIT} -c safe.directory='*' rev-parse HEAD 2>>"$log")`,
         `without=$(${git} log -1 --format=%H 2>&1 | tail -1)`,
@@ -284,8 +294,11 @@ Then(
     assert.ok(!warned(rootless), `the converge gave no such warning for "${rootless}"`);
     const from = out.indexOf(`warning: docker: workflow "${rootful}"`);
     console.error(`${this.namespace}: ${out.slice(from, out.indexOf("token protection.", from) + 17)}`);
-    assert.match(out, /act as each Agent of the Sandbox, with the Stand-in of the control token/);
-    assert.match(out, /reach the Harness's port 8080 on the pod's loopback, from a container with --network=host/);
+    assert.match(
+      out,
+      /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu and deliver its picks/,
+    );
+    assert.match(out, /change the Harness's record of the conversations of the Sandbox/);
   },
 );
 
@@ -317,8 +330,8 @@ When(
     await bash(
       this,
       [
-        `log=$(mktemp); cd ${TREE}`,
-        step("pull", `docker pull ${BUSYBOX}`),
+        `${START}; cd ${TREE}`,
+        step("pull", `pull ${BUSYBOX}`),
         `security=$(docker info --format '{{json .SecurityOptions}}' 2>>"$log")`,
         `nested=$(docker run --rm --memory=64m -v ${TREE}:/x ${BUSYBOX} sh -c 'echo nested > /x/from-root.txt; head -1 /proc/self/uid_map | tr -s " "; cat /sys/fs/cgroup/memory.max' 2>>"$log")`,
         `run=$?`,
@@ -362,6 +375,106 @@ Then(
     assert.equal(r.append, 0, `the Agent appended to root's file: ${seen}`);
     assert.equal(r.remove, 0, `the Agent removed root's file: ${seen}`);
     console.error(`${this.namespace}: docker: rootful: the container's file ${r.owner}, the Agent changed it`);
+  },
+);
+
+/** The daemon container's count of kernel kills before the scenario's container grows, by scenario. */
+const oomKillsBefore = new WeakMap<E2EWorld, number>();
+
+/** The memory of the guest that the daemon's container reads in its own cgroup (ADR-0085): its limit and its
+ * count of kernel kills. */
+async function daemonCgroup(world: E2EWorld, pod: string): Promise<{ max: string; oomKills: number }> {
+  const out = await kubectl(world, [
+    "exec",
+    pod,
+    "-c",
+    "dockerd",
+    "--",
+    "sh",
+    "-c",
+    "cat /sys/fs/cgroup/memory.max; grep '^oom_kill ' /sys/fs/cgroup/memory.events",
+  ]);
+  const [max, events] = out.trim().split("\n");
+  return { max: max ?? "", oomKills: Number(/^oom_kill (\d+)$/.exec(events ?? "")?.[1] ?? NaN) };
+}
+
+Then(
+  "the daemon's container of the run's Sandbox has a memory limit of {int} MiB in the pod and in the guest",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, mib: number): Promise<void> {
+    const name = (await waitForReadySandbox(this)).metadata.name;
+    const pod = JSON.parse(await kubectl(this, ["get", "pod", name, "-o", "json"])) as {
+      spec: { containers: Array<{ name: string; resources?: { limits?: { memory?: string } } }> };
+    };
+    const limit = (c: string) => pod.spec.containers.find((x) => x.name === c)?.resources?.limits?.memory;
+    assert.equal(limit("dockerd"), `${mib}Mi`, `the daemon's container has the share as its limit`);
+    // The Harness container gets the rest of the Size (2Gi, `features/docker-instance/jr2.config.ts`).
+    assert.equal(limit("harness"), `${2048 - mib}Mi`, `the Harness container has the rest of the Size`);
+    const cgroup = await daemonCgroup(this, name);
+    assert.equal(
+      cgroup.max,
+      String(mib * 1024 * 1024),
+      `the guest's kernel holds the limit: ${JSON.stringify(cgroup)}`,
+    );
+    oomKillsBefore.set(this, cgroup.oomKills);
+  },
+);
+
+When(
+  "the Agent's bash runs a container that grows past the daemon's memory limit",
+  { timeout: DOCKER_MS + 60_000 },
+  async function (this: E2EWorld): Promise<void> {
+    // `dd` holds one block of `bs` in memory, so a block of 900 MiB grows past a limit of 512 MiB.
+    await bash(
+      this,
+      [
+        `${START}; cd ${TREE}`,
+        step("pull", `pull ${BUSYBOX}`),
+        step("grow", `docker run --name grow ${BUSYBOX} dd if=/dev/zero of=/dev/null bs=900M count=1`),
+        `state=$(docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' grow 2>>"$log")`,
+        step("rm", "docker rm grow"),
+        step("info", "docker info --format '{{.ServerVersion}}'"),
+        `printf 'DOCKER-GROW {"pull":%s,"grow":%s,"state":"%s","info":%s,"log":%s}\\n' ` +
+          `"$pull" "$grow" "$state" "$info" ${LOG_TAIL}`,
+      ].join("\n"),
+    );
+  },
+);
+
+Then(
+  "the container was killed at the daemon's limit, and the daemon and the Harness live",
+  { timeout: DOCKER_MS },
+  async function (this: E2EWorld): Promise<void> {
+    const r = probeJson<{ pull: number; grow: number; state: string; info: number; log: string }>(
+      await toolResultWith(this, "DOCKER-GROW ", DOCKER_MS),
+      "DOCKER-GROW ",
+    );
+    const seen = JSON.stringify(r);
+    assert.equal(r.pull, 0, `docker pull through the Fence: ${seen}`);
+    // A kernel kill: SIGKILL, so `docker run` gives 128 + 9.
+    assert.equal(r.grow, 137, `the container that grew past the limit was killed: ${seen}`);
+    assert.equal(r.info, 0, `the daemon answers after the kill: ${seen}`);
+    const name = (await waitForReadySandbox(this)).metadata.name;
+    // The kill is the daemon container's: its cgroup counts it, so the kernel killed at that limit, not at the pod's.
+    const cgroup = await daemonCgroup(this, name);
+    const before = oomKillsBefore.get(this) ?? 0;
+    assert.ok(
+      cgroup.oomKills > before,
+      `the daemon container's cgroup counts a kernel kill (before ${before}, after ${cgroup.oomKills}): ${seen}`,
+    );
+    const cr = JSON.parse(await kubectl(this, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as {
+      status: { harness?: { restartCount?: number }; dockerd?: { restartCount?: number } };
+    };
+    assert.equal(
+      cr.status.dockerd?.restartCount,
+      0,
+      `the daemon's container did not restart: ${JSON.stringify(cr.status)}`,
+    );
+    assert.equal(cr.status.harness?.restartCount, 0, `the Harness did not restart: ${JSON.stringify(cr.status)}`);
+    console.error(
+      `${this.namespace}: docker: a container that grew past the daemon's share exited ${r.grow} ` +
+        `(exit code and OOMKilled: ${r.state}); the daemon container's cgroup counted ${cgroup.oomKills} kernel kill(s)`,
+    );
   },
 );
 

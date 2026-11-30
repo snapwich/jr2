@@ -5,10 +5,12 @@
 // scripted model per scenario and gives its name and key on env.
 //
 // The Egress list names each registry host that a scenario pulls from: a registry is a Tunneled
-// host (ADR-0085), and jr2 adds no entry for Docker. Docker Hub needs its blob host
-// `production.cloudfront.docker.com` beside `registry-1.docker.io` and `auth.docker.io`; Quay's
-// blobs come from `cdn0<n>.quay.io`. A name that is not on the list is refused inside a container
-// that Docker starts, as it is in the Agent's own programs.
+// host (ADR-0085), and jr2 adds no entry for Docker. The scenarios pull Docker's official images
+// from ECR Public (`public.ecr.aws`), whose blobs come from a CloudFront host (measured: a layer of
+// each of the three images redirected to `d5l0dvt14r5h8.cloudfront.net`). Not from Docker Hub: it counts
+// the pulls with no login of each address, and the release job's hosted runners share addresses.
+// `example.com` is the name on the list that a container resolves. A name that is not on the list
+// is refused inside a container that Docker starts, as it is in the Agent's own programs.
 
 import { defineConfig } from "@jr2/orchestrator";
 
@@ -18,17 +20,7 @@ export default defineConfig({
   // A Sandbox with Docker access needs more than the kind tier's 1Gi: the daemon and its images use
   // the Size of the Sandbox.
   sandbox: { resources: { limits: { memory: "2Gi", cpu: "1" } } },
-  egress: [
-    "registry-1.docker.io",
-    "auth.docker.io",
-    "production.cloudfront.docker.com",
-    "production.cloudflare.docker.com",
-    "quay.io",
-    "cdn01.quay.io",
-    "cdn02.quay.io",
-    "cdn03.quay.io",
-    "example.com",
-  ],
+  egress: ["public.ecr.aws", "d5l0dvt14r5h8.cloudfront.net", "example.com"],
   harness: {
     provider: {
       id: "fake",

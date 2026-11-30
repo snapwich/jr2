@@ -204,9 +204,17 @@ e2e-kind-require-kata:
 # line that names no scenario selects nothing. `--parallel 0` runs it in-process — cucumber's
 # parallel coordinator given zero scenarios starts no worker and waits forever, which is how the
 # v0.3.0 release job sat in this step until its timeout.
-e2e-kind-warm:
+#
+# `instance=docker` warms the Instance with Docker access (features/docker-instance) the same way, with
+# a scenario of the `kind-docker` profile: its converge builds the daemon's Kit image `jr2-dockerd` and
+# the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
+# release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
+# that the first `@docker` scenario does not build both inside its bound. A converge of the kind
+# instance later sweeps those images from the node, not from the host's docker, so the `@docker`
+# scenarios only load them again.
+e2e-kind-warm instance="kind":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as the daemon.s uid, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
 
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:

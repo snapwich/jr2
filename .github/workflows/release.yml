@@ -159,6 +159,18 @@ jobs:
       - name: Each Sandbox runs on Kata
         run: just e2e-kind-require-kata
 
+      # The first shard also runs the `@docker` scenarios (the recipe says why), which converge a second
+      # Instance: one of its scenarios first, serially, builds the daemon's Kit image and its Sandbox
+      # Image once, as the warm above does for the kind instance. The time of the first shard, measured on
+      # a 16-cpu host: this warm about 2 min with the images built; the six `@docker` scenarios 8.5 to 9
+      # min of scenario time; and its eighth of the tier, about 15 scenarios of about 1.5 min each, about
+      # 23 min. With the two warms and the cluster, about 40 min, so the 75-minute bound leaves about 35
+      # min for a slower runner and for the cold pulls of the base images of the daemon's image and of
+      # the Sandbox Image (about 760 MB unpacked).
+      - name: Warm the Instance with Docker access
+        if: matrix.shard == 1
+        run: just e2e-kind-warm docker
+
       # ONE worker, not the profile's four: a scenario's pods ask their node for about 1.7 cpu of
       # requests on Kata (the kit-sized control pods, ADR-0060, a 500m Sandbox and the 250m overhead
       # of its RuntimeClass, ADR-0085), the hosted runner allocates 4 and the system pods ask about
