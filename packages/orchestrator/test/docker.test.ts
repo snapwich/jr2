@@ -43,3 +43,21 @@ test("the start script of jr2-dockerd gives the daemon the uid and the subordina
   ]);
   assert.match(script, /echo "jr2d:x:\$uid:\$group:/, "the daemon's user has the uid of the script");
 });
+
+test("the start script of jr2-dockerd runs each daemon under docker-init, which reaps the line's timer (ADR-0085)", async () => {
+  const script = await readFile(SCRIPT, "utf8");
+  // The rootful daemon, and the rootless one through `su`: the line in su's command runs under the
+  // same docker-init.
+  const starts = script.split("\n").filter((line) => /^\s*exec docker-init -- /.test(line));
+  assert.deepEqual(
+    starts.map((line) => line.trim().split(" ")[3]),
+    ["dockerd-entrypoint.sh", "su"],
+    starts.join("\n"),
+  );
+  const bare = script.split("\n").filter((line) => /^\s*exec (?!docker-init )/.test(line));
+  assert.deepEqual(
+    bare.map((line) => line.trim().split(" ")[1]),
+    ["dockerd-entrypoint.sh"],
+    "only the command that su runs execs the daemon with no docker-init of its own",
+  );
+});

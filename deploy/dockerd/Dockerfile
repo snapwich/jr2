@@ -9,7 +9,8 @@
 #   it makes `/dev/net/tun`, adds the daemon's user (uid 2375, the pod's work group as its primary
 #   group, the subordinate uids 100000 to 165535), and then starts the rootless daemon as that user;
 #   for rootful Docker access it starts the daemon of the same image as root. Both listen on
-#   `tcp://127.0.0.1:2375` with no TLS.
+#   `tcp://127.0.0.1:2375` with no TLS, and each runs under the image's `docker-init`, which reaps
+#   the processes that the start leaves.
 #
 # A move of the pin checks that the daemon still starts: Docker 29 logs that a TCP listener with no
 # TLS becomes a refusal at the daemon's start in a future version.
