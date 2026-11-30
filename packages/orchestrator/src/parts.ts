@@ -678,7 +678,9 @@ export type CarriedParts = {
   /** Every Effect whose url, argv or secret is still Open (ADR-0054), in walk order — the same
    * refusal, by the same route; `parts` says which line binds it: one object for both of two. */
   openEffects: Array<OpenSlot & { parts: OpenEffectPart[] }>;
-  /** Every `workspace()` reached, with the Size it states, in walk order (ADR-0060). */
+  /** Every `workspace()` reached, at every route it is reached by, with the Size it states, in walk
+   * order (ADR-0060): one entry per pod, as {@link workspacePodsOf} lists them, and not deduped as
+   * the other lists are. */
   sizes: CarriedSize[];
   /** Whether any Machine reached, at any depth, composes a Sandbox — the data-plane switch. */
   composesSandbox: boolean;
@@ -786,7 +788,7 @@ function canonical(value: unknown): string {
 
 /**
  * Everything the given Machines carry, themselves and through the Machines they compose — deduped,
- * in walk order.
+ * in walk order. The Sizes are the one list by pod, not deduped: see {@link CarriedParts.sizes}.
  *
  * Two Machines in one instance may each carry a `coder`, and if their definitions differ BOTH are
  * reported: they are two Agents that share a slot key, which is exactly what ADR-0049 made legal
@@ -879,25 +881,12 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
     refuseSlotActiveTwice(machine);
     const parts = sandboxPartsOf(machine);
     const user = userSeatOf(parts.user);
-    const docker = dockerSeatOf(parts.docker);
     collectImage(parts.image);
     collectImage(user.image);
     collectImage(parts.effector?.image);
     if (composesSandbox(machine)) {
       sandboxed = true;
       collectRepos(path, parts.repos);
-      sizes.push({
-        path,
-        route,
-        ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
-        ...(user.resources !== undefined ? { user: user.resources } : {}),
-        ...(user.image !== undefined ? { userContainer: true as const } : {}),
-        ...(docker !== undefined ? { docker: docker.access } : {}),
-        ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
-        ...(parts.image !== undefined ? { image: parts.image } : {}),
-        ...(user.image !== undefined ? { userImage: user.image } : {}),
-        ...(parts.effector?.image !== undefined ? { effectorImage: parts.effector.image } : {}),
-      });
     }
     const body = wrapperBodyOf(machine);
     for (const { state, slot } of failingStatesOf(machine)) failures.push({ machine: machine.id, state, slot, path });
@@ -927,7 +916,48 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
     walkStates(machine.root, (inline, hop) => walk(inline, undefined, [...route, hop]));
   };
 
+  // The Sizes are one entry per pod, so per route, as `workspacePodsOf` lists the pods: a `workspace()`
+  // Machine under two slot keys is two pods, and each has its Size and its Docker access, which `jr2 up`
+  // checks and prints for each one (ADR-0060, ADR-0085). The walk above stops at a Machine that it
+  // reached before, so this one walks each route again, and stops only at a Machine on its own route
+  // (a recursive pool worker).
+  const sizeWalk = (
+    machine: AnyStateMachine,
+    path: OpenSlot["path"],
+    route: PlacementRoute,
+    on: Set<AnyStateMachine>,
+  ): void => {
+    if (on.has(machine)) return;
+    on.add(machine);
+    if (composesSandbox(machine)) {
+      const parts = sandboxPartsOf(machine);
+      const user = userSeatOf(parts.user);
+      const docker = dockerSeatOf(parts.docker);
+      sizes.push({
+        path,
+        route,
+        ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
+        ...(user.resources !== undefined ? { user: user.resources } : {}),
+        ...(user.image !== undefined ? { userContainer: true as const } : {}),
+        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
+        ...(parts.image !== undefined ? { image: parts.image } : {}),
+        ...(user.image !== undefined ? { userImage: user.image } : {}),
+        ...(parts.effector?.image !== undefined ? { effectorImage: parts.effector.image } : {}),
+      });
+    }
+    const body = wrapperBodyOf(machine);
+    for (const [name, logic] of Object.entries(machine.implementations.actors as Record<string, unknown>)) {
+      if (isAgent(logic) || isOpenBody(logic) || isEffect(logic) || lookReadOf(logic)) continue;
+      const child = asMachine(logic);
+      if (child) sizeWalk(child, slotPath(path, name, body), name === body ? route : [...route, name], on);
+    }
+    walkStates(machine.root, (inline, hop) => sizeWalk(inline, undefined, [...route, hop], on));
+    on.delete(machine);
+  };
+
   for (const machine of machines) walk(machine, [], []);
+  for (const machine of machines) sizeWalk(machine, [], [], new Set());
   const bound = (m: unknown): m is string => typeof m === "string";
   const models = new Set<string>(agents.map((a) => a.definition.model).filter(bound));
   for (const body of openBodies) for (const m of body.declaration.allows.models) models.add(m);

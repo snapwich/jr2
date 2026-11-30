@@ -574,6 +574,34 @@ test("the walk reports every workspace()'s Size and User Container split, locate
   assert.equal(partsOf([carrier("plain", "coder", "p/m")]).sizes.length, 0, "no workspace(), no Size");
 });
 
+test("one workspace() Machine under two Actor slots is two pods: the walk reports its Size and its Docker access at each route (ADR-0060, ADR-0085)", () => {
+  const ws = workspace(carrier("inner", "coder", "p/m"), {
+    repos: { app: "https://example.test/app.git" },
+    docker: "rootful",
+  });
+  const top = setup({ actors: { first: ws, second: ws } }).createMachine({
+    id: "top",
+    initial: "a",
+    states: { a: { invoke: { src: "first" }, on: { next: "b" } }, b: { invoke: { src: "second" } } },
+  });
+  const parts = partsOf([top]);
+  assert.deepEqual(
+    parts.sizes.map((s) => [s.path, s.route, s.docker]),
+    [
+      [["first"], ["first"], "rootful"],
+      [["second"], ["second"], "rootful"],
+    ],
+  );
+  // The same pods as the placement walk lists.
+  assert.deepEqual(
+    workspacePodsOf(top).map((p) => p.route),
+    parts.sizes.map((s) => s.route),
+  );
+  // The parts that the Machine carries are still one: its Agent, and its Repo.
+  assert.equal(parts.agents.length, 1);
+  assert.equal(parts.repos.length, 1);
+});
+
 // --- the Effects (ADR-0067) ---------------------------------------------------------------------
 
 test("an Effect slot is carried as plain data: its kind, where it runs, its argv, its timeout", () => {
