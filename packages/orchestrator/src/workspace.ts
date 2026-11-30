@@ -710,7 +710,7 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // The widening ADR-0005 foresaw: `{ image, resources }` states the seat's split of the Size
   // (ADR-0060). There is no default, because the seat's whole identity is "what jr2 does not own"
   // and jr2 has nothing to put there. Env and ports are deliberately not forwarded.
-  /** The User Container: a third container in the Sandbox, for a service that must run beside the
+  /** The User Container: a container of its own in the Sandbox, for a service that must run beside the
    * Agent, such as an sshd. Its image, in the same two forms as `image`, or `{ image, resources }`
    * to give it a part of the Size. It runs its own entrypoint, with `/work` mounted. jr2 adds
    * nothing to it. Default: none. Without `resources`, it has no limit of its own and shares the
