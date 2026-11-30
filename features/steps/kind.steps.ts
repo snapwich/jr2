@@ -3793,12 +3793,13 @@ Then(
 // --- the Sandbox Effector (ADR-0067, ADR-0068) ----------------------------------------------------
 
 /** The run's Sandbox pod has an `effector` container, and the Harness container mounts none of its
- * volumes — read off the pod the operator made from the CR the provision wrote. */
+ * volumes — read off the pod that agent-sandbox made from the template the provision wrote. */
 Then("the run's Sandbox pod has a Sandbox Effector beside the Agent", async function (this: E2EWorld): Promise<void> {
   let podName: string | undefined;
   for (let i = 0; i < 120 && podName === undefined; i++) {
     const ready = (await sandboxesFor(this)).find((sb) => sandboxPhase(sb) === "Ready");
-    podName = (ready?.status as { podRef?: { name?: string } } | undefined)?.podRef?.name;
+    // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
+    podName = ready?.metadata.name;
     if (podName === undefined) await sleep(500);
   }
   assert.ok(podName, "the run's Sandbox never reported its pod");
@@ -4079,7 +4080,8 @@ export async function sandboxPodOf(world: E2EWorld): Promise<string> {
   let podName: string | undefined;
   for (let i = 0; i < 240 && podName === undefined; i++) {
     const ready = (await sandboxesFor(world)).find((sb) => sandboxPhase(sb) === "Ready");
-    podName = (ready?.status as { podRef?: { name?: string } } | undefined)?.podRef?.name;
+    // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
+    podName = ready?.metadata.name;
     if (podName === undefined) await sleep(500);
   }
   assert.ok(podName, "the run's Sandbox never reported its pod");
