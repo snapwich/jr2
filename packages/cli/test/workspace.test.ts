@@ -356,6 +356,20 @@ test("jr2 workspace forward --stdio carries one connection on stdin and stdout t
   assert.match(failed.err(), /the forward to 0b6c2f1e\/ws:22 failed: Error from server \(NotFound\)/);
 });
 
+/** `promise`, or a failure that names `what` when it does not settle in `ms`: a wait that cannot
+ * hang the file. */
+async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what}: not in ${ms / 1000} s`)), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 test("jr2 workspace forward closes a local connection when its relay ends, also when the client keeps its half open", async () => {
   const kube = new FakeKube();
   const { io, out } = mkIo(kube);
@@ -363,27 +377,43 @@ test("jr2 workspace forward closes a local connection when its relay ends, also 
   const done = workspace(["forward", "ws-live", "8080", "-n", "inst"], io, {
     onSignals: (close) => ((end = close), () => {}),
   });
-  await until("forward printed its address", () => /^127\.0\.0\.1:\d+\n$/.test(out()));
-  const [host, port] = out().trim().split(":");
-  // A client that never ends its half: it does not answer the relay's end with one of its own.
-  for (const [i, code] of [0, 1].entries()) {
-    const socket = connect({ host: host!, port: Number(port), allowHalfOpen: true });
-    socket.on("error", () => {});
-    await new Promise<void>((resolve) => socket.once("connect", resolve));
-    await until("a relay", () => kube.relays.length === i + 1);
-    const ended = new Promise<void>((r) => socket.once("end", () => r()));
-    const closed = new Promise<boolean>((r) => socket.once("close", () => r(true)));
-    kube.relays[i]!.end(code, code ? "effector relay: dial tcp 127.0.0.1:8080: connect: connection refused" : "");
-    await ended;
-    // Nothing can carry a write now: the local end is closed, so the client gets a reset.
-    const writes = setInterval(() => socket.write("late"), 20);
-    const result = await Promise.race([closed, sleep(2000).then(() => false)]);
-    clearInterval(writes);
-    socket.destroy();
-    assert.equal(result, true, `relay ended ${code}: the local connection closed`);
+  const clients: Socket[] = [];
+  try {
+    await until("forward printed its address", () => /^127\.0\.0\.1:\d+\n$/.test(out()));
+    const [host, port] = out().trim().split(":");
+    // A client that never ends its half: it does not answer the relay's end with one of its own.
+    for (const [i, code] of [0, 1].entries()) {
+      const socket = connect({ host: host!, port: Number(port), allowHalfOpen: true });
+      clients.push(socket);
+      socket.on("error", () => {});
+      await within(
+        new Promise<void>((resolve) => socket.once("connect", resolve)),
+        3000,
+        `relay ended ${code}: the client connects`,
+      );
+      await until("a relay", () => kube.relays.length === i + 1);
+      const ended = new Promise<void>((r) => socket.once("end", () => r()));
+      const closed = new Promise<void>((r) => socket.once("close", () => r()));
+      kube.relays[i]!.end(code, code ? "effector relay: dial tcp 127.0.0.1:8080: connect: connection refused" : "");
+      await within(ended, 3000, `relay ended ${code}: the client gets the end of the local connection`);
+      // Nothing can carry a write now: the local end is closed, so the client gets a reset.
+      const writes = setInterval(() => socket.write("late"), 20);
+      try {
+        await within(
+          closed,
+          3000,
+          `relay ended ${code}: the local connection closes while the client keeps its half open`,
+        );
+      } finally {
+        clearInterval(writes);
+      }
+    }
+  } finally {
+    // The forward ends also when an assertion failed, so the file does not hang on its port.
+    for (const socket of clients) socket.destroy();
+    end();
   }
-  end();
-  assert.equal(await done, 0);
+  assert.equal(await within(done, 3000, "the forward ends"), 0);
 });
 
 test("jr2 workspace forward --stdio ends its relay when stdout fails, as when ssh closed it, and does not crash", async () => {
@@ -394,11 +424,20 @@ test("jr2 workspace forward --stdio ends its relay when stdout fails, as when ss
     pipe: { stdin: new PassThrough(), stdout },
     onSignals: () => () => {},
   });
-  await until("a relay", () => kube.relays.length === 1);
-  stdout.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
-  assert.equal(await done, 0, "the reader of the connection went: its end, not a failure");
-  assert.equal(kube.relays[0]!.closed, true, "the relay was ended");
-  assert.doesNotMatch(err(), /failed/);
+  try {
+    await until("a relay", () => kube.relays.length === 1);
+    stdout.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    assert.equal(
+      await within(done, 3000, "the forward ends when stdout fails"),
+      0,
+      "the reader of the connection went: its end, not a failure",
+    );
+    assert.equal(kube.relays[0]!.closed, true, "the relay was ended");
+    assert.doesNotMatch(err(), /failed/);
+  } finally {
+    // The relay ends also when an assertion failed, so the forward does not stay pending.
+    for (const relay of kube.relays) relay.end(143);
+  }
 });
 
 /** A fake `kubectl` on PATH for the real binary: it lists one CR, and each exec writes its pid and
