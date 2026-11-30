@@ -61,7 +61,11 @@ test("while an object of the old kind is left, the CRD stays, and the line names
     /^warning: 2 Sandboxes of jr2's kind of before agent-sandbox are left \(team-a\/sb-1, team-b\/sb-2\)/,
   );
   assert.match(c.lines[0]!, /kubectl delete sandboxes\.core\.jr2\.dev -n <namespace> <name>/);
-  assert.match(c.lines[0]!, /the next converge removes the CRD$/);
+  assert.match(
+    c.lines[0]!,
+    /keeps the CRD sandboxes\.core\.jr2\.dev and its ClusterRoles jr2-sandbox-admin-role, jr2-sandbox-editor-role, jr2-sandbox-viewer-role:/,
+  );
+  assert.match(c.lines[0]!, /the next converge removes the CRD and the ClusterRoles$/);
 });
 
 test("more than ten objects left: the line names ten and counts the rest", async () => {

@@ -103,7 +103,9 @@ export async function down(args: string[], io: Io): Promise<number> {
       `${KATA_DIRECT_VOLUMES} with ${KATA_DIRECT_VOLUME_FOLDERS}, and the loaded modules ` +
       "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission " +
       "policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 " +
-      "installed, with its CRD unless the cluster has a Sandbox of another owner (then the CRD stays, with a warning)"
+      "installed, with its CRD unless the cluster has a Sandbox of another owner (then the CRD stays, with a warning); " +
+      "and jr2's Sandbox CRD of before agent-sandbox, sandboxes.core.jr2.dev, with its three ClusterRoles, when no " +
+      "object of it is left (else they stay, with a warning)"
     : "";
   const ok =
     values.yes === true ||

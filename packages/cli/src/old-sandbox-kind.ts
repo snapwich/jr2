@@ -50,10 +50,11 @@ export async function removeOldSandboxKind(
     opts.log(
       `warning: ${names.length} Sandbox${names.length === 1 ? "" : "es"} of jr2's kind of before agent-sandbox ` +
         `${names.length === 1 ? "is" : "are"} left (${names.slice(0, NAMED).join(", ")}` +
-        `${names.length > NAMED ? `, and ${names.length - NAMED} more` : ""}), so jr2 keeps the CRD ${OLD_SANDBOX_CRD}: ` +
-        "its removal deletes each of them at once with its pod. No controller ends them now. Delete each one when " +
+        `${names.length > NAMED ? `, and ${names.length - NAMED} more` : ""}), so jr2 keeps the CRD ${OLD_SANDBOX_CRD} and its ` +
+        `ClusterRoles ${OLD_SANDBOX_ROLES.join(", ")}: the CRD's removal deletes each such Sandbox at once with its pod. ` +
+        "No controller ends them now. Delete each one when " +
         `its work is no longer needed (\`kubectl delete ${OLD_SANDBOX_CRD} -n <namespace> <name>\`; its pod goes ` +
-        "with it), and the next converge removes the CRD",
+        "with it), and the next converge removes the CRD and the ClusterRoles",
     );
     return;
   }
