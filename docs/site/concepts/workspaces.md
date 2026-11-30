@@ -60,6 +60,8 @@ Only a per-run [Repo Slot](../reference/glossary.md#repo-slot) reads the run inp
 - `egress` is the [Egress list](../reference/glossary.md#egress-list) of the Sandbox: the names that it can reach. It
   replaces the default of the Instance (see [The network of a Sandbox](#the-network-of-a-sandbox)).
 - `workGroup` is the group id that owns the files in `/work`. The default is 2000.
+- `docker` gives the Sandbox [Docker access](../reference/glossary.md#docker-access): `"none"`, the default,
+  `"rootless"` or `"rootful"` (see [Docker access](#docker-access)).
 
 The body gets the run input, plus `workspace`: the handles of the Workspace (see
 [`WorkspaceHandles`](../reference/authoring-surface/type-workspacehandles.md)). `workspace.repos` gives the folder of
@@ -398,9 +400,8 @@ with Docker access.
 
 ### Docker access
 
-[Docker access](../reference/glossary.md#docker-access) gives the Sandbox a Docker daemon of its own. A Workspace needs
-it when its programs build images or run containers, for example a database for the tests. The `docker` option of
-`workspace()` sets it:
+Docker access gives the Sandbox a Docker daemon of its own. A Workspace needs it when its programs build images or run
+containers, for example a database for the tests. The `docker` option of `workspace()` sets it:
 
 - `"none"`, the default: the Sandbox has no Docker daemon.
 - `"rootless"`: the daemon runs as a user with no privilege in the kernel of the Sandbox. A container that it starts
