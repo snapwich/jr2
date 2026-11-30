@@ -253,8 +253,10 @@ ssh <sandbox>.jr2
 ```
 
 With `-n`, `jr2 workspace forward` needs no Instance folder, so `ssh` can run it from each folder. The sshd and its keys
-are yours: jr2 gives the User Container no key. With `ssh -A`, your `ssh-agent` goes only to the User Container, and the
-Agent runs nothing there.
+are yours: jr2 gives the User Container no key. With `ssh -A`, your `ssh-agent` goes only to the User Container. The
+Agent runs nothing there, except in a Sandbox with rootful Docker access: there, Workspace code can reach the files and
+processes of the User Container, and thus use your `ssh-agent`. See
+[Rootful Docker](give-a-workspace-docker-access.md#rootful-docker).
 
 ## Rules
 

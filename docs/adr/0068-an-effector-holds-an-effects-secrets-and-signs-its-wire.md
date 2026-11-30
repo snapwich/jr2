@@ -521,10 +521,10 @@ only asks. Its Role reads no Secret either: it may create and patch one, never g
 - **What a credentialed command's child can still do.** It reads the secret the command names — the author put it there,
   and a file the Agent wrote that the argv runs reads it too — and it reaches each host that its Sandbox's Egress list
   permits (ADR-0084), so the claim is the three of ADR-0067: the Agent never reads or spends the secret from its own
-  container, the tool sees a pinned commit and not the live Worktree, and the output is scrubbed. It shares the
-  Effector's uid, so it can signal the Effector (a fault of its own run, not a leak) and connect to its port, where
-  nothing without the key is accepted. It cannot outlive its Effect (rule 1), share a temporary tree with another child
-  (rule 3), or be alive beside a `gpg-agent` (rule 2).
+  container (except in a Sandbox with rootful Docker access, above), the tool sees a pinned commit and not the live
+  Worktree, and the output is scrubbed. It shares the Effector's uid, so it can signal the Effector (a fault of its own
+  run, not a leak) and connect to its port, where nothing without the key is accepted. It cannot outlive its Effect
+  (rule 1), share a temporary tree with another child (rule 3), or be alive beside a `gpg-agent` (rule 2).
 - **A long GPG push delays a concurrent credentialed command** by its duration, against that command's timeout, and the
   reverse. Rejected: refusing a credentialed command beside a GPG-signing push at `jr2 up` — the hole is open only while
   a GPG push signs, so the rule is that the two never overlap; and a second container per credentialed placement — its

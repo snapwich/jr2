@@ -287,15 +287,17 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   Sandbox, Workspace code can act as each Agent of the Sandbox, because it can read the control Stand-in; it can spend
   each Stand-in of the Sandbox at the host that its secret is bound to; it can change the Harness's record of the
   conversations; and it can read each file of the Sandbox Effector, its key, its Effect secrets and the push and signing
-  keys ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). `--network=host` is the pod's
-  network namespace, so a container reaches each loopback listener of the pod, the Harness's port among them (measured).
-  What still holds: the real value of each Held secret and of each Sandbox token stays in the Custodian, outside the
-  Sandbox ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); no Workspace code acts for
-  an Agent of another Sandbox; the Orchestrator judges each pick against its Turn's Allowed picks; a Gate stays with its
-  Caller; the guest's kernel boundary holds the node; and the Fence holds the network. At each converge, `jr2 up` prints
-  a warning for each Workspace with rootful Docker access, from the placements of the Held secrets and Effect secrets
-  that the converge reads: that the token protection is off there, and what its Workspace code can do there. It can act
-  as each Agent of the Sandbox with the Stand-in of the control token; spend the Stand-in of each Held secret of the
+  keys ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)); and it can reach the files and
+  processes of the User Container, so a session's credentials there, a forwarded ssh agent among them, which jr2 never
+  sees ([ADR-0005](0005-sandbox-pod-composition.md)). `--network=host` is the pod's network namespace, so a container
+  reaches each loopback listener of the pod, the Harness's port among them (measured). What still holds: the real value
+  of each Held secret and of each Sandbox token stays in the Custodian, outside the Sandbox
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); no Workspace code acts for an Agent
+  of another Sandbox; the Orchestrator judges each pick against its Turn's Allowed picks; a Gate stays with its Caller;
+  the guest's kernel boundary holds the node; and the Fence holds the network. At each converge, `jr2 up` prints a
+  warning for each Workspace with rootful Docker access, from the placements of the Held secrets and Effect secrets that
+  the converge reads: that the token protection is off there, and what its Workspace code can do there. It can act as
+  each Agent of the Sandbox with the Stand-in of the control token; spend the Stand-in of each Held secret of the
   Sandbox, which the warning names; and reach the Harness's port on the pod's loopback. When the Workspace has a Sandbox
   Effector, the warning also names each Effect secret whose Stand-in it holds, each Effect secret that it holds as a
   value, its key, the `git.credentials` entry of each push, and, for a signed push, that the code can sign with that

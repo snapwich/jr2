@@ -486,11 +486,12 @@ and it replaces the Adapter.
 - **Signing credentials cannot be held.** A SigV4 or ADC credential signs the request with the secret, and a Stand-in
   cannot be swapped into a signature. `jr2 up` warns. The fix is the Effector
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)): a signing credential is a real value
-  there, in a container the Agent executes nothing in. The credentialed `command`
-  ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)) runs the signing tool
-  there (`terraform`, `aws`, `gcloud`), its child confined with Landlock from the Effector's key and every secret it
-  does not name. `ANTHROPIC_OAUTH_TOKEN` is held like a key, but pi sends a Stand-in as `x-api-key`, which an OAuth
-  token cannot ride; hold it as `ANTHROPIC_AUTH_TOKEN` (`Authorization: Bearer`) instead.
+  there, in a container the Agent executes nothing in (except a Sandbox Effector in a Sandbox with rootful Docker
+  access, [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The
+  credentialed `command` ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md))
+  runs the signing tool there (`terraform`, `aws`, `gcloud`), its child confined with Landlock from the Effector's key
+  and every secret it does not name. `ANTHROPIC_OAUTH_TOKEN` is held like a key, but pi sends a Stand-in as `x-api-key`,
+  which an OAuth token cannot ride; hold it as `ANTHROPIC_AUTH_TOKEN` (`Authorization: Bearer`) instead.
 - **A Sandbox's Intercepted hosts are fixed at its provision.** Its CA's key is gone before the pod starts, so no leaf
   can be added while the Sandbox lives. A new Intercepted host applies to the next Sandbox. A Tunneled host can be added
   while the Sandbox lives (ADR-0084).

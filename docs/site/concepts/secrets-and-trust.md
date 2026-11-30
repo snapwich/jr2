@@ -9,9 +9,10 @@ the containers in which an [Agent](../reference/glossary.md#agent) executes code
 uses through the [Custodian](../reference/glossary.md#custodian), and the Harness container holds only its
 [Stand-in](../reference/glossary.md#stand-in). An [Effect secret](../reference/glossary.md#effect-secret) is a
 credential that an [Effect](../reference/glossary.md#effect) uses. An [Effector](../reference/glossary.md#effector) or
-the Custodian holds its value, and the Agent executes nothing in either of them. jr2 also makes its own tokens, for each
-caller of the [Orchestrator](../reference/glossary.md#orchestrator) and of each Harness. Without a token, a caller can
-see each [Machine](../reference/glossary.md#machine) and where each live run is in it, but it cannot control a run.
+the Custodian holds its value, and the Agent executes nothing in either of them, except in the Sandbox Effector of a
+Sandbox with rootful Docker access (see [Docker access](#docker-access)). jr2 also makes its own tokens, for each caller
+of the [Orchestrator](../reference/glossary.md#orchestrator) and of each Harness. Without a token, a caller can see each
+[Machine](../reference/glossary.md#machine) and where each live run is in it, but it cannot control a run.
 
 ## Why it exists
 
@@ -23,9 +24,9 @@ Agent.
 
 jr2 does not try to hide the API from the Agent. Instead, it keeps the credentials out of the Agent's reach. The
 Instance token enters no Harness pod. Each credential of the `secrets` list, and the key of `harness.provider.apiKey`,
-goes to a place in which the Agent executes nothing. [Architecture](architecture.md) tells where those places are. The
-Harness itself holds one secret value, and [Confined programs](#confined-programs) tells how jr2 keeps it from the
-Agent's code.
+goes to a place in which the Agent executes nothing (with rootful Docker access, a Sandbox Effector is not such a place:
+see [Docker access](#docker-access)). [Architecture](architecture.md) tells where those places are. The Harness itself
+holds one secret value, and [Confined programs](#confined-programs) tells how jr2 keeps it from the Agent's code.
 
 ## One list, and the name decides
 
@@ -228,7 +229,9 @@ token. What else the code can do depends on the value:
   and change each file of the pod's other containers. Thus the token protection is off: Workspace code can act as each
   Agent of the Sandbox, spend each Stand-in of the Sandbox at the host that its secret is bound to, change the
   conversations that the Harness keeps, and read the key, the Effect secrets, the push credentials and the signing keys
-  of the Sandbox Effector. `jr2 up` warns at each converge, and names each of them.
+  of the Sandbox Effector. `jr2 up` warns at each converge, and names each of them. Workspace code can also reach the
+  files and processes of the [User Container](../reference/glossary.md#user-container), and thus the credentials of a
+  session there, such as a forwarded ssh agent. jr2 does not see these, and the warning does not name them.
 
 These hold in each case: the value of each Held secret and of each token of the Sandbox stays in the Custodian, outside
 the Sandbox. Workspace code cannot act for an Agent of a different Sandbox. The Orchestrator checks each pick against
@@ -244,8 +247,10 @@ Effects name. A Sandbox Effector holds a Stand-in for each Effect secret that go
 credential, a header value, and the token of a push over `https://`. The Custodian puts the value in place of the
 Stand-in, as it does for a Held secret. A Sandbox Effector holds the value itself for a signing key, the ssh key of a
 push, a secret in the path of a url, and each secret of a `command`. The Effector puts each value that it holds into the
-call, or into the environment of a `command`. The Agent executes nothing in the Effector, and the Orchestrator never
-holds the value. [Effects](effects.md) tells which Effects run in which Effector.
+call, or into the environment of a `command`. The Agent executes nothing in the Effector, except in a Sandbox with
+rootful Docker access, where Workspace code can read each value that the Sandbox Effector holds (see
+[Docker access](#docker-access)). The Orchestrator never holds the value. [Effects](effects.md) tells which Effects run
+in which Effector.
 
 The Custodian swaps a Stand-in in three forms: the Stand-in alone, one scheme and the Stand-in (`Bearer <Stand-in>`),
 and the password of a Basic credential. `jr2 up` refuses a header that holds an Effect secret in another form, such as a

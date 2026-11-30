@@ -30,8 +30,9 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
 - The only network of a Sandbox is its [Fence](../reference/glossary.md#fence). All that the Sandbox sends arrives at
   the Custodian, which is outside every Sandbox. The Instance Harness is behind a Fence too. The Custodian carries only
   what the [Egress list](../reference/glossary.md#egress-list) permits.
-- The credentials are in places in which the Agent executes nothing: the Custodian, the Effector and the Repo cache.
-  [Secrets and trust](secrets-and-trust.md) tells how.
+- The credentials are in places in which the Agent executes nothing: the Custodian, the Effector and the Repo cache. The
+  exception is the Sandbox Effector of a Sandbox with rootful Docker access
+  ([Secrets and trust](secrets-and-trust.md#docker-access)). [Secrets and trust](secrets-and-trust.md) tells how.
 - The Harness holds one secret value, with which it sends the picks. Each program that it starts runs confined with
   Landlock, so the code of an Agent cannot read that value. A Sandbox with rootful
   [Docker access](../reference/glossary.md#docker-access) is the exception
@@ -196,8 +197,9 @@ holds a credential.
 
 The Effector runs each `http`, `mcp` and `push` Effect, each `command` that names an Effect secret, and each `dispatch`
 that names a target. Thus a credential that an Effect uses stays out of the Harness container. The Effector is jr2's own
-program, and it runs in a container in which the Agent executes nothing. [Effects](effects.md) tells which Effect runs
-where. It has two placements:
+program, and it runs in a container in which the Agent executes nothing, except in a Sandbox with rootful Docker access
+([Secrets and trust](secrets-and-trust.md#docker-access)). [Effects](effects.md) tells which Effect runs where. It has
+two placements:
 
 - **The Sandbox Effector** is a container in a Sandbox pod, named `effector`. It mounts `/work` read-only. It runs a
   `push`, an `http` Effect whose body is a Worktree file, and a `command` that names an Effect secret. Its image is the
@@ -294,8 +296,9 @@ large files with the push credential, by the same rules
 - A Harness accepts a call only from the Orchestrator, with the bearer of its own pod. Only its health check needs no
   bearer.
 - The Agent executes code only in the Harness container, and in the containers of the Docker daemon of a Workspace with
-  Docker access. It executes nothing in the Custodian or in the Instance Effector, and nothing in the Sandbox Effector
-  except with rootful Docker access ([Secrets and trust](secrets-and-trust.md#docker-access)).
+  Docker access. With rootful Docker access, it can also execute in each other container of the Sandbox pod: the User
+  Container and the Sandbox Effector ([Secrets and trust](secrets-and-trust.md#docker-access)). It never executes in the
+  Custodian or in the Instance Effector.
 - A Sandbox reaches only the Custodian. It reaches no other Sandbox, no node, no pod and no Service of the cluster.
 - In the Harness container, each program that the Harness starts runs confined. It cannot read what the Harness holds.
   With rootful Docker access, a container that it starts can.
