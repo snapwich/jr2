@@ -75,20 +75,33 @@ def main() -> None:
 
     text = json.dumps({"install": install, "cleanup": cleanup})
     # An image is in a container's `image`, or in the YAML text of the node Jobs' template (a ConfigMap's value).
-    refs = sorted(set(m for pair in re.findall(r'image:\s*([^\s"\\]+)|"image":\s*"([^"]+)"', text) for m in pair if m))
-    pinned = []
+    image = re.compile(r'image:\s*([^\s"\\]+)|"image":\s*"([^"]+)"')
+    refs = sorted(set(m for pair in image.findall(text) for m in pair if m))
+    pinned, pin_of = [], {}
     for ref in refs:
         repo, tag = ref.rsplit(":", 1)
         digest = kept.get((repo, tag)) or digest_of(ref)
         pinned.append({"repo": repo, "tag": tag, "digest": digest})
-        text = text.replace(ref, f"{repo}:{tag}@{digest}")
+        pin_of[ref] = f"{repo}:{tag}@{digest}"
+
+    # Pin each ref where the pattern found it, in one pass: a text replace of one ref would also change a longer ref
+    # that starts with it (`x:1` in `x:1.2`).
+    def pin(m: re.Match[str]) -> str:
+        g = 1 if m.group(1) else 2
+        start, end = m.start(g) - m.start(), m.end(g) - m.start()
+        return m.group()[:start] + pin_of[m.group(g)] + m.group()[end:]
+
+    text = image.sub(pin, text)
     if NODES not in text:
         sys.exit(f"render: the node list placeholder {NODES} is not in the render")
 
     phases = json.loads(text)
     version = f"{CHART_VERSION}-{hashlib.sha256(json.dumps(phases['install'], sort_keys=True).encode()).hexdigest()[:12]}"
     for d in phases["install"] + phases["cleanup"]:
-        d["metadata"].setdefault("annotations", {})[ANNOTATION] = version
+        # `annotations: null` in a template reads as None, which setdefault keeps.
+        if d["metadata"].get("annotations") is None:
+            d["metadata"]["annotations"] = {}
+        d["metadata"]["annotations"][ANNOTATION] = version
         # Helm's hook annotations mean nothing to kubectl; they go, so that nothing reads the objects as Helm's.
         for key in [k for k in d["metadata"]["annotations"] if k.startswith("helm.sh/")]:
             del d["metadata"]["annotations"][key]

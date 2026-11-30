@@ -34,6 +34,8 @@ def digest_of(ref: str) -> str:
 
 
 def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit("usage: render.py <version> < sandbox.yaml")
     version = sys.argv[1]
     docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
     kinds = sorted(d["kind"] for d in docs)
@@ -44,7 +46,11 @@ def main() -> None:
         sys.exit(f"render: the manifest has {kinds}, not the core objects {want}")
     image = None
     for d in docs:
-        d.setdefault("metadata", {}).setdefault("annotations", {})[ANNOTATION] = version
+        meta = d.setdefault("metadata", {})
+        # `annotations: null` reads as None, which setdefault keeps.
+        if meta.get("annotations") is None:
+            meta["annotations"] = {}
+        meta["annotations"][ANNOTATION] = version
         if d["kind"] == "Deployment":
             [c] = d["spec"]["template"]["spec"]["containers"]
             repo, tag = c["image"].rsplit(":", 1)

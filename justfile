@@ -232,7 +232,8 @@ kata-manifest refresh="":
 
 # render the agent-sandbox manifest shipped inside the npm package from the core manifest of its pinned release (ADR-0001, ADR-0019; check in the result)
 agent-sandbox-manifest version="v1.0.12":
-    curl -fsSL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/{{ version }}/sandbox.yaml | python3 -I deploy/agent-sandbox/render.py {{ version }} > packages/cli/manifests/agent-sandbox/agent-sandbox.json
+    curl -fsSL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/{{ version }}/sandbox.yaml | python3 -I deploy/agent-sandbox/render.py {{ version }} > packages/cli/manifests/agent-sandbox/agent-sandbox.json.new
+    mv packages/cli/manifests/agent-sandbox/agent-sandbox.json.new packages/cli/manifests/agent-sandbox/agent-sandbox.json
 
 # write the Orchestrator's MODEL_KEYS from pi-ai's data at the pin (ADR-0059; run at each pi bump, check in the result)
 model-keys:
