@@ -142,7 +142,7 @@ loudly narrated, safe to re-run:
   node with no rule table is a refusal too. ADR-0084 states what it checks and what it cannot see. `jr2 down --all`
   removes the rule table and the bridge `jr2fence0` from each node, the DaemonSet, the policies with their bindings, and
   a Multus that jr2 installed, with its definition, unless the cluster has a NetworkAttachmentDefinition of another
-  owner; the plugin files and the kernel module `8021q` stay.
+  owner; the plugin files, the files of Multus on each node and the kernel module `8021q` stay.
 - **The kernel boundary**: at each converge of an Instance whose Machines have a Workspace, `up` finds the Instance's
   Isolation case and prints it: a Sandbox runs on a kernel of its own, in a Kata Containers VM, where a Sandbox node has
   KVM, and on the node's kernel where no Sandbox node has it

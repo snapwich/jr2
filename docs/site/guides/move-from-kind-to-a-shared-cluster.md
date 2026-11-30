@@ -118,15 +118,16 @@ answers it). The list says that the DaemonSet runs as root on the network of the
 writes into `/opt/cni/bin` and loads the rule table with `NET_ADMIN`. It says that the policies are cluster-wide
 objects, and what they refuse. For Multus, it says that the manifest has a cluster-wide CustomResourceDefinition and
 ClusterRole, and a privileged DaemonSet that writes the first CNI configuration of each node, so that the cluster makes
-each new pod through Multus. Then a converge that finds each part asks nothing. A later `jr2 up` of a newer Kit changes
-the DaemonSet and the policies to its version, and does not ask. It asks before it changes Multus.
+each new pod through Multus. It also names the files that Multus writes on each node. Then a converge that finds each
+part asks nothing. A later `jr2 up` of a newer Kit changes the DaemonSet and the policies to its version, and does not
+ask. It asks before it changes Multus.
 
 `jr2 down --all` removes the rule table and the bridge `jr2fence0` from each node, then the DaemonSet, the policies with
 their bindings, and the Multus that jr2 installed, with its CustomResourceDefinition. That definition goes with each
 NetworkAttachmentDefinition of the cluster. So when the cluster has a NetworkAttachmentDefinition that is not jr2's,
 `jr2 down --all` keeps jr2's Multus and the definition, names them, and gives the commands that remove them. The plugin
-files and the kernel module `8021q` stay on the nodes. A bridge that a pod is still on stays too, and `jr2 down --all`
-names its node.
+files, the files of jr2's Multus on each node and the kernel module `8021q` stay on the nodes. Those in `/run` stay
+until the node restarts. A bridge that a pod is still on stays too, and `jr2 down --all` names its node.
 
 `jr2 up` does not install when that is not safe. Before it applies anything, it refuses Cilium with
 `cni-exclusive: "true"`, in the ConfigMap `cilium-config` of the namespace of the Cilium DaemonSet, or in a

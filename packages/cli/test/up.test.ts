@@ -1374,6 +1374,14 @@ test("jr2 up installs the Fence's prerequisites that the cluster lacks, before t
     said,
     /\n {2}- Multus v4\.3\.2 \(thick\), from the manifest that the CLI ships: a cluster-wide CustomResourceDefinition and ClusterRole, and a privileged DaemonSet kube-system\/kube-multus-ds\./,
   );
+  assert.match(
+    said,
+    / On each node it also writes the files multus-shim and passthru in \/opt\/cni\/bin, the folders \/etc\/cni\/multus and \/var\/lib\/cni\/multus, and in \/run the folder multus with its socket and the folder k8s\.cni\.cncf\.io\.\n/,
+  );
+  assert.match(
+    said,
+    / The plugin files, the files of Multus on each node \(those in \/run until the node restarts\) and the kernel module 8021q stay on the nodes\./,
+  );
   assert.doesNotMatch(said, /namespaceIsolation|global namespace/);
   assert.ok(said.indexOf("this converge installs") < said.indexOf("aborted"));
   assert.deepEqual(declined.kube.applied, []);

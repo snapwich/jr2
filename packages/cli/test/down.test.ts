@@ -308,7 +308,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   );
   assert.match(
     err,
-    /uninstalling Multus \(kube-system\), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions\.k8s\.cni\.cncf\.io\n/,
+    /uninstalling Multus \(kube-system\), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions\.k8s\.cni\.cncf\.io; the files multus-shim and passthru in \/opt\/cni\/bin, the folders \/etc\/cni\/multus and \/var\/lib\/cni\/multus, and in \/run the folder multus with its socket and the folder k8s\.cni\.cncf\.io stay on each node, those in \/run until the node restarts\n/,
   );
 
   // A NetworkAttachmentDefinition of another owner: jr2's Multus and its definition stay, with a warning.

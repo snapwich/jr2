@@ -247,12 +247,12 @@ and that holds when Workspace code is root in the Sandbox.
   to read its version, writes into `/opt/cni/bin`, and loads the rule table with the capability `NET_ADMIN`; the two
   policies and their bindings, which are cluster-wide objects, and what they refuse; and Multus, whose manifest has a
   cluster-wide CustomResourceDefinition and ClusterRole, and a privileged DaemonSet in `kube-system` that writes the
-  first CNI configuration of each node, so that the cluster makes each new pod through Multus. It also says that a later
-  converge of a newer Kit changes the DaemonSet and the policies with no question, and what `jr2 down --all` removes.
-  When jr2 installs Multus, it says that jr2 asks before it changes that Multus, and that `jr2 down --all` removes it,
-  but keeps it while the cluster has a NetworkAttachmentDefinition of another owner. When the cluster has a Multus of
-  another owner, it says that jr2 never changes that Multus. A converge that finds each part asks nothing and writes one
-  line.
+  first CNI configuration of each node, so that the cluster makes each new pod through Multus, and the files that Multus
+  writes on each node. It also says that a later converge of a newer Kit changes the DaemonSet and the policies with no
+  question, and what `jr2 down --all` removes. When jr2 installs Multus, it says that jr2 asks before it changes that
+  Multus, and that `jr2 down --all` removes it, but keeps it while the cluster has a NetworkAttachmentDefinition of
+  another owner. When the cluster has a Multus of another owner, it says that jr2 never changes that Multus. A converge
+  that finds each part asks nothing and writes one line.
   - **Multus:** when the cluster has none, `jr2 up` applies the thick Multus v4.3.2 manifest that the CLI ships. Its
     DaemonSet and its CustomResourceDefinition have the annotation `jr2.dev/multus`, which names the manifest's version,
     so that jr2 knows that it installed them; jr2 updates only a Multus that has it, and asks first. The manifest keeps
@@ -504,22 +504,26 @@ and that holds when Workspace code is root in the Sandbox.
   also the host side of a Sandbox's port. The policies do not refuse this: each person who can create an attachment has
   this right with Multus, whatever jr2 does, and jr2 trusts that person (Decision).
 - **jr2 writes files and a rule table on each node, and the bridge plugin makes a bridge there.** The plugins stay in
-  `/opt/cni/bin` after `jr2 down --all`, because jr2 cannot tell them from files that another tool put there. The kernel
-  module `8021q` also stays loaded, because another user of the node can need it. `jr2 down --all` removes the rule
-  table, the bridge `jr2fence0`, the DaemonSet `jr2-fence-node`, the two admission policies with their bindings, and a
-  Multus that carries jr2's annotation; `jr2 down` without `--all` removes none of them. It removes the table and the
-  bridge with the DaemonSet itself: it applies the DaemonSet's removal form, whose one init container deletes the table
-  and then the bridge, waits until each pod of it is Ready, and then deletes the DaemonSet. So no other pod with
-  `NET_ADMIN` is needed, and no pod of jr2 stays on a node. A node with no bridge (no pod joined the Fence there) is a
-  success. The container deletes the bridge only when it has no port: a port is a pod that is still on the Fence. Past
-  the refusal of `jr2 down --all` while another Instance holds a range, no port is expected; when one exists, the bridge
-  stays, and `jr2 down` gives a warning with the node and the ports. A node where no pod became Ready in 2 minutes keeps
-  its table and its bridge, and `jr2 down` names the commands that remove them. A read of the DaemonSet or of its pods
-  that fails also gives a warning with those commands; it never skips the removal in silence. Multus goes with each
-  object of its manifest, its CustomResourceDefinition too, and that definition goes with each
-  NetworkAttachmentDefinition of the cluster. So when the cluster has a NetworkAttachmentDefinition after the Instance's
-  namespace is gone (one of another owner), or `jr2 down` cannot list them, jr2's Multus and the definition stay, and a
-  warning names them and gives the commands that remove them. The confirmation of `jr2 down --all` says so.
+  `/opt/cni/bin` after `jr2 down --all`, because jr2 cannot tell them from files that another tool put there. The files
+  that jr2's Multus wrote on each node also stay: `multus-shim` and `passthru` in `/opt/cni/bin`, the folders
+  `/etc/cni/multus` and `/var/lib/cni/multus` (a cache file for each pod that Multus made), and, until the node
+  restarts, the folder `/run/multus` with its socket and the folder `/run/k8s.cni.cncf.io`. An uninstall of Multus
+  removes none of them, and jr2 does not remove them. The kernel module `8021q` also stays loaded, because another user
+  of the node can need it. `jr2 down --all` removes the rule table, the bridge `jr2fence0`, the DaemonSet
+  `jr2-fence-node`, the two admission policies with their bindings, and a Multus that carries jr2's annotation;
+  `jr2 down` without `--all` removes none of them. It removes the table and the bridge with the DaemonSet itself: it
+  applies the DaemonSet's removal form, whose one init container deletes the table and then the bridge, waits until each
+  pod of it is Ready, and then deletes the DaemonSet. So no other pod with `NET_ADMIN` is needed, and no pod of jr2
+  stays on a node. A node with no bridge (no pod joined the Fence there) is a success. The container deletes the bridge
+  only when it has no port: a port is a pod that is still on the Fence. Past the refusal of `jr2 down --all` while
+  another Instance holds a range, no port is expected; when one exists, the bridge stays, and `jr2 down` gives a warning
+  with the node and the ports. A node where no pod became Ready in 2 minutes keeps its table and its bridge, and
+  `jr2 down` names the commands that remove them. A read of the DaemonSet or of its pods that fails also gives a warning
+  with those commands; it never skips the removal in silence. Multus goes with each object of its manifest, its
+  CustomResourceDefinition too, and that definition goes with each NetworkAttachmentDefinition of the cluster. So when
+  the cluster has a NetworkAttachmentDefinition after the Instance's namespace is gone (one of another owner), or
+  `jr2 down` cannot list them, jr2's Multus and the definition stay, and a warning names them and gives the commands
+  that remove them. The confirmation of `jr2 down --all` says so.
 - **The Fence survives a restart of the node with no step.** The bridge, its VLAN state and the rule table are gone
   after a restart. The bridge plugin makes the bridge and the VLAN state again when the first pod of the node joins the
   bridge: each Harness pod and Custodian pod of the node starts again, so each port gets its VLANs again. The pod of
