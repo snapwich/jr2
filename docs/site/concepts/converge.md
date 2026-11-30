@@ -98,10 +98,10 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
    `jr2-sandbox-privileged`, it lists that policy in the same question too. The list and the question name the parts in
    this order: the Fence, Kata, the read-only view, agent-sandbox with its two policies, and the policy of Docker
    access.
-8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the two admission
-   policies, before any pod of the Instance. When a Machine has a Workspace with Docker access, it also applies the
-   policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a privileged container that does not run on jr2's
-   Kata. Then it checks that the cluster keeps pod-level resources.
+8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the Fence's two
+   admission policies, before any pod of the Instance. When a Machine has a Workspace with Docker access, it also
+   applies the policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a privileged container that does not
+   run on jr2's Kata. Then it checks that the cluster keeps pod-level resources.
 9. It finds the platforms of the nodes, and it decides the address of each image.
 10. When a Machine has a Sandbox or a Menu-only Agent, it installs what step 7 found missing, with kubectl. First the
     namespace `jr2-system` and the DaemonSet `jr2-system/jr2-fence-node`. Its pod runs as root on the node's network. At
