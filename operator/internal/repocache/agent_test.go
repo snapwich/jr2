@@ -266,6 +266,24 @@ func TestClonesWhenASandboxOnThisNodeNamesTheRepo(t *testing.T) {
 	}
 }
 
+// A clone whose stamp sits below the pod's ask settles nothing for it: the node's clock is behind
+// the API server's, which stamped the pod's creation. The agent comes back at the ask for one
+// fetch, as a fetch does (ADR-0053), and does not sleep out the interval.
+func TestACloneBelowTheAskComesBackForIt(t *testing.T) {
+	git := &fakeGit{}
+	a := newAgent(t, git, repo(1), podOn("sb", node, fixedNow.Add(2*time.Second)))
+	res, err := reconcile1(t, a)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if e := entry(t, a); e == nil || !e.Present || !e.LastFetched.Time.Equal(fixedNow) {
+		t.Fatalf("the clone's entry: %+v", e)
+	}
+	if res.RequeueAfter != 2*time.Second {
+		t.Fatalf("expected a requeue at the ask, got %v", res.RequeueAfter)
+	}
+}
+
 func TestTheFolderOfAWantedKeyIsMadeBeforeTheClone(t *testing.T) {
 	// ADR-0085: a Sandbox mounts its Repo's folder from the read-only view with
 	// the hostPath type `Directory`, and the kubelet cannot make a folder there.

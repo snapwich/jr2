@@ -204,7 +204,7 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 		// cache, so the serve only removes the items of pods that left.
 		var result ctrl.Result
 		if wanted {
-			result, err = a.clone(ctx, &repo, key)
+			result, err = a.clone(ctx, &repo, key, asked)
 		} else {
 			err = a.probe(ctx, &repo)
 		}
@@ -331,7 +331,7 @@ func (a *Agent) remote(ctx context.Context, budget, fallback time.Duration) (con
 // clone creates the cache for a Repo a Sandbox on this node is waiting on.
 // The marker brackets the clone so a crash mid-way leaves a half clone that
 // the next reconcile discards, never one that reads as present.
-func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string) (ctrl.Result, error) {
+func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string, asked time.Time) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	dir := a.dir(key)
 	started := a.now()
@@ -388,6 +388,12 @@ func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string) 
 		return ctrl.Result{}, err
 	}
 	log.Info("Cloned", "key", key, "url", repo.Spec.URL)
+	// A clone whose stamp sits below the ask settles nothing for it: the ask came in the clone's own
+	// second, or the node's clock is behind the API server's, which stamped the pod's creation. Come
+	// back at the ask for one fetch, as `refresh` does, rather than sleep out the interval (ADR-0053).
+	if asked.After(started.Time) {
+		return ctrl.Result{RequeueAfter: max(asked.Sub(a.clock()), time.Millisecond)}, nil
+	}
 	return ctrl.Result{RequeueAfter: jittered(refreshInterval(repo))}, nil
 }
 
