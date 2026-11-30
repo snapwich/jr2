@@ -185,28 +185,29 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   after its dispatcher Job ended Complete, on the condition that the RuntimeClass still has that value and the
   resourceVersion that it read. Each install applies its own token, so the apply of a later install always changes the
   RuntimeClass, and the write of the version fails. The dispatcher Job lists its nodes and its token in its annotations
-  `jr2.dev/kata-nodes` and `jr2.dev/kata-install`. A converge that finds a dispatcher of its version that ended Complete
-  does not install on those nodes again. When the RuntimeClass still has that dispatcher's token (its converge stopped
-  before the write) and the dispatcher lists each Sandbox node with kata-deploy's label, the converge asks nothing and
-  writes the version. An install that fails is asked for again at the next converge, on each Sandbox node of jr2's Kata
-  and not only on the nodes where it failed: jr2 cannot tell which version a node with the label has, so that converge
-  restarts containerd on each such node once more. Before it applies, it lists each part under the first-contact
-  confirmation: in the namespace `kube-system`, the dispatcher Job and its objects, and the node Jobs; `/opt/kata`, the
-  `imports` line and the drop-in in containerd's configuration, the files in `/etc/modules-load.d` and the kernel
-  modules `vhost`, `vhost_net` and `vhost_vsock` that the install loads, an empty `/etc/crio` and an empty `/run/lock`
-  on a node that has none, the empty lock file `/run/lock/kata-deploy.lock`, the folders `/run/kata` and
-  `/run/kata-containers` that Kata's runtime makes at the first pod on jr2's RuntimeClass (the trial pod), the folder
-  that Kata's runtime keeps in `/run/kata-containers/shared/direct-volumes` for each block-plain emptyDir of each pod on
-  jr2's RuntimeClass while the node runs (below), the node labels, the node annotation
-  `kata-deploy-job-dispatcher/finished-at`, the RuntimeClass, the cluster RBAC, and a Role and a RoleBinding in the
-  namespace `default` (the dispatcher writes node Events there), and that kata-deploy restarts containerd on each node
-  where it installs. A converge that finds each part asks nothing, restarts nothing and writes one line. A node with
-  kata-deploy's label of jr2's Kata, whose status lists the runtime handlers of its container runtime and not
-  `kata-jr2`, has lost kata-deploy's `imports` line (a new run of the node's provisioning wrote containerd's
-  configuration again): the converge lists the install again for that node in its question, and installs there again.
-  The dispatcher Job is the claim of an install between converges that run at once: a converge deletes only the finished
-  dispatcher that it read, on the condition of its uid and version, and creates its own, so that a second converge waits
-  for the first and does not install on a node again.
+  `jr2.dev/kata-nodes` and `jr2.dev/kata-install`. It stays after it ends, until the next install or `jr2 down --all`:
+  jr2 removes the chart's `ttlSecondsAfterFinished` of 600 seconds from it, because the Job is the record that the
+  install ended Complete on its nodes. A converge that finds a dispatcher of its version that ended Complete does not
+  install on those nodes again. When the RuntimeClass still has that dispatcher's token (its converge stopped before the
+  write) and the dispatcher lists each Sandbox node with kata-deploy's label, the converge asks nothing and writes the
+  version. An install that fails is asked for again at the next converge, on each Sandbox node of jr2's Kata and not
+  only on the nodes where it failed: jr2 cannot tell which version a node with the label has, so that converge restarts
+  containerd on each such node once more. Before it applies, it lists each part under the first-contact confirmation: in
+  the namespace `kube-system`, the dispatcher Job and its objects, and the node Jobs; `/opt/kata`, the `imports` line
+  and the drop-in in containerd's configuration, the files in `/etc/modules-load.d` and the kernel modules `vhost`,
+  `vhost_net` and `vhost_vsock` that the install loads, an empty `/etc/crio` and an empty `/run/lock` on a node that has
+  none, the empty lock file `/run/lock/kata-deploy.lock`, the folders `/run/kata` and `/run/kata-containers` that Kata's
+  runtime makes at the first pod on jr2's RuntimeClass (the trial pod), the folder that Kata's runtime keeps in
+  `/run/kata-containers/shared/direct-volumes` for each block-plain emptyDir of each pod on jr2's RuntimeClass while the
+  node runs (below), the node labels, the node annotation `kata-deploy-job-dispatcher/finished-at`, the RuntimeClass,
+  the cluster RBAC, and a Role and a RoleBinding in the namespace `default` (the dispatcher writes node Events there),
+  and that kata-deploy restarts containerd on each node where it installs. A converge that finds each part asks nothing,
+  restarts nothing and writes one line. A node with kata-deploy's label of jr2's Kata, whose status lists the runtime
+  handlers of its container runtime and not `kata-jr2`, has lost kata-deploy's `imports` line (a new run of the node's
+  provisioning wrote containerd's configuration again): the converge lists the install again for that node in its
+  question, and installs there again. The dispatcher Job is the claim of an install between converges that run at once:
+  a converge deletes only the finished dispatcher that it read, on the condition of its uid and version, and creates its
+  own, so that a second converge waits for the first and does not install on a node again.
 - **`jr2 up` reads a node with a short pod that has no privilege.** At each converge, after the question, `jr2 up` runs
   one pod of the operator image on each Sandbox node, in `jr2-system`, on the node's network, with the node's `/dev`
   read-only (and each mount under it, where the container runtime can make a recursive read-only mount). It reads

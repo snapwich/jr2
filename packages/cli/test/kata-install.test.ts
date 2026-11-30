@@ -1126,6 +1126,9 @@ test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version
   // The dispatcher lists its nodes and the token of its install.
   const claim = JSON.parse(k.created.at(-1)!) as Json;
   assert.equal(claim.metadata.annotations[KATA_NODES_ANNOTATION], "a");
+  // It stays after it ends: the record of a Complete install for a later converge, which the chart's TTL would delete.
+  assert.ok(claim.spec.template, "the dispatcher keeps its pod template");
+  assert.ok(!("ttlSecondsAfterFinished" in claim.spec), "the dispatcher has no TTL");
   assert.equal(
     `${KATA_INSTALLING} ${claim.metadata.annotations[KATA_TOKEN_ANNOTATION]}`,
     applied.items.find((o) => o.kind === "RuntimeClass")!.metadata.annotations[KATA_ANNOTATION],

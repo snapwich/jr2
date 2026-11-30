@@ -1016,12 +1016,17 @@ export async function installKata(
     opts.log(`kata: installing Kata Containers ${opts.manifest.chart} with jr2's handler on ${nodes.join(", ")}`);
     await kube.apply({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: applied }), ...ctx });
     const meta = dispatcher.metadata as { annotations?: Record<string, string> };
+    // The chart's Job goes 600 s after it ends (`ttlSecondsAfterFinished`). jr2's stays: it is the record that this
+    // install ended Complete on its nodes, which a later converge reads, and the next install or `jr2 down --all`
+    // deletes it.
+    const { ttlSecondsAfterFinished: _ttl, ...spec } = (dispatcher.spec ?? {}) as Record<string, unknown>;
     const claim = {
       ...dispatcher,
       metadata: {
         ...meta,
         annotations: { ...meta.annotations, [KATA_NODES_ANNOTATION]: nodes.join(","), [KATA_TOKEN_ANNOTATION]: token },
       },
+      spec,
     };
     if ((await kube.create({ manifest: JSON.stringify(claim), ...ctx })) === "exists") {
       opts.log("kata: another converge started an install first; waiting for it, then reading again");
