@@ -144,8 +144,8 @@ send a pick for a different Agent. jr2 keeps each credential in one of two place
 Make a key a Held secret when the Agents can use it as they decide. Make it an Effect secret when only your Machine
 decides when to use it. One key can be both.
 
-When the Workspace ends, its Sandbox ends too. When a [Lease](reference/glossary.md#lease) lapses, the operator removes
-what the Agents left behind.
+When the Workspace ends, its Sandbox ends too. When a [Lease](reference/glossary.md#lease) lapses, agent-sandbox, the
+controller that runs each Sandbox, removes what the Agents left behind.
 
 Read [Workspaces](concepts/workspaces.md) and [Secrets and trust](concepts/secrets-and-trust.md).
 
@@ -180,11 +180,11 @@ A workflow that runs on a laptop must also run on a shared cluster, without a se
 
 The bracket of the diagram has the label `jr2 up`. [`jr2 up`](reference/cli.md#up) converges an
 [Instance](reference/glossary.md#instance) folder into the cluster of the current kubectl context. It builds the images
-that the folder needs, and it puts the Orchestrator, the Custodian and the operator in the cluster. It does not start a
-Sandbox: during a run, the operator makes one Sandbox for each Workspace. The same folder converges into kind on a
-laptop or into a shared cluster. You select the cluster with the kubectl context. A shared cluster also needs a
-container registry, which `.env` gives to [`registry`](reference/config.md#registry). You can run `jr2 up` again at any
-time.
+that the folder needs, and it puts the Orchestrator, the Custodian, jr2's operator and agent-sandbox in the cluster. It
+does not start a Sandbox: during a run, the Orchestrator asks agent-sandbox for one Sandbox for each Workspace. The same
+folder converges into kind on a laptop or into a shared cluster. You select the cluster with the kubectl context. A
+shared cluster also needs a container registry, which `.env` gives to [`registry`](reference/config.md#registry). You
+can run `jr2 up` again at any time.
 
 Read [Converge](concepts/converge.md).
 

@@ -377,18 +377,18 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   action `Deny`: it refuses a pod in a namespace with the label `jr2.dev/instance` that has the label of a Sandbox's pod
   and a privileged container, and that does not name the RuntimeClass `kata-jr2`. The label is `sandbox.jr2.dev/name`:
   the Orchestrator writes it in the Sandbox's pod template, and agent-sandbox gives it to the pod that it makes
-  ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The Orchestrator never composes such a pod in the node's-kernel
-  case; the policy holds if a defect of jr2 ever does. It judges a Sandbox's pods and not each pod of the namespace,
-  because the init container of the cache agent that makes the Repo cache's view (above) is privileged in the same
-  namespace and runs on the node's kernel. `jr2 up` applies the policy at each converge of an Instance whose Machines
-  have a Workspace with Docker access, right after the Instance's namespace, with the Fence's policies, and before the
-  first pod of the Instance, so a newer Kit applies its version. A converge whose apply the cluster refuses stops there.
-  The first converge that applies it lists the policy and its binding under the first-contact confirmation, as
-  cluster-wide objects, with what they refuse, and says that a later converge of a newer Kit changes them with no
-  question and that `jr2 down --all` removes them; a converge that finds them asks nothing. The policy stays after a
-  converge of an Instance with no Docker access, and it judges the namespace of each Instance. Pod Security permits a
-  privileged container only at the level `privileged`. So, in the Kata case, after the Kata install and before it
-  applies the Custodian, as for the dry runs of the Fence's guard
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The
+  Orchestrator never composes such a pod in the node's-kernel case; the policy holds if a defect of jr2 ever does. It
+  judges a Sandbox's pods and not each pod of the namespace, because the init container of the cache agent that makes
+  the Repo cache's view (above) is privileged in the same namespace and runs on the node's kernel. `jr2 up` applies the
+  policy at each converge of an Instance whose Machines have a Workspace with Docker access, right after the Instance's
+  namespace, with the Fence's policies, and before the first pod of the Instance, so a newer Kit applies its version. A
+  converge whose apply the cluster refuses stops there. The first converge that applies it lists the policy and its
+  binding under the first-contact confirmation, as cluster-wide objects, with what they refuse, and says that a later
+  converge of a newer Kit changes them with no question and that `jr2 down --all` removes them; a converge that finds
+  them asks nothing. The policy stays after a converge of an Instance with no Docker access, and it judges the namespace
+  of each Instance. Pod Security permits a privileged container only at the level `privileged`. So, in the Kata case,
+  after the Kata install and before it applies the Custodian, as for the dry runs of the Fence's guard
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), `jr2 up` makes two server-side dry runs in the
   Instance's namespace, which make nothing. First, a pod with a privileged container on jr2's RuntimeClass must be
   admitted; when the cluster refuses it, `jr2 up` refuses with the cluster's reason and the label to set. Then a pod

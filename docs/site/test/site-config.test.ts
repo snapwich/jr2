@@ -63,7 +63,8 @@ test("only the Glossary page changes: a bold lead elsewhere, or not a term there
 });
 
 test("an ADR's page opens with its number and a link to the Decisions page, before its H1", async () => {
-  const adr = "reference/decisions/0001-operator-owned-generic-sandbox.md";
+  const adr =
+    "reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md";
   const html = await md.render("# Sandboxes\n\nText.\n", { path: `${site}${adr}`, relativePath: adr });
   assert.ok(
     html.startsWith(
@@ -134,7 +135,7 @@ test("a part's kind, in brackets after its name, is a badge and a class", async 
 test("a band or a part that is `one <noun> for each …` is a stack, and `one for each …` is not", async () => {
   const html = await render(
     "::: diagram layers\n\n- **Sandbox**: one pod for each Workspace\n  - **coder** (Agent): one Turn for each step\n" +
-      "- **jr2-system**: one for each cluster\n  - **operator**: makes each pod\n\n:::\n",
+      "- **jr2-system**: one for each cluster\n  - **operator**: keeps the Repo resources\n\n:::\n",
   );
   assert.match(html, /<section class="dg-band dg-tone-3 dg-stack">/);
   assert.match(html, /<div class="dg-part dg-stack dg-kind-agent" data-name="coder">/);

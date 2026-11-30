@@ -9,10 +9,11 @@ Most parts of an [Instance](../reference/glossary.md#instance) run in one Kubern
 [Turn](../reference/glossary.md#turn). The [Custodian](../reference/glossary.md#custodian) holds the credentials that
 the Harnesses use, and it is the only way out of each Sandbox. An [Effector](../reference/glossary.md#effector) runs
 each `http` and `push` [Effect](../reference/glossary.md#effect), each `command` that names an
-[Effect secret](../reference/glossary.md#effect-secret), and each `dispatch` to a different Orchestrator. The operator
-makes the pod of each [Sandbox](../reference/glossary.md#sandbox). One operator serves each cluster. The Repo cache
-keeps a copy of each [Repo](../reference/glossary.md#repo) on each node that needs it. This page tells where each part
-runs and what it does.
+[Effect secret](../reference/glossary.md#effect-secret), and each `dispatch` to a different Orchestrator. agent-sandbox,
+a controller of the Kubernetes community, runs the pod of each [Sandbox](../reference/glossary.md#sandbox) that the
+Orchestrator composes. jr2's operator keeps the Repo resources. One copy of each serves the whole cluster. The Repo
+cache keeps a copy of each [Repo](../reference/glossary.md#repo) on each node that needs it. This page tells where each
+part runs and what it does.
 
 ## Why the parts are separate
 
@@ -60,9 +61,11 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
     - **Sandbox Effector**: runs the Effects that work on the Worktree
     - **User Container**: when the Workspace names one
     - **Docker daemon**: when the Workspace has Docker access
-  - ↑ the operator makes the pod of each Sandbox
+  - ↑ agent-sandbox makes the pod of each Sandbox
+  - **agent-sandbox-system**: one for each cluster
+    - **agent-sandbox**: makes each Sandbox pod, and removes it when its Lease lapses
   - **jr2-system**: one for each cluster
-    - **operator**: makes each Sandbox pod, and removes it when its Lease lapses
+    - **operator**: keeps the Repo resources
 - ↓ the Custodian calls the model provider · ↓ the Repo cache fetches from the git host
 - **Outside**: what the work uses
   - model provider
@@ -101,9 +104,9 @@ shows the open [Gates](../reference/glossary.md#gate) that you can answer. With 
 `read`, it also lists the ended runs, and shows the [Conversations](../reference/glossary.md#conversation) of the Agents
 in a drawer at the bottom. [Open the Console](../guides/open-the-console.md) gives the commands.
 
-The `jr2 workspace` commands do not talk to the Orchestrator. They read the Sandbox resources with your kubectl
-credentials, and open a shell in a Sandbox pod, or a forward that goes through `kubectl exec`. Thus they work when the
-Orchestrator is down.
+The `jr2 workspace` commands do not talk to the Orchestrator. They read the Sandbox resources of agent-sandbox with your
+kubectl credentials, and open a shell in a Sandbox pod, or a forward that goes through `kubectl exec`. Thus they work
+when the Orchestrator is down.
 
 ## The Orchestrator
 
@@ -122,8 +125,8 @@ The Orchestrator does these things:
 - It serves the HTTP API that the CLI, the Console, the other Callers, the Hooks and the Custodian call. See the
   [HTTP API](../reference/http-api.md).
 - It sends each Turn to a Harness, and judges each pick that comes back.
-- It writes a Sandbox resource when a run enters a Workspace. Then it watches the Sandbox resource until the Workspace
-  ends.
+- It composes the whole pod of a Sandbox, and writes it in a Sandbox resource when a run enters a Workspace. Then it
+  watches the Sandbox resource and its pod until the Workspace ends.
 - It sends each Effect to the place where it runs. It runs a `dispatch` with no target itself: the Effect starts a run
   of a Workflow of the same Instance.
 
@@ -220,22 +223,37 @@ the same way.
 The Orchestrator signs each request that it sends to an Effector, and the Effector signs each answer. The Orchestrator
 only asks, and the Effector holds the credentials.
 
+## agent-sandbox
+
+agent-sandbox is the lifecycle controller of each Sandbox. It is a project of the Kubernetes community
+(kubernetes-sigs), not a part of jr2. One copy serves the whole cluster: it runs in the namespace
+`agent-sandbox-system`, and each Instance on the cluster shares it. `jr2 up` installs its core release, v1.0.12, when a
+Machine of the Instance has a Sandbox. When the cluster has an agent-sandbox of another owner, `jr2 up` uses it as it
+is. [Converge](converge.md#the-lifecycle-controller) tells how.
+
+The Orchestrator writes one Sandbox resource of agent-sandbox for each Sandbox. The resource holds the whole pod: its
+containers, its Size, its place on the Fence, its mounts and its labels. agent-sandbox makes that pod and changes
+nothing in its spec. It adds only its own label, two annotations and its owner reference. It makes no Service.
+agent-sandbox knows nothing about Agents, Turns or Worktrees. The Orchestrator does that work after the pod is ready.
+
+The Orchestrator watches each Sandbox resource and its pod, and reads each fact of the pod from the pod itself. It
+records the UID of the first pod on the Sandbox resource. When that pod is gone or has ended, or a pod with a different
+UID has the name, the Orchestrator marks the Sandbox `Lost`. An admission policy of jr2, `jr2-sandbox-created-once`,
+refuses a second pod for a Sandbox. A new pod would start with an empty `/work`, so it could continue nothing.
+
+Each renewal of the [Lease](../reference/glossary.md#lease) moves the time at which agent-sandbox deletes the Sandbox
+resource to 30 minutes after the renewal. The pod goes with the resource. Thus agent-sandbox removes a Sandbox when its
+Lease lapses, for example after the Orchestrator stopped for longer than the Lease allows.
+[Workspaces](workspaces.md#lease-and-continuity) tells how the Lease works.
+
 ## The operator
 
-The operator is a Kubernetes operator. One copy serves the whole cluster: it runs in the namespace `jr2-system`, and
+The operator is jr2's Kubernetes operator. One copy serves the whole cluster: it runs in the namespace `jr2-system`, and
 each Instance on the cluster shares it. By default, `jr2 up` converges it. With `operator.manage: false`, you run it
 yourself.
 
-The operator reconciles two custom resources:
-
-- A **Sandbox resource** becomes one pod, and no Service. The Orchestrator writes the Sandbox resource, and the operator
-  makes the pod and reports its state. The operator never makes a second pod for a Sandbox. When the pod ends, the
-  Sandbox is lost.
-- A **Repo** names one git repository that the Repo cache keeps.
-
-The operator knows nothing about Agents, Turns or Worktrees. The Orchestrator does that work after the Sandbox is ready.
-The operator also removes a Sandbox resource when its [Lease](../reference/glossary.md#lease) lapses, for example after
-the Orchestrator stopped for longer than the Lease allows. [Workspaces](workspaces.md) tells how the Lease works.
+The operator keeps one custom resource, the **Repo**. A Repo names one git repository that the Repo cache keeps. The
+operator makes no pod. Its image also runs the Repo cache and the DaemonSet `jr2-fence-node`.
 
 ## The Repo cache
 
@@ -247,11 +265,17 @@ refuses to converge. When a Sandbox runs on a kernel of its own, `jr2 up` runs a
 Sandbox node at each converge. That pod reads the kernel of the VM, and `jr2 up` refuses a node whose VM has Landlock
 below ABI 3, a seccomp mode other than 2, or a folder that is not a block device.
 
-The operator mounts the cache of each Repo into a Sandbox, read-only, at `/repos`. The source of the mount on the node
+The pod of a Sandbox mounts the cache of each of its Repos, read-only, at `/repos`. The source of the mount on the node
 is a read-only view of the folder of the Instance, so code in the Sandbox cannot make it writable, also as root in a VM.
 The clone in the Sandbox gets its objects from that cache. A `git fetch origin` in the Sandbox asks the Repo cache for a
 fetch. Then the Repo cache fetches from the host of the Repo, with the clone credential of the cluster. Thus the Harness
 container needs no git credential to fetch.
+
+The pod of a Sandbox that mounts a Repo has a readiness gate, `jr2.dev/repos`. The Repo cache on the node of the pod
+sets it when each Repo of the pod is on the node and its first fetch since the pod was made has ended. When that fetch
+fails, the pod starts with the older copy. Until then, the pod is not ready. The Repo cache sets the gate through the
+status of the pod. An admission policy of jr2, `jr2-repo-gate`, permits it to change only that condition, and only on
+the pod of a Sandbox.
 
 ### Large files in the Repo cache
 
@@ -304,9 +328,9 @@ large files with the push credential, by the same rules
   With rootful Docker access, a container that it starts can.
 - The kernel that runs the code of each Sandbox needs Landlock. `jr2 up` refuses to converge while that kernel has none
   on a Sandbox node.
-- The Orchestrator watches the Sandbox resources and never reads a pod. The operator puts the facts of the pod on the
-  status of the Sandbox resource.
-- A Sandbox has one pod for its life. A lost pod is never made again.
+- The Orchestrator composes the pod of each Sandbox. agent-sandbox makes the pod and changes nothing in its spec.
+- The Orchestrator reads each fact of a pod from the pod itself. It judges a Sandbox `Lost` by the UID of the pod.
+- A Sandbox has one pod for its life. A lost pod is never made again: `jr2-sandbox-created-once` refuses a second pod.
 
 ## Read next
 
@@ -316,11 +340,12 @@ large files with the push credential, by the same rules
 - [Workspaces](workspaces.md), [Secrets and trust](secrets-and-trust.md) and [Converge](converge.md)
 - The [HTTP API](../reference/http-api.md) and the [`operator`](../reference/config.md#operator) and
   [`sandbox`](../reference/config.md#sandbox) fields of `jr2.config.ts`
-- [ADR-0001](../reference/decisions/0001-operator-owned-generic-sandbox.md),
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md),
   [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md),
   [ADR-0008](../reference/decisions/0008-orchestrator-as-deployed-app.md),
   [ADR-0013](../reference/decisions/0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md),
   [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md),
+  [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md),
   [ADR-0031](../reference/decisions/0031-menu-only-agents-run-on-the-instance-harness.md),
   [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md),
   [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md),

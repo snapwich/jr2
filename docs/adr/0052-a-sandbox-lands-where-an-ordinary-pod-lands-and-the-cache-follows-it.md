@@ -49,9 +49,10 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   out with `sandbox.nodeSelector` or a taint.
 - **The Sandbox CR carries the placement.** The Orchestrator writes `nodeSelector` and `tolerations` from its baked
   config into the pod template at provision, beside the resources, the init containers and the volumes, merging nothing,
-  and agent-sandbox makes the pod from the template unchanged ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The
-  lifecycle controller stays config-blind, and every Instance's placement is its own: the CR is namespaced, the
-  DaemonSet is per Instance with a per-namespace hostPath, and the shared controller holds no placement state.
+  and agent-sandbox makes the pod from the template unchanged
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The lifecycle
+  controller stays config-blind, and every Instance's placement is its own: the CR is namespaced, the DaemonSet is per
+  Instance with a per-namespace hostPath, and the shared controller holds no placement state.
 - **An empty set warns; it never refuses.** `jr2 up` prints the Sandbox nodes it sees, and when there are none names
   each node with the taint or selector that excluded it and the `sandbox.*` line that would admit it — then converges.
   The set moves: a pool autoscales from zero, a node is cordoned mid-converge, a GPU box joins tomorrow. A refusal would

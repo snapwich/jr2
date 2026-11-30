@@ -148,6 +148,11 @@ sandbox image "default": building jr2-sandbox-my-instance-default:5e601a543032-a
   user context: none (no USER, so the home is jr2's emptyDir)
   kind load → cluster "jr2"
 …
+agent-sandbox: applying v1.0.12 (registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103)
+agent-sandbox: applying the admission policies jr2-sandbox-created-once and jr2-repo-gate, each with its binding
+…
+agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition was denied (ADR-0051)
+…
 repos: 1 bound Repo(s) — the Orchestrator creates their Repo resources at boot and at each publish (ADR-0069); the cache agent clones on first need (`jr2 status` reports sync state)
 converged — `jr2 run <workflow>` when ready
 ```
@@ -157,10 +162,11 @@ converged — `jr2 run <workflow>` when ready
 cluster. If you did not bind an Open part, `jr2 up` stops and prints the `customize()` line that binds it.
 
 This `jr2 up` also installs Kata Containers on the kind node when the node has KVM, so that each Sandbox runs on a
-kernel of its own. It lists each part that it installs, and asks you first. Type `y` to install. The install restarts
-the container runtime of the node once. Each `jr2 up` prints the
-[Isolation case](../reference/glossary.md#isolation-case) of the Instance. When the node has no KVM, each Sandbox uses
-the kernel of the node, and the line is a warning.
+kernel of its own. It also installs agent-sandbox, the controller that makes the pod of each Sandbox, and two admission
+policies of jr2 beside it: one refuses a second pod for a Sandbox, and one limits what the Repo cache can change on a
+pod. It lists each part that it installs, and asks you first. Type `y` to install. The install of Kata restarts the
+container runtime of the node once. Each `jr2 up` prints the [Isolation case](../reference/glossary.md#isolation-case)
+of the Instance. When the node has no KVM, each Sandbox uses the kernel of the node, and the line is a warning.
 
 ## Start the run
 

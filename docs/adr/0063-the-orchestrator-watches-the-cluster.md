@@ -30,8 +30,9 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
 - **The Orchestrator watches Sandboxes, their pods and Repos**, three watches on the Instance's namespace — the
   namespace is the Instance's identity (ADR-0019), and `jr2 up` refuses one another Instance owns. The Sandbox watch
   selects agent-sandbox's Sandbox CRs by the `jr2.dev/run` label that each Sandbox it provisions carries; the Pod watch
-  selects their pods by a label of the pod template ([ADR-0001](0001-operator-owned-generic-sandbox.md)); the Repo watch
-  reads each Repo's status for each node
+  selects their pods by a label of the pod template
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)); the Repo
+  watch reads each Repo's status for each node
   ([ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)). Observed for the
   Sandbox watch: event latency p50 11ms, p95 92ms, max 186ms; 0 events lost across a 200-object burst and a CRD run;
   about 75 MiB and 3% CPU for the watcher. agent-sandbox's status has the scheduler's condition and its own `Ready`, and
