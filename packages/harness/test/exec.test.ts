@@ -143,11 +143,29 @@ test("the timeout kills the process group, children included", async () => {
     `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid));`,
     "setInterval(() => {}, 1000);",
   ].join("\n");
-  execs.start("e4", { argv: [node, "-e", script], timeoutMs: 300, tail: 4096 });
-  const { read } = await settled(execs, "e4");
-  assert.equal(read.output?.outcome, "timeout");
-  const pid = Number(readFileSync(pidFile, "utf8"));
-  await sleep(50);
+  // The claim needs a grandchild that started before the timeout. On a loaded host node can take
+  // longer than a short timeout to start one; that trial proves nothing and runs again with a longer
+  // timeout. The verdict on a trial that has its grandchild is the same at each length.
+  let pid: number | undefined;
+  for (const [i, timeoutMs] of [300, 2_000, 10_000, 30_000].entries()) {
+    execs.start(`e4-${i}`, { argv: [node, "-e", script], timeoutMs, tail: 4096 });
+    const { read } = await settled(execs, `e4-${i}`);
+    assert.equal(read.output?.outcome, "timeout");
+    if (existsSync(pidFile)) {
+      pid = Number(readFileSync(pidFile, "utf8"));
+      break;
+    }
+  }
+  assert.ok(pid !== undefined, "a grandchild started before the timeout in one of the trials");
+  // The kernel removes a killed process when its new parent reaps it, which a loaded host can delay.
+  for (let i = 0; i < 600; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    await sleep(50);
+  }
   assert.throws(() => process.kill(pid, 0), /ESRCH/, "the grandchild is gone too");
 });
 

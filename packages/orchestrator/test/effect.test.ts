@@ -679,12 +679,17 @@ function onceMachine(id: string, logic: EffectLogic<CommandInput<[]>, CommandOut
   });
 }
 
+/** How long a wait on a node process that a test starts may take: a node start on a loaded host can
+ * take seconds, and the bound only ends a test whose process never runs. */
+const PROCESS_WAIT_MS = 30_000;
+
 async function runOnce(id: string, logic: EffectLogic<CommandInput<[]>, CommandOutput>): Promise<CommandOutput> {
   const host = new RunHost({ store: await mkStore() });
   host.register({ name: id, machine: onceMachine(id, logic), provide: () => ({}) });
   const { runId } = await host.start(id);
   host.sendToGate(runId, "start", { type: "begin" });
-  await waitFor(() => host.status(runId)?.value === "done");
+  // The command is a node process: its start is the host's, not the test's (PROCESS_WAIT_MS).
+  await waitFor(() => host.status(runId)?.value === "done", PROCESS_WAIT_MS);
   return (host.status(runId)?.context as Ctx).result!;
 }
 
@@ -708,7 +713,7 @@ test("no second fire: a start that reached a Harness which then restarted is nev
       start: async (id, req, signal) => {
         starts++;
         await live().start(id, req, signal);
-        await waitFor(() => existsSync(marks));
+        await waitFor(() => existsSync(marks), PROCESS_WAIT_MS);
         execs = new Execs({ children });
         throw new Error("harness exec POST /exec/x failed: ECONNRESET");
       },

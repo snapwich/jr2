@@ -593,15 +593,40 @@ test("an LFS ask that never got a line says so when its budget runs out", async 
 
 test("marks of one line go out at most once in the gap: asks in it share the next mark", async (t) => {
   const c = cluster(t, [APP.key]);
-  const port = c.port({ lfsBudgetMs: 60_000, lfsMarkGapMs: 50 });
+  // The gap's clock is the test's: the gap ends when the test moves the clock past it, and never
+  // because the host was slow (ADR-0053).
+  let clock = 0;
+  const due: Array<{ at: number; fn: () => void; live: boolean }> = [];
+  const lfsGapTimer = {
+    now: () => clock,
+    after: (ms: number, fn: () => void) => {
+      const entry = { at: clock + ms, fn, live: true };
+      due.push(entry);
+      return { cancel: () => void (entry.live = false) };
+    },
+  };
+  const advance = (ms: number) => {
+    clock += ms;
+    for (const entry of due.splice(0)) {
+      if (!entry.live) continue;
+      if (entry.at <= clock) entry.fn();
+      else due.push(entry);
+    }
+  };
+  const port = c.port({ lfsBudgetMs: 60_000, lfsMarkGapMs: 50, lfsGapTimer });
   const first = port.fetchLfs("sb-1", APP.identity, objs(1));
   await waitFor(() => c.marks().length === 1);
+  advance(10);
   const two = port.fetchLfs("sb-1", APP.identity, objs(2));
   const three = port.fetchLfs("sb-1", APP.identity, objs(3));
   // An ask whose objects only the next mark holds joins it, and writes nothing.
   const joined = port.fetchLfs("sb-1", APP.identity, objs(2));
   await new Promise((r) => setTimeout(r, 10));
+  advance(39);
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(c.marks().length, 1, "no mark inside the gap");
+  assert.equal(due.filter((e) => e.live).length, 1, "one next mark waits for the gap");
+  advance(1);
   await waitFor(() => c.marks().length === 2);
   const [one, next] = lfsMarks(c);
   assert.deepEqual(next!.objects, [`${OID(1)} 1`, `${OID(2)} 2`, `${OID(3)} 3`]);

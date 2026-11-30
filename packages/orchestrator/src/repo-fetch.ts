@@ -184,8 +184,22 @@ export type KubeRepoFetchesOptions = {
   maxLfsLines?: number;
   /** The shortest time between two marks of one LFS line. Default {@link LFS_MARK_GAP_MS}. */
   lfsMarkGapMs?: number;
+  /** The clock and the timer of that gap. Default: the process clock and `setTimeout`. */
+  lfsGapTimer?: GapTimer;
   /** The first wait before a refused mark is sent again. Default {@link MARK_RETRY_MS}. */
   markRetryMs?: number;
+};
+
+/** The clock and the timer of the gap between two marks of one LFS line: `now` in ms on a clock that
+ * only goes forward, and `after` calls `fn` once `ms` have passed, unless it is cancelled first. */
+export type GapTimer = { now(): number; after(ms: number, fn: () => void): { cancel(): void } };
+
+const PROCESS_GAP_TIMER: GapTimer = {
+  now: () => performance.now(),
+  after: (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    return { cancel: () => clearTimeout(timer) };
+  },
 };
 
 const TOO_MANY = "the orchestrator is holding too many fetches at once";
@@ -227,7 +241,7 @@ type LfsLine = {
   /** When the latest mark went out, on the process clock, for the gap between marks. */
   sentAt: number;
   /** The next mark, while it waits for the gap. */
-  due?: ReturnType<typeof setTimeout>;
+  due?: { cancel(): void };
   askers: Set<LfsAsker>;
   unsubscribe: () => void;
 };
@@ -239,6 +253,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   const maxInFlight = opts.maxInFlight ?? MAX_IN_FLIGHT;
   const maxLfsLines = opts.maxLfsLines ?? MAX_LFS_LINES;
   const lfsMarkGapMs = opts.lfsMarkGapMs ?? LFS_MARK_GAP_MS;
+  const gapTimer = opts.lfsGapTimer ?? PROCESS_GAP_TIMER;
   const markRetryMs = opts.markRetryMs ?? MARK_RETRY_MS;
   let client: KubeClient | undefined = opts.client;
   const kube = () => (client ??= kubeClient());
@@ -402,7 +417,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
 
   function closeLine(line: LfsLine): void {
     line.unsubscribe();
-    clearTimeout(line.due);
+    line.due?.cancel();
     if (lfsLines.get(line.name) === line) lfsLines.delete(line.name);
     pumpLines();
   }
@@ -447,12 +462,12 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   /** The next mark: now, or when the gap since the last one has passed. */
   function schedule(line: LfsLine): void {
     if (line.due !== undefined) return;
-    const wait = line.sentAt + lfsMarkGapMs - performance.now();
+    const wait = line.sentAt + lfsMarkGapMs - gapTimer.now();
     if (wait <= 0) return send(line);
-    line.due = setTimeout(() => {
+    line.due = gapTimer.after(wait, () => {
       line.due = undefined;
       send(line);
-    }, wait);
+    });
   }
 
   /** One mark: the union, with an `at` later than every earlier one of this line. */
@@ -460,7 +475,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
     const at = Math.max(now().getTime(), line.lastAt + 1);
     line.lastAt = at;
     line.markAt = at;
-    line.sentAt = performance.now();
+    line.sentAt = gapTimer.now();
     line.sent = new Set(line.union);
     for (const a of line.askers) {
       if (!a.next) continue;
@@ -521,7 +536,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
     line.sent = new Set(held.flatMap((a) => a.entries));
     line.union = new Set(line.sent);
     line.markAt = held.reduce((max, a) => Math.max(max, a.at!), 0);
-    clearTimeout(line.due);
+    line.due?.cancel();
     line.due = undefined;
     for (const a of line.askers) a.next = false;
     drain(line);
