@@ -11,7 +11,7 @@
 // there holds one. Each Instance that needs the Fence holds a range, so past that refusal no
 // Instance needs what `--all` removes. The plugin files, the files of jr2's Multus on each node and the kernel module
 // 8021q stay on the nodes. `--all` also removes the Kata Containers that jr2 installed (ADR-0085), by kata-deploy's
-// cleanup; a Kata of another owner stays. And the admission policy of Docker access, `jr2-sandbox-privileged`, with its binding (ADR-0085). And jr2's
+// cleanup; a Kata of another owner stays. A step of that removal that fails is a warning, and the other removals go on. And the admission policy of Docker access, `jr2-sandbox-privileged`, with its binding (ADR-0085). And jr2's
 // admission policies of agent-sandbox, in each case, and the agent-sandbox that jr2 installed (ADR-0019): its CRD and
 // its controller only while no Sandbox of another owner exists, because a delete of the CRD deletes each Sandbox of each
 // owner at once and such a Sandbox is never ended with no controller; an agent-sandbox of another owner stays. And

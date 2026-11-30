@@ -173,23 +173,27 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   for a new value does not change an image that no tier ran (the chart names `kubectl:latest`). It uses kata-deploy's
   job mode, with the node list set at each converge to the Sandbox nodes that have KVM, and only the `qemu-runtime-rs`
   shim and jr2's custom runtime. Each object of the manifest has the annotation `jr2.dev/kata`, which names its version,
-  so that jr2 knows that it installed them, and jr2 changes only a Kata that has it, after it asks. Before it applies,
-  it lists each part under the first-contact confirmation: in the namespace `kube-system`, the dispatcher Job and its
-  objects, and the node Jobs; `/opt/kata`, the `imports` line and the drop-in in containerd's configuration, the files
-  in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that the install loads, an
-  empty `/etc/crio` and an empty `/run/lock` on a node that has none, the empty lock file `/run/lock/kata-deploy.lock`,
-  the folders `/run/kata` and `/run/kata-containers` that Kata's runtime makes at the first pod on jr2's RuntimeClass
-  (the trial pod), the folder that Kata's runtime keeps in `/run/kata-containers/shared/direct-volumes` for each
-  block-plain emptyDir of each pod on jr2's RuntimeClass while the node runs (below), the node labels, the node
-  annotation `kata-deploy-job-dispatcher/finished-at`, the RuntimeClass, the cluster RBAC, and a Role and a RoleBinding
-  in the namespace `default` (the dispatcher writes node Events there), and that kata-deploy restarts containerd on each
-  node where it installs. A converge that finds each part asks nothing, restarts nothing and writes one line. A node
-  with kata-deploy's label of jr2's Kata, whose status lists the runtime handlers of its container runtime and not
-  `kata-jr2`, has lost kata-deploy's `imports` line (a new run of the node's provisioning wrote containerd's
-  configuration again): the converge lists the install again for that node in its question, and installs there again.
-  The dispatcher Job is the claim of an install between converges that run at once: a converge deletes only the finished
-  dispatcher that it read, on the condition of its uid and version, and creates its own, so that a second converge waits
-  for the first and does not install on a node again.
+  so that jr2 knows that it installed them, and jr2 changes only a Kata that has it, after it asks. On the RuntimeClass,
+  the annotation names a version only after an install of that version ended: an install that changes the version
+  applies the RuntimeClass with the value `installing`, and puts the version on it after its dispatcher Job ended
+  Complete, on the condition that the dispatcher and the RuntimeClass are still those that it read. So an install that
+  fails or stops is asked for again at the next converge, and a converge that waited for it installs on its nodes again.
+  Before it applies, it lists each part under the first-contact confirmation: in the namespace `kube-system`, the
+  dispatcher Job and its objects, and the node Jobs; `/opt/kata`, the `imports` line and the drop-in in containerd's
+  configuration, the files in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that
+  the install loads, an empty `/etc/crio` and an empty `/run/lock` on a node that has none, the empty lock file
+  `/run/lock/kata-deploy.lock`, the folders `/run/kata` and `/run/kata-containers` that Kata's runtime makes at the
+  first pod on jr2's RuntimeClass (the trial pod), the folder that Kata's runtime keeps in
+  `/run/kata-containers/shared/direct-volumes` for each block-plain emptyDir of each pod on jr2's RuntimeClass while the
+  node runs (below), the node labels, the node annotation `kata-deploy-job-dispatcher/finished-at`, the RuntimeClass,
+  the cluster RBAC, and a Role and a RoleBinding in the namespace `default` (the dispatcher writes node Events there),
+  and that kata-deploy restarts containerd on each node where it installs. A converge that finds each part asks nothing,
+  restarts nothing and writes one line. A node with kata-deploy's label of jr2's Kata, whose status lists the runtime
+  handlers of its container runtime and not `kata-jr2`, has lost kata-deploy's `imports` line (a new run of the node's
+  provisioning wrote containerd's configuration again): the converge lists the install again for that node in its
+  question, and installs there again. The dispatcher Job is the claim of an install between converges that run at once:
+  a converge deletes only the finished dispatcher that it read, on the condition of its uid and version, and creates its
+  own, so that a second converge waits for the first and does not install on a node again.
 - **`jr2 up` reads a node with a short pod that has no privilege.** At each converge, after the question, `jr2 up` runs
   one pod of the operator image on each Sandbox node, in `jr2-system`, on the node's network, with the node's `/dev`
   read-only (and each mount under it, where the container runtime can make a recursive read-only mount). It reads
@@ -425,7 +429,12 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   the install wrote. The empty folder `/run/kata` that Kata's runtime made also stays, and so does
   `/run/kata-containers`, with the folders that Kata's runtime keeps for the block-plain emptyDirs (below). On kind,
   `/run` is a tmpfs, so the parts in `/run` go when the node restarts. The module `vsock_diag`, which the read loads,
-  also stays loaded until the node restarts. A Kata of another owner stays as it is.
+  also stays loaded until the node restarts. A Kata of another owner stays as it is. A step of the removal that fails (a
+  read of the API after its tries, the cleanup, or a delete) is a warning that names the step, the cause and what stays,
+  and `jr2 down --all` goes on with its other removals. When the cleanup does not end Complete, the objects of the
+  install stay, so that the cluster still reads as jr2's Kata and a later `jr2 down --all` runs the cleanup again: with
+  the RuntimeClass gone and a node's label kept, a later `jr2 up` would refuse that node's Kata as a Kata of another
+  owner.
 
 ## Considered options
 

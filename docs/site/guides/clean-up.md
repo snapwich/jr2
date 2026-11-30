@@ -176,6 +176,11 @@ files of Kata in `/etc/modules-load.d` and the node labels and the node annotati
 the node once. Then `jr2 down --all` removes the RuntimeClass `kata-jr2` and the other objects of the install. A Kata
 that jr2 did not install stays.
 
+When a step of the removal of Kata fails, `jr2 down --all` writes a warning with the step, the cause and what stays.
+Then it goes on with the other removals. When the cleanup of kata-deploy does not pass, the RuntimeClass `kata-jr2` and
+the other objects of the install stay. Thus jr2 still knows its Kata, and a later `jr2 down --all` runs the cleanup
+again. The warning starts with `warning: kata-deploy's cleanup <cause>. jr2 keeps the objects of its Kata install`.
+
 The cleanup of kata-deploy 4.3.1 does not remove all that the install put on a node. These stay:
 
 - An empty line `imports = []` in `/etc/containerd/config.toml`. An empty list imports nothing.

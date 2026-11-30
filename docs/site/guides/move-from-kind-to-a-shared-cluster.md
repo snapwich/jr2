@@ -298,7 +298,8 @@ of containerd, the empty folders `/opt/kata`, `/etc/crio` and `/run/lock`, the e
 and the modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts. The empty folder
 `/run/kata` that Kata's runtime made also stays, and so do the folders that it wrote in
 `/run/kata-containers/shared/direct-volumes`, until the node restarts. The module `vsock_diag`, which the read of the
-node loads, also stays loaded until the node restarts.
+node loads, also stays loaded until the node restarts. When the cleanup does not pass, the RuntimeClass and the other
+objects of the install stay, and a later `jr2 down --all` runs the cleanup again.
 
 ### agent-sandbox
 

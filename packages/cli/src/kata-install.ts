@@ -7,8 +7,10 @@
 //                 Role in `default`, jr2's RuntimeClass `kata-jr2`, and the dispatcher Job that runs one Job on each
 //                 node of its list) and the cleanup dispatcher Job. Each object has the annotation `jr2.dev/kata`
 //                 (`KATA_ANNOTATION`), whose value is the chart's version and a digest of the install, so jr2 knows
-//                 the Kata that it installed, and an install of other values. Each image is pinned to its digest,
-//                 and `kitRegistry` re-homes it (ADR-0044).
+//                 the Kata that it installed, and an install of other values. On jr2's RuntimeClass the value names
+//                 a version only after an install of that version ended Complete: an install that changes the
+//                 version applies it with `installing`, and puts the version on it after its dispatcher Job ended
+//                 Complete. Each image is pinned to its digest, and `kitRegistry` re-homes it (ADR-0044).
 //   the read      before the question, from the API only: jr2's RuntimeClass, each RuntimeClass of Kata, the
 //                 label that kata-deploy puts on each node where it installs (`katacontainers.io/kata-runtime`),
 //                 the runtime handlers that each node's status lists, and jr2's record of the nodes that it read
@@ -38,7 +40,8 @@ import { readConfigMap } from "./fence-install.ts";
 import { failedSandbox, type KubeAdmin, type KubeObject } from "./kube.ts";
 import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
 
-/** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. */
+/** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's
+ * RuntimeClass it names the version of the last install that ended Complete, or it is {@link KATA_INSTALLING}. */
 export const KATA_ANNOTATION = "jr2.dev/kata";
 /** jr2's RuntimeClass and handler (ADR-0085): a custom runtime of kata-deploy. */
 export const KATA_RUNTIME_CLASS = "kata-jr2";
@@ -84,11 +87,55 @@ const POLL_MS = 2_000;
 const INSTALL_ROUNDS = 6;
 /** How long a deleted dispatcher may take to go. */
 const GONE_WAIT_MS = 60_000;
+/** How long a read of the API may fail before the step stops: kata-deploy restarts containerd on each node where it
+ * installs or removes Kata, and on a cluster of one node the API server can then fail a read for some seconds. */
+const READ_RETRY_MS = 60_000;
+/** How long a converge waits for the converge whose install of this version ended to put the version on jr2's
+ * RuntimeClass. */
+const STAMP_WAIT_MS = 60_000;
+/** The value of `jr2.dev/kata` on jr2's RuntimeClass while an install that changes the version runs. It names no
+ * version, so an install that fails or stops is asked for again at the next converge (ADR-0085). */
+export const KATA_INSTALLING = "installing";
+/** The ConfigMap of jr2's handler, which also tells that jr2 installed the Kata. */
+const KATA_CUSTOM_CONFIGS = "kata-deploy-custom-configs";
 
 type Json = Record<string, unknown>;
 type Ctx = { context?: string };
 const ctxOf = (context?: string): Ctx => (context !== undefined ? { context } : {});
 const firstLine = (err: unknown): string => (err instanceof Error ? err.message : String(err)).split("\n")[0]!.trim();
+type ReadOpts = Ctx & { pollMs?: number; now?: () => number };
+
+/**
+ * One object by its name, or undefined only when the API says that there is none. `getJson` gives undefined also for
+ * a read that failed, so an undefined from it is read again as a list with a field selector, which throws when it
+ * fails. A read that fails is tried again for {@link READ_RETRY_MS}, then it throws with kubectl's cause: a Job that
+ * cannot be read is never taken for a Job that went.
+ */
+async function readOne<T extends KubeObject>(
+  kube: Pick<KubeAdmin, "getJson" | "listJson">,
+  what: { kind: string; name: string; namespace?: string },
+  opts: ReadOpts,
+): Promise<T | undefined> {
+  const now = opts.now ?? Date.now;
+  const started = now();
+  const where = { ...(what.namespace !== undefined ? { namespace: what.namespace } : {}), ...ctxOf(opts.context) };
+  for (;;) {
+    try {
+      const got = await kube.getJson<T>({ kind: what.kind, name: what.name, ...where });
+      if (got !== undefined) return got;
+      const listed = await kube.listJson<T>({ kind: what.kind, fieldSelector: `metadata.name=${what.name}`, ...where });
+      return listed.find((o) => o.metadata.name === what.name);
+    } catch (err) {
+      if (now() - started >= READ_RETRY_MS) {
+        throw new Error(
+          `kata: jr2 cannot read the ${what.kind} ${what.namespace ? `${what.namespace}/` : ""}${what.name} ` +
+            `(${firstLine(err)})`,
+        );
+      }
+    }
+    await sleep(opts.pollMs ?? POLL_MS);
+  }
+}
 
 // ---- the manifest ------------------------------------------------------------------------------------
 
@@ -663,18 +710,24 @@ const jobEnded = (j: JobObject | undefined): "Complete" | "Failed" | undefined =
   return undefined;
 };
 
-/** Wait for a dispatcher Job to end. */
+/** What the wait for a dispatcher Job saw: it ended, it went before it ended, or it still runs at the end of the
+ * wait (no `ended`, no `gone`). */
+type JobWait = { ended?: "Complete" | "Failed"; gone?: true; job?: JobObject };
+
+/** Wait for a dispatcher Job to end. A read that fails is tried again (`readOne`), and never read as a Job that went:
+ * kata-deploy restarts containerd on each node, so the API can miss reads while the Job runs. */
 async function awaitJob(
-  kube: Pick<KubeAdmin, "getJson">,
+  kube: Pick<KubeAdmin, "getJson" | "listJson">,
   name: string,
-  opts: Ctx & { waitMs: number; pollMs?: number; now?: () => number },
-): Promise<{ ended?: "Complete" | "Failed"; job?: JobObject }> {
+  opts: ReadOpts & { waitMs: number },
+): Promise<JobWait> {
   const now = opts.now ?? Date.now;
   const started = now();
   for (;;) {
-    const job = await kube.getJson<JobObject>({ kind: "job", name, namespace: KATA_NAMESPACE, ...ctxOf(opts.context) });
+    const job = await readOne<JobObject>(kube, { kind: "job", name, namespace: KATA_NAMESPACE }, opts);
+    if (job === undefined) return { gone: true };
     const ended = jobEnded(job);
-    if (ended || job === undefined) return { ...(ended ? { ended } : {}), ...(job ? { job } : {}) };
+    if (ended) return { ended, job };
     if (now() - started >= opts.waitMs) return { job };
     await sleep(opts.pollMs ?? POLL_MS);
   }
@@ -690,7 +743,11 @@ async function failedNodeJobs(kube: Pick<KubeAdmin, "listJson" | "logs">, prefix
     })
     .catch(() => []);
   const out: string[] = [];
-  for (const j of jobs.filter((j) => j.metadata.name.startsWith(prefix) && jobEnded(j) === "Failed")) {
+  // The dispatcher's own name starts with the prefix too: it is not a node Job.
+  const dispatcher = `${prefix}dispatcher`;
+  for (const j of jobs.filter(
+    (j) => j.metadata.name.startsWith(prefix) && j.metadata.name !== dispatcher && jobEnded(j) === "Failed",
+  )) {
     const pods = await kube
       .listJson<
         ShortPod & {
@@ -733,20 +790,72 @@ const jobPath = (name: string): string => `/apis/batch/v1/namespaces/${KATA_NAME
 
 /** Wait until the Job of `uid` is gone (another Job of that name may be there then). */
 async function awaitGone(
-  kube: Pick<KubeAdmin, "getJson">,
+  kube: Pick<KubeAdmin, "getJson" | "listJson">,
   name: string,
   uid: string,
-  opts: Ctx & { pollMs?: number; now?: () => number },
+  opts: ReadOpts,
 ): Promise<void> {
   const now = opts.now ?? Date.now;
   const started = now();
   for (;;) {
-    const job = await kube.getJson<JobObject>({ kind: "job", name, namespace: KATA_NAMESPACE, ...ctxOf(opts.context) });
+    const job = await readOne<JobObject>(kube, { kind: "job", name, namespace: KATA_NAMESPACE }, opts);
     if (job === undefined || job.metadata.uid !== uid) return;
     if (now() - started >= GONE_WAIT_MS) {
       throw new Error(`kata: the finished Job ${KATA_NAMESPACE}/${name} did not go in ${GONE_WAIT_MS / 1000} s`);
     }
     await sleep(opts.pollMs ?? POLL_MS);
+  }
+}
+
+/** jr2's RuntimeClass names this version: an install of it ended Complete (`stampVersion`). */
+const stampedWith = (rc: RuntimeClassObject | undefined, version: string): boolean =>
+  rc?.metadata.annotations?.[KATA_ANNOTATION] === version;
+
+const DISPATCHER_REF = { kind: "job", name: KATA_INSTALL_DISPATCHER, namespace: KATA_NAMESPACE };
+const RUNTIME_CLASS_REF = { kind: "runtimeclass", name: KATA_RUNTIME_CLASS };
+
+/** Wait for jr2's RuntimeClass to name `version`, for at most {@link STAMP_WAIT_MS}, and give it as last read. */
+async function awaitStamp(
+  kube: Pick<KubeAdmin, "getJson" | "listJson">,
+  version: string,
+  opts: ReadOpts,
+): Promise<RuntimeClassObject | undefined> {
+  const now = opts.now ?? Date.now;
+  const started = now();
+  for (;;) {
+    const rc = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, opts);
+    if (stampedWith(rc, version) || now() - started >= STAMP_WAIT_MS) return rc;
+    await sleep(opts.pollMs ?? POLL_MS);
+  }
+}
+
+/**
+ * Put `version` on jr2's RuntimeClass after this converge's dispatcher of that version ended Complete, on the condition
+ * that the dispatcher is still this converge's (`uid`) and the RuntimeClass is still the one that was read (its
+ * version): another converge that started an install since then has changed one of them, and this converge then
+ * leaves the RuntimeClass as that converge put it.
+ */
+async function stampVersion(
+  kube: Pick<KubeAdmin, "getJson" | "listJson" | "replace">,
+  opts: ReadOpts & { uid: string | undefined; version: string; log: (line: string) => void },
+): Promise<void> {
+  const rc = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, opts);
+  const job = await readOne<JobObject>(kube, DISPATCHER_REF, opts);
+  const done =
+    rc !== undefined && job !== undefined && job.metadata.uid === opts.uid
+      ? await kube.replace({
+          manifest: JSON.stringify({
+            ...rc,
+            metadata: { ...rc.metadata, annotations: { ...rc.metadata.annotations, [KATA_ANNOTATION]: opts.version } },
+          }),
+          ...ctxOf(opts.context),
+        })
+      : "changed";
+  if (done === "changed") {
+    opts.log(
+      `kata: jr2's RuntimeClass ${KATA_RUNTIME_CLASS} or the install's dispatcher Job changed while this install ran, ` +
+        `so the RuntimeClass does not name the version ${opts.version}; the next \`jr2 up\` asks, and installs again`,
+    );
   }
 }
 
@@ -759,9 +868,15 @@ async function awaitGone(
  * converge waits for that one and reads again. After each wait, a node where another converge installed this version
  * is not installed on again, because each install restarts containerd there. `again` names the nodes with
  * kata-deploy's label where this converge installs again, because their containerd lists no handler `kata-jr2`.
+ *
+ * jr2's RuntimeClass names a version only after an install of that version ended Complete (ADR-0085). So an install
+ * that changes the version applies the RuntimeClass with {@link KATA_INSTALLING}, and puts the version on it only
+ * after its dispatcher ended Complete (`stampVersion`). An install that fails or stops leaves a value that names no
+ * version: the next converge asks, and installs again, and a converge that waited for it does not take its nodes for
+ * nodes of this version.
  */
 export async function installKata(
-  kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteIf" | "logs">,
+  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteIf" | "logs">,
   opts: {
     manifest: KataManifest;
     nodes: readonly string[];
@@ -774,7 +889,11 @@ export async function installKata(
   },
 ): Promise<void> {
   const ctx = ctxOf(opts.context);
+  const read: ReadOpts = { ...ctx, ...pollOpts(opts) };
+  const version = opts.manifest.version;
   const again = new Set(opts.again ?? []);
+  /** The uid of a finished dispatcher of this version whose stamp this converge waited for: it waits once. */
+  let waitedFor: string | undefined;
   for (let round = 1; ; round++) {
     if (round > INSTALL_ROUNDS) {
       throw new Error(
@@ -783,21 +902,36 @@ export async function installKata(
           "again when they end.",
       );
     }
-    const was = await kube.getJson<JobObject>({
-      kind: "job",
-      name: KATA_INSTALL_DISPATCHER,
-      namespace: KATA_NAMESPACE,
-      ...ctx,
-    });
+    const was = await readOne<JobObject>(kube, DISPATCHER_REF, read);
     if (was !== undefined && jobEnded(was) === undefined) {
       opts.log("kata: an install of another converge runs; waiting for it");
-      await awaitJob(kube, KATA_INSTALL_DISPATCHER, { ...ctx, waitMs: INSTALL_WAIT_MS, ...pollOpts(opts) });
+      const other = await awaitJob(kube, KATA_INSTALL_DISPATCHER, { ...read, waitMs: INSTALL_WAIT_MS });
+      if (other.ended === undefined && !other.gone) {
+        throw new Error(
+          `kata: the install of another converge, the Job ${KATA_NAMESPACE}/${KATA_INSTALL_DISPATCHER}, did not end ` +
+            `in ${INSTALL_WAIT_MS / 1000} s (ADR-0085). See \`kubectl -n ${KATA_NAMESPACE} logs ` +
+            `job/${KATA_INSTALL_DISPATCHER}\`, and run \`jr2 up\` again when it ends.`,
+        );
+      }
       continue;
     }
     // Another converge may have installed this version on a node since this one read the cluster.
-    const ours = await kube.getJson<RuntimeClassObject>({ kind: "runtimeclass", name: KATA_RUNTIME_CLASS, ...ctx });
+    let ours = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, read);
+    if (
+      !stampedWith(ours, version) &&
+      was !== undefined &&
+      jobEnded(was) === "Complete" &&
+      was.metadata.annotations?.[KATA_ANNOTATION] === version &&
+      waitedFor !== was.metadata.uid
+    ) {
+      // The install of this version that another converge made ended, and that converge puts the version on the
+      // RuntimeClass next: wait for it once, so that its nodes are not installed on again.
+      waitedFor = was.metadata.uid;
+      ours = await awaitStamp(kube, version, read);
+    }
+    const current = stampedWith(ours, version);
     let nodes = opts.nodes;
-    if (ours?.metadata.annotations?.[KATA_ANNOTATION] === opts.manifest.version) {
+    if (current) {
       const done = new Set(
         (await kube.listJson<NodeObject>({ kind: "node", ...ctx }))
           .filter(
@@ -825,7 +959,7 @@ export async function installKata(
       });
       // Another converge deleted it, or made a new one: read again.
       if (deleted === "changed") continue;
-      await awaitGone(kube, KATA_INSTALL_DISPATCHER, uid, { ...ctx, ...pollOpts(opts) });
+      await awaitGone(kube, KATA_INSTALL_DISPATCHER, uid, read);
     }
     const items = (
       JSON.parse(
@@ -839,35 +973,45 @@ export async function installKata(
       (o) => o.kind === "Job" && (o.metadata as { name?: string }).name === KATA_INSTALL_DISPATCHER,
     );
     if (!dispatcher) throw new Error(`kata: the shipped manifest has no Job ${KATA_INSTALL_DISPATCHER}`);
+    // While the install changes the version, the RuntimeClass names none.
+    const applied = items
+      .filter((o) => o !== dispatcher)
+      .map((o) => {
+        if (current || o.kind !== "RuntimeClass") return o;
+        const meta = o.metadata as { annotations?: Record<string, string> };
+        return {
+          ...o,
+          metadata: { ...meta, annotations: { ...meta.annotations, [KATA_ANNOTATION]: KATA_INSTALLING } },
+        };
+      });
     opts.log(`kata: installing Kata Containers ${opts.manifest.chart} with jr2's handler on ${nodes.join(", ")}`);
-    await kube.apply({
-      manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: items.filter((o) => o !== dispatcher) }),
-      ...ctx,
-    });
+    await kube.apply({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: applied }), ...ctx });
     if ((await kube.create({ manifest: JSON.stringify(dispatcher), ...ctx })) === "exists") {
       opts.log("kata: another converge started an install first; waiting for it, then reading again");
       continue;
     }
-    const { ended } = await awaitJob(kube, KATA_INSTALL_DISPATCHER, {
-      ...ctx,
-      waitMs: INSTALL_WAIT_MS,
-      ...pollOpts(opts),
-    });
-    if (ended === "Complete") {
+    const mine = await awaitJob(kube, KATA_INSTALL_DISPATCHER, { ...read, waitMs: INSTALL_WAIT_MS });
+    if (mine.ended === "Complete") {
+      if (!current) await stampVersion(kube, { ...read, uid: mine.job?.metadata.uid, version, log: opts.log });
       opts.log("kata: installed");
       return;
     }
-    const failed = await failedNodeJobs(kube, "kata-deploy-install-", ctx);
+    const failed = mine.ended === "Failed" ? await failedNodeJobs(kube, "kata-deploy-install-", ctx) : [];
     throw new Error(
       [
-        ended === "Failed"
+        mine.ended === "Failed"
           ? "kata: the install of Kata failed (ADR-0085):"
-          : `kata: the install of Kata did not end in ${INSTALL_WAIT_MS / 1000} s (ADR-0085):`,
+          : mine.gone
+            ? `kata: the dispatcher Job ${KATA_NAMESPACE}/${KATA_INSTALL_DISPATCHER} of the install went before it ` +
+              "ended: a person or a tool deleted it (ADR-0085):"
+            : `kata: the install of Kata did not end in ${INSTALL_WAIT_MS / 1000} s (ADR-0085):`,
         ...(failed.length > 0
           ? failed.map((f) => `  ${f}`)
-          : [`  see \`kubectl -n ${KATA_NAMESPACE} logs job/${KATA_INSTALL_DISPATCHER}\``]),
+          : mine.gone
+            ? [`  see the Jobs in ${KATA_NAMESPACE}: \`kubectl -n ${KATA_NAMESPACE} get jobs\``]
+            : [`  see \`kubectl -n ${KATA_NAMESPACE} logs job/${KATA_INSTALL_DISPATCHER}\``]),
         "The install leaves its objects and what it wrote on each node. Fix the cause, then run `jr2 up` again: it " +
-          "applies the install again. `jr2 down --all` removes it.",
+          "asks, and applies the install again. `jr2 down --all` removes it.",
       ].join("\n"),
     );
   }
@@ -1178,7 +1322,7 @@ export function caseLines(found: IsolationCase): string[] {
  * cannot serve.
  */
 export async function convergeKata(
-  kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
+  kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
   plan: KataPlan,
   opts: {
     manifest: KataManifest;
@@ -1358,52 +1502,100 @@ export async function sandboxesOffKata(
 
 // ---- jr2 down --all ----------------------------------------------------------------------------------
 
+/** Each object of a manifest's List, as `<kind> <namespace>/<name>`, for a warning that tells what stays. */
+const objectNames = (list: string): string =>
+  (JSON.parse(list) as { items: Json[] }).items
+    .map((o) => {
+      const meta = o.metadata as { name?: string; namespace?: string };
+      return `${String(o.kind)} ${meta.namespace ? `${meta.namespace}/` : ""}${meta.name ?? "?"}`;
+    })
+    .join(", ");
+
 /**
  * Remove the Kata that jr2 installed: kata-deploy's cleanup (a Job on each node with kata-deploy's label, which
  * removes /opt/kata's files, kata-deploy's entry in containerd's configuration and its drop-in, the module files and
- * the node labels, and restarts containerd), then the objects of the install. A Kata of another owner stays. A step
- * that fails warns, with what is left and how to remove it.
+ * the node labels, and restarts containerd), then the objects of the install. A Kata of another owner stays.
+ *
+ * It never throws: `jr2 down --all` goes on with its other removals. A step that fails writes a warning with the step,
+ * the cause and what stays (ADR-0085). A read that fails is tried again (`readOne`), and is never taken for "jr2 did not
+ * install Kata". When the cleanup does not end Complete, the objects of the install stay, so that the cluster still
+ * reads as jr2's Kata (a RuntimeClass `kata-jr2` with jr2's annotation) and a later `jr2 down --all` runs the cleanup
+ * again: with the RuntimeClass gone and a node's label kept, a later `jr2 up` would refuse that node's Kata as a Kata of
+ * another owner.
  */
 export async function uninstallKata(
   kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject" | "deleteManifest" | "logs">,
   opts: { kitRegistry?: string; context?: string; log: (line: string) => void; pollMs?: number; now?: () => number },
 ): Promise<void> {
   const ctx = ctxOf(opts.context);
-  const ours = await kube.getJson<RuntimeClassObject>({ kind: "runtimeclass", name: KATA_RUNTIME_CLASS, ...ctx });
-  const config = await kube.getJson<KubeObject>({
-    kind: "configmap",
-    name: "kata-deploy-custom-configs",
-    namespace: KATA_NAMESPACE,
-    ...ctx,
-  });
-  const jr2s = [ours, config].some((o) => o?.metadata.annotations?.[KATA_ANNOTATION] !== undefined);
-  if (!jr2s) return;
-  const m = await kataManifest();
+  const read: ReadOpts = { ...ctx, ...pollOpts(opts) };
+  try {
+    const ours = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, read);
+    const config = await readOne<KubeObject>(
+      kube,
+      { kind: "configmap", name: KATA_CUSTOM_CONFIGS, namespace: KATA_NAMESPACE },
+      read,
+    );
+    if (![ours, config].some((o) => o?.metadata.annotations?.[KATA_ANNOTATION] !== undefined)) return;
+  } catch (err) {
+    opts.log(
+      `warning: jr2 cannot read whether it installed Kata Containers (${firstLine(err)}), so it removed nothing of ` +
+        `Kata. When the RuntimeClass ${KATA_RUNTIME_CLASS} or the ConfigMap ${KATA_NAMESPACE}/${KATA_CUSTOM_CONFIGS} ` +
+        `has the annotation ${KATA_ANNOTATION}, jr2 installed that Kata, and it stays: a later \`jr2 down --all\` on ` +
+        `this cluster removes it (${KATA_GUIDE_URL})`,
+    );
+    return;
+  }
   const reg = opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {};
   opts.log("removing the Kata Containers that jr2 installed (kata-deploy's cleanup; containerd restarts on each node)");
-  await kube.deleteObject({
-    kind: "job",
-    name: KATA_CLEANUP_DISPATCHER,
-    namespace: KATA_NAMESPACE,
-    wait: true,
-    ...ctx,
-  });
-  await kube.apply({ manifest: kataObjects(m, "cleanup", reg), ...ctx });
-  const { ended } = await awaitJob(kube, KATA_CLEANUP_DISPATCHER, {
-    ...ctx,
-    waitMs: CLEANUP_WAIT_MS,
-    ...pollOpts(opts),
-  });
-  if (ended !== "Complete") {
-    const failed = await failedNodeJobs(kube, "kata-deploy-cleanup-", ctx);
-    opts.log(
-      `warning: kata-deploy's cleanup ${ended === "Failed" ? "failed" : `did not end in ${CLEANUP_WAIT_MS / 1000} s`}` +
-        `${failed.length ? `: ${failed.join("; ")}` : ""}. jr2 deletes the objects of the install anyway; on a node ` +
-        `that keeps /opt/kata or the label ${KATA_NODE_LABEL}, remove them by hand (${KATA_GUIDE_URL})`,
-    );
+  let m: KataManifest | undefined;
+  let why: string;
+  try {
+    m = await kataManifest();
+    await kube.deleteObject({
+      kind: "job",
+      name: KATA_CLEANUP_DISPATCHER,
+      namespace: KATA_NAMESPACE,
+      wait: true,
+      ...ctx,
+    });
+    await kube.apply({ manifest: kataObjects(m, "cleanup", reg), ...ctx });
+    const done = await awaitJob(kube, KATA_CLEANUP_DISPATCHER, { ...read, waitMs: CLEANUP_WAIT_MS });
+    if (done.ended === "Complete") why = "";
+    else if (done.ended === "Failed") {
+      const failed = await failedNodeJobs(kube, "kata-deploy-cleanup-", ctx);
+      why = `failed${failed.length ? `: ${failed.join("; ")}` : ""}`;
+    } else if (done.gone) why = "went before it ended: a person or a tool deleted its dispatcher Job";
+    else why = `did not end in ${CLEANUP_WAIT_MS / 1000} s`;
+  } catch (err) {
+    why = `did not run to its end (${firstLine(err)})`;
   }
-  await kube.deleteManifest({ manifest: kataObjects(m, "cleanup", reg), ...ctx });
-  await kube.deleteManifest({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: m.install }), ...ctx });
+  if (why !== "" || m === undefined) {
+    opts.log(
+      `warning: kata-deploy's cleanup ${why}. jr2 keeps the objects of its Kata install, with the RuntimeClass ` +
+        `${KATA_RUNTIME_CLASS}, and the cleanup's dispatcher Job ${KATA_NAMESPACE}/${KATA_CLEANUP_DISPATCHER} for its ` +
+        `log, so that a later \`jr2 down --all\` on this cluster runs the cleanup again. A node where the cleanup did ` +
+        `not pass keeps /opt/kata, the line of Kata in containerd's configuration and the label ${KATA_NODE_LABEL} ` +
+        `(${KATA_GUIDE_URL})`,
+    );
+    return;
+  }
+  let removed = true;
+  for (const [what, list] of [
+    ["cleanup", kataObjects(m, "cleanup", reg)],
+    ["install", JSON.stringify({ apiVersion: "v1", kind: "List", items: m.install })],
+  ] as const) {
+    try {
+      await kube.deleteManifest({ manifest: list, ...ctx });
+    } catch (err) {
+      removed = false;
+      opts.log(
+        `warning: jr2 could not delete each object of kata-deploy's ${what} (${firstLine(err)}); delete those that ` +
+          `stay with kubectl: ${objectNames(list)}`,
+      );
+    }
+  }
+  if (!removed) return;
   opts.log(
     "kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders " +
       "/opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, " +

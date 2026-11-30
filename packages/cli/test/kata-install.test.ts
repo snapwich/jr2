@@ -9,6 +9,7 @@ import {
   convergeKata,
   describeKataInstall,
   KATA_ANNOTATION,
+  KATA_INSTALLING,
   KATA_TRIAL_APP,
   KATA_INSTALL_DISPATCHER,
   KATA_NODE_LABEL,
@@ -62,6 +63,17 @@ class FakeKata {
   /** Runs before each `deleteIf` and each `create`: another converge acts between this one's read and its write. */
   beforeDeleteIf?: () => void;
   beforeCreate?: () => void;
+  /** By kind, the next reads that fail, as kubectl fails while kata-deploy restarts containerd: `getJson` gives
+   * undefined for each, and a list throws. */
+  readFails: Record<string, number> = {};
+  /** Runs at each read of jr2's RuntimeClass: another converge changes it while this one waits. */
+  onClassRead?: () => void;
+  /** kata-deploy's cleanup ends Failed. */
+  cleanupFails = false;
+  /** An apply or a delete of a manifest that this answers true for throws, as kubectl does on a refusal. */
+  refuse?: (manifest: string) => boolean;
+  /** Each object that `replace` wrote, as `<kind>/<name>`. */
+  replaced: string[] = [];
   private jobUid = 0;
   deletedManifests: string[] = [];
   pods = new Map<string, Json>();
@@ -72,6 +84,7 @@ class FakeKata {
     this.nodes = nodes.map((n) => (typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
   }
   async apply(opts: { manifest: string }): Promise<void> {
+    if (this.refuse?.(opts.manifest)) throw new Error('error: jobs.batch "x" is forbidden: exceeded quota');
     this.applied.push(opts.manifest);
     const doc = JSON.parse(opts.manifest) as Json;
     const items: Json[] = doc.kind === "List" ? doc.items : [doc];
@@ -133,10 +146,12 @@ class FakeKata {
       if (o.kind === "Job" && o.metadata.name !== KATA_INSTALL_DISPATCHER) {
         this.jobs.set(o.metadata.name, {
           metadata: { name: o.metadata.name },
-          status: { conditions: [{ type: "Complete", status: "True" }] },
+          status: { conditions: [{ type: this.cleanupFails ? "Failed" : "Complete", status: "True" }] },
         });
       }
-      if (o.kind === "RuntimeClass") this.classes.push(o);
+      if (o.kind === "RuntimeClass") {
+        this.classes = [...this.classes.filter((c) => c.metadata.name !== o.metadata.name), o];
+      }
     }
   }
   /** The dispatcher as kata-deploy runs it: it ends at once, and labels each node of its list where the install
@@ -156,7 +171,12 @@ class FakeKata {
       }
     }
     this.jobs.set(o.metadata.name, {
-      metadata: { name: o.metadata.name, uid: `job-${++this.jobUid}`, resourceVersion: "1" },
+      metadata: {
+        name: o.metadata.name,
+        uid: `job-${++this.jobUid}`,
+        resourceVersion: "1",
+        annotations: o.metadata.annotations,
+      },
       spec: o.spec,
       status: ended ? { conditions: [{ type: this.installFails ? "Failed" : "Complete", status: "True" }] } : {},
     });
@@ -180,7 +200,23 @@ class FakeKata {
     this.deleted.push(`job/${name}`);
     return "deleted";
   }
+  /** A write on the condition of the version that was read. */
+  async replace(opts: { manifest: string }): Promise<"replaced" | "changed"> {
+    const o = JSON.parse(opts.manifest) as Json;
+    assert.equal(o.kind ?? "RuntimeClass", "RuntimeClass", "only jr2's RuntimeClass is replaced");
+    const have = this.classes.find((c) => c.metadata.name === o.metadata.name);
+    if (!have || have.metadata.resourceVersion !== o.metadata.resourceVersion) return "changed";
+    const next = {
+      ...o,
+      metadata: { ...o.metadata, resourceVersion: `${Number(have.metadata.resourceVersion ?? 0) + 1}` },
+    };
+    this.classes = this.classes.map((c) => (c === have ? next : c));
+    this.replaced.push(`runtimeclass/${o.metadata.name}`);
+    return "replaced";
+  }
   async getJson<T>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
+    if (opts.kind === "runtimeclass") this.onClassRead?.();
+    if ((this.readFails[opts.kind] ?? 0) > 0) return undefined;
     if (opts.kind === "pod") {
       const left = this.late.get(opts.name);
       if (left !== undefined) {
@@ -212,6 +248,10 @@ class FakeKata {
     return undefined;
   }
   async listJson<T>(opts: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> {
+    if ((this.readFails[opts.kind] ?? 0) > 0) {
+      this.readFails[opts.kind]!--;
+      throw new Error("Unable to connect to the server: dial tcp 172.18.0.2:6443: connect: connection refused");
+    }
     if (opts.kind === "runtimeclass") return this.classes as T[];
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "configmap")
@@ -235,6 +275,8 @@ class FakeKata {
     if (opts.kind === "job") this.jobs.delete(opts.name);
   }
   async deleteManifest(opts: { manifest: string }): Promise<void> {
+    if (this.refuse?.(opts.manifest))
+      throw new Error("error: the server has asked for the client to provide credentials");
     this.deletedManifests.push(opts.manifest);
   }
   async logs(): Promise<string> {
@@ -935,9 +977,11 @@ test("the install deletes only the finished dispatcher that it read: another con
 
 test("the install creates its dispatcher: when another converge created one first, it waits for that one and reads again", async () => {
   const k = new FakeKata(["a"]);
+  // The other converge's install ends, and that converge puts the version on jr2's RuntimeClass.
   k.beforeCreate = () => {
     k.beforeCreate = undefined;
     k.dispatch(JSON.parse(kataObjects(m, "install", { nodes: ["a"] })).items.at(-1));
+    k.classes = [jr2Class()];
   };
   const lines: string[] = [];
   await installKata(asKube(k), { manifest: m, nodes: ["a"], log: (l) => lines.push(l), ...quiet });
@@ -958,6 +1002,172 @@ test("caseLines of the Kata case name each node left out", () => {
   assert.deepEqual(caseLines({ case: "kata", runtimeClass: KATA_RUNTIME_CLASS, nodes: ["a", "b"], left: [] }), [
     "isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox nodes a, b",
   ]);
+});
+
+/** The install's dispatcher Job of the shipped manifest, for a node list. */
+const dispatcherFor = (nodes: string[]): Json => JSON.parse(kataObjects(m, "install", { nodes })).items.at(-1);
+const versionOf = (k: FakeKata) =>
+  k.classes.find((c) => c.metadata.name === KATA_RUNTIME_CLASS)?.metadata.annotations?.[KATA_ANNOTATION];
+
+test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version: the next converge asks, and a converge after it installs again", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject]);
+  k.classes = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: "4.3.1-000000000000" } },
+      handler: KATA_RUNTIME_CLASS,
+    },
+  ];
+  k.installFails = true;
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.current, false);
+  await assert.rejects(
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    /the install of Kata failed[\s\S]*it asks, and applies the install again/,
+  );
+  assert.equal(versionOf(k), KATA_INSTALLING, "the RuntimeClass names no version while the install has not passed");
+  const next = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(next.current, false);
+  assert.equal(next.asks, true);
+  assert.match(describeKataInstall(next, m)![0]!, /updates jr2's Kata/);
+  // A converge that reads the cluster now, as one that waited for the failed install does, does not take node a for
+  // a node of this version: it installs there, and then the RuntimeClass names the version.
+  k.installFails = false;
+  const lines: string[] = [];
+  await installKata(asKube(k), { manifest: m, nodes: ["a"], log: (l) => lines.push(l), ...quiet });
+  assert.ok(!lines.some((l) => l.startsWith("kata: another converge installed")));
+  assert.ok(lines.includes("kata: installed"));
+  assert.equal(k.created.filter((c) => c.includes(KATA_INSTALL_DISPATCHER)).length, 2);
+  const applied = JSON.parse(k.applied.at(-1)!) as { items: Json[] };
+  assert.equal(
+    applied.items.find((o) => o.kind === "RuntimeClass")!.metadata.annotations[KATA_ANNOTATION],
+    KATA_INSTALLING,
+    "the apply before the dispatcher names no version",
+  );
+  assert.equal(versionOf(k), m.version, "the version, after the dispatcher ended Complete");
+  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).asks, false);
+});
+
+test("an install of this version keeps the version on jr2's RuntimeClass: it only adds nodes", async () => {
+  const k = new FakeKata([{ metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject, "a"]);
+  k.classes = [jr2Class()];
+  await installKata(asKube(k), { manifest: m, nodes: ["a"], log: () => {}, ...quiet });
+  const applied = JSON.parse(k.applied.at(-1)!) as { items: Json[] };
+  assert.equal(applied.items.find((o) => o.kind === "RuntimeClass")!.metadata.annotations[KATA_ANNOTATION], m.version);
+  assert.deepEqual(k.replaced, [], "no stamp");
+});
+
+test("after another converge's install of this version ends, a converge waits for that converge to name the version, and does not install again", async () => {
+  const k = new FakeKata(["a"]);
+  k.dispatch(dispatcherFor(["a"]));
+  k.classes = [
+    { ...jr2Class(), metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: KATA_INSTALLING } } },
+  ];
+  let reads = 0;
+  k.onClassRead = () => {
+    if (++reads === 2) k.classes = [jr2Class()];
+  };
+  const lines: string[] = [];
+  await installKata(asKube(k), { manifest: m, nodes: ["a"], log: (l) => lines.push(l), ...quiet });
+  assert.equal(k.created.length, 0, "no second install");
+  assert.ok(lines.includes("kata: another converge installed Kata on a"));
+  // When that converge stopped before it named the version, the wait ends, and this converge installs.
+  const stopped = new FakeKata(["a"]);
+  stopped.dispatch(dispatcherFor(["a"]));
+  stopped.classes = k.classes.map((c) => ({
+    ...c,
+    metadata: { ...c.metadata, annotations: { [KATA_ANNOTATION]: KATA_INSTALLING } },
+  }));
+  await installKata(asKube(stopped), { manifest: m, nodes: ["a"], log: () => {}, ...quiet });
+  assert.equal(stopped.created.length, 1);
+  assert.equal(versionOf(stopped), m.version);
+});
+
+test("a read of the dispatcher that fails while kata-deploy restarts containerd is read again, never taken for a Job that went", async () => {
+  const k = new FakeKata(["a"]);
+  k.beforeCreate = () => {
+    k.readFails.job = 1;
+  };
+  const lines: string[] = [];
+  await installKata(asKube(k), { manifest: m, nodes: ["a"], log: (l) => lines.push(l), ...quiet });
+  assert.ok(lines.includes("kata: installed"));
+  // A read that fails for each try stops the install with kubectl's cause.
+  const down = new FakeKata(["a"]);
+  down.beforeCreate = () => {
+    down.readFails.job = 99;
+  };
+  await assert.rejects(
+    installKata(asKube(down), { manifest: m, nodes: ["a"], log: () => {}, ...quiet }),
+    /^Error: kata: jr2 cannot read the job kube-system\/kata-deploy-install-dispatcher \(Unable to connect to the server/,
+  );
+});
+
+test("an install of another converge that does not end stops this converge after one wait, with the Job to read", async () => {
+  const k = new FakeKata(["a"]);
+  k.dispatch(dispatcherFor(["x"]), false);
+  await assert.rejects(
+    installKata(asKube(k), { manifest: m, nodes: ["a"], log: () => {}, ...quiet }),
+    /^Error: kata: the install of another converge, the Job kube-system\/kata-deploy-install-dispatcher, did not end in 900 s/,
+  );
+  assert.equal(k.created.length, 0);
+});
+
+test("the removal waits through a read that fails, and never stops jr2 down --all: each step that fails is a warning, and the objects of the install stay until the cleanup passed", async () => {
+  const jr2s = () => {
+    const k = new FakeKata(["a"]);
+    k.classes = [jr2Class()];
+    return k;
+  };
+  // A read of the cleanup's Job that fails once: the removal waits for the cleanup, then removes the objects.
+  const blip = jr2s();
+  blip.readFails.job = 1;
+  const lines: string[] = [];
+  await uninstallKata(asKube(blip), { log: (l) => lines.push(l), ...quiet });
+  assert.ok(!lines.some((l) => l.startsWith("warning:")), lines.join("\n"));
+  assert.equal(blip.deletedManifests.length, 2);
+  assert.match(lines.at(-1)!, /^kata: removed\./);
+
+  // The cleanup cannot be applied, or it fails: a warning, and the objects of the install stay.
+  for (const [what, set, said] of [
+    [
+      "apply",
+      (k: FakeKata) => (k.refuse = (s) => s.includes("kata-deploy-cleanup-dispatcher")),
+      /did not run to its end \(error: jobs\.batch "x" is forbidden/,
+    ],
+    ["failed", (k: FakeKata) => (k.cleanupFails = true), /^warning: kata-deploy's cleanup failed\./],
+  ] as const) {
+    const k = jr2s();
+    set(k);
+    const out: string[] = [];
+    await uninstallKata(asKube(k), { log: (l) => out.push(l), ...quiet });
+    const warning = out.find((l) => l.startsWith("warning:")) ?? "";
+    assert.match(warning, said, what);
+    assert.match(warning, /jr2 keeps the objects of its Kata install, with the RuntimeClass kata-jr2/, what);
+    assert.match(warning, /a later `jr2 down --all` on this cluster runs the cleanup again/, what);
+    assert.deepEqual(k.deletedManifests, [], what);
+    assert.ok(!out.some((l) => l.startsWith("kata: removed")), what);
+  }
+
+  // A delete of the install's objects that fails: a warning that names each object to delete.
+  const kept = jr2s();
+  kept.refuse = (s) => s.includes(KATA_INSTALL_DISPATCHER);
+  const out: string[] = [];
+  await uninstallKata(asKube(kept), { log: (l) => out.push(l), ...quiet });
+  assert.match(
+    out.find((l) => l.startsWith("warning:")) ?? "",
+    /^warning: jr2 could not delete each object of kata-deploy's install \(error: the server has asked[^)]*\); delete those that stay with kubectl: .*RuntimeClass kata-jr2/,
+  );
+  assert.ok(!out.some((l) => l.startsWith("kata: removed")));
+
+  // A read of jr2's RuntimeClass that fails for each try: nothing is removed, and the warning says so.
+  const blind = jr2s();
+  blind.readFails.runtimeclass = 99;
+  const said: string[] = [];
+  await uninstallKata(asKube(blind), { log: (l) => said.push(l), ...quiet });
+  assert.match(
+    said[0]!,
+    /^warning: jr2 cannot read whether it installed Kata Containers \(kata: jr2 cannot read the runtimeclass kata-jr2/,
+  );
+  assert.deepEqual(blind.applied, []);
 });
 
 void (null as unknown as KubeObject);

@@ -745,3 +745,34 @@ test("--all removes the Kata that jr2 installed by kata-deploy's cleanup, and ke
   assert.deepEqual(other.applied, []);
   assert.ok(!other.deleted.some((d) => d.includes("kata")));
 });
+
+test("--all goes on with its other removals when a step of the Kata removal fails, and says what failed (ADR-0085)", async () => {
+  const { kataManifest } = await import("../src/kata-install.ts");
+  const version = (await kataManifest()).version;
+  const kube = mkKube({
+    ...ownNs,
+    "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2", annotations: { "jr2.dev/kata": version } } },
+  });
+  // The API refuses kata-deploy's cleanup.
+  const apply = kube.apply.bind(kube);
+  kube.apply = async (o) => {
+    if (o.manifest.includes("kata-deploy-cleanup-dispatcher")) {
+      throw new Error('Error from server (Forbidden): jobs.batch "kata-deploy-cleanup-dispatcher" is forbidden');
+    }
+    return apply(o);
+  };
+  const w = await mkWorld(kube, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  const err = w.err.join("");
+  assert.match(
+    err,
+    /warning: kata-deploy's cleanup did not run to its end \(Error from server \(Forbidden\): jobs\.batch "kata-deploy-cleanup-dispatcher" is forbidden\)\. jr2 keeps the objects of its Kata install/,
+  );
+  assert.doesNotMatch(err, /kata: removed/);
+  // The objects of the install stay, and each other removal of --all runs.
+  assert.ok(!kube.deleted.some((d) => d.startsWith("(kata")));
+  assert.ok(kube.deleted.includes("/validatingadmissionpolicy/jr2-fence-guard-pods"));
+  assert.ok(kube.deleted.includes("/validatingadmissionpolicy/jr2-sandbox-privileged"));
+  assert.ok(kube.deleted.includes("(operator manifest)"));
+  assert.match(err, /\nremoved\n/);
+});
