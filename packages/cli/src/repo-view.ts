@@ -23,6 +23,8 @@ type DaemonSetObject = {
   };
 };
 
+type Ended = { terminated?: { message?: string } };
+
 const firstLine = (err: unknown): string => (err instanceof Error ? err.message : String(err)).split("\n")[0]!.trim();
 
 /** Whether this converge applies the `view` init container for the first time in the Instance: the cache agent's
@@ -85,6 +87,7 @@ export async function removeRepoView(
     return;
   }
   opts.log(`repo cache: removing the read-only view ${repoViewPath(opts.namespace)} from each node`);
+  let failed: unknown;
   try {
     await kube.apply({
       manifest: JSON.stringify(repoViewRemoval({ ...ds, metadata: { ...ds.metadata, namespace: opts.namespace } })),
@@ -98,20 +101,20 @@ export async function removeRepoView(
       ...ctx,
     });
   } catch (err) {
-    opts.log(`warning: the read-only view was not removed from each node (${firstLine(err)}); ${byHand}`);
-    return;
+    failed = err;
   }
-  // Each pod of the removal form says what it did; one that failed keeps the view.
+  // Each pod of the removal form says what it did; one that failed keeps the view. A removal that fails exits 1, so
+  // the kubelet starts it again and the rollout does not end: its last result is then in `lastState`.
   const pods = await kube
     .listJson<{
       metadata: { name: string };
       spec?: { nodeName?: string };
-      status?: { initContainerStatuses?: Array<{ name?: string; state?: { terminated?: { message?: string } } }> };
+      status?: { initContainerStatuses?: Array<{ name?: string; state?: Ended; lastState?: Ended }> };
     }>({ kind: "pod", selector: `app=${REPO_CACHE}`, namespace: opts.namespace, ...ctx })
     .catch(() => []);
   for (const p of pods) {
-    const message =
-      p.status?.initContainerStatuses?.find((s) => s.name === "view-remove")?.state?.terminated?.message ?? "";
+    const status = p.status?.initContainerStatuses?.find((s) => s.name === "view-remove");
+    const message = status?.state?.terminated?.message ?? status?.lastState?.terminated?.message ?? "";
     const at = message.lastIndexOf(REPO_VIEW_PREFIX);
     if (at >= 0 && message.slice(at + REPO_VIEW_PREFIX.length).startsWith("fail")) {
       opts.log(
@@ -119,5 +122,8 @@ export async function removeRepoView(
           `${message.slice(at + REPO_VIEW_PREFIX.length).trim()}; ${byHand}`,
       );
     }
+  }
+  if (failed !== undefined) {
+    opts.log(`warning: the read-only view was not removed from each node (${firstLine(failed)}); ${byHand}`);
   }
 }
