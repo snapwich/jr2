@@ -471,18 +471,48 @@ Then("the published @jr2\\/orchestrator tarball holds the docs bundle", async fu
  */
 Then("the installed @jr2\\/cli holds the Kata manifest of this tree", async function (this: E2EWorld): Promise<void> {
   const rel = join("manifests", "kata", "kata-deploy.json");
-  const installed = join(this.dir, "node_modules", "@jr2", "cli", rel);
-  const packed = await readFile(installed, "utf8").catch((err: Error) => {
-    throw new Error(`the installed @jr2/cli packs no ${rel} (ADR-0085): ${err.message}`);
-  });
-  const shipped = await readFile(fileURLToPath(new URL(`../../packages/cli/${rel}`, import.meta.url)), "utf8");
-  assert.ok(packed === shipped, `the installed @jr2/cli's ${rel} differs from packages/cli/${rel}`);
-  const m = JSON.parse(packed) as { version?: string; install?: unknown[]; cleanup?: unknown[] };
+  const m = JSON.parse(await packedAsShipped(this, rel, "ADR-0085")) as {
+    version?: string;
+    install?: unknown[];
+    cleanup?: unknown[];
+  };
   assert.ok(
     m.version && m.install?.length && m.cleanup?.length,
     `the packed ${rel} has no version, install or cleanup`,
   );
 });
+
+/**
+ * The same for agent-sandbox (ADR-0043, ADR-0001): the installed `@jr2/cli` holds the manifest of the
+ * agent-sandbox release that `jr2 up` installs when a Machine has a Sandbox, byte for byte the file of
+ * the tree. No scenario of the tier has a Sandbox, so it does not prove the install itself.
+ */
+Then(
+  "the installed @jr2\\/cli holds the agent-sandbox manifest of this tree",
+  async function (this: E2EWorld): Promise<void> {
+    const rel = join("manifests", "agent-sandbox", "agent-sandbox.json");
+    const m = JSON.parse(await packedAsShipped(this, rel, "ADR-0001")) as {
+      version?: string;
+      image?: { digest?: string };
+      objects?: unknown[];
+    };
+    assert.ok(
+      m.version && m.image?.digest && m.objects?.length,
+      `the packed ${rel} has no version, pinned image or objects`,
+    );
+  },
+);
+
+/** The file `rel` of the `@jr2/cli` that the Instance installed, which must equal `packages/cli/<rel>` of this tree. */
+async function packedAsShipped(world: E2EWorld, rel: string, adr: string): Promise<string> {
+  const installed = join(world.dir, "node_modules", "@jr2", "cli", rel);
+  const packed = await readFile(installed, "utf8").catch((err: Error) => {
+    throw new Error(`the installed @jr2/cli packs no ${rel} (${adr}): ${err.message}`);
+  });
+  const shipped = await readFile(fileURLToPath(new URL(`../../packages/cli/${rel}`, import.meta.url)), "utf8");
+  assert.ok(packed === shipped, `the installed @jr2/cli's ${rel} differs from packages/cli/${rel}`);
+  return packed;
+}
 
 /**
  * ADR-0072's second half, from the one tier that packs the kit: the `AGENTS.md` in the Instance
