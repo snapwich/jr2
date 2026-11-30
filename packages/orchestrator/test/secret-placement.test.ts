@@ -529,7 +529,7 @@ test("a push is its Repo Slot and the entry its url matches; no credential rides
   );
   const plan = out.sandbox[0]!;
   assert.deepEqual(plan.pushes, [
-    { slot: "app", sign: true, url: "git@github.com:ourorg/app.git", match: "github.com/ourorg/" },
+    { slot: "app", sign: true, url: "git@github.com:ourorg/app.git", match: "github.com/ourorg/", signingKey: true },
   ]);
   assert.deepEqual(plan.secrets, [], "the push credential is not one of the Workspace's secrets");
   assert.equal(plan.commands, false);
@@ -549,6 +549,43 @@ test("a push is its Repo Slot and the entry its url matches; no credential rides
     placedIn([credentialed("deploy", ["aws"])]),
   );
   assert.equal(cmd.sandbox[0]!.commands, true);
+});
+
+test("a push whose entry carries a signing key says so, signed or not, because the provision projects the entry's whole push Secret (ADR-0051, ADR-0085)", () => {
+  const signing = { sshKey: "signing-key", name: "jr2 bot", email: "bot@example.test" };
+  const config: JR2Config = {
+    git: {
+      credentials: [
+        { match: "github.com/plain/", token: "T" },
+        { match: "github.com/ourorg/", token: "T", sign: signing },
+      ],
+    },
+  };
+  const unsigned = secretPlacementsOf(
+    config,
+    placedIn([pusher("publish")], { app: "https://github.com/ourorg/app.git" }),
+  );
+  assert.deepEqual(unsigned.sandbox[0]!.pushes, [
+    {
+      slot: "app",
+      sign: false,
+      url: "https://github.com/ourorg/app.git",
+      match: "github.com/ourorg/",
+      signingKey: true,
+    },
+  ]);
+  const plain = secretPlacementsOf(config, placedIn([pusher("publish")], { app: "https://github.com/plain/app.git" }));
+  assert.deepEqual(plain.sandbox[0]!.pushes, [
+    { slot: "app", sign: false, url: "https://github.com/plain/app.git", match: "github.com/plain/" },
+  ]);
+  // A slot that the provision matches can match the entry with the key.
+  const perRun = secretPlacementsOf(config, placedIn([pusher("publish")], { app: undefined }));
+  assert.deepEqual(perRun.sandbox[0]!.pushes, [{ slot: "app", sign: false, signingKey: true }]);
+  const noKey = secretPlacementsOf(
+    { git: { credentials: [{ match: "*", token: "T" }] } },
+    placedIn([pusher("publish")], { app: undefined }),
+  );
+  assert.deepEqual(noKey.sandbox[0]!.pushes, [{ slot: "app", sign: false }]);
 });
 
 test("jr2 up refuses a push with no matching entry, an entry with no credential, http, and sign with no sign field — each with a fix that works", () => {

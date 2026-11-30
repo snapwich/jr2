@@ -180,13 +180,14 @@ With `"rootful"`, the token protection of jr2 is off in the Sandbox. A container
 `--privileged` can read and change each file of the pod's other containers. Thus
 [Workspace code](../reference/glossary.md#workspace-code) can act as each Agent of the Sandbox, spend each
 [Stand-in](../reference/glossary.md#stand-in) of the Sandbox at the host that its secret is bound to, and read the key,
-the Effect secrets and the signing keys of the [Sandbox Effector](../reference/glossary.md#sandbox-effector). It can
-also reach the files and processes of the [User Container](../reference/glossary.md#user-container), and thus the
-credentials of a session there, such as a forwarded ssh agent. jr2 does not see these credentials: the warning below
-names the User Container, not what a session there holds. `--network=host` joins the network of the pod, and reaches
-each port on its loopback. These still hold: the real value of each Held secret stays in the Custodian, the Fence holds,
-the kernel of the Sandbox keeps the node safe, and the Orchestrator checks each pick against the Allowed picks of its
-Turn.
+the Effect secrets and the signing keys of the [Sandbox Effector](../reference/glossary.md#sandbox-effector). With the
+key of the Sandbox Effector, it can stop the Effector and give the Orchestrator an outcome of its choice for each Effect
+of the Effector. It can also reach the files and processes of the
+[User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
+forwarded ssh agent. jr2 does not see these credentials: the warning below names the User Container, not what a session
+there holds. `--network=host` joins the network of the pod, and reaches each port on its loopback. These still hold: the
+real value of each Held secret stays in the Custodian, the Fence holds, the kernel of the Sandbox keeps the node safe,
+and the Orchestrator checks each pick against the Allowed picks of its Turn.
 
 At each converge, `jr2 up` warns for each Workspace with rootful Docker access, and lists what its Workspace code can
 do. It does not stop:
@@ -206,8 +207,9 @@ warning: docker: workflow "integration" has a workspace() with rootful Docker ac
 ```
 
 When the Workspace has a Sandbox Effector, the warning also names each of its Effect secrets, its key, the
-`git.credentials` entry of each `push`, and the signing key of a signed push. When it has a User Container, the warning
-says that Workspace code can reach it, and the credentials of a session there.
+`git.credentials` entry of each `push`, and the signing key of that entry when it has one. The Sandbox Effector holds
+the signing key of the entry also for a `push` that does not sign. When it has a User Container, the warning says that
+Workspace code can reach it, and the credentials of a session there.
 
 With `"rootful"`, the daemon runs as root, so the `USER` of an image can be a uid that `"rootless"` refuses. An Agent of
 such a Workspace cannot have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-tools.md).

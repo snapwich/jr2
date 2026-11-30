@@ -231,8 +231,9 @@ token. What else the code can do depends on the value:
   and change each file of the pod's other containers. Thus the token protection is off: Workspace code can act as each
   Agent of the Sandbox, spend each Stand-in of the Sandbox at the host that its secret is bound to, change the
   conversations that the Harness keeps, send entries to the conversations that the Orchestrator keeps, and read the key,
-  the Effect secrets, the push credentials and the signing keys of the Sandbox Effector. `jr2 up` warns at each
-  converge, and names each of them. Workspace code can also reach the files and processes of the
+  the Effect secrets, the push credentials and the signing keys of the Sandbox Effector. With the key, it can give the
+  Orchestrator an outcome of its choice for each Effect of the Sandbox Effector. `jr2 up` warns at each converge, and
+  names each of them. Workspace code can also reach the files and processes of the
   [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
   forwarded ssh agent. jr2 does not see these credentials: the warning names the User Container, not what a session
   there holds.

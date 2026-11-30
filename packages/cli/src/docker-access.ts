@@ -3,9 +3,10 @@
 // The daemon runs as root in the guest, so a container that Workspace code starts with `--privileged`
 // can read and change each file of the pod's other containers and stop their processes: the
 // Harness's Stand-ins (with the control Stand-in, each request that the Harness makes for its
-// Agents) and its record of the conversations, the Sandbox Effector's key, its Effect
-// secrets and its push and signing keys, and a User Container with what a person's session holds
-// there. The warning names each of them from the placements that the converge read, and it does not
+// Agents) and its record of the conversations, the Sandbox Effector's key (with which it can start
+// each Effect of the Effector, and give the Orchestrator the outcome of its choice in the Effector's
+// place), its Effect secrets and its push and signing keys, and a User Container with what a
+// person's session holds there. The warning names each of them from the placements that the converge read, and it does not
 // refuse: the Machine's author wrote "rootful".
 
 import { workspaceHeldPod, type HeldPodPlan, type SandboxEffectorPlan } from "@jr2/orchestrator/internal";
@@ -70,17 +71,23 @@ export function rootfulWarnings(
           `  - read the value of each Effect secret that its Sandbox Effector holds: ${named(effector.secrets.map((s) => s.name))}`,
         );
       }
-      lines.push("  - read the key of its Sandbox Effector, and sign the start of each Effect that the Effector holds");
+      lines.push(
+        "  - read the key of its Sandbox Effector, and with it start each Effect that the Effector holds, or stop the " +
+          "Effector and give the Orchestrator, in its place, an outcome of its choice for each Effect of the Effector",
+      );
       for (const push of effector.pushes) {
         const entry =
           push.match !== undefined
             ? `git.credentials entry "${push.match}"`
             : "git.credentials entry that the url of the Repo Slot matches at provision";
         lines.push(`  - push with the push credential of the ${entry}, for Repo Slot "${push.slot}"`);
-        if (push.sign) {
+        // The provision projects the entry's whole push Secret, its signing key with it, for each push under the
+        // entry: a push that does not sign gives Workspace code the key too (ADR-0051, ADR-0068).
+        if (push.signingKey) {
           lines.push(
-            `  - sign with the signing key of the ${entry}, for the signed push of Repo Slot "${push.slot}": it can ` +
-              "sign a commit as the key's owner (ADR-0068)",
+            `  - read the signing key of the ${entry}${push.match !== undefined ? "" : ", when that entry carries one"}, ` +
+              `which its Sandbox Effector holds for the push of Repo Slot "${push.slot}", signed or not, and sign a ` +
+              "commit as the key's owner (ADR-0068)",
           );
         }
       }

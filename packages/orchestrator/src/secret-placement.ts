@@ -160,8 +160,18 @@ const INSTANCE_EGRESS_AT = "jr2.config.ts at egress";
 
 /** One push of a Workspace (ADR-0067, ADR-0051): its Repo Slot, whether it signs, and — for a slot the
  * Machine binds to a url — that url and the `git.credentials` entry it matches. A slot the run or a
- * `customize()` binds has no url here: the provision matches it. */
-export type SandboxPush = { slot: string; sign: boolean; squash?: true; url?: string; match?: string };
+ * `customize()` binds has no url here: the provision matches it. `signingKey` is true when its
+ * Sandbox Effector can hold a signing key for it, signed or not: the provision projects the whole
+ * push Secret of the entry, its signing key with it. That is so when the entry it matches carries a
+ * `sign` field, or, for a slot that the provision matches, when an entry of the list carries one. */
+export type SandboxPush = {
+  slot: string;
+  sign: boolean;
+  squash?: true;
+  url?: string;
+  match?: string;
+  signingKey?: true;
+};
 
 /** A Workspace's Sandbox Effector (ADR-0068): what `jr2 up` writes for it. */
 export type SandboxEffectorPlan = {
@@ -537,6 +547,7 @@ function pushesOf(config: JR2Config, ws: PlacedWorkspace): SandboxPush[] {
   const out: SandboxPush[] = [];
   const slots = Object.keys(ws.pod.bindings);
   const list = config.git?.credentials ?? [];
+  const signingKey = (signs: boolean) => (signs ? ({ signingKey: true } as const) : {});
   for (const effect of ws.pod.effects) {
     if (effect.kind !== "push") continue;
     const slot = effect.slot ?? (slots.length === 1 ? slots[0] : undefined);
@@ -547,7 +558,7 @@ function pushesOf(config: JR2Config, ws: PlacedWorkspace): SandboxPush[] {
     const same = (p: SandboxPush) => p.slot === slot && p.sign === sign && (p.squash === true) === "squash" in squash;
     const url = ws.pod.bindings[slot];
     if (url === undefined) {
-      if (!out.some(same)) out.push({ slot, sign, ...squash });
+      if (!out.some(same)) out.push({ slot, sign, ...squash, ...signingKey(list.some((e) => e.sign !== undefined)) });
       continue;
     }
     const at = `workflow "${ws.workflow}": push "${effect.name}" pushes Repo Slot "${slot}" (${url})`;
@@ -558,7 +569,16 @@ function pushesOf(config: JR2Config, ws: PlacedWorkspace): SandboxPush[] {
       (entry) => entry.sign !== undefined,
     );
     if ("refusal" in checked) throw new Error(checked.refusal);
-    if (!out.some(same)) out.push({ slot, sign, ...squash, url, match: checked.entry.match });
+    if (!out.some(same)) {
+      out.push({
+        slot,
+        sign,
+        ...squash,
+        url,
+        match: checked.entry.match,
+        ...signingKey(checked.entry.sign !== undefined),
+      });
+    }
   }
   return out;
 }

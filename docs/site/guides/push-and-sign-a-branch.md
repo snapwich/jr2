@@ -157,7 +157,8 @@ the image does not hold a program that the push needs, `jr2 up` stops. See [Rule
 [Workspace code](../reference/glossary.md#workspace-code) cannot read the push credential or the signing key. A
 `workspace()` with rootful [Docker access](../reference/glossary.md#docker-access) is the exception: there, Workspace
 code can read each file of the Sandbox Effector. Then `jr2 up` warns at each converge that the code can push with the
-credential and sign with the key. See
+credential and sign with the key. The Sandbox Effector holds the signing key of the entry also for a `push` that does
+not sign, so the warning names the key for such a `push` too. See
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker).
 
 ## Run the Workflow

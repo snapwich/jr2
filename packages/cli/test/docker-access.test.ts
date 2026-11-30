@@ -22,7 +22,7 @@ const effector: SandboxEffectorPlan = {
   custodianValues: {},
   targets: [],
   pushes: [
-    { slot: "app", sign: true, url: "https://github.com/acme/app.git", match: "github.com/acme/" },
+    { slot: "app", sign: true, url: "https://github.com/acme/app.git", match: "github.com/acme/", signingKey: true },
     { slot: "docs", sign: false },
   ],
   commands: true,
@@ -54,25 +54,52 @@ test("rootful Docker access: each thing that Workspace code can do, from the pla
     /spend the Stand-in of each Effect secret that the Custodian holds for its Sandbox Effector, .*: "API_TOKEN"/,
   );
   assert.match(text, /read the value of each Effect secret that its Sandbox Effector holds: "DEPLOY_TOKEN"/);
-  assert.match(text, /read the key of its Sandbox Effector/);
+  assert.match(
+    text,
+    /read the key of its Sandbox Effector, and with it start each Effect that the Effector holds, or stop the Effector and give the Orchestrator, in its place, an outcome of its choice for each Effect of the Effector/,
+  );
   assert.match(
     text,
     /push with the push credential of the git\.credentials entry "github\.com\/acme\/", for Repo Slot "app"/,
   );
   assert.match(
     text,
-    /sign with the signing key of the git\.credentials entry "github\.com\/acme\/", for the signed push of Repo Slot "app": it can sign a commit as the key's owner \(ADR-0068\)/,
+    /read the signing key of the git\.credentials entry "github\.com\/acme\/", which its Sandbox Effector holds for the push of Repo Slot "app", signed or not, and sign a commit as the key's owner \(ADR-0068\)/,
   );
   assert.match(
     text,
     /push with the push credential of the git\.credentials entry that the url of the Repo Slot matches at provision, for Repo Slot "docs"/,
   );
-  assert.doesNotMatch(text, /signed push of Repo Slot "docs"/, "an unsigned push names no signing key");
+  assert.doesNotMatch(text, /signing key .*Repo Slot "docs"/, "a push whose entries carry no signing key names none");
   // The Harness's port is reached from the Agent's own programs in each Sandbox: rootful adds no reach there.
   assert.doesNotMatch(text, /Harness's port|--network=host/);
   assert.doesNotMatch(text, /User Container/, "a Workspace with no User Container names none");
   assert.match(lines.at(-1)!, /Write docker: "rootless" on that workspace\(\) to keep the token protection\./);
   for (const line of lines.slice(1)) assert.match(line, /^ {2}/, "each line after the first is indented");
+});
+
+test("rootful Docker access names the signing key of a push that does not sign, because the Sandbox Effector holds the entry's whole push Secret (ADR-0085, ADR-0051)", () => {
+  const text = rootfulWarnings([{ workflow: "task", path: [], route, access: "rootful" }], {
+    held: [held([])],
+    sandbox: [
+      {
+        ...effector,
+        pushes: [
+          { slot: "app", sign: false, url: "git@github.com:acme/app.git", match: "github.com/acme/", signingKey: true },
+          { slot: "docs", sign: false, signingKey: true },
+        ],
+      },
+    ],
+  }).join("\n");
+  assert.match(
+    text,
+    /read the signing key of the git\.credentials entry "github\.com\/acme\/", which its Sandbox Effector holds for the push of Repo Slot "app", signed or not/,
+  );
+  // A slot that the provision matches: the entry is not known at the converge, and may carry no key.
+  assert.match(
+    text,
+    /read the signing key of the git\.credentials entry that the url of the Repo Slot matches at provision, when that entry carries one, which its Sandbox Effector holds for the push of Repo Slot "docs", signed or not/,
+  );
 });
 
 test("rootful Docker access with no Held secret and no Sandbox Effector says so, and names no Effector (ADR-0085)", () => {

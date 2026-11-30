@@ -334,13 +334,17 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   the Agent never gets them; change the Harness's record of the conversations, and send entries to the record of each
   Agent's conversation that the Orchestrator keeps; and spend the Stand-in of each Held secret of the Sandbox, which the
   warning names. When the Workspace has a Sandbox Effector, the warning also names each Effect secret whose Stand-in it
-  holds, each Effect secret that it holds as a value, its key, the `git.credentials` entry of each push, and, for a
-  signed push, that the code can sign with that entry's signing key. When the Workspace has a User Container, the
-  warning says that the code can reach it, and so the credentials of a person's session there, which jr2 does not see. A
-  converge that finds no plan of the Sandbox's Held secrets, which is a defect of jr2, says that jr2 cannot name them,
-  never that there are none. It does not refuse. A file that root in a container writes under a Repo Slot's folder on
-  `/work` is root's, with the work group, and the folder's default ACL makes it group-writable, so the Harness can
-  change it (measured); elsewhere it has the mode that the container gives it.
+  holds, each Effect secret that it holds as a value, its key, and the `git.credentials` entry of each push. With the
+  key, the code can start each Effect of the Effector, or stop the Effector and give the Orchestrator an outcome of its
+  choice in its place. The Effector holds the whole push Secret of each entry that one of its pushes matches
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)), so the warning names the signing key
+  of such an entry, which the code can read and sign with, for each push under it, signed or not; for a push whose url
+  the provision matches, it says that the entry may carry one. When the Workspace has a User Container, the warning says
+  that the code can reach it, and so the credentials of a person's session there, which jr2 does not see. A converge
+  that finds no plan of the Sandbox's Held secrets, which is a defect of jr2, says that jr2 cannot name them, never that
+  there are none. It does not refuse. A file that root in a container writes under a Repo Slot's folder on `/work` is
+  root's, with the work group, and the folder's default ACL makes it group-writable, so the Harness can change it
+  (measured); elsewhere it has the mode that the container gives it.
 - **The daemon's containers use memory of the daemon's container, and the daemon has no share of the Size unless the
   author states one.** Each container that Docker starts runs in the cgroup of the daemon's container (measured,
   rootless and rootful). With no share, that container has no limit of its own and can use the pod's whole Size, as a
