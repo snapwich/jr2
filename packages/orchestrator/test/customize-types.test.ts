@@ -134,10 +134,13 @@ function refusedSizes(): void {
 // Docker access (ADR-0085): a composer lowers it, or raises "none" to "rootless".
 void customize(wrapped, { docker: "rootless" });
 void customize(wrapped, { docker: "none" });
+void customize(wrapped, { docker: { access: "rootless", resources: { limits: { memory: "1Gi" } } } });
 
 function refusedDockerAccess(): void {
   // @ts-expect-error a composer never gives Workspace code root in the guest that the author did not ask for
   void customize(wrapped, { docker: "rootful" });
+  // @ts-expect-error nor in the object form that gives the daemon a part of the Size
+  void customize(wrapped, { docker: { access: "rootful" } });
   // @ts-expect-error and Docker access is one of its names, not a flag
   void customize(wrapped, { docker: true });
 }

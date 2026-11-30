@@ -2827,6 +2827,7 @@ test("Docker access adds the daemon's container, its data volume, DOCKER_HOST an
   const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
   assert.ok(dockerd, "the pod has the container dockerd");
   assert.equal(dockerd.image, "jr2-dockerd:k00");
+  assert.deepEqual(dockerd.args, ["rootless"], "the start script's one argument is the Docker access");
   assert.deepEqual(dockerd.securityContext, {
     privileged: true,
     runAsUser: 0,
@@ -2955,4 +2956,96 @@ test("a Ready Sandbox with Docker access whose Harness runs as the daemon's uid,
     }),
     { endpoint: SLOT_ENDPOINT },
   );
+});
+
+test("rootful Docker access composes the same daemon's container, with the argument rootful (ADR-0085)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-rootful", runId: "r", workflow: "w", ...withApp, docker: "rootful" });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.deepEqual(dockerd.args, ["rootful"]);
+  assert.equal(dockerd.image, "jr2-dockerd:k00", "one Kit image for both values");
+  assert.equal(dockerd.securityContext.privileged, true);
+  assert.equal(dockerd.env, undefined, "no env of jr2's, and no Stand-in, in rootful either");
+  const env = spec.env as Array<{ name: string; value?: string }>;
+  assert.ok(env.some((e) => e.name === "DOCKER_HOST" && e.value === "tcp://127.0.0.1:2375"));
+  assert.match(spec.initContainers[0].command[2], /command -v docker/);
+});
+
+test("in the node's-kernel case rootful Docker access is refused, naming its value (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  const port = kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec });
+  await assert.rejects(
+    port.provision({ name: "sb-nokvm-rf", runId: "r", workflow: "w", ...withApp, docker: "rootful" }),
+    /its Workspace has Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
+  );
+  assert.deepEqual(calls, [], "nothing is written");
+});
+
+test("a stated share of the Docker daemon lands on its container and comes out of the Harness share (ADR-0085, ADR-0060)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({
+    name: "sb-dshare",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+    docker: "rootless",
+    dockerResources: { limits: { memory: "768Mi", cpu: "500m" } },
+  });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.deepEqual(dockerd.resources, {
+    requests: { cpu: "500m", memory: "768Mi" },
+    limits: { cpu: "500m", memory: "768Mi" },
+  });
+  assert.deepEqual(spec.resources.limits, { cpu: "500m", memory: "1280Mi" });
+});
+
+test("a Docker daemon's share that leaves the Harness below its floor fails the provision, with nothing applied (ADR-0085, ADR-0060)", async () => {
+  const { exec, calls } = cluster();
+  await assert.rejects(
+    kubeSandbox({
+      imagesPath: await mkImages(DOCKER_REFS),
+      ...provisionable,
+      ...exec,
+      runtimeClassName: "kata-jr2",
+    }).provision({
+      name: "sb-dtiny",
+      runId: "r",
+      workflow: "w",
+      ...withApp,
+      docker: "rootless",
+      dockerResources: { limits: { memory: "1920Mi" } },
+    }),
+    /Sandbox "sb-dtiny" cannot be provisioned: the Size leaves the Harness container 128Mi memory, below its 256Mi floor: .* − the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\) — raise the Size's limits\.memory, or shrink the Docker daemon's split/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("a Ready Sandbox with rootful Docker access serves whatever its Harness's uid, and with none reported (ADR-0085)", async () => {
+  for (const [name, harness] of [
+    ["sb-rf-same", { restartCount: 0, uid: 2375 }],
+    ["sb-rf-nouid", { restartCount: 0 }],
+  ] as const) {
+    const { exec } = cluster([{ ...READY, harness }]);
+    assert.deepEqual(
+      await kubeSandbox({
+        imagesPath: await mkImages(DOCKER_REFS),
+        ...provisionable,
+        ...exec,
+        runtimeClassName: "kata-jr2",
+      }).provision({ name, runId: "r", workflow: "w", ...withApp, docker: "rootful" }),
+      { endpoint: SLOT_ENDPOINT },
+    );
+  }
 });

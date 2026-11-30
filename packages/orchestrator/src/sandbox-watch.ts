@@ -30,7 +30,7 @@ export type SandboxObject = KubeObject & {
     /** The pod's place on the Fence (ADR-0084): its slot's attachment, `jr2-fence-<i>`. */
     network?: { attachment?: string; nameserver?: string };
     /** The pod's other containers (ADR-0001), by name: `user`, `effector`, `dockerd`. */
-    sidecars?: Array<{ name?: string }>;
+    sidecars?: Array<{ name?: string; args?: string[] }>;
   };
   status?: SandboxStatus;
 };

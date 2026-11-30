@@ -1,17 +1,82 @@
 // Docker access (ADR-0085): a static option of `workspace()`, and the facts of the Docker daemon that
-// both sides read — `jr2 up` (the refusals of the converge, the admission policy) and the Sandbox port
-// (the pod's container `dockerd`). One module, so the two sides cannot disagree on a number.
+// both sides read — `jr2 up` (the refusals and the warnings of the converge, the admission policy)
+// and the Sandbox port (the pod's container `dockerd`). One module, so the two sides cannot disagree
+// on a number.
 //
-// The option has the values "none" and "rootless". "none" is the default: the Sandbox has no Docker
+// The option has the values "none", "rootless" and "rootful", or the object `{ access, resources }`
+// whose other key is the daemon's share of the Size. "none" is the default: the Sandbox has no Docker
 // daemon. A Sandbox with Docker access has a container `dockerd`, from the Kit image `jr2-dockerd`,
 // privileged in the guest of its VM: so only a Sandbox on a kernel of its own can have it, and a
 // Workspace that asks for it in the node's-kernel case is refused, never given less in silence.
+// "rootful" is the Machine author's word alone: a customization can lower the value, and raise
+// "none" to "rootless", and never set "rootful".
 
-/** The values of Docker access that a `workspace()` and a `customize()` accept. */
-export type DockerAccess = "none" | "rootless";
+import { assertSize, type Size } from "./size.ts";
+
+/** The values of Docker access that a `workspace()` accepts. */
+export type DockerAccess = "none" | "rootless" | "rootful";
 
 /** Each value of {@link DockerAccess}, in order. */
-export const DOCKER_ACCESS: readonly DockerAccess[] = ["none", "rootless"];
+export const DOCKER_ACCESS: readonly DockerAccess[] = ["none", "rootless", "rootful"];
+
+// The widening that ADR-0085 states, in the shape of the User Container's (ADR-0005, ADR-0060): the
+// object form exists for the share alone, so its access is never "none".
+/**
+ * Docker access in its object form: as whom the Docker daemon runs, and its part of the Workspace's
+ * Size. Write it in the `docker` option of `workspace()`, or of `customize()` with `access:
+ * "rootless"`. That option also takes the value as a string; use this object form only to give the
+ * daemon a part of the Size.
+ *
+ * Each container that Docker starts runs in the daemon's container and uses its memory. With no
+ * part, the daemon's container has no limit of its own, and its containers can use the whole Size
+ * of the Sandbox. With a part, jr2 takes it from the Harness container's part, and a container that
+ * Docker starts is killed at the daemon's limit, not at the limit of the Sandbox.
+ *
+ * It refuses, where you write it. `<where>` is `workspace()` or `customize()`:
+ *
+ * - `<where>: docker.<key> is not accepted — Docker access is "none", "rootless", "rootful" or
+ *   { access, resources? } (ADR-0085)`
+ * - `<where>: docker.access is "rootless" or "rootful" in the object form (got <value>) …`
+ *
+ * `resources` is checked as a {@link Size}, with the same refusals. `jr2 up` refuses a part that
+ * leaves the Harness container less than its floor, as it does for the User Container.
+ *
+ * @example
+ * ```ts
+ * import { customize } from "@jr2/orchestrator";
+ * import { task } from "@jr2/machines";
+ *
+ * export const machine = customize(task, {
+ *   repos: { app: { url: "https://github.com/you/app.git" } },
+ *   agents: { coder: { model: "anthropic/claude-haiku-5-5" } },
+ *   docker: { access: "rootless", resources: { limits: { memory: "1Gi" } } },
+ * });
+ * ```
+ *
+ * @see docs/reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md
+ * @see docs/reference/decisions/0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md
+ */
+export type DockerDaemon = {
+  /** As whom the daemon runs: `"rootless"`, or `"rootful"`, which only a `workspace()` can write. */
+  access: "rootless" | "rootful";
+  /** The daemon's part of the Workspace's Size, as a Size. jr2 takes it from the Harness
+   * container's part. A field you leave out gives the daemon no limit of its own for it. Default:
+   * no part. */
+  resources?: Size;
+};
+
+/** The `docker` option of a `workspace()` in each of its shapes. */
+export type DockerOption = DockerAccess | DockerDaemon;
+
+/** Docker access as jr2 reads it: absent for "none", else the daemon's access and its share. */
+export type DockerSeat = { access: "rootless" | "rootful"; resources?: Size };
+
+/** The `docker` option in either shape, read as its two halves; undefined for "none" or no option. */
+export function dockerSeatOf(value: DockerOption | undefined): DockerSeat | undefined {
+  if (value === undefined || value === "none") return undefined;
+  if (typeof value === "string") return { access: value };
+  return { access: value.access, ...(value.resources !== undefined ? { resources: value.resources } : {}) };
+}
 
 /** The pod's container of the Docker daemon (ADR-0005). */
 export const DOCKERD_CONTAINER = "dockerd";
@@ -40,15 +105,46 @@ export const DOCKER_DATA_VOLUME = "docker-data";
 export const SANDBOX_PRIVILEGED_POLICY = "jr2-sandbox-privileged";
 
 /**
- * Refuse a value of `docker` that is not a {@link DockerAccess}, where it is written. `where` names
- * the caller: `workspace()` or `customize()`. "rootful" has a reason of its own: neither one gives it.
+ * Refuse a `docker` value where it is written (ADR-0085): a {@link DockerAccess}, or a
+ * {@link DockerDaemon} whose share is a Size. `where` names the caller: `workspace()` or
+ * `customize()`. A `customize()` never gives "rootful": only the Machine's author gives Workspace
+ * code root in the guest, by that name on the `workspace()`.
  */
-export function assertDockerAccess(where: string, value: unknown): asserts value is DockerAccess {
-  if (value === "none" || value === "rootless") return;
-  throw new Error(
-    `${where}: \`docker\` is "none" or "rootless" (got ${JSON.stringify(value)}) — "rootless" gives the Sandbox a ` +
-      "Docker daemon in a container of its pod, and it needs a Sandbox on a kernel of its own (ADR-0085).",
-  );
+export function assertDockerAccess(where: string, value: unknown): asserts value is DockerOption {
+  const composer = where === "customize()";
+  const access = typeof value === "object" && value !== null ? (value as { access?: unknown }).access : value;
+  if (access === "rootful" && composer) {
+    throw new Error(
+      `${where}: \`docker\` cannot be "rootful": only the Machine's author gives Workspace code root in the guest, ` +
+        'by that name on its workspace(). A customization can lower Docker access, or raise "none" to "rootless" ' +
+        "(ADR-0085).",
+    );
+  }
+  if (typeof value === "string" && (DOCKER_ACCESS as readonly string[]).includes(value)) return;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(
+      `${where}: \`docker\` is "none", "rootless"${composer ? "" : ', "rootful"'} or { access, resources? } (got ` +
+        `${JSON.stringify(value)}) — "rootless" gives the Sandbox a Docker daemon in a container of its pod, and it ` +
+        "needs a Sandbox on a kernel of its own (ADR-0085).",
+    );
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "access" && key !== "resources") {
+      throw new Error(
+        `${where}: docker.${key} is not accepted — Docker access is "none", "rootless"${composer ? "" : ', "rootful"'} ` +
+          "or { access, resources? } (ADR-0085)",
+      );
+    }
+  }
+  if (access !== "rootless" && access !== "rootful") {
+    throw new Error(
+      `${where}: docker.access is "rootless"${composer ? "" : ' or "rootful"'} in the object form (got ` +
+        `${JSON.stringify(access)}) — the object form gives the Docker daemon a part of the Size, and "none" has ` +
+        "no daemon (ADR-0085).",
+    );
+  }
+  const resources = (value as { resources?: unknown }).resources;
+  if (resources !== undefined) assertSize(`${where} docker.resources`, resources);
 }
 
 /** The USER of an image that runs as the daemon's uid: the uid alone, or `uid:gid`. */

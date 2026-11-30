@@ -65,6 +65,7 @@ const SURFACE_TYPES = [
   "Customize",
   "Delivered",
   "DispatchOutput",
+  "DockerDaemon",
   "EffectBinding",
   "EgressEntry",
   "EgressHost",

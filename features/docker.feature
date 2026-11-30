@@ -3,7 +3,8 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
 
   ADR-0085. A `workspace()` with `docker: "rootless"` gets a container `dockerd` in its Sandbox: the Kit image
   `jr2-dockerd`, privileged in the guest of the Sandbox's VM, whose rootless daemon runs as uid 2375 with the work
-  group as its primary group, and listens on `127.0.0.1:2375`. The Agent's programs have `DOCKER_HOST` in their env.
+  group as its primary group, and listens on `127.0.0.1:2375`. With `docker: "rootful"` the same container runs the
+  daemon as root in the guest. The Agent's programs have `DOCKER_HOST` in their env.
   Each Docker command here is the scripted model's own `bash` call, so it runs where Workspace code runs.
   `@docker`: the Instance with Docker access (`features/docker-instance`), its own because the no-KVM profile
   converges the kind instance, and `jr2 up` refuses a Machine with Docker access there.
@@ -42,6 +43,37 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
       Then the run's Sandbox becomes Ready
       When the Agent's bash runs git in a container on its Worktree, with and without the Repo cache mounted
       Then git in the container read the Worktree's HEAD only with the Repo cache mounted
+
+  @kvm
+  Rule: rootful Docker access runs the daemon as root in the Sandbox's kernel, and each converge says what it gives up
+    Only the name "rootful" on a `workspace()` gives it. Root in a container of the daemon is root in the guest, so its
+    file in a Worktree is root's; it has the work group and the default ACL of the Repo Slot's folder, so the Agent
+    changes it. A memory limit of `docker run` holds, because the daemon has a cgroup driver. Such
+    a container can read each file of the pod's other containers, so each converge warns, for each Workspace with
+    rootful Docker access, that the token protection is off there, with what its Workspace code can do. A Workspace
+    with rootless Docker access gets no such warning.
+
+    Scenario: a container runs as root in the guest with its memory limit, and the converge warned of the rootful Workspace alone
+      Given the kind instance is serving
+      Then the converge warned that the token protection is off for workflow "dockered-rootful", and not for "dockered"
+      When I start the "dockered-rootful" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox has a rootful Docker daemon that answered
+      When the Agent's bash runs a container with a memory limit that writes into its Worktree
+      Then the container ran as root in the guest with its memory limit, and the Agent changed its root-owned file in the Worktree
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @kvm
+  Rule: a namespace whose Pod Security refuses a privileged container stops the converge of an Instance with Docker access
+    The Docker daemon of a Sandbox is a privileged container in the guest, and Pod Security permits it only at the
+    level `privileged`. So `jr2 up` makes a server-side dry run of such a pod on jr2's RuntimeClass in the Instance's
+    namespace, and refuses with the cluster's reason and the label to set.
+
+    Scenario: the converge names the namespace and the label to set
+      Given the scenario's namespace enforces the Pod Security level "baseline"
+      When I converge the kind instance
+      Then the converge is refused because the namespace refuses a privileged container on jr2's RuntimeClass
 
   @nokvm
   Rule: with no KVM, jr2 up refuses a Machine with Docker access

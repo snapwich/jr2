@@ -111,6 +111,35 @@ test("a split that leaves the Harness below 256Mi is refused, naming each number
   );
 });
 
+test("the Docker daemon's stated split comes out of the Harness share beside the User Container's (ADR-0085)", () => {
+  const split = splitSize(
+    resolveSize({ limits: { memory: "4Gi", cpu: "2" } }, undefined),
+    { limits: { memory: "512Mi" } },
+    { limits: { memory: "1Gi", cpu: "500m" } },
+  );
+  assert.deepEqual(split.dockerd, {
+    requests: { cpu: "500m", memory: "1Gi" },
+    limits: { cpu: "500m", memory: "1Gi" },
+  });
+  assert.equal(split.harness.limits!.memory, "2560Mi");
+  assert.equal(split.harness.limits!.cpu, "1500m");
+  assert.equal(splitSize(resolveSize(undefined, undefined)).dockerd, undefined, "no split → no limit of its own");
+  assert.throws(
+    () =>
+      splitSize(
+        resolveSize({ limits: { memory: "2Gi" } }, undefined),
+        { limits: { memory: "1Gi" } },
+        { limits: { memory: "900Mi" } },
+      ),
+    (err: Error) =>
+      /leaves the Harness container 124Mi memory, below its 256Mi floor/.test(err.message) &&
+      /the User Container's 1Gi \(its user\.resources\.limits\.memory\) − the Docker daemon's 900Mi \(its docker\.resources\.limits\.memory\)/.test(
+        err.message,
+      ) &&
+      /shrink the split of the User Container or the Docker daemon \(ADR-0060\)/.test(err.message),
+  );
+});
+
 test("the User Container seat: a string, or { image, resources? } whose split is a Size", () => {
   assertUserSeat("workspace()", "ghcr.io/acme/sshd:1");
   assertUserSeat("workspace()", { image: "ghcr.io/acme/sshd:1", resources: { limits: { memory: "256Mi" } } });

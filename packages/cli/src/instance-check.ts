@@ -37,6 +37,7 @@ import {
   splitSize,
   targetText,
   type JR2Config,
+  type PlacementRoute,
   type PlacementWalk,
   type ResolvedSize,
 } from "@jr2/orchestrator/internal";
@@ -54,8 +55,15 @@ export type CheckedInstance = {
   /** The Size of each `workspace()`, resolved and split as the provision does it. */
   sizes: Array<{ workflow: string; size: ResolvedSize }>;
   /** Each `workspace()` with Docker access (ADR-0085), in walk order: its Workflow, the `customize()`
-   * route to its Machine, and its Sandbox Image as it names one. */
-  docker: Array<{ workflow: string; path: readonly string[] | undefined; image?: string }>;
+   * route to its Machine, its access, and its Sandbox Image as it names one. */
+  docker: Array<{
+    workflow: string;
+    path: readonly string[] | undefined;
+    /** The placement route to the `workspace()` (ADR-0059): what names its pod's Held secrets. */
+    route: PlacementRoute;
+    access: "rootless" | "rootful";
+    image?: string;
+  }>;
   /** The Chart files under `workflows/`, as `<wrapper>/<name>`. */
   chartFiles: string[];
 };
@@ -283,14 +291,14 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   const sizes: Array<{ workflow: string; size: ResolvedSize }> = [];
   const docker: CheckedInstance["docker"] = [];
   for (const w of workflows) {
-    for (const { path, resources, user, docker: access, image } of partsOf([w.machine]).sizes) {
-      if (access === "rootless") {
-        docker.push({ workflow: w.name, path, ...(image !== undefined ? { image } : {}) });
-        activity(io, `docker: workflow "${w.name}"${onMachine(path)}: rootless Docker access (ADR-0085)`);
+    for (const { path, route, resources, user, docker: access, dockerResources, image } of partsOf([w.machine]).sizes) {
+      if (access !== undefined) {
+        docker.push({ workflow: w.name, path, route, access, ...(image !== undefined ? { image } : {}) });
+        activity(io, `docker: workflow "${w.name}"${onMachine(path)}: ${access} Docker access (ADR-0085)`);
       }
       try {
         const size = resolveSize(resources, config.sandbox?.resources);
-        splitSize(size, user);
+        splitSize(size, user, dockerResources);
         sizes.push({ workflow: w.name, size });
       } catch (e) {
         const where = onMachine(path);

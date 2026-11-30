@@ -511,7 +511,9 @@ and it replaces the Adapter.
   in the part that holds the tokens of each Sandbox and each model key of the Instance. The branch with a separate
   Adapter keeps the tokens apart from the keys.
 - **The Harness process speaks the Orchestrator's agent routes itself.** Nothing is judged in the pod. No process that
-  the Harness confines holds the control Stand-in, so none can make those calls (ADR-0076).
+  the Harness confines holds the control Stand-in, so none can make those calls (ADR-0076), except in a Sandbox with
+  rootful Docker access, where Workspace code can read the Stand-in from the Harness container
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **`jr2-upload-pack` carries the fetch Stand-in as a constant.** The User Container gets no env (ADR-0005), and asks
   like any other seat. A test pins the Go literal to `standIn("JR2_SANDBOX_TOKEN")`. The Custodian swaps it on the fetch
   route alone, so the constant reaches no agent route.

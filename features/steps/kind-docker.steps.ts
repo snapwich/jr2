@@ -7,7 +7,7 @@
 // The images are public and pinned by tag. Each pull goes through the Fence: each registry name is
 // on the Egress list of `features/docker-instance/jr2.config.ts`.
 
-import { Then, When } from "@cucumber/cucumber";
+import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { E2EWorld } from "./world.ts";
 import { kubectl, probeJson, toolResultWith, waitForAttached, waitForReadySandbox } from "./kind.steps.ts";
@@ -269,6 +269,137 @@ Then(
     // A Worktree borrows its objects from the Repo cache (`git clone --shared`), so with /work alone
     // git cannot find them (ADR-0085).
     assert.notEqual(r.without, r.head, `git with /work alone cannot read the borrowed objects: ${seen}`);
+  },
+);
+
+Then(
+  "the converge warned that the token protection is off for workflow {string}, and not for {string}",
+  function (this: E2EWorld, rootful: string, rootless: string): void {
+    const out = `${this.last?.stdout ?? ""}\n${this.last?.stderr ?? ""}`;
+    const warned = (workflow: string) =>
+      out.includes(
+        `warning: docker: workflow "${workflow}" has a workspace() with rootful Docker access, so the token protection is off`,
+      );
+    assert.ok(warned(rootful), `the converge warned for "${rootful}":\n${out.slice(-6000)}`);
+    assert.ok(!warned(rootless), `the converge gave no such warning for "${rootless}"`);
+    const from = out.indexOf(`warning: docker: workflow "${rootful}"`);
+    console.error(`${this.namespace}: ${out.slice(from, out.indexOf("token protection.", from) + 17)}`);
+    assert.match(out, /act as each Agent of the Sandbox, with the Stand-in of the control token/);
+    assert.match(out, /reach the Harness's port 8080 on the pod's loopback, from a container with --network=host/);
+  },
+);
+
+Then(
+  "the run's Sandbox has a rootful Docker daemon that answered",
+  { timeout: 120_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const name = (await waitForReadySandbox(this)).metadata.name;
+    const cr = JSON.parse(await kubectl(this, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as {
+      spec: { runtimeClassName?: string; sidecars?: Array<{ name: string; args?: string[] }> };
+      status: { dockerd?: { restartCount?: number } };
+    };
+    assert.equal(cr.spec.runtimeClassName, "kata-jr2", "a Sandbox with Docker access runs on jr2's RuntimeClass");
+    const dockerd = cr.spec.sidecars?.find((c) => c.name === "dockerd");
+    assert.deepEqual(dockerd?.args, ["rootful"], `the daemon's container starts rootful: ${JSON.stringify(dockerd)}`);
+    assert.equal(cr.status.dockerd?.restartCount, 0, `the daemon did not restart: ${JSON.stringify(cr.status)}`);
+    const log = await kubectl(this, ["logs", `pod/${name}`, "-c", "dockerd"]);
+    assert.match(log, /jr2-dockerd: start: rootful, as root/, `the start says rootful:\n${log.slice(-3000)}`);
+    const answered = /jr2-dockerd: the daemon answers on 127\.0\.0\.1:2375, (\d+) s after the start/.exec(log);
+    assert.ok(answered, `the daemon's container says when it first answered:\n${log.slice(-3000)}`);
+    console.error(`${this.namespace}: docker: the rootful daemon of ${name} answered ${answered[1]} s after its start`);
+  },
+);
+
+When(
+  "the Agent's bash runs a container with a memory limit that writes into its Worktree",
+  { timeout: DOCKER_MS + 60_000 },
+  async function (this: E2EWorld): Promise<void> {
+    await bash(
+      this,
+      [
+        `log=$(mktemp); cd ${TREE}`,
+        step("pull", `docker pull ${BUSYBOX}`),
+        `security=$(docker info --format '{{json .SecurityOptions}}' 2>>"$log")`,
+        `nested=$(docker run --rm --memory=64m -v ${TREE}:/x ${BUSYBOX} sh -c 'echo nested > /x/from-root.txt; head -1 /proc/self/uid_map | tr -s " "; cat /sys/fs/cgroup/memory.max' 2>>"$log")`,
+        `run=$?`,
+        `owner=$(stat -c '%u:%g %a' from-root.txt 2>>"$log")`,
+        step("append", "echo harness >> from-root.txt"),
+        step("remove", "rm -f from-root.txt"),
+        `printf 'DOCKER-ROOTFUL {"pull":%s,"run":%s,"security":%s,"nested":%s,"owner":"%s","append":%s,"remove":%s,"log":%s}\\n' ` +
+          `"$pull" "$run" "\${security:-null}" "$(printf '%s' "$nested" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ` +
+          `"$owner" "$append" "$remove" ${LOG_TAIL}`,
+      ].join("\n"),
+    );
+  },
+);
+
+Then(
+  "the container ran as root in the guest with its memory limit, and the Agent changed its root-owned file in the Worktree",
+  { timeout: DOCKER_MS },
+  async function (this: E2EWorld): Promise<void> {
+    const r = probeJson<{
+      pull: number;
+      run: number;
+      security: string[] | null;
+      nested: string;
+      owner: string;
+      append: number;
+      remove: number;
+      log: string;
+    }>(await toolResultWith(this, "DOCKER-ROOTFUL ", DOCKER_MS), "DOCKER-ROOTFUL ");
+    const seen = JSON.stringify(r);
+    assert.equal(r.pull, 0, `docker pull through the Fence: ${seen}`);
+    assert.equal(r.run, 0, `docker run: ${seen}`);
+    assert.ok(r.security, `docker info gave its security options: ${seen}`);
+    assert.ok(!r.security.some((o) => o.includes("rootless")), `the daemon is not rootless: ${seen}`);
+    const [map, max] = r.nested.trim().split("\n");
+    // Root in the container is root in the guest: the whole range of uids, from 0.
+    assert.match(map ?? "", /^ ?0 0 4294967295$/, `the container's uid_map: ${seen}`);
+    // A rootful daemon has a cgroup driver, so `--memory` holds (ADR-0085).
+    assert.equal(max, String(64 * 1024 * 1024), `the container's memory.max is its --memory: ${seen}`);
+    // Root's file, with the work group (2000) and group write from the Repo Slot folder's default ACL (ADR-0005).
+    assert.match(r.owner, /^0:2000 6[67]\d$/, `the container's file in the Worktree: ${seen}`);
+    assert.equal(r.append, 0, `the Agent appended to root's file: ${seen}`);
+    assert.equal(r.remove, 0, `the Agent removed root's file: ${seen}`);
+    console.error(`${this.namespace}: docker: rootful: the container's file ${r.owner}, the Agent changed it`);
+  },
+);
+
+Given(
+  "the scenario's namespace enforces the Pod Security level {string}",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, level: string): Promise<void> {
+    // The namespace is made with the scripted model's Service, before the converge applies its own labels.
+    await this.modelService();
+    assert.ok(this.namespace);
+    await kubectl(this, [
+      "label",
+      "namespace",
+      this.namespace,
+      `pod-security.kubernetes.io/enforce=${level}`,
+      "--overwrite",
+    ]);
+  },
+);
+
+Then(
+  "the converge is refused because the namespace refuses a privileged container on jr2's RuntimeClass",
+  function (this: E2EWorld): void {
+    const r = this.last;
+    assert.ok(r, "the converge ran");
+    const out = `${r.stdout}\n${r.stderr}`;
+    assert.notEqual(r.code, 0, `jr2 up refuses an Instance with Docker access in such a namespace:\n${out}`);
+    assert.match(
+      out,
+      new RegExp(
+        `docker: the namespace ${this.namespace} refuses a pod with a privileged container on the RuntimeClass kata-jr2 ` +
+          '\\(a server-side dry run, which makes nothing: .*PodSecurity "baseline:latest".*\\).*' +
+          `kubectl label namespace ${this.namespace} pod-security\\.kubernetes\\.io/enforce=privileged --overwrite`,
+        "s",
+      ),
+      `the refusal names the namespace, the cluster's reason and the label:\n${out.slice(-6000)}`,
+    );
+    console.error(`${this.namespace}: ${out.split("\n").find((l) => l.includes("docker: the namespace")) ?? ""}`);
   },
 );
 

@@ -11,7 +11,8 @@ A Sandbox pod composes up to four containers around one shared worktree volume (
   the control Stand-in. One Harness container serves every workspace-ful Agent of the Sandbox. Each process that the
   Harness starts in `/work` — a Working tool's shell, a test, git, a `command` Effect — runs as a confined child of the
   Harness process, so no code from `/work` reaches the control credential that the Harness process holds
-  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)).
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)), except in a Sandbox with
+  rootful Docker access, where a container that such code starts can be root in the guest (below).
 - **User Container** — opt-in seat, composed only when the `workspace()` names its image (a `file:` docker context the
   Machine ships or a registry ref, the same resolution as the Sandbox Image, no default —
   [ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)). The authoring surface is that string —
@@ -54,9 +55,10 @@ A Sandbox pod composes up to four containers around one shared worktree volume (
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). In the pod it is the
   container named `dockerd`, from the Kit image `jr2-dockerd`. It runs the Docker daemon, which listens on
   `127.0.0.1:2375`; the Harness container's env has `DOCKER_HOST=tcp://127.0.0.1:2375`, so Workspace code reaches it. It
-  is privileged in the guest and starts as root, and with rootless Docker access the daemon runs as a uid of jr2's own
-  with the work group as its primary group. The Agent executes nothing in it, but each container that Workspace code
-  asks the daemon for runs in it, so it holds no credential. The Sandbox Image brings the `docker` CLI.
+  is privileged in the guest and starts as root. Its one argument is the Docker access: with rootless Docker access the
+  daemon runs as a uid of jr2's own with the work group as its primary group; with rootful Docker access it runs as root
+  in the guest. The Agent executes nothing in it, but each container that Workspace code asks the daemon for runs in it,
+  so it holds no credential. The Sandbox Image brings the `docker` CLI.
 
 The Harness and User containers mount `/work` read-write, **`/repos` read-only** — the node's Repo cache, one bare
 checkout per Repo the Sandbox names (ADR-0004, ADR-0051) — **and `/opt/jr2` read-only**, the runtime volume — so human
@@ -122,9 +124,10 @@ to own, unconditionally (both are inert when the uids already match):
   below.
 
 A container that the Docker daemon starts (ADR-0085) writes through a bind mount of `/work` as a third writer. With
-rootless Docker access it writes as the daemon's uid, whose primary group is the work group, so its files in a repo tree
-are group-writable and the Harness changes them. With rootful Docker access it writes as root in the guest, and the
-Harness cannot change a file that root made with no group write; that is a cost of rootful Docker access.
+rootless Docker access it writes as the daemon's uid, whose primary group is the work group, so its files under a Repo
+Slot's folder are group-writable and the Harness changes them. With rootful Docker access it writes as root in the
+guest; under a Repo Slot's folder its files still get the work group and the default ACL, so the Harness changes them
+too (measured), and elsewhere the Harness cannot change a file that root made with no group write.
 
 Group _membership_ is the one thing an image can still owe. `kubectl exec` sessions and a non-root sshd's logins hold
 the work group automatically — both inherit the container's supplemental groups, where Kubernetes put the fsGroup. A

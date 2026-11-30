@@ -215,6 +215,7 @@ import {
 import { claimRange, ensureNamespace, makeSlotLive, type LiveKube } from "../fence.ts";
 import { checkFenceApi, FOREIGN_MULTUS_NOTE, fenceRefusal, probeFenceNodes } from "../fence-probe.ts";
 import { applyFenceGuard } from "../fence-guard.ts";
+import { rootfulWarnings } from "../docker-access.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { describeInstall, installFence, planFenceInstall } from "../fence-install.ts";
 import {
@@ -813,7 +814,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     for (const d of docker) {
       activity(
         io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access ("rootless"), ` +
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access ("${d.access}"), ` +
           "and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker " +
           "daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, " +
           'or set `docker: "none"` on that workspace() (or with customize() where it is registered).',
@@ -989,15 +990,17 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
     // Rootless Docker access keeps ADR-0076's guarantee only when the Harness does not run as the Docker daemon's
     // uid (ADR-0085): a BUILT Sandbox Image of such a Workspace whose `USER` is that uid is refused here, before the
-    // first provision. A registry ref's `USER` is not read (ADR-0037): its provision reads the uid off the pod.
+    // first provision. A registry ref's `USER` is not read (ADR-0037): its provision reads the uid off the pod. A
+    // rootful daemon runs as root, so the Harness's uid changes nothing there.
     for (const d of docker) {
+      if (d.access !== "rootless") continue;
       const dir = d.image === undefined ? fallback : contexts.find((c: CarriedImage) => c.url === d.image)?.dir;
       const key = d.image === undefined ? (fallback ? "default" : undefined) : dir && contextDigests.get(dir);
       const user = key !== undefined ? converged.sandboxUser[key] : undefined;
       if (user === undefined || !isDockerdUser(user)) continue;
       activity(
         io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access, and its Sandbox ` +
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and its Sandbox ` +
           `Image declares \`USER ${user}\`, the Docker daemon's uid (${DOCKERD_UID}): root in a container of the ` +
           "daemon would then be the Harness's uid. Give the image another USER (ADR-0085).",
       );
@@ -1121,6 +1124,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   const placements = secretPlacementsOf(config, placementWalk, { secretKeys, valueLength });
   for (const line of placements.report) activity(io, line);
   for (const warning of placements.warnings) activity(io, `warning: ${warning}`);
+  // Rootful Docker access (ADR-0085): what Workspace code can do in such a Sandbox, from the placements just read.
+  for (const line of rootfulWarnings(docker, placements)) activity(io, line);
   // The `token` Hooks' digests (ADR-0078): the sha-256 of each value, which the Orchestrator mounts
   // in `jr2-hook-digests`. The value itself never leaves this host or the user's Secret.
   const hookDigests: Record<string, string> = {};

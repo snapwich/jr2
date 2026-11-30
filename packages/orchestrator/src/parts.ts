@@ -63,7 +63,7 @@ import { refuseSlotActiveTwice } from "./party.ts";
 import { refuseLostOutput } from "./run-output.ts";
 import { userSeatOf, type Size, type UserContainer } from "./size.ts";
 import type { EgressEntry } from "./egress.ts";
-import type { DockerAccess } from "./docker.ts";
+import { dockerSeatOf, type DockerOption } from "./docker.ts";
 import type { TextPart } from "./effector-wire.ts";
 
 // --- Repo Slots (ADR-0051) ---------------------------------------------------------------------
@@ -274,8 +274,9 @@ export type SandboxParts = {
   effector?: { image: string };
   /** How far up an Agent's context files are read (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
-  /** The Workspace's Docker access (ADR-0085), with any `customize()` over it. Absent → `"none"`. */
-  docker?: DockerAccess;
+  /** The Workspace's Docker access (ADR-0085), with any `customize()` over it, as written: a value,
+   * or `{ access, resources }` with the daemon's share of the Size. Absent → `"none"`. */
+  docker?: DockerOption;
 };
 
 // The stamps below are written ON `machine.config` under `Symbol.for` keys, never held in a
@@ -554,8 +555,11 @@ export type CarriedSize = {
   /** The User Container's split, as stated; absent when it states none. */
   user?: Size;
   /** Its Docker access (ADR-0085), only when it has one: what `jr2 up` refuses in the node's-kernel
-   * case, and what makes it apply the admission policy and deliver the daemon's Kit image. */
-  docker?: "rootless";
+   * case, warns of when it is rootful, and what makes it apply the admission policy and deliver the
+   * daemon's Kit image. */
+  docker?: "rootless" | "rootful";
+  /** The Docker daemon's split of the Size, as stated; absent when it states none (ADR-0085). */
+  dockerResources?: Size;
   /** Its Sandbox Image as the `workspace()` names it; absent when it names none (ADR-0037). With
    * Docker access, `jr2 up` refuses a built image whose `USER` is the daemon's uid. */
   image?: string;
@@ -866,6 +870,7 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
     refuseSlotActiveTwice(machine);
     const parts = sandboxPartsOf(machine);
     const user = userSeatOf(parts.user);
+    const docker = dockerSeatOf(parts.docker);
     collectImage(parts.image);
     collectImage(user.image);
     collectImage(parts.effector?.image);
@@ -877,7 +882,8 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         route,
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
         ...(user.resources !== undefined ? { user: user.resources } : {}),
-        ...(parts.docker === "rootless" ? { docker: parts.docker } : {}),
+        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
       });
     }

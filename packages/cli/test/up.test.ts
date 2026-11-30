@@ -7867,14 +7867,14 @@ test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes wi
 
 // --- Docker access (ADR-0085) --------------------------------------------------------------------
 
-/** A workflow whose `workspace()` has rootless Docker access. */
-async function withDocker(root: string): Promise<string> {
+/** A workflow whose `workspace()` has Docker access, rootless unless `docker` says otherwise. */
+async function withDocker(root: string, docker = '"rootless"', name = "dockered"): Promise<string> {
   await writeFile(
-    join(root, "workflows", "dockered.ts"),
+    join(root, "workflows", `${name}.ts`),
     `import { jr2Setup, workspace } from ${JSON.stringify(KIT_SRC)};\n` +
       `const body = jr2Setup({ events: [] })\n` +
       `  .createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
-      `export const machine = workspace(body, { repos: { app: "https://e.test/a.git" }, docker: "rootless" });\n`,
+      `export const machine = workspace(body, { repos: { app: "https://e.test/a.git" }, docker: ${docker} });\n`,
   );
   return root;
 }
@@ -7959,9 +7959,65 @@ test("a built Sandbox Image whose USER is the Docker daemon's uid is refused for
   assert.equal(await up(["--yes"], w.io), 1);
   assert.match(
     w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with Docker access, and its Sandbox Image declares `USER 2375:2000`, the Docker daemon's uid \(2375\)/,
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its Sandbox Image declares `USER 2375:2000`, the Docker daemon's uid \(2375\)/,
   );
   // Another uid converges.
   const ok = mkWorld(root, { imageUser: "1000" });
   assert.equal(await up(["--yes"], ok.io), 0, ok.err.join(""));
+});
+
+test("rootful Docker access converges with a warning of what its Workspace code can do, and the daemon's uid is no refusal there (ADR-0085)", async () => {
+  const root = await withDocker(
+    await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"),
+    '"rootful"',
+  );
+  const w = mkWorld(root, { imageUser: "2375" });
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const err = w.err.join("");
+  assert.match(err, /docker: workflow "dockered": rootful Docker access \(ADR-0085\)/);
+  assert.match(
+    err,
+    /warning: docker: workflow "dockered" has a workspace\(\) with rootful Docker access, so the token protection is off in its Sandbox/,
+  );
+  assert.match(err, /act as each Agent of the Sandbox, with the Stand-in of the control token/);
+  assert.match(err, /spend the Stand-in of no Held secret: the Sandbox holds none/);
+  assert.match(err, /reach the Harness's port 8080 on the pod's loopback/);
+  assert.ok(
+    w.kube.applied.some((m) => m.includes('"name":"jr2-sandbox-privileged"')),
+    "the policy is applied",
+  );
+  assert.equal(typeof imagesOf(w).dockerd, "string", "one Kit image for both values");
+});
+
+test("rootless Docker access gives no warning of the token protection (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.doesNotMatch(w.err.join(""), /token protection/);
+});
+
+test("in the node's-kernel case jr2 up refuses rootful Docker access with its value (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"');
+  const w = mkWorld(root);
+  w.kube.runtimeClasses = [];
+  w.kube.nodes[0]!.metadata.labels = {};
+  w.kube.kvm["kind-test-control-plane"] = "no";
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /workflow "dockered" has a workspace\(\) with Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
+  );
+});
+
+test("a Docker daemon's share that leaves the Harness below its floor is refused at jr2 up, by name (ADR-0085, ADR-0060)", async () => {
+  const root = await withDocker(
+    await mkInstance(`export default { name: "myinst" };\n`),
+    '{ access: "rootless", resources: { limits: { memory: "1920Mi" } } }',
+  );
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /refusing: workflow "dockered": the Size leaves the Harness container 128Mi memory, below its 256Mi floor: .*the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\)/,
+  );
 });

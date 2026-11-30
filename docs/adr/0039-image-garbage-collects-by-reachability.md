@@ -102,11 +102,14 @@ parsing names.
   It bites two instances on one cluster that converge at once, or one instance converged twice across a source edit. The
   `@kind` tier has two instances (the kind instance, and the `@docker` scenarios' instance with Docker access), and
   under `--parallel` their converges took each other's images. So the tier never converges the two at once: the `kind`
-  profile leaves `@docker` out, and `just e2e-kind` runs the `kind-docker` profile after it ends. Inside one profile
-  every scenario converges the same instance from the same checkout, so each worker's own `extraKeep` already holds the
-  identical refs the others are building ([ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md)'s build
-  skip narrows the window further — a warm converge builds nothing). Recorded as a known limit; the fix — a claim the
-  converge publishes BEFORE it builds, making an in-flight ref a root like any other — is not taken here.
+  profile leaves `@docker` out, and `just e2e-kind` runs the `kind-docker` profile after it ends. Inside the `kind` and
+  `kind-docker` profiles every scenario converges the same instance from the same checkout, so each worker's own
+  `extraKeep` already holds the identical refs the others are building
+  ([ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md)'s build skip narrows the window further — a
+  warm converge builds nothing). The `kind-nokvm` profile runs the one `@docker` scenario of the node's-kernel case
+  beside the kind instance's scenarios: its converge loads only the operator's Kit image, which both instances use, and
+  is refused before it builds or sweeps, so it takes no image. Recorded as a known limit; the fix — a claim the converge
+  publishes BEFORE it builds, making an in-flight ref a root like any other — is not taken here.
 - ADR-0038's `jr2 down` prune clause is **superseded by this ADR**; its `imagePullPolicy`/content-address reasoning
   stands untouched, and ADR-0038's seal is what finally makes it true of the Instance's own artifact, its Assembly since
   ADR-0069.

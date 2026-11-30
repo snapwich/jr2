@@ -145,7 +145,7 @@ import {
 } from "./kube-client.ts";
 import { repoIdentity } from "./repo-identity.ts";
 import type { RepoResources } from "./repos.ts";
-import { resolveSize, splitSize, type Size, type SizeSplit } from "./size.ts";
+import { resolveSize, splitSize, type ResourceRequirements, type Size, type SizeSplit } from "./size.ts";
 import {
   watchSandboxes,
   type Condition,
@@ -220,8 +220,10 @@ const HARDENED = {
 /** The Sandbox Effector's port in its pod (ADR-0068's default). */
 export const SANDBOX_EFFECTOR_PORT = 8082;
 
-/** The Harness's port in a Sandbox pod (the operator's default, ADR-0001). */
-const HARNESS_PORT = 8080;
+/** The Harness's port in a Sandbox pod (the operator's default, ADR-0001). A rootful Docker
+ * daemon's container with `--network=host` reaches it on the pod's loopback (ADR-0085). */
+export const SANDBOX_HARNESS_PORT = 8080;
+const HARNESS_PORT = SANDBOX_HARNESS_PORT;
 
 export { sandboxEffectorSecret } from "./sandbox-effector.ts";
 
@@ -569,27 +571,37 @@ export function sandboxSidecars(
 
 /**
  * The Docker daemon's container (ADR-0085, ADR-0005), for the Sandbox CR's `sidecars`: the Kit image
- * `jr2-dockerd`, privileged in the guest of the Sandbox's VM, root at its start. Its own start drops
- * the daemon to uid {@link DOCKERD_UID} in a user namespace of its own. It holds no credential: no
+ * `jr2-dockerd`, privileged in the guest of the Sandbox's VM, root at its start. Its one argument is
+ * the Docker access: with `rootless`, its own start drops the daemon to uid {@link DOCKERD_UID} in a
+ * user namespace of its own; with `rootful`, the daemon runs as root in the guest. It holds no credential: no
  * Stand-in, nothing of `/run/jr2`, no trust bundle, no `/opt/jr2`, and the pod mounts no
  * ServiceAccount token. Its mounts: `/work` at `/work`, so a bind mount of a path in `/work` names the
  * same files on both sides; each `/repos/<key>` read-only at the same path, so git in a container of
  * the daemon finds the objects that a Worktree borrows; and its own emptyDir for Docker's data, a
- * block device of the guest. No share of the Size: its containers use the pod's.
+ * block device of the guest. Its share of the Size when the Machine states one; otherwise none, and
+ * its containers use the pod's.
  *
  * The pod is Ready only when the daemon answers: an exec probe of `docker version` against its
  * listener, each second until it first answers, then each 10 s, as the operator probes the Harness.
  * It says why it ended in its termination message (its last log lines), which the operator
  * publishes on the Sandbox's status (`status.dockerd`).
  */
-export function dockerdContainer(opts: { image: string; keys: readonly string[] }) {
+export function dockerdContainer(opts: {
+  image: string;
+  keys: readonly string[];
+  access: "rootless" | "rootful";
+  resources?: ResourceRequirements;
+}) {
   const probe = ["docker", "--host", DOCKER_HOST, "version", "--format", "{{.Server.Version}}"];
   return {
     name: DOCKERD_CONTAINER,
     image: opts.image,
+    args: [opts.access],
+    ...(opts.resources !== undefined ? { resources: opts.resources } : {}),
     // Privileged in the guest (ADR-0085): the rootless network needs `/dev/net/tun`, which the start
-    // makes, and the daemon's own process namespace needs the whole `/proc`. The guest's kernel
-    // boundary holds the node; the admission policy keeps such a container on jr2's RuntimeClass.
+    // makes, and the daemon's own process namespace needs the whole `/proc`; a rootful daemon is root
+    // in the guest. The guest's kernel boundary holds the node; the admission policy keeps such a
+    // container on jr2's RuntimeClass.
     securityContext: { privileged: true, runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: true },
     startupProbe: { exec: { command: probe }, timeoutSeconds: 2, periodSeconds: 1, failureThreshold: 600 },
     readinessProbe: { exec: { command: probe }, timeoutSeconds: 2, periodSeconds: 10 },
@@ -1253,7 +1265,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       effector?: string;
       assembly?: string;
       projectContext?: "worktree" | "workspace";
-      docker?: "rootless";
+      docker?: "rootless" | "rootful";
     },
     refs: ImageRefs,
     repos: FencedRepo[],
@@ -1273,7 +1285,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     const seat = await seatFor(refs, req.image, held);
     const keys = repos.map((r) => r.key);
     const effector = effectorManifest ? await effectorFor(req, refs, keys, seat, effectorManifest, held) : undefined;
-    const docker = req.docker === "rootless";
+    const docker = req.docker !== undefined;
     // The daemon's Kit image (ADR-0085): `jr2 up` delivers it and writes it in the map when a
     // registered Machine has Docker access. A map without it is of a converge that saw none.
     if (docker && refs.dockerd === undefined) {
@@ -1283,7 +1295,15 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           "access: run `jr2 up` again (ADR-0085).",
       );
     }
-    const dockerd = docker ? dockerdContainer({ image: refs.dockerd!, keys }) : undefined;
+    const dockerd =
+      req.docker !== undefined
+        ? dockerdContainer({
+            image: refs.dockerd!,
+            keys,
+            access: req.docker,
+            ...(split.dockerd !== undefined ? { resources: split.dockerd } : {}),
+          })
+        : undefined;
     const sidecars = await sidecarsFor(refs, keys, split, held, req.user, effector?.container, dockerd);
     const marked = markHarnessEnv(
       [
@@ -1609,7 +1629,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // same refusal at the converge; this one covers a Machine it never walked.
       let split: SizeSplit;
       try {
-        split = splitSize(resolveSize(req.resources, cfg().defaultSize), req.userResources);
+        split = splitSize(resolveSize(req.resources, cfg().defaultSize), req.userResources, req.dockerResources);
       } catch (err) {
         throw new Error(`Sandbox "${req.name}" cannot be provisioned: ${(err as Error).message}`);
       }
@@ -1777,7 +1797,8 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           // Rootless Docker access keeps ADR-0076's guarantee only when the Harness does not run as the
           // daemon's uid (ADR-0085). A registry image's `USER` is not read, so the uid is the kubelet's
           // word, which the operator publishes; a uid that it does not report is never taken for another.
-          if (hasDockerd(sandbox)) {
+          // A rootful daemon runs as root, so the Harness's uid changes nothing there.
+          if (dockerdAccessOf(sandbox) === "rootless") {
             const fault = dockerUidFault(name, status.harness?.uid);
             if (fault) throw new Error(fault);
           }
@@ -2114,9 +2135,13 @@ function dockerdStartError(
   );
 }
 
-/** Whether the Sandbox's pod has the Docker daemon's container: what its CR names (ADR-0085). */
-function hasDockerd(sandbox: SandboxObject | undefined): boolean {
-  return sandbox?.spec?.sidecars?.some((c) => c.name === DOCKERD_CONTAINER) === true;
+/** The Docker access of the Sandbox's pod, from the Docker daemon's container that its CR names
+ * (ADR-0085): its one argument. Undefined when the pod has no such container. A container with no
+ * argument is the rootless one, which the start script runs by default. */
+export function dockerdAccessOf(sandbox: SandboxObject | undefined): "rootless" | "rootful" | undefined {
+  const dockerd = sandbox?.spec?.sidecars?.find((c) => c.name === DOCKERD_CONTAINER);
+  if (dockerd === undefined) return undefined;
+  return dockerd.args?.[0] === "rootful" ? "rootful" : "rootless";
 }
 
 /**

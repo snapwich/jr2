@@ -5,9 +5,10 @@
 # - `newuidmap` and `newgidmap` run as their owner, root. The rootless daemon needs them to map its
 #   uids into its user namespace, and the stock image gives them a file capability, which a file
 #   that Kata shares from the node over virtio-fs does not keep.
-# - jr2's start (`jr2-dockerd`): it runs as root, privileged in the guest, makes `/dev/net/tun`, adds
-#   the daemon's user (uid 2375, the pod's work group as its primary group), and then starts the
-#   rootless daemon as that user, on `tcp://127.0.0.1:2375` with no TLS.
+# - jr2's start (`jr2-dockerd`): it runs as root, privileged in the guest. For rootless Docker access
+#   it makes `/dev/net/tun`, adds the daemon's user (uid 2375, the pod's work group as its primary
+#   group), and then starts the rootless daemon as that user; for rootful Docker access it starts the
+#   daemon of the same image as root. Both listen on `tcp://127.0.0.1:2375` with no TLS.
 #
 # A move of the pin checks that the daemon still starts: Docker 29 logs that a TCP listener with no
 # TLS becomes a refusal at the daemon's start in a future version.
