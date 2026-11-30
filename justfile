@@ -241,7 +241,7 @@ kit-push registry platforms="linux/amd64,linux/arm64":
 
 # --- operator (requires kubebuilder; see operator/README.md) ---
 
-# install the Sandbox CRD into the current kube context
+# install the Repo CRD into the current kube context
 operator-install:
     cd operator && make install
 
@@ -264,10 +264,6 @@ effector-test:
 # lint the Effector (golangci-lint, the operator's version)
 effector-lint:
     cd effector && make lint
-
-# apply the sample Sandbox CR
-sandbox-sample:
-    kubectl apply -f operator/config/samples/core_v1alpha1_sandbox.yaml
 
 # --- the manual release loop (ADR-0043/0044; requires docker + kind, and network every run) ---
 #

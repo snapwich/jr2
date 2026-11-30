@@ -33,8 +33,8 @@ const FILES = fileURLToPath(new URL("../manifests/agent-sandbox/", import.meta.u
 export const AGENT_SANDBOX_ANNOTATION = "jr2.dev/agent-sandbox";
 export const AGENT_SANDBOX_NAMESPACE = "agent-sandbox-system";
 export const AGENT_SANDBOX_CONTROLLER = "agent-sandbox-controller";
-/** The CRD of agent-sandbox's Sandbox, and the full name of its kind for kubectl: jr2's own Sandbox kind has the same
- * short name while both exist. */
+/** The CRD of agent-sandbox's Sandbox, and the full name of its kind for kubectl: jr2's Sandbox kind of before
+ * agent-sandbox, which a cluster can still have, has the same short name. */
 export const AGENT_SANDBOX_CRD = "sandboxes.agents.x-k8s.io";
 /** The version of the API that jr2 writes. */
 export const AGENT_SANDBOX_API = "v1beta1";

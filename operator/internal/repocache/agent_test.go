@@ -156,7 +156,7 @@ func repo(generation int64, nodes ...corev1alpha1.RepoNodeStatus) *corev1alpha1.
 }
 
 // podOn is a Sandbox's pod scheduled onto `on`, mounting the key's cache the
-// way the operator mounts it — a hostPath volume at ViewPath(ns, key), the
+// way the Orchestrator's pod template mounts it — a hostPath volume at ViewPath(ns, key), the
 // read-only view (ADR-0085) — created at t.
 func podOn(name, on string, created time.Time) *corev1.Pod {
 	return podMounting(name, on, created, key)

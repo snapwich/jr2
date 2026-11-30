@@ -504,7 +504,7 @@ type LazyWatch = SandboxWatch & { start(): void };
 
 /**
  * A watch that starts on its first use (ADR-0063, ADR-0069). The data plane is wired on every
- * deployed boot, but a cluster with no operator serves no Sandbox kind: a watch started there
+ * deployed boot, but a cluster with no agent-sandbox serves no Sandbox kind: a watch started there
  * would only log its retries. Every method but `stop` starts it.
  */
 function lazyWatch(begin: () => SandboxWatch): LazyWatch {

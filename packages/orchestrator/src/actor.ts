@@ -1730,8 +1730,8 @@ export function agentActorWith(
               ? `Turn lost (${restartSettled})`
               : (providerLimitReason(err) ?? errorMessage(err));
         // A lost conversation may be a memory kill (ADR-0061): the kernel's group kill took the
-        // Harness with the Agent's processes. The operator publishes the container's last end on
-        // the Sandbox, so the fault is NAMED — the fixed prefix `memory limit` — instead of
+        // Harness with the Agent's processes. The Orchestrator's Pod watch reads the container's
+        // last end, so the fault is NAMED — the fixed prefix `memory limit` — instead of
         // "Turn lost", and the Machine's policy can tell the two apart.
         //
         // The fault reaches the Machine (ADR-0016); the next Agent in this Workspace is told

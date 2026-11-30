@@ -30,7 +30,11 @@ loudly narrated, safe to re-run:
   versioning is the skew contract). The Orchestrator of each Instance composes its own Sandbox pod (ADR-0001), so what
   still couples an Instance to the operator's version is the Repo kind and the cache agent's read-only view of the
   cache, which each Sandbox pod mounts. `operator.manage: false` skips the layer to run the controller loop in the
-  foreground (kit development).
+  foreground (kit development). The operator serves the Repo kind alone. A cluster that an older Kit converged can still
+  have jr2's own Sandbox kind (the CRD `sandboxes.core.jr2.dev`, ADR-0001's Considered option): after the operator's
+  rollout, `up` deletes that CRD and its three ClusterRoles when no object of it is left. While one is left, it keeps
+  the CRD and names each object, because a delete of a CRD deletes each object at once with its pod, and no controller
+  ends such an object now. `down --all` does the same after it deletes the operator.
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox
   ([ADR-0001](0001-operator-owned-generic-sandbox.md)), from the core manifest of its pinned release that the CLI ships:
   the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and metrics Service, a

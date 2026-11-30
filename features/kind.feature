@@ -1,7 +1,7 @@
 @kind
 Feature: a workspace() run drives a real Sandbox on kind
   ADR-0012: a Workspace is ALWAYS a real Sandbox — there is no stubbed workspace mode — so this is
-  the one tier where the data plane is real: the operator's Sandbox CR, a pod running the instance's
+  the one tier where the data plane is real: agent-sandbox's Sandbox CR, a pod running the instance's
   own Sandbox Image with jr2's runtime injected into it (ADR-0037), the node's Repo cache mounted
   read-only (ADR-0051), a git worktree inside the pod, and the Harness endpoint the body's agent is
   admitted against.
@@ -460,7 +460,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     A Sandbox's name comes from its Workspace's actor path, so two Pool workers that invoke their
     children with one invoke id have two Sandboxes, and a parent that enters the state again gives
     its new child the same name. A parent that leaves the state stops the child, and a stop skips the
-    wrapper's `teardown`, so the host deletes the Sandbox, not the operator's idle timeout. A cancel
+    wrapper's `teardown`, so the host deletes the Sandbox, not its shutdown time. A cancel
     deletes every Sandbox of the run.
 
     Scenario: two Pool workers' nested Workspaces have a Sandbox each, and each one's second round takes its name over

@@ -955,7 +955,7 @@ export type KubeSandboxOptions = {
    * attach — the wait is measured against this, from the same instant as the pod's. Sized for a
    * clone, not a pod: the agent's clone budget is 20m, and this must exceed it so a clone that
    * runs out of time fails BY NAME (`RepoCloneFailed`, git's words) instead of as this port's
-   * timeout. The Lease renews from the CR's write (ADR-0064), so the idle timeout does not bound
+   * timeout. The Lease renews from the CR's write (ADR-0064), so the shutdown time does not bound
    * it. Default 25m.
    */
   repoTimeoutMs?: number;
@@ -2091,11 +2091,11 @@ export const repoMountPath = (key: string): string => `${REPOS_MOUNT}/${key}`;
 type FencedRepo = { key: string; url: string; identity: string; bound: boolean; base?: string };
 
 /** The gate's reason when the cache agent could not clone onto the pod's node
- * (sandbox_controller.go) — the one Ready verdict a provision cannot wait out. */
+ * (`operator/internal/repogate`) — the one Ready verdict a provision cannot wait out. */
 const REPO_CLONE_FAILED = "RepoCloneFailed";
 
 /** The gate's reasons that hold a Sandbox whose containers are Ready on its Repos
- * (sandbox_controller.go, `reposReadiness`): the resource not yet seen, or the node's cache
+ * (`operator/internal/repogate`): the resource not yet seen, or the node's cache
  * agent still cloning or fetching. The wait against them is the Repo budget, not the pod's. */
 const REPO_HELD: ReadonlySet<string> = new Set(["RepoMissing", "RepoPending"]);
 

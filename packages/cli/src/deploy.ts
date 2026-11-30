@@ -1672,7 +1672,7 @@ export function instanceHarnessObjects(opts: {
             ...(opts.placement?.nodeSelector ? { nodeSelector: opts.placement.nodeSelector } : {}),
             ...(opts.placement?.tolerations?.length ? { tolerations: opts.placement.tolerations } : {}),
             containers: [harnessContainer],
-            // The operator's isolation baseline (sandbox_controller.go), mirrored: same Harness
+            // A Sandbox pod's isolation baseline (the Orchestrator's sandbox-kube.ts), mirrored: same Harness
             // image, same "never reach the Kubernetes API" north star — JR2_MENU_ONLY makes code
             // execution here unlikely, not unimaginable. `fsGroup` makes the group-readable
             // Stand-in files readable, as a Sandbox pod's does.

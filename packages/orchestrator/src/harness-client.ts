@@ -345,7 +345,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
    *
    * This is `wait`'s reconnect rule, applied one step earlier and for the same reason: a request
    * that could not connect is not a Harness that refused the prompt. It matters here because
-   * provisioning waits on the CR's `phase: Ready`, which the operator computes from the POD, and
+   * provisioning waits on the pod's Ready, which the Orchestrator reads from its Pod watch, and
    * a Workspace-less Turn (the Instance Harness) has no attach before it — so this can be the first
    * request ever sent over a Service. (A Sandbox's attach, `POST /attach` since ADR-0063, dials it
    * first and retries the same way.) Ready is not routable: the EndpointSlice behind the ClusterIP is programmed after the pod passes its

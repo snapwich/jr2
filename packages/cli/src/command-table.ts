@@ -416,7 +416,7 @@ const TABLE = [
       },
       { name: "gate", value: "gate", description: "the open gate to deliver the event to" },
       { name: "input", value: "json", description: "the event's input, as a JSON object (with --gate)" },
-      { name: "keep", description: "with --event CANCEL: keep the Workspaces for inspection until the idle timeout" },
+      { name: "keep", description: "with --event CANCEL: keep the Workspaces to inspect until their shutdown time" },
       ...TARGET_FLAGS,
     ],
     env: TARGET_ENV,
@@ -427,7 +427,7 @@ const TABLE = [
         flags: ["event", "keep"],
         values: { event: "CANCEL" },
         summary:
-          "abandon a live run and destroy its Workspaces; --keep keeps them for inspection until the idle timeout",
+          "abandon a live run and destroy its Workspaces; --keep keeps them for inspection until their shutdown time",
       },
       {
         flags: ["gate", "event", "input"],
@@ -524,7 +524,7 @@ const TABLE = [
     lines: [
       "reads the Sandbox CRs over the kube API, with no Orchestrator: kube RBAC is the gate",
       "a handle is <run-prefix>/<workspace path>, or the Sandbox's name",
-      "held: the run's Lease marked it (a live run, or one that an Orchestrator crash left); released: its run is over; idle: no Lease renewed it for the idle timeout",
+      "held: the run's Lease marked it (a live run, or one that an Orchestrator crash left); released: its run is over; idle: its shutdown time passed",
     ],
     output: [{ kind: "report" }],
     adrs: ["0009", "0012", "0021"],

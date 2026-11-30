@@ -61,9 +61,9 @@ import { fakeKube, type FakeCall } from "./_fake-kube.ts";
 import { playSandbox } from "./_sandbox-play.ts";
 import { waitFor } from "./_fixtures.ts";
 
-/** The operator's word that the pod has a node (ADR-0063, ADR-0064). */
+/** The watch's word that the pod has a node (ADR-0063, ADR-0064). */
 const SCHEDULED = { type: "Scheduled", status: "True", reason: "Scheduled" };
-/** The status the operator publishes once a Sandbox is serving. */
+/** The status the watch gives once a Sandbox is serving. */
 const READY = { phase: "Ready", podUID: "pod-uid-1" };
 /** The Harness's address of the first Sandbox a test provisions: slot 3 of range 2 (ADR-0084). */
 const SLOT_ENDPOINT = "http://198.19.1.5:8080";
@@ -374,9 +374,9 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
   // No `image` on the request (the wrapper named none) → `images/default` (ADR-0037's middle
   // leg), resolved from the map.
   assert.equal(applied.spec.image, "jr2-sandbox-inst-default:d00");
-  // The Repos, by cache key (ADR-0051): the operator mounts each node cache read-only at
-  // `/repos/<key>` itself, places the pod, and gates Ready on it — so the CR names them and mounts
-  // nothing for them. No PVC anywhere: the cache is the node's, not a volume.
+  // The Repos, by cache key (ADR-0051): the composition mounts each node cache read-only at
+  // `/repos/<key>`, places the pod near it, and declares the Repo readiness gate — so the spec names
+  // them and mounts nothing for them. No PVC anywhere: the cache is the node's, not a volume.
   assert.deepEqual(applied.spec.repos, [{ key: APP_KEY }]);
   // The worktree root is a writable POD volume. Proven necessary on kind: every jr2-owned seat runs
   // as an unprivileged uid, so a work dir owned by the image (or absent) makes every `attach` fail
@@ -1002,7 +1002,7 @@ test("a recorded USER the kubelet would refuse fails the provision by NAME, not 
 });
 
 test("a Harness that keeps dying before Ready fails the provision BY NAME, with the kubelet's reason", async () => {
-  // ADR-0063: the operator publishes the Harness container's restarts and last end, so a Harness
+  // ADR-0063: the Pod watch reads the Harness container's restarts and last end, so a Harness
   // that dies on start is seen as it happens — not as the rest of a 120s budget.
   const crashing = {
     phase: "Pending",
@@ -1077,7 +1077,7 @@ test("a Harness that keeps dying before Ready fails the provision BY NAME, with 
 test("a brought image that runs as root fails the provision at once, BY NAME, with the USER fix (ADR-0063)", async () => {
   // A registry ref is never inspected (ADR-0037), so a root or non-numeric USER is knowable only
   // from the cluster: the kubelet refuses the preflight with CreateContainerConfigError and it never
-  // starts — no log, no termination. The operator publishes the waiting reason; the judge reads it.
+  // starts — no log, no termination. The Pod watch reads the waiting reason; the judge reads it.
   const root = 'container has runAsNonRoot and image will run as root (pod: "sb-root_default", container: preflight)';
   const { exec } = cluster([
     PENDING,
@@ -2201,7 +2201,7 @@ test("a STATIC binding is admitted without a match; a matching entry — or the 
 // --- the Repo resources and the operator's verdict on them (ADR-0051) -------------------------------
 
 test("provision ENSURES every Repo's resource — per key, identity and boundness resolved — before the Secret and the CR", async () => {
-  // The operator holds Ready until every key the CR names exists as a `Repo` resource, and
+  // The Repo readiness gate holds Ready until every key the CR names exists as a `Repo` resource, and
   // creating them is the provision's job: a per-run url's resource is born here, at its first
   // attach; a bound one is found as the boot stated it — ensured, never bound, so this run's
   // spelling does not rewrite the spec. Ordered after the image resolution (a refused image still
@@ -2301,7 +2301,7 @@ test("a port with NO Repo-resource port refuses to provision, naming what would 
   assert.deepEqual(calls, [], "nothing applied");
 });
 
-/** A Sandbox CR as the operator reports it while holding Ready on a Repo (sandbox_controller.go). */
+/** A Sandbox as the watch judges it while the Repo readiness gate holds it (`operator/internal/repogate`). */
 const heldOn = (reason: string, message: string) => ({
   phase: "Pending",
   conditions: [{ type: "Ready", status: "False", reason, message }],
@@ -2338,10 +2338,10 @@ test("Ready held with reason RepoCloneFailed fails the provision BY NAME, not as
   );
 });
 
-test("a Sandbox the operator holds on its Repos waits on the REPO budget, not the pod's", async () => {
+test("a Sandbox that the Repo gate holds waits on the REPO budget, not the pod's", async () => {
   // ADR-0051: a Sandbox that lands on a cold node pays one clone there — the image-pull
-  // economics — and a clone is not bounded by what a pod takes to come up. The operator holds
-  // on a Repo reason only once the pod IS Ready, so from that poll on the wait is the Repo
+  // economics — and a clone is not bounded by what a pod takes to come up. The gate holds
+  // on a Repo reason only once the pod's containers ARE Ready, so from that poll on the wait is the Repo
   // budget's: the pod budget here is long gone before the cache lands, and the provision still
   // returns Ready.
   const pending = heldOn("RepoPending", `Repo "${APP_KEY}" is not on node kind-worker yet`);
@@ -2759,7 +2759,7 @@ test("the CR carries the whole Size: pod-level ceiling, per-container split, req
     requests: { cpu: "10m", memory: "32Mi" },
     limits: { memory: "128Mi" },
   });
-  // `/dev/shm`: a quarter of the Harness share. The operator mounts it, in the Harness container
+  // `/dev/shm`: a quarter of the Harness share. The composition mounts it, in the Harness container
   // alone, so the CR composes no volume for it.
   assert.equal(spec.shmSize, "768Mi");
   assert.ok(!spec.volumes.some((v: { name: string }) => v.name === "shm"));
@@ -2906,10 +2906,10 @@ test("a secret named `git` takes no path of the push credentials, which the oper
 /** A mount in the Harness container, as the pod spec states it. */
 type Mount = { name: string; mountPath: string; readOnly?: boolean };
 
-/** The mounts that the operator adds to the Harness container (its contract,
- * `operator/internal/controller/sandbox_controller.go`): each Repo cache, read-only at
+/** The mounts that the composition adds to the Harness container beside the spec's own
+ * (`sandboxCr` in `sandbox-kube.ts`): each Repo cache, read-only at
  * `/repos/<key>`, and the memory-backed `/dev/shm` when the CR states a `shmSize`. */
-function operatorMounts(spec: { repos?: Array<{ key: string }>; shmSize?: unknown }): Mount[] {
+function composedMounts(spec: { repos?: Array<{ key: string }>; shmSize?: unknown }): Mount[] {
   return [
     ...(spec.repos ?? []).map((r) => ({
       name: repoVolumeName(r.key),
@@ -2974,7 +2974,7 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
     }).provision({ name: `sb-mounts-${i}`, runId: "r", workflow: "w", ...shape.req, ...withApp });
     const spec = crOf(calls).spec;
     const home = (spec.env as Array<{ name: string; value?: string }>).find((e) => e.name === "HOME")?.value;
-    const mounts: Mount[] = [...spec.volumeMounts, ...operatorMounts(spec)];
+    const mounts: Mount[] = [...spec.volumeMounts, ...composedMounts(spec)];
     assert.deepEqual(unclassified(mounts, home), [], `shape ${i}: a mount that the Harness and the domain share`);
     // The paths that the Harness holds alone are each under `/run/jr2` (ADR-0076): the Stand-ins,
     // and the Harness folder, where its conversations are.
@@ -2985,7 +2985,7 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
       );
     }
     // The operator's Repo mounts are read-only: a Sandbox names its Repos, so the list is not empty.
-    assert.ok(operatorMounts(spec).some((m) => m.mountPath.startsWith("/repos/") && m.readOnly === true));
+    assert.ok(composedMounts(spec).some((m) => m.mountPath.startsWith("/repos/") && m.readOnly === true));
   }
   // The classifier itself: a writable mount outside `/run/jr2` and the Workspace's own fails it.
   assert.deepEqual(

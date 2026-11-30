@@ -8,8 +8,9 @@ SPDX-License-Identifier: MIT
 // per node, per Instance, and keeps `<cache-dir>/<key>` — one bare clone per
 // Repo the Instance's Sandboxes on this node need — cloned, fetched, gc-pinned
 // (ADR-0004), and evicted. It is the one writer of that directory and of this
-// node's entry in every Repo's status; the operator reads the entries to place
-// Sandboxes and to hold their Ready until the cache is present and fetched.
+// node's entry in every Repo's status; the Orchestrator reads the entries to
+// place Sandboxes, and the agent holds each pod's Repo readiness gate until the
+// cache is present and fetched.
 package repocache
 
 import (
@@ -53,10 +54,11 @@ const (
 	// turns a hang into a failure.
 	//
 	// The clone budget sits inside the Orchestrator's Repo budget for a
-	// provision (sandbox-kubectl.ts, 25m), which sits inside the Sandbox's
-	// idleTimeout (30m): a clone that runs out of time is then reported to
-	// the waiting provision BY NAME, with git's words, before that provision
-	// gives up on its own — and before the operator reaps the Sandbox.
+	// provision (sandbox-kube.ts, 25m), which sits inside the Sandbox's first
+	// Lease (30m, ADR-0001): a clone that runs out of time is then reported
+	// to the waiting provision BY NAME, with git's words, before that
+	// provision gives up on its own — and before agent-sandbox deletes the
+	// Sandbox at its shutdown time.
 	defaultCloneTimeout = 20 * time.Minute
 	defaultFetchTimeout = 5 * time.Minute
 	// defaultOnDemandFetchTimeout bounds the fetch a Sandbox WAITS on — the
@@ -226,9 +228,9 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 // moment it is deleted while its pod is still terminating, and a cache is
 // evicted "once no pod on that node mounts it" (ADR-0051) — a live bind mount,
 // not a resource. A pod is created after its Sandbox, so a fetch after the
-// pod's creation is a fetch after the Sandbox's, which is what its Ready
-// compares the cache's lastFetched against; an ask copied onto the pod after
-// that (ADR-0053) moves the same bar forward, and the newest bar over the pods
+// pod's creation is a fetch after the Sandbox's, which is what the pod's Repo
+// readiness gate compares the cache's lastFetched against; an ask that reaches
+// the pod after that (ADR-0053) moves the same bar forward, and the newest bar over the pods
 // here wins.
 func (a *Agent) demand(ctx context.Context, key string) (wanted bool, asked time.Time, err error) {
 	var list corev1.PodList
@@ -249,16 +251,17 @@ func (a *Agent) demand(ctx context.Context, key string) (wanted bool, asked time
 }
 
 // askOf is when a pod last asked this node for one key: its creation, because
-// a creation is an ask (ADR-0051), or the `jr2.dev/asked-<key>` annotation the
-// operator copied from the Sandbox when that is later (ADR-0053). A garbage
+// a creation is an ask (ADR-0051), or the `jr2.dev/asked-<key>` annotation
+// that agent-sandbox copied from the Sandbox's pod template when that is later
+// (ADR-0053). A garbage
 // value is treated as absent, loudly.
 //
 // The ask is raised to the next whole second (AskedAt), the granularity this
 // agent stamps every attempt at and the granularity a metav1.Time survives a
 // round trip at — so the bar an ask raises is a bar `lastFetched` can clear,
-// and only a fetch that began at or after the ask clears it. The operator
+// and only a fetch that began at or after the ask clears it. The Orchestrator
 // raises the same annotation the same way, so what this node fetches for and
-// what the Sandbox's status calls answered are one bar.
+// what the Orchestrator calls answered are one bar.
 func askOf(ctx context.Context, pod *corev1.Pod, key string) time.Time {
 	created := pod.CreationTimestamp.Time
 	raw, ok := pod.Annotations[corev1alpha1.AskedAnnotation(key)]
@@ -289,7 +292,7 @@ func (a *Agent) mounts(pod *corev1.Pod, key string) bool {
 
 // keysOf lists the Repo keys a pod's hostPath volumes name under this
 // Instance's view — the leaf of `ViewPath(namespace, key)` — or under its
-// cache folder, as a pod of an earlier operator names it.
+// cache folder, as a pod of an earlier version of jr2 names it.
 func (a *Agent) keysOf(pod *corev1.Pod) []string {
 	return keysOf(a.Namespace, pod)
 }
@@ -397,7 +400,7 @@ func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string) 
 // The probe is skipped only when the entry already says absent and synced at
 // this generation. An entry that says present describes a cache this node no
 // longer holds — the directory was removed, or the node was re-imaged under
-// its name — and it must not stand: the operator places Sandboxes by it, and
+// its name — and it must not stand: the Orchestrator places Sandboxes by it, and
 // `jr2 status` reports it. The probe is the write that corrects it.
 func (a *Agent) probe(ctx context.Context, repo *corev1alpha1.Repo) error {
 	if entry := a.own(repo); entry != nil && !entry.Present && entry.Synced && entry.ObservedGeneration == repo.Generation {
@@ -771,7 +774,7 @@ func ViewDir(namespace string) string {
 	return hostRoot + "/" + namespace + "/view"
 }
 
-// ViewPath is one Repo's folder in the view: the path the operator mounts
+// ViewPath is one Repo's folder in the view: the path the Orchestrator mounts
 // read-only into a Sandbox pod, with the hostPath type `Directory`, and the
 // path by which the agent recognizes a pod that mounts the cache.
 func ViewPath(namespace, key string) string {
@@ -822,7 +825,7 @@ func earliest(interval time.Duration) time.Duration {
 
 // reposOfPod maps a pod event on this node to the Repos whose caches it
 // mounts, so a pod landing here (or leaving) reconciles exactly those caches —
-// and so does an ask the operator copies onto a pod already here (ADR-0053),
+// and so does an ask that reaches a pod already here (ADR-0053),
 // which is an update like any other. No predicate filters these: the annotation
 // the ask rides on changes nothing else about the pod.
 func (a *Agent) reposOfPod(_ context.Context, obj client.Object) []reconcile.Request {

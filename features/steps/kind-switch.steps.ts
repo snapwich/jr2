@@ -137,10 +137,10 @@ Then(
     const uid = (await kubectl(this, ["get", "pod", name, "-o", "jsonpath={.metadata.uid}"])).trim();
     assert.equal(cr.metadata.annotations?.["jr2.dev/pod-uid"], uid);
     assert.equal(cr.spec.podTemplate?.metadata?.labels?.["jr2.dev/pod-created"], "true");
-    // jr2's own Sandbox kind is not written any more.
-    const old = await run(this, ["get", "sandboxes.core.jr2.dev", "-o", "name"]);
+    // The cluster serves no Sandbox kind of jr2's own: the converge removed the CRD of before agent-sandbox (ADR-0001).
+    const old = await run(this, ["get", "crd", "sandboxes.core.jr2.dev", "--ignore-not-found", "-o", "name"]);
     assert.ok(old.ok, old.said);
-    assert.equal(old.said, "", "no Sandbox of core.jr2.dev");
+    assert.equal(old.said, "", "no CRD sandboxes.core.jr2.dev");
   },
 );
 

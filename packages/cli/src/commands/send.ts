@@ -16,8 +16,8 @@
 // prefix-sensitive (ADR-0009). It also gives a bad id a real error — `host.stop()` returns silently
 // for an unknown run, so an unresolved CANCEL used to report success.
 //
-// A CANCEL destroys the run's Workspaces; `--keep` leaves them for inspection until the operator's
-// idle timeout (ADR-0025). It is a fact of this cancel, so it is a flag here and never a config key,
+// A CANCEL destroys the run's Workspaces; `--keep` leaves them for inspection until the shutdown time
+// that their last Lease set (ADR-0025). It is a fact of this cancel, so it is a flag here and never a config key,
 // and it means nothing on any other event — refused there rather than ignored.
 
 import { JR2Client } from "../client.ts";

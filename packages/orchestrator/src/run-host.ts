@@ -3559,7 +3559,7 @@ export class RunHost {
    * fault a run whose Agents were stopped on purpose.
    *
    * It then destroys every Sandbox the run owns, unless `keep` (`jr2 send <run> --event CANCEL
-   * --keep`): kept, they age out at the operator's idle timeout, and `jr2 workspace shell` reaches them until
+   * --keep`): kept, they end at the shutdown time that their last Lease set, and `jr2 workspace shell` reaches them until
    * then. A faulted run never comes through here, and keeps its Workspaces (ADR-0012).
    */
   async cancel(runId: string, opts: { keep?: boolean; by?: CallerRecord } = {}): Promise<void> {
@@ -3572,8 +3572,8 @@ export class RunHost {
     this.end(run, "cancelled");
     // The run is over, so nothing can use its Workspaces, and each holds its whole Size (ADR-0025).
     // An actor stop skips the wrapper's `teardown` state, so the host runs the same idempotent
-    // delete here, after the stop, so no lease renews what was deleted. `keep` leaves them to the
-    // operator's idle timeout, for inspection.
+    // delete here, after the stop, so no lease renews what was deleted. `keep` leaves them to their
+    // shutdown time, for inspection.
     await this.destroySandboxes(runId, sandboxes, "the cancel");
   }
 
@@ -3622,7 +3622,7 @@ export class RunHost {
       sandboxes.map((name) =>
         port.destroy(name).catch((err: unknown) => {
           console.error(
-            `run ${runId}: Sandbox ${name} was not deleted at ${why} (the idle timeout will delete it): ` +
+            `run ${runId}: Sandbox ${name} was not deleted at ${why} (agent-sandbox deletes it at its shutdown time): ` +
               (err instanceof Error ? err.message : String(err)),
           );
         }),
@@ -4653,8 +4653,8 @@ export class RunHost {
         // Workspace still `placing` deletes the Sandbox that never ran (ADR-0064). Said here, not
         // assumed: xstate ends a machine on an unhandled child error WITHOUT stopping its other
         // children, so a lease beside the actor that failed would renew for nobody, forever. The
-        // pod that was placed stays up for inspection (ADR-0012's destroy-less terminal) and ages
-        // out of the operator's idle timeout on its own.
+        // pod that was placed stays up for inspection (ADR-0012's destroy-less terminal) and ends
+        // at its shutdown time on its own.
         stopTree(actor);
       },
     });

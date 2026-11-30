@@ -383,7 +383,7 @@ export type AttachSlot = { slot: string; url: string; identity: string; key: str
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness (`stale`) is not here: it is the operator's verdict on the Sandbox,
+ * `default/` holds. Freshness (`stale`) is not here: it is the Repo readiness gate's verdict on the pod,
  * which the Orchestrator reads itself. */
 export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
 

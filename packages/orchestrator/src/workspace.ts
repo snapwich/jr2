@@ -86,7 +86,8 @@ import {
   type HostInjectedInput,
 } from "./vocabulary.ts";
 
-/** Lease cadence when the backend names none. Well inside the 30m default idle timeout, so a
+/** Lease cadence when the backend names none. Well inside the 30m that each renewal moves the
+ * shutdown time on (ADR-0001), so a
  * few missed renewals in a row are survivable. It bounds only how long an orphan waits to be
  * reaped: loss is the watch's news, within seconds (ADR-0021, ADR-0063). */
 export const DEFAULT_LEASE_INTERVAL_MS = 5 * 60_000;
@@ -98,8 +99,8 @@ const LEASE_JITTER = 0.2;
 /**
  * When the lease renews next (ADR-0021), for a draw `random` in [0, 1]: every renewal at the
  * interval ±20%, and the FIRST within a fifth of it — spread, like the rest, but soon, because a
- * restore may follow an Orchestrator that was away for a while and the idle timeout has been
- * running since its last stamp. Exported for the tests; the lease draws `Math.random()`.
+ * restore may follow an Orchestrator that was away for a while and the shutdown time has been
+ * coming nearer since its last renewal. Exported for the tests; the lease draws `Math.random()`.
  */
 export function leaseDelay(interval: number, which: "first" | "next", random: number): number {
   if (which === "first") return interval * LEASE_JITTER * random;
@@ -1628,7 +1629,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
    * a restart reconciles for free: the watch's first list is the first thing it hears), and it
    * stops on every exit — body final, run stopped, run faulted. That last one is why there is no
    * `release()`: a faulted run stops its actors, the lease stops with them, and the abandoned pod
-   * ages out of the idle timeout on its own.
+   * ends at its shutdown time on its own.
    *
    * Continuity is JUDGED only in `running`, once there is an attached pod: before that, a Sandbox
    * that is Lost or gone fails the placing, the provisioning or the attach, by name, on its own. The two halves
@@ -1679,7 +1680,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           return;
         }
         // A failed renewal is unknown, never lost: the next one is an interval away, well inside
-        // the idle timeout, and loss is the watch's to report. Before the CR's write lands it is a
+        // the shutdown time, and loss is the watch's to report. Before the CR's write lands it is a
         // 404, and the same shrug.
         port.renew(name).catch(() => {});
         schedule(leaseDelay(interval, "next", Math.random()));
@@ -1879,7 +1880,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           src: "destroy",
           input: ({ context }) => wsKeyOf(context as unknown as WsContext),
           onDone: "done",
-          // A failed delete is the operator GC's problem (ADR-0012 backstop), not the run's.
+          // A failed delete ends at the Sandbox's shutdown time (ADR-0012 backstop), not the run's problem.
           onError: "done",
         },
       },
@@ -1894,7 +1895,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
               src: "destroy",
               input: ({ context }) => wsKeyOf(context as unknown as WsContext),
               onDone: "raising",
-              // A failed delete is the operator GC's problem, and the run host's (ADR-0012 backstop).
+              // A failed delete ends at the Sandbox's shutdown time, and is the run host's (ADR-0012 backstop).
               onError: "raising",
             },
           },

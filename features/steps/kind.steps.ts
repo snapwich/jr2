@@ -2737,7 +2737,7 @@ Then(
 
 /**
  * The moment the degradation bites is the moment it is reported, to the run that owns the
- * consequence (ADR-0048): the operator holds the Sandbox on its Repo, the cache agent's clone onto
+ * consequence (ADR-0048): the Repo readiness gate holds the Sandbox's pod, the cache agent's clone onto
  * the pod's node fails, and the provision fails BY NAME — the Repo, the node, git's words — rather
  * than burning the Repo budget. The fault is the run's, readable through `jr2 status <runId>`.
  */

@@ -172,15 +172,14 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	// A burst of CRs is placed in a fraction of a second instead of one API
-	// round trip at a time (ADR-0001).
+	// A burst of Repo changes is folded in a fraction of a second instead of one
+	// API round trip at a time (ADR-0001).
 	restConfig := ctrl.GetConfigOrDie()
 	restConfig.QPS = clientQPS
 	restConfig.Burst = clientBurst
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  controller.CacheOptions(),
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -203,14 +202,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&controller.SandboxReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		APIReader: mgr.GetAPIReader(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "sandbox")
-		os.Exit(1)
-	}
 	if err := (&controller.RepoReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),

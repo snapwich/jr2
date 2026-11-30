@@ -1505,7 +1505,7 @@ test("a guard kill reaches each conversation that was there for it once, and non
   await hostB.stop(runId);
 });
 
-/** A Sandbox port whose watch has the Harness container's last end, as the operator publishes it
+/** A Sandbox port whose watch has the Harness container's last end, as the Pod watch reads it
  * (ADR-0021): `end()` changes it, and tells no listener — the end came while no Turn listened. */
 function endedSandbox() {
   let seen: HarnessRestarts = { restartCount: 0 };

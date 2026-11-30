@@ -162,7 +162,7 @@ Then(
   },
 );
 
-/** The run's Sandbox pod: the pod of the operator's Sandbox, by the Sandbox's name. */
+/** The run's Sandbox pod: the pod that agent-sandbox made for the run's Sandbox, by the Sandbox's name. */
 async function runPod(world: E2EWorld): Promise<Record<string, any>> {
   const name = (await waitForReadySandbox(world)).metadata.name;
   return JSON.parse(await kubectl(world, ["get", "pod", name, "-o", "json"])) as Record<string, any>;

@@ -41,6 +41,7 @@ import { otherHolders, releaseRanges } from "../fence.ts";
 import { uninstallAgentSandbox } from "../agent-sandbox-install.ts";
 import { uninstallFence } from "../fence-install.ts";
 import { KATA_DIRECT_VOLUME_FOLDERS, KATA_DIRECT_VOLUMES, uninstallKata } from "../kata-install.ts";
+import { removeOldSandboxKind } from "../old-sandbox-kind.ts";
 import { removeRepoView } from "../repo-view.ts";
 import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../deploy.ts";
 import { resolveRoot } from "../instance.ts";
@@ -139,6 +140,7 @@ export async function down(args: string[], io: Io): Promise<number> {
     activity(io, "uninstalling the operator (jr2-system)");
     // The image ref doesn't matter for a delete-by-manifest; the object names do.
     await kube.deleteManifest({ manifest: await operatorManifest(`jr2-operator:${KIT_VERSION}`), ...ctx });
+    await removeOldSandboxKind(kube, { ...ctx, log: (line) => activity(io, line) });
   }
 
   // AFTER both deletes, which is the whole mechanism (see the module doc): `deleteObject` waits, so

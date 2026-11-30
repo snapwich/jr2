@@ -669,7 +669,7 @@ test("pod composition: `user` and `workGroup` are static options too", async () 
   assert.deepEqual(sandbox.composition, [{ user: "ghcr.io/acme/sshd:1", workGroup: 4000 }]);
 });
 
-test("a terminal fault after placing leaves the pod inspectable, and its lease stops (idle GC reaps it)", async () => {
+test("a terminal fault after placing leaves the pod inspectable, and its lease stops (it ends at its shutdown time)", async () => {
   const sandbox = new FakeSandbox();
   sandbox.attach = async () => {
     throw new Error("attach exploded");
@@ -683,7 +683,7 @@ test("a terminal fault after placing leaves the pod inspectable, and its lease s
   assert.equal((await host.read(runId))?.status, "error");
   // Placed, then faulted: no destroy (the pod stays inspectable — ADR-0012, ADR-0064). Nothing
   // releases anything: the lease is one of the run's actors, so it stopped with them, and the
-  // operator's idle GC reaps the CR one idle timeout after its last renewal.
+  // agent-sandbox deletes the CR at the shutdown time that its last renewal set.
   assert.ok(sandbox.calls.some((c) => c.startsWith("place:")));
   assert.ok(!sandbox.calls.some((c) => c.startsWith("destroy:")));
   const settled = renews(sandbox);
@@ -1420,7 +1420,7 @@ test("placing: the wait has no deadline, its reason rides RunStatus.waiting, and
   assert.equal("waiting" in open, false);
   assert.doesNotMatch(JSON.stringify(open), /Insufficient|quota/);
 
-  // The lease renews while it waits (ADR-0064): the idle GC must never take it for abandoned.
+  // The lease renews while it waits (ADR-0064): its shutdown time must never pass while it waits.
   const before = renews(sandbox);
   await waitFor(() => renews(sandbox) > before);
 
@@ -1651,7 +1651,7 @@ test("cancel finds a restored run's Sandboxes from its own snapshot, before any 
   assert.deepEqual(destroyed(sandbox), [placed], "the same CR the wrapper placed");
 });
 
-test("cancel with keep destroys nothing: the Sandboxes age out at the idle timeout (ADR-0025)", async () => {
+test("cancel with keep destroys nothing: the Sandboxes end at their shutdown time (ADR-0025)", async () => {
   const sandbox = new FakeSandbox();
   const host = new RunHost({ store: await mkStore(), sandbox });
   host.register(twoDef());
@@ -1959,7 +1959,7 @@ test("a place request's path is the wrapper's actor path: the wsId at the root, 
   assert.deepEqual(sandbox.paths.slice(1), ["F-1", "outer/F-1"]);
 });
 
-test("cancel shrugs off a delete that fails: the run is cancelled, the idle GC has the CR", async () => {
+test("cancel shrugs off a delete that fails: the run is cancelled, the CR ends at its shutdown time", async () => {
   const sandbox = new FakeSandbox();
   sandbox.destroy = async (name) => {
     sandbox.calls.push(`destroy:${name}`);

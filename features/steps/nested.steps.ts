@@ -86,7 +86,7 @@ When("I send {string} to the Gate of {string}", async function (this: E2EWorld, 
 });
 
 /** The parent left the state that invokes the child. The child's Sandbox goes at the stop, not at
- * the operator's idle timeout (30 minutes); the parent's stays while the run goes on. */
+ * its shutdown time (30 minutes after the last Lease renewal); the parent's stays while the run goes on. */
 Then(
   "the nested Workspace's Sandbox of {string} is deleted within {int} seconds, and the run and its parent's Sandbox go on",
   { timeout: 300_000 },

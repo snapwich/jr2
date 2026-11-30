@@ -434,6 +434,8 @@ class FakeCluster implements KubeAdmin {
     [];
   /** `true` → listing Sandboxes throws, as it does when the CRD is absent or RBAC forbids it. */
   sandboxListFails = false;
+  /** The objects of jr2's Sandbox kind of before agent-sandbox, served while the store has its CRD. */
+  oldSandboxes: Array<{ metadata: { name: string; namespace?: string }; spec?: { network?: unknown } }> = [];
   /** The sweep's roots (ADR-0039), read cluster-wide: the namespaces some instance owns, their
    * `jr2-images` maps, and every pod in them. Empty by default — a cluster holding nothing but this
    * converge, which is what every test that is not about the sweep wants. */
@@ -468,6 +470,16 @@ class FakeCluster implements KubeAdmin {
     namespace?: string;
     allNamespaces?: boolean;
   }): Promise<T[]> {
+    if (opts.kind === "sandboxes.core.jr2.dev") {
+      if (!this.objects.has("/customresourcedefinition/sandboxes.core.jr2.dev")) {
+        throw new Error(`error: the server doesn't have a resource type "sandboxes"`);
+      }
+      return this.oldSandboxes as T[];
+    }
+    if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.core.jr2.dev") {
+      const crd = this.objects.get("/customresourcedefinition/sandboxes.core.jr2.dev");
+      return (crd ? [crd] : []) as T[];
+    }
     if (opts.kind.startsWith("sandboxes")) {
       if (this.sandboxListFails) throw new Error("the server doesn't have a resource type sandboxes");
       // agent-sandbox's CR carries the Sandbox Image as the Harness container of its pod template.
@@ -1462,6 +1474,37 @@ test("operator: the applied version is waited for and verified, like every other
     () => up(["--yes"], drifted.io),
     /operator.*jr2-operator:ancient.*expected ghcr\.io\/snapwich\/jr2-operator:/s,
   );
+});
+
+test("operator: the converge removes jr2's Sandbox kind of before agent-sandbox once no object of it is left, and keeps it while one is (ADR-0001)", async () => {
+  const root = await mkInstance(`export default { name: "myinst" };\n`);
+  const w = mkWorld(root);
+  w.kube.set("", "customresourcedefinition", "sandboxes.core.jr2.dev", {
+    metadata: { name: "sandboxes.core.jr2.dev" },
+  });
+  w.kube.oldSandboxes = [{ metadata: { name: "sb-old", namespace: "team" } }];
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(!w.kube.deleted.some((d) => d.includes("sandboxes.core.jr2.dev")), "an object is left");
+  assert.match(
+    w.err.join("\n"),
+    /warning: 1 Sandbox of jr2's kind of before agent-sandbox is left \(team\/sb-old\), so jr2 keeps the CRD/,
+  );
+
+  const empty = mkWorld(root);
+  empty.kube.set("", "customresourcedefinition", "sandboxes.core.jr2.dev", {
+    metadata: { name: "sandboxes.core.jr2.dev" },
+  });
+  assert.equal(await up(["--yes"], empty.io), 0);
+  assert.ok(empty.kube.deleted.includes("/customresourcedefinition/sandboxes.core.jr2.dev"));
+  assert.ok(empty.kube.deleted.includes("/clusterrole/jr2-sandbox-viewer-role"));
+  // After the operator's apply, so the operator that served the kind is replaced first.
+  const said = empty.err.join("\n");
+  assert.ok(said.indexOf("removing the CRD sandboxes.core.jr2.dev") > said.indexOf("operator: applying"));
+
+  // A cluster with no such CRD hears nothing of it.
+  const fresh = mkWorld(root);
+  assert.equal(await up(["--yes"], fresh.io), 0);
+  assert.ok(!fresh.err.join("\n").includes("sandboxes.core.jr2.dev"));
 });
 
 test("a rollout that times out carries the pods' evidence, not just kubectl's verdict", async () => {
@@ -2510,7 +2553,7 @@ function findRepoCache(w: World): Record<string, Record<string, any>> {
 test("a Machine composing a Sandbox converges the cache agent: one root-seated pod per node over the node's cache directory", async () => {
   // The data plane's node half (ADR-0051, ADR-0004): a DaemonSet running the operator image as
   // `/manager repo-cache`, the one writer of `/var/lib/jr2/<namespace>/repos` on its node — the
-  // hostPath the operator mounts a leaf of, read-only, into every Sandbox there. The switch is
+  // hostPath that each Sandbox there mounts a leaf of, read-only. The switch is
   // the walk's, exactly as for the Sandbox Images: a Machine composes a Sandbox, so the cluster
   // needs somewhere to clone from.
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
@@ -5521,10 +5564,14 @@ test("a Sandbox made before the Fence keeps the two Sandbox policies until it go
   const w = mkWorld(root);
   const before = ["jr2-sandbox-ingress", "jr2-sandbox-egress", "jr2-instance-harness-ingress"];
   w.kube.policies = [...before, "jr2-custodian"].map((name) => ({ metadata: { name } }));
-  // One Sandbox of the old Orchestrator (no spec.network) and one on the Fence.
-  w.kube.sandboxes = [
-    { metadata: { name: "ws-old", namespace: "myinst" }, spec: { image: "img" } },
-    { metadata: { name: "ws-new", namespace: "myinst" }, spec: { image: "img", network: {} } },
+  // One Sandbox of jr2's own kind of before agent-sandbox, made by an Orchestrator of before the Fence (no
+  // spec.network), and one of the same kind on the Fence.
+  w.kube.set("", "customresourcedefinition", "sandboxes.core.jr2.dev", {
+    metadata: { name: "sandboxes.core.jr2.dev" },
+  });
+  w.kube.oldSandboxes = [
+    { metadata: { name: "ws-old", namespace: "myinst" }, spec: {} },
+    { metadata: { name: "ws-new", namespace: "myinst" }, spec: { network: {} } },
   ];
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(!w.kube.deleted.includes("myinst/networkpolicy/jr2-sandbox-ingress"), "kept while ws-old runs");
@@ -5533,7 +5580,7 @@ test("a Sandbox made before the Fence keeps the two Sandbox policies until it go
   assert.match(w.err.join("\n"), /1 Sandbox\(es\) made before the Fence \(ws-old\) keep their NetworkPolicies/);
 
   // ws-old is gone: the next converge deletes the two policies.
-  w.kube.sandboxes = [w.kube.sandboxes[1]!];
+  w.kube.oldSandboxes = [w.kube.oldSandboxes[1]!];
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(w.kube.deleted.includes("myinst/networkpolicy/jr2-sandbox-ingress"));
   assert.ok(w.kube.deleted.includes("myinst/networkpolicy/jr2-sandbox-egress"));

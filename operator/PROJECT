@@ -15,15 +15,6 @@ resources:
   controller: true
   domain: jr2.dev
   group: core
-  kind: Sandbox
-  path: github.com/snapwich/jr2/operator/api/v1alpha1
-  version: v1alpha1
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: jr2.dev
-  group: core
   kind: Repo
   path: github.com/snapwich/jr2/operator/api/v1alpha1
   version: v1alpha1

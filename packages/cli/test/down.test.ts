@@ -66,8 +66,12 @@ function mkKube(
       fake.applied.push(o.manifest);
     },
     label: async () => assert.fail("down labels nothing"),
-    deleteObject: async (o: { kind: string; name: string; namespace?: string }) =>
-      void fake.deleted.push(`${o.namespace ?? ""}/${o.kind}/${o.name}`),
+    deleteObject: async (o: { kind: string; name: string; namespace?: string }) => {
+      fake.deleted.push(`${o.namespace ?? ""}/${o.kind}/${o.name}`);
+      // The delete of agent-sandbox's CRD takes the resource type with it, and the sweep runs after (see the `--all`
+      // test).
+      if (o.kind === "customresourcedefinition" && o.name === "sandboxes.agents.x-k8s.io") crdGone = true;
+    },
     deleteManifest: async (o: { manifest: string }) => {
       if (o.manifest.includes("name: kube-multus-ds")) return void fake.deleted.push("(multus manifest)");
       if (o.manifest.includes('"jr2.dev/kata"')) {
@@ -76,9 +80,6 @@ function mkKube(
         );
       }
       fake.deleted.push("(operator manifest)");
-      // The manifest CARRIES the `sandboxes.core.jr2.dev` CRD, so `--all` takes the resource type
-      // with it — and the sweep runs after (see the `--all` test).
-      crdGone = true;
     },
     waitRollout: async () => {},
     listJson: async <T>(o: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> => {
@@ -98,7 +99,7 @@ function mkKube(
       }
       if (o.kind.startsWith("sandboxes") && crdGone) {
         throw new Error(
-          'Command failed: kubectl get sandboxes.core.jr2.dev\nerror: the server doesn\'t have a resource type "sandboxes"',
+          'Command failed: kubectl get sandboxes.agents.x-k8s.io\nerror: the server doesn\'t have a resource type "sandboxes"',
         );
       }
       if (o.kind === "namespace") return (roots.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
@@ -443,18 +444,25 @@ test("--all refuses while another Instance that is still there holds a VLAN rang
   assert.ok(alone.deleted.includes("(operator manifest)"));
 });
 
-test("--all takes the Sandbox CRD with the operator, and the sweep still collects", async () => {
+test("--all takes jr2's agent-sandbox CRD, and the sweep still collects", async () => {
   // The case ADR-0039 cites for collecting kit images at all — the last instance leaves, so the
-  // whole kit generation is unreachable — is also the one that deletes the `sandboxes.core.jr2.dev`
-  // CRD moments before the roots read. `kubectl get sandboxes…` then exits 1, and reading that as
+  // whole kit generation is unreachable — is also the one that deletes the `sandboxes.agents.x-k8s.io`
+  // CRD that jr2 installed moments before the roots read. `kubectl get sandboxes…` then exits 1, and reading that as
   // a failed root made `jr2 down --all` sweep NOTHING while narrating a warning and exiting 0.
   const sweep = mkSweep({
     host: [image({ id: "sha256:h", tags: ["jr2-harness:0f1e2d3c4b5a"], bytes: 238_000_000 })],
     node: [image({ id: "sha256:n", tags: ["docker.io/library/jr2-operator:99cc"], bytes: 77_000_000 })],
   });
-  const w = await mkWorld(mkKube(ownNs), true, sweep);
+  const kube = mkKube({
+    ...ownNs,
+    "/customresourcedefinition/sandboxes.agents.x-k8s.io": {
+      metadata: { name: "sandboxes.agents.x-k8s.io", annotations: { "jr2.dev/agent-sandbox": "v1.0.12" } },
+    },
+  });
+  const w = await mkWorld(kube, true, sweep);
 
   assert.equal(await down(["--all"], w.io), 0);
+  assert.ok(kube.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
   assert.deepEqual(sweep.removed, ["host jr2-harness:0f1e2d3c4b5a", "node test-control-plane sha256:n"]);
   assert.match(w.err.join("\n"), /swept 2 image\(s\) \(315\.0 MB\)/);
   assert.ok(!/sweep failed/.test(w.err.join("\n")), "no CRD means no Sandbox CRs, not an unreadable root");

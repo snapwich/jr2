@@ -231,6 +231,7 @@ import {
   sandboxesOffKata,
   type IsolationCase,
 } from "../kata-install.ts";
+import { OLD_SANDBOX_CRD, removeOldSandboxKind } from "../old-sandbox-kind.ts";
 import { describeRepoView, removeRepoView, repoViewIsNew } from "../repo-view.ts";
 import { syncAgentsMd } from "../agents-md.ts";
 import { planCallerTokens } from "../caller-tokens.ts";
@@ -1338,6 +1339,8 @@ export async function up(args: string[], io: Io): Promise<number> {
         image,
         ...ctx,
       });
+      // The operator serves the Repo kind alone; jr2's Sandbox kind of before agent-sandbox goes once it is empty.
+      await removeOldSandboxKind(kube, { ...ctx, log: (line) => activity(io, line) });
     }
   }
 
@@ -2294,14 +2297,14 @@ async function harnessPodsLeft(
 const SANDBOX_POLICIES_BEFORE_THE_FENCE = ["jr2-sandbox-ingress", "jr2-sandbox-egress"];
 
 /**
- * The names of the namespace's Sandboxes that are not on the Fence: a CR with no `spec.network`,
- * which only an Orchestrator of before the Fence made (ADR-0084). A Sandbox kind that the cluster
- * does not know counts as no Sandbox.
+ * The names of the namespace's Sandboxes that are not on the Fence: a CR of jr2's Sandbox kind of
+ * before agent-sandbox with no `spec.network`, which only an Orchestrator of before the Fence made
+ * (ADR-0084). A Sandbox kind that the cluster does not know counts as no Sandbox.
  */
 async function sandboxesOffTheFence(kube: KubeAdmin, namespace: string, ctx: { context?: string }): Promise<string[]> {
   try {
     const sandboxes = await kube.listJson<{ metadata: { name: string }; spec?: { network?: unknown } }>({
-      kind: "sandboxes.core.jr2.dev",
+      kind: OLD_SANDBOX_CRD,
       namespace,
       ...ctx,
     });
