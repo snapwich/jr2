@@ -799,7 +799,9 @@ test("with no current Assembly, a held run waits, the read routes answer and `/a
 
     await putAssembly(inst.url, open);
     assert.deepEqual(await agents(), [404, 404, 404], "restored: an iid no run holds is over");
-    assert.equal(inst.host.status(runId)?.assembly, a, "R is under A");
+    // Read through to the store: R provisions at once and faults at the image map, and a run that
+    // ended is no longer live, so `status` alone races the fault on a loaded host.
+    assert.equal((await inst.host.read(runId))?.assembly, a, "R is under A");
     const fault = await faultOfRun(inst.url, runId);
     assert.doesNotMatch(fault, /refuses the per-run repo/);
     assert.doesNotMatch(fault, /no current Assembly/);

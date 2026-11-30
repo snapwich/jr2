@@ -1103,23 +1103,48 @@ async function routeRig(
     },
   });
   await host.start("route");
-  await waitFor(() => coders[0]?.admits.length === 1);
+  // A bound that a loaded host does not race: the wait ends as soon as the Turn is admitted.
+  await waitFor(() => coders[0]?.admits.length === 1, 30_000);
   return { host, iid: coders[0]!.admits[0]!.instanceId, coder: coders[0]!, poke: () => poke() };
 }
 
 /** Pick `go`, run `then` while the pick is outstanding, and read the answer and the next Turn's notice. */
-async function picked(rig: Awaited<ReturnType<typeof routeRig>>, then: () => void = () => {}) {
-  const going = rig.host.sendToAgent(rig.iid, { type: "go" });
+async function picked(
+  rig: Awaited<ReturnType<typeof routeRig>>,
+  then: () => void = () => {},
+  going = rig.host.sendToAgent(rig.iid, { type: "go" }),
+) {
   assert.equal(going.outstanding, true, "the pick is outstanding");
   const polled = rig.host.awaitDelivery(rig.iid, going.deliveryId);
   then();
   const answer = await polled;
-  await waitFor(() => rig.coder.admits.length === 2);
+  await waitFor(() => rig.coder.admits.length === 2, 30_000);
   await rig.host.close();
   return {
     answer: { turnComplete: answer?.turnComplete, stopped: answer?.stopped, answer: answer?.answer },
     notice: rig.coder.notices[1],
   };
+}
+
+/**
+ * {@link picked} for a Machine with a Turn timeout: an `after` on the Agent's state, which counts from
+ * the state's entry. The pick must come before it. On a loaded host the rig's start can take longer
+ * than a short timeout; then the timer left the state before the pick, and that trial proves nothing.
+ * So it runs again with a longer timeout. Each trial that picks in time asserts the same answer.
+ */
+async function pickedBeforeTimeout(states: Record<string, unknown>) {
+  for (const turnTimeout of [30, 300, 3_000, 30_000]) {
+    const rig = await routeRig(states, { turnTimeout });
+    let going: ReturnType<typeof rig.host.sendToAgent> | undefined;
+    try {
+      going = rig.host.sendToAgent(rig.iid, { type: "go" });
+    } catch {
+      going = undefined;
+    }
+    if (going?.outstanding === true) return picked(rig, () => {}, going);
+    await rig.host.close();
+  }
+  return assert.fail("no pick came before a Turn timeout of 30 s");
 }
 
 const built = { kind: "output", actor: "work", output: { built: true } } as const;
@@ -1166,11 +1191,7 @@ test("a reply from a child that still runs, whose route sends the Machine an imm
 
 test("something other than the pick's route leaves while the work below still runs: the work was stopped, and the answer says so", async () => {
   const running = { running: { invoke: { src: "never" } } };
-  assert.deepEqual(
-    await picked(await routeRig(running, { turnTimeout: 30 })),
-    stoppedNoReply,
-    "a Turn-timeout `after`",
-  );
+  assert.deepEqual(await pickedBeforeTimeout(running), stoppedNoReply, "a Turn-timeout `after`");
   const outside = await routeRig(running);
   assert.deepEqual(await picked(outside, outside.poke), stoppedNoReply, "an event from outside the states below");
 });
@@ -1190,11 +1211,7 @@ test("a chain stopped in its second link keeps the first link's reply: the answe
     assert.deepEqual(await picked(await routeRig(chain)), stoppedAfterBuilt, `a chain cut by a ${name}`);
   }
   const chain = { running: { invoke: { src: "work", onDone: "second" } }, second: { invoke: { src: "never" } } };
-  assert.deepEqual(
-    await picked(await routeRig(chain, { turnTimeout: 30 })),
-    stoppedAfterBuilt,
-    "a chain cut by a Turn timeout",
-  );
+  assert.deepEqual(await pickedBeforeTimeout(chain), stoppedAfterBuilt, "a chain cut by a Turn timeout");
   const outside = await routeRig(chain);
   assert.deepEqual(
     await picked(outside, () => setTimeout(outside.poke, 20)),

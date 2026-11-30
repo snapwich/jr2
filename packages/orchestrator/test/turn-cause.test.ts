@@ -286,8 +286,12 @@ test("a child's error in another region, caught there, then the work's route lea
         return { built: true };
       }),
     );
+    // The sibling fails when the test says so, after the pick: never before it, however slow the
+    // rig's start on a loaded host.
+    let fail = () => {};
+    const failNow = new Promise<void>((resolve) => (fail = () => resolve()));
     const failing = fromPromise(async () => {
-      await tick(20);
+      await failNow;
       throw new Error("sibling failed");
     });
     const r = await rig(
@@ -329,6 +333,7 @@ test("a child's error in another region, caught there, then the work's route lea
         } as never) as unknown as AnyStateMachine,
     );
     assert.equal(r.host.sendToAgent(r.iid("coder"), { type: "go" }).outstanding, true);
+    fail();
     await tick(50);
     release();
     await waitFor(() => r.of("coder").aborts.length === 1);
