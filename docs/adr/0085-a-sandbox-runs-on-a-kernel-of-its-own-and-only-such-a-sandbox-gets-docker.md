@@ -334,7 +334,7 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   Agent's `docker run` exited 137, `docker inspect` gave `OOMKilled=true`, and no notice followed, because it was not an
   Agent's process. When the same container grew while an Agent's process held 1.4 GiB, the guest ran out of memory, the
   kernel killed the Agent's process, which has the highest mark, and the Agent's next step boundary got the notice that
-  the Sandbox ran out of memory. Measured with a share of 512 MiB and rootless Docker access, at a Size of 2 GiB (six
+  the Sandbox ran out of memory. Measured with a share of 512 MiB and rootless Docker access, at a Size of 2 GiB (seven
   runs, each with the same result): the kubelet and Kata accepted the limit of the daemon's container (`memory.max` of
   its cgroup in the guest was 512 MiB, and the Harness container's limit the rest, 1,536 MiB); a container that Docker
   started and that asked for 900 MiB was killed at the daemon's limit, alone (`docker run` exited 137, `docker inspect`
