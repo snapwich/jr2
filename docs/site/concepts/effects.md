@@ -214,7 +214,9 @@ confines it with Landlock, as it confines the Agent's shell. It has the same
 A `command` that names an Effect secret in its `env` runs in the Sandbox Effector, a container in which the Agent runs
 nothing. It does not run in the live Worktree. It runs against one commit: the tip of the branch when it starts, or with
 `pin`, the commit that its input names. When the Worktree held changes that the command did not see, its output has
-`dirty: true`.
+`dirty: true`. In a Sandbox with rootful [Docker access](../reference/glossary.md#docker-access),
+[Workspace code](../reference/glossary.md#workspace-code) can read the files of the Sandbox Effector (see
+[Secrets and trust](secrets-and-trust.md#docker-access)).
 
 A `command`, a `worktree()`, a `push` and an `http` Effect with a file body need a Workspace. Invoke them from the body
 of a [`workspace()`](../reference/authoring-surface/workspace.md). [Architecture](architecture.md) tells what each

@@ -154,6 +154,12 @@ when `jr2 up` built that image. When the Workspace names no image and the Instan
 Effector runs in the stock [Harness](../reference/glossary.md#harness) image. `jr2 up` knows what that image holds. When
 the image does not hold a program that the push needs, `jr2 up` stops. See [Rules](#rules).
 
+[Workspace code](../reference/glossary.md#workspace-code) cannot read the push credential or the signing key. A
+`workspace()` with rootful [Docker access](../reference/glossary.md#docker-access) is the exception: there, Workspace
+code can read each file of the Sandbox Effector. Then `jr2 up` warns at each converge that the code can push with the
+credential and sign with the key. See
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker).
+
 ## Run the Workflow
 
 Start the run. Write the task in place of `<task>`. Write the name of the coder's branch in place of `<branch>`:

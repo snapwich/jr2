@@ -74,11 +74,12 @@ Use `customize()` to change the Size of a Machine from a package, such as `task`
 
 The pod has the Size as one limit. Inside the pod, jr2 divides it among the containers:
 
-| Container                                                         | Its part                                                                                                         |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| The [User Container](../reference/glossary.md#user-container)     | The part that `user.resources` gives. With no part, it shares the rest (see below).                              |
-| The [Sandbox Effector](../reference/glossary.md#sandbox-effector) | No part of its own. It shares the rest.                                                                          |
-| The `harness` container                                           | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and the `command`s run here. |
+| Container                                                                             | Its part                                                                                                             |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| The [User Container](../reference/glossary.md#user-container)                         | The part that `user.resources` gives. With no part, it shares the rest (see below).                                  |
+| The [Sandbox Effector](../reference/glossary.md#sandbox-effector)                     | No part of its own. It shares the rest.                                                                              |
+| The `dockerd` container, with [Docker access](../reference/glossary.md#docker-access) | The part that `docker.resources` gives. With no part, it shares the rest. Each container that Docker starts uses it. |
+| The `harness` container                                                               | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and the `command`s run here.     |
 
 `jr2 up` refuses a Size that leaves the `harness` container less than `256Mi` of memory, or no cpu.
 
@@ -91,6 +92,11 @@ the whole Size as its own limit, as the `harness` container has. So the two cont
 the Sandbox has. Then the kernel stops a process of the Agent, which is the process that it stops first, and the
 `harness` container was not at its limit (see [When the memory is not enough](#when-the-memory-is-not-enough)). Give the
 User Container a part when a program in it can use much memory.
+
+The Docker daemon of a Workspace with Docker access follows the same rules. To give it a part, write `docker` as an
+object: `docker: { access: "rootless", resources: { limits: { memory: "1Gi" } } }`. The part comes out of the part of
+the `harness` container. With no part, the containers that Docker starts can use the whole Size, as a User Container
+with no part can. [Give a Workspace Docker access](give-a-workspace-docker-access.md#memory) tells more.
 
 The Size holds only memory and cpu. jr2 also sets these, and you cannot change them:
 
@@ -150,7 +156,7 @@ Notice: the kernel killed one process in the Sandbox at its memory limit of <lim
 ```
 
 When the Sandbox had no memory left and the `harness` container was below its limit, for example because a User
-Container with no part used the memory:
+Container or a container of Docker, with no part, used the memory:
 
 ```text
 Notice: the kernel killed one process in the Sandbox during `<agent>`'s Turn, because the Sandbox ran out of memory. The Agents' processes used less than their memory limit of <limit>: a process outside them, for example in another container of the Sandbox, may have used that memory. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
@@ -160,13 +166,14 @@ When the Harness cannot tell the cause, the notice says that the kernel killed f
 whether the Agents' processes were at their limit.
 
 jr2 cannot say which process stopped, and it counts only the processes of the `harness` container: a process of a
-[User Container](../reference/glossary.md#user-container) that the kernel stops is not told.
+[User Container](../reference/glossary.md#user-container), or of a container that Docker started, that the kernel stops
+is not told. Such a container of Docker exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 
 ## Rules
 
 - `workspace()`, `customize()` and the config refuse a key other than `limits`, where you write it. `<where>` is
-  `workspace(): resources`, `customize(): resources`, `<file> at sandbox.resources`, `workspace() user.resources` or
-  `customize() user.resources`:
+  `workspace(): resources`, `customize(): resources`, `<file> at sandbox.resources`, `workspace() user.resources`,
+  `customize() user.resources`, `workspace() docker.resources` or `customize() docker.resources`:
   `<where>.requests is not accepted — jr2 reserves the whole Size, so every request equals its limit — a Size is { limits: { memory?, cpu? } } and nothing else — Agent Substrate's template size (ADR-0060)`
   and
   `<where>.<key> is not accepted — a Size is { limits: { memory?, cpu? } } and nothing else — Agent Substrate's template size (ADR-0060)`.
@@ -184,8 +191,12 @@ jr2 cannot say which process stopped, and it counts only the processes of the `h
   and where it came from. The part `− the User Container's <memory> (its user.resources.limits.memory)` is there only
   when `user.resources` gives a memory:
   `refusing: workflow "<workflow>": the Size leaves the Harness container <memory> memory, below its 256Mi floor: memory <size> (<source>) − the User Container's <memory> (its user.resources.limits.memory) — raise the Size's limits.memory, or shrink the User Container's split (ADR-0060)`.
-  The text can also name the Machine that states the Size, and it can end with the `customize()` line that changes the
-  Size. For cpu, the text holds `the Size leaves the Harness container no cpu:`.
+  When `docker.resources` gives a memory, the text has
+  `− the Docker daemon's <memory> (its docker.resources.limits.memory)` after it, and it ends
+  `or shrink the Docker daemon's split`. When both give a memory, it ends
+  `or shrink the split of the User Container or the Docker daemon (ADR-0060)`. The text can also name the Machine that
+  states the Size, and it can end with the `customize()` line that changes the Size. For cpu, the text holds
+  `the Size leaves the Harness container no cpu:`.
 - `jr2 up` refuses a cluster that drops pod-level resources:
   `refusing: <context> (Kubernetes <version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
 
@@ -193,8 +204,10 @@ jr2 cannot say which process stopped, and it counts only the processes of the `h
 
 - [Workspaces](../concepts/workspaces.md#size): the Size, and Placing.
 - [Add tools to the Sandbox](add-tools-to-the-sandbox.md): the User Container.
+- [Give a Workspace Docker access](give-a-workspace-docker-access.md): the Docker daemon.
 - Reference: [`Size`](../reference/authoring-surface/type-size.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md),
+  [`DockerDaemon`](../reference/authoring-surface/type-dockerdaemon.md),
   [`sandbox.resources`](../reference/config.md#sandbox-resources), [`jr2 up`](../reference/cli.md#up)
 - [ADR-0060](../reference/decisions/0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md): a Workspace states
   its Size, and jr2 reserves all of it.

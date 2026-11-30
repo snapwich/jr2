@@ -236,7 +236,7 @@ file `/run/lock/kata-deploy.lock`, the labels and the annotation `kata-deploy-jo
 kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the
 namespace `default`. The install restarts containerd on each such node. Kata's runtime makes the folders `/run/kata` and
 `/run/kata-containers` at the first pod on `kata-jr2`. In `/run/kata-containers/shared/direct-volumes` it writes one
-folder of about 4 KiB for each block-plain emptyDir of each pod on `kata-jr2`: two to four for each Sandbox, and one for
+folder of about 4 KiB for each block-plain emptyDir of each pod on `kata-jr2`: two to five for each Sandbox, and one for
 the trial pod of each `jr2 up`. It does not remove them when the pod ends, so they stay until the node restarts. A later
 `jr2 up` that finds Kata asks nothing.
 
@@ -293,6 +293,25 @@ and the modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until 
 `/run/kata` that Kata's runtime made also stays, and so do the folders that it wrote in
 `/run/kata-containers/shared/direct-volumes`, until the node restarts. The module `vsock_diag`, which the read of the
 node loads, also stays loaded until the node restarts.
+
+### Docker access
+
+A Workspace with [Docker access](../reference/glossary.md#docker-access) has a privileged container, `dockerd`, in its
+Sandbox pod. It is privileged in the VM of the Sandbox, not on the node, so it needs a Sandbox node with Kata. Such an
+Instance needs these parts of the cluster:
+
+- The Pod Security level `privileged` in the namespace of the Instance. The init container of the Repo cache needs this
+  level too. Before it applies the Custodian, `jr2 up` makes a server-side dry run of a privileged pod on `kata-jr2` in
+  the namespace. When the cluster refuses it, `jr2 up` refuses to converge, and prints the label to set.
+- The ValidatingAdmissionPolicy `jr2-sandbox-privileged` and its binding. They refuse a pod with the label of a Sandbox
+  pod and a privileged container that does not name the RuntimeClass `kata-jr2`, in the namespace of each Instance. The
+  first `jr2 up` of an Instance with Docker access lists them in its question, as cluster-wide objects. `jr2 up` applies
+  them at each converge, and a second dry run must find that the policy denies such a pod. The user of your context
+  needs the right to create and change ValidatingAdmissionPolicies and their bindings, or the owner of the cluster runs
+  `jr2 up` once. `jr2 down --all` removes them.
+
+When no Sandbox node has KVM, `jr2 up` refuses each Machine with Docker access.
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#the-cluster) tells more.
 
 ### An optional route
 

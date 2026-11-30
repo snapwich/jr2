@@ -213,6 +213,30 @@ decides each of its own picks.
 jr2 needs Landlock in the kernel that runs the code of the Sandbox. When the Sandbox runs on a kernel of its own, that
 is the kernel of its VM, and the domain is in that VM. Else it is the kernel of the node. See [Rules](#rules).
 
+## Docker access
+
+With [Docker access](../reference/glossary.md#docker-access), [Workspace code](../reference/glossary.md#workspace-code)
+can ask the Docker daemon of the Sandbox for a container. The container runs outside the Landlock domain, in the
+daemon's own container. That container holds no credential: no Stand-in, nothing of `/run/jr2`, and no ServiceAccount
+token. What else the code can do depends on the value:
+
+- **Rootless.** Root in the container is a user with no privilege in the kernel of the Sandbox. It shares no folder of
+  the Harness but `/work` and the read-only Repo caches, and it cannot see the Harness's processes. Thus it cannot read
+  a Stand-in, and the protection of the control token holds, as it does with no Docker access. The Harness must not run
+  as the uid of the daemon, `2375`, and jr2 refuses a Sandbox where it does.
+- **Rootful.** Root in the container can be root in the kernel of the Sandbox. A container with `--privileged` can read
+  and change each file of the pod's other containers. Thus the token protection is off: Workspace code can act as each
+  Agent of the Sandbox, spend each Stand-in of the Sandbox at the host that its secret is bound to, change the
+  conversations that the Harness keeps, and read the key, the Effect secrets, the push credentials and the signing keys
+  of the Sandbox Effector. `jr2 up` warns at each converge, and names each of them.
+
+These hold in each case: the value of each Held secret and of each token of the Sandbox stays in the Custodian, outside
+the Sandbox. Workspace code cannot act for an Agent of a different Sandbox. The Orchestrator checks each pick against
+the [Allowed picks](../reference/glossary.md#allowed-picks) of its Turn, and Workspace code cannot answer a Gate. The
+kernel of the Sandbox keeps the node safe, and the Fence holds for each container. With Docker access, a container can
+also open a vsock socket to the node, which the Fence does not see.
+[Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) tells more.
+
 ## Effect secrets
 
 The [Instance Effector](../reference/glossary.md#instance-effector) holds the value of each Effect secret that its
@@ -378,6 +402,7 @@ kept copy with `GET /runs/:runId/conversations`.
 - [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md)
 - [Run a command or call a URL with an Effect](../guides/run-a-command-or-call-a-url.md)
 - [Give an Agent MCP tools](../guides/give-an-agent-mcp-tools.md)
+- [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md)
 - [Open the Console](../guides/open-the-console.md)
 - [Callers and Hooks](callers-and-hooks.md), [Architecture](architecture.md) and [Effects](effects.md)
 - The [`secrets`](../reference/config.md#secrets), [`git`](../reference/config.md#git) and
@@ -393,5 +418,6 @@ kept copy with `GET /runs/:runId/conversations`.
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
   [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md),
-  [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)
-  and [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md)
+  [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md),
+  [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) and
+  [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)

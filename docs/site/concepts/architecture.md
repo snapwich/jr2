@@ -33,7 +33,9 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
 - The credentials are in places in which the Agent executes nothing: the Custodian, the Effector and the Repo cache.
   [Secrets and trust](secrets-and-trust.md) tells how.
 - The Harness holds one secret value, with which it sends the picks. Each program that it starts runs confined with
-  Landlock, so the code of an Agent cannot read that value.
+  Landlock, so the code of an Agent cannot read that value. A Sandbox with rootful
+  [Docker access](../reference/glossary.md#docker-access) is the exception
+  ([Secrets and trust](secrets-and-trust.md#docker-access)).
 
 ## What runs where
 
@@ -56,6 +58,7 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
     - **Harness**: runs the Turns of the Agents that work on a Repo
     - **Sandbox Effector**: runs the Effects that work on the Worktree
     - **User Container**: when the Workspace names one
+    - **Docker daemon**: when the Workspace has Docker access
   - ↑ the operator makes the pod of each Sandbox
   - **jr2-system**: one for each cluster
     - **operator**: makes each Sandbox pod, and removes it when its Lease lapses
@@ -74,7 +77,9 @@ network of the cluster. The Orchestrator reaches each of them through the uplink
 
 A Sandbox pod can also have a [User Container](../reference/glossary.md#user-container), when its `workspace()` names
 one. It runs its own image, and it mounts `/work`, with each [Worktree](../reference/glossary.md#worktree), read-write.
-[Workspaces](workspaces.md) tells more.
+A Sandbox pod with Docker access also has the container `dockerd`, from the
+[Kit image](../reference/glossary.md#kit-image) `jr2-dockerd`, which runs the Docker daemon and each container that it
+starts. [Workspaces](workspaces.md) tells more.
 
 ## On your computer
 
@@ -106,9 +111,9 @@ hosts all the [Workflows](../reference/glossary.md#workflow) of the Instance and
 the snapshot of each run on its own volume, so a run continues after a restart. It also keeps there the conversation of
 each Agent, which each Harness sends during the Turn. [Durable runs](durable-runs.md) tells how, and for how long.
 
-The pod runs the `jr2-orchestrator` [Kit image](../reference/glossary.md#kit-image), which holds no code of yours. The
-Orchestrator loads your Workflows and your config from the Assembly that `jr2 up` publishes to it, and it keeps each
-Assembly on its volume. [Converge](converge.md#the-assembly) tells how.
+The pod runs the `jr2-orchestrator` Kit image, which holds no code of yours. The Orchestrator loads your Workflows and
+your config from the Assembly that `jr2 up` publishes to it, and it keeps each Assembly on its volume.
+[Converge](converge.md#the-assembly) tells how.
 
 The Orchestrator does these things:
 
@@ -288,9 +293,11 @@ large files with the push credential, by the same rules
   Instance token.
 - A Harness accepts a call only from the Orchestrator, with the bearer of its own pod. Only its health check needs no
   bearer.
-- The Agent executes code only in the Harness container. It executes nothing in the Custodian or in the Effector.
+- The Agent executes code only in the Harness container, and in the containers of the Docker daemon of a Workspace with
+  Docker access. It executes nothing in the Custodian or in the Effector.
 - A Sandbox reaches only the Custodian. It reaches no other Sandbox, no node, no pod and no Service of the cluster.
 - In the Harness container, each program that the Harness starts runs confined. It cannot read what the Harness holds.
+  With rootful Docker access, a container that it starts can.
 - The kernel that runs the code of each Sandbox needs Landlock. `jr2 up` refuses to converge while that kernel has none
   on a Sandbox node.
 - The Orchestrator watches the Sandbox resources and never reads a pod. The operator puts the facts of the pod on the
