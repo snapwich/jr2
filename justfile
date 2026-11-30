@@ -222,9 +222,11 @@ operator-manifest:
 
 # render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
 # with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release; deploy/kata/render.py splits
-# the render by Helm hook, pins each image to its digest and adds jr2's annotation.
-kata-manifest:
-    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml > packages/cli/manifests/kata/kata-deploy.json
+# the render by Helm hook, pins each image to its digest and adds jr2's annotation. An image that the shipped manifest
+# pins keeps its digest; `just kata-manifest refresh=1` reads each digest from its registry again.
+kata-manifest refresh="":
+    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json {{ if refresh == "" { "" } else { "--refresh" } }} > packages/cli/manifests/kata/kata-deploy.json.new
+    mv packages/cli/manifests/kata/kata-deploy.json.new packages/cli/manifests/kata/kata-deploy.json
 
 # write the Orchestrator's MODEL_KEYS from pi-ai's data at the pin (ADR-0059; run at each pi bump, check in the result)
 model-keys:

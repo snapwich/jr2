@@ -1,6 +1,9 @@
 """Render the kata-deploy manifest that the CLI ships (ADR-0085), from `helm template` on stdin.
 
-usage: helm template … | python3 -I deploy/kata/render.py deploy/kata/values.yaml > packages/cli/manifests/kata/kata-deploy.json
+usage: helm template … | python3 -I deploy/kata/render.py deploy/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json
+       [--refresh] > <new manifest>
+
+The second argument is the manifest that the CLI ships now: its pins are kept (below).
 
 `jr2 up` applies the manifest with kubectl alone, so this does what `helm install` and `helm uninstall` do with the
 chart's hooks:
@@ -10,8 +13,11 @@ chart's hooks:
 - `cleanup`: the pre-delete cleanup dispatcher Job. The post-delete Job of the chart only deletes RBAC objects of the
   release; `jr2 down --all` deletes the objects of `install` itself, so that Job and its RBAC are left out.
 
-Each image is pinned to its tag and digest (`docker buildx imagetools inspect`), so a tag that moves (the chart's
-`kubectl:latest`) does not change what a node runs, and `kitRegistry` can re-home it at the same digest (ADR-0044).
+Each image is pinned to its tag and digest, so a tag that moves (the chart's `kubectl:latest`) does not change what a
+node runs, and `kitRegistry` can re-home it at the same digest (ADR-0044). An image whose repository and tag the shipped
+manifest already pins keeps that digest, so a render for another value does not change an image that the tiers ran.
+Only an image that the manifest does not pin, or each image with `--refresh`, gets the digest that its tag names now
+(`docker buildx imagetools inspect`).
 Each object gets the annotation `jr2.dev/kata`, whose value is the chart's version and a digest of the install, so that
 `jr2 up` knows a Kata that jr2 installed, and an install of other values.
 """
@@ -39,8 +45,22 @@ def digest_of(ref: str) -> str:
     return json.loads(out)["digest"]
 
 
+def shipped_pins(path: str) -> dict[tuple[str, str], str]:
+    """The digest of each image that the shipped manifest pins, by its repository and tag."""
+    try:
+        images = json.load(open(path)).get("images", [])
+    except FileNotFoundError:
+        return {}
+    return {(i["repo"], i["tag"]): i["digest"] for i in images}
+
+
 def main() -> None:
-    values_text = open(sys.argv[1]).read()
+    args = [a for a in sys.argv[1:] if a != "--refresh"]
+    refresh = "--refresh" in sys.argv[1:]
+    if len(args) != 2:
+        sys.exit("usage: render.py <values.yaml> <shipped manifest> [--refresh] < helm template")
+    values_text = open(args[0]).read()
+    kept = {} if refresh else shipped_pins(args[1])
     docs = [d for d in yaml.safe_load_all(sys.stdin) if d]
     install, cleanup = [], []
     for d in docs:
@@ -59,7 +79,7 @@ def main() -> None:
     pinned = []
     for ref in refs:
         repo, tag = ref.rsplit(":", 1)
-        digest = digest_of(ref)
+        digest = kept.get((repo, tag)) or digest_of(ref)
         pinned.append({"repo": repo, "tag": tag, "digest": digest})
         text = text.replace(ref, f"{repo}:{tag}@{digest}")
     if NODES not in text:
