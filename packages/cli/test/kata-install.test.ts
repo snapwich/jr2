@@ -10,6 +10,8 @@ import {
   describeKataInstall,
   KATA_ANNOTATION,
   KATA_INSTALLING,
+  KATA_NODES_ANNOTATION,
+  KATA_TOKEN_ANNOTATION,
   KATA_TRIAL_APP,
   KATA_INSTALL_DISPATCHER,
   KATA_NODE_LABEL,
@@ -152,7 +154,16 @@ class FakeKata {
         });
       }
       if (o.kind === "RuntimeClass") {
-        this.classes = [...this.classes.filter((c) => c.metadata.name !== o.metadata.name), o];
+        // As the API does: an apply that changes the object gives it a new resourceVersion, and one that changes
+        // nothing keeps it.
+        const have = this.classes.find((c) => c.metadata.name === o.metadata.name);
+        const rv = have?.metadata.resourceVersion as string | undefined;
+        const same =
+          have !== undefined &&
+          JSON.stringify({ ...have, metadata: { ...have.metadata, resourceVersion: undefined } }) ===
+            JSON.stringify({ ...o, metadata: { ...o.metadata, resourceVersion: undefined } });
+        const next = same ? have : { ...o, metadata: { ...o.metadata, resourceVersion: `${Number(rv ?? 0) + 1}` } };
+        this.classes = [...this.classes.filter((c) => c.metadata.name !== o.metadata.name), next];
       }
     }
   }
@@ -204,8 +215,11 @@ class FakeKata {
     this.deleted.push(`job/${name}`);
     return "deleted";
   }
+  /** Runs before each `replace`: another converge acts between this one's read and its write. */
+  beforeReplace?: () => void;
   /** A write on the condition of the version that was read. */
   async replace(opts: { manifest: string }): Promise<"replaced" | "changed"> {
+    this.beforeReplace?.();
     const o = JSON.parse(opts.manifest) as Json;
     assert.equal(o.kind ?? "RuntimeClass", "RuntimeClass", "only jr2's RuntimeClass is replaced");
     const have = this.classes.find((c) => c.metadata.name === o.metadata.name);
@@ -1086,7 +1100,11 @@ test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version
     convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
     /the install of Kata failed[\s\S]*it asks, and applies the install again/,
   );
-  assert.equal(versionOf(k), KATA_INSTALLING, "the RuntimeClass names no version while the install has not passed");
+  assert.match(
+    versionOf(k),
+    /^installing [0-9a-f]{12}$/,
+    "the RuntimeClass names no version while the install has not passed",
+  );
   const next = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
   assert.equal(next.current, false);
   assert.equal(next.asks, true);
@@ -1100,10 +1118,17 @@ test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version
   assert.ok(lines.includes("kata: installed"));
   assert.equal(k.created.filter((c) => c.includes(KATA_INSTALL_DISPATCHER)).length, 2);
   const applied = JSON.parse(k.applied.at(-1)!) as { items: Json[] };
-  assert.equal(
+  assert.match(
     applied.items.find((o) => o.kind === "RuntimeClass")!.metadata.annotations[KATA_ANNOTATION],
-    KATA_INSTALLING,
+    /^installing [0-9a-f]{12}$/,
     "the apply before the dispatcher names no version",
+  );
+  // The dispatcher lists its nodes and the token of its install.
+  const claim = JSON.parse(k.created.at(-1)!) as Json;
+  assert.equal(claim.metadata.annotations[KATA_NODES_ANNOTATION], "a");
+  assert.equal(
+    `${KATA_INSTALLING} ${claim.metadata.annotations[KATA_TOKEN_ANNOTATION]}`,
+    applied.items.find((o) => o.kind === "RuntimeClass")!.metadata.annotations[KATA_ANNOTATION],
   );
   assert.equal(versionOf(k), m.version, "the version, after the dispatcher ended Complete");
   assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).asks, false);
@@ -1118,30 +1143,98 @@ test("an install of this version keeps the version on jr2's RuntimeClass: it onl
   assert.deepEqual(k.replaced, [], "no stamp");
 });
 
-test("after another converge's install of this version ends, a converge waits for that converge to name the version, and does not install again", async () => {
-  const k = new FakeKata(["a"]);
-  k.dispatch(dispatcherFor(["a"]));
-  k.classes = [
-    { ...jr2Class(), metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: KATA_INSTALLING } } },
-  ];
-  let reads = 0;
-  k.onClassRead = () => {
-    if (++reads === 2) k.classes = [jr2Class()];
+/** The world after an install of this version on `nodes` ended Complete, and its converge stopped before it named
+ * the version: the dispatcher lists its nodes and token "t1", and jr2's RuntimeClass says `installing t1`. */
+function stoppedAfterInstall(k: FakeKata, nodes: string[]): void {
+  const job = dispatcherFor(nodes);
+  job.metadata.annotations = {
+    ...job.metadata.annotations,
+    [KATA_NODES_ANNOTATION]: nodes.join(","),
+    [KATA_TOKEN_ANNOTATION]: "t1",
   };
+  k.dispatch(job);
+  k.classes = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, resourceVersion: "4", annotations: { [KATA_ANNOTATION]: "installing t1" } },
+      handler: KATA_RUNTIME_CLASS,
+    },
+  ];
+}
+
+test("an install of this version that ended Complete, whose converge stopped before it named the version: the next jr2 up asks nothing, names it, and installs on no node again", async () => {
+  const k = new FakeKata(["a"]);
+  stoppedAfterInstall(k, ["a"]);
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.current, true);
+  assert.equal(plan.stamp, "t1");
+  assert.equal(plan.asks, false);
+  assert.equal(describeKataInstall(plan, m), undefined, "no question to update to the version that is installed");
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+  });
+  assert.equal(found.case, "kata");
+  assert.equal(k.created.length, 0, "no install again");
+  assert.equal(versionOf(k), m.version);
+  assert.ok(lines.some((l) => /^kata: the install of .* ended Complete .*; this converge named it$/.test(l)));
+  // A dispatcher whose list leaves out a node with the label proves nothing for that node: the converge asks.
+  const part = new FakeKata([{ metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject, "a"]);
+  stoppedAfterInstall(part, ["a"]);
+  const asked = await planKata(asKube(part), { nodes: part.nodes, manifest: m });
+  assert.equal(asked.current, false);
+  assert.equal(asked.stamp, undefined);
+  // A token that is not the RuntimeClass's (another install applied it since) names nothing.
+  const other = new FakeKata(["a"]);
+  stoppedAfterInstall(other, ["a"]);
+  other.classes[0]!.metadata.annotations[KATA_ANNOTATION] = "installing t2";
+  assert.equal((await planKata(asKube(other), { nodes: other.nodes, manifest: m })).current, false);
+});
+
+test("the install does not install again on the nodes of a dispatcher of this version that ended Complete: it names the version when they are all its nodes, and installs on the others", async () => {
+  const k = new FakeKata(["a"]);
+  stoppedAfterInstall(k, ["a"]);
   const lines: string[] = [];
   await installKata(asKube(k), { manifest: m, nodes: ["a"], log: (l) => lines.push(l), ...quiet });
   assert.equal(k.created.length, 0, "no second install");
   assert.ok(lines.includes("kata: another converge installed Kata on a"));
-  // When that converge stopped before it named the version, the wait ends, and this converge installs.
-  const stopped = new FakeKata(["a"]);
-  stopped.dispatch(dispatcherFor(["a"]));
-  stopped.classes = k.classes.map((c) => ({
-    ...c,
-    metadata: { ...c.metadata, annotations: { [KATA_ANNOTATION]: KATA_INSTALLING } },
-  }));
-  await installKata(asKube(stopped), { manifest: m, nodes: ["a"], log: () => {}, ...quiet });
-  assert.equal(stopped.created.length, 1);
-  assert.equal(versionOf(stopped), m.version);
+  assert.equal(versionOf(k), m.version);
+  // Node b has the label of an older version, and is not in the list of that dispatcher: the install is on b alone.
+  const part = new FakeKata([{ metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject, "a"]);
+  stoppedAfterInstall(part, ["a"]);
+  await installKata(asKube(part), { manifest: m, nodes: ["a", "b"], log: () => {}, ...quiet });
+  assert.deepEqual(
+    part.created.map((c) => /--nodes=([^"]+)"/.exec(c)![1]),
+    ["b"],
+  );
+  assert.equal(versionOf(part), m.version);
+});
+
+test("an install whose RuntimeClass another install applied after this one's read does not name its version (ADR-0085)", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject]);
+  k.classes = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: "4.3.1-000000000000" } },
+      handler: KATA_RUNTIME_CLASS,
+    },
+  ];
+  // After this install's dispatcher ended and before its write of the version, the install of an older Kit deletes
+  // that dispatcher and applies the RuntimeClass with its own token.
+  k.beforeReplace = () => {
+    k.beforeReplace = undefined;
+    k.jobs.delete(KATA_INSTALL_DISPATCHER);
+    const items = (JSON.parse(kataObjects(m, "install", { nodes: ["a"] })) as { items: Json[] }).items;
+    const rc = items.find((o) => o.kind === "RuntimeClass")!;
+    rc.metadata.annotations[KATA_ANNOTATION] = "installing old";
+    void k.apply({ manifest: JSON.stringify(rc) });
+  };
+  const lines: string[] = [];
+  await installKata(asKube(k), { manifest: m, nodes: ["a"], log: (l) => lines.push(l), ...quiet });
+  assert.equal(versionOf(k), "installing old", "the RuntimeClass keeps the value of the later install");
+  assert.ok(lines.some((l) => l.startsWith("kata: another install changed jr2's RuntimeClass kata-jr2")));
 });
 
 test("a read of the dispatcher that fails while kata-deploy restarts containerd is read again, never taken for a Job that went", async () => {

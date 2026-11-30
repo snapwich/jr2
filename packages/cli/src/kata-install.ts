@@ -9,8 +9,10 @@
 //                 (`KATA_ANNOTATION`), whose value is the chart's version and a digest of the install, so jr2 knows
 //                 the Kata that it installed, and an install of other values. On jr2's RuntimeClass the value names
 //                 a version only after an install of that version ended Complete: an install that changes the
-//                 version applies it with `installing`, and puts the version on it after its dispatcher Job ended
-//                 Complete. Each image is pinned to its digest, and `kitRegistry` re-homes it (ADR-0044).
+//                 version applies it with `installing <token>`, and puts the version on it after its dispatcher
+//                 Job ended Complete; the dispatcher lists its nodes and the token, so a later converge names the
+//                 version when the converge of that install stopped first. Each image is pinned to its digest,
+//                 and `kitRegistry` re-homes it (ADR-0044).
 //   the read      before the question, from the API only: jr2's RuntimeClass, each RuntimeClass of Kata, the
 //                 label that kata-deploy puts on each node where it installs (`katacontainers.io/kata-runtime`),
 //                 the runtime handlers that each node's status lists, and jr2's record of the nodes that it read
@@ -43,7 +45,8 @@ import { failedSandbox, type KubeAdmin, type KubeObject } from "./kube.ts";
 import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's
- * RuntimeClass it names the version of the last install that ended Complete, or it is {@link KATA_INSTALLING}. */
+ * RuntimeClass it names the version of the last install that ended Complete, or it is `installing <token>`
+ * ({@link KATA_INSTALLING}). */
 export const KATA_ANNOTATION = "jr2.dev/kata";
 /** jr2's RuntimeClass and handler (ADR-0085): a custom runtime of kata-deploy. */
 export const KATA_RUNTIME_CLASS = "kata-jr2";
@@ -92,12 +95,17 @@ const GONE_WAIT_MS = 60_000;
 /** How long a read of the API may fail before the step stops: kata-deploy restarts containerd on each node where it
  * installs or removes Kata, and on a cluster of one node the API server can then fail a read for some seconds. */
 const READ_RETRY_MS = 60_000;
-/** How long a converge waits for the converge whose install of this version ended to put the version on jr2's
- * RuntimeClass. */
-const STAMP_WAIT_MS = 60_000;
-/** The value of `jr2.dev/kata` on jr2's RuntimeClass while an install that changes the version runs. It names no
- * version, so an install that fails or stops is asked for again at the next converge (ADR-0085). */
+/** The start of the value of `jr2.dev/kata` on jr2's RuntimeClass while an install that changes the version runs:
+ * `installing <token>`, with a token of that install. It names no version, so an install that fails is asked for again
+ * at the next converge (ADR-0085). The token makes the apply of each install change the RuntimeClass, so that the
+ * conditional write of the version (`stampVersion`) fails when another install started after its read. */
 export const KATA_INSTALLING = "installing";
+/** The annotations that the install writes on its dispatcher Job: the nodes of its list, and the token that it put on
+ * jr2's RuntimeClass. A dispatcher of this version that ended Complete tells which nodes have this version, and lets
+ * a later converge name the version when the converge of that install stopped before it did. */
+export const KATA_NODES_ANNOTATION = "jr2.dev/kata-nodes";
+export const KATA_TOKEN_ANNOTATION = "jr2.dev/kata-install";
+const installingWith = (token: string): string => `${KATA_INSTALLING} ${token}`;
 /** The ConfigMap of jr2's handler, which also tells that jr2 installed the Kata. */
 const KATA_CUSTOM_CONFIGS = "kata-deploy-custom-configs";
 
@@ -249,6 +257,9 @@ export type KataPlan = {
   record: Record<string, RecordEntry>;
   /** The converge installs or changes Kata, so it asks. */
   asks: boolean;
+  /** The token of an install of this version that ended Complete on each node with kata-deploy's label, whose
+   * converge stopped before it named the version on jr2's RuntimeClass: the converge names it, and `current` is true. */
+  stamp?: string;
 };
 
 /** The refusal of a Kata of another owner with no handler of jr2's (ADR-0085). */
@@ -274,7 +285,7 @@ export function foreignKataRefusal(m: KataManifest, what: string): Error {
  * installed over a Kata that is there.
  */
 export async function planKata(
-  kube: Pick<KubeAdmin, "listJson">,
+  kube: Pick<KubeAdmin, "getJson" | "listJson">,
   opts: { nodes: readonly NodeObject[]; manifest: KataManifest; context?: string },
 ): Promise<KataPlan> {
   const ctx = ctxOf(opts.context);
@@ -328,11 +339,23 @@ export async function planKata(
   const noHandler = opts.nodes
     .filter((n) => labeled.includes(n.metadata.name) && lacksKataHandler(n))
     .map((n) => n.metadata.name);
-  const current = owner === "jr2" && jr2Version === opts.manifest.version;
+  let current = owner === "jr2" && jr2Version === opts.manifest.version;
+  // An install of this version ended Complete, and its converge stopped before it named the version (ADR-0085): when
+  // its dispatcher lists each node with the label, those nodes have this version, and the converge names it.
+  let stamp: string | undefined;
+  if (owner === "jr2" && !current && jr2Version!.startsWith(`${KATA_INSTALLING} `)) {
+    const job = await readOne<JobObject>(kube, DISPATCHER_REF, ctx);
+    const done = finishedNodes(job, opts.manifest.version);
+    const token = job?.metadata.annotations?.[KATA_TOKEN_ANNOTATION];
+    if (done && token !== undefined && jr2Version === installingWith(token) && labeled.every((n) => done.has(n))) {
+      current = true;
+      stamp = token;
+    }
+  }
   const asks =
     owner !== "foreign" &&
     (unread.length > 0 || (owner === "jr2" && ((!current && labeled.length > 0) || noHandler.length > 0)));
-  return { owner, current, kataNodes: labeled, noHandler, unread, noKvm, record, asks };
+  return { owner, current, kataNodes: labeled, noHandler, unread, noKvm, record, asks, ...(stamp ? { stamp } : {}) };
 }
 
 /** What the install puts on the cluster and on each node, as the question lists it. Undefined when it asks
@@ -816,49 +839,50 @@ const stampedWith = (rc: RuntimeClassObject | undefined, version: string): boole
 const DISPATCHER_REF = { kind: "job", name: KATA_INSTALL_DISPATCHER, namespace: KATA_NAMESPACE };
 const RUNTIME_CLASS_REF = { kind: "runtimeclass", name: KATA_RUNTIME_CLASS };
 
-/** Wait for jr2's RuntimeClass to name `version`, for at most {@link STAMP_WAIT_MS}, and give it as last read. */
-async function awaitStamp(
-  kube: Pick<KubeAdmin, "getJson" | "listJson">,
-  version: string,
-  opts: ReadOpts,
-): Promise<RuntimeClassObject | undefined> {
-  const now = opts.now ?? Date.now;
-  const started = now();
-  for (;;) {
-    const rc = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, opts);
-    if (stampedWith(rc, version) || now() - started >= STAMP_WAIT_MS) return rc;
-    await sleep(opts.pollMs ?? POLL_MS);
+/** The nodes where a dispatcher Job installed `version`: the nodes of its list, when it is a dispatcher of that
+ * version that ended Complete. Undefined otherwise. */
+function finishedNodes(job: JobObject | undefined, version: string): Set<string> | undefined {
+  if (job === undefined || jobEnded(job) !== "Complete" || job.metadata.annotations?.[KATA_ANNOTATION] !== version) {
+    return undefined;
   }
+  return new Set((job.metadata.annotations?.[KATA_NODES_ANNOTATION] ?? "").split(",").filter((n) => n !== ""));
 }
 
 /**
- * Put `version` on jr2's RuntimeClass after this converge's dispatcher of that version ended Complete, on the condition
- * that the dispatcher is still this converge's (`uid`) and the RuntimeClass is still the one that was read (its
- * version): another converge that started an install since then has changed one of them, and this converge then
- * leaves the RuntimeClass as that converge put it.
+ * Put `version` on jr2's RuntimeClass after an install of that version ended Complete. The write is on two conditions:
+ * the value is `installing <token>` with a token of `tokens`, and the RuntimeClass is still the one that was read (its
+ * resourceVersion). Each install applies the RuntimeClass with a token of its own, after it deleted the dispatcher
+ * that it read, so that apply always changes the RuntimeClass: when another install started after this read, the
+ * write fails, and the RuntimeClass keeps the value of that install. True when the RuntimeClass names the version.
  */
 async function stampVersion(
   kube: Pick<KubeAdmin, "getJson" | "listJson" | "replace">,
-  opts: ReadOpts & { uid: string | undefined; version: string; log: (line: string) => void },
-): Promise<void> {
+  opts: ReadOpts & { tokens: ReadonlyArray<string | undefined>; version: string; log: (line: string) => void },
+): Promise<boolean> {
   const rc = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, opts);
-  const job = await readOne<JobObject>(kube, DISPATCHER_REF, opts);
-  const done =
-    rc !== undefined && job !== undefined && job.metadata.uid === opts.uid
-      ? await kube.replace({
-          manifest: JSON.stringify({
-            ...rc,
-            metadata: { ...rc.metadata, annotations: { ...rc.metadata.annotations, [KATA_ANNOTATION]: opts.version } },
-          }),
-          ...ctxOf(opts.context),
-        })
-      : "changed";
-  if (done === "changed") {
-    opts.log(
-      `kata: jr2's RuntimeClass ${KATA_RUNTIME_CLASS} or the install's dispatcher Job changed while this install ran, ` +
-        `so the RuntimeClass does not name the version ${opts.version}; the next \`jr2 up\` asks, and installs again`,
-    );
+  if (stampedWith(rc, opts.version)) return true;
+  const value = rc?.metadata.annotations?.[KATA_ANNOTATION];
+  if (rc !== undefined && opts.tokens.some((t) => t !== undefined && value === installingWith(t))) {
+    const done = await kube.replace({
+      manifest: JSON.stringify({
+        ...rc,
+        metadata: { ...rc.metadata, annotations: { ...rc.metadata.annotations, [KATA_ANNOTATION]: opts.version } },
+      }),
+      ...ctxOf(opts.context),
+    });
+    // Another converge can have named the version first.
+    if (
+      done === "replaced" ||
+      stampedWith(await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, opts), opts.version)
+    ) {
+      return true;
+    }
   }
+  opts.log(
+    `kata: another install changed jr2's RuntimeClass ${KATA_RUNTIME_CLASS} after this install of ${opts.version} ` +
+      "ended, so the RuntimeClass does not name that version; the next `jr2 up` asks, and installs again",
+  );
+  return false;
 }
 
 /**
@@ -872,10 +896,11 @@ async function stampVersion(
  * kata-deploy's label where this converge installs again, because their containerd lists no handler `kata-jr2`.
  *
  * jr2's RuntimeClass names a version only after an install of that version ended Complete (ADR-0085). So an install
- * that changes the version applies the RuntimeClass with {@link KATA_INSTALLING}, and puts the version on it only
- * after its dispatcher ended Complete (`stampVersion`). An install that fails or stops leaves a value that names no
- * version: the next converge asks, and installs again, and a converge that waited for it does not take its nodes for
- * nodes of this version.
+ * that changes the version applies the RuntimeClass with `installing <token>` ({@link KATA_INSTALLING}), and puts
+ * the version on it only after its dispatcher ended Complete (`stampVersion`). An install that fails leaves a value
+ * that names no version: the next converge asks, and installs again. The dispatcher lists its nodes and the token
+ * (`KATA_NODES_ANNOTATION`, `KATA_TOKEN_ANNOTATION`), so a converge that finds a dispatcher of this version that ended
+ * Complete does not install on its nodes again, and names the version when that dispatcher's converge stopped first.
  */
 export async function installKata(
   kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteIf" | "logs">,
@@ -894,8 +919,7 @@ export async function installKata(
   const read: ReadOpts = { ...ctx, ...pollOpts(opts) };
   const version = opts.manifest.version;
   const again = new Set(opts.again ?? []);
-  /** The uid of a finished dispatcher of this version whose stamp this converge waited for: it waits once. */
-  let waitedFor: string | undefined;
+  const token = randomBytes(6).toString("hex");
   for (let round = 1; ; round++) {
     if (round > INSTALL_ROUNDS) {
       throw new Error(
@@ -917,34 +941,37 @@ export async function installKata(
       }
       continue;
     }
-    // Another converge may have installed this version on a node since this one read the cluster.
-    let ours = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, read);
-    if (
-      !stampedWith(ours, version) &&
-      was !== undefined &&
-      jobEnded(was) === "Complete" &&
-      was.metadata.annotations?.[KATA_ANNOTATION] === version &&
-      waitedFor !== was.metadata.uid
-    ) {
-      // The install of this version that another converge made ended, and that converge puts the version on the
-      // RuntimeClass next: wait for it once, so that its nodes are not installed on again.
-      waitedFor = was.metadata.uid;
-      ours = await awaitStamp(kube, version, read);
-    }
+    // Another converge may have installed this version on a node since this one read the cluster: on each node with
+    // the label when the RuntimeClass names this version, else on each node of a dispatcher of this version that
+    // ended Complete.
+    const ours = await readOne<RuntimeClassObject>(kube, RUNTIME_CLASS_REF, read);
     const current = stampedWith(ours, version);
+    const finished = current ? undefined : finishedNodes(was, version);
     let nodes = opts.nodes;
-    if (current) {
+    if (current || finished) {
       const done = new Set(
         (await kube.listJson<NodeObject>({ kind: "node", ...ctx }))
           .filter(
             (n) =>
-              n.metadata.labels?.[KATA_NODE_LABEL] === "true" && !(again.has(n.metadata.name) && lacksKataHandler(n)),
+              n.metadata.labels?.[KATA_NODE_LABEL] === "true" &&
+              (current || finished!.has(n.metadata.name)) &&
+              !(again.has(n.metadata.name) && lacksKataHandler(n)),
           )
           .map((n) => n.metadata.name),
       );
       // A node of `again` keeps kata-deploy's label without Kata: only its handler tells that it has Kata again.
       nodes = nodes.filter((n) => !done.has(n));
       if (nodes.length === 0) {
+        // The converge of that install names the version after it, and can have stopped first: this converge names it
+        // too, on the token of that install, or on its own token from an earlier round.
+        if (!current) {
+          await stampVersion(kube, {
+            ...read,
+            tokens: [was?.metadata.annotations?.[KATA_TOKEN_ANNOTATION], token],
+            version,
+            log: opts.log,
+          });
+        }
         opts.log(`kata: another converge installed Kata on ${opts.nodes.join(", ")}`);
         return;
       }
@@ -983,18 +1010,26 @@ export async function installKata(
         const meta = o.metadata as { annotations?: Record<string, string> };
         return {
           ...o,
-          metadata: { ...meta, annotations: { ...meta.annotations, [KATA_ANNOTATION]: KATA_INSTALLING } },
+          metadata: { ...meta, annotations: { ...meta.annotations, [KATA_ANNOTATION]: installingWith(token) } },
         };
       });
     opts.log(`kata: installing Kata Containers ${opts.manifest.chart} with jr2's handler on ${nodes.join(", ")}`);
     await kube.apply({ manifest: JSON.stringify({ apiVersion: "v1", kind: "List", items: applied }), ...ctx });
-    if ((await kube.create({ manifest: JSON.stringify(dispatcher), ...ctx })) === "exists") {
+    const meta = dispatcher.metadata as { annotations?: Record<string, string> };
+    const claim = {
+      ...dispatcher,
+      metadata: {
+        ...meta,
+        annotations: { ...meta.annotations, [KATA_NODES_ANNOTATION]: nodes.join(","), [KATA_TOKEN_ANNOTATION]: token },
+      },
+    };
+    if ((await kube.create({ manifest: JSON.stringify(claim), ...ctx })) === "exists") {
       opts.log("kata: another converge started an install first; waiting for it, then reading again");
       continue;
     }
     const mine = await awaitJob(kube, KATA_INSTALL_DISPATCHER, { ...read, waitMs: INSTALL_WAIT_MS });
     if (mine.ended === "Complete") {
-      if (!current) await stampVersion(kube, { ...read, uid: mine.job?.metadata.uid, version, log: opts.log });
+      if (!current) await stampVersion(kube, { ...read, tokens: [token], version, log: opts.log });
       opts.log("kata: installed");
       return;
     }
@@ -1419,6 +1454,21 @@ export async function convergeKata(
         : [];
     });
     if (small.length > 0) throw kataRefusal(small, kindNodes);
+  }
+  if (
+    plan.stamp !== undefined &&
+    (await stampVersion(kube, {
+      ...ctx,
+      ...pollOpts(opts),
+      tokens: [plan.stamp],
+      version: opts.manifest.version,
+      log: opts.log,
+    }))
+  ) {
+    opts.log(
+      `kata: the install of ${opts.manifest.version} ended Complete on each node of jr2's Kata, and its converge ` +
+        `stopped before it named the version on jr2's RuntimeClass ${KATA_RUNTIME_CLASS}; this converge named it`,
+    );
   }
   const upgrade = plan.owner === "jr2" && !plan.current;
   const again = plan.owner === "jr2" && !upgrade ? plan.noHandler.filter((n) => withKvm.includes(n)) : [];
