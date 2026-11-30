@@ -150,6 +150,7 @@ a Sandbox uses. The shape follows Agent Substrate's, because that keeps a door t
   overhead in the Kata case (the ADR-0052 stance: the node set moves).
 - GLOSSARY.md gains **Size**.
 - The kit-sized control pods ask a node for 850m a scenario before any Sandbox, the Custodian pod asks each Sandbox node
-  for 100m more, and Multus asks each node for 100m, so the `@kind` tier on a 4-vCPU hosted runner runs two workers, not
-  the profile's four (`just e2e-kind 2` in the release job). v0.4.0's release run measured the alternative: four workers
-  left every Sandbox Pending on `Insufficient cpu`. The requests are the kit's and are not lowered for a runner.
+  for 100m more, and Multus asks each node for 100m. On Kata each Sandbox pod also asks the RuntimeClass's 250m
+  overhead, so the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the profile's four (`just e2e-kind 1` in
+  the release job, ADR-0055). v0.4.0's release run measured four workers on the node's kernel: they left every Sandbox
+  Pending on `Insufficient cpu`. The requests are the kit's and are not lowered for a runner.

@@ -1,4 +1,4 @@
-# Local kind cluster for jr2 (`just kind-up` / `just e2e-kind-up` / `just e2e-dist-up`). Nothing is
+# Local kind cluster for jr2 (`just kind-up` / `just e2e-kind-up`). Nothing is
 # baked for any instance (ADR-0019): no mounts of an Instance, no instance binding. `jr2 up` converges
 # everything an instance needs into it, the Fence's prerequisites and Kata too, which it installs on
 # any cluster (ADR-0084, ADR-0085).
@@ -27,9 +27,10 @@ nodes:
         cgroupDriver: cgroupfs
 # The first patch converges nothing and names nobody: it only tells containerd that per-registry
 # configuration EXISTS, at the path the upstream kind local-registry pattern uses. Without it a
-# `hosts.toml` written onto a node is read by nothing, and the @dist tier's nodes would resolve
-# `localhost:5001/jr2-harness:<ver>` against themselves (ADR-0044). With it and no `certs.d` entry —
-# every other tier — nothing resolves differently at all. The second is runc's half of the cgroupfs
+# `hosts.toml` written onto a node is read by nothing, and the nodes of the manual release loop
+# (`just dist-up` on this cluster) would resolve `localhost:5001/jr2-harness:<ver>` against themselves
+# (ADR-0044). With it and no `certs.d` entry — every tier — nothing resolves differently at all. The
+# @dist tier's own cluster gets the same patch from `just e2e-dist-up`. The second is runc's half of the cgroupfs
 # driver above.
 containerdConfigPatches:
   - |-

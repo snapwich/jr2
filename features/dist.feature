@@ -41,6 +41,9 @@ Feature: the kit, as a user installs it
       # The tarball is one per run, so only this scenario asks the registry for it.
       Then the published @jr2/orchestrator tarball holds the docs bundle
       And the Instance's AGENTS.md indexes the installed Kit's docs bundle
+      # ADR-0085: the CLI that installs Kata on a Sandbox node packs its manifest. No scenario here
+      # has a Sandbox, so the install itself is not proven here (ADR-0043).
+      And the installed @jr2/cli holds the Kata manifest of this tree
       # ADR-0050: the check of `jr2 up` with no cluster, from the installed binary, which loads the
       # kit's .ts sources from node_modules.
       When I check it with the installed jr2

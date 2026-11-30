@@ -774,12 +774,13 @@ The user must decide these items. Until then, obey the rule for each item.
   each command, replaces the output, and removes the comment. `scripts/release.sh` refuses to make a release commit, and
   `scripts/publish.sh` refuses a release, while a page has this comment. Thus do the manual check before `just release`,
   in these steps:
-  1. Make the kind cluster `jr2` as page 1 tells the reader (`kind create cluster --name jr2 --config kind-jr2.yaml`,
-     with the file of page 1), on a host with KVM, with no other step: the first `jr2 up` of an Instance with a Harness
-     pod installs the prerequisites of the Fence (jr2's admission policies, Multus, and the DaemonSet that puts the CNI
-     plugins on each node and loads the rule table), and the first `jr2 up` of an Instance with a Sandbox installs Kata,
-     as they do for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the reader uses the
-     installed CLI, not a checkout.
+  1. Make the kind cluster `jr2` with `just dist-kind-up`, on a host with KVM, with no other step. The recipe makes the
+     cluster from the file of page 1 (`kind-jr2.yaml`), as page 1 tells the reader, and adds one patch that only the
+     stand-in Kit image registry of `just dist-up` needs. The first `jr2 up` of an Instance with a Harness pod installs
+     the prerequisites of the Fence (jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins on
+     each node and loads the rule table), and the first `jr2 up` of an Instance with a Sandbox installs Kata, as they do
+     for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the reader uses the installed CLI,
+     not a checkout.
   2. Make the Instance as the pages tell the reader: `jr2 init my-instance`, with the model of the Local tab. When a
      page needs a fork, use a public GitHub repo that has the `main` and the release tags of jr2, and show it as
      `<you>/jr2`. When a page needs a remote MCP server, serve the fake of `features/steps/fake-mcp.ts` on the host with
