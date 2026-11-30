@@ -1222,6 +1222,9 @@ export type WorkspacePod = {
   /** The `workspace()`'s own `image`, as written — its Sandbox Image. Absent → `images/default`,
    * then the stock Harness (ADR-0037). */
   image?: string;
+  /** The `workspace()`'s Docker access (ADR-0085), only when it has one. With `"rootful"`, Workspace
+   * code can read each Stand-in of the pod, so it can spend each secret that the pod holds. */
+  docker?: "rootless" | "rootful";
   /** Each Repo Slot's Binding url as the Machine binds it, by slot, in order; undefined for an open
    * or per-run slot, whose url `jr2 up` cannot read. A push resolves its credential through it. */
   bindings: Record<string, string | undefined>;
@@ -1299,6 +1302,7 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
       const mcp: NonNullable<WorkspacePod["mcp"]> = [];
       modelsIn(machine, models, new Set(), effects, cuts, mcp, path, route);
       const parts = sandboxPartsOf(machine);
+      const docker = dockerSeatOf(parts.docker);
       const bindings: Record<string, string | undefined> = {};
       if (parts.repos !== open) {
         for (const [slot, value] of Object.entries(parts.repos)) {
@@ -1317,6 +1321,7 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
         ...(mcp.length ? { mcp } : {}),
         ...(parts.effector ? { effector: { ...parts.effector } } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
+        ...(docker !== undefined ? { docker: docker.access } : {}),
         bindings,
         ...(parts.repos !== open && Object.keys(parts.repos).length === 0 ? { noSlot: true as const } : {}),
       });
