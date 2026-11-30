@@ -209,22 +209,22 @@ shows its idea better than the text. See [When to draw a diagram](#when-to-draw-
 Each term has one Concept page that explains it. The table gives the terms that each page owns (from grill Q7). Another
 page that uses a term links to the page that owns it, and does not explain the term again.
 
-| Concept                           | The terms that it owns                                                                                                                           |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                    |
-| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                   |
-| `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                   |
-| `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                   |
-| `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                    |
-| `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container |
-| `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                         |
-| `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                  |
-| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                   |
-| `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Effector, the operator, the Repo cache                                                       |
-| `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, open observation and guarded control                          |
-| `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                   |
-| `concepts/converge`               | `jr2 up`, Assembly, Kit version, Forward, Kit image, Pinned image, Sandbox Image as an image to build, `gc`                                      |
-| `concepts/durable-runs`           | snapshots, restart and re-attach, Machine shape and drift, `CANCEL` and stop, `runs.retain`, the space guard                                     |
+| Concept                           | The terms that it owns                                                                                                                                          |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                                   |
+| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                                  |
+| `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                                  |
+| `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                                  |
+| `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                                   |
+| `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container, Docker access |
+| `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                                        |
+| `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                                 |
+| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                                  |
+| `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Effector, the operator, the Repo cache                                                                      |
+| `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, open observation and guarded control                                         |
+| `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                                  |
+| `concepts/converge`               | `jr2 up`, Assembly, Kit version, Forward, Kit image, Pinned image, Sandbox Image as an image to build, `gc`                                                     |
+| `concepts/durable-runs`           | snapshots, restart and re-attach, Machine shape and drift, `CANCEL` and stop, `runs.retain`, the space guard                                                    |
 
 Workspaces owns the Sandbox Image as a part of the Sandbox. Converge owns only how `jr2 up` builds and loads it.
 
@@ -254,6 +254,7 @@ The first link in `## Read next` is the Concept in this table. A Guide can link 
 | `run-a-command-or-call-a-url`, `push-and-sign-a-branch`, `start-a-run-from-a-run`        | `concepts/effects`                |
 | `call-an-mcp-tool-from-a-machine`                                                        | `concepts/effects`                |
 | `look-inside-a-sandbox`, `add-tools-to-the-sandbox`, `size-a-workspace`                  | `concepts/workspaces`             |
+| `give-a-workspace-docker-access`                                                         | `concepts/workspaces`             |
 | `cut-a-worktree`, `review-in-a-nested-workspace`                                         | `concepts/workspaces`             |
 | `bind-open-parts`, `publish-a-machine-as-an-npm-package`                                 | `concepts/composition`            |
 | `let-an-agent-write-a-chart`, `run-a-chart-by-name`                                      | `concepts/charts`                 |

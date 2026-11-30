@@ -346,13 +346,15 @@ These limits follow from the Fence:
 
 ## The pod
 
-A Sandbox pod has the Harness container, and two more when the Machine needs them. The Custodian is not in the pod:
+A Sandbox pod has the Harness container, and up to three more when the Machine needs them. The Custodian is not in the
+pod:
 
 | Container                                                     | What runs in it                                                                                                             |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | The [Harness](../reference/glossary.md#harness) container     | The Harness, the Agent's Working tools, and a `command` that names no Effect secret                                         |
 | The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                        |
 | The Sandbox Effector                                          | A `push`, an `http` Effect with a Worktree file, and a `command` that names an Effect secret. Only when an Effect needs it. |
+| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                              |
 
 ### The kernel of a Sandbox
 
@@ -386,11 +388,38 @@ Without `image`, the Sandbox uses the Instance's `images/default`, which `jr2 in
 
 ### The User Container
 
-The User Container is an optional third container, for a program that must run without an Agent, such as an sshd. It
-runs its own entrypoint, with `/work` mounted. jr2 never builds into it, probes it or sends it commands. `user` names
-its image, in the same two forms as `image`.
+The User Container is an optional container, for a program that must run without an Agent, such as an sshd. It runs its
+own entrypoint, with `/work` mounted. jr2 never builds into it, probes it or sends it commands. `user` names its image,
+in the same two forms as `image`.
 
-The pod has one network. Thus the User Container cannot use the ports of jr2's containers: `8080` and `8082`.
+The pod has one network. Thus the User Container cannot use the ports of jr2's containers: `8080` and `8082`, and `2375`
+with Docker access.
+
+### Docker access
+
+[Docker access](../reference/glossary.md#docker-access) gives the Sandbox a Docker daemon of its own. A Workspace needs
+it when its programs build images or run containers, for example a database for the tests. The `docker` option of
+`workspace()` sets it:
+
+- `"none"`, the default: the Sandbox has no Docker daemon.
+- `"rootless"`: the daemon runs as a user with no privilege in the kernel of the Sandbox. A container that it starts
+  holds no credential, and it cannot read what the Harness holds. Thus code in it cannot act as an Agent.
+- `"rootful"`: the daemon runs as root in the kernel of the Sandbox. Only this name gives it. Code in a container that
+  it starts can read each file of the pod, so it can act as each Agent of the Sandbox and spend each Stand-in of the
+  Sandbox. `jr2 up` warns at each converge. [Secrets and trust](secrets-and-trust.md#docker-access) tells what still
+  holds.
+
+The daemon runs in the container `dockerd`, which is privileged in the virtual machine of the Sandbox. Thus only a
+Sandbox on a kernel of its own can have Docker access. In the node's-kernel case, `jr2 up` refuses each Machine that
+asks for it. jr2 never gives such a Workspace less in silence, because the Workspace would then fail later for a reason
+that it cannot see.
+
+The Agent's programs reach the daemon at `DOCKER_HOST`, on the loopback of the pod. The daemon mounts `/work` and the
+Repo caches at their own paths, so a bind mount of a Worktree names the same files. Its containers go out through the
+Fence, with the Egress list of the Sandbox. They use the memory of the `dockerd` container, which has the whole Size as
+its limit unless the Machine gives the daemon a part of it. Docker access is a fact of the Machine. A `customize()` can
+make it lower, or change `"none"` to `"rootless"`, and it can never set `"rootful"`.
+[Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) gives the steps and the limits.
 
 ## Size
 
@@ -408,8 +437,9 @@ The Size is a fact of the Machine, as its image is. It is never set for one run.
    `jr2.config.ts`. A field that it does not state comes from the kit default.
 
 A Size is `{ limits: { memory, cpu } }`, and nothing else (see [`Size`](../reference/authoring-surface/type-size.md)).
-Inside the pod, a User Container gets the part that `user` gives it, or shares the rest. The Harness container gets the
-rest. `jr2 up` refuses a Size that leaves the Harness container less than 256Mi of memory.
+Inside the pod, a User Container gets the part that `user` gives it, or shares the rest. The Docker daemon does the same
+with the part that `docker` gives it. The Harness container gets the rest. `jr2 up` refuses a Size that leaves the
+Harness container less than 256Mi of memory.
 
 When a Sandbox runs on a kernel of its own, its VM uses more memory and cpu on the node than the Size. This cost is on
 top of the Size, and the Harness still gets its whole part. The scheduler and a quota of the cluster count the Size and
@@ -522,6 +552,10 @@ the Harness container does not lose the Workspace: the pod and `/work` stay.
 - A `push`, a `command` that names an Effect secret, and an `http` Effect with a file body need a Worktree that a cut of
   this run made.
 - Under a Workspace with more than one Repo Slot, a `push` names its `slot`.
+- Docker access is `"none"`, `"rootless"`, `"rootful"`, or `{ access, resources }`. A `customize()` never sets
+  `"rootful"`.
+- `jr2 up` refuses a Machine with Docker access when no Sandbox node has a kernel of its own, and the provision refuses
+  its Workspace too.
 
 The guides and the Reference give the refusal text of each rule.
 
@@ -532,12 +566,14 @@ The guides and the Reference give the refusal text of each rule.
 - [Look inside a Sandbox](../guides/look-inside-a-sandbox.md)
 - [Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md)
 - [Size a Workspace](../guides/size-a-workspace.md)
+- [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md)
 - [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md)
 - [Effects](effects.md), [Composition](composition.md), [Architecture](architecture.md)
 - Reference: [`workspace`](../reference/authoring-surface/workspace.md),
   [`worktree`](../reference/authoring-surface/worktree.md),
   [`RepoSlot`](../reference/authoring-surface/type-reposlot.md), [`Size`](../reference/authoring-surface/type-size.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md),
+  [`DockerDaemon`](../reference/authoring-surface/type-dockerdaemon.md),
   [`workspace.lost`](../reference/mechanism-events.md#workspace-lost), [`sandbox`](../reference/config.md#sandbox)
 - [ADR-0012](../reference/decisions/0012-workspace-wrapper-machine.md): `workspace()` wraps a body Machine and owns only
   Sandbox lifecycle
@@ -555,7 +591,7 @@ The guides and the Reference give the refusal text of each rule.
 - [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md): Workspace Continuity is
   watched, and the Lease asserts
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
-  a Sandbox runs on a kernel of its own where its node has KVM
+  a Sandbox runs on a kernel of its own where its node has KVM, and only such a Sandbox gets Docker
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md) and
   [ADR-0037](../reference/decisions/0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md): the pod, and
   the Sandbox Image

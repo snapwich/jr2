@@ -84,6 +84,7 @@ test("Ready is the recorded pod's Ready, with the Repo gate, on the Fence; the p
     repos: [{ key: "app-1" }],
     resources: { limits: { memory: "2Gi" } },
     network: { attachment: "jr2-fence-3" },
+    containers: [{ name: "harness" }],
   });
   assert.deepEqual(cond(ready, "ReposFresh"), {
     type: "ReposFresh",
@@ -157,6 +158,42 @@ test("the Repo gate's verdict holds the pod with its reason; containers Ready an
     NS,
   );
   assert.equal(cond(pending, "Ready")?.reason, "RepoPending");
+});
+
+test("the template's containers come with their names and arguments, in order: the Docker daemon's names its access (ADR-0085)", () => {
+  const withDocker = cr(RECORDED);
+  withDocker.spec!.podTemplate!.spec!.containers!.push(
+    { name: "effector" },
+    { name: "dockerd", args: ["rootful"], securityContext: { privileged: true } },
+  );
+  const judged = judgeSandbox(withDocker, pod(), none, NS);
+  assert.deepEqual(judged.spec?.containers, [
+    { name: "harness" },
+    { name: "effector" },
+    { name: "dockerd", args: ["rootful"] },
+  ]);
+  // A daemon's container in the pod reports its facts by its name, as each other container does.
+  const facts = judgeSandbox(
+    withDocker,
+    pod({
+      containerStatuses: [
+        { name: "harness", restartCount: 0, user: { linux: { uid: 1000 } } },
+        {
+          name: "dockerd",
+          restartCount: 1,
+          lastState: { terminated: { reason: "Error", exitCode: 1 } },
+          user: { linux: { uid: 0 } },
+        },
+      ],
+    }),
+    none,
+    NS,
+  );
+  assert.deepEqual(facts.status?.containers?.["dockerd"], {
+    restartCount: 1,
+    lastTerminated: { reason: "Error", exitCode: 1 },
+    uid: 0,
+  });
 });
 
 test("each container in one way: restarts, last end, uid; waiting containers init first", () => {

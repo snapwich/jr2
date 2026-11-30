@@ -101,7 +101,15 @@ of the kernel's count reports the kill in place of layer 5:
   as above). Nor can jr2 name which container used the memory of a kill for the Sandbox's memory. Each Working tool,
   `command` Effect and stdio MCP server runs in the Harness container
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)), and the Sandbox Effector's
-  git runs no hook and no filter, so the count covers each process of the Agent.
+  git runs no hook and no filter, so the count covers each process of the Agent. A container that Workspace code starts
+  through the Sandbox's Docker daemon
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) is not such a process:
+  it runs in the daemon's container, and a kernel kill there is not reported, as in a User Container. Measured on jr2's
+  RuntimeClass at a Size of 3 GiB with no split for the daemon: a container that Docker started reached the daemon
+  container's limit, the kernel killed its process there, the Harness's counts did not move, and the Agent read the exit
+  137 of its `docker run` (`docker inspect` gives `OOMKilled=true`). When an Agent's process held 1.4 GiB at the same
+  time, the guest ran out of memory first, the kernel killed the Agent's process, and the Harness reported it with the
+  cause `sandbox`.
 - **A kill of the Harness process itself** ends the container, as on the node's kernel. On Kata the kubelet reports that
   end as `Error`, exit 137, not `OOMKilled` (measured on jr2's RuntimeClass with a container whose main process passed
   its limit), so layer 5 does not name it: the Turn faults as `Turn lost` (ADR-0021).

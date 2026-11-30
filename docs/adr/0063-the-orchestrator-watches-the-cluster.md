@@ -52,9 +52,12 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
     `deletionTimestamp`, `DisruptionTarget` condition, phase, `status.reason` and `status.message`, and its DELETED
     event (ADR-0021).
   - **The node**: the pod's `spec.nodeName`.
-  - **The Harness's and the Sandbox Effector's restarts and last end**, and what each container waits on with the
-    kubelet's reason and message: the pod's `containerStatuses` and `initContainerStatuses`. The CR has the first reason
-    only, with no message.
+  - **Each container's restarts, last end and uid**, read the same way for each container by its name (the Harness, the
+    Sandbox Effector, the Docker daemon, [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
+    [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and what each
+    container waits on with the kubelet's reason and message: the pod's `containerStatuses` and `initContainerStatuses`,
+    the uid from `user.linux.uid`, which the kubelet reports on a Kata pod. The CR has the first reason only, with no
+    message, and no uid.
   - **A memory kill**: the last end `OOMKilled` on the node's kernel. On Kata the kubelet reports a kill of a
     container's main process in the guest as `Error`, exit 137, and a kill of another process not at all; the guard's
     read in the guest is the source there ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)).

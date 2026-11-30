@@ -317,6 +317,11 @@
               "source": "page"
             },
             {
+              "slug": "guides/give-a-workspace-docker-access",
+              "title": "Give a Workspace Docker access",
+              "source": "page"
+            },
+            {
               "slug": "guides/run-one-worker-per-item",
               "title": "Run one worker per item",
               "source": "page"

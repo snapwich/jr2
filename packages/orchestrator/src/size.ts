@@ -12,8 +12,8 @@
 //   - `resolveSize` walks the chain, most specific first, one field at a time: the Machine's Size
 //     (a `customize()` layered over the `workspace()`), then the Instance's `sandbox.resources` — a
 //     default for a Workspace that states none, never an override of one it states — then the kit.
-//   - `splitSize` divides the Size inside the pod: the User Container's split if the Machine
-//     states one, and the Harness gets the rest as its own limit,
+//   - `splitSize` divides the Size inside the pod: the User Container's split and the Docker
+//     daemon's (ADR-0085) if the Machine states them, and the Harness gets the rest as its own limit,
 //     so an OOM stays per container where it can. It refuses a split that leaves the Harness below
 //     its floor, naming where each number came from, because the fix is an edit of one of them.
 //
@@ -278,6 +278,9 @@ export type SizeSplit = {
   /** Only when the Machine states a split for the User Container; otherwise it has no limit of its
    * own and shares the pod's budget. */
   user?: ResourceRequirements;
+  /** Only when the Machine states a split for the Docker daemon (ADR-0085); otherwise it has no limit
+   * of its own and shares the pod's budget. */
+  dockerd?: ResourceRequirements;
   preflight: ResourceRequirements;
   /** The `/dev/shm` emptyDir's `sizeLimit`: 25% of the Harness share, minimum 64Mi. */
   shmSizeLimit: string;
@@ -294,32 +297,51 @@ const SOURCE_TEXT: Record<SizeSource, (field: "memory" | "cpu") => string> = {
 
 /**
  * Split a resolved Size inside the pod (ADR-0060), or refuse. `user` is the User Container's split
- * as the Machine stated it. The refusal names each number and where it came from, because the fix
- * is one of them: a larger Size, or a smaller split.
+ * and `dockerd` the Docker daemon's (ADR-0085), as the Machine stated them. The refusal names each
+ * number and where it came from, because the fix is one of them: a larger Size, or a smaller split.
  */
-export function splitSize(size: ResolvedSize, user?: Size): SizeSplit {
-  const userMemory = user?.limits.memory !== undefined ? memoryBytes(user.limits.memory) : undefined;
-  const userCpu = user?.limits.cpu !== undefined ? cpuMillis(user.limits.cpu) : undefined;
-  const harnessMemory = size.memory.bytes - (userMemory ?? 0);
-  const harnessCpu = size.cpu.millis - (userCpu ?? 0);
+export function splitSize(size: ResolvedSize, user?: Size, dockerd?: Size): SizeSplit {
+  const seats = [
+    { of: "the User Container", field: "user", split: user },
+    { of: "the Docker daemon", field: "docker", split: dockerd },
+  ].map((seat) => ({
+    ...seat,
+    memory: seat.split?.limits.memory !== undefined ? memoryBytes(seat.split.limits.memory) : undefined,
+    cpu: seat.split?.limits.cpu !== undefined ? cpuMillis(seat.split.limits.cpu) : undefined,
+  }));
+  const harnessMemory = seats.reduce((left, seat) => left - (seat.memory ?? 0), size.memory.bytes);
+  const harnessCpu = seats.reduce((left, seat) => left - (seat.cpu ?? 0), size.cpu.millis);
+  const stated = (field: "memory" | "cpu") => seats.filter((seat) => seat[field] !== undefined);
+  const minus = (field: "memory" | "cpu") =>
+    stated(field)
+      .map(
+        (seat) =>
+          ` − ${seat.of}'s ${field === "memory" ? formatMemory(seat.memory!) : formatCpu(seat.cpu!)} ` +
+          `(its ${seat.field}.resources.limits.${field})`,
+      )
+      .join("");
+  const shrink = (field: "memory" | "cpu") => {
+    const named = stated(field).map((seat) => seat.of.replace(/^the /, ""));
+    return named.length > 1
+      ? `the split of the ${named.join(" or the ")}`
+      : `the ${named[0] ?? "User Container"}'s split`;
+  };
 
   const floor = memoryBytes(HARNESS_FLOOR);
   if (harnessMemory < floor) {
     throw new Error(
       `the Size leaves the Harness container ${harnessMemory > 0 ? formatMemory(harnessMemory) : "no"} memory, below its ` +
         `${HARNESS_FLOOR} floor: memory ${formatMemory(size.memory.bytes)} (${SOURCE_TEXT[size.memory.from]("memory")})` +
-        (userMemory !== undefined
-          ? ` − the User Container's ${formatMemory(userMemory)} (its user.resources.limits.memory)`
-          : "") +
-        " — raise the Size's limits.memory, or shrink the User Container's split (ADR-0060)",
+        minus("memory") +
+        ` — raise the Size's limits.memory, or shrink ${shrink("memory")} (ADR-0060)`,
     );
   }
   if (harnessCpu <= 0) {
     throw new Error(
       `the Size leaves the Harness container no cpu: cpu ${formatCpu(size.cpu.millis)} ` +
         `(${SOURCE_TEXT[size.cpu.from]("cpu")})` +
-        (userCpu !== undefined ? ` − the User Container's ${formatCpu(userCpu)} (its user.resources.limits.cpu)` : "") +
-        " — raise the Size's limits.cpu, or shrink the User Container's split (ADR-0060)",
+        minus("cpu") +
+        ` — raise the Size's limits.cpu, or shrink ${shrink("cpu")} (ADR-0060)`,
     );
   }
 
@@ -330,19 +352,22 @@ export function splitSize(size: ResolvedSize, user?: Size): SizeSplit {
   const harness = exact(harnessMemory, harnessCpu);
   harness.requests!["ephemeral-storage"] = WORK_DISK_REQUEST;
 
-  let userResources: ResourceRequirements | undefined;
-  if (userMemory !== undefined || userCpu !== undefined) {
+  const resourcesOf = (seat: (typeof seats)[number]): ResourceRequirements | undefined => {
+    if (seat.memory === undefined && seat.cpu === undefined) return undefined;
     const limits: Record<string, string> = {
-      ...(userCpu !== undefined ? { cpu: formatCpu(userCpu) } : {}),
-      ...(userMemory !== undefined ? { memory: formatMemory(userMemory) } : {}),
+      ...(seat.cpu !== undefined ? { cpu: formatCpu(seat.cpu) } : {}),
+      ...(seat.memory !== undefined ? { memory: formatMemory(seat.memory) } : {}),
     };
-    userResources = { requests: { ...limits }, limits };
-  }
+    return { requests: { ...limits }, limits };
+  };
+  const userResources = resourcesOf(seats[0]!);
+  const dockerdResources = resourcesOf(seats[1]!);
 
   return {
     pod: exact(size.memory.bytes, size.cpu.millis),
     harness,
     ...(userResources ? { user: userResources } : {}),
+    ...(dockerdResources ? { dockerd: dockerdResources } : {}),
     preflight: {
       requests: { ...PREFLIGHT_RESOURCES.requests },
       limits: { ...PREFLIGHT_RESOURCES.limits },

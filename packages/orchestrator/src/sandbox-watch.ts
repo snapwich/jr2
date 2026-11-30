@@ -136,6 +136,10 @@ export type SandboxObject = KubeObject & {
     resources?: { limits?: { memory?: string; cpu?: string } };
     /** The pod's place on the Fence (ADR-0084): its slot's attachment, `jr2-fence-<i>`. */
     network?: { attachment?: string };
+    /** The containers of the pod template, init containers left out, in order (ADR-0001): `harness`,
+     * then `user`, `effector`, `dockerd` where the pod has them; with their arguments, where the
+     * Docker daemon's names its access (ADR-0085). */
+    containers?: Array<{ name: string; args?: string[] }>;
   };
   status?: SandboxStatus;
 };
@@ -512,6 +516,10 @@ export function judgeSandbox(
       repos: keys.map((key) => ({ key })),
       ...(harness?.resources ? { resources: harness.resources } : {}),
       ...(attachment !== undefined ? { network: { attachment } } : {}),
+      containers: (template?.spec?.containers ?? []).map((c) => ({
+        name: c.name,
+        ...(Array.isArray(c["args"]) ? { args: c["args"] as string[] } : {}),
+      })),
     },
   };
   const status: SandboxStatus = { phase: "Pending", conditions: [] };

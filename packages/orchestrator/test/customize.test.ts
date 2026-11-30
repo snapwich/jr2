@@ -274,6 +274,52 @@ test("resources layer over the workspace()'s Size field by field; user replaces 
   );
 });
 
+test("docker replaces the workspace()'s Docker access whole: it lowers it, or raises none to rootless (ADR-0085)", () => {
+  const dockered = workspace(research(), { repos, docker: "rootless" });
+  const plain = workspace(research(), { repos });
+  assert.equal(sandboxPartsOf(customize(dockered, { docker: "none" })).docker, "none");
+  assert.equal(sandboxPartsOf(customize(plain, { docker: "rootless" })).docker, "rootless");
+  assert.equal(sandboxPartsOf(dockered).docker, "rootless", "the original keeps its own");
+  assert.equal(sandboxPartsOf(plain).docker, undefined);
+  // The walk reports what the provision will do: none asks for no daemon.
+  assert.deepEqual(
+    partsOf([customize(plain, { docker: "rootless" })]).sizes.map((s) => s.docker),
+    ["rootless"],
+  );
+  assert.deepEqual(
+    partsOf([customize(dockered, { docker: "none" })]).sizes.map((s) => s.docker),
+    [undefined],
+  );
+  // A rootful Machine: a composer lowers it, to rootless with a share, or to none.
+  const rootful = workspace(research(), { repos, docker: "rootful" });
+  assert.equal(sandboxPartsOf(customize(rootful, { docker: "none" })).docker, "none");
+  const share = { access: "rootless" as const, resources: { limits: { memory: "1Gi" } } };
+  assert.deepEqual(sandboxPartsOf(customize(rootful, { docker: share })).docker, share);
+  assert.deepEqual(
+    partsOf([customize(rootful, { docker: share })]).sizes.map((s) => [s.docker, s.dockerResources]),
+    [["rootless", share.resources]],
+  );
+  assert.deepEqual(
+    partsOf([rootful]).sizes.map((s) => s.docker),
+    ["rootful"],
+  );
+  // Refused at run time, for a call that the types do not see: never rootful, in either shape.
+  for (const docker of ["rootful", { access: "rootful" }]) {
+    assert.throws(
+      () => customize(plain, { docker } as never),
+      /customize\(\): `docker` cannot be "rootful": only the Machine's author gives Workspace code root in the guest/,
+    );
+  }
+  assert.throws(
+    () => customize(plain, { docker: "yes" } as never),
+    /customize\(\): `docker` is "none", "rootless" or \{ access, resources\? \} \(got "yes"\)/,
+  );
+  assert.throws(
+    () => customize(research(), { docker: "rootless" } as never),
+    /customize\(\): `docker` say what a SANDBOX/,
+  );
+});
+
 test("image/user/repos on a Machine that composes no Sandbox fails, because there is nothing to name", () => {
   assert.throws(() => customize(research(), { image: "ghcr.io/acme/tools:2" }), /composes none/);
   assert.throws(() => customize(research(), { repos: { app: APP } } as never), /`repos` say what a SANDBOX/);

@@ -93,9 +93,11 @@ the value. `secret("<name>").path` gives the path of a file that holds the value
 list of `jr2.config.ts`, as for `hook-token`.
 
 A `command` with an Effect secret in `env` does not run beside the Agent. It runs in the
-[Sandbox Effector](../reference/glossary.md#sandbox-effector), a container that the Agent cannot reach. Its `worktree`
-must be a branch Worktree that a cut made in this Sandbox, because a path alone does not name the target of a
-credential. It runs against one commit of that branch, not against the live Worktree:
+[Sandbox Effector](../reference/glossary.md#sandbox-effector), a container that the Agent cannot reach, except in a
+Sandbox with rootful Docker access (see
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker)). Its `worktree` must be a branch
+Worktree that a cut made in this Sandbox, because a path alone does not name the target of a credential. It runs against
+one commit of that branch, not against the live Worktree:
 
 - By default, the commit is the tip of the branch when the Effect starts. When the Worktree holds changes that the
   program did not see, its output has `dirty: true`.

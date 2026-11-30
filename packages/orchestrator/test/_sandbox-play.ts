@@ -27,9 +27,14 @@ export type Played = {
   conditions?: Condition[];
   harness?: { restartCount?: number; lastTerminated?: Termination };
   effector?: { restartCount?: number; lastTerminated?: Termination };
+  /** Any container of the pod by name, as the Pod watch reads each one (ADR-0063): its restarts, its
+   * last end and the uid that the kubelet reports. */
+  containers?: Record<string, ContainerPlay>;
   waiting?: Array<{ container: string; reason?: string; message?: string }>;
   repos?: PlayedRepo[];
 };
+
+type ContainerPlay = { restartCount?: number; lastTerminated?: Termination; uid?: number };
 
 const cond = (s: Played, type: string) => s.conditions?.find((c) => c.type === type);
 
@@ -99,12 +104,13 @@ export function playSandbox(api: FakeKube, name: string, state: Played, namespac
       ...(held!.message ? { message: held!.message } : {}),
     });
   }
-  const container = (n: string, facts?: { restartCount?: number; lastTerminated?: Termination }) => {
+  const container = (n: string, facts?: ContainerPlay) => {
     const waiting = state.waiting?.find((w) => w.container === n);
     return {
       name: n,
       restartCount: facts?.restartCount ?? 0,
       ...(facts?.lastTerminated ? { lastState: { terminated: facts.lastTerminated } } : {}),
+      ...(facts?.uid !== undefined ? { user: { linux: { uid: facts.uid } } } : {}),
       ...(waiting ? { state: { waiting: { reason: waiting.reason, message: waiting.message } } } : {}),
     };
   };
@@ -113,6 +119,9 @@ export function playSandbox(api: FakeKube, name: string, state: Played, namespac
     if (w.container !== "preflight" && !names.includes(w.container)) names.push(w.container);
   if (state.effector && !names.includes("effector")) names.push("effector");
   if (state.harness && !names.includes("harness")) names.push("harness");
+  for (const n of Object.keys(state.containers ?? {})) if (!names.includes(n)) names.push(n);
+  const factsOf = (n: string): ContainerPlay | undefined =>
+    state.containers?.[n] ?? (n === "harness" ? state.harness : n === "effector" ? state.effector : undefined);
   const node = state.node ?? (placed ? NODE : undefined);
   api.seed("pods", {
     metadata: {
@@ -136,9 +145,7 @@ export function playSandbox(api: FakeKube, name: string, state: Played, namespac
       phase: placed ? "Running" : "Pending",
       conditions,
       initContainerStatuses: state.waiting?.some((w) => w.container === "preflight") ? [container("preflight")] : [],
-      containerStatuses: names.map((n) =>
-        container(n, n === "harness" ? state.harness : n === "effector" ? state.effector : undefined),
-      ),
+      containerStatuses: names.map((n) => container(n, factsOf(n))),
     },
   } as never);
   for (const r of state.repos ?? []) playRepo(api, r, node ?? NODE, name);

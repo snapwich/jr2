@@ -1,0 +1,25 @@
+{
+  "name": "jr2-e2e-docker-instance",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The @kind tier's instance for Docker access (ADR-0085): the kind instance's provider and Repo, and one Workflow whose workspace() has rootless Docker access. Its own Instance, because `jr2 up` refuses a Machine with Docker access in the node's-kernel case, and the kind instance is converged in that case too.",
+  "files": [
+    "package.json",
+    "jr2.config.ts",
+    "workflows",
+    "images"
+  ],
+  "dependencies": {
+    "@jr2/orchestrator": "workspace:*",
+    "xstate": "^5.18.0",
+    "zod": "^4.4.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.1",
+    "typescript": "^5.6.0"
+  }
+}

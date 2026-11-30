@@ -1151,7 +1151,7 @@ const NO_MEMORY = "0/3 nodes are available: 3 Insufficient memory.";
 const NO_QUOTA = 'pods "sb" is forbidden: exceeded quota: jr2, requested: requests.cpu=500m, used: requests.cpu=2';
 
 test("place(): a Sandbox with no node waits with NO deadline, says each reason once, and ends when scheduled", async () => {
-  // The operator is played by hand: the pod waits longer than the whole Ready budget, which it
+  // agent-sandbox and the scheduler are played by hand: the pod waits longer than the whole Ready budget, which it
   // must not spend — jr2 cannot tell "full now" from "never fits" (ADR-0064).
   const { exec, api } = cluster([]);
   const port = kubePort({ imagesPath: await mkImages(REFS), ...provisionable, readyTimeoutMs: 100, ...exec });
@@ -1326,7 +1326,7 @@ test("env/envFrom pass through to the HARNESS container spec; mechanism env ride
     [
       "FLUE_LOG",
       "JR2_CUSTODIAN_URL",
-      // Where the control Stand-in's file is (C1): never a Stand-in in env.
+      // Where the control Stand-in's file is (ADR-0076): never a Stand-in in env.
       "JR2_CONTROL_STANDIN_FILE",
       // The trust of the pod's CA (ADR-0059, ADR-0084): the Custodian's leaves chain to it.
       "NODE_EXTRA_CA_CERTS",
@@ -1422,7 +1422,7 @@ test("the pod holds no credential: no Custodian container, the control Stand-in 
   const applied = crOf(calls);
   // No User Container was named, and the Custodian is outside the pod: no sidecar at all.
   assert.deepEqual(applied.spec.sidecars, []);
-  // The Harness holds the control Stand-in as a file, never a token, and no Stand-in in env (C1).
+  // The Harness holds the control Stand-in as a file, never a token, and no Stand-in in env (ADR-0076).
   assert.ok(!applied.spec.env.some((e: { name: string }) => /TOKEN$/.test(e.name)));
   const credentials = applied.spec.volumes.find((v: { name: string }) => v.name === "harness-credentials");
   assert.deepEqual(credentials.projected.sources, [
@@ -1689,7 +1689,7 @@ test("a CR apply that fails writes no Custodian ConfigMap (ADR-0001)", async () 
 });
 
 test("a slot Secret that fails after its CR fails the provision, and the CR is its caller's to delete (ADR-0001)", async () => {
-  const { api, exec } = cluster([]); // no operator: the CR is deleted before it would answer
+  const { api, exec } = cluster([]); // nothing answers: the CR is deleted before a pod would come
   api.refuse((call) =>
     call.target === "secrets/jr2-custodian-slot-3" ? Response.json({ message: "no" }, { status: 500 }) : undefined,
   );
@@ -3001,4 +3001,275 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
       { name: "lookalike", mountPath: "/run/jr2x" },
     ],
   );
+});
+
+// --- Docker access (ADR-0085) --------------------------------------------------------------------
+
+const DOCKER_REFS = { ...REFS, dockerd: "jr2-dockerd:k00" };
+const DOCKER_READY = { ...READY, containers: { harness: { uid: 1000 }, dockerd: { uid: 0 } } };
+
+test("Docker access adds the daemon's container, its data volume, DOCKER_HOST and the docker preflight (ADR-0085)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-docker", runId: "r", workflow: "w", ...withApp, docker: "rootless" });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.ok(dockerd, "the pod has the container dockerd");
+  assert.equal(dockerd.image, "jr2-dockerd:k00");
+  assert.deepEqual(dockerd.args, ["rootless"], "the start script's one argument is the Docker access");
+  assert.deepEqual(dockerd.securityContext, {
+    privileged: true,
+    runAsUser: 0,
+    runAsNonRoot: false,
+    allowPrivilegeEscalation: true,
+  });
+  // /work at /work, each Repo read-only at its own path, and Docker's data: no Stand-in, no /run/jr2,
+  // no trust bundle, no runtime.
+  assert.deepEqual(dockerd.volumeMounts, [
+    { name: "work", mountPath: "/work" },
+    { name: repoVolumeName(APP_KEY), mountPath: repoMountPath(APP_KEY), readOnly: true },
+    { name: "docker-data", mountPath: "/var/lib/jr2-docker" },
+  ]);
+  assert.equal(dockerd.env, undefined, "the daemon's container gets no env of jr2's");
+  assert.equal(dockerd.resources, undefined, "no share of the Size by default");
+  assert.deepEqual(dockerd.readinessProbe.exec.command.slice(0, 4), [
+    "docker",
+    "--host",
+    "tcp://127.0.0.1:2375",
+    "version",
+  ]);
+  assert.equal(dockerd.startupProbe.periodSeconds, 1);
+  assert.equal(dockerd.terminationMessagePolicy, "FallbackToLogsOnError");
+  assert.ok(spec.volumes.some((v: { name: string; emptyDir?: object }) => v.name === "docker-data" && v.emptyDir));
+  assert.ok(
+    spec.env.some(
+      (e: { name: string; value?: string }) => e.name === "DOCKER_HOST" && e.value === "tcp://127.0.0.1:2375",
+    ),
+  );
+  const [preflight] = spec.initContainers;
+  assert.match(preflight.command[2], /command -v docker/);
+  assert.match(preflight.command[2], /has no docker on its PATH \(ADR-0085\)/);
+});
+
+test("a Sandbox with no Docker access has no daemon, no DOCKER_HOST and the plain preflight (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  await kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec }).provision({
+    name: "sb-plain",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+  });
+  const spec = crOf(calls).spec;
+  assert.ok(!(spec.sidecars ?? []).some((c: { name: string }) => c.name === "dockerd"));
+  assert.ok(!spec.volumes.some((v: { name: string }) => v.name === "docker-data"));
+  assert.ok(!spec.env.some((e: { name: string }) => e.name === "DOCKER_HOST"));
+  assert.doesNotMatch(spec.initContainers[0].command[2], /docker/);
+});
+
+test("in the node's-kernel case a Workspace with Docker access is refused before anything is written (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  const port = kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec });
+  await assert.rejects(
+    port.provision({ name: "sb-nokvm", runId: "r", workflow: "w", ...withApp, docker: "rootless" }),
+    /Sandbox "sb-nokvm" cannot be provisioned: its Workspace has Docker access \("rootless"\), and this Instance's Isolation case is the node's kernel.*\(ADR-0085\)/s,
+  );
+  assert.deepEqual(calls, [], "no Secret, no CR, no slot");
+});
+
+test("an image map with no daemon's image refuses a Workspace with Docker access, with the fix (ADR-0085)", async () => {
+  const { exec } = cluster();
+  const port = kubeSandbox({
+    imagesPath: await mkImages(REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  });
+  await assert.rejects(
+    port.provision({ name: "sb-nomap", runId: "r", workflow: "w", ...withApp, docker: "rootless" }),
+    /the image map names no `dockerd` image\. .*run `jr2 up` again \(ADR-0085\)/,
+  );
+});
+
+test("a Docker daemon that ends before the pod is Ready fails the provision in its own words (ADR-0085)", async () => {
+  const message = "failed to start daemon: listen tcp 127.0.0.1:2375: bind: address already in use";
+  const { exec } = cluster([
+    {
+      phase: "Pending",
+      containers: { dockerd: { restartCount: 1, lastTerminated: { reason: "Error", exitCode: 1, message } } },
+    },
+  ]);
+  const port = kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  });
+  await assert.rejects(
+    port.provision({ name: "sb-dd", runId: "r", workflow: "w", ...withApp, docker: "rootless" }),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /Sandbox "sb-dd" cannot start: its Docker daemon ended before the pod was Ready \(Error, exit 1\)/,
+      );
+      assert.match(err.message, /bind: address already in use/);
+      assert.match(err.message, /kubectl logs sb-dd -c dockerd --previous/);
+      return true;
+    },
+  );
+});
+
+test("a Ready Sandbox with Docker access in which another container runs as the daemon's uid, or reports no uid, fails with the container's name (ADR-0085)", async () => {
+  const provision = async (name: string, status: object, extra: object = {}) => {
+    const { exec } = cluster([status]);
+    return kubeSandbox({
+      imagesPath: await mkImages(DOCKER_REFS),
+      ...provisionable,
+      ...exec,
+      runtimeClassName: "kata-jr2",
+    }).provision({ name, runId: "r", workflow: "w", ...withApp, docker: "rootless", ...extra });
+  };
+  // The uid of each container as the kubelet reports it on the pod; undefined is a container whose
+  // status has no uid.
+  const uids = (entries: Record<string, number | undefined>) => ({
+    ...READY,
+    containers: Object.fromEntries(
+      Object.entries(entries).map(([container, uid]) => [container, uid === undefined ? {} : { uid }]),
+    ),
+  });
+  await assert.rejects(
+    provision("sb-same", uids({ harness: 2375, dockerd: 0 })),
+    /Sandbox "sb-same" cannot serve its Workspace's Docker access: its container "harness" runs as uid 2375, the Docker daemon's uid/,
+  );
+  await assert.rejects(
+    provision("sb-nouid", uids({ harness: undefined, dockerd: 0 })),
+    /Sandbox "sb-nouid" cannot serve its Workspace's Docker access: the pod's status gives no uid for its container "harness"/,
+  );
+  await assert.rejects(
+    provision("sb-nolist", { ...READY }),
+    /the pod's status gives no uid for its container "harness"/,
+    "a pod whose status reports no uid at all is no uid",
+  );
+  // A User Container is checked as the Harness is: an image with the daemon's uid, or with no uid reported.
+  const user = { user: "ghcr.io/acme/sshd:1" };
+  await assert.rejects(
+    provision("sb-user-same", uids({ harness: 1000, user: 2375, dockerd: 0 }), user),
+    /its container "user" runs as uid 2375, the Docker daemon's uid/,
+  );
+  await assert.rejects(
+    provision("sb-user-nouid", uids({ harness: 1000, dockerd: 0 }), user),
+    /the pod's status gives no uid for its container "user"/,
+  );
+  assert.deepEqual(await provision("sb-user-ok", uids({ harness: 1000, user: 0, dockerd: 0 }), user), {
+    endpoint: SLOT_ENDPOINT,
+  });
+  // The daemon's own container is not judged: it starts as root and runs the daemon as its uid.
+  assert.deepEqual(await provision("sb-ok", uids({ harness: 1000, dockerd: 2375 })), { endpoint: SLOT_ENDPOINT });
+  assert.deepEqual(await provision("sb-ok2", DOCKER_READY), { endpoint: SLOT_ENDPOINT });
+  // A Sandbox with no Docker access serves whatever the uid, and with none reported.
+  const { exec } = cluster([uids({ harness: 2375 })]);
+  assert.deepEqual(
+    await kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec }).provision({
+      name: "sb-nodocker",
+      runId: "r",
+      workflow: "w",
+      ...withApp,
+    }),
+    { endpoint: SLOT_ENDPOINT },
+  );
+});
+
+test("rootful Docker access composes the same daemon's container, with the argument rootful (ADR-0085)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-rootful", runId: "r", workflow: "w", ...withApp, docker: "rootful" });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.deepEqual(dockerd.args, ["rootful"]);
+  assert.equal(dockerd.image, "jr2-dockerd:k00", "one Kit image for both values");
+  assert.equal(dockerd.securityContext.privileged, true);
+  assert.equal(dockerd.env, undefined, "no env of jr2's, and no Stand-in, in rootful either");
+  const env = spec.env as Array<{ name: string; value?: string }>;
+  assert.ok(env.some((e) => e.name === "DOCKER_HOST" && e.value === "tcp://127.0.0.1:2375"));
+  assert.match(spec.initContainers[0].command[2], /command -v docker/);
+});
+
+test("in the node's-kernel case rootful Docker access is refused, naming its value (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  const port = kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec });
+  await assert.rejects(
+    port.provision({ name: "sb-nokvm-rf", runId: "r", workflow: "w", ...withApp, docker: "rootful" }),
+    /its Workspace has Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
+  );
+  assert.deepEqual(calls, [], "nothing is written");
+});
+
+test("a stated share of the Docker daemon lands on its container and comes out of the Harness share (ADR-0085, ADR-0060)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({
+    name: "sb-dshare",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+    docker: "rootless",
+    dockerResources: { limits: { memory: "768Mi", cpu: "500m" } },
+  });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.deepEqual(dockerd.resources, {
+    requests: { cpu: "500m", memory: "768Mi" },
+    limits: { cpu: "500m", memory: "768Mi" },
+  });
+  assert.deepEqual(spec.resources.limits, { cpu: "500m", memory: "1280Mi" });
+});
+
+test("a Docker daemon's share that leaves the Harness below its floor fails the provision, with nothing applied (ADR-0085, ADR-0060)", async () => {
+  const { exec, calls } = cluster();
+  await assert.rejects(
+    kubeSandbox({
+      imagesPath: await mkImages(DOCKER_REFS),
+      ...provisionable,
+      ...exec,
+      runtimeClassName: "kata-jr2",
+    }).provision({
+      name: "sb-dtiny",
+      runId: "r",
+      workflow: "w",
+      ...withApp,
+      docker: "rootless",
+      dockerResources: { limits: { memory: "1920Mi" } },
+    }),
+    /Sandbox "sb-dtiny" cannot be provisioned: the Size leaves the Harness container 128Mi memory, below its 256Mi floor: .* − the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\) — raise the Size's limits\.memory, or shrink the Docker daemon's split/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("a Ready Sandbox with rootful Docker access serves whatever its Harness's uid, and with none reported (ADR-0085)", async () => {
+  for (const [name, uids] of [
+    ["sb-rf-same", { harness: { uid: 2375 } }],
+    ["sb-rf-nouid", { harness: {} }],
+  ] as const) {
+    const { exec } = cluster([{ ...READY, containers: uids }]);
+    assert.deepEqual(
+      await kubeSandbox({
+        imagesPath: await mkImages(DOCKER_REFS),
+        ...provisionable,
+        ...exec,
+        runtimeClassName: "kata-jr2",
+      }).provision({ name, runId: "r", workflow: "w", ...withApp, docker: "rootful" }),
+      { endpoint: SLOT_ENDPOINT },
+    );
+  }
 });

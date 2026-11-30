@@ -200,8 +200,10 @@ the Orchestrator's own process, the one Effect that does: it starts the run thro
   read. Its output is scrubbed as it streams, before it is cut to its tail (ADR-0068). The Agent's files are the
   author's choice to run — a tool's plugins, a `local-exec`, a `credential_process` — so "no program the Agent's files
   name runs" is not claimed for it. Its claims are three: the Agent never reads or spends the secret (a container it
-  cannot exec in, and a child confined from the files of every other secret and of the Effector's key), the tool sees a
-  pinned commit and not the live Worktree, and the output is scrubbed. Landlock governs files, not `connect()`, and a
+  cannot exec in, and a child confined from the files of every other secret and of the Effector's key; not in a Sandbox
+  with rootful Docker access,
+  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), the tool sees a pinned
+  commit and not the live Worktree, and the output is scrubbed. Landlock governs files, not `connect()`, and a
   GPG-signed push holds the signing key on a `gpg-agent` socket while it signs; so the Sandbox Effector never runs the
   two at once: one lock over two classes, `gpg` and `command`, and a waiter that settles timed out past its own timeout
   (ADR-0068). A Workspace may hold both. A Workspace with no Repo Slot has no commit to run it against, so there it is

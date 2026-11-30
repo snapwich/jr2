@@ -13,17 +13,19 @@ no warm pools.
 **The Orchestrator composes the whole pod.** It writes the Sandbox CR with the pod's labels, annotations and spec in
 `spec.podTemplate`, and agent-sandbox makes the pod from it and changes nothing in the spec. The template holds:
 
-- the containers: the Harness container from the Sandbox Image, the User Container and the Sandbox Effector
-  ([ADR-0005](0005-sandbox-pod-composition.md)), with their exec probes (ADR-0063) and
+- the containers: the Harness container from the Sandbox Image, the User Container, the Sandbox Effector and the Docker
+  daemon ([ADR-0005](0005-sandbox-pod-composition.md)), with their exec probes (ADR-0063) and
   `terminationMessagePolicy: FallbackToLogsOnError`;
 - the hardening at the host boundary: `automountServiceAccountToken: false`, the pod's seccomp profile `RuntimeDefault`,
   `fsGroup`, and a `securityContext` (`runAsNonRoot`, `allowPrivilegeEscalation: false`, drop `ALL`, seccomp
-  `RuntimeDefault`) on each container that jr2 owns (ADR-0005);
+  `RuntimeDefault`) on each container that jr2 owns (ADR-0005), but the Docker daemon's container, which is privileged
+  in the guest and states its own
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md));
 - the pod's place on the Fence: the Multus annotation that makes the Sandbox's attachment the pod's default network, and
   the Fence's nameserver as its only DNS server (`dnsPolicy: None`)
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md));
 - in the Kata case, jr2's RuntimeClass, so the pod runs on a kernel of its own and its seccomp profile holds in the
-  guest ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md));
+  guest (ADR-0085);
 - the Size as resources and the priority class `jr2-sandbox`
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), and the placement from `sandbox.*`
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md));
@@ -59,9 +61,9 @@ jr2 that knows git as infrastructure (ADR-0051). Its image also runs the DaemonS
 ## The Harness is the primary container; the other containers are the Orchestrator's
 
 The Harness container runs jr2's own server, which hosts the Instance's Agents (ADR-0005, ADR-0018, ADR-0027). The User
-Container and the Sandbox Effector are the other containers of the template. agent-sandbox schedules the pod **without
-understanding them**, as a Deployment's controller does with a pod template. Containers cannot be added to a live pod,
-so all that a Sandbox will run must be in the template when the CR is written.
+Container, the Sandbox Effector and the Docker daemon are the other containers of the template. agent-sandbox schedules
+the pod **without understanding them**, as a Deployment's controller does with a pod template. Containers cannot be
+added to a live pod, so all that a Sandbox will run must be in the template when the CR is written.
 
 One Harness **image** serves many **Agents**: the Harness resolves model, instructions and its Menu at runtime with no
 rebuild, from the definition that each admission carries (ADR-0018, ADR-0049) and from the Menu that it reads through

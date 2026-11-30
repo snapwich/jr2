@@ -25,7 +25,8 @@ another, whatever it writes.
 - **The boundary.** A credential that lets a request act for an Agent lives only where no Workspace code runs.
   **Workspace code** is each process whose program or input comes from `/work`: the Working tools, tests, builds, git
   (its hooks, its filters, fsmonitor, textconv and each repository-local config), `command` Effects and stdio MCP
-  servers. The boundary needs no separate container for each Agent.
+  servers, and each container that a Docker daemon of the Sandbox starts for them. The boundary needs no separate
+  container for each Agent.
 - **One Harness container for each Sandbox.** It serves every workspace-ful Agent below the `workspace()`
   ([ADR-0005](0005-sandbox-pod-composition.md)). A Menu-only Agent has no Sandbox, and it runs on the Instance Harness,
   as before ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)).
@@ -117,6 +118,17 @@ another, whatever it writes.
   network: the Fence limits it for the whole Sandbox (ADR-0084). A request reaches a held credential only through the
   Custodian ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
 
+- **Docker access keeps the boundary when it is rootless and does not promise it when it is rootful.** A Sandbox with
+  Docker access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) has a
+  daemon in a container of its own, which the domain reaches at `127.0.0.1:2375`. Each container that it starts for
+  Workspace code runs outside the domain, in the daemon's container, which holds no credential and shares no mount or
+  process namespace with the Harness. With rootless Docker access, root in such a container is a uid of the guest that
+  is not the Harness's, so the control Stand-in stays where no Workspace code runs, and the boundary holds. jr2 refuses
+  a Sandbox whose Harness has the daemon's uid. With rootful Docker access, such a container can be root in the guest
+  with each capability, which reaches the files and processes of each container of the pod, the Harness's among them.
+  There Workspace code can read the control Stand-in and act as each Agent of its Sandbox, and `jr2 up` warns at each
+  converge. It cannot act for an Agent of another Sandbox: the control token stays in the Custodian, and each control
+  Stand-in is good only in its own Sandbox.
 - **No Harness pod reaches a cloud metadata address.** Where the metadata service of a node answers pods, it gives the
   node's cloud credential, which no `workspace()` grants. Each Harness pod, the Instance Harness and each check pod
   included, reaches no address but the Custodian (ADR-0084), and the Custodian's dial guard refuses each link-local
@@ -354,9 +366,10 @@ another, whatever it writes.
 
 ## Consequences
 
-- **No Workspace code can act as an Agent.** Planted code finds no control credential: not in its env, not in a file
-  that it can read, not through the Harness's `/proc`. It cannot deliver a pick for any Agent, its own included. Only
-  the Harness process delivers a pick, for the conversation whose model called the pick.
+- **No Workspace code can act as an Agent, except in a Sandbox with rootful Docker access** (above). Planted code finds
+  no control credential: not in its env, not in a file that it can read, not through the Harness's `/proc`. It cannot
+  deliver a pick for any Agent, its own included. Only the Harness process delivers a pick, for the conversation whose
+  model called the pick.
 - **What remains.**
   - An Agent can still try to persuade another Agent through what that Agent reads: a file, a commit message, the output
     of a test. It can also change those files, because the Agents of one Sandbox have free rein over the files
@@ -367,7 +380,8 @@ another, whatever it writes.
     ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)).
   - A confined child can spend only a held secret that its `workspace()` grants. Every Stand-in but the fetch Stand-in
     is secret, and the child's env holds only the granted ones (ADR-0059). So code in `/work` reaches a model key only
-    when the author grants that key.
+    when the author grants that key, or when the author gives its Workspace rootful Docker access, which lets that code
+    read each Stand-in of the Sandbox (ADR-0085).
   - Below Landlock ABI 6, a confined process can still send a signal to the Harness process, which has the same uid. So
     the Harness starts with no core file (`effector nocore`, a core limit of zero), and with Node's `--disable-sigusr1`.
     Without them, a dumping signal writes the Harness's memory, with its Stand-ins, to a file in its working folder, and

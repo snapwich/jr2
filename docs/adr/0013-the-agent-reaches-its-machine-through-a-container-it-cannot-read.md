@@ -119,7 +119,9 @@ is needed either (ADR-0006).
     holds across Sandboxes, where another feature's Agents are in another pod. Within one Sandbox several Agents can
     share it ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)); there the Sandbox scope is
     not enough, and ADR-0076 keeps the control credential where no Workspace code runs, so a coder's code cannot act as
-    the reviewer beside it.
+    the reviewer beside it, except in a Sandbox with rootful Docker access, where Workspace code can be root in the
+    guest and act as each Agent of the Sandbox
+    ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **Reachability, narrowed to one caller.** The Orchestrator is always in-cluster (ADR-0019), so the route home is
   simply **Service DNS**, in the Custodian's configuration. The Harness is told the Custodian's URL
   (`JR2_CUSTODIAN_URL`) and nothing else: in each Harness pod, a Sandbox or the Instance Harness, a name of jr2's own

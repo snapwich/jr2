@@ -14,7 +14,11 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   knowing it **and** cannot find it out for itself: how it acts on the workflow, the Sandbox's CPUs and Size, the
   working directory, that a Menu-only Agent has no Working tools, and what happened to the last Turn. Nothing about the
   task — that is the Frame's — and nothing about style or care — that is identity's. Stand-ins are left out: the only
-  change that knowing could cause is an attempt to go around the Custodian.
+  change that knowing could cause is an attempt to go around the Custodian. The Workspace's Docker access and its Egress
+  list are left out too: an Agent finds the Docker daemon by `DOCKER_HOST` in its env
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a name that the
+  list does not permit gets a refusal with jr2's reason
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
 - **Two parts, placed by how often they change.** The standing part is the same on every Turn of a seat; it is last in
   the system prompt, after `instructions` and the project context (below), in its own delimited section, and is
   byte-stable (no timestamps, no counters, no Menu names). The Turn part follows the Frame's prompt in a delimited

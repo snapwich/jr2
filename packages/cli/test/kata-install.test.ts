@@ -106,7 +106,13 @@ class FakeKata {
                   containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }],
                 },
               }
-            : { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: said } } }] } },
+            : {
+                status: {
+                  phase: "Succeeded",
+                  // The kubelet reports the uid of the trial container (ADR-0085).
+                  containerStatuses: [{ state: { terminated: { message: said } }, user: { linux: { uid: 1000 } } }],
+                },
+              },
         );
       }
       if (o.kind === "Job" && o.metadata.name === KATA_INSTALL_DISPATCHER) {
@@ -278,7 +284,7 @@ test("the plan: a cluster with no Kata reads each Sandbox node and asks; the que
     "/run/kata and /run/kata-containers",
     "/run/kata-containers/shared/direct-volumes",
     "for each block-plain emptyDir of each pod that ran on kata-jr2",
-    "two to four for each Sandbox and one for the trial pod of each converge",
+    "two to five for each Sandbox and one for the trial pod of each converge",
     "which Kata's runtime keeps until the node restarts",
     "kata-deploy-job-dispatcher/finished-at",
     "restarts containerd",

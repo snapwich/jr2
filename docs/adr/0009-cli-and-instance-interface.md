@@ -206,9 +206,10 @@ ssh config below. A handle that matches more than one Workspace prints the candi
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It can signal and trace
   the Agents' processes, as a later `bash` call can. So the shell has the agent's own tools, worktrees and filesystem
   ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)), and it never reaches the control
-  Stand-in or any Stand-in that the Workspace does not grant. `-- <cmd>` runs one command in place of a shell. `--user`
-  is `kubectl exec -c user` into the optional User Container ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2
-  starts nothing of its own.
+  Stand-in or any Stand-in that the Workspace does not grant, unless the Workspace has rootful Docker access
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). `-- <cmd>` runs one
+  command in place of a shell. `--user` is `kubectl exec -c user` into the optional User Container
+  ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2 starts nothing of its own.
 - **`workspace forward`** is a relay through `kubectl exec`: a local port to `<port>` in the pod's network namespace,
   which reaches a server the Agent started or the User Container's sshd. For each connection to the local port it runs
   one `kubectl exec -i` into the Harness container, where jr2's relay on the runtime volume (`effector relay`, in

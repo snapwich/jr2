@@ -68,6 +68,7 @@ images=(
   "jr2-harness|deploy/harness/Dockerfile|."
   "jr2-operator|operator/Dockerfile|operator"
   "jr2-orchestrator|deploy/orchestrator/Dockerfile|."
+  "jr2-dockerd|deploy/dockerd/Dockerfile|deploy/dockerd"
 )
 
 # A named docker-container builder, created once: the default `docker` driver cannot build more than

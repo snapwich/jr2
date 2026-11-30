@@ -127,7 +127,9 @@ Where a node has KVM, each Sandbox also runs on a kernel of its own, in a Kata C
 that finds a bug in a kernel gets that VM, not the node.
 
 The Harness runs each command of an Agent confined with Landlock, so the command cannot read a credential, and it cannot
-send a pick for a different Agent. jr2 keeps each credential in one of two places in which the Agent executes nothing:
+send a pick for a different Agent. jr2 keeps each credential in one of two places in which the Agent executes nothing
+(with rootful Docker access, the Effector of the Sandbox is not such a place: see
+[Secrets and trust](concepts/secrets-and-trust.md#docker-access)):
 
 - The Custodian holds each [Held secret](reference/glossary.md#held-secret): a key that the Agents can use, but cannot
   read. The Harness holds only a [Stand-in](reference/glossary.md#stand-in) for it. The Custodian puts the real key in
@@ -135,9 +137,9 @@ send a pick for a different Agent. jr2 keeps each credential in one of two place
   key is a Held secret. A token for an API that the Agents call can be one too.
 - The [Effector](reference/glossary.md#effector) uses each [Effect secret](reference/glossary.md#effect-secret): a key
   that only an [Effect](reference/glossary.md#effect) of your Machine uses, such as a push or a call to an API. The
-  Agents cannot use it. The Effector of the Instance holds the value. The Effector of a Sandbox holds a Stand-in for a
-  key that goes in a header, such as the token of a push over `https://`, and the Custodian holds its value. It holds
-  the value of each other key, such as a signing key.
+  Agents cannot use it, except in a Sandbox with rootful Docker access (above). The Effector of the Instance holds the
+  value. The Effector of a Sandbox holds a Stand-in for a key that goes in a header, such as the token of a push over
+  `https://`, and the Custodian holds its value. It holds the value of each other key, such as a signing key.
 
 Make a key a Held secret when the Agents can use it as they decide. Make it an Effect secret when only your Machine
 decides when to use it. One key can be both.

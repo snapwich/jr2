@@ -76,6 +76,7 @@ import {
 } from "./parts.ts";
 import { actorPath, runBindingOf, type AnyActorSystem } from "./registration.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
+import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
 import { parseEgressList, type EgressEntry } from "./egress.ts";
 import {
   attachInputSchema,
@@ -323,6 +324,12 @@ export type PlaceRequest = {
   effector?: string;
   /** How far up the Harness reads an Agent's context files (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
+  /** The Workspace's Docker access (ADR-0085), only when it has one: the pod gets the container
+   * `dockerd`, whose daemon runs rootless or as root in the guest. Absent → `"none"`: no Docker
+   * daemon. */
+  docker?: "rootless" | "rootful";
+  /** The Docker daemon's split of the Size (ADR-0085), as stated. Absent → no limit of its own. */
+  dockerResources?: Size;
   /** The hash of the Assembly the run holds (ADR-0069). When it is not the current one, an image
    * the map lacks fails naming it. Absent for a run no Assembly started. */
   assembly?: string;
@@ -704,7 +711,7 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // The widening ADR-0005 foresaw: `{ image, resources }` states the seat's split of the Size
   // (ADR-0060). There is no default, because the seat's whole identity is "what jr2 does not own"
   // and jr2 has nothing to put there. Env and ports are deliberately not forwarded.
-  /** The User Container: a third container in the Sandbox, for a service that must run beside the
+  /** The User Container: a container of its own in the Sandbox, for a service that must run beside the
    * Agent, such as an sshd. Its image, in the same two forms as `image`, or `{ image, resources }`
    * to give it a part of the Size. It runs its own entrypoint, with `/work` mounted. jr2 adds
    * nothing to it. Default: none. Without `resources`, it has no limit of its own and shares the
@@ -799,6 +806,41 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    * The skills stay `<cwd>/.pi/skills` with either value.
    */
   projectContext?: "worktree" | "workspace";
+  // ADR-0085: a fact of the Machine, like its image, and never of a run. The daemon is a container
+  // of the pod that is privileged in the guest, so only a Sandbox on a kernel of its own has it.
+  /**
+   * Docker access: whether the Sandbox has a Docker daemon that its Agents' programs can use, and
+   * as whom the daemon runs.
+   * - `"none"` (default): no Docker daemon.
+   * - `"rootless"`: a rootless Docker daemon in a container of the Sandbox. Use this value when
+   *   your Agents need Docker. Code that runs in a container of the daemon cannot read what the
+   *   Harness holds, so it cannot act as an Agent.
+   * - `"rootful"`: the daemon runs as root in the Sandbox's kernel. Only this name gives it. A
+   *   container that the Agents' programs start can then be root in that kernel, read and change
+   *   each file of the Sandbox's other containers, act as each Agent of the Sandbox, spend each
+   *   Stand-in of the Sandbox at its host, use the secrets and the push and signing keys that its
+   *   Sandbox Effector holds, and reach a person's session in its User Container. `jr2 up` warns at
+   *   each converge. `docker run --memory` holds.
+   * - `{ access, resources }`: one of the two values above, and the daemon's part of the Size
+   *   (see {@link DockerDaemon}).
+   *
+   * The Agents' programs reach the daemon at `DOCKER_HOST=tcp://127.0.0.1:2375`, which is in their
+   * env. The Sandbox Image brings the `docker` CLI: jr2 adds none, and the Sandbox does not start
+   * without it. The daemon mounts `/work` and each `/repos/<key>` at the same paths, so
+   * `-v /work/...:/...` names the same files. A file that a container of the daemon writes under a
+   * Repo Slot's folder on `/work` belongs to the work group and is group-writable, so the Agent can
+   * change it; elsewhere it has the mode that the container gives it. A container that runs git on
+   * a Worktree also needs `-v /repos:/repos:ro`. An image pull goes through the Egress list: list
+   * each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io` and
+   * `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
+   *
+   * Docker access needs a Sandbox on a kernel of its own: in the node's-kernel case, `jr2 up`
+   * refuses the Machine. Without a part of the Size, the daemon's containers use the Size of the
+   * Sandbox, and with `"rootless"`, `docker run --memory` does not limit them. The Instance that
+   * registers the Machine can lower the value, or raise `"none"` to `"rootless"`, with
+   * `customize(machine, { docker })`; it can never set `"rootful"`.
+   */
+  docker?: "none" | "rootless" | "rootful" | DockerDaemon;
 };
 
 // How a Workspace with a declared door is configured (ADR-0012, ADR-0033) — the wrapper's own
@@ -932,6 +974,9 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *   `jr2 up` checks the list again against the Instance's `fence`.
  * - a `projectContext` that is not `"worktree"` or `"workspace"`: ``workspace(): `projectContext` is
  *   "worktree" or "workspace" (got <value>) (ADR-0062).``
+ * - a `docker` that is not `"none"`, `"rootless"`, `"rootful"` or a {@link DockerDaemon}:
+ *   ``workspace(): `docker` is "none", "rootless", "rootful" or { access, resources? } (got <value>)
+ *   — …`` (ADR-0085), and the refusals of {@link DockerDaemon}
  * - a bad `effector`: ``workspace(): `effector` is { image } — a `file:` URL to a docker context
  *   or a registry ref (got <value>) — effector: { image: import.meta.resolve("./effector") }
  *   (ADR-0068).``
@@ -950,7 +995,7 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * input; does `jr2 run --input` carry every field this workflow's workspace() slot reads?``
  *
  * @param body - The Machine to run in the Sandbox. Its input is `Workspaced<RunInput, Slots>`.
- * @param options - What the Sandbox is made of (`image`, `user`, `resources`, `effector`), the
+ * @param options - What the Sandbox is made of (`image`, `user`, `resources`, `effector`, `docker`), the
  *   Repo Slots it clones (`repos`), the Held secrets it can use (`secrets`), the pod's `fsGroup`
  *   (`workGroup`), and the run input (`input`).
  * @returns A Machine whose input is the run input and whose output is the body's output.
@@ -1236,6 +1281,8 @@ export function workspace(
       `workspace(): \`projectContext\` is "worktree" or "workspace" (got ${JSON.stringify(projectContext)}) (ADR-0062).`,
     );
   }
+  const docker = options.docker;
+  if (docker !== undefined) assertDockerAccess("workspace()", docker);
   if (repos === open || Object.keys(repos).length > 0) refuseUnnamedWorktrees(body);
   const wrapper = buildWorkspaceMachine(body);
   // The wrapper is TRANSPARENT to its body (ADR-0049): `customize(machine, { agents })` on a
@@ -1257,6 +1304,7 @@ export function workspace(
     ...(egress !== undefined ? { egress: [...egress] } : {}),
     ...(effector !== undefined ? { effector: { image: effector.image } } : {}),
     ...(projectContext !== undefined ? { projectContext } : {}),
+    ...(docker !== undefined ? { docker } : {}),
   });
   // The body's vocabulary stays the BODY's (ADR-0011, ADR-0049): the wrapper declares no events
   // of its own and merges none, because the actors that use the body's names resolve against the
@@ -1447,6 +1495,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
       ? parsedNestedDoor(door, input.runInput, ["instanceId"], "workspace input invalid, before any pod")
       : input.runInput;
     const user = userSeatOf(parts.user);
+    const docker = dockerSeatOf(parts.docker);
     const path = actorSlotPath(self._parent);
     // Read before the port: a Workspace no walk can see placed nothing, and is refused with the slot form.
     const route = actorRoute(self._parent);
@@ -1499,6 +1548,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         ...(user.resources !== undefined ? { userResources: user.resources } : {}),
         ...(parts.effector !== undefined ? { effector: parts.effector.image } : {}),
         ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
+        // Re-read like the images (ADR-0049): a `customize()` that changed it reaches this provision.
+        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(binding.assembly !== undefined ? { assembly: binding.assembly } : {}),
       },
       { onWait, signal },

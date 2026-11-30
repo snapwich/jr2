@@ -2,7 +2,7 @@
 // `push`, and a `command` that names a secret. Each is an actor slot; each runs in the Sandbox
 // Effector of the Workspace whose body invokes it — a container beside the Agent in its Sandbox pod,
 // with the Worktree mounted read-only, that holds the Effect secrets and the push credential the
-// Agent never reads.
+// Agent never reads, except in a Sandbox with rootful Docker access (ADR-0085).
 //
 //   publish: push({ sign: true }),
 //   report:  http({ method: "PUT", url: "https://files.example.com/r", auth: bearer(secret("files")),
@@ -1194,7 +1194,9 @@ export function credentialedCommandWith(
  * `worktree()` cut of that path, so an Agent that moves `HEAD` does not change what jr2 pushes.
  *
  * It runs in the Sandbox Effector of the Workspace, with the push credential of the
- * `git.credentials` entry that the Binding matches. The Agent never reads that credential. It
+ * `git.credentials` entry that the Binding matches. The Agent never reads that credential, except
+ * in a Sandbox with rootful Docker access, where Workspace code can read each file of the Sandbox
+ * Effector (ADR-0085). It
  * pushes one commit: the tip of the Agent's branch when the Effect starts, or, with `pin`, the
  * commit that the input names. After an Orchestrator restart, jr2 pushes only that same commit
  * again. With `sign` or `squash`, the commit on the remote is not the Agent's own. Then jr2 moves

@@ -86,9 +86,13 @@ the cluster, see [Architecture](architecture.md).
    Sandbox node has no such Kata, and jr2 has not recorded it as a node with no KVM, it lists each part of the Kata
    install in the same question, and says that the install restarts the container runtime of each such node. It refuses
    a Kata that jr2 did not install and that has no handler of jr2's, and prints the values that the owner of that Kata
-   adds. It cannot know before the question which nodes have KVM: step 10 reads that.
+   adds. It cannot know before the question which nodes have KVM: step 10 reads that. When a Machine has a Workspace
+   with [Docker access](../reference/glossary.md#docker-access) and the cluster has no admission policy
+   `jr2-sandbox-privileged`, it lists that policy in the same question too.
 8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the two admission
-   policies, before any pod of the Instance. Then it checks that the cluster keeps pod-level resources.
+   policies, before any pod of the Instance. When a Machine has a Workspace with Docker access, it also applies the
+   policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a privileged container that does not run on jr2's
+   Kata. Then it checks that the cluster keeps pod-level resources.
 9. It finds the platforms of the nodes, and it decides the address of each image.
 10. When a Machine has a Sandbox or a Menu-only Agent, it installs what step 7 found missing, with kubectl. First the
     namespace `jr2-system` and the DaemonSet `jr2-system/jr2-fence-node`. Its pod runs as root on the node's network. At
@@ -108,24 +112,27 @@ the cluster, see [Architecture](architecture.md).
     live Sandbox that still uses the kernel of its node, because it started before Kata was there. It names each node
     that it leaves out, and why. When each node with jr2's Kata is cordoned or has a taint that the Sandboxes do not
     tolerate, the case is the node's kernel, and the warning names each such node and why. The Kata case comes back at
-    the next `jr2 up` after such a node is a Sandbox node again. A node that has KVM where Kata cannot run stops the
-    converge, with the node, the cause and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one
-    VM. It also prints the vsock listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel
-    of its own can reach them, and says that the listeners in the network of each pod and container on that node are
-    unknown. When it cannot read the listeners of a node, it prints them as unknown for that node.
+    the next `jr2 up` after such a node is a Sandbox node again. In the case of the node's kernel, it refuses each
+    Machine with Docker access. A node that has KVM where Kata cannot run stops the converge, with the node, the cause
+    and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM. It also prints the vsock
+    listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel of its own can reach them,
+    and says that the listeners in the network of each pod and container on that node are unknown. When it cannot read
+    the listeners of a node, it prints them as unknown for that node.
 11. It builds the Sandbox Images.
 12. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
-    Then it reads Multus from the cluster, and checks the admission policies with server-side dry runs, which make
-    nothing: a pod of another namespace that names the Instance's attachment, and an attachment on the Fence's bridge
-    outside an Instance's namespace, must each be denied. It lists the pods and the attachments of the cluster, and
-    refuses while one exists that the policies refuse now: one that was made while they were absent. Then it applies the
-    Custodian, its uplink on each Sandbox node and its resolver. When the Custodian is ready, a short pod on each
-    Sandbox node checks the Fence: the pod gets the address of its slot (so the Multus of the node works), the Custodian
-    answers it and refuses its dial to the address of the API Service at once, and only the Custodian answers its dial
-    to the kubelet's port on the node. When a Sandbox runs on a kernel of its own, the pod runs on jr2's RuntimeClass,
-    as a Sandbox does, and also reports its kernel, its Landlock, its seccomp mode and the file system of its folders.
-    The pod has no privilege, so it sees what the bridge and the table do, not its VLANs. While a Sandbox node fails,
-    the converge fails, and the error names the node, the part and the likely causes.
+    Then it reads Multus from the cluster, and checks the Fence's admission policies with server-side dry runs, which
+    make nothing: a pod of another namespace that names the Instance's attachment, and an attachment on the Fence's
+    bridge outside an Instance's namespace, must each be denied. It lists the pods and the attachments of the cluster,
+    and refuses while one exists that the policies refuse now: one that was made while they were absent. For a Workspace
+    with Docker access, two more dry runs check that the namespace permits a privileged container on jr2's RuntimeClass,
+    and that the policy `jr2-sandbox-privileged` refuses one without it. Then it applies the Custodian, its uplink on
+    each Sandbox node and its resolver. When the Custodian is ready, a short pod on each Sandbox node checks the Fence:
+    the pod gets the address of its slot (so the Multus of the node works), the Custodian answers it and refuses its
+    dial to the address of the API Service at once, and only the Custodian answers its dial to the kubelet's port on the
+    node. When a Sandbox runs on a kernel of its own, the pod runs on jr2's RuntimeClass, as a Sandbox does, and also
+    reports its kernel, its Landlock, its seccomp mode and the file system of its folders. The pod has no privilege, so
+    it sees what the bridge and the table do, not its VLANs. While a Sandbox node fails, the converge fails, and the
+    error names the node, the part and the likely causes.
 13. It checks each model that an Agent uses: one pod on a Sandbox node, behind the Fence as each Harness pod is, asks
     the provider through the Custodian for one tool call for each model. Until each check passes, `jr2 up` writes
     nothing else that the Instance or the operator reads. The pod has up to 5 minutes to start, and each model has up to
@@ -166,7 +173,7 @@ Each image that a converge uses is one of these kinds:
 
 | Image                                                 | Who owns it | What `jr2 up` does                                                                                                                                                                   |
 | ----------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Kit image](../reference/glossary.md#kit-image)       | jr2         | It builds nothing. The cluster pulls `jr2-orchestrator`, `jr2-harness` and `jr2-operator` at the tag of the Kit version.                                                             |
+| [Kit image](../reference/glossary.md#kit-image)       | jr2         | It builds nothing. The cluster pulls `jr2-orchestrator`, `jr2-harness` and `jr2-operator` at the tag of the Kit version, and `jr2-dockerd` when a Machine has Docker access.         |
 | [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the Envoy image of the Custodian and the images of kata-deploy, each by its tag and its digest.                                                 |
 | Sandbox Image, from a `file:` URL                     | You         | It builds the folder that a [`workspace()`](../reference/authoring-surface/workspace.md) names, and the `images/default/` folder that [`jr2 init`](../reference/cli.md#init) writes. |
 | Sandbox Image, from a registry                        | You         | It builds nothing. The cluster pulls the image.                                                                                                                                      |

@@ -18,8 +18,14 @@ Before({ tags: "not @kind and not @dist and not @model" }, async function (this:
 
 // The kind tier shares one fixed instance (a workspace package `jr2 up` bundles — see
 // World.setupKind), so it opts out of the mkdtemp above rather than getting a folder of its own.
-Before({ tags: "@kind" }, async function (this: E2EWorld): Promise<void> {
+Before({ tags: "@kind and not @docker" }, async function (this: E2EWorld): Promise<void> {
   await this.setupKind();
+});
+
+// Docker access (ADR-0085) has an Instance of its own (World.setupDocker): the kind tier's setup, on
+// that folder.
+Before({ tags: "@kind and @docker" }, async function (this: E2EWorld): Promise<void> {
+  await this.setupDocker();
 });
 
 // The model tier (@model, ADR-0066) is the kind tier's shape — one shared instance, a namespace

@@ -76,6 +76,7 @@ export { customize } from "./customize.ts";
 export type { Customize } from "./customize.ts";
 export type { EffectBinding } from "./open-effect.ts";
 export type { Size, UserContainer } from "./size.ts";
+export type { DockerDaemon } from "./docker.ts";
 export { carry, pool, reread, skip, source } from "./pool.ts";
 export type { PoolNextInput, SourceReply, SourceVerdict } from "./pool.ts";
 

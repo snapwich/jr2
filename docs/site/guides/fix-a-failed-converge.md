@@ -103,6 +103,9 @@ the git ssh key. [Use a hosted provider](use-a-hosted-provider.md) gives the oth
 [Workflow](../reference/glossary.md#workflow) module. [Push and sign a branch](push-and-sign-a-branch.md) gives the
 refusals of a push and of the [Effector](../reference/glossary.md#effector) image.
 [Use a local model](use-a-local-model.md) gives the refusals of `caBundle`.
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#rules) gives the refusals of a Workspace with
+[Docker access](../reference/glossary.md#docker-access): in the case of the node's kernel, for the `USER` of its Sandbox
+Image, for the Pod Security level of the namespace, and for the admission policy `jr2-sandbox-privileged`.
 
 - `jr2 up` runs only in an Instance folder:
   `error: not inside a jr2 instance — no jr2.config.ts found walking up from cwd`

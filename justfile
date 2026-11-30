@@ -154,9 +154,17 @@ e2e-kind-nokvm-down:
 # own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own
 # cluster and one worker, because two workers on one runner took 37 minutes (v0.5.0) and Kata leaves room for only
 # one worker on a runner. The n shards together run every scenario once.
+#
+# The tier converges two Instances: the kind instance, and the `@docker` scenarios' Instance with Docker access
+# (features/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
+# converge at once take each other's images between a `kind load` and the image map (ADR-0039). So the `@docker`
+# scenarios run in a second run (the `kind-docker` profile) after the first ends, and the recipe fails when either run
+# fails. A shard of that run with no scenario makes cucumber's parallel coordinator wait forever (see
+# `e2e-kind-warm`), so the second run is not sharded: the first shard runs all of it, and the n shards together still
+# run every scenario once.
 e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; just _isolation {{ cluster }}; exit $rc
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; exit $rc
 
 # Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
 # KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata. With
@@ -196,9 +204,17 @@ e2e-kind-require-kata:
 # line that names no scenario selects nothing. `--parallel 0` runs it in-process — cucumber's
 # parallel coordinator given zero scenarios starts no worker and waits forever, which is how the
 # v0.3.0 release job sat in this step until its timeout.
-e2e-kind-warm:
+#
+# `instance=docker` warms the Instance with Docker access (features/docker-instance) the same way, with
+# a scenario of the `kind-docker` profile: its converge builds the daemon's Kit image `jr2-dockerd` and
+# the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
+# release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
+# that the first `@docker` scenario does not build both inside its bound. A converge of the kind
+# instance later sweeps those images from the node, not from the host's docker, so the `@docker`
+# scenarios only load them again.
+e2e-kind-warm instance="kind":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as the daemon.s uid, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
 
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:
