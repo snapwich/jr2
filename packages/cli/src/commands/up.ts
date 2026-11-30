@@ -882,7 +882,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and ` +
           `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} on ${noUid.join(", ")} reported no uid for its ` +
           "container (`status.containerStatuses[].user.linux.uid`): jr2 reads the uid of each container of a " +
-          "Sandbox pod with Docker access there, to see that none runs as the Docker daemon's uid, and a uid that " +
+          "Sandbox pod with Docker access there, to see that none runs as a uid of the Docker daemon, and a uid that " +
           "the kubelet does not report is never taken for another (ADR-0085). The kubelet and the container runtime " +
           'of each Sandbox node must report it (a kubelet and a containerd that support it), or set `docker: "none"` ' +
           "on that workspace() (or with customize() where it is registered).",
