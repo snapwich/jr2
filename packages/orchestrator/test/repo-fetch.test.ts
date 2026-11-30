@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { createApp } from "../src/http.ts";
 import { kubeClient } from "../src/kube-client.ts";
 import {
+  fetchVerdict,
   kubeRepoFetches,
   UnmountedRepoError,
   type FetchAnswer,
@@ -29,7 +30,7 @@ import {
 } from "../src/repo-fetch.ts";
 import { repoIdentity } from "../src/repo-identity.ts";
 import { RunHost } from "../src/run-host.ts";
-import { watchSandboxes } from "../src/sandbox-watch.ts";
+import { watchSandboxes, type SandboxObject } from "../src/sandbox-watch.ts";
 import { createAuthenticator, mintInstanceToken, sandboxToken } from "../src/tokens.ts";
 import { fakeKube } from "./_fake-kube.ts";
 import { playRepo } from "./_sandbox-play.ts";
@@ -68,6 +69,7 @@ function seedSandbox(
   api.seed("sandboxes", {
     metadata: {
       name,
+      uid: `cr-${name}`,
       labels: { "jr2.dev/run": "r" },
       annotations: { "jr2.dev/pod-uid": `uid-${name}`, ...annotations },
     },
@@ -79,7 +81,12 @@ function seedSandbox(
     },
   } as never);
   api.seed("pods", {
-    metadata: { name, uid: `uid-${name}`, labels: { "sandbox.jr2.dev/name": name } },
+    metadata: {
+      name,
+      uid: `uid-${name}`,
+      labels: { "sandbox.jr2.dev/name": name },
+      ownerReferences: [{ uid: `cr-${name}`, controller: true }],
+    },
     spec: { nodeName: NODE },
     status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
   } as never);
@@ -180,6 +187,37 @@ test("a fetch that landed BEFORE the ask does not answer it", async (t) => {
     [{ key: APP.key, fetched: AFTER, attempted: AFTER }],
   ]);
   assert.deepEqual(await c.port().fetch("sb-1", APP.identity), { fetched: AFTER });
+});
+
+test("an entry judged before the watch saw this ask's mark settles nothing, though it landed after an older ask", () => {
+  // The watch judges the CR in its cache when a Repo's or a pod's event comes, and those streams are
+  // apart from the CR's: an event can come before the CR's event that holds this mark. The entry
+  // then has the older ask (here a mark of 11:58:00.2, raised to the next second) and a landing
+  // after it, from a fetch that began before this ask. That answers the older ask, not this one.
+  const OLDER_AT = "2026-09-13T11:58:01Z";
+  const BETWEEN = "2026-09-13T11:59:00Z";
+  const judged = (entry: Record<string, string>): SandboxObject => ({
+    metadata: { name: "sb-1" },
+    status: { phase: "Ready", repos: [{ key: APP.key, ...entry }] },
+  });
+  assert.equal(
+    fetchVerdict(judged({ asked: OLDER_AT, fetched: BETWEEN, attempted: BETWEEN }), APP.key, ASKED),
+    undefined,
+  );
+  assert.equal(
+    fetchVerdict(judged({ asked: OLDER_AT, attempted: BETWEEN, error: "fatal: no route to host" }), APP.key, ASKED),
+    undefined,
+    "an error of an attempt for the older ask is not this ask's verdict",
+  );
+  // The same landing, in an entry judged with this ask in hand, is still not a landing for it; a
+  // later one is.
+  assert.equal(
+    fetchVerdict(judged({ asked: ASKED_AT, fetched: BETWEEN, attempted: BETWEEN }), APP.key, ASKED),
+    undefined,
+  );
+  assert.deepEqual(fetchVerdict(judged({ asked: ASKED_AT, fetched: AFTER, attempted: AFTER }), APP.key, ASKED), {
+    fetched: AFTER,
+  });
 });
 
 test("a fetch begun in the ask's own second is not a landing", async (t) => {

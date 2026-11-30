@@ -118,6 +118,8 @@ export function playSandbox(api: FakeKube, name: string, state: Played, namespac
     metadata: {
       name,
       uid: state.podUID ?? "pod-uid-1",
+      // agent-sandbox's controller owner reference: the CR's UID (ADR-0001).
+      ownerReferences: [{ kind: "Sandbox", name, uid: cr.metadata?.uid, controller: true, blockOwnerDeletion: true }],
       labels: { ...(template.metadata?.labels ?? {}) },
       annotations: {
         ...(template.metadata?.annotations ?? {}),

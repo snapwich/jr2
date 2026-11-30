@@ -22,7 +22,13 @@ const NS = "inst";
 const ATTACH = `${NS}/jr2-fence-3`;
 
 const cr = (annotations: Record<string, string> = {}, gate = true): AgentSandbox => ({
-  metadata: { name: "sb", labels: { "jr2.dev/run": "r" }, annotations, creationTimestamp: "2026-11-29T10:00:00Z" },
+  metadata: {
+    name: "sb",
+    uid: "cr-1",
+    labels: { "jr2.dev/run": "r" },
+    annotations,
+    creationTimestamp: "2026-11-29T10:00:00Z",
+  },
   spec: {
     podTemplate: {
       metadata: {
@@ -38,6 +44,8 @@ const cr = (annotations: Record<string, string> = {}, gate = true): AgentSandbox
 });
 
 const RECORDED = { "jr2.dev/pod-uid": "u1" };
+/** agent-sandbox's controller owner reference on a pod of the CR `cr()` (ADR-0001). */
+const OWNED = [{ uid: "cr-1", controller: true }];
 
 const pod = (
   over: Partial<PodObject["status"]> = {},
@@ -46,6 +54,7 @@ const pod = (
   metadata: {
     name: "sb",
     uid: "u1",
+    ownerReferences: OWNED,
     annotations: { "k8s.v1.cni.cncf.io/network-status": JSON.stringify([{ name: ATTACH, default: true }]) },
     ...meta,
   },
@@ -297,7 +306,7 @@ function cluster() {
 
 const podObject = (uid: string) =>
   ({
-    metadata: { name: "sb", uid, labels: { "sandbox.jr2.dev/name": "sb" } },
+    metadata: { name: "sb", uid, labels: { "sandbox.jr2.dev/name": "sb" }, ownerReferences: OWNED },
     spec: { nodeName: "w1" },
     status: { phase: "Running" },
   }) as never;
@@ -334,6 +343,59 @@ test("the first pod is recorded with the template label in ONE patch; its loss i
     message: "pod sb was deleted; its work volume went with it",
   });
   await waitFor(() => watch.get("sb")?.status?.phase === "Lost");
+});
+
+test("a pod of another owner under the name is no pod of this Sandbox: it is not recorded, not judged, and its end is no loss", async (t) => {
+  // A retry takes the same name (ADR-0075): a Pod watch that lags can still hold the pod of the
+  // earlier CR when the new CR's event comes. agent-sandbox's owner reference tells them apart.
+  const old = (uid: string) =>
+    ({
+      metadata: {
+        name: "sb",
+        uid,
+        labels: { "sandbox.jr2.dev/name": "sb" },
+        ownerReferences: [{ uid: "cr-0", controller: true }],
+      },
+      spec: { nodeName: "w1" },
+      status: { phase: "Running" },
+    }) as never;
+  // Pure: the judgement of the new CR sees no pod, so no UID and no Ready of the old pod.
+  const judged = judgeSandbox(
+    cr(RECORDED),
+    { ...pod(), metadata: { ...pod().metadata, ownerReferences: [] } },
+    none,
+    NS,
+  );
+  assert.equal(judged.status?.podUID, undefined);
+  assert.equal(judged.status?.phase, "Pending");
+  const otherOwner = judgeSandbox(
+    cr(RECORDED),
+    { ...pod(), metadata: { ...pod().metadata, ownerReferences: [{ uid: "cr-0", controller: true }] } },
+    none,
+    NS,
+  );
+  assert.equal(otherOwner.status?.podUID, undefined);
+  assert.equal(otherOwner.status?.phase, "Pending");
+
+  const { api, client } = cluster();
+  api.seed("sandboxes", cr() as never);
+  api.seed("pods", old("u0"));
+  const watch = watchSandboxes(client, { namespace: NS, backoffMs: 5 });
+  t.after(() => watch.stop());
+  await watch.synced();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(watch.get("sb")?.status?.podUID, undefined);
+  assert.deepEqual(
+    api.writes.filter((w) => w.method === "PATCH" && w.target === "sandboxes/sb"),
+    [],
+    "the old pod's UID is not recorded on the new CR",
+  );
+  // The old pod goes, and the new CR's own pod comes: that one is recorded, and nothing is Lost.
+  api.remove("pods", "sb");
+  api.seed("pods", podObject("u1"));
+  await waitFor(() => api.object("sandboxes", "sb").metadata.annotations["jr2.dev/pod-uid"] === "u1");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(api.object("sandboxes", "sb").metadata.annotations["jr2.dev/lost"], undefined);
 });
 
 test("a pod that only left the selector (its label changed) is no loss: the read by name finds it", async (t) => {

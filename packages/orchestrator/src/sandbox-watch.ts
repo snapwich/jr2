@@ -85,6 +85,7 @@ export type AgentSandbox = KubeObject & {
 
 /** A pod, the fields the Pod watch reads. */
 export type PodObject = KubeObject & {
+  metadata?: { ownerReferences?: Array<{ uid?: string; controller?: boolean }> };
   spec?: { nodeName?: string; readinessGates?: Array<{ conditionType: string }> };
   status?: {
     phase?: string;
@@ -294,7 +295,7 @@ export function watchSandboxes(client: KubeClient, opts: SandboxWatchOptions): S
     const notes = cr.metadata?.annotations ?? {};
     if (notes[ANNOTATION_LOST] !== undefined) return;
     const recorded = notes[ANNOTATION_POD_UID];
-    let pod = pods.cache.get(name);
+    let pod = ownedPod(cr, pods.cache.get(name));
     if (recorded === undefined) {
       // The first pod, before anything is attached to it: one patch records it and puts the label
       // on the template that makes jr2's policy refuse a second pod (ADR-0021).
@@ -308,7 +309,7 @@ export function watchSandboxes(client: KubeClient, opts: SandboxWatchOptions): S
     }
     if (pod === undefined) {
       // Gone from the watch. A pod whose label changed leaves it the same way: read it by name.
-      pod = await client.get<PodObject>(PODS, ns, name);
+      pod = ownedPod(cr, await client.get<PodObject>(PODS, ns, name));
     }
     const loss = podLoss(name, recorded, pod);
     if (loss === undefined) return;
@@ -472,16 +473,31 @@ export function keysOf(cr: AgentSandbox | undefined): string[] {
 }
 
 /**
+ * The pod under the Sandbox's name when this CR is its controller, else `undefined` (ADR-0001):
+ * agent-sandbox's controller owner reference on the pod carries the CR's UID. A pod of another
+ * owner is no pod of this Sandbox. That is the pod of an earlier CR of the same name (a retry takes
+ * the same name, ADR-0075) that a watch which lags still holds: to record its UID on the new CR
+ * would make jr2's policy refuse the new CR's first pod, and its end would make the new Sandbox Lost.
+ */
+export function ownedPod(cr: AgentSandbox, pod: PodObject | undefined): PodObject | undefined {
+  const uid = cr.metadata?.uid;
+  if (pod === undefined || uid === undefined) return undefined;
+  return pod.metadata?.ownerReferences?.some((r) => r.controller === true && r.uid === uid) ? pod : undefined;
+}
+
+/**
  * A Sandbox as the Orchestrator judges it (ADR-0021, ADR-0063): pure, from the CR, the pod under its
  * name, and the Repos. Ready is the pod's Ready (the Repo readiness gate included) for the recorded
- * pod, on the Fence; Lost is the verdict on the CR or the recorded pod's own end.
+ * pod, on the Fence; Lost is the verdict on the CR or the recorded pod's own end. A pod that this CR
+ * does not own counts as no pod.
  */
 export function judgeSandbox(
   cr: AgentSandbox,
-  pod: PodObject | undefined,
+  named: PodObject | undefined,
   repos: ReadonlyMap<string, RepoObject>,
   namespace: string,
 ): SandboxObject {
+  const pod = ownedPod(cr, named);
   const name = cr.metadata?.name ?? "";
   const template = cr.spec?.podTemplate;
   const harness = template?.spec?.containers?.find((c) => c.name === "harness");

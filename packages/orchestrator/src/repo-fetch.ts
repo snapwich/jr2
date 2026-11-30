@@ -568,7 +568,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
     const marked = sandboxes().view(
       await kube().patch<AgentSandbox>(SANDBOXES, opts.namespace, sandbox, ask({ [askedAnnotation(key)]: asked })),
     );
-    const first = verdict(marked, key, asked);
+    const first = fetchVerdict(marked, key, asked);
     if (first) return first;
     // Then the watch: the event that carries the landing is the answer (ADR-0063). The budget is
     // the cache agent's, and running past it looks like this from here: the agent may still be at
@@ -590,7 +590,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
         // refusal beats inventing a verdict on a resource that no longer exists.
         if (!item) return done(() => reject(new UnmountedRepoError(`Sandbox "${sandbox}" is gone`)));
         last = item;
-        const answer = verdict(item, key, asked);
+        const answer = fetchVerdict(item, key, asked);
         if (answer) done(() => resolve(answer));
       });
     });
@@ -601,9 +601,12 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
  * One Sandbox status entry read as an answer, or `undefined` while the ask is still outstanding.
  *
  * Two comparisons, and both are load-bearing. First the entry must have been computed with THIS
- * ask in hand: the watch computes `asked` as the later of the CR's creation and the mark,
- * so an entry whose `asked` predates ours is a reconcile from before the mark was seen, and
- * anything it reports settles an older ask, not this one. Then the landing is read against the
+ * ask in hand: the watch computes `asked` as the later of the CR's creation and the mark, so an
+ * entry whose `asked` predates ours was judged from a CR that does not hold the mark yet, and
+ * anything it reports settles an older ask, not this one. Such an entry comes after the patch: the
+ * Repo watch and the Pod watch are streams apart from the Sandbox watch, so a Repo's or a pod's
+ * event can come before the event of the CR that holds the mark, and the watch then judges the CR
+ * in its cache. Then the landing is read against the
  * ENTRY's own ask, which is the same bar raised the same way — the watch and the node both
  * raise an ask to the next whole second, because that is the granularity every stamp that can
  * answer one is kept at, and rounding the other way would count a fetch that BEGAN before the ask
@@ -612,7 +615,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
  *
  * `error` is the other verdict, and the watch scopes it to an attempt made for that same ask.
  */
-function verdict(item: SandboxObject, key: string, asked: string): FetchAnswer | undefined {
+export function fetchVerdict(item: SandboxObject, key: string, asked: string): FetchAnswer | undefined {
   const entry = entryOf(item, key);
   if (!entry) return undefined;
   const entryAsked = at(entry.asked);

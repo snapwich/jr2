@@ -223,6 +223,7 @@ test("the fetch route takes an LFS ask: it checks the lfs part, keeps the scope,
     // The Orchestrator's own record of the Binding's base, written when it made the CR (ADR-0051).
     metadata: {
       name: "sb-1",
+      uid: "cr-sb-1",
       labels: { "jr2.dev/run": "r" },
       annotations: { [`jr2.dev/base-${app.key}`]: "main", "jr2.dev/pod-uid": "u1" },
     },
@@ -230,7 +231,12 @@ test("the fetch route takes an LFS ask: it checks the lfs part, keeps the scope,
   } as never);
   // Its pod, on node n1: the answer is the cache agent's entry for that node (ADR-0053).
   api.seed("pods", {
-    metadata: { name: "sb-1", uid: "u1", labels: { "sandbox.jr2.dev/name": "sb-1" } },
+    metadata: {
+      name: "sb-1",
+      uid: "u1",
+      labels: { "sandbox.jr2.dev/name": "sb-1" },
+      ownerReferences: [{ uid: "cr-sb-1", controller: true }],
+    },
     spec: { nodeName: "n1" },
     status: { phase: "Running" },
   } as never);

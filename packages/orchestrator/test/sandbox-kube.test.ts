@@ -477,6 +477,117 @@ test("the Kata case puts the Sandbox on jr2's RuntimeClass; the node's-kernel ca
   assert.equal(crOf(node.calls).spec.runtimeClassName, undefined);
 });
 
+test("the template holds the pod's isolation baseline, as applied: agent-sandbox adds nothing to it (ADR-0001, ADR-0005, ADR-0063, ADR-0084)", async () => {
+  // The CR as the port sends it, not the parts above: agent-sandbox makes the pod from this
+  // template and changes nothing in its spec, so each part of the baseline must be here.
+  const placed = cluster();
+  // The nodes that hold the Repo's cache now (ADR-0052): w2 and w1, and w3 that holds none.
+  placed.api.seed("repos", {
+    metadata: { name: APP_KEY },
+    status: {
+      nodes: [
+        { node: "w2", present: true },
+        { node: "w3", present: false },
+        { node: "w1", present: true },
+      ],
+    },
+  } as never);
+  const before = Date.now();
+  await kubeSandbox({
+    imagesPath: await mkImages(REFS),
+    ...provisionable,
+    ...placed.exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-base", runId: "r", workflow: "w", user: "ghcr.io/acme/sshd:1", ...withApp });
+  const cr = applies(placed.calls, "sandboxes")[0];
+
+  // On the CR: no Service, and the end at the shutdown time, 30 minutes on (ADR-0001, ADR-0021).
+  assert.equal(cr.spec.service, false);
+  assert.equal(cr.spec.shutdownPolicy, "Delete");
+  const end = Date.parse(cr.spec.shutdownTime);
+  assert.ok(end >= before + 30 * 60_000 && end <= Date.now() + 30 * 60_000, "the first Lease: 30 minutes on");
+
+  const { metadata, spec } = cr.spec.podTemplate;
+  // What the Pod watch selects by, and who composed the pod (ADR-0063).
+  assert.deepEqual(metadata.labels, {
+    "app.kubernetes.io/managed-by": "jr2-orchestrator",
+    "sandbox.jr2.dev/name": "sb-base",
+  });
+  // No autoscaler takes the pod away (ADR-0021), and the slot's attachment is its only network (ADR-0084).
+  assert.deepEqual(metadata.annotations, {
+    "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+    "karpenter.sh/do-not-disrupt": "true",
+    "v1.multus-cni.io/default-network": "default/jr2-fence-3",
+  });
+
+  // The hardening at the host boundary (ADR-0001, ADR-0005).
+  assert.equal(spec.automountServiceAccountToken, false, "no ServiceAccount token reaches an Agent");
+  assert.ok(!("shareProcessNamespace" in spec), "the Agent cannot read another container's /proc");
+  assert.deepEqual(spec.securityContext.seccompProfile, { type: "RuntimeDefault" });
+  assert.ok(!("runAsNonRoot" in spec.securityContext), "the User Container may run root (ADR-0005)");
+  const hardened = (c: { name: string; securityContext?: any }) => {
+    assert.equal(c.securityContext?.runAsNonRoot, true, `${c.name}: runAsNonRoot`);
+    assert.equal(c.securityContext?.allowPrivilegeEscalation, false, `${c.name}: no privilege escalation`);
+    assert.deepEqual(c.securityContext?.capabilities?.drop, ["ALL"], `${c.name}: drops every capability`);
+    assert.deepEqual(c.securityContext?.seccompProfile, { type: "RuntimeDefault" }, `${c.name}: RuntimeDefault`);
+  };
+  assert.deepEqual(
+    spec.containers.map((c: { name: string }) => c.name),
+    ["harness", "user"],
+  );
+  for (const c of spec.containers) if (c.name !== "user") hardened(c);
+  assert.ok(spec.initContainers.length > 0);
+  for (const c of spec.initContainers) hardened(c);
+
+  // The Harness's exec probes (ADR-0063, ADR-0084): no probe of the kubelet reaches a pod on the
+  // Fence over the network.
+  const harness = spec.containers[0];
+  assert.ok(harness.startupProbe.exec.command.length > 0);
+  assert.equal(harness.startupProbe.failureThreshold, 600);
+  assert.equal(harness.startupProbe.periodSeconds, 1);
+  assert.deepEqual(harness.readinessProbe.exec.command, harness.startupProbe.exec.command);
+  assert.equal(harness.readinessProbe.periodSeconds, 10);
+  assert.ok(!("httpGet" in harness.startupProbe) && !("httpGet" in harness.readinessProbe));
+  assert.deepEqual(harness.ports, [{ name: "http", containerPort: 8080, protocol: "TCP" }]);
+  assert.equal(harness.terminationMessagePolicy, "FallbackToLogsOnError");
+
+  // Restart in place (ADR-0021); the Repo gate (ADR-0051); toward the nodes with the cache (ADR-0052).
+  assert.equal(spec.restartPolicy, "Always");
+  assert.deepEqual(spec.readinessGates, [{ conditionType: "jr2.dev/repos" }]);
+  assert.deepEqual(spec.affinity, {
+    nodeAffinity: {
+      preferredDuringSchedulingIgnoredDuringExecution: ["w1", "w2"].map((node) => ({
+        weight: 1,
+        preference: { matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] },
+      })),
+    },
+  });
+  // On the Fence, the uplink's nameserver alone (ADR-0084).
+  assert.equal(spec.dnsPolicy, "None");
+  assert.deepEqual(spec.dnsConfig, {
+    nameservers: ["198.19.0.1"],
+    searches: [],
+    options: [{ name: "ndots", value: "1" }],
+  });
+  assert.equal(spec.runtimeClassName, "kata-jr2");
+
+  // With no Repo: no gate, since nothing would set it, and no affinity; with no RuntimeClass, none.
+  const bare = cluster();
+  await kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, ...bare.exec }).provision({
+    name: "sb-bare",
+    runId: "r",
+    workflow: "w",
+    repos: [],
+    route: [],
+    path: "ws",
+  });
+  const bareSpec = applies(bare.calls, "sandboxes")[0].spec.podTemplate.spec;
+  assert.ok(!("readinessGates" in bareSpec));
+  assert.ok(!("affinity" in bareSpec));
+  assert.ok(!("runtimeClassName" in bareSpec));
+  assert.equal(bareSpec.automountServiceAccountToken, false);
+});
+
 test("two slots spelling one repository are ONE CR entry; two repositories are two", async () => {
   const { exec, calls } = cluster();
   const port = kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, ...exec });
@@ -1741,7 +1852,10 @@ test("a held secret: the Harness gets Stand-in files and the trust of its CA, an
   for (const name of ["jr2-held-secrets", "team-keys", "jr2-held-tls", "jr2-held-ca", "jr2-custodian-slot-"]) {
     assert.ok(!JSON.stringify(applied).includes(name), `no pod names ${name}`);
   }
-  assert.ok(!("shareProcessNamespace" in applied.spec), "the Agent cannot read another container's /proc");
+  assert.ok(
+    !("shareProcessNamespace" in applies(calls, "sandboxes")[0].spec.podTemplate.spec),
+    "the Agent cannot read another container's /proc",
+  );
 });
 
 test("caBundle, nothing held: the jr2-ca ConfigMap's ca.crt joins the HARNESS container's trust files; absent → the pod's CA alone", async () => {
