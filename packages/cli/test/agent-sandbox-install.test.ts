@@ -124,9 +124,14 @@ test("the question lists what it installs, and a converge that finds each part a
   assert.match(beside.join("\n"), /never changes the cluster's agent-sandbox/);
   // Beside another owner's agent-sandbox, or with jr2's current and a policy missing, the header says what the
   // converge installs: the policies, not agent-sandbox.
-  assert.match(beside[0]!, /installs jr2's admission policies beside the cluster's agent-sandbox/);
+  assert.match(
+    beside[0]!,
+    /installs jr2's admission policies beside the cluster's agent-sandbox, which is another owner's/,
+  );
+  // jr2's own agent-sandbox, current: the header does not read as another owner's.
   const policyOnly = describeAgentSandbox({ install: "current", pinned: m.version, policies: "install" })!;
-  assert.match(policyOnly[0]!, /installs jr2's admission policies beside the cluster's agent-sandbox/);
+  assert.match(policyOnly[0]!, /installs jr2's admission policies beside the agent-sandbox that jr2 installed/);
+  assert.doesNotMatch(policyOnly[0]!, /another owner/);
   assert.doesNotMatch(policyOnly.join("\n"), /the namespace agent-sandbox-system/);
   assert.equal(describeAgentSandbox({ install: "current", pinned: m.version, policies: "present" }), undefined);
   assert.equal(describeAgentSandbox({ install: "upgrade", pinned: m.version, policies: "present" }), undefined);

@@ -189,7 +189,11 @@ export function describeAgentSandbox(plan: AgentSandboxPlan): string[] | undefin
   const said = [
     plan.install === "install"
       ? "agent-sandbox: this converge installs the lifecycle controller of each Sandbox (ADR-0001):"
-      : "agent-sandbox: this converge installs jr2's admission policies beside the cluster's agent-sandbox (ADR-0021, ADR-0051):",
+      : plan.install === "foreign"
+        ? "agent-sandbox: this converge installs jr2's admission policies beside the cluster's agent-sandbox, which is " +
+          "another owner's (ADR-0021, ADR-0051):"
+        : "agent-sandbox: this converge installs jr2's admission policies beside the agent-sandbox that jr2 installed " +
+          "(ADR-0021, ADR-0051):",
   ];
   if (plan.install === "install") {
     said.push(

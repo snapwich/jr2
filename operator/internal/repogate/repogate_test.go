@@ -101,6 +101,14 @@ func TestDecide(t *testing.T) {
 			want:  Verdict{Ready: true, Reason: ReasonFetched, Message: fetched},
 		},
 		{
+			// An attempt since the ask that synced, with no fetch since it, is a
+			// refresh that ended before the ask's fetch: not stale (it did not
+			// fail) and not fresh (no fetch since the ask), so the pod waits.
+			name:  "a synced attempt since the ask with the last fetch before it is pending — the ask's fetch has not landed",
+			repos: repoWith(corev1alpha1.RepoNodeStatus{Node: node, Present: true, Synced: true, LastAttempt: &after, LastFetched: &before}),
+			want:  Verdict{Reason: ReasonRepoPending, Message: `fetching Repo "app-0a1b2c3d" on node node-a`},
+		},
+		{
 			name:  "present with no attempt since the ask is pending — the on-demand fetch has not run",
 			repos: repoWith(corev1alpha1.RepoNodeStatus{Node: node, Present: true, Synced: true, LastAttempt: &before, LastFetched: &before}),
 			want:  Verdict{Reason: ReasonRepoPending, Message: `fetching Repo "app-0a1b2c3d" on node node-a`},

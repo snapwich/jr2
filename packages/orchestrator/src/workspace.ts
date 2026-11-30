@@ -1699,8 +1699,8 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           if (stopped || lost) return;
           // Two ways to lose a workspace, one event. Gone: reaped, deleted, namespace cleared. Lost:
           // the CR survived but its one pod did not — evicted, its node lost or shut down — so
-          // every name still resolves over an empty `work` volume, and the operator never gives it
-          // a second pod. Re-provisioning either silently would resume into an inconsistent world
+          // every name still resolves over an empty `work` volume, and the admission policy
+          // jr2-sandbox-created-once refuses it a second pod (ADR-0021). Re-provisioning either silently would resume into an inconsistent world
           // — the body decides (ADR-0012).
           const loss: SandboxLoss | undefined = !seen.present ? GONE : seen.lost;
           if (loss !== undefined) {

@@ -273,7 +273,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // The process's route to a Harness pod behind the Fence (ADR-0084): each client of a Harness or
     // a Sandbox Effector that dials a slot address goes through the Custodian pod on its node.
     // The Instance Harness is on slot 0, and its node is in the EndpointSlices of its headless
-    // Service (ADR-0031): the Orchestrator reads no Pod.
+    // Service (ADR-0031): the Orchestrator reads no Pod of it.
     if (fence) {
       const kube = sandbox;
       const { ranges, range } = fence;

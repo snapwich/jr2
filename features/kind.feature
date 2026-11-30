@@ -89,7 +89,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the pushed commit is the head of that branch in repo "app"
       And the fetch cost seconds, not the cache's refresh interval
       # The mark and the landing, read off the CR the way a human reads it: the Orchestrator wrote
-      # one annotation per Repo key, and the operator's standing entry says which fetch answered it
+      # one annotation per Repo key, and the cache agent's entry for the pod's node in the Repo's status
+      # says which fetch answered it
       # — a fetch that STARTED before the ask does not (ADR-0053).
       And the Sandbox's ask for repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" is answered by the fetch its status reports
 

@@ -63,9 +63,10 @@ import { withPodRelay } from "./pod-relay.ts";
 
 const exec = promisify(execFile);
 
-/** One entry of the Sandbox's standing per-Repo report (ADR-0053): what was asked of the node's
- * cache for that key, and which fetch answered it. Spelled here rather than imported because it is
- * the OPERATOR's shape — the CR is what a user reads, so the tier reads it the same way. */
+/** One node's entry of a Repo's status (ADR-0053), which the cache agent writes: the last fetch of
+ * that node's cache, the last attempt and its error. Spelled here rather than imported because it
+ * is the cache agent's shape in Go — the Repo is what a user reads, so the tier reads it the same
+ * way. */
 type RepoNodeStatus = { node: string; lastFetched?: string; lastAttempt?: string; lastError?: string };
 
 /** Run kubectl in the scenario's namespace (the isolation unit — ADR-0010/0019). */
@@ -2409,9 +2410,9 @@ Then("the fetch cost seconds, not the cache's refresh interval", function (this:
 /**
  * The trace the ask leaves, read off the CR the way a human would (ADR-0053). Two halves of one
  * mechanism: the Orchestrator's MARK — one annotation per Repo key, timestamp value, the Lease's
- * shape — and the operator's standing per-key entry saying which fetch answered it. The entry's
- * own `asked` is the later of the pod's birth and the mark, so it can never be older than the
- * annotation; `fetched` at or after it is the landing the program waited for.
+ * shape — and the Repo's status entry for the pod's node, which the cache agent writes. That entry
+ * has no `asked`: its `lastFetched`, at or after the mark raised to the next whole second, is the
+ * landing that the program waited for.
  *
  * The annotation is SPELLED here rather than imported, for the reason `ROUTABILITY_MARKER` gives
  * below: the Orchestrator writes it in TypeScript and the operator reads it in Go, so no import

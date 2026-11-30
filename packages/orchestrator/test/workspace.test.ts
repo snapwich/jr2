@@ -69,7 +69,7 @@ class FakeSandbox implements SandboxPort {
 
   /**
    * Hold every `place()` until {@link schedule} — a Sandbox with no node (ADR-0064). While held,
-   * {@link waitFor} plays the operator's reason for the wait.
+   * {@link waitFor} plays the Pod watch's reason for the wait.
    */
   holdPlacing = false;
   private placing = new Set<{

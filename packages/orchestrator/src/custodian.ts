@@ -43,7 +43,7 @@ export const CA_MOUNT = "/etc/jr2/ca";
 /** Where the Harness container holds its Stand-ins (ADR-0059, ADR-0076): a read-only mount that no
  * child the Harness confines can read — the confiner denies all of `/run/jr2`. Never env. */
 export const HARNESS_CREDENTIALS = "/run/jr2";
-/** The secret control Stand-in, as the Harness reads it once at start (C1). */
+/** The secret control Stand-in, as the Harness reads it once at start (ADR-0076). */
 export const CONTROL_STANDIN_FILE = `${HARNESS_CREDENTIALS}/control/standin`;
 /** The directory of the held secrets' Stand-ins, one file per name: `<dir>/<NAME>`. */
 export const STANDINS_DIR = `${HARNESS_CREDENTIALS}/standins`;

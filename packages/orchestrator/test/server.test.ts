@@ -407,7 +407,7 @@ test("the same Machine with NO namespace → no port, and a workspace() run faul
 test("deployed, the data plane is wired even when no registered Machine composes a Sandbox (ADR-0069)", async () => {
   // A publish can bring the first `workspace()`, so the boot no longer decides from the walk.
   // Wiring a client is free: nothing is dialed for Sandboxes until a port first asks, and the
-  // Sandbox watch stays unstarted on a cluster that may have no operator.
+  // Sandbox watch stays unstarted on a cluster that may have no agent-sandbox.
   const { api, kube } = fakeCluster();
   const dir = await scratchInstance("server");
   const inst = await boot(dir, { JR2_NAMESPACE: "echo" }, { kube });

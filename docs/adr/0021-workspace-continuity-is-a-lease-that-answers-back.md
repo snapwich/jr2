@@ -27,12 +27,14 @@ end. And a restarted Harness answered a `continue` with no memory of the convers
   body attached to? Every way to lose it collapses into the one `workspace.lost` event, and the body's policy decides,
   unchanged.
 - **A Sandbox has one pod for its life.** agent-sandbox makes the pod from the Sandbox CR's template
-  ([ADR-0001](0001-operator-owned-generic-sandbox.md)). When that pod is gone (deleted, its node lost) or terminal
-  (`Failed` after a node-pressure eviction, `Succeeded` or `Failed` after a node shutdown), the Sandbox is **`Lost`**,
-  with the pod's own reason and message (for a deleted pod, the last that the Orchestrator saw). It is never given a
-  second pod: `work` is an `emptyDir`, so a new pod could continue nothing, and it would hold a whole Size for nobody
-  while it hid the loss. The CR stays, so `jr2 status` can say why, until teardown or its shutdown time. A Sandbox
-  delete waits for its pod, because a retry can take the name of a pod that is still going away.
+  ([ADR-0001](0001-operator-owned-generic-sandbox.md)). A Sandbox's pod is the pod whose controller owner is the Sandbox
+  CR, by the CR's UID; a pod under the Sandbox's name with another controller owner is not its pod. When that pod is
+  gone (deleted, its node lost) or terminal (`Failed` after a node-pressure eviction, `Succeeded` or `Failed` after a
+  node shutdown), the Sandbox is **`Lost`**, with the pod's own reason and message (for a deleted pod, the last that the
+  Orchestrator saw). It is never given a second pod: `work` is an `emptyDir`, so a new pod could continue nothing, and
+  it would hold a whole Size for nobody while it hid the loss. The CR stays, so `jr2 status` can say why, until teardown
+  or its shutdown time. A Sandbox delete waits for its pod, because a retry can take the name of a pod that is still
+  going away.
 - **The Orchestrator judges identity by the pod's UID.** When its Pod watch first sees the Sandbox's pod, it records the
   pod's UID on the CR (the annotation `jr2.dev/pod-uid`), before its attach, so it never attaches a pod whose UID it has
   not recorded. A pod with another UID under the name, the recorded pod gone, a recorded pod with a `deletionTimestamp`

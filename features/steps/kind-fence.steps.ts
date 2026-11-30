@@ -6,7 +6,7 @@
 // on its published ports only.
 //
 // Nothing here forges an identity: no spoofed address, no VLAN of its own, no PROXY preamble and no
-// header of jr2's (plan section 7, item 11). Those claims are an open item for the user.
+// header of jr2's. Those claims are not tested here.
 
 import { Then, When } from "@cucumber/cucumber";
 import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";

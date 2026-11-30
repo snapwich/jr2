@@ -273,10 +273,9 @@ export type ResolvedImage = {
    * preflight — and that container never starts, so `kubectl logs -c preflight` prints nothing. The
    * record is the one place that can see it coming: `docker inspect` at converge already put the
    * string in the map, so the provision can fail BEFORE it applies anything. Only a BUILT image is
-   * knowable here; a registry ref was never inspected, so it answers undefined and that pod runs
-   * out the provision's Ready budget, whose message names the numeric non-root `USER` among the
-   * floor's causes (sandbox-kube.ts). The Orchestrator reads no Pod (ADR-0063), so the kubelet's
-   * waiting reason is not visible to it.
+   * knowable here; a registry ref was never inspected, so it answers undefined, and the provision
+   * learns of it only when the pod exists: from the kubelet's waiting reason, which the Pod watch
+   * reads (ADR-0063, sandbox-kube.ts).
    */
   refusedUser?: string;
   /** The image user's context folder that the pod mounts again from the image, read-only
