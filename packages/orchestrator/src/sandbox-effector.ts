@@ -14,7 +14,7 @@
 // The provision reads the pod's manifest, as it reads its Held manifest, and adds the `effector`
 // container only when one is there: a Workspace with no such Effect gets no Sandbox Effector and no Secret.
 // For each push it matches the slot's url to a `git.credentials` entry and names that entry's push
-// Secret on the Sandbox CR (git-push.ts, ADR-0051); the operator projects it at `@git/<name>/` in the
+// Secret in the Sandbox's pod template (git-push.ts, ADR-0051), projected at `@git/<name>/` in the
 // same mount — a directory no secret's file can take, since `@` is no character of a secret's name
 // (SECRET_NAME). The per-pod key is derived from the Sandbox's name at provision (`effectorKey`),
 // as the Sandbox token is, and written into a Secret the Sandbox CR owns.
@@ -52,8 +52,8 @@ export type SandboxEffectorManifest = {
 
 const secretKey = (name: string): string => `secret.${name}`;
 /**
- * Where the push credentials sit in `/run/jr2/secrets`, which the operator projects from each
- * entry Secret the Sandbox CR names: a secret's file is its name, and a name holds only
+ * Where the push credentials sit in `/run/jr2/secrets`, projected from each entry Secret that the
+ * Sandbox's pod template names: a secret's file is its name, and a name holds only
  * `[A-Za-z0-9._-]`, so no secret — one named `git` included — takes this directory.
  */
 export const SANDBOX_EFFECTOR_GIT_DIR = "@git";

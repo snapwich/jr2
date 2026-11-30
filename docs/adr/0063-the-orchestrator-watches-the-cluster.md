@@ -37,8 +37,8 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   about 75 MiB and 3% CPU for the watcher. agent-sandbox's status has the scheduler's condition and its own `Ready`, and
   no pod UID, no restart count and no last end, so the Orchestrator reads each other fact from the Pod. Each fact and
   where it comes from:
-  - **Scheduled**, with the scheduler's words for a Pending pod (Placing): the CR's `PodScheduled` condition, which
-    agent-sandbox copies from the pod verbatim.
+  - **Scheduled**, with the scheduler's words for a Pending pod (Placing): the pod's `PodScheduled` condition, which
+    agent-sandbox also copies onto the CR verbatim.
   - **A quota's refusal** of the pod create: only the CR's `Ready=False` condition, reason `ReconcilerError`, whose
     message holds the API server's words (`exceeded quota: …`), because no pod exists
     ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). A refusal by the created-once policy shows on the same

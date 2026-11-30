@@ -2,7 +2,7 @@
 // attachment and no Custodian container, writes the Sandbox's Fence objects once, waits until the
 // Custodian says the rules are live, and answers the slot's address; the attach and the Sandbox
 // Effector go through the Custodian pod on the pod's node; a deleted Sandbox's slot waits before it
-// is given again. Against the fake API server (_fake-kube.ts), the operator and the Custodian
+// is given again. Against the fake API server (_fake-kube.ts), agent-sandbox and the Custodian
 // played by the test. Socket-free (ADR-0010).
 
 import { after, test } from "node:test";
@@ -26,6 +26,7 @@ import { kubeSandbox, sandboxSidecars, type FenceWiring } from "../src/sandbox-k
 import { watchSandboxes } from "../src/sandbox-watch.ts";
 import type { AttachRequest } from "../src/wire.ts";
 import { fakeKube } from "./_fake-kube.ts";
+import { playSandbox } from "./_sandbox-play.ts";
 
 const stops: Array<() => void> = [];
 after(() => stops.forEach((stop) => stop()));
@@ -88,9 +89,8 @@ function cluster(c: CustodianClient, fenceOpts: Partial<FenceWiring> = {}) {
     if (plural !== "sandboxes" || call.contentType !== "application/apply-patch+yaml") return;
     const name = obj.metadata.name;
     setTimeout(() => {
-      api.setStatus("sandboxes", name, {
+      playSandbox(api, name, {
         phase: "Ready",
-        endpoint: `http://${name}.default.svc:8080`,
         node: "w1",
         conditions: [{ type: "Scheduled", status: "True" }],
       });
@@ -157,17 +157,25 @@ test("a provision on the Fence: slot, CR on the slot's attachment, objects once,
   assert.deepEqual(c.live, [3]);
 
   const cr = applies(k.api, "sandboxes/ws-a")[0]!.body;
-  assert.deepEqual(cr.spec.network, { attachment: "jr2-fence-3", nameserver: "198.19.0.1" });
+  const pod = cr.spec.podTemplate;
+  assert.equal(pod.metadata.annotations["v1.multus-cni.io/default-network"], "default/jr2-fence-3");
+  assert.deepEqual(pod.spec.dnsConfig.nameservers, ["198.19.0.1"]);
   // No Custodian container, and no proxy variable: the Custodian is outside the pod.
-  assert.deepEqual(cr.spec.sidecars, []);
-  const env = cr.spec.env.map((e: { name: string }) => e.name);
+  assert.deepEqual(
+    pod.spec.containers.map((c: { name: string }) => c.name),
+    ["harness"],
+  );
+  const env = pod.spec.containers[0].env.map((e: { name: string }) => e.name);
   assert.ok(env.includes("JR2_CUSTODIAN_URL"));
   assert.ok(!env.some((n: string) => /proxy/i.test(n)), "no proxy variable");
   assert.ok(!env.includes("JR2_CUSTODIAN_SOCKET"));
 
   // The Fence objects, owned by the CR, and the CR marked; no token Secret, no Custodian
   // ConfigMap, no Effector Service of the in-pod Custodian.
-  const order = k.api.writes.map((w) => `${w.method} ${w.target}`);
+  // The watch's record of the pod's UID (ADR-0021) is a write of its own, after these.
+  const order = k.api.writes
+    .filter((w) => w.body?.metadata?.annotations?.["jr2.dev/pod-uid"] === undefined)
+    .map((w) => `${w.method} ${w.target}`);
   assert.deepEqual(order, [
     "PATCH sandboxes/ws-a",
     "PATCH secrets/jr2-custodian-slot-3",
@@ -253,7 +261,10 @@ test("delete a Sandbox and provision at once: the new one gets another slot, and
   await k.port.destroy("ws-g");
   const { endpoint } = await k.provision("ws-h");
   assert.equal(endpoint, "http://198.19.1.6:8080", "slot 4, not the slot 3 of a Sandbox that just went");
-  assert.equal(applies(k.api, "sandboxes/ws-h")[0]!.body.spec.network.attachment, "jr2-fence-4");
+  assert.equal(
+    applies(k.api, "sandboxes/ws-h")[0]!.body.spec.podTemplate.metadata.annotations["v1.multus-cni.io/default-network"],
+    "default/jr2-fence-4",
+  );
 });
 
 test("the Sandbox's slot Secret and objects are not written for a Sandbox refused before a slot", async () => {
@@ -380,7 +391,13 @@ test("a push over https on the Fence: the slot binds the entry's token toward th
     gitPushStandIn(Buffer.from("k"), secret),
     "the entry's Stand-in, which its push Secret holds as `password`",
   );
-  // The operator projects the entry's Secret into the Effector; the CR names it.
+  // The entry's Secret is projected into the Sandbox Effector alone, under `@git/<name>/`.
   const cr = applies(k.api, "sandboxes/ws-push")[0]!.body;
-  assert.deepEqual(cr.spec.gitCredentials, [{ name: secret }]);
+  const projected = cr.spec.podTemplate.spec.volumes.flatMap(
+    (v: { projected?: { sources: Array<{ secret?: { name: string; items: Array<{ path: string }> } }> } }) =>
+      v.projected?.sources ?? [],
+  );
+  const push = projected.find((src: { secret?: { name: string } }) => src.secret?.name === secret);
+  assert.ok(push, "the push Secret is a source of the Effector's secrets");
+  assert.ok(push.secret.items.every((i: { path: string }) => i.path.startsWith(`@git/${secret}/`)));
 });

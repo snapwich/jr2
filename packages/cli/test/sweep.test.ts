@@ -72,7 +72,22 @@ function mkKube(listing: Listing): KubeAdmin & { queries: string[] } {
           data: { "images.json": typeof map === "string" ? map : JSON.stringify(map) },
         })) as T[];
       }
-      if (which === "sandboxes") return (listing.sandboxes ?? []) as T[];
+      // Each listed Sandbox as agent-sandbox's CR: its pod in the template, the Sandbox Image as the
+      // Harness container, the rest beside it.
+      if (which === "sandboxes") {
+        return (listing.sandboxes ?? []).map(({ metadata, spec }) => ({
+          metadata,
+          spec: {
+            podTemplate: {
+              spec: {
+                containers: [{ name: "harness", image: spec?.image }, ...(spec?.sidecars ?? [])],
+                initContainers: spec?.initContainers ?? [],
+                volumes: spec?.volumes ?? [],
+              },
+            },
+          },
+        })) as T[];
+      }
       if (o.kind === "pod") return (listing.pods ?? []) as T[];
       return [];
     },
@@ -126,7 +141,7 @@ test("the keep set is the union of the three roots, across every instance on the
   assert.deepEqual(kube.queries, [
     "namespace -l jr2.dev/instance",
     "configmap -A",
-    "sandboxes.core.jr2.dev -A",
+    "sandboxes.agents.x-k8s.io -A",
     "pod -A",
   ]);
 });

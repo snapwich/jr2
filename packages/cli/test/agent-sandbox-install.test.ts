@@ -116,11 +116,18 @@ test("the question lists what it installs, and a converge that finds each part a
   assert.match(first.join("\n"), /jr2-sandbox-created-once and jr2-repo-gate/);
   assert.match(
     first.join("\n"),
-    /keeps the CRD sandboxes\.agents\.x-k8s\.io while the cluster has a Sandbox of another owner/,
+    /keeps the CRD sandboxes\.agents\.x-k8s\.io and the controller while the cluster has a Sandbox of another owner/,
   );
+  assert.match(first[0]!, /this converge installs the lifecycle controller of each Sandbox/);
   const beside = describeAgentSandbox({ install: "foreign", pinned: m.version, policies: "install" })!;
   assert.doesNotMatch(beside.join("\n"), /agent-sandbox-system/);
   assert.match(beside.join("\n"), /never changes the cluster's agent-sandbox/);
+  // Beside another owner's agent-sandbox, or with jr2's current and a policy missing, the header says what the
+  // converge installs: the policies, not agent-sandbox.
+  assert.match(beside[0]!, /installs jr2's admission policies beside the cluster's agent-sandbox/);
+  const policyOnly = describeAgentSandbox({ install: "current", pinned: m.version, policies: "install" })!;
+  assert.match(policyOnly[0]!, /installs jr2's admission policies beside the cluster's agent-sandbox/);
+  assert.doesNotMatch(policyOnly.join("\n"), /the namespace agent-sandbox-system/);
   assert.equal(describeAgentSandbox({ install: "current", pinned: m.version, policies: "present" }), undefined);
   assert.equal(describeAgentSandbox({ install: "upgrade", pinned: m.version, policies: "present" }), undefined);
 });

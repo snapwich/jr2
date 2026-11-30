@@ -3611,7 +3611,7 @@ export class RunHost {
    * Delete the Sandboxes of a run that is over and stopped: a cancelled one (ADR-0025) and a failed
    * one (ADR-0073). After the stop, so no lease renews what was deleted. The delete is idempotent:
    * for a failed run, the Workspace a Failure went through deleted its own already, so this is a
-   * backstop for the others. A delete that fails is the idle GC's, as in `teardown` (ADR-0012
+   * backstop for the others. A delete that fails is agent-sandbox's at the shutdown time, as in `teardown` (ADR-0012
    * backstop): the run has already ended. `why` names that end in the log line of a delete that
    * fails.
    */
@@ -3668,7 +3668,7 @@ export class RunHost {
    * the name after it was sent is in `placing`, waiting for it, so it holds the name and must not
    * stop the delete. Each delete is in `deletes` until it is done, and a Workspace that places the
    * name waits for it (`sandboxDeleting`). One of the same name that is not done goes first. A
-   * delete that fails is the idle GC's. The promise never rejects.
+   * delete that fails is agent-sandbox's at the shutdown time. The promise never rejects.
    */
   private deleteStopped(
     runId: string,

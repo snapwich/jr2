@@ -510,16 +510,23 @@ export function instanceObjects(opts: {
     },
     { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(ORCHESTRATOR_SA) },
     {
-      // The orchestrator drives Sandbox CRs in its own namespace
-      // (ADR-0012/0013), watches them (ADR-0063), and creates the Repo CRs the cache agent
-      // reconciles (ADR-0051). Nothing on Pods: it never reads one — the operator publishes the pod
-      // facts on the Sandbox's status — and the attach is the Harness's own `POST /attach`, so no
-      // `pods/exec` stream crosses the API server (ADR-0063).
+      // The orchestrator writes agent-sandbox's Sandbox CRs in its own namespace (ADR-0001,
+      // ADR-0012/0013) and records its verdict on them (ADR-0021), watches them, their pods and the
+      // Repos (ADR-0063), and creates the Repo CRs the cache agent reconciles (ADR-0051). Pods: read
+      // only, and none of `pods/status`, `pods/log` and `pods/exec` — the attach is the Harness's own
+      // `POST /attach`, so no exec stream crosses the API server (ADR-0063). RBAC cannot select by
+      // label, so the read covers each pod of the namespace; a pod's spec holds no secret.
       apiVersion: "rbac.authorization.k8s.io/v1",
       kind: "Role",
       metadata: meta(ORCHESTRATOR_SA),
       rules: [
-        { apiGroups: ["core.jr2.dev"], resources: ["sandboxes", "repos"], verbs: ["*"] },
+        {
+          apiGroups: ["agents.x-k8s.io"],
+          resources: ["sandboxes"],
+          verbs: ["create", "get", "list", "watch", "patch", "delete"],
+        },
+        { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] },
+        { apiGroups: ["core.jr2.dev"], resources: ["repos"], verbs: ["*"] },
         // Secrets: create and patch, nothing else (ADR-0068). The Orchestrator server-side
         // applies its own per-Sandbox `<sandbox>-effector`, slot Secret and `<sandbox>-standins`
         // (ADR-0084), each owned by the CR,
@@ -533,7 +540,7 @@ export function instanceObjects(opts: {
         { apiGroups: [""], resources: ["configmaps"], verbs: ["create", "patch"] },
         // The Custodian's pods and their nodes (ADR-0084): the EndpointSlices of its headless
         // Service, so that the Orchestrator dials a Harness pod through the Custodian pod on that
-        // pod's node. Still no read of a Pod.
+        // pod's node.
         { apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["list", "watch"] },
       ],
     },

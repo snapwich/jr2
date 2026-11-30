@@ -253,7 +253,7 @@ export async function workspace(
     if (values.user === true) {
       const listed = await kube.list(where);
       const cr = listed.items.find((c) => c.metadata.name === row.name);
-      if (!cr?.spec?.sidecars?.some((s) => s.name === "user")) {
+      if (!cr?.spec?.podTemplate?.spec?.containers?.some((s) => s.name === "user")) {
         activity(io, `Workspace ${row.handle} has no User Container: its workspace() names no \`user\` image`);
         return 1;
       }

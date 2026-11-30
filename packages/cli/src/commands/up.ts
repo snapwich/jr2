@@ -215,6 +215,7 @@ import { checkFenceApi, FOREIGN_MULTUS_NOTE, fenceRefusal, probeFenceNodes } fro
 import { applyFenceGuard } from "../fence-guard.ts";
 import {
   agentSandboxManifest,
+  agentSandboxQuestion,
   describeAgentSandbox,
   installAgentSandbox,
   planAgentSandbox,
@@ -504,7 +505,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...(fenceList !== undefined ? [fenceAsk] : []),
       ...(kataList !== undefined ? ["install Kata on each Sandbox node with KVM in the list above"] : []),
       ...(viewList !== undefined && ns && owner ? ["add the privileged init container of the Repo cache above"] : []),
-      ...(sandboxList !== undefined ? ["install agent-sandbox and its admission policies in the list above"] : []),
+      ...(sandboxList !== undefined && sandboxPlan !== undefined ? [agentSandboxQuestion(sandboxPlan)] : []),
     ].join("; ");
     const question =
       !ns || !owner
@@ -1396,6 +1397,11 @@ export async function up(args: string[], io: Io): Promise<number> {
       );
     }
     await checkRepoGate(kube, { namespace, pod: custodianPod.metadata.name, ...ctx });
+    activity(
+      io,
+      "agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition " +
+        "was denied (ADR-0051)",
+    );
   }
 
   // --- apply + rollout ---------------------------------------------------------------------------
@@ -2272,7 +2278,7 @@ async function harnessPodsLeft(
 ): Promise<string | undefined> {
   let sandboxes = 0;
   try {
-    sandboxes = (await kube.listJson({ kind: "sandboxes.core.jr2.dev", namespace, ...ctx })).length;
+    sandboxes = (await kube.listJson({ kind: "sandboxes.agents.x-k8s.io", namespace, ...ctx })).length;
   } catch (err) {
     if (!/doesn't have a resource type/.test((err as Error).message)) throw err;
   }
@@ -2323,15 +2329,20 @@ async function reportOlderWorkspaces(
 ): Promise<void> {
   const current = new Set([converged.harness, ...Object.values(converged.sandbox)]);
   try {
-    const sandboxes = await kube.listJson<{ metadata: { name: string }; spec?: { image?: string } }>({
-      kind: "sandboxes.core.jr2.dev",
+    const sandboxes = await kube.listJson<{
+      metadata: { name: string };
+      spec?: { podTemplate?: { spec?: { containers?: Array<{ name: string; image?: string }> } } };
+    }>({
+      kind: "sandboxes.agents.x-k8s.io",
       namespace,
       ...ctx,
     });
-    const older = sandboxes.filter((s) => s.spec?.image && !current.has(s.spec.image));
+    const imageOf = (s: (typeof sandboxes)[number]) =>
+      s.spec?.podTemplate?.spec?.containers?.find((c) => c.name === "harness")?.image;
+    const older = sandboxes.filter((s) => imageOf(s) && !current.has(imageOf(s)!));
     if (older.length === 0) return;
     const byImage = new Map<string, number>();
-    for (const s of older) byImage.set(s.spec!.image!, (byImage.get(s.spec!.image!) ?? 0) + 1);
+    for (const s of older) byImage.set(imageOf(s)!, (byImage.get(imageOf(s)!) ?? 0) + 1);
     for (const [image, count] of byImage) {
       activity(io, `${count} running workspace(s) keep \`${image}\` — delete those runs to re-image them`);
     }

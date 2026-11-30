@@ -12,6 +12,7 @@
 // explicitly: a claim has many runs in flight, and `world.runId` names one.
 
 import { After, Given, Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -103,8 +104,6 @@ type Status = {
   output?: unknown;
 };
 
-type SandboxCR = { metadata: { name: string }; status?: { phase?: string } };
-
 /** `timeout` (ms) kills the kubectl process when it has not ended, so a hung call fails the step
  * instead of holding it. Absent, the call may take as long as it takes. */
 async function kubectl(world: E2EWorld, args: string[], timeout?: number): Promise<string> {
@@ -176,14 +175,14 @@ const settled = (s: Status): boolean => isSettled(s.status);
 const parked = (s: Status): boolean => (s.gates?.length ?? 0) > 0;
 
 async function sandboxesFor(world: E2EWorld, runId: string): Promise<SandboxCR[]> {
-  const out = await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
+  const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
 }
 
 async function readySandbox(world: E2EWorld, runId: string, ms = 600_000): Promise<string | undefined> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    const ready = (await sandboxesFor(world, runId)).find((s) => s.status?.phase === "Ready");
+    const ready = (await sandboxesFor(world, runId)).find((s) => sandboxPhase(s) === "Ready");
     if (ready) return ready.metadata.name;
     await sleep(2000);
   }

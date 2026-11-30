@@ -13,8 +13,8 @@
 //     decoded. And it writes the manifest `git-push.json` in `jr2-held`: which entries
 //     it wrote and what each can spend, names only.
 //   - At provision the Orchestrator resolves each pushed slot's url against the fence and names the
-//     matched entry's Secret on the Sandbox CR (`gitCredentials`, the Repo CR's `secretRef` shape);
-//     the operator projects it into the Sandbox Effector at `@git/<its name>/`. Static, per-run and
+//     matched entry's Secret in the Sandbox's pod template, projected into the Sandbox Effector
+//     alone at `@git/<its name>/`. Static, per-run and
 //     `customize()`-bound urls take this one path, and the Orchestrator reads no value.
 //
 // The refusal is one function for both sides: `jr2 up` for a static Binding, from the entry as

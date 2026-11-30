@@ -1,6 +1,6 @@
 // jr2's admission policies beside agent-sandbox (ADR-0019, ADR-0021, ADR-0051): their shape, and the proof of
 // jr2-repo-gate that `jr2 up` makes before the cache agent's Role gets its right on pods/status. What the API server
-// does with them is the @kind tier's (features/kind-agent-sandbox.feature).
+// does with them is the @kind tier's (features/kind.feature).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -65,8 +65,9 @@ test("jr2-repo-gate judges the cache agent's and the proof's writes through pods
     assert.ok(!users.test(other), other);
   }
   const vars = Object.fromEntries(p.spec.variables.map((v: Obj) => [v.name, v.expression]));
-  // A Sandbox pod of agent-sandbox, and of jr2's own controller while it still makes them.
-  assert.match(vars.sandbox, /agents\.x-k8s\.io\/.*core\.jr2\.dev\//);
+  // A Sandbox pod: one whose controller owner is an agent-sandbox Sandbox.
+  assert.match(vars.sandbox, /agents\.x-k8s\.io\//);
+  assert.doesNotMatch(vars.sandbox, /core\.jr2\.dev/, "a Sandbox pod is agent-sandbox's");
   // Everything but metadata.managedFields and the condition jr2.dev/repos is compared, in both directions.
   assert.match(vars.metadata, /k == 'managedFields'/);
   assert.match(vars.status, /k == 'conditions'/);

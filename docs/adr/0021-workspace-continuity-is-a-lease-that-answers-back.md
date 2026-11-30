@@ -40,7 +40,11 @@ end. And a restarted Harness answered a `continue` with no memory of the convers
   the phase `Failed` or `Succeeded` are each `Lost` with the pod's reason and message. The Orchestrator writes the
   verdict on the CR (the annotation `jr2.dev/lost`, with the reason and the message), so `jr2 status` and the
   `jr2 workspace` verbs read it from the cluster with no Orchestrator. agent-sandbox's own conditions on the CR
-  (`Finished`, `PodTerminating`) are not the verdict.
+  (`Finished`, `PodTerminating`) are not the verdict. The Pod watch selects by a label, and a pod whose label changed
+  leaves it with a DELETED event as a deleted pod does, so before the Orchestrator writes `PodDeleted` for a pod that
+  left its watch, it reads the pod by name. Only a live Orchestrator writes the record and the verdict: a pod lost while
+  no Orchestrator runs gets its verdict from the first list after the Orchestrator starts, and the admission policy
+  (below) refuses a second pod in the meantime.
 - **An admission policy refuses the second pod.** agent-sandbox makes a pod again under the same name when the pod is
   gone: 0.05–0.6 s after a forced delete, and 2.8 s after a graceful one (measured 2026-11-29). jr2's
   ValidatingAdmissionPolicy `jr2-sandbox-created-once`, bound to each namespace with the label `jr2.dev/instance`,

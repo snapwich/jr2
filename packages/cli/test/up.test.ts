@@ -73,7 +73,7 @@ import type { KubeAdmin, KubeObject, PodEnd } from "../src/kube.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { Io } from "../src/output.ts";
 import { MULTUS_VERSION } from "../src/fence-install.ts";
-import { agentSandboxManifest } from "../src/agent-sandbox-install.ts";
+import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
 import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
 
 /** The version of the shipped kata-deploy manifest: the fake cluster's Kata is jr2's, of this version. */
@@ -470,6 +470,13 @@ class FakeCluster implements KubeAdmin {
   }): Promise<T[]> {
     if (opts.kind.startsWith("sandboxes")) {
       if (this.sandboxListFails) throw new Error("the server doesn't have a resource type sandboxes");
+      // agent-sandbox's CR carries the Sandbox Image as the Harness container of its pod template.
+      if (opts.kind === "sandboxes.agents.x-k8s.io") {
+        return this.sandboxes.map(({ metadata, spec }) => ({
+          metadata,
+          spec: { podTemplate: { spec: { containers: [{ name: "harness", image: spec?.image }] } } },
+        })) as T[];
+      }
       return this.sandboxes as T[];
     }
     if (opts.selector?.startsWith("jr2.dev/provider-preflight")) {
@@ -2775,10 +2782,20 @@ test("the Orchestrator's Role reaches the Repo resources it creates", async () =
     crds.resources.includes("repos"),
     `the Orchestrator creates, labels, and lists Repos (got: ${crds.resources})`,
   );
-  // …and nothing on Pods (ADR-0063): it never reads one — the operator publishes the pod facts on
-  // the Sandbox — and the attach is the Harness's own route, so `pods/exec` is not the Orchestrator's.
+  // …and on Pods a read alone (ADR-0063): the Pod watch reads them, and the attach is the Harness's own
+  // route, so `pods/exec` is not the Orchestrator's, nor `pods/status` or `pods/log`.
   const podRules = role.rules.filter((r: { resources: string[] }) => r.resources.some((x) => x.startsWith("pods")));
-  assert.deepEqual(podRules, [], "no pods, pods/log, pods/exec or pods/portforward");
+  assert.deepEqual(podRules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }]);
+  // agent-sandbox's Sandbox CRs, with no right to its status, and none on jr2's own Sandbox kind.
+  assert.deepEqual(
+    role.rules.find((r: { apiGroups: string[] }) => r.apiGroups.includes("agents.x-k8s.io")),
+    {
+      apiGroups: ["agents.x-k8s.io"],
+      resources: ["sandboxes"],
+      verbs: ["create", "get", "list", "watch", "patch", "delete"],
+    },
+  );
+  assert.deepEqual(crds.resources, ["repos"]);
 });
 
 /** The agent-sandbox install, as applied: its List of objects. */
@@ -2845,6 +2862,22 @@ test("a first converge with a Workspace installs agent-sandbox and its two polic
     `policies, then the proof, then the right: ${[policyApply, proofObjects, instanceList]}`,
   );
   assert.ok(w.kube.deleted.includes("(manifest)"), "the proof's ServiceAccount and its Role go");
+  // The proof passed, in one line, as each layer is narrated (ADR-0019).
+  assert.match(said, /agent-sandbox: jr2-repo-gate is in force: a server-side dry run .* was denied/);
+});
+
+test("the question names the install of agent-sandbox only when the converge installs it", () => {
+  const pinned = AGENT_SANDBOX_VERSION;
+  assert.equal(
+    agentSandboxQuestion({ install: "install", pinned, policies: "install" }),
+    "install agent-sandbox and its admission policies in the list above",
+  );
+  // Beside another owner's agent-sandbox, and with jr2's current install and a policy missing: the policies only.
+  for (const install of ["foreign", "current"] as const) {
+    const q = agentSandboxQuestion({ install, pinned, policies: "install" });
+    assert.equal(q, "install jr2's admission policies of agent-sandbox in the list above");
+    assert.doesNotMatch(q, /install agent-sandbox/);
+  }
 });
 
 test("a converge that finds agent-sandbox and its policies asks nothing of them, and applies the policies again", async () => {
@@ -7706,7 +7739,9 @@ test("an Instance with a Harness pod claims a VLAN range and converges the Custo
       (r: any) => r.apiGroups.includes("discovery.k8s.io") && r.resources.includes("endpointslices"),
     ),
   );
-  assert.ok(!orchestratorRole.rules.some((r: any) => r.resources.some((x: string) => x.startsWith("pods"))));
+  assert.ok(
+    !orchestratorRole.rules.some((r: any) => r.resources.some((x: string) => /^pods\/(exec|portforward)$/.test(x))),
+  );
 
   // A converge again keeps its range and claims no other.
   const again = mkWorld(root);

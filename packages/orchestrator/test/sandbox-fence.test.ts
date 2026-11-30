@@ -71,7 +71,7 @@ test("the slot Secret: its name, its labels, the CR as its owner, and a key for 
     labels: { "jr2.dev/sandbox": "ws-3", "jr2.dev/fence-slot": "7" },
     ownerReferences: [
       {
-        apiVersion: "core.jr2.dev/v1alpha1",
+        apiVersion: "agents.x-k8s.io/v1beta1",
         kind: "Sandbox",
         name: "ws-3",
         uid: UID,
@@ -267,7 +267,7 @@ test("the Fence composition: the slot's attachment and nameserver, the Custodian
   assert.equal(moved.network.nameserver, "10.77.0.1");
 });
 
-test("a Sandbox CR on the Fence: spec.network, no Custodian container, and the Sandbox Effector with exec probes", () => {
+test("a Sandbox CR on the Fence: the attachment and the nameserver, no Custodian container, and the Sandbox Effector with exec probes", () => {
   const fence = fenceComposition(SANDBOX_MANIFEST, { sandbox: "ws-3", slot: 7, ranges: RANGES });
   const effector = sandboxEffectorContainer({
     image: "img",
@@ -291,16 +291,23 @@ test("a Sandbox CR on the Fence: spec.network, no Custodian container, and the S
     harnessImage: "harness:1",
     gitCredentials: [],
     priorityClassName: "jr2-sandbox",
-    idleTimeout: "30m",
+    shutdownTime: "2026-11-29T12:30:00Z",
   });
-  assert.deepEqual(cr.spec.network, { attachment: "jr2-fence-7", nameserver: "198.19.0.1" });
+  const template = cr.spec.podTemplate;
+  assert.equal(
+    (template.metadata.annotations as Record<string, string>)["v1.multus-cni.io/default-network"],
+    "jr2-test/jr2-fence-7",
+  );
+  assert.equal(template.spec.dnsPolicy, "None");
+  assert.deepEqual(template.spec.dnsConfig.nameservers, ["198.19.0.1"]);
+  const containers = template.spec.containers as Array<{ name: string; volumeMounts?: Array<{ mountPath: string }> }>;
   assert.deepEqual(
-    cr.spec.sidecars.map((c) => c.name),
-    ["effector"],
+    containers.map((c) => c.name),
+    ["harness", "effector"],
     "no Custodian container in the pod",
   );
   assert.ok(!JSON.stringify(cr).includes("custodian-values"));
-  assert.ok(cr.spec.volumeMounts.some((m) => m.mountPath === "/etc/jr2/ca"));
+  assert.ok(containers[0]!.volumeMounts!.some((m) => m.mountPath === "/etc/jr2/ca"));
   const command = ["/opt/jr2/bin/effector", "healthcheck", "http://127.0.0.1:8082/healthz"];
   assert.deepEqual((effector as Record<string, unknown>).startupProbe, {
     exec: { command },

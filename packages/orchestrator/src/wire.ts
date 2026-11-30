@@ -321,7 +321,7 @@ export type AttachSlot = { slot: string; url: string; identity: string; key: str
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness is the operator's verdict on the Sandbox, which the Orchestrator
+ * `default/` holds. Freshness is the cache agent's verdict on the pod, which the Orchestrator
  * reads itself — never the Harness's to report. */
 export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
 

@@ -6,6 +6,10 @@ controller-runtime). See [ADR-0001](../docs/adr/0001-operator-owned-generic-sand
 [ADR-0051](../docs/adr/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md).
 
 - **Group/Version:** `core.jr2.dev/v1alpha1`; **Kinds:** `Sandbox`, `Repo`
+
+No part of jr2 writes a `core.jr2.dev` Sandbox: each Sandbox of jr2 is agent-sandbox's `Sandbox`, whose pod template the
+Orchestrator composes, and the Orchestrator judges the pod itself (ADR-0001, ADR-0063). This module's Sandbox kind and
+its reconciler are not used, and the sections on them below describe code that no Sandbox runs through.
 - **Module:** `github.com/snapwich/jr2/operator`
 
 ## Two CRDs (ADR-0051)
@@ -39,8 +43,13 @@ for once per spec generation (the sync signal `jr2 status` shows before any run)
 on `spec.refreshInterval`, pins gc on every cache it clones or adopts (ADR-0004), and evicts a cache once its Repo is
 gone and no pod on the node mounts it — a pod, not a Sandbox resource, because the resource is gone before its pod
 finishes terminating. Credentials come from `spec.secretRef` alone: an https token rides a credential
-helper in the environment, a deploy key is written to `$HOME/.ssh/<key>`. It writes one thing on the API — its own
-entry in `status.nodes` — under an optimistic lock. To run one by hand against the current kubecontext:
+helper in the environment, a deploy key is written to `$HOME/.ssh/<key>`. It writes two things on the API: its own
+entry in `status.nodes` of each Repo, under an optimistic lock; and the condition `jr2.dev/repos` of each pod on its
+node that declares the Repo readiness gate (`internal/repocache/gate.go`), by a strategic merge patch of that one
+condition through `pods/status`. It judges the gate from the pod's creation: each Repo the pod mounts present on the node
+and fetched since then (`Fetched`), or present and stale (`FetchFailed`, still True), or held (`RepoMissing`,
+`RepoPending`, `RepoCloneFailed`). It sets the condition True once and never sets it back. jr2's admission policy
+`jr2-repo-gate` refuses each other write of its ServiceAccount through `pods/status` (ADR-0051). To run one by hand against the current kubecontext:
 
 ```sh
 # from operator/

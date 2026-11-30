@@ -37,8 +37,7 @@ const POLL_MS = 1_000;
 type Json = Record<string, unknown>;
 type Ctx = { context?: string };
 
-/** The pods' controller owner, as both policies read it. While the operator still makes Sandbox pods, a Sandbox of
- * core.jr2.dev is a Sandbox owner too for jr2-repo-gate. */
+/** The pods' controller owner, as both policies read it: a Sandbox of agent-sandbox. */
 const SANDBOX_OWNER = (groups: readonly string[]): string =>
   "r, r.?controller.orValue(false) && r.kind == 'Sandbox' && " +
   `(${groups.map((g) => `r.apiVersion.startsWith('${g}/')`).join(" || ")})`;
@@ -58,7 +57,7 @@ export const REPO_GATE_USERS = `^system:serviceaccount:[^:]+:(${REPO_CACHE}|${RE
  * `metadata.managedFields` left out (the API server writes the writer's entry there before admission), and with the
  * condition `jr2.dev/repos` left out of `status.conditions`. The other conditions keep their order. */
 export const REPO_GATE_CEL = {
-  sandbox: `oldObject.metadata.?ownerReferences.orValue([]).exists(${SANDBOX_OWNER(["agents.x-k8s.io", "core.jr2.dev"])})`,
+  sandbox: `oldObject.metadata.?ownerReferences.orValue([]).exists(${SANDBOX_OWNER(["agents.x-k8s.io"])})`,
   // Each top-level field but metadata and status, in each direction.
   pod:
     "[dyn(object), dyn(oldObject)].all(o, o.all(k, k == 'metadata' || k == 'status' || " +

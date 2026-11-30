@@ -3,6 +3,7 @@
 // steps run the real `jr2` binary in the scenario's namespace and read the CRs with kubectl.
 
 import { After, Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -25,7 +26,7 @@ async function sandboxCr(
   world: E2EWorld,
 ): Promise<{ metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string> } }> {
   const name = (await waitForReadySandbox(world)).metadata.name;
-  return JSON.parse(await kubectl(world, ["get", "sandboxes.core.jr2.dev", name, "-o", "json"])) as {
+  return JSON.parse(await kubectl(world, ["get", SANDBOX_KIND, name, "-o", "json"])) as {
     metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string> };
   };
 }
@@ -53,7 +54,7 @@ Then(
     // The label is for a selector: kubectl finds the Sandbox by it.
     const found = await kubectl(this, [
       "get",
-      "sandboxes.core.jr2.dev",
+      SANDBOX_KIND,
       "-l",
       `${LABEL_SANDBOX_WORKSPACE}=${label},jr2.dev/run=${this.runId}`,
       "-o",

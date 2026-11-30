@@ -13,14 +13,16 @@
 // Whether a run holds a Sandbox is the hold mark that the Lease writes on the CR (ADR-0021):
 // `held` from its first write, `released` when it stops for the body's final state, a fault, a
 // cancel or a parent that leaves the Workspace's state. A park and a process shutdown write nothing, so the CR of a run that an Orchestrator crash
-// left stays `held`. A keepalive older than the CR's idle timeout is a Sandbox that no Lease renews
-// (the operator reaps it). Its age is read on the API server's clock, never the local one.
+// left stays `held`. A CR whose `shutdownTime` has passed is a Sandbox that no Lease renews
+// (agent-sandbox deletes it, ADR-0001); that is read on the API server's clock, never the local one.
+// The phase is the one the Orchestrator judged and wrote on the CR when it is `Lost`
+// (`jr2.dev/lost`, ADR-0021), and otherwise agent-sandbox's own `Ready` on the CR.
 
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import {
   ANNOTATION_HOLD,
-  ANNOTATION_KEEPALIVE,
+  ANNOTATION_LOST,
   ANNOTATION_WORKSPACE_PATH,
   HOLD_HELD,
   HOLD_RELEASED,
@@ -37,11 +39,13 @@ export type SandboxCR = {
     name: string;
     resourceVersion?: string;
     creationTimestamp?: string;
+    deletionTimestamp?: string;
     labels?: Record<string, string>;
     annotations?: Record<string, string>;
   };
-  spec?: { idleTimeout?: string; sidecars?: { name: string }[] };
-  status?: { phase?: string };
+  spec?: { shutdownTime?: string; podTemplate?: { spec?: { containers?: { name: string }[] } } };
+  /** agent-sandbox's own conditions: `Ready` is the pod's Ready with an address. */
+  status?: { conditions?: Array<{ type: string; status: string }> };
 };
 
 /** The cluster side of the verbs. Every method takes the deployment's namespace and context. */
@@ -116,30 +120,23 @@ export type WorkspaceRow = {
   hold: "held" | "released" | "idle" | "unknown";
 };
 
-const DURATION_UNITS: Record<string, number> = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
-
-/** A duration of the CR's idle timeout in milliseconds, or undefined. The value is a Go duration
- * (metav1.Duration): one or more `<number><unit>`, with the units `h`, `m`, `s` and `ms` (`30m`,
- * `1h30m`, `1h0m0s`, `1.5h`). */
-export function idleTimeoutMs(text: string | undefined): number | undefined {
-  const value = text ?? "30m";
-  if (!/^(?:\d+(?:\.\d+)?(?:ms|h|m|s))+$/.test(value)) return undefined;
-  let ms = 0;
-  for (const m of value.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)/g)) ms += Number(m[1]) * DURATION_UNITS[m[2]!]!;
-  return ms;
+/** A CR's phase: `Lost` by the verdict on it (ADR-0021), `Terminating` while it is deleted, `Ready`
+ * by agent-sandbox's `Ready`, else `Pending`. */
+export function phaseOf(cr: SandboxCR): string {
+  if (cr.metadata.annotations?.[ANNOTATION_LOST] !== undefined) return "Lost";
+  if (cr.metadata.deletionTimestamp) return "Terminating";
+  return cr.status?.conditions?.some((c) => c.type === "Ready" && c.status === "True") ? "Ready" : "Pending";
 }
 
-/** One CR as its row. `serverNow` is the API server's clock; without it no keepalive is read. */
+/** One CR as its row. `serverNow` is the API server's clock; without it no shutdown time is read. */
 export function rowOf(cr: SandboxCR, serverNow: number | undefined): WorkspaceRow {
   const labels = cr.metadata.labels ?? {};
   const notes = cr.metadata.annotations ?? {};
   const runId = labels[LABEL_SANDBOX_RUN] ?? "";
   const path = notes[ANNOTATION_WORKSPACE_PATH] ?? "";
   const mark = notes[ANNOTATION_HOLD];
-  const keepalive = Date.parse(notes[ANNOTATION_KEEPALIVE] ?? "");
-  const idle = idleTimeoutMs(cr.spec?.idleTimeout);
-  const lapsed =
-    serverNow !== undefined && idle !== undefined && Number.isFinite(keepalive) && serverNow - keepalive > idle;
+  const shutdown = Date.parse(cr.spec?.shutdownTime ?? "");
+  const lapsed = serverNow !== undefined && Number.isFinite(shutdown) && serverNow >= shutdown;
   const hold: WorkspaceRow["hold"] =
     mark === HOLD_RELEASED ? "released" : lapsed ? "idle" : mark === HOLD_HELD ? "held" : "unknown";
   return {
@@ -149,7 +146,7 @@ export function rowOf(cr: SandboxCR, serverNow: number | undefined): WorkspaceRo
     runId,
     workflow: labels[LABEL_SANDBOX_WORKFLOW] ?? "",
     path,
-    phase: cr.status?.phase ?? "Pending",
+    phase: phaseOf(cr),
     ...(cr.metadata.creationTimestamp ? { created: cr.metadata.creationTimestamp } : {}),
     hold,
   };
@@ -185,9 +182,9 @@ export function age(created: string | undefined, now: number): string {
 }
 
 const ctxArgs = (context?: string): string[] => (context ? ["--context", context] : []);
-const SANDBOX_RESOURCE = "sandboxes.core.jr2.dev";
+const SANDBOX_RESOURCE = "sandboxes.agents.x-k8s.io";
 /** The Sandbox CRs' API path, for a delete with a precondition (`kubectl delete --raw`). */
-const SANDBOX_API = "/apis/core.jr2.dev/v1alpha1";
+const SANDBOX_API = "/apis/agents.x-k8s.io/v1beta1";
 /** The `Date` header in kubectl's `-v=8` trace: the API server's clock when it answered. */
 const DATE_HEADER = /Date: ([A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT)/;
 

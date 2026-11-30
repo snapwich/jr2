@@ -585,10 +585,10 @@ const TABLE = [
     args: [{ name: "ws", description: "the Workspace: <run-prefix>/<path>, or its Sandbox's name" }],
     flags: [NAMESPACE_FLAG, CONTEXT_FLAG],
     env: [],
-    summary: "remove a Sandbox that no run holds: released, or idle past its idle timeout",
+    summary: "remove a Sandbox that no run holds: released, or idle past the end its last Lease set",
     lines: [
       "refuses the Sandbox of a live run: cancel the run first; there is no --force",
-      "the keepalive's age is read on the API server's clock",
+      "the CR's `shutdownTime` is read on the API server's clock",
     ],
     output: ACTIVITY,
     adrs: ["0009", "0021"],

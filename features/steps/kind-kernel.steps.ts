@@ -5,6 +5,7 @@
 // regular containers on the node's kernel, and `jr2 up` warns at each converge.
 
 import { Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { kernelKillNotice } from "../lib/kernel-notice.ts";
 import { kubectl, sandboxPodOf, toolResultWith, waitForAttached } from "./kind.steps.ts";
@@ -272,12 +273,10 @@ async function harnessLives(world: E2EWorld, name: string): Promise<ContainerSta
   assert.equal(harness?.restartCount, 0, `the Harness container did not restart: ${JSON.stringify(harness)}`);
   assert.equal(harness?.lastState?.terminated, undefined, "the Harness container has no last end");
   const sb = JSON.parse(
-    await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]),
-  ) as {
-    items: Array<{ status?: { harness?: { lastTerminated?: unknown } } }>;
-  };
+    await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]),
+  ) as { items: SandboxCR[] };
   assert.equal(sb.items.length, 1, "the run has one Sandbox");
-  assert.equal(sb.items[0]!.status?.harness?.lastTerminated, undefined, "the Sandbox publishes no last end");
+  assert.equal(sandboxPhase(sb.items[0]!), "Ready", "the Sandbox is not Lost: its one pod is the same pod");
   return pod.status.containerStatuses ?? [];
 }
 

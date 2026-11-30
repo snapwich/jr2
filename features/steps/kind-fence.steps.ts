@@ -9,6 +9,7 @@
 // header of jr2's (plan section 7, item 11). Those claims are an open item for the user.
 
 import { Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -131,12 +132,10 @@ async function nodeAddress(world: E2EWorld, node: string): Promise<string> {
 /** The Ready Sandbox of a run, and its pod's address. */
 async function readySandboxOfRun(world: E2EWorld, runId: string): Promise<{ name: string; ip: string }> {
   for (let i = 0; i < 240; i++) {
-    const out = JSON.parse(
-      await kubectl(world, ["get", "sandboxes.core.jr2.dev", "-l", `jr2.dev/run=${runId}`, "-o", "json"]),
-    ) as {
-      items: Array<{ metadata: { name: string }; status?: { phase?: string } }>;
+    const out = JSON.parse(await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${runId}`, "-o", "json"])) as {
+      items: SandboxCR[];
     };
-    const ready = out.items.find((s) => s.status?.phase === "Ready");
+    const ready = out.items.find((s) => sandboxPhase(s) === "Ready");
     if (ready) {
       const ip = (await kubectl(world, ["get", "pod", ready.metadata.name, "-o", "jsonpath={.status.podIP}"])).trim();
       if (ip) return { name: ready.metadata.name, ip };

@@ -236,6 +236,17 @@ export const REPO_GATE_CONDITION = "jr2.dev/repos";
 /** The label on an agent-sandbox Sandbox's pod template after its first pod (ADR-0021): a later pod of that Sandbox
  * carries it, and jr2's admission policy `jr2-sandbox-created-once` refuses that pod. */
 export const LABEL_POD_CREATED = "jr2.dev/pod-created";
+/** jr2's record on a Sandbox CR (ADR-0021), written by the Orchestrator: the UID of the Sandbox's one
+ * pod, when it first sees the pod and before any attach; and the verdict once that pod is gone or
+ * ended, the JSON `{reason, message}`. `jr2 status` and the `jr2 workspace` verbs read both from the
+ * cluster with no Orchestrator. */
+export const ANNOTATION_POD_UID = "jr2.dev/pod-uid";
+export const ANNOTATION_LOST = "jr2.dev/lost";
+/** The label of each Sandbox pod, from the template (ADR-0001): the Sandbox's name. The Pod watch
+ * selects by it (ADR-0063). */
+export const LABEL_SANDBOX_NAME = "sandbox.jr2.dev/name";
+/** `app.kubernetes.io/managed-by` on each Sandbox pod: the Orchestrator composes it. */
+export const SANDBOX_POD_MANAGER = "jr2-orchestrator";
 
 /** Metadata the Orchestrator writes on a `Repo` resource (ADR-0051). `bound` is set when a
  * registered Machine binds the Repo, so `jr2 gc` never evicts it; the identity is what every
@@ -247,15 +258,13 @@ export const ANNOTATION_REPO_LAST_ATTACHED = "jr2.dev/last-attached";
 
 /** What a Workspace writes on its Sandbox CR (ADR-0012, ADR-0021). The labels carry its run, its
  * Workflow and a selector form of its path; the annotation carries the exact path, which the
- * `jr2 workspace` verbs compare a handle with (ADR-0009). The keepalive is the Lease's stamp, and
- * the hold mark says whether a run still holds the Sandbox: `held` from the Lease's first write,
+ * `jr2 workspace` verbs compare a handle with (ADR-0009). The hold mark says whether a run still holds the Sandbox: `held` from the Lease's first write,
  * `released` when the Lease stops for the body's final state, a fault, a cancel or a parent that
  * leaves the Workspace's state. */
 export const LABEL_SANDBOX_RUN = "jr2.dev/run";
 export const LABEL_SANDBOX_WORKFLOW = "jr2.dev/workflow";
 export const LABEL_SANDBOX_WORKSPACE = "jr2.dev/workspace";
 export const ANNOTATION_WORKSPACE_PATH = "jr2.dev/workspace-path";
-export const ANNOTATION_KEEPALIVE = "jr2.dev/keepalive";
 export const ANNOTATION_HOLD = "jr2.dev/hold";
 export const HOLD_HELD = "held";
 export const HOLD_RELEASED = "released";
@@ -273,16 +282,15 @@ export function workspaceLabel(path: string): string {
   return `${form.slice(0, 62 - hash.length).replace(/[^A-Za-z0-9]+$/, "")}-${hash}`;
 }
 
-/** The mark one ask leaves on a Sandbox CR, per Repo key (ADR-0053): a timestamp the Orchestrator
- * writes when something inside the pod asks for a fetch. The operator copies it onto the pod, and
- * the node's cache agent takes `asked` as the later of the pod's creation and this — so a fetch
- * that started before the ask does not satisfy it. The Lease's shape: an annotation, written by
- * the Orchestrator, read by the operator. */
+/** The mark one ask leaves on a Sandbox's pod template, per Repo key (ADR-0053): a timestamp the
+ * Orchestrator writes when something inside the pod asks for a fetch. agent-sandbox copies it onto
+ * the live pod, and the node's cache agent takes `asked` as the later of the pod's creation and
+ * this — so a fetch that started before the ask does not satisfy it. */
 export const askedAnnotation = (key: string): string => `jr2.dev/asked-${key}`;
 
-/** The mark an LFS ask leaves on a Sandbox CR, per Repo key (ADR-0053): the JSON
+/** The mark an LFS ask leaves on a Sandbox's pod template, per Repo key (ADR-0053): the JSON
  * `{at, base, objects: ["<oid> <size>", ...]}`, where `objects` is the union of the open asks and
- * `at` increases strictly for each Sandbox and key. The operator copies it onto the pod, and the
+ * `at` increases strictly for each Sandbox and key. agent-sandbox copies it onto the pod, and the
  * node's cache agent gets the objects it names. It is separate from {@link askedAnnotation}, so an
  * LFS ask causes no git fetch. */
 export const lfsAnnotation = (key: string): string => `jr2.dev/lfs-${key}`;
@@ -290,7 +298,7 @@ export const lfsAnnotation = (key: string): string => `jr2.dev/lfs-${key}`;
 /** The Binding's base of one Repo of a Sandbox, per Repo key (ADR-0051), written by the
  * Orchestrator when it makes the CR; absent for the Repo's default branch. An LFS ask names this
  * base, never one that the pod sends, so an Agent cannot choose the `.lfsconfig` that picks the LFS
- * server. Only the Orchestrator reads it; its prefix is not `lfs-`, so the operator copies nothing. */
+ * server. Only the Orchestrator reads it: it is on the CR, not on the pod template, so no pod has it. */
 export const baseAnnotation = (key: string): string => `jr2.dev/base-${key}`;
 
 /** The two PriorityClasses `jr2 up` creates, cluster-scoped, beside the CRDs (ADR-0060) — unless

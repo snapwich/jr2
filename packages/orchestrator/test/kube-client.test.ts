@@ -20,7 +20,7 @@ const clientOf = (api: ReturnType<typeof fakeKube>, extra: { maxWrites?: number 
   kubeClient({ baseUrl: BASE, fetch: api.fetch, token: async () => api.token, ...extra });
 
 const sandbox = (name: string, labels: Record<string, string> = { "jr2.dev/run": "r" }) => ({
-  apiVersion: "core.jr2.dev/v1alpha1",
+  apiVersion: "agents.x-k8s.io/v1beta1",
   kind: "Sandbox",
   metadata: { name, namespace: NS, labels },
 });
@@ -170,7 +170,7 @@ test("the first list is the reconcile: every waiting subscriber hears it, presen
   assert.deepEqual(late, ["present"]);
 });
 
-test("events reach the subscriber: MODIFIED, then DELETED as gone", async (t) => {
+test("events reach the subscriber, judged: MODIFIED, then DELETED as gone", async (t) => {
   const api = fakeKube();
   api.seed("sandboxes", sandbox("a"));
   const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
@@ -178,11 +178,11 @@ test("events reach the subscriber: MODIFIED, then DELETED as gone", async (t) =>
   await watch.synced();
   const heard: Array<string | undefined> = [];
   watch.subscribe("a", (o) => heard.push(o?.status?.phase ?? (o ? "none" : "gone")));
-  await waitFor(() => api.openWatches === 1);
-  api.setStatus("sandboxes", "a", { phase: "Ready" });
+  await waitFor(() => api.openWatches === 3);
+  api.lose("a", "PodDeleted", "pod a was deleted");
   api.remove("sandboxes", "a");
   await waitFor(() => heard.length === 3);
-  assert.deepEqual(heard, ["none", "Ready", "gone"]);
+  assert.deepEqual(heard, ["Pending", "Lost", "gone"]);
   assert.equal(watch.get("a"), undefined);
 });
 
@@ -191,8 +191,9 @@ test("a closed watch resumes from the LAST BOOKMARK's resourceVersion, not the l
   const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 1);
-  const first = api.watchCalls()[0]!;
+  await waitFor(() => api.openWatches === 3);
+  const sandboxWatches = () => api.watchCalls().filter((c) => c.target === "sandboxes");
+  const first = sandboxWatches()[0]!;
   assert.equal(first.query.allowWatchBookmarks, "true");
   assert.equal(first.query.timeoutSeconds, "240");
   assert.equal(first.query.labelSelector, "jr2.dev/run", "this Instance's Sandboxes only");
@@ -200,8 +201,8 @@ test("a closed watch resumes from the LAST BOOKMARK's resourceVersion, not the l
   const marked = api.bookmark("sandboxes");
   await new Promise((r) => setTimeout(r, 5));
   api.closeWatches(); // the server's timeoutSeconds
-  await waitFor(() => api.watchCalls().length === 2);
-  assert.equal(api.watchCalls()[1]!.query.resourceVersion, marked, "resumed from the bookmark");
+  await waitFor(() => sandboxWatches().length === 2);
+  assert.equal(sandboxWatches()[1]!.query.resourceVersion, marked, "resumed from the bookmark");
   assert.equal(api.listCalls("sandboxes").length, 1, "a resume is not a re-list");
 });
 
@@ -211,12 +212,13 @@ test("fetch's body timeout (UND_ERR_BODY_TIMEOUT) is a resume, not a failure", a
   const watch = watchSandboxes(clientOf(api), { namespace: NS, log: (l) => lines.push(l), backoffMs: 60_000 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 1);
-  const rv = api.watchCalls()[0]!.query.resourceVersion;
+  await waitFor(() => api.openWatches === 3);
+  const sandboxWatches = () => api.watchCalls().filter((c) => c.target === "sandboxes");
+  const rv = sandboxWatches()[0]!.query.resourceVersion;
   api.stallWatches();
   // backoffMs is a minute: resuming at once proves it was not treated as a failure.
-  await waitFor(() => api.watchCalls().length === 2);
-  assert.equal(api.watchCalls()[1]!.query.resourceVersion, rv);
+  await waitFor(() => sandboxWatches().length === 2);
+  assert.equal(sandboxWatches()[1]!.query.resourceVersion, rv);
   assert.equal(api.listCalls("sandboxes").length, 1);
   assert.deepEqual(lines, [], "nothing to report");
 });
@@ -228,7 +230,7 @@ test("an ERROR event with code 410 inside an HTTP 200 → re-list, and the cache
   const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 1);
+  await waitFor(() => api.openWatches === 3);
   const b = recorder(watch, "b");
   await waitFor(() => b.length === 1);
 
@@ -247,7 +249,7 @@ test("ANY error event re-lists, not only 410", async (t) => {
   const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 1);
+  await waitFor(() => api.openWatches === 3);
   api.errorWatches(500);
   await waitFor(() => api.listCalls("sandboxes").length === 2);
 });
@@ -269,7 +271,7 @@ test("a dropped watch tells a subscriber NOTHING — unknown is never loss", asy
   assert.deepEqual(a.length, 1, "the API server is away; nothing was said about the Sandbox");
   assert.ok(watch.get("a"), "the cache keeps the last word");
   down = false;
-  await waitFor(() => api.openWatches === 1);
+  await waitFor(() => api.openWatches === 3);
 });
 
 test("a back-off leaves no listener behind on the loop's signal", async (t) => {

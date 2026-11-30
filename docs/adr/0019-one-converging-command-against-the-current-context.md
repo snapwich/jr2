@@ -27,7 +27,9 @@ loudly narrated, safe to re-run:
   the canonical home, re-homed by `kitRegistry`
   ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)). `up` upgrades an older deployed
   operator and **never downgrades** — if another instance upgraded it past this kit's pin, warn and leave it (CRD
-  versioning is the skew contract). `operator.manage: false` skips the layer to run the controller loop in the
+  versioning is the skew contract). The Orchestrator of each Instance composes its own Sandbox pod (ADR-0001), so what
+  still couples an Instance to the operator's version is the Repo kind and the cache agent's read-only view of the
+  cache, which each Sandbox pod mounts. `operator.manage: false` skips the layer to run the controller loop in the
   foreground (kit development).
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox
   ([ADR-0001](0001-operator-owned-generic-sandbox.md)), from the core manifest of its pinned release that the CLI ships:
@@ -68,9 +70,9 @@ loudly narrated, safe to re-run:
   that the proof comes before. So no pod of the cache agent holds the right before the proof, also on a converge that
   adds the right to an Instance whose cache agent runs. The user of the context needs the right to impersonate a
   ServiceAccount of the Instance's namespace. An admitted dry run, or one that RBAC refuses while the new Role settles,
-  is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A dry run that is
-  admitted, or that something else refuses, removes the cache agent's Role and stops the converge, because a binding
-  that matches nothing leaves that right with no limit.
+  is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A proof that passes is
+  one line of the converge, as each layer is. A dry run that is admitted, or that something else refuses, removes the
+  cache agent's Role and stops the converge, because a binding that matches nothing leaves that right with no limit.
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
@@ -328,11 +330,14 @@ loudly narrated, safe to re-run:
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
 takes the operator too, and jr2's two policies `jr2-sandbox-created-once` and `jr2-repo-gate` with their bindings, also
-when the agent-sandbox is another owner's. It takes the agent-sandbox that jr2 installed: the namespace
-`agent-sandbox-system` (with the controller's leader-election Lease) and the ClusterRole and its binding. It deletes the
-CRD `sandboxes.agents.x-k8s.io` only while no Sandbox CR exists in a namespace without the label `jr2.dev/instance`,
-because a delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind, 2026-11-29);
-else the CRD stays and `down` names the Sandboxes that keep it. It never removes an agent-sandbox of another owner.
+when the agent-sandbox is another owner's. It takes the agent-sandbox that jr2 installed — the namespace
+`agent-sandbox-system` (with the controller's leader-election Lease), the ClusterRole and its binding, and the CRD
+`sandboxes.agents.x-k8s.io` — only while no Sandbox CR exists in a namespace without the label `jr2.dev/instance`. A
+delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind, 2026-11-29), and a Sandbox
+with no controller runs on with nothing to delete it at its shutdown time (measured on kind: a Sandbox of another owner
+stayed `Running` after the controller went, 2026-11-29). So while such a Sandbox exists, or when the list fails, the CRD
+and the controller stay, as Multus stays for a NetworkAttachmentDefinition of another owner (ADR-0084), and `down` names
+what it kept, why, and the commands that remove it. It never removes an agent-sandbox of another owner.
 
 ## Addressing: cluster is address, namespace is identity, the cluster is the record
 

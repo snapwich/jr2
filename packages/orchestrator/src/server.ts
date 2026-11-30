@@ -213,14 +213,14 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       cloneSecrets: async () => new Set((await readGitCloneManifest(join(HELD_MOUNT, GIT_CLONE_MANIFEST_KEY))).secrets),
       client,
     });
-    // The one watch (ADR-0063): every Sandbox of this Instance, shared by the provision, the lease
-    // and the fetch ask. Lazy, because a cluster where `jr2 up` deployed no operator serves no
-    // Sandbox kind, and a watch on it would only log. It starts at boot when the current Assembly
+    // The one watch (ADR-0063): every Sandbox of this Instance with its pod and the Repos, shared by
+    // the provision, the lease and the fetch ask. Lazy, because a cluster where `jr2 up` installed no
+    // agent-sandbox serves no Sandbox kind, and a watch on it would only log. It starts at boot when the current Assembly
     // composes a Sandbox: its first list IS the restore reconcile (ADR-0012).
     watch = lazyWatch(() => watchSandboxes(client, { namespace }));
     if (carried.composesSandbox) watch.start();
-    // The ask a pod makes when something inside it fetches (ADR-0053): it marks the Sandbox CR and
-    // waits on the same watch the provision waits on.
+    // The ask a pod makes when something inside it fetches (ADR-0053): it marks the Sandbox's pod
+    // template and waits on the same watch the provision waits on.
     fetches = kubeRepoFetches({ namespace, client, watch });
     sandbox = kubeSandbox({
       // Named here the same way HARNESS_CONFIGMAP is: a jr2-owned mount path, deliberately NOT an
@@ -249,7 +249,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
           // Presence only — the PEM itself was materialized into the jr2-ca ConfigMap by `jr2 up`
           // (ADR-0020); the in-cluster config eval never reads the file.
           caBundle: config?.harness?.caBundle !== undefined,
-          // Which nodes are Sandbox nodes (ADR-0052) — the CR carries it, the operator reads no config.
+          // Which nodes are Sandbox nodes (ADR-0052) — the pod template carries it.
           ...(config?.sandbox ? { placement: config.sandbox } : {}),
           // The Size of a Workspace that states none (ADR-0060), and the class its pod runs under.
           ...(config?.sandbox?.resources ? { defaultSize: config.sandbox.resources } : {}),
@@ -515,6 +515,8 @@ function lazyWatch(begin: () => SandboxWatch): LazyWatch {
     synced: () => live().synced(),
     get: (name) => live().get(name),
     subscribe: (name, listener) => live().subscribe(name, listener),
+    view: (cr) => live().view(cr),
+    repo: (key) => live().repo(key),
     stop: () => inner?.stop(),
   };
 }

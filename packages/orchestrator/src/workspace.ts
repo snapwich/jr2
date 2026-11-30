@@ -8,8 +8,9 @@
 // wrapper's own states because an xstate stop is synchronous — multi-step async cleanup must be
 // states the machine transitions through itself, which forces the thing that provisions to also
 // observe the body's completion (the ADR's load-bearing argument). There is no retain policy: a
-// body that parks in a non-final state keeps its Sandbox alive by construction; the operator's
-// idle-timeout GC is the backstop for the paths no machine can cover (kill -9, body error).
+// body that parks in a non-final state keeps its Sandbox alive by construction; agent-sandbox's
+// delete at the shutdown time that the last Lease set is the backstop for the paths no machine can
+// cover (kill -9, body error).
 //
 // The SandboxPort is HOST infrastructure reached via the run binding (like the registration
 // table): one cluster per orchestrator instance, so the port rides `RunHostOptions.sandbox`,
@@ -271,15 +272,15 @@ type WithoutEmptyIndex<T> = string extends keyof T
   : T;
 
 /**
- * What the watch says about a workspace (ADR-0021, ADR-0063): gone, or present — and, once the
- * operator has judged its one pod gone or terminal, `lost` with the operator's reason and the pod's
- * own words. A Sandbox has one pod for its life, so a Lost Sandbox never comes back; the operator
- * judges identity because it knows which pod it created, and nothing here compares pod UIDs.
+ * What the watch says about a workspace (ADR-0021, ADR-0063): gone, or present — and, once its one
+ * pod is gone or terminal, `lost` with the reason and the pod's own words. A Sandbox has one pod for
+ * its life, so a Lost Sandbox never comes back; the watch judges identity by the pod UID that it
+ * recorded on the CR before the attach.
  */
 export type Continuity = { present: false } | { present: true; lost?: SandboxLoss };
 
 /** Why a Sandbox is Lost (ADR-0021): the pod's own reason (`Evicted`, `NodeShutdown`, ...) or the
- * operator's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`), and its message. */
+ * watch's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`), and its message. */
 export type SandboxLoss = { reason: string; message: string };
 
 /**
@@ -289,8 +290,8 @@ export type SandboxLoss = { reason: string; message: string };
  */
 export type PlacingWait = { on: "node" | "quota"; message: string };
 
-/** The Harness container's restarts on the Sandbox's one pod, and how it last ended — as the
- * operator publishes them (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
+/** The Harness container's restarts on the Sandbox's one pod, and how it last ended — off the pod
+ * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
 export type HarnessRestarts = {
   restartCount: number;
   lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string };
@@ -339,8 +340,7 @@ export type ProvisionedRepo = { slot: string; url: string; ref?: string; perRun:
 export interface SandboxPort {
   /**
    * Write the Sandbox (its token Secret, then the CR, labeled with its run, its Workflow and its
-   * path for `jr2 workspace ls`) and wait, with NO deadline, until the operator says its pod is
-   * scheduled (ADR-0064). `image`/`user` are the wrapper's static image options
+   * path for `jr2 workspace ls`) and wait, with NO deadline, until its pod is scheduled (ADR-0064). `image`/`user` are the wrapper's static image options
    * (ADR-0037/0005/0049) — a `file:` context or a registry ref,
    * the port resolves both, and a context the last converge did not build fails here rather than
    * converge-time. `repos` are the wrapper's slots, resolved, in declaration order (ADR-0051): the
@@ -376,11 +376,11 @@ export interface SandboxPort {
     stale?: Record<string, string>;
   }>;
   /**
-   * Renew this workspace's keepalive lease — a WRITE, and only that (ADR-0021, ADR-0063). Nothing
-   * in the cluster represents a run (ADR-0001), so the lease is the Orchestrator's assertion
-   * that lets the operator reap an orphan and no one else. It learns nothing: Continuity is the
-   * watch's. Idempotent, called on a jittered timer; a failure rejects and the caller shrugs —
-   * the next renewal is minutes away and the idle timeout is thirty.
+   * Renew this workspace's Lease — a WRITE, and only that (ADR-0021, ADR-0063). Nothing in the
+   * cluster represents a run (ADR-0001), so the Lease is the Orchestrator's assertion: it moves
+   * the CR's `shutdownTime`, at which agent-sandbox deletes an orphan. It learns nothing:
+   * Continuity is the watch's. Idempotent, called on a jittered timer; a failure rejects and the
+   * caller shrugs — the next renewal is minutes away and the end it set is thirty.
    */
   renew(name: string): Promise<void>;
   /**
@@ -400,7 +400,7 @@ export interface SandboxPort {
   /**
    * Hear this workspace's Continuity from the watch (ADR-0021, ADR-0063): once the watch has
    * listed, what it holds now, then again on every change the cluster reports — a Sandbox gone, or
-   * one the operator has made Lost. A dropped watch reports NOTHING: unknown is never loss, and the
+   * one whose pod is gone or ended (Lost). A dropped watch reports NOTHING: unknown is never loss, and the
    * listener never hears a fabricated `{present: false}`. Returns the unsubscribe.
    */
   continuity(name: string, listener: (seen: Continuity) => void): () => void;
@@ -415,7 +415,7 @@ export interface SandboxPort {
    * Name a memory kill (ADR-0061): when the Harness container of this Sandbox last ended
    * `OOMKilled` at or after `since`, the kill — its fault reason, starting with the fixed prefix
    * `memory limit`, and the data the next Turn's notice is made of (ADR-0062) — else undefined.
-   * Asked when a Turn faults on a lost conversation; it may wait a moment for the operator's word,
+   * Asked when a Turn faults on a lost conversation; it may wait a moment for the kubelet's word,
    * which can trail the Harness's restart. Asked too before an admission into the Workspace whose
    * watch shows a last end `OOMKilled`, with `since` that end: a kill while no Turn ran (ADR-0062).
    * A backend that cannot see the container answers undefined, and every lost conversation stays
@@ -424,8 +424,8 @@ export interface SandboxPort {
   memoryFault(name: string, since: Date): Promise<MemoryKill | undefined>;
   /** Delete the Sandbox CR. Absent is success. */
   destroy(name: string): Promise<void>;
-  /** How often to renew. Must be well inside the backend's idle-timeout, since a lapsed lease is
-   * what lets the operator reap. */
+  /** How often to renew. Must be well inside the end that a renewal sets, since a lapsed Lease is
+   * what lets agent-sandbox delete the Sandbox. */
   readonly leaseIntervalMs?: number;
 }
 
@@ -893,7 +893,7 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * same Failure goes up to the parent. With no parent to catch it, the run ends `failed`. When the
  * body has a defect (an error that is not a Failure), the defect goes up to the parent. When no
  * Machine catches it, the run faults: it ends `error`, and the Sandbox stays for you to inspect,
- * until jr2's operator removes it after an idle timeout. When a Machine above catches it (an
+ * until agent-sandbox deletes it at the end that its last Lease set. When a Machine above catches it (an
  * `onError`), jr2 deletes the Sandbox after that step, as for a Workspace that its parent stops. Only
  * an invoke again in the step that catches it takes over the old Sandbox.
  *
@@ -1140,7 +1140,7 @@ export function workspace(
   // declared door checks the body against. A Failure of the body is caught: the wrapper destroys
   // the Sandbox and fails again with the same payload (ADR-0073). Every other body error (a defect)
   // is not caught here: it goes up. Uncaught above too, it faults the run (RunStatus.fault) and leaves
-  // the Sandbox to the operator's idle-timeout GC, so the trail stays as evidence. Caught above, the
+  // the Sandbox until the end that its last Lease set, so the trail stays as evidence. Caught above, the
   // host deletes the Sandbox after the step (ADR-0012).
   //
   // A body that still declares its own run input is a dead declaration under the door design: the
@@ -1512,7 +1512,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         void placed
           .catch(() => {})
           .then(() => (binding.heldSandboxes?.().has(name) ? undefined : port.destroy(name)))
-          .catch(() => {}); // a delete that fails leaves the CR to the idle GC, as ever
+          .catch(() => {}); // a delete that fails leaves the CR to agent-sandbox at its shutdown time
       },
       { once: true },
     );
@@ -1618,7 +1618,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   /**
    * The lease (ADR-0021). One actor owns both halves of the exchange with the cluster for one
    * workspace: it ASSERTS liveness with a write (nothing in the cluster represents a run, so the
-   * Orchestrator must keep saying "still mine" or the operator's idle GC reaps — ADR-0001), and it
+   * Orchestrator must keep saying "still mine" or agent-sandbox deletes the Sandbox at its shutdown time — ADR-0001), and it
    * LISTENS to the watch for whether what the body attached to is still there (ADR-0063).
    *
    * Being an INVOKED actor is the whole design. It is invoked beside the work of every state from
@@ -1910,9 +1910,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   });
 }
 
-/** A Sandbox the watch says is gone — reaped by the idle GC, deleted by hand, its namespace
+/** A Sandbox the watch says is gone — deleted by agent-sandbox at its shutdown time, deleted by hand, its namespace
  * cleared — as the loss `workspace.lost` carries. */
 const GONE: SandboxLoss = {
   reason: "Deleted",
-  message: "the Sandbox is gone: deleted, or reaped by the operator's idle GC (ADR-0001)",
+  message: "the Sandbox is gone: deleted, or past the end that its last Lease set (ADR-0001)",
 };

@@ -108,6 +108,12 @@ function mkKube(
           data: { "images.json": JSON.stringify(map) },
         })) as T[];
       }
+      if (o.kind === "sandboxes.agents.x-k8s.io") {
+        return (roots.sandboxes ?? []).map((sb: { metadata: unknown; spec?: { image?: string } }) => ({
+          metadata: sb.metadata,
+          spec: { podTemplate: { spec: { containers: [{ name: "harness", image: sb.spec?.image }] } } },
+        })) as T[];
+      }
       if (o.kind.startsWith("sandboxes")) return (roots.sandboxes ?? []) as T[];
       if (o.kind === "pod") return (roots.pods ?? []) as T[];
       return [];
@@ -353,18 +359,22 @@ test("--all removes jr2's agent-sandbox and keeps its CRD while the cluster has 
   const after = alone.deleted.slice(alone.deleted.indexOf("/validatingadmissionpolicy/jr2-repo-gate") + 1);
   assert.deepEqual(after, [...removed, "/customresourcedefinition/sandboxes.agents.x-k8s.io", "(operator manifest)"]);
 
-  // A Sandbox in a namespace that is not an Instance's: the CRD stays, named with the Sandbox; the rest goes.
+  // A Sandbox in a namespace that is not an Instance's: the CRD and the controller stay, named with the Sandbox.
   const shared = mkKube(
     { ...ownNs, ...jr2s },
     { roots: { sandboxes: [{ metadata: { name: "theirs", namespace: "team" } }] } },
   );
   const sw = await mkWorld(shared, true);
   assert.equal(await down(["--all"], sw.io), 0);
-  assert.ok(removed.every((r) => shared.deleted.includes(r)));
+  assert.ok(
+    removed.every((r) => !shared.deleted.includes(r)),
+    "its controller stays: those Sandboxes end on time",
+  );
   assert.ok(!shared.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
+  assert.ok(shared.deleted.includes("/validatingadmissionpolicy/jr2-repo-gate"), "jr2's policies go in each case");
   assert.match(
     sw.err.join(""),
-    /warning: the cluster has Sandboxes of another owner \(team\/theirs\), so jr2 keeps the CRD sandboxes\.agents\.x-k8s\.io/,
+    /warning: the cluster has Sandboxes of another owner \(team\/theirs\), so jr2 keeps the agent-sandbox that it installed: the CRD sandboxes\.agents\.x-k8s\.io.*and its controller/,
   );
 
   // Another owner's agent-sandbox: only jr2's policies go.
@@ -574,8 +584,8 @@ test("down refuses a foreign namespace and errors when the instance isn't deploy
 });
 
 test("a Sandbox CR another instance parked keeps its image alive across this instance's removal", async () => {
-  // A parked Workspace must survive a pod restart: `IfNotPresent` cannot re-pull a local tag, so
-  // the CR's `spec.image` is a root in its own right, separate from any running pod (ADR-0039).
+  // A Sandbox whose pod is not made yet (it waits for a node) runs nothing: `IfNotPresent` cannot
+  // re-pull a local tag, so the image of the CR's template is a root in its own right (ADR-0039).
   const parked = "docker.io/library/jr2-sandbox-other-default:c0ffee123456";
   const sweep = mkSweep({ node: [image({ id: "sha256:p", tags: [parked], bytes: 5 })] });
   const kube = mkKube(ownNs, {

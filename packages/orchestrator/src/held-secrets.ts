@@ -234,7 +234,7 @@ export function pushBindingName(pushSecret: string): string {
 
 /**
  * The Stand-in of an entry's push token (ADR-0068): what `jr2 up` writes as `password` in the
- * entry's push Secret, which the operator projects into each Sandbox Effector that pushes with the
+ * entry's push Secret, which the pod template projects into each Sandbox Effector that pushes with the
  * entry, and what the Custodian swaps for the token (the `token` key of the entry's token Secret). One for each entry, minted
  * with the signing key, so no process can guess it.
  */

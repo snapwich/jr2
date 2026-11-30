@@ -1,6 +1,6 @@
 // `jr2 workspace ls | shell | forward | rm` (ADR-0009, ADR-0012, ADR-0021): over the Sandbox CRs and
 // kube alone, with a fake cluster. A handle is `<run-prefix>/<path>` or the CR's name; whether a run
-// holds a Sandbox is the Lease's hold mark, and an idle keepalive is read on the server's clock.
+// holds a Sandbox is the Lease's hold mark, and a passed shutdown time is read on the server's clock.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,8 +16,8 @@ import { main } from "../src/cli.ts";
 import { SHELL_ENTRY, USER_SHELL, workspace } from "../src/commands/workspace.ts";
 import type { Io } from "../src/output.ts";
 import {
-  idleTimeoutMs,
   matchHandle,
+  phaseOf,
   rowOf,
   WorkspaceChangedError,
   relayEntry,
@@ -31,7 +31,17 @@ const NOW = Date.parse("2026-11-06T12:00:00Z");
 const RUN_A = "0b6c2f1e-1111-4222-8333-444455556666";
 const RUN_B = "0b6c9999-1111-4222-8333-444455556666";
 
-function cr(name: string, runId: string, path: string, notes: Record<string, string>, user = false): SandboxCR {
+/** The end that a Lease which renewed a minute ago set (ADR-0001). */
+const FRESH = "2026-11-06T12:29:00Z";
+
+function cr(
+  name: string,
+  runId: string,
+  path: string,
+  notes: Record<string, string>,
+  user = false,
+  shutdownTime = FRESH,
+): SandboxCR {
   return {
     metadata: {
       name,
@@ -40,17 +50,19 @@ function cr(name: string, runId: string, path: string, notes: Record<string, str
       labels: { "jr2.dev/run": runId, "jr2.dev/workflow": "ticket", "jr2.dev/workspace": workspaceLabel(path) },
       annotations: { "jr2.dev/workspace-path": path, ...notes },
     },
-    spec: { idleTimeout: "30m", ...(user ? { sidecars: [{ name: "user" }] } : {}) },
-    status: { phase: "Ready" },
+    spec: {
+      shutdownTime,
+      podTemplate: { spec: { containers: [{ name: "harness" }, ...(user ? [{ name: "user" }] : [])] } },
+    },
+    status: { conditions: [{ type: "Ready", status: "True" }] },
   };
 }
 
-const FRESH = { "jr2.dev/keepalive": "2026-11-06T11:59:00Z" };
 const CRS = [
-  cr("ws-live", RUN_A, "ws", { ...FRESH, "jr2.dev/hold": "held" }, true),
-  cr("ws-ended", RUN_B, "ws", { ...FRESH, "jr2.dev/hold": "released" }),
-  cr("ws-lapsed", RUN_B, "review/ws", { "jr2.dev/keepalive": "2026-11-06T11:00:00Z", "jr2.dev/hold": "held" }),
-  cr("ws-nomark", RUN_B, "other", FRESH),
+  cr("ws-live", RUN_A, "ws", { "jr2.dev/hold": "held" }, true),
+  cr("ws-ended", RUN_B, "ws", { "jr2.dev/hold": "released" }),
+  cr("ws-lapsed", RUN_B, "review/ws", { "jr2.dev/hold": "held" }, false, "2026-11-06T11:59:00Z"),
+  cr("ws-nomark", RUN_B, "other", {}),
 ];
 
 class FakeKube implements WorkspaceKube {
@@ -132,12 +144,12 @@ test("the workspace label is a selector form of the path: legal characters, ≤6
   assert.notEqual(long, workspaceLabel(`${"a".repeat(80)}/wz`));
 });
 
-test("a row's hold: the mark, an idle keepalive on the server's clock, or unknown", () => {
+test("a row's hold: the mark, a passed shutdown time on the server's clock, or unknown", () => {
   assert.deepEqual(
     CRS.map((c) => rowOf(c, NOW).hold),
     ["held", "released", "idle", "unknown"],
   );
-  assert.equal(rowOf(CRS[2]!, undefined).hold, "held", "no server clock: no keepalive is read");
+  assert.equal(rowOf(CRS[2]!, undefined).hold, "held", "no server clock: no shutdown time is read");
 });
 
 test("a handle: the CR's name, <name>.jr2, or <run-prefix>/<path>; a short prefix can match two", () => {
@@ -160,19 +172,21 @@ test("a handle: the CR's name, <name>.jr2, or <run-prefix>/<path>; a short prefi
   );
 });
 
-test("the idle timeout is a Go duration: 30m, 1h30m, 1h0m0s, 1.5h, 500ms; other text is unknown", () => {
-  assert.equal(idleTimeoutMs("30m"), 1_800_000);
-  assert.equal(idleTimeoutMs("1h30m"), 5_400_000);
-  assert.equal(idleTimeoutMs("1h0m0s"), 3_600_000);
-  assert.equal(idleTimeoutMs("1.5h"), 5_400_000);
-  assert.equal(idleTimeoutMs("500ms"), 500);
-  assert.equal(idleTimeoutMs(undefined), 1_800_000, "no value: the operator's default");
-  assert.equal(idleTimeoutMs("30 minutes"), undefined);
-  assert.equal(idleTimeoutMs(""), undefined);
+test("the phase: Lost by jr2's verdict on the CR, Terminating while deleted, Ready by agent-sandbox's Ready", () => {
+  const base = cr("ws-p", RUN_A, "ws", {});
+  assert.equal(phaseOf(base), "Ready");
+  assert.equal(phaseOf({ ...base, status: { conditions: [{ type: "Ready", status: "False" }] } }), "Pending");
+  assert.equal(phaseOf({ ...base, status: {} }), "Pending");
+  assert.equal(
+    phaseOf({ ...base, metadata: { ...base.metadata, deletionTimestamp: "2026-11-06T11:59:00Z" } }),
+    "Terminating",
+  );
+  const lost = { "jr2.dev/lost": JSON.stringify({ reason: "PodDeleted", message: "pod ws-p was deleted" }) };
+  assert.equal(phaseOf(cr("ws-p", RUN_A, "ws", lost)), "Lost");
 });
 
 test("a CR with no path prints <run-prefix>/<name>, and that handle names it", () => {
-  const old = cr("ws-old", RUN_A, "", FRESH);
+  const old = cr("ws-old", RUN_A, "", {});
   delete old.metadata.annotations!["jr2.dev/workspace-path"];
   const row = rowOf(old, NOW);
   assert.equal(row.handle, "0b6c2f1e/ws-old");

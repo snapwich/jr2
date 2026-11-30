@@ -965,7 +965,7 @@ export function agentActorWith(
     // A kernel kill (ADR-0061, layer 5) ends the Harness container, so no list keeps it and no
     // stream carries it. A Turn it ended faults on it, and the fault raises its notice (below). A
     // kill while no Turn ran faults nothing: the restarted Harness rebuilds its conversations. But
-    // the operator publishes the container's last end on the Sandbox, and the watch keeps it until
+    // the pod keeps the container's last end, and the watch keeps it until
     // the next end. So before each admission into the Workspace, a last end `OOMKilled` raises the
     // notice, keyed by that end as the fault keys it: one notice for one kill, whichever path saw
     // it first, and none again after a restart of either side. It names no Turn: the end cannot say

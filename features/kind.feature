@@ -906,6 +906,58 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Sandbox's pod template carries the label jr2.dev/pod-created and its pod is deleted
       Then agent-sandbox makes no second pod for the Sandbox, and its Ready names jr2's refusal
 
+  Rule: the Orchestrator judges a Sandbox's one pod, and writes its verdict on the Sandbox
+    ADR-0001, ADR-0021, ADR-0063, ADR-0064. The Orchestrator writes agent-sandbox's Sandbox with the whole pod in its
+    template, records the first pod's UID with the label that jr2-sandbox-created-once reads, and judges the pod from
+    its Pod watch. A pod that is gone or ended makes the Sandbox Lost, with the pod's own reason, written on the
+    Sandbox, also when the pod went while no Orchestrator ran. agent-sandbox deletes a Sandbox at the shutdown time
+    that the Lease moves, and the garbage collector what it owns. A quota's refusal of the pod is a wait, in the API
+    server's words. The eviction check is a stand-in Sandbox with the run label, which the Orchestrator judges as its
+    own.
+
+    Scenario: the run's Sandbox is agent-sandbox's, and a deleted pod is Lost with no second pod
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox is agent-sandbox's, with no Service, a delete at its shutdown time thirty minutes on, and its pod recorded
+      When the run's attached Sandbox pod is deleted
+      Then the run failed with reason "the Sandbox was lost"
+
+    Scenario: a pod deleted while the orchestrator is down gets its verdict when the orchestrator is back
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the orchestrator stops
+      And the run's Sandbox pod is deleted
+      Then agent-sandbox makes no second pod for the run's Sandbox, and the Sandbox's Ready names jr2's refusal
+      When I watch the run's Sandbox
+      And the orchestrator starts again
+      Then the run's Sandbox carried jr2's verdict "PodDeleted"
+      And the run failed with reason "the Sandbox was lost"
+
+    Scenario: a Sandbox whose Lease stopped is deleted at its shutdown time, with what it owns
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the orchestrator stops
+      And the run's Sandbox's shutdown time passes while the orchestrator is down
+      Then the Sandbox's pod and the objects that it owned are gone with it
+      When the orchestrator starts again
+      Then the run failed with reason "the Sandbox was lost"
+
+    Scenario: a pod that the kubelet evicts is Lost with the kubelet's reason
+      Given the kind instance is serving
+      When a Sandbox of the run label fills an emptyDir past its size limit
+      Then the Sandbox's verdict is the kubelet's eviction, in the kubelet's words
+
+    Scenario: a quota that refuses the pod is a wait in the API server's words, and the pod comes when it goes
+      Given the kind instance is serving
+      When a ResourceQuota of the namespace admits no more pods
+      And I start the "sandboxed" workflow detached
+      Then the run waits for quota in the API server's words
+      When the ResourceQuota goes
+      Then the run's Sandbox becomes Ready once agent-sandbox tries again
+
   Rule: the cache agent sets the Repo readiness gate of a Sandbox pod, and may change nothing else of a pod
     ADR-0051. A Sandbox pod that mounts a Repo declares the readiness gate jr2.dev/repos, and the cache agent on its
     node sets the condition True when each Repo is present and fetched since the pod was made. Its right to patch

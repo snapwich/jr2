@@ -14,8 +14,9 @@
 //
 // With it, in each case, jr2's two admission policies (`sandbox-policies.ts`).
 //
-// `jr2 down --all` removes the agent-sandbox that jr2 installed. It keeps the CRD while a Sandbox of another owner
-// exists: a delete of the CRD deletes each Sandbox of each owner at once, with its pod.
+// `jr2 down --all` removes the agent-sandbox that jr2 installed. It keeps the CRD and the controller while a Sandbox of
+// another owner exists: a delete of the CRD deletes each Sandbox of each owner at once, with its pod, and a Sandbox
+// with no controller is never ended.
 //
 // In two steps: `planAgentSandbox` reads and changes nothing (before the first-time question), and
 // `installAgentSandbox` applies (after every check of the converge passed).
@@ -185,7 +186,11 @@ export async function planAgentSandbox(
  * it asks. Undefined when it installs nothing. */
 export function describeAgentSandbox(plan: AgentSandboxPlan): string[] | undefined {
   if (!agentSandboxAsks(plan)) return undefined;
-  const said = ["agent-sandbox: this converge installs the lifecycle controller of each Sandbox (ADR-0001):"];
+  const said = [
+    plan.install === "install"
+      ? "agent-sandbox: this converge installs the lifecycle controller of each Sandbox (ADR-0001):"
+      : "agent-sandbox: this converge installs jr2's admission policies beside the cluster's agent-sandbox (ADR-0021, ADR-0051):",
+  ];
   if (plan.install === "install") {
     said.push(
       `  - agent-sandbox ${plan.pinned}, from the core manifest that the CLI ships: the namespace ` +
@@ -200,9 +205,17 @@ export function describeAgentSandbox(plan: AgentSandboxPlan): string[] | undefin
       ? "  It never changes the cluster's agent-sandbox, which jr2 did not install. jr2 down --all removes the " +
           "policies with their bindings."
       : "  A later jr2 up of a newer Kit changes them to its version, and does not ask. jr2 down --all removes them; " +
-          `it keeps the CRD ${AGENT_SANDBOX_CRD} while the cluster has a Sandbox of another owner.`,
+          `it keeps the CRD ${AGENT_SANDBOX_CRD} and the controller while the cluster has a Sandbox of another owner.`,
   );
   return said;
+}
+
+/** What the first-time question asks of the plan, in its words: the install of agent-sandbox only when the plan
+ * installs it. */
+export function agentSandboxQuestion(plan: AgentSandboxPlan): string {
+  return plan.install === "install"
+    ? "install agent-sandbox and its admission policies in the list above"
+    : "install jr2's admission policies of agent-sandbox in the list above";
 }
 
 /**
@@ -261,9 +274,10 @@ const BY_HAND =
 /**
  * Remove jr2's admission policies of agent-sandbox, in each case, and the agent-sandbox that jr2 installed: the
  * namespace agent-sandbox-system (with the controller's leader-election Lease), the ClusterRole and its binding, and
- * the CRD only while no Sandbox exists in a namespace without the label `jr2.dev/instance`. A delete of the CRD
- * deletes each Sandbox of each owner at once, with its pod, so with such a Sandbox, or a list that fails, the CRD
- * stays and a warning names why. An agent-sandbox of another owner stays.
+ * the CRD, only while no Sandbox exists in a namespace without the label `jr2.dev/instance`. A delete of the CRD
+ * deletes each Sandbox of each owner at once, with its pod, and a Sandbox with no controller is never ended at its
+ * shutdown time, so with such a Sandbox, or a list that fails, each part stays and a warning names what and why. An
+ * agent-sandbox of another owner stays.
  */
 export async function uninstallAgentSandbox(
   kube: Pick<KubeAdmin, "listJson" | "deleteObject">,
@@ -282,13 +296,9 @@ export async function uninstallAgentSandbox(
     return;
   }
   if (crd === undefined || crd.metadata.annotations?.[AGENT_SANDBOX_ANNOTATION] === undefined) return;
-  opts.log(
-    `uninstalling agent-sandbox (${AGENT_SANDBOX_NAMESPACE}, the ClusterRole and ClusterRoleBinding ` +
-      `${AGENT_SANDBOX_CONTROLLER}), which jr2 installed`,
-  );
-  await kube.deleteObject({ kind: "namespace", name: AGENT_SANDBOX_NAMESPACE, ...ctx });
-  await kube.deleteObject({ kind: "clusterrolebinding", name: AGENT_SANDBOX_CONTROLLER, ...ctx });
-  await kube.deleteObject({ kind: "clusterrole", name: AGENT_SANDBOX_CONTROLLER, ...ctx });
+  // The Sandboxes of another owner, first: while one exists, the CRD and the controller stay. A delete
+  // of the CRD deletes each Sandbox of each owner at once, with its pod; a Sandbox with no controller
+  // runs on with nobody to end it at its shutdown time.
   let others: SandboxItem[];
   try {
     const instances = new Set(
@@ -302,9 +312,10 @@ export async function uninstallAgentSandbox(
   } catch (err) {
     if (!isMissingResourceType(err)) {
       opts.log(
-        `warning: jr2 cannot list the Sandboxes of the cluster (${firstLine(err)}), so it keeps the CRD ` +
-          `${AGENT_SANDBOX_CRD}: its removal deletes each Sandbox of each owner, with its pod. When nothing uses it, ` +
-          `remove it: kubectl delete crd ${AGENT_SANDBOX_CRD}`,
+        `warning: jr2 cannot list the Sandboxes of the cluster (${firstLine(err)}), so it keeps the agent-sandbox ` +
+          `that it installed (the CRD ${AGENT_SANDBOX_CRD}, the namespace ${AGENT_SANDBOX_NAMESPACE}, the ClusterRole ` +
+          `and ClusterRoleBinding ${AGENT_SANDBOX_CONTROLLER}): the CRD's removal deletes each Sandbox of each owner, ` +
+          `with its pod, and a Sandbox with no controller is never ended. When nothing uses it: ${BY_HAND}`,
       );
       return;
     }
@@ -314,13 +325,20 @@ export async function uninstallAgentSandbox(
     const names = others.map((o) => `${o.metadata.namespace ?? ""}/${o.metadata.name}`);
     opts.log(
       `warning: the cluster has Sandboxes of another owner (${names.slice(0, 10).join(", ")}` +
-        `${names.length > 10 ? `, and ${names.length - 10} more` : ""}), so jr2 keeps the CRD ${AGENT_SANDBOX_CRD}: ` +
-        "its removal deletes each Sandbox of each owner at once, with its pod. When nothing uses it, remove it: " +
-        `kubectl delete crd ${AGENT_SANDBOX_CRD}`,
+        `${names.length > 10 ? `, and ${names.length - 10} more` : ""}), so jr2 keeps the agent-sandbox that it ` +
+        `installed: the CRD ${AGENT_SANDBOX_CRD}, whose removal deletes each Sandbox of each owner at once with its ` +
+        `pod, and its controller (the namespace ${AGENT_SANDBOX_NAMESPACE}, the ClusterRole and ClusterRoleBinding ` +
+        `${AGENT_SANDBOX_CONTROLLER}), without which those Sandboxes are never ended. When nothing uses it: ${BY_HAND}`,
     );
     return;
   }
-  opts.log(`uninstalling the CRD ${AGENT_SANDBOX_CRD}`);
+  opts.log(
+    `uninstalling agent-sandbox (${AGENT_SANDBOX_NAMESPACE}, the ClusterRole and ClusterRoleBinding ` +
+      `${AGENT_SANDBOX_CONTROLLER}, the CRD ${AGENT_SANDBOX_CRD}), which jr2 installed`,
+  );
+  await kube.deleteObject({ kind: "namespace", name: AGENT_SANDBOX_NAMESPACE, ...ctx });
+  await kube.deleteObject({ kind: "clusterrolebinding", name: AGENT_SANDBOX_CONTROLLER, ...ctx });
+  await kube.deleteObject({ kind: "clusterrole", name: AGENT_SANDBOX_CONTROLLER, ...ctx });
   await kube.deleteObject({ kind: "customresourcedefinition", name: AGENT_SANDBOX_CRD, ...ctx });
 }
 

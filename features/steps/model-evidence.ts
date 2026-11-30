@@ -13,6 +13,7 @@
 // fails the trial.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { SANDBOX_KIND } from "../lib/sandbox-cr.ts";
 import { PodRelay } from "./pod-relay.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -275,7 +276,7 @@ export class TrialEvidence {
       try {
         const names = await this.ctx.probes.kubectl([
           "get",
-          "sandboxes.core.jr2.dev",
+          SANDBOX_KIND,
           "-l",
           `jr2.dev/run=${this.runId}`,
           "-o",

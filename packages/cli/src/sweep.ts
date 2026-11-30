@@ -37,7 +37,7 @@ import { isMissingResourceType, type KubeAdmin } from "./kube.ts";
 import { activity, type Io } from "./output.ts";
 
 /** The Sandbox CR, fully qualified so the read cannot collide with another `sandboxes` resource. */
-const SANDBOX_KIND = "sandboxes.core.jr2.dev";
+const SANDBOX_KIND = "sandboxes.agents.x-k8s.io";
 
 /** A kube context addresses a kind cluster by convention: `kind-<cluster>`. The node half of the
  * sweep is kind-only — elsewhere the nodes pull from a registry, whose retention is the registry's
@@ -56,7 +56,9 @@ export type Roots = { keep: Set<string>; namespaces: string[] };
 type NamespacedObject = { metadata: { name: string; namespace?: string } };
 type ConfigMapObject = NamespacedObject & { data?: Record<string, string> };
 type SandboxObject = NamespacedObject & {
-  spec?: { image?: string; sidecars?: ContainerSpec[]; initContainers?: ContainerSpec[]; volumes?: VolumeSpec[] };
+  spec?: {
+    podTemplate?: { spec?: { containers?: ContainerSpec[]; initContainers?: ContainerSpec[]; volumes?: VolumeSpec[] } };
+  };
 };
 type ContainerSpec = { image?: string };
 /** Only an `image` volume names a ref: every Sandbox's `/opt/jr2` is one, of the harness image (ADR-0037). */
@@ -99,21 +101,20 @@ export async function readRoots(kube: KubeAdmin, ctx: { context?: string } = {})
     for (const ref of imageMapRefs(cm)) keep.add(ref);
   }
 
-  // 2. what a parked Workspace's pod will be recreated with — the Sandbox Image AND every sidecar's
-  // ref. A sidecar's ref (the User Container's or the Sandbox Effector's, sandbox-kube.ts) is not
-  // covered by the other roots: a running Sandbox is deliberately never re-imaged, so an `up` that
-  // moved a sidecar's pin leaves the CR naming the OLD one while the map names the new. If that pod
-  // is then lost (node restart, eviction, drain), the recreated one pulls the CR's sidecar ref —
-  // and `IfNotPresent` cannot re-pull a local tag a sweep took. The same holds for the harness ref: it
-  // reaches the pod only as the `runtime` image volume (ADR-0037), never as a container's image.
+  // 2. what each Sandbox CR's pod template names — the Sandbox Image AND each other container's
+  // ref. A Sandbox whose pod agent-sandbox has not made yet (it waits for a node or a quota) runs no
+  // pod, so the third root does not see it: a running Sandbox is deliberately never re-imaged, so
+  // an `up` that moved a pin leaves the template naming the OLD ref while the map names the new,
+  // and `IfNotPresent` cannot re-pull a local tag a sweep took. The same holds for the harness ref:
+  // it reaches the pod only as the `runtime` image volume (ADR-0037), never as a container's image.
   const sandboxes = await listSandboxes(kube, ctx);
   for (const sandbox of sandboxes) {
     if (!instanceNs.has(sandbox.metadata.namespace ?? "")) continue;
-    if (sandbox.spec?.image) keep.add(sandbox.spec.image);
-    for (const c of [...(sandbox.spec?.sidecars ?? []), ...(sandbox.spec?.initContainers ?? [])]) {
+    const pod = sandbox.spec?.podTemplate?.spec;
+    for (const c of [...(pod?.containers ?? []), ...(pod?.initContainers ?? [])]) {
       if (c.image) keep.add(c.image);
     }
-    for (const ref of volumeRefs(sandbox.spec?.volumes)) keep.add(ref);
+    for (const ref of volumeRefs(pod?.volumes)) keep.add(ref);
   }
 
   // 3. what is running right now — plus the operator, which lives in the shared `jr2-system`.
@@ -138,13 +139,13 @@ function volumeRefs(volumes: VolumeSpec[] | undefined): string[] {
 
 /**
  * Root #2's read, with the ONE degradation the fail-closed rule allows: a cluster that has no
- * `sandboxes.core.jr2.dev` resource type can hold no Sandbox CRs, so "no Sandboxes" is the complete
- * answer rather than a partial one, and the keep set it feeds is right.
+ * `sandboxes.agents.x-k8s.io` resource type can hold no Sandbox CRs, so "no Sandboxes" is the
+ * complete answer rather than a partial one, and the keep set it feeds is right.
  *
- * The case is the sweep's own doing, not a hypothetical: `jr2 down --all` deletes the operator
- * manifest — the CRD with it — and only then sweeps, which is the very case ADR-0039 cites for
- * collecting kit images. `jr2 gc` meets it too, on any cluster the operator never reached (recreate
- * the kind cluster, then "disk is full now"). Every OTHER failure still throws: Forbidden and an
+ * The case is the sweep's own doing, not a hypothetical: `jr2 down --all` deletes agent-sandbox —
+ * the CRD with it, when no Sandbox of another owner keeps it — and only then sweeps, which is the
+ * very case ADR-0039 cites for collecting kit images. `jr2 gc` meets it too, on any cluster where no
+ * Workspace ran (recreate the kind cluster, then "disk is full now"). Every OTHER failure still throws: Forbidden and an
  * unreachable API did hide Sandboxes that exist.
  */
 async function listSandboxes(kube: KubeAdmin, ctx: { context?: string }): Promise<SandboxObject[]> {

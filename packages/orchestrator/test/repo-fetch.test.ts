@@ -1,10 +1,11 @@
 // The ask a pod makes when something inside it fetches (ADR-0053), both halves: the port that
-// marks the Sandbox CR and waits on its status, and the route the Custodian reaches it through.
+// marks the Sandbox's pod template and waits on the Repo's report, and the route the Custodian
+// reaches it through.
 //
 // What matters here is the TIMESTAMP discipline. The mark is a coalescer — however many fetches
 // are in flight before one lands, the remote is fetched once — and the thing that makes a
 // coalesced ask correct is that a fetch which STARTED before the ask does not satisfy it. So every
-// verdict is `>= asked`, on a status that may still be the reconcile before the mark was seen.
+// verdict is `>= asked`.
 //
 // The other half is the stance ADR-0051 set and ADR-0053 keeps: freshness degrades, absence does
 // not. A failed remote fetch and a budget that ran out are both `stale` with what the cache holds,
@@ -31,24 +32,81 @@ import { RunHost } from "../src/run-host.ts";
 import { watchSandboxes } from "../src/sandbox-watch.ts";
 import { createAuthenticator, mintInstanceToken, sandboxToken } from "../src/tokens.ts";
 import { fakeKube } from "./_fake-kube.ts";
+import { playRepo } from "./_sandbox-play.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
 const APP = repoIdentity("git@github.com:acme/app.git");
 const OTHER = repoIdentity("https://example.test/infra.git");
 
-/** A fixed instant to ask at, the second it is raised to (what the operator publishes as the
- * entry's own `asked`), and the two stamps that straddle it. */
+/** A fixed instant to ask at, the second it is raised to (the entry's own `asked`), and the two
+ * stamps that straddle it. */
 const ASKED = "2026-09-13T12:00:00.500Z";
 const ASKED_AT = "2026-09-13T12:00:01Z";
 const BEFORE = "2026-09-13T11:55:00Z";
 const AFTER = "2026-09-13T12:00:07Z";
 
-type Entry = { key: string; asked?: string; fetched?: string; attempted?: string; error?: string };
+/** What the node's cache agent reports for one key on the pod's node (ADR-0053); `lfs.answered` is
+ * the `at` of the mark it served for this pod. */
+type Entry = {
+  key: string;
+  fetched?: string;
+  attempted?: string;
+  error?: string;
+  lfs?: { answered: string; error?: string };
+};
+
+/** The pod's node. */
+const NODE = "n1";
+
+/** A Sandbox CR whose pod template mounts `mounts`, and its pod on {@link NODE}, recorded. */
+function seedSandbox(
+  api: ReturnType<typeof fakeKube>,
+  name: string,
+  mounts: string[],
+  annotations?: Record<string, string>,
+) {
+  api.seed("sandboxes", {
+    metadata: {
+      name,
+      labels: { "jr2.dev/run": "r" },
+      annotations: { "jr2.dev/pod-uid": `uid-${name}`, ...annotations },
+    },
+    spec: {
+      podTemplate: {
+        metadata: { labels: { "sandbox.jr2.dev/name": name } },
+        spec: { volumes: mounts.map((key) => ({ name: `repo-${key}`, hostPath: { path: `/view/${key}` } })) },
+      },
+    },
+  } as never);
+  api.seed("pods", {
+    metadata: { name, uid: `uid-${name}`, labels: { "sandbox.jr2.dev/name": name } },
+    spec: { nodeName: NODE },
+    status: { phase: "Running", conditions: [{ type: "Ready", status: "True" }] },
+  } as never);
+}
+
+/** The cache agent's report, one Repo status write per entry (`_sandbox-play.ts`). */
+const report = (api: ReturnType<typeof fakeKube>, entries: Entry[], pod = "sb-1") => {
+  for (const e of entries) {
+    playRepo(
+      api,
+      {
+        key: e.key,
+        ...(e.fetched ? { fetched: e.fetched } : {}),
+        ...(e.attempted ? { attempted: e.attempted } : {}),
+        ...(e.error ? { error: e.error } : {}),
+        ...(e.lfs ? { lfs: [{ asked: e.lfs.answered, ...(e.lfs.error ? { error: e.lfs.error } : {}) }] } : {}),
+      },
+      NODE,
+      pod,
+    );
+  }
+};
 
 /**
- * A cluster holding Sandbox `sb-1`: `spec.repos` fixed (what the pod mounts) and `initial` as its
- * standing status. Every status in `later` is published — one watch event each, in order — after
- * the port's mark lands, the way the operator answers an ask.
+ * A cluster holding Sandbox `sb-1`, whose pod mounts `mounts`, with `initial` as the cache's
+ * standing report. Every report in `later` is written — one watch event each, in order — after the
+ * port's mark lands, the way the cache agent answers an ask.
  */
 function cluster(
   t: TestContext,
@@ -58,15 +116,8 @@ function cluster(
   o: { annotations?: Record<string, string>; fetch?: (api: ReturnType<typeof fakeKube>) => typeof fetch } = {},
 ) {
   const api = fakeKube();
-  api.seed("sandboxes", {
-    metadata: {
-      name: "sb-1",
-      labels: { "jr2.dev/run": "r" },
-      ...(o.annotations ? { annotations: o.annotations } : {}),
-    },
-    spec: { repos: mounts.map((key) => ({ key })) },
-    ...(initial ? { status: { repos: initial } } : {}),
-  } as never);
+  seedSandbox(api, "sb-1", mounts, o.annotations);
+  if (initial) report(api, initial);
   const client = kubeClient({
     baseUrl: "https://kube.test",
     fetch: o.fetch ? o.fetch(api) : api.fetch,
@@ -74,44 +125,48 @@ function cluster(
   });
   const watch = watchSandboxes(client, { namespace: "inst", backoffMs: 5 });
   t.after(() => watch.stop());
-  const publish = (repos: Entry[]) => api.setStatus("sandboxes", "sb-1", { repos });
+  const publish = (entries: Entry[]) => report(api, entries);
   let queue = [...later];
-  api.onWrite((plural, obj) => {
-    if (plural !== "sandboxes" || !obj.metadata.annotations) return;
+  api.onWrite((plural) => {
+    if (plural !== "sandboxes") return;
     const script = queue;
     queue = [];
     // After the patch has answered: the landing arrives as watch events, never in the answer.
     void (async () => {
-      for (const repos of script) {
+      for (const entries of script) {
         await new Promise((r) => setTimeout(r, 2));
-        publish(repos);
+        publish(entries);
       }
     })();
   });
-  const marks = () => api.calls.filter((c) => c.method === "PATCH" && c.target === "sandboxes/sb-1").map((c) => c.body);
+  /** Each mark the port wrote on the pod template: its annotations. */
+  const marks = () =>
+    api.calls
+      .filter((c) => c.method === "PATCH" && c.target === "sandboxes/sb-1")
+      .map((c) => c.body.spec.podTemplate.metadata.annotations as Record<string, string>);
   const port = (opts: Partial<KubeRepoFetchesOptions> = {}) =>
     kubeRepoFetches({ namespace: "inst", client, watch, now: () => new Date(ASKED), lfsMarkGapMs: 0, ...opts });
   return { api, port, publish, marks };
 }
 
-test("the ask marks the Sandbox CR per key, and the landing answers it", async (t) => {
-  const c = cluster(t, [APP.key], undefined, [
-    [],
-    [{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }],
-  ]);
+test("the ask marks the Sandbox's pod template per key, and the landing answers it", async (t) => {
+  const c = cluster(t, [APP.key], undefined, [[], [{ key: APP.key, fetched: AFTER, attempted: AFTER }]]);
   assert.deepEqual(await c.port().fetch("sb-1", APP.identity), { fetched: AFTER });
 
-  // The mark: one annotation, named by the KEY (the operator and the cache agent read it there),
-  // valued with the instant of the ask — RFC3339 with milliseconds, because a second's truncation
-  // is a whole coalescing window. A merge patch, so a later ask replaces an earlier one.
-  assert.deepEqual(c.marks(), [{ metadata: { annotations: { [`jr2.dev/asked-${APP.key}`]: ASKED } } }]);
+  // The mark: one annotation of the pod template, named by the KEY (agent-sandbox copies it onto
+  // the live pod, and the cache agent reads it there), valued with the instant of the ask — RFC3339
+  // with milliseconds, because a second's truncation is a whole coalescing window. A merge patch,
+  // so a later ask replaces an earlier one.
+  assert.deepEqual(c.api.calls.find((x) => x.method === "PATCH")!.body, {
+    spec: { podTemplate: { metadata: { annotations: { [`jr2.dev/asked-${APP.key}`]: ASKED } } } },
+  });
   assert.equal(c.api.calls.find((x) => x.method === "PATCH")!.contentType, "application/merge-patch+json");
 });
 
 test("a landing already on the patched object answers at once, with no event to wait for", async (t) => {
   // The merge patch answers the object as it stands: a fetch that landed for an earlier ask in this
   // same second is already this ask's answer.
-  const c = cluster(t, [APP.key], [{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }]);
+  const c = cluster(t, [APP.key], [{ key: APP.key, fetched: AFTER, attempted: AFTER }]);
   assert.deepEqual(await c.port({ budgetMs: 60_000 }).fetch("sb-1", APP.identity), { fetched: AFTER });
 });
 
@@ -120,32 +175,26 @@ test("a fetch that landed BEFORE the ask does not answer it", async (t) => {
   // flight when the ask arrived says nothing about the remote's now. The status may also simply be
   // the reconcile before the mark was seen — same shape, same answer: keep waiting.
   const c = cluster(t, [APP.key], undefined, [
-    [{ key: APP.key, asked: BEFORE, fetched: BEFORE, attempted: BEFORE }],
-    [{ key: APP.key, asked: BEFORE, fetched: BEFORE, attempted: BEFORE }],
-    [{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }],
+    [{ key: APP.key, fetched: BEFORE, attempted: BEFORE }],
+    [{ key: APP.key, fetched: BEFORE, attempted: BEFORE }],
+    [{ key: APP.key, fetched: AFTER, attempted: AFTER }],
   ]);
   assert.deepEqual(await c.port().fetch("sb-1", APP.identity), { fetched: AFTER });
 });
 
-test("an entry from BEFORE the mark settles nothing, and a fetch begun in the ask's own second is not a landing", async (t) => {
-  // Two readings the stamps have to get right.
-  //
-  // The status is republished on every reconcile, so the first look can be the reconcile before
-  // the mark was seen: its `asked` is older than this one, and a landing it reports answers THAT
-  // ask, not this. So the entry must carry an ask at least as new as ours before it is read at all.
-  //
-  // And the node stamps every attempt with its START, at the second — so the ask is raised to the
-  // NEXT second, here and in the operator alike. A fetch that began at 12:00:00, half a second
-  // before this ask, cannot hold what the ask is about; counting it would answer a `git fetch`
-  // with the pushed commit still missing. The cost of rounding this way is one more fetch.
+test("a fetch begun in the ask's own second is not a landing", async (t) => {
+  // The node stamps every attempt with its START, at the second — so the ask is raised to the NEXT
+  // second, here and in the cache agent alike. A fetch that began at 12:00:00, half a second before
+  // this ask, cannot hold what the ask is about; counting it would answer a `git fetch` with the
+  // pushed commit still missing. The cost of rounding this way is one more fetch.
   const second = ASKED.replace(".500Z", "Z");
   const c = cluster(
     t,
     [APP.key],
-    [{ key: APP.key, asked: BEFORE, fetched: AFTER, attempted: AFTER }],
+    [{ key: APP.key, fetched: BEFORE, attempted: BEFORE }],
     [
-      [{ key: APP.key, asked: ASKED_AT, fetched: second, attempted: second }],
-      [{ key: APP.key, asked: ASKED_AT, fetched: ASKED_AT, attempted: ASKED_AT }],
+      [{ key: APP.key, fetched: second, attempted: second }],
+      [{ key: APP.key, fetched: ASKED_AT, attempted: ASKED_AT }],
     ],
   );
   assert.deepEqual(await c.port().fetch("sb-1", APP.identity), { fetched: ASKED_AT });
@@ -156,12 +205,12 @@ test("a failed remote fetch is STALE with git's own words, never an error", asyn
   // one warning line. So this is a 200 with a verdict, not a refusal — and `asOf` is whatever the
   // status says the cache holds, relayed as-is.
   const c = cluster(t, [APP.key], undefined, [
-    [{ key: APP.key, asked: ASKED_AT, attempted: AFTER, error: "fatal: Authentication failed" }],
+    [{ key: APP.key, attempted: AFTER, error: "fatal: Authentication failed" }],
   ]);
   assert.deepEqual(await c.port().fetch("sb-1", APP.identity), { stale: "fatal: Authentication failed", asOf: null });
 
   const older = cluster(t, [APP.key], undefined, [
-    [{ key: APP.key, asked: ASKED_AT, fetched: BEFORE, attempted: AFTER, error: "fatal: no route to host" }],
+    [{ key: APP.key, fetched: BEFORE, attempted: AFTER, error: "fatal: no route to host" }],
   ]);
   assert.deepEqual(await older.port().fetch("sb-1", APP.identity), { stale: "fatal: no route to host", asOf: BEFORE });
 });
@@ -172,14 +221,14 @@ test("an attempt that predates the ask is not this ask's verdict", async (t) => 
   const c = cluster(
     t,
     [APP.key],
-    [{ key: APP.key, asked: BEFORE, attempted: BEFORE, error: "fatal: Authentication failed" }],
-    [[{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }]],
+    [{ key: APP.key, attempted: BEFORE, error: "fatal: Authentication failed" }],
+    [[{ key: APP.key, fetched: AFTER, attempted: AFTER }]],
   );
   assert.deepEqual(await c.port().fetch("sb-1", APP.identity), { fetched: AFTER });
 });
 
 test("the wait ends with the budget, and answers the cache — the ask never fails a fetch", async (t) => {
-  const c = cluster(t, [APP.key], [{ key: APP.key, asked: ASKED_AT }]);
+  const c = cluster(t, [APP.key], [{ key: APP.key }]);
   assert.deepEqual(await c.port({ budgetMs: 5 }).fetch("sb-1", APP.identity), {
     stale: "timed out waiting for the node cache",
     asOf: null,
@@ -187,7 +236,7 @@ test("the wait ends with the budget, and answers the cache — the ask never fai
 });
 
 test("a Sandbox deleted while its ask waits is a refusal, not an invented verdict", async (t) => {
-  const c = cluster(t, [APP.key], [{ key: APP.key, asked: ASKED_AT }]);
+  const c = cluster(t, [APP.key], [{ key: APP.key }]);
   const asked = c.port({ budgetMs: 60_000 }).fetch("sb-1", APP.identity);
   await waitFor(() => c.marks().length === 1);
   c.api.remove("sandboxes", "sb-1");
@@ -217,13 +266,13 @@ test("asks that raise the same bar share one mark and one wait", async (t) => {
   // and an Agent that loops on `git fetch` would otherwise cost this process one CR write and one
   // waiter per iteration — in the single process that serves every run in the instance. Two asks
   // that raise the same second cannot get different answers, so they get one answer.
-  const c = cluster(t, [APP.key], [{ key: APP.key, asked: ASKED_AT }]);
+  const c = cluster(t, [APP.key], [{ key: APP.key }]);
   const port = c.port({ budgetMs: 60_000 });
 
   const first = port.fetch("sb-1", APP.identity);
   await waitFor(() => c.marks().length === 1);
   const second = port.fetch("sb-1", APP.identity);
-  c.publish([{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }]);
+  c.publish([{ key: APP.key, fetched: AFTER, attempted: AFTER }]);
 
   assert.deepEqual(await first, { fetched: AFTER });
   assert.deepEqual(await second, { fetched: AFTER });
@@ -239,7 +288,7 @@ test("an ask that raises a LATER bar waits on its own fetch", async (t) => {
   // which the wait already running cannot promise. So it marks the CR again and waits itself.
   let clock = ASKED;
   const later = "2026-09-13T12:00:02.000Z";
-  const c = cluster(t, [APP.key], [{ key: APP.key, asked: ASKED_AT }]);
+  const c = cluster(t, [APP.key], [{ key: APP.key }]);
   const port = c.port({ now: () => new Date(clock), budgetMs: 60_000 });
 
   const first = port.fetch("sb-1", APP.identity);
@@ -247,24 +296,17 @@ test("an ask that raises a LATER bar waits on its own fetch", async (t) => {
   clock = later;
   const second = port.fetch("sb-1", APP.identity);
   await waitFor(() => c.marks().length === 2);
-  c.publish([{ key: APP.key, asked: later, fetched: AFTER, attempted: AFTER }]);
+  c.publish([{ key: APP.key, fetched: AFTER, attempted: AFTER }]);
 
   await Promise.all([first, second]);
-  assert.deepEqual(c.marks()[1], { metadata: { annotations: { [`jr2.dev/asked-${APP.key}`]: later } } });
+  assert.deepEqual(c.marks()[1], { [`jr2.dev/asked-${APP.key}`]: later });
 });
 
 test("past the cap an ask is answered with the cache, and nothing is marked", async (t) => {
   // The flood's answer is the decision's own stance: freshness degrades, absence does not. The
   // interval keeps refreshing the cache, so what the caller loses is the round trip, not the
   // objects — and it is told, because the program warns on a stale answer.
-  const c = cluster(
-    t,
-    [APP.key, OTHER.key],
-    [
-      { key: APP.key, asked: ASKED_AT },
-      { key: OTHER.key, asked: ASKED_AT, fetched: BEFORE },
-    ],
-  );
+  const c = cluster(t, [APP.key, OTHER.key], [{ key: APP.key }, { key: OTHER.key, fetched: BEFORE }]);
   const port = c.port({ maxInFlight: 1, budgetMs: 60_000 });
 
   const first = port.fetch("sb-1", APP.identity);
@@ -274,7 +316,7 @@ test("past the cap an ask is answered with the cache, and nothing is marked", as
     asOf: BEFORE,
   });
   assert.equal(c.marks().length, 1, "the refused ask marks nothing");
-  c.publish([{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }]);
+  c.publish([{ key: APP.key, fetched: AFTER, attempted: AFTER }]);
   assert.deepEqual(await first, { fetched: AFTER });
 });
 
@@ -293,13 +335,14 @@ type LfsMark = { at: string; base: string; objects: string[] };
 const lfsMarks = (c: ReturnType<typeof cluster>): LfsMark[] =>
   c
     .marks()
-    .map((b) => (b as { metadata: { annotations: Record<string, string> } }).metadata.annotations[LFS_MARK])
+    .map((b) => b[LFS_MARK])
     .filter((v): v is string => v !== undefined)
     .map((v) => JSON.parse(v) as LfsMark);
 
-/** The status the operator publishes once the cache agent served the mark `at`. */
-const served = (at: string, error?: string): Entry[] =>
-  [{ key: APP.key, lfs: { asked: at, answered: at, ...(error ? { error } : {}) } }] as unknown as Entry[];
+/** The cache agent's report once it served the mark `at`. */
+const served = (at: string, error?: string): Entry[] => [
+  { key: APP.key, lfs: { answered: at, ...(error ? { error } : {}) } },
+];
 
 test("an LFS ask marks jr2.dev/lfs-<key> with the objects, and the landing answers it", async (t) => {
   const c = cluster(t, [APP.key]);
@@ -307,8 +350,8 @@ test("an LFS ask marks jr2.dev/lfs-<key> with the objects, and the landing answe
   await waitFor(() => c.marks().length === 1);
 
   // One merge patch, one annotation: never the fetch's `asked-<key>`, so no git fetch.
-  const [body] = c.marks() as Array<{ metadata: { annotations: Record<string, string> } }>;
-  assert.deepEqual(Object.keys(body!.metadata.annotations), [LFS_MARK]);
+  const [body] = c.marks();
+  assert.deepEqual(Object.keys(body!), [LFS_MARK]);
   const [mark] = lfsMarks(c);
   // No base on the CR: the Binding names none, so the cache agent reads `.lfsconfig` at its HEAD.
   assert.deepEqual(mark, { at: ASKED, base: "", objects: [`${OID(1)} 1`, `${OID(2)} 2`] });
@@ -436,38 +479,34 @@ test("a Sandbox deleted while an LFS ask waits is a refusal; an unmounted Repo i
 });
 
 test("a fetch ask and an LFS ask on one key do not touch each other's mark or answer", async (t) => {
-  const c = cluster(t, [APP.key], [{ key: APP.key, asked: ASKED_AT }]);
+  const c = cluster(t, [APP.key], [{ key: APP.key }]);
   const port = c.port({ budgetMs: 60_000, lfsBudgetMs: 60_000 });
   const fetched = port.fetch("sb-1", APP.identity);
   const lfs = port.fetchLfs("sb-1", APP.identity, objs(1));
   await waitFor(() => c.marks().length === 2);
-  const keys = (c.marks() as Array<{ metadata: { annotations: Record<string, string> } }>).map((b) =>
-    Object.keys(b.metadata.annotations),
-  );
+  const keys = c.marks().map((b) => Object.keys(b));
   assert.deepEqual(keys.sort(), [[`jr2.dev/asked-${APP.key}`], [LFS_MARK]]);
 
   // A git fetch landing answers the fetch alone; the LFS landing answers the LFS ask alone.
   const at = lfsMarks(c)[0]!.at;
-  c.publish([{ key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }]);
+  c.publish([{ key: APP.key, fetched: AFTER, attempted: AFTER }]);
   assert.deepEqual(await fetched, { fetched: AFTER });
   let settled = false;
   void lfs.then(() => (settled = true));
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(settled, false);
-  c.publish([
-    { key: APP.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER, lfs: { asked: at, answered: at } },
-  ] as never);
+  c.publish([{ key: APP.key, fetched: AFTER, attempted: AFTER, lfs: { answered: at } }]);
   assert.deepEqual(await lfs, { lfs: { answered: at } });
 });
 
 test("LFS lines have their own cap: a fetch is not stale while LFS asks wait", async (t) => {
-  const c = cluster(t, [APP.key, OTHER.key], [{ key: OTHER.key, asked: ASKED_AT, fetched: BEFORE }]);
+  const c = cluster(t, [APP.key, OTHER.key], [{ key: OTHER.key, fetched: BEFORE }]);
   const port = c.port({ maxInFlight: 1, budgetMs: 60_000, lfsBudgetMs: 60_000 });
   const lfs = port.fetchLfs("sb-1", APP.identity, objs(1));
   await waitFor(() => c.marks().length === 1);
   const fetched = port.fetch("sb-1", OTHER.identity);
   await waitFor(() => c.marks().length === 2);
-  c.publish([{ key: OTHER.key, asked: ASKED_AT, fetched: AFTER, attempted: AFTER }]);
+  c.publish([{ key: OTHER.key, fetched: AFTER, attempted: AFTER }]);
   assert.deepEqual(await fetched, { fetched: AFTER });
   c.publish(served(lfsMarks(c)[0]!.at));
   await lfs;
@@ -477,20 +516,12 @@ test("past the cap on LFS lines, an ask waits for a free line, then marks and is
   // A cold cache and many Sandboxes: the ask of the Sandbox past the cap must not fail because
   // this process was busy (ADR-0053).
   const c = cluster(t, [APP.key]);
-  c.api.seed("sandboxes", {
-    metadata: { name: "sb-2", labels: { "jr2.dev/run": "r" } },
-    spec: { repos: [{ key: APP.key }] },
-  } as never);
+  seedSandbox(c.api, "sb-2", [APP.key]);
   const port = c.port({ maxLfsLines: 1, lfsBudgetMs: 60_000 });
   const marksOf = (sb: string) =>
     c.api.calls
       .filter((x) => x.method === "PATCH" && x.target === `sandboxes/${sb}`)
-      .map(
-        (x) =>
-          JSON.parse(
-            (x.body as { metadata: { annotations: Record<string, string> } }).metadata.annotations[LFS_MARK]!,
-          ) as LfsMark,
-      );
+      .map((x) => JSON.parse(x.body.spec.podTemplate.metadata.annotations[LFS_MARK]!) as LfsMark);
 
   const first = port.fetchLfs("sb-1", APP.identity, objs(1));
   await waitFor(() => marksOf("sb-1").length === 1);
@@ -503,7 +534,7 @@ test("past the cap on LFS lines, an ask waits for a free line, then marks and is
   await waitFor(() => marksOf("sb-2").length === 1);
   const mark = marksOf("sb-2")[0]!;
   assert.deepEqual(mark.objects, [`${OID(2)} 2`]);
-  c.api.setStatus("sandboxes", "sb-2", { repos: [{ key: APP.key, lfs: { asked: mark.at, answered: mark.at } }] });
+  report(c.api, [{ key: APP.key, lfs: { answered: mark.at } }], "sb-2");
   assert.deepEqual(await second, { lfs: { answered: mark.at } });
 });
 
@@ -596,7 +627,9 @@ test("the marks of one Sandbox and key go out in order across lines: a closed li
   const c = cluster(t, [APP.key], undefined, [], {
     fetch: (api) => async (input, init) => {
       if (init?.method === "PATCH") {
-        const at = (JSON.parse(JSON.parse(String(init.body)).metadata.annotations[LFS_MARK]) as LfsMark).at;
+        const at = (
+          JSON.parse(JSON.parse(String(init.body)).spec.podTemplate.metadata.annotations[LFS_MARK]) as LfsMark
+        ).at;
         if (first) {
           first = false;
           await hung;
