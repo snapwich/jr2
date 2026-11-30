@@ -286,6 +286,8 @@ text has no `"rootful"`.
   `warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)`.
   When an earlier converge found the Kata case, the Orchestrator keeps it, and the warning is
   `warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`.
+  When an earlier converge found the node's-kernel case, the warning is
+  `warning: docker: no Sandbox node right now; the Orchestrator keeps the node's-kernel case of an earlier converge, so a Workspace with Docker access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)`.
 - `jr2 up` refuses a built image of a Workspace with rootless Docker access whose `USER` is a uid of the daemon.
   `<image>` is `Sandbox Image`, `User Container's image` or `Sandbox Effector's image`, and `<seat>` is the container
   that runs it:

@@ -839,7 +839,20 @@ export async function up(args: string[], io: Io): Promise<number> {
   // A converge that does not find the case (no Machine has a Workspace, or no Sandbox node is there now) keeps the case
   // that the Orchestrator has from an earlier converge (ADR-0085): a Sandbox of a held run (ADR-0069), or one that waits
   // for a Sandbox node, never gets a lower case in silence. A case that this converge finds replaces it.
-  const keptIsolation = isolation === undefined ? deployedIsolation(orch) : undefined;
+  // `getJson` gives undefined also for a read that failed, and a case that jr2 cannot read is never taken for no
+  // case: with no Deployment from that read, the case is read again as a list, which throws when it fails.
+  const deployed =
+    isolation !== undefined || orch !== undefined
+      ? orch
+      : (
+          await kube.listJson<Record<string, unknown> & { metadata: { name: string } }>({
+            kind: "deployment",
+            fieldSelector: `metadata.name=${ORCHESTRATOR_SERVICE}`,
+            namespace,
+            ...ctx,
+          })
+        ).find((d) => d.metadata.name === ORCHESTRATOR_SERVICE);
+  const keptIsolation = isolation === undefined ? deployedIsolation(deployed) : undefined;
   if (carried.composesSandbox && keptIsolation !== undefined) {
     activity(
       io,
@@ -896,7 +909,11 @@ export async function up(args: string[], io: Io): Promise<number> {
       keptIsolation?.case === "kata"
         ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so " +
             `a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`
-        : "warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker " +
+        : keptIsolation?.case === "node"
+          ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the node's-kernel case of an earlier " +
+            "converge, so a Workspace with Docker access is refused at its provision until a converge finds a " +
+            "Sandbox node with jr2's Kata (ADR-0085)"
+          : "warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker " +
             "access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)",
     );
   }
@@ -1725,7 +1742,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (left > 0) {
       activity(
         io,
-        `repo cache: kept — ${left} Sandbox${left === 1 ? "" : "es"} still use it; a later \`jr2 up\` deletes it`,
+        `repo cache: kept — ${left} Sandbox${left === 1 ? " still uses" : "es still use"} it; a later \`jr2 up\` deletes it`,
       );
     } else {
       // The read-only view of the cache goes first, from each node (ADR-0085): the DaemonSet's removal form.

@@ -292,7 +292,8 @@ at no other converge.
   empty `/work`. `jr2-repo-gate` permits the Repo cache to change only the condition of its readiness gate, and only on
   the pod of a Sandbox. Beside an agent-sandbox of another owner, the list of the question names the policies only.
   `jr2 up` proves `jr2-repo-gate` before the Repo cache gets its right. A ServiceAccount of jr2's, with the same right
-  and no pod, asks for a server-side dry run of a write that the policy must deny. The proof is one line of the output.
+  and no pod that runs, asks for a server-side dry run of a write that the policy must deny. The proof is one line of
+  the output.
 
 A converge that finds each part asks nothing. A later `jr2 up` of a newer Kit changes jr2's agent-sandbox and the
 policies to its version, and does not ask.

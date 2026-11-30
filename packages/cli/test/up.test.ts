@@ -8240,13 +8240,32 @@ test("a converge that does not find the Isolation case keeps the Orchestrator's 
   assert.doesNotMatch(found.err.join("\n"), /the Orchestrator keeps the case/);
 });
 
+test("a read of the Orchestrator Deployment that fails does not lose the kept Isolation case: jr2 reads it again as a list (ADR-0085)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  orchestratorOfKata(w);
+  // `getJson` gives undefined for a read that failed: the first read of the Deployment fails here.
+  const get = w.kube.getJson.bind(w.kube);
+  let failed = false;
+  w.kube.getJson = (async (opts: { kind: string; name: string; namespace?: string }) => {
+    if (!failed && opts.kind === "deployment" && opts.name === "jr2-orchestrator") {
+      failed = true;
+      return undefined;
+    }
+    return get(opts);
+  }) as typeof w.kube.getJson;
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(failed, "the first read failed");
+  assert.equal(orchestratorEnv(w)["JR2_ISOLATION_CASE"]?.value, "kata");
+  assert.equal(orchestratorEnv(w)["JR2_RUNTIME_CLASS"]?.value, "kata-jr2");
+});
+
 test("with no Machine composing a Sandbox, the cache agent stays while a Sandbox of the namespace is left, as the Custodian does (ADR-0051, ADR-0069)", async () => {
   const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
   w.kube.sandboxes = [{ metadata: { name: "ticket-a1b2c", namespace: "myinst" } }];
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(!w.kube.deleted.some((d) => d.includes("jr2-repo-cache")), `deleted: ${w.kube.deleted.join(", ")}`);
   assert.ok(!w.kube.applied.some((m) => m.includes('"repo-view"')), "the view stays");
-  assert.match(w.err.join("\n"), /repo cache: kept — 1 Sandbox still use it; a later `jr2 up` deletes it/);
+  assert.match(w.err.join("\n"), /repo cache: kept — 1 Sandbox still uses it; a later `jr2 up` deletes it/);
 });
 
 test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes with jr2's Kata, after the case (ADR-0085)", async () => {
