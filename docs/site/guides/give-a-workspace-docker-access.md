@@ -84,8 +84,9 @@ make the image.
 
 With `"rootless"`, no container of the pod but the daemon's may run as the uid of the daemon, `2375`: not the Harness,
 not a Sandbox Effector with its own image, and not a User Container. jr2 refuses such a Sandbox (see [Rules](#rules)).
-Give each such image a different `USER`. An image that `jr2 up` builds can also have no `USER`: then jr2 runs it as uid
-`1000`.
+Give each such image a different `USER`. A Sandbox Image or a Sandbox Effector's image that `jr2 up` builds can also
+have no `USER`: then jr2 runs it as uid `1000`. A User Container runs as the `USER` of its image, and as root when the
+image has none, which is not the uid of the daemon.
 
 ## Pull images through the Fence
 
