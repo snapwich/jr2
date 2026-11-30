@@ -2107,7 +2107,7 @@ async function kindClusterName(): Promise<string> {
 }
 
 /** The nodes of the tier's cluster. */
-async function kindNodes(): Promise<string[]> {
+export async function kindNodes(): Promise<string[]> {
   const { stdout } = await exec("kind", ["get", "nodes", "--name", await kindClusterName()]);
   return stdout
     .split("\n")
