@@ -364,6 +364,17 @@ type SandboxStatus struct {
 	// +optional
 	Dockerd *SandboxHarnessStatus `json:"dockerd,omitempty"`
 
+	// UIDs is the uid of each container of the current Pod, init containers
+	// left out, as the kubelet reports it (`user.linux.uid` of the
+	// container's status): an entry with no uid where the kubelet reports
+	// none. The Orchestrator reads it for a Sandbox with rootless Docker
+	// access, which it refuses when another container of the pod runs as
+	// the Docker daemon's uid, or reports no uid (ADR-0085).
+	// +listType=map
+	// +listMapKey=container
+	// +optional
+	UIDs []SandboxContainerUID `json:"uids,omitempty"`
+
 	// Waiting is every container of the current Pod that is waiting, init
 	// containers first, with the kubelet's reason and message (ADR-0063). A
 	// container that never starts — a root image under runAsNonRoot, a bad
@@ -397,19 +408,21 @@ type SandboxHarnessStatus struct {
 	// +optional
 	RestartCount int32 `json:"restartCount"`
 
-	// UID is the uid of the container's first process, as the kubelet
-	// reports it (`user.linux.uid` of the container's status). The
-	// Orchestrator reads it for the primary container: a Sandbox with Docker
-	// access is refused when the Harness runs as the Docker daemon's uid, or
-	// when no uid is reported (ADR-0085). Absent where the kubelet reports
-	// none.
-	// +optional
-	UID *int64 `json:"uid,omitempty"`
-
 	// LastTerminated is how the container's previous run ended — the Pod's
 	// `lastState.terminated`. Absent while the container has never restarted.
 	// +optional
 	LastTerminated *SandboxTermination `json:"lastTerminated,omitempty"`
+}
+
+// SandboxContainerUID is the uid of one container's first process, as the
+// kubelet reports it.
+type SandboxContainerUID struct {
+	// Container is the container's name, e.g. `harness`, `dockerd`.
+	Container string `json:"container"`
+
+	// UID is the uid. Absent where the kubelet reports none.
+	// +optional
+	UID *int64 `json:"uid,omitempty"`
 }
 
 // SandboxContainerWaiting is one waiting container, in the kubelet's words.

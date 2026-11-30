@@ -96,8 +96,11 @@ own), while origin's **push url** is the real remote in the Binding's own spelli
 the Machine bound (ADR-0051), so a Machine that bound over ssh pushes over ssh even when the cache was cloned over
 https, and nothing else plumbs it. A push from the Harness or the User Container therefore succeeds exactly when a
 caller supplies the credential — a human's forwarded agent in the User Container — and never for the Agent, because no
-container it executes in holds one (the credential-visibility story above, unchanged). An UNATTENDED publish is the
-Machine's `push()` Effect (ADR-0067): it runs in the Sandbox Effector, which holds the push credential of the
+container it executes in holds one (the credential-visibility story above). With rootful Docker access that does not
+hold: Workspace code can reach the files and processes of each container of the pod, and so a forwarded agent in the
+User Container and the push credential of the Sandbox Effector
+([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). An UNATTENDED publish
+is the Machine's `push()` Effect (ADR-0067): it runs in the Sandbox Effector, which holds the push credential of the
 `git.credentials` entry the Repo Slot's url falls under — the provision names that entry's Secret on the Sandbox CR and
 the operator projects it (ADR-0051) — and pushes to that url, never to origin's push url from the Agent's config. A
 `git.credentials` entry's credentials never enter the Orchestrator: `jr2 up` writes the push credential — a

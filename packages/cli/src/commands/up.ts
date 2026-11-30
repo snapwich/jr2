@@ -221,6 +221,7 @@ import { describeInstall, installFence, planFenceInstall } from "../fence-instal
 import {
   convergeKata,
   describeKataInstall,
+  KATA_RUNTIME_CLASS,
   kataManifest,
   kataPodOverhead,
   planKata,
@@ -604,11 +605,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   const refs: KitImageRefs = kitRoot
     ? await kitImageRefs(kitRoot, { platforms, registry })
     : publishedKitRefs(config.kitRegistry);
+  // The Docker daemon's Kit image comes too when a registered Machine has Docker access (ADR-0085).
+  const kitImages =
+    docker.length > 0 ? "Harness, operator, Orchestrator and Docker daemon" : "Harness, operator and Orchestrator";
   activity(
     io,
     kitRoot
-      ? `images: kit checkout at ${kitRoot} — building the Harness, operator and Orchestrator from source`
-      : `images: installed kit — the published v${KIT_VERSION} Harness, operator and Orchestrator, pulled from ` +
+      ? `images: kit checkout at ${kitRoot} — building the ${kitImages} from source`
+      : `images: installed kit — the published v${KIT_VERSION} ${kitImages}, pulled from ` +
           `${config.kitRegistry ? `${config.kitRegistry} (kitRegistry)` : KIT_IMAGE_HOME}`,
   );
   // The Custodian's image is deployed and never built, in either world (ADR-0038, ADR-0059): the
@@ -818,6 +822,27 @@ export async function up(args: string[], io: Io): Promise<number> {
           "and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker " +
           "daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, " +
           'or set `docker: "none"` on that workspace() (or with customize() where it is registered).',
+      );
+    }
+    return 1;
+  }
+  // The provision of a Workspace with rootless Docker access reads each container's uid from the pod's status,
+  // and fails a pod that reports none (ADR-0085). A trial pod on jr2's RuntimeClass that reports none shows a kubelet
+  // or container runtime that never reports it, so each such Machine is refused here, by name, and not at each
+  // provision of a run.
+  const noUid = isolation?.case === "kata" ? (isolation.noUid ?? []) : [];
+  const unreadable = docker.filter((d) => d.access === "rootless");
+  if (unreadable.length > 0 && noUid.length > 0) {
+    for (const d of unreadable) {
+      activity(
+        io,
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and ` +
+          `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} on ${noUid.join(", ")} reported no uid for its ` +
+          "container (`status.containerStatuses[].user.linux.uid`): jr2 reads the uid of each container of a " +
+          "Sandbox pod with Docker access there, to see that none runs as the Docker daemon's uid, and a uid that " +
+          "the kubelet does not report is never taken for another (ADR-0085). The kubelet and the container runtime " +
+          'of each Sandbox node must report it (a kubelet and a containerd that support it), or set `docker: "none"` ' +
+          "on that workspace() (or with customize() where it is registered).",
       );
     }
     return 1;

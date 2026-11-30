@@ -32,10 +32,11 @@ Decisions since then need pod facts at once: the scheduler's reason for a Pendin
   200-object burst and a CRD run; about 75 MiB and 3% CPU for the watcher. **It never reads a Pod.** The operator owns
   the pod (ADR-0001) and already reads it on every reconcile, so it publishes what the Orchestrator needs onto the
   Sandbox's status: a scheduling condition with the scheduler's message — or a quota's refusal of the pod create
-  ([ADR-0064](0064-a-workspace-waits-for-capacity.md)) — the Harness container's uid, restarts and last terminated
-  reason, the restarts and last terminated reason of the Sandbox Effector's container and of the Docker daemon's
-  container ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
-  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and `podUID`.
+  ([ADR-0064](0064-a-workspace-waits-for-capacity.md)) — the Harness container's restarts and last terminated reason,
+  the restarts and last terminated reason of the Sandbox Effector's container and of the Docker daemon's container
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
+  [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), the uid of each
+  container (ADR-0085), and `podUID`.
 - **The watch drives everything that polled.**
   - Placing and provisioning wait on watch events: an Unschedulable pod or a quota refusal is a wait with its reason
     (ADR-0064), a crash-looping Harness is seen as it happens — and named: the Harness container's termination message

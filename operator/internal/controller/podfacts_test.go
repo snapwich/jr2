@@ -101,20 +101,22 @@ func TestContainerUIDAndDockerd(t *testing.T) {
 		}},
 		{Name: "effector"},
 	}}}
-	if got := containerStatus(pod, harnessContainerName); got == nil || got.UID == nil || *got.UID != 1000 {
-		t.Fatalf("the Harness's uid = %+v, want 1000", got)
-	}
 	got := containerStatus(pod, dockerdContainerName)
 	want := &corev1alpha1.SandboxHarnessStatus{
 		RestartCount:   1,
-		UID:            ptrInt64(0),
 		LastTerminated: &corev1alpha1.SandboxTermination{Reason: "Error", ExitCode: 1, Message: "failed to start daemon\n"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("dockerd = %+v, want %+v", got, want)
 	}
-	if e := containerStatus(pod, effectorContainerName); e == nil || e.UID != nil {
-		t.Fatalf("a container with no reported user has no uid, got %+v", e)
+	uids := containerUIDs(pod)
+	wantUIDs := []corev1alpha1.SandboxContainerUID{
+		{Container: "harness", UID: ptrInt64(1000)},
+		{Container: "dockerd", UID: ptrInt64(0)},
+		{Container: "effector"},
+	}
+	if !reflect.DeepEqual(uids, wantUIDs) {
+		t.Fatalf("uids = %+v, want %+v (a container with no reported user has an entry with no uid)", uids, wantUIDs)
 	}
 	none := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "harness"}}}}
 	if d := containerStatus(none, dockerdContainerName); d != nil {

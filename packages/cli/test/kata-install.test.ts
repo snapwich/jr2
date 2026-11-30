@@ -106,7 +106,13 @@ class FakeKata {
                   containerStatuses: [{ state: { waiting: { reason: "ContainerCreating" } } }],
                 },
               }
-            : { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message: said } } }] } },
+            : {
+                status: {
+                  phase: "Succeeded",
+                  // The kubelet reports the uid of the trial container (ADR-0085).
+                  containerStatuses: [{ state: { terminated: { message: said } }, user: { linux: { uid: 1000 } } }],
+                },
+              },
         );
       }
       if (o.kind === "Job" && o.metadata.name === KATA_INSTALL_DISPATCHER) {

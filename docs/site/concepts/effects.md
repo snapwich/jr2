@@ -17,9 +17,11 @@ Without an Effect, the Machine can only ask an Agent to do the work. Then the Ma
 Effect gives the Machine its own result, and the Machine routes on it.
 
 An Effect also keeps a credential away from the Agent. A `push` uses a push credential, and an `http` call uses an
-[Effect secret](../reference/glossary.md#effect-secret). The Agent never reads either one. jr2 also records each Effect
-before it starts, so that a restart of the [Orchestrator](../reference/glossary.md#orchestrator) does not do the work
-two times. A plain [xstate](https://xstate.js.org) promise has no such record.
+[Effect secret](../reference/glossary.md#effect-secret). The Agent never reads either one, except in a Sandbox with
+rootful Docker access, where Workspace code can read what the Sandbox Effector holds (see
+[Secrets and trust](secrets-and-trust.md#docker-access)). jr2 also records each Effect before it starts, so that a
+restart of the [Orchestrator](../reference/glossary.md#orchestrator) does not do the work two times. A plain
+[xstate](https://xstate.js.org) promise has no such record.
 
 ## An Effect is an actor slot
 
@@ -123,8 +125,8 @@ a credential. The default timeout of an `http` Effect is 30 seconds.
 [Binding](../reference/glossary.md#binding) of its Repo Slot. Its input names the Worktree, `{ worktree }`, and has no
 branch. jr2 reads the branch from the cut of that path, so an Agent that moves `HEAD` does not change what jr2 pushes.
 It uses the push credential of the `git.credentials` entry that the URL matches (see
-[`git.credentials`](../reference/config.md#git-credentials)). The Agent never reads that credential. These options
-change what a push publishes:
+[`git.credentials`](../reference/config.md#git-credentials)). The Agent never reads that credential, except with rootful
+Docker access (see [Secrets and trust](secrets-and-trust.md#docker-access)). These options change what a push publishes:
 
 - `pin`: push the commit that the input names, such as a commit that a [Gate](../reference/glossary.md#gate) approved.
   Without `pin`, jr2 pushes the tip of the Agent's branch when the Effect starts.

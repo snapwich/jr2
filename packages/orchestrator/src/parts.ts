@@ -554,6 +554,9 @@ export type CarriedSize = {
   resources?: Size;
   /** The User Container's split, as stated; absent when it states none. */
   user?: Size;
+  /** True when the `workspace()` has a User Container (ADR-0005): with rootful Docker access, `jr2 up`
+   * names it in its warning, because a person's session there can hold that person's credentials. */
+  userContainer?: true;
   /** Its Docker access (ADR-0085), only when it has one: what `jr2 up` refuses in the node's-kernel
    * case, warns of when it is rootful, and what makes it apply the admission policy and deliver the
    * daemon's Kit image. */
@@ -882,6 +885,7 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         route,
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
         ...(user.resources !== undefined ? { user: user.resources } : {}),
+        ...(user.image !== undefined ? { userContainer: true as const } : {}),
         ...(docker !== undefined ? { docker: docker.access } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),

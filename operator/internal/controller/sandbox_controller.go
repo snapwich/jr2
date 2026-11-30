@@ -1124,6 +1124,9 @@ func (r *SandboxReconciler) reconcileStatus(ctx context.Context, sandbox *corev1
 	// The Docker daemon's too (ADR-0085): a daemon that cannot start says why
 	// in its termination message, and the provision fails on it.
 	sandbox.Status.Dockerd = containerStatus(pod, dockerdContainerName)
+	// The uid of each container (ADR-0085): a Sandbox with rootless Docker
+	// access is refused when another container runs as the daemon's uid.
+	sandbox.Status.UIDs = containerUIDs(pod)
 	sandbox.Status.Waiting = containerWaiting(pod)
 	meta.SetStatusCondition(&sandbox.Status.Conditions, scheduledCondition(pod, sandbox.Generation))
 
@@ -1225,18 +1228,14 @@ func onTheFence(sandbox *corev1alpha1.Sandbox, pod *corev1.Pod) bool {
 	return false
 }
 
-// containerStatus copies one container's restarts, last end and uid off the
-// Pod (ADR-0063, ADR-0085), or nil while the kubelet has not reported the
-// container.
+// containerStatus copies one container's restarts and last end off the Pod
+// (ADR-0063), or nil while the kubelet has not reported the container.
 func containerStatus(pod *corev1.Pod, name string) *corev1alpha1.SandboxHarnessStatus {
 	for _, c := range pod.Status.ContainerStatuses {
 		if c.Name != name {
 			continue
 		}
 		out := &corev1alpha1.SandboxHarnessStatus{RestartCount: c.RestartCount}
-		if c.User != nil && c.User.Linux != nil {
-			out.UID = ptr.To(c.User.Linux.UID)
-		}
 		if t := c.LastTerminationState.Terminated; t != nil {
 			out.LastTerminated = &corev1alpha1.SandboxTermination{Reason: t.Reason, ExitCode: t.ExitCode, Message: t.Message}
 			if !t.FinishedAt.IsZero() {
@@ -1246,6 +1245,24 @@ func containerStatus(pod *corev1.Pod, name string) *corev1alpha1.SandboxHarnessS
 		return out
 	}
 	return nil
+}
+
+// containerUIDs copies the uid of each container of the Pod that the kubelet
+// reported, init containers left out (ADR-0085): an entry with no uid where
+// its status has no user. Nil while the kubelet has reported no container.
+func containerUIDs(pod *corev1.Pod) []corev1alpha1.SandboxContainerUID {
+	if len(pod.Status.ContainerStatuses) == 0 {
+		return nil
+	}
+	out := make([]corev1alpha1.SandboxContainerUID, 0, len(pod.Status.ContainerStatuses))
+	for _, c := range pod.Status.ContainerStatuses {
+		entry := corev1alpha1.SandboxContainerUID{Container: c.Name}
+		if c.User != nil && c.User.Linux != nil {
+			entry.UID = ptr.To(c.User.Linux.UID)
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 // containerWaiting copies every waiting container of the Pod, init containers

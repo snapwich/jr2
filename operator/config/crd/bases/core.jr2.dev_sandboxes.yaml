@@ -6103,16 +6103,6 @@ spec:
                       Sandbox's Pod.
                     format: int32
                     type: integer
-                  uid:
-                    description: |-
-                      UID is the uid of the container's first process, as the kubelet
-                      reports it (`user.linux.uid` of the container's status). The
-                      Orchestrator reads it for the primary container: a Sandbox with Docker
-                      access is refused when the Harness runs as the Docker daemon's uid, or
-                      when no uid is reported (ADR-0085). Absent where the kubelet reports
-                      none.
-                    format: int64
-                    type: integer
                 type: object
               effector:
                 description: |-
@@ -6154,16 +6144,6 @@ spec:
                       Sandbox's Pod.
                     format: int32
                     type: integer
-                  uid:
-                    description: |-
-                      UID is the uid of the container's first process, as the kubelet
-                      reports it (`user.linux.uid` of the container's status). The
-                      Orchestrator reads it for the primary container: a Sandbox with Docker
-                      access is refused when the Harness runs as the Docker daemon's uid, or
-                      when no uid is reported (ADR-0085). Absent where the kubelet reports
-                      none.
-                    format: int64
-                    type: integer
                 type: object
               harness:
                 description: |-
@@ -6202,16 +6182,6 @@ spec:
                     description: RestartCount is the container's restartCount on the
                       Sandbox's Pod.
                     format: int32
-                    type: integer
-                  uid:
-                    description: |-
-                      UID is the uid of the container's first process, as the kubelet
-                      reports it (`user.linux.uid` of the container's status). The
-                      Orchestrator reads it for the primary container: a Sandbox with Docker
-                      access is refused when the Harness runs as the Docker daemon's uid, or
-                      when no uid is reported (ADR-0085). Absent where the kubelet reports
-                      none.
-                    format: int64
                     type: integer
                 type: object
               node:
@@ -6340,6 +6310,35 @@ spec:
                 type: array
                 x-kubernetes-list-map-keys:
                 - key
+                x-kubernetes-list-type: map
+              uids:
+                description: |-
+                  UIDs is the uid of each container of the current Pod, init containers
+                  left out, as the kubelet reports it (`user.linux.uid` of the
+                  container's status): an entry with no uid where the kubelet reports
+                  none. The Orchestrator reads it for a Sandbox with rootless Docker
+                  access, which it refuses when another container of the pod runs as
+                  the Docker daemon's uid, or reports no uid (ADR-0085).
+                items:
+                  description: |-
+                    SandboxContainerUID is the uid of one container's first process, as the
+                    kubelet reports it.
+                  properties:
+                    container:
+                      description: Container is the container's name, e.g. `harness`,
+                        `dockerd`.
+                      type: string
+                    uid:
+                      description: UID is the uid. Absent where the kubelet reports
+                        none.
+                      format: int64
+                      type: integer
+                  required:
+                  - container
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - container
                 x-kubernetes-list-type: map
               waiting:
                 description: |-

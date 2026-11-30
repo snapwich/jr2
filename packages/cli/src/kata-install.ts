@@ -353,6 +353,8 @@ type ShortPod = {
         terminated?: { message?: string; exitCode?: number; reason?: string };
         waiting?: { reason?: string; message?: string };
       };
+      /** The uid of the container's first process, as the kubelet reports it (ADR-0085). */
+      user?: { linux?: { uid?: number } };
     }>;
   };
 };
@@ -1051,7 +1053,7 @@ export async function trialKata(
     pollMs?: number;
     now?: () => number;
   },
-): Promise<{ gaps: KataGap[]; kernels: Map<string, string> }> {
+): Promise<{ gaps: KataGap[]; kernels: Map<string, string>; noUid: string[] }> {
   const ended = await runShortPods(kube, {
     ...opts,
     nodes: opts.nodes.map((n) => n.metadata.name),
@@ -1060,6 +1062,7 @@ export async function trialKata(
   });
   const gaps: KataGap[] = [];
   const kernels = new Map<string, string>();
+  const noUid: string[] = [];
   for (const node of opts.nodes) {
     const name = node.metadata.name;
     const e = ended.get(name);
@@ -1071,15 +1074,27 @@ export async function trialKata(
     if (gap) gaps.push(gap);
     const k = guestReadOf(e?.pod?.status?.containerStatuses?.[0]?.state?.terminated?.message)?.kernel;
     if (k) kernels.set(name, k);
+    // The provision of a Workspace with rootless Docker access reads each container's uid from the
+    // pod's status (ADR-0085). A trial pod that passed and reports none shows a kubelet or container
+    // runtime that never reports it.
+    if (!gap && typeof e?.pod?.status?.containerStatuses?.[0]?.user?.linux?.uid !== "number") noUid.push(name);
   }
-  return { gaps, kernels };
+  return { gaps, kernels, noUid };
 }
 
 // ---- the converge's step -----------------------------------------------------------------------------
 
 /** The Isolation case of the Instance, as this converge found it. */
 export type IsolationCase =
-  | { case: "kata"; runtimeClass: string; nodes: string[]; left: Array<{ node: string; why: string }> }
+  | {
+      case: "kata";
+      runtimeClass: string;
+      nodes: string[];
+      left: Array<{ node: string; why: string }>;
+      /** The nodes whose trial pod's status gave no uid for its container: there a Workspace with Docker
+       * access cannot be provisioned (ADR-0085). */
+      noUid?: string[];
+    }
   | {
       case: "node";
       nodes: Array<{ node: string; why: string }>;
@@ -1284,7 +1299,7 @@ export async function convergeKata(
   const noKvm: KataGap[] = kataNodes
     .filter((n) => reads.get(n.metadata.name)?.kvm === "no")
     .map((n) => ({ node: n.metadata.name, cause: "no-kvm", why: reads.get(n.metadata.name)?.kvmWhy ?? "no KVM" }));
-  const { gaps } = await trialKata(kube, {
+  const { gaps, noUid } = await trialKata(kube, {
     nodes: kataNodes.filter((n) => reads.get(n.metadata.name)?.kvm !== "no"),
     image: opts.image,
     ...ctx,
@@ -1306,6 +1321,7 @@ export async function convergeKata(
     runtimeClass: KATA_RUNTIME_CLASS,
     nodes: kataNodes.map((n) => n.metadata.name),
     left,
+    ...(noUid.length > 0 ? { noUid } : {}),
   };
   for (const line of caseLines(found)) opts.log(line);
   for (const line of vsockLines(kataNodes, reads)) opts.log(line);

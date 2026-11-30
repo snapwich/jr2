@@ -116,22 +116,24 @@ loudly narrated, safe to re-run:
   whose guest has Landlock below ABI 3, a seccomp mode other than 2, or an emptyDir that is not a block device
   (ADR-0085); the Fence's probe pod also runs on jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM.
   For Docker access (ADR-0085), `up` refuses each Machine whose `workspace()` asks for it in the node's-kernel case, a
-  built Sandbox Image of such a Workspace whose `USER` is the Docker daemon's uid, and an Instance whose namespace
+  built Sandbox Image of such a Workspace whose `USER` is the Docker daemon's uid, each Machine with rootless Docker
+  access when the trial pod on jr2's RuntimeClass reports no uid for its container, and an Instance whose namespace
   refuses a privileged container on jr2's RuntimeClass (a server-side dry run), with the cluster's reason; at each
   converge of an Instance with Docker access, right after the Instance's namespace, it applies the admission policy that
   keeps a privileged container of a Sandbox on jr2's RuntimeClass, a cluster-wide object, which the first such converge
   lists with what it refuses under the first-contact confirmation and a later converge of a newer Kit changes with no
   question; before it applies the Custodian, it checks the policy with a dry run that must be denied by it, and a dry
   run that is admitted, or that something else refuses, stops the converge; and it warns at each converge for each
-  Workspace with rootful Docker access, with what its code can do there: act as each Agent, spend the Stand-ins that it
-  names, reach the Harness's port, and use the key, the Effect secrets and the push and signing keys of its Sandbox
-  Effector. `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of another owner, and the admission
-  policy of Docker access with its binding; the empty `imports = []` line in containerd's configuration, the empty
-  `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the empty `/run/kata`, `/run/kata-containers`
-  with the folders that Kata's runtime keeps for the block-plain emptyDirs of the pods that ran on jr2's RuntimeClass
-  (two to five for each Sandbox and one for each converge's trial pod, until the node restarts), and the loaded modules
-  stay. For each Instance, `up` also lists the privileged init container of the cache agent's DaemonSet and the
-  read-only bind mount that it leaves on each Sandbox node, under the first-contact confirmation.
+  Workspace with rootful Docker access, with what its code can do there: read and change the files of the pod's other
+  containers, act as each Agent, change the Harness's record of the conversations, spend the Stand-ins that it names,
+  use the key, the Effect secrets and the push and signing keys of its Sandbox Effector, and reach a User Container.
+  `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of another owner, and the admission policy of
+  Docker access with its binding; the empty `imports = []` line in containerd's configuration, the empty `/opt/kata`,
+  `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the empty `/run/kata`, `/run/kata-containers` with the
+  folders that Kata's runtime keeps for the block-plain emptyDirs of the pods that ran on jr2's RuntimeClass (two to
+  five for each Sandbox and one for each converge's trial pod, until the node restarts), and the loaded modules stay.
+  For each Instance, `up` also lists the privileged init container of the cache agent's DaemonSet and the read-only bind
+  mount that it leaves on each Sandbox node, under the first-contact confirmation.
 - **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
   ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
   kernel, and the trial pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node (ADR-0085). In the
@@ -245,17 +247,19 @@ loudly narrated, safe to re-run:
     final error counts: a 429 followed by a retry that never answers fails the check, where for the other apis it is
     busy. A second call that runs out does not change the verdict of the first.
   - **The order.** The checks run before `up` writes an object that the Instance or the operator reads. Only these come
-    before them, because the check pod needs them: the namespace and its label, the PriorityClasses, the images that
-    `up` builds and delivers, the Fence's prerequisites (the namespace `jr2-system`, the admission policies, the
-    DaemonSet `jr2-fence-node` and Multus, ADR-0084), the admission policy of Docker access with its binding and its dry
-    runs (ADR-0085), and the Custodian, its uplink and its resolver, which the check pod's calls cross. The operator
-    (its CRDs, RBAC and Deployment, its label and its rollout), a deploy key and the wait for its registration
-    (ADR-0047), the trust bundles, the held objects and the instance List come after every check passes.
+    before them, because the check pod needs them, in this order: the namespace and its label; the admission policies of
+    the Fence (ADR-0084) and of Docker access (ADR-0085), with their bindings; the PriorityClasses; the operator's
+    image; the rest of the Fence's prerequisites (the namespace `jr2-system`, the DaemonSet `jr2-fence-node` and
+    Multus); the node read on each Sandbox node, the install of Kata where it asks for one, and the trial pod on jr2's
+    RuntimeClass (ADR-0085); the other images that `up` builds and delivers; the dry runs of the policy of Docker access
+    (ADR-0085); and the Custodian, its uplink and its resolver, which the check pod's calls cross. The operator (its
+    CRDs, RBAC and Deployment, its label and its rollout), a deploy key and the wait for its registration (ADR-0047),
+    the trust bundles, the held objects and the instance List come after every check passes.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
     objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
-    Fence's prerequisites and the admission policy of Docker access stay, as when the DaemonSet refuses a node (above).
-    The operator, the Orchestrator, its Assembly and every pod of the Instance continue to run as before. Nothing else
-    is deleted, and no Assembly is published.
+    Fence's prerequisites, Kata and the admission policy of Docker access stay, as when the DaemonSet refuses a node
+    (above). The operator, the Orchestrator, its Assembly and every pod of the Instance continue to run as before.
+    Nothing else is deleted, and no Assembly is published.
   - **The pod.** `up` reports every failure of the check pod in one error. When the cluster refuses the check pod (a
     quota, a Pod Security level, a webhook), the check of each of its models fails. In a new namespace, `up` waits up to
     10 s for the `default` ServiceAccount before it calls a refusal a refusal. The check container writes a start line

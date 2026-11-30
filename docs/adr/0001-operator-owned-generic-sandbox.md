@@ -16,10 +16,10 @@ its own and its seccomp profile holds in the guest (ADR-0085). The CRD names the
 enough for the operator to place the pod and mount each node cache read-only (ADR-0051) — and knows nothing about
 clones, worktrees, or Agents; those are layered on by the Orchestrator after the Sandbox reaches `Ready`. The operator
 also publishes what the Orchestrator needs to know about the pod onto the Sandbox's status — `podUID`, a scheduling
-condition with the scheduler's message, the Harness container's uid, restarts and last terminated reason, the restarts
-and last terminated reason of the Sandbox Effector's container and of the Docker daemon's container (the `sidecars`
-entries named `effector` and `dockerd`) — because the Orchestrator watches Sandboxes and never reads a Pod
-([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
+condition with the scheduler's message, the Harness container's restarts and last terminated reason, the restarts and
+last terminated reason of the Sandbox Effector's container and of the Docker daemon's container (the `sidecars` entries
+named `effector` and `dockerd`), the uid of each container — because the Orchestrator watches Sandboxes and never reads
+a Pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
 
 We chose the operator over the Orchestrator calling the Kubernetes API directly because the custom resource _is_ the
 durable desired state: Sandboxes survive an Orchestrator restart, and garbage collection / readiness / retries live in

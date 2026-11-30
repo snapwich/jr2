@@ -220,10 +220,7 @@ const HARDENED = {
 /** The Sandbox Effector's port in its pod (ADR-0068's default). */
 export const SANDBOX_EFFECTOR_PORT = 8082;
 
-/** The Harness's port in a Sandbox pod (the operator's default, ADR-0001). A rootful Docker
- * daemon's container with `--network=host` reaches it on the pod's loopback (ADR-0085). */
-export const SANDBOX_HARNESS_PORT = 8080;
-const HARNESS_PORT = SANDBOX_HARNESS_PORT;
+const HARNESS_PORT = 8080;
 
 export { sandboxEffectorSecret } from "./sandbox-effector.ts";
 
@@ -1794,12 +1791,12 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           if (status?.phase !== "Ready" && dockerd !== undefined) throw new Error(dockerdStartError(name, dockerd));
           if (ready?.reason !== undefined && REPO_HELD.has(ready.reason)) held = true;
           if (status?.phase !== "Ready") return undefined;
-          // Rootless Docker access keeps ADR-0076's guarantee only when the Harness does not run as the
-          // daemon's uid (ADR-0085). A registry image's `USER` is not read, so the uid is the kubelet's
-          // word, which the operator publishes; a uid that it does not report is never taken for another.
-          // A rootful daemon runs as root, so the Harness's uid changes nothing there.
+          // Rootless Docker access keeps ADR-0076's guarantee only when no other container of the pod
+          // runs as the daemon's uid (ADR-0085). A registry image's `USER` is not read, so each uid is
+          // the kubelet's word, which the operator publishes; a uid that it does not report is never
+          // taken for another. A rootful daemon runs as root, so the other uids change nothing there.
           if (dockerdAccessOf(sandbox) === "rootless") {
-            const fault = dockerUidFault(name, status.harness?.uid);
+            const fault = dockerUidFault(name, podContainersOf(sandbox), status.uids);
             if (fault) throw new Error(fault);
           }
           // Only `phase: Ready` means serving (ADR-0001). The address is the slot's, which the CR
@@ -2144,26 +2141,46 @@ export function dockerdAccessOf(sandbox: SandboxObject | undefined): "rootless" 
   return dockerd.args?.[0] === "rootful" ? "rootful" : "rootless";
 }
 
+/** The name that the operator gives the primary container of a Sandbox's pod: the Harness. */
+const HARNESS_CONTAINER = "harness";
+
+/** The containers of the Sandbox's pod that its CR names, init containers left out: the Harness,
+ * then each sidecar in order. */
+export function podContainersOf(sandbox: SandboxObject | undefined): string[] {
+  return [HARNESS_CONTAINER, ...(sandbox?.spec?.sidecars ?? []).flatMap((c) => (c.name ? [c.name] : []))];
+}
+
 /**
- * The provision's verdict on the Harness's uid in a pod with Docker access (ADR-0085), or undefined
- * when it may serve. With one uid, root in a container of the daemon is the Harness's uid in the
- * guest; with no uid reported, jr2 cannot tell, and a fact that it cannot read is never taken for a
- * different uid.
+ * The provision's verdict on the uids of a pod with rootless Docker access (ADR-0085), or undefined
+ * when it may serve. `containers` are the pod's containers that the CR names; each one but the
+ * daemon's must run as another uid than the daemon's: with one uid, root in a container of the
+ * daemon is that container's uid in the guest. With no uid reported for one, jr2 cannot tell, and a
+ * fact that it cannot read is never taken for a different uid.
  */
-export function dockerUidFault(name: string, uid: number | undefined): string | undefined {
-  if (uid === undefined) {
+export function dockerUidFault(
+  name: string,
+  containers: readonly string[],
+  uids: ReadonlyArray<{ container: string; uid?: number }> | undefined,
+): string | undefined {
+  const others = containers.filter((c) => c !== DOCKERD_CONTAINER);
+  const uidOf = (c: string): number | undefined => uids?.find((u) => u.container === c)?.uid;
+  const unread = others.filter((c) => uidOf(c) === undefined);
+  if (unread.length > 0) {
     return (
-      `Sandbox "${name}" cannot serve its Workspace's Docker access: the pod's status gives no uid for its Harness ` +
-      "container (`status.containerStatuses[].user.linux.uid`), so jr2 cannot see that the Harness does not run as " +
-      `the Docker daemon's uid, ${DOCKERD_UID}. The kubelet reports it for a pod on jr2's RuntimeClass; a cluster ` +
-      "whose kubelet or container runtime reports none cannot give a Workspace Docker access (ADR-0085)."
+      `Sandbox "${name}" cannot serve its Workspace's Docker access: the pod's status gives no uid for its ` +
+      `container${unread.length === 1 ? "" : "s"} ${unread.map((c) => `"${c}"`).join(", ")} ` +
+      "(`status.containerStatuses[].user.linux.uid`), so jr2 cannot see that no container runs as the Docker " +
+      `daemon's uid, ${DOCKERD_UID}. The kubelet reports it for a pod on jr2's RuntimeClass; a cluster whose kubelet ` +
+      "or container runtime reports none cannot give a Workspace Docker access (ADR-0085)."
     );
   }
-  if (uid !== DOCKERD_UID) return undefined;
+  const same = others.filter((c) => uidOf(c) === DOCKERD_UID);
+  if (same.length === 0) return undefined;
   return (
-    `Sandbox "${name}" cannot serve its Workspace's Docker access: its Harness runs as uid ${uid}, the Docker ` +
-    "daemon's uid, so root in a container of the daemon would be the Harness's uid. Give the Sandbox Image another " +
-    "`USER` (ADR-0085)."
+    `Sandbox "${name}" cannot serve its Workspace's Docker access: its container` +
+    `${same.length === 1 ? "" : "s"} ${same.map((c) => `"${c}"`).join(", ")} run${same.length === 1 ? "s" : ""} as ` +
+    `uid ${DOCKERD_UID}, the Docker daemon's uid, so root in a container of the daemon would be that uid in the ` +
+    "guest. Give that container's image another `USER` (ADR-0085)."
   );
 }
 

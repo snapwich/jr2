@@ -815,11 +815,11 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    *   your Agents need Docker. Code that runs in a container of the daemon cannot read what the
    *   Harness holds, so it cannot act as an Agent.
    * - `"rootful"`: the daemon runs as root in the Sandbox's kernel. Only this name gives it. A
-   *   container that the Agents' programs start can then be root in that kernel, read each file of
-   *   the Sandbox's other containers, act as each Agent of the Sandbox, spend each Stand-in of the
-   *   Sandbox at its host, sign with a signing key that its Sandbox Effector holds, and reach the
-   *   Harness's port on the pod's loopback. `jr2 up` warns at each converge. `docker run --memory`
-   *   holds.
+   *   container that the Agents' programs start can then be root in that kernel, read and change
+   *   each file of the Sandbox's other containers, act as each Agent of the Sandbox, spend each
+   *   Stand-in of the Sandbox at its host, use the secrets and the push and signing keys that its
+   *   Sandbox Effector holds, and reach a person's session in its User Container. `jr2 up` warns at
+   *   each converge. `docker run --memory` holds.
    * - `{ access, resources }`: one of the two values above, and the daemon's part of the Size
    *   (see {@link DockerDaemon}).
    *
@@ -828,10 +828,10 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    * without it. The daemon mounts `/work` and each `/repos/<key>` at the same paths, so
    * `-v /work/...:/...` names the same files. A file that a container of the daemon writes under a
    * Repo Slot's folder on `/work` belongs to the work group and is group-writable, so the Agent can
-   * change it; elsewhere it has the mode that the container gives it. A container that runs git on a Worktree also needs `-v /repos:/repos:ro`. An image pull goes
-   * through the Egress list: list each name of the registry, for Docker Hub
-   * `registry-1.docker.io`, `auth.docker.io` and `production.cloudfront.docker.com`. A registry
-   * cannot be an Intercepted host.
+   * change it; elsewhere it has the mode that the container gives it. A container that runs git on
+   * a Worktree also needs `-v /repos:/repos:ro`. An image pull goes through the Egress list: list
+   * each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io` and
+   * `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
    *
    * Docker access needs a Sandbox on a kernel of its own: in the node's-kernel case, `jr2 up`
    * refuses the Machine. Without a part of the Size, the daemon's containers use the Size of the

@@ -219,6 +219,9 @@ class FakeCluster implements KubeAdmin {
    * with seccomp mode 2). The cluster has jr2's Kata of this CLI's version, as an earlier `jr2 up` installed it. */
   kvm: Record<string, "yes" | "no"> = {};
   kataTrial: Record<string, string> = {};
+  /** The uid that the trial pod's status reports for its container (the kubelet's `user.linux.uid`); undefined for a
+   * kubelet or container runtime that reports none. */
+  trialUid: number | undefined = 1000;
   kataReads: string[] = [];
   kataTrials: string[] = [];
   /** Each install of Kata, as its node list. */
@@ -266,7 +269,15 @@ class FakeCluster implements KubeAdmin {
       this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
         metadata: { name: pod.metadata.name },
         spec: { nodeName: node },
-        status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message, exitCode: 0 } } }] },
+        status: {
+          phase: "Succeeded",
+          containerStatuses: [
+            {
+              state: { terminated: { message, exitCode: 0 } },
+              ...(check && this.trialUid !== undefined ? { user: { linux: { uid: this.trialUid } } } : {}),
+            },
+          ],
+        },
       } as Partial<KubeObject>);
     }
   }
@@ -7912,6 +7923,11 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
   );
   assert.equal(typeof imagesOf(w).dockerd, "string", "the map names the daemon's Kit image");
   assert.match(imagesOf(w).dockerd, /jr2-dockerd:/);
+  // Installed from npm, the images line names the daemon's image among what the converge pulls.
+  assert.match(
+    w.err.join(""),
+    /images: installed kit — the published v\S+ Harness, operator, Orchestrator and Docker daemon, pulled from/,
+  );
 
   // A converge that finds the policy asks nothing more for it.
   const again = mkWorld(root);
@@ -7927,6 +7943,7 @@ test("an Instance with no Docker access applies no Docker policy and names no da
   assert.ok(!w.kube.applied.some((m) => m.includes("jr2-sandbox-privileged")));
   assert.ok(!w.kube.dryRuns.some((m) => m.includes("jr2-docker-check")));
   assert.equal(imagesOf(w).dockerd, undefined);
+  assert.match(w.err.join(""), /the published v\S+ Harness, operator and Orchestrator, pulled from/);
 });
 
 test("in the node's-kernel case jr2 up refuses each Machine with Docker access, by name (ADR-0085)", async () => {
@@ -7967,9 +7984,10 @@ test("a built Sandbox Image whose USER is the Docker daemon's uid is refused for
 });
 
 test("rootful Docker access converges with a warning of what its Workspace code can do, and the daemon's uid is no refusal there (ADR-0085)", async () => {
+  // A User Container beside it: the warning names it.
   const root = await withDocker(
     await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"),
-    '"rootful"',
+    '"rootful", user: "registry.example.test/user:1"',
   );
   const w = mkWorld(root, { imageUser: "2375" });
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
@@ -7979,9 +7997,10 @@ test("rootful Docker access converges with a warning of what its Workspace code 
     err,
     /warning: docker: workflow "dockered" has a workspace\(\) with rootful Docker access, so the token protection is off in its Sandbox/,
   );
-  assert.match(err, /act as each Agent of the Sandbox, with the Stand-in of the control token/);
+  assert.match(err, /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu/);
+  // The converge's placements have a Held plan for each Workspace, also one that holds nothing.
   assert.match(err, /spend the Stand-in of no Held secret: the Sandbox holds none/);
-  assert.match(err, /reach the Harness's port 8080 on the pod's loopback/);
+  assert.match(err, /reach the files and processes of the User Container/);
   assert.ok(
     w.kube.applied.some((m) => m.includes('"name":"jr2-sandbox-privileged"')),
     "the policy is applied",
@@ -7994,6 +8013,25 @@ test("rootless Docker access gives no warning of the token protection (ADR-0085)
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   assert.doesNotMatch(w.err.join(""), /token protection/);
+});
+
+test("a trial pod whose status reports no uid stops a converge with rootless Docker access, by name; rootful and no Docker converge (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.trialUid = undefined;
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and the trial pod on the RuntimeClass kata-jr2 on kind-test-control-plane reported no uid for its container .*\(ADR-0085\)/,
+  );
+  assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
+  // Rootful Docker access reads no uid at its provision, and an Instance with no Docker access reads none.
+  const rootful = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"'));
+  rootful.kube.trialUid = undefined;
+  assert.equal(await up(["--yes"], rootful.io), 0, rootful.err.join(""));
+  const plain = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  plain.kube.trialUid = undefined;
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
 });
 
 test("in the node's-kernel case jr2 up refuses rootful Docker access with its value (ADR-0085)", async () => {

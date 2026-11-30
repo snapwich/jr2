@@ -63,6 +63,8 @@ export type CheckedInstance = {
     route: PlacementRoute;
     access: "rootless" | "rootful";
     image?: string;
+    /** True when the `workspace()` has a User Container (ADR-0005). */
+    userContainer?: true;
   }>;
   /** The Chart files under `workflows/`, as `<wrapper>/<name>`. */
   chartFiles: string[];
@@ -291,9 +293,18 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   const sizes: Array<{ workflow: string; size: ResolvedSize }> = [];
   const docker: CheckedInstance["docker"] = [];
   for (const w of workflows) {
-    for (const { path, route, resources, user, docker: access, dockerResources, image } of partsOf([w.machine]).sizes) {
+    for (const { path, route, resources, user, userContainer, docker: access, dockerResources, image } of partsOf([
+      w.machine,
+    ]).sizes) {
       if (access !== undefined) {
-        docker.push({ workflow: w.name, path, route, access, ...(image !== undefined ? { image } : {}) });
+        docker.push({
+          workflow: w.name,
+          path,
+          route,
+          access,
+          ...(image !== undefined ? { image } : {}),
+          ...(userContainer ? { userContainer } : {}),
+        });
         activity(io, `docker: workflow "${w.name}"${onMachine(path)}: ${access} Docker access (ADR-0085)`);
       }
       try {

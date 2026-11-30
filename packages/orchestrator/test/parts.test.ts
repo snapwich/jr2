@@ -281,7 +281,7 @@ test("a workspace() inside a jr2Setup() inside a pool() — every part, at every
     openEffects: [],
     // The Workspace states no Size, and is still reported: the converge resolves it against the
     // Instance default and the kit's, and splits it (ADR-0060).
-    sizes: [{ path: ["feature"], route: ["feature"], image: "file:///srv/pkg/tools" }],
+    sizes: [{ path: ["feature"], route: ["feature"], image: "file:///srv/pkg/tools", userContainer: true }],
     composesSandbox: true,
     // No Open body; every bound model is preflighted, and the `"none"` Agent's converges the
     // Instance Harness (ADR-0031).
@@ -557,6 +557,7 @@ test("the walk reports every workspace()'s Size and User Container split, locate
       route: ["review"],
       resources: { limits: { memory: "3Gi" } },
       user: { limits: { memory: "256Mi" } },
+      userContainer: true,
     },
     { path: [], route: [] },
   ]);

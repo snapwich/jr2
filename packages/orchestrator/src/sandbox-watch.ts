@@ -62,11 +62,12 @@ export type SandboxStatus = {
     /** `message` is the kubelet's termination message — the Harness's last log lines, by the
      * operator's `FallbackToLogsOnError` (ADR-0063). */
     lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string; message?: string };
-    /** The uid of the Harness container's first process, as the kubelet reports it in the pod's
-     * status (`user.linux.uid`). Absent where the kubelet reports none. A Workspace with Docker
-     * access is refused when it is the Docker daemon's uid, or absent (ADR-0085). */
-    uid?: number;
   };
+  /** The uid of each container of the current pod, init containers left out, as the kubelet
+   * reports it in the pod's status (`user.linux.uid`); no `uid` where the kubelet reports none. A
+   * Workspace with rootless Docker access is refused when another container runs as the Docker
+   * daemon's uid, or reports no uid (ADR-0085). */
+  uids?: Array<{ container: string; uid?: number }>;
   /** Every waiting container of the current pod, init containers first, in the kubelet's words
    * (ADR-0063) — the only evidence of a container that never starts. */
   waiting?: ContainerWaiting[];

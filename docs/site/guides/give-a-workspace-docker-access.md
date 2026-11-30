@@ -173,10 +173,11 @@ With `"rootful"`, the token protection of jr2 is off in the Sandbox. A container
 [Stand-in](../reference/glossary.md#stand-in) of the Sandbox at the host that its secret is bound to, and read the key,
 the Effect secrets and the signing keys of the [Sandbox Effector](../reference/glossary.md#sandbox-effector). It can
 also reach the files and processes of the [User Container](../reference/glossary.md#user-container), and thus the
-credentials of a session there, such as a forwarded ssh agent. jr2 does not see these, and the warning below does not
-name them. `--network=host` joins the network of the pod, and reaches each port on its loopback. These still hold: the
-real value of each Held secret stays in the Custodian, the Fence holds, the kernel of the Sandbox keeps the node safe,
-and the Orchestrator checks each pick against the Allowed picks of its Turn.
+credentials of a session there, such as a forwarded ssh agent. jr2 does not see these credentials: the warning below
+names the User Container, not what a session there holds. `--network=host` joins the network of the pod, and reaches
+each port on its loopback. These still hold: the real value of each Held secret stays in the Custodian, the Fence holds,
+the kernel of the Sandbox keeps the node safe, and the Orchestrator checks each pick against the Allowed picks of its
+Turn.
 
 At each converge, `jr2 up` warns for each Workspace with rootful Docker access, and lists what its Workspace code can
 do. It does not stop:
@@ -187,16 +188,17 @@ do. It does not stop:
 …
 docker: workflow "integration": rootful Docker access (ADR-0085)
 …
-warning: docker: workflow "integration" has a workspace() with rootful Docker access, so the token protection is off in its Sandbox: Workspace code can be root in the Sandbox's kernel and read each file of the pod's other containers (ADR-0085, ADR-0076). In that Sandbox, Workspace code can:
-  - act as each Agent of the Sandbox, with the Stand-in of the control token
+warning: docker: workflow "integration" has a workspace() with rootful Docker access, so the token protection is off in its Sandbox: Workspace code can be root in the Sandbox's kernel, read and change each file of the pod's other containers, and stop their processes (ADR-0085, ADR-0076). In that Sandbox, Workspace code can:
+  - act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu and deliver its picks
+  - change the Harness's record of the conversations of the Sandbox
   - spend the Stand-in of no Held secret: the Sandbox holds none
-  - reach the Harness's port 8080 on the pod's loopback, from a container with --network=host
   Write docker: "rootless" on that workspace() to keep the token protection.
 …
 ```
 
 When the Workspace has a Sandbox Effector, the warning also names each of its Effect secrets, its key, the
-`git.credentials` entry of each `push`, and the signing key of a signed push.
+`git.credentials` entry of each `push`, and the signing key of a signed push. When it has a User Container, the warning
+says that Workspace code can reach it, and the credentials of a session there.
 
 With `"rootful"`, the daemon runs as root, so the `USER` of the image can be `2375`. An Agent of such a Workspace cannot
 have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-tools.md).
@@ -268,11 +270,15 @@ have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-
 - `jr2 up` refuses a built Sandbox Image of a Workspace with rootless Docker access whose `USER` is the uid of the
   daemon:
   ``refusing: workflow "<workflow>" has a workspace() with rootless Docker access, and its Sandbox Image declares `USER <user>`, the Docker daemon's uid (2375): root in a container of the daemon would then be the Harness's uid. Give the image another USER (ADR-0085).``
-  The provision refuses a registry image that runs as that uid:
-  ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: its Harness runs as uid 2375, the Docker daemon's uid, so root in a container of the daemon would be the Harness's uid. Give the Sandbox Image another `USER` (ADR-0085).``
-- The provision of a Workspace with rootless Docker access fails when the cluster does not report the uid of the Harness
+  The provision refuses a pod in which another container than the daemon's runs as that uid: the `harness` container,
+  the Sandbox Effector or the User Container. `<containers>` names each one:
+  ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: its container <containers> runs as uid 2375, the Docker daemon's uid, so root in a container of the daemon would be that uid in the guest. Give that container's image another `USER` (ADR-0085).``
+- The provision of a Workspace with rootless Docker access fails when the cluster does not report the uid of such a
   container. Its text starts with
-  ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: the pod's status gives no uid for its Harness container (`status.containerStatuses[].user.linux.uid`)``.
+  ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: the pod's status gives no uid for its container <containers> (`status.containerStatuses[].user.linux.uid`)``.
+- `jr2 up` refuses each Machine with rootless Docker access when the trial pod on jr2's RuntimeClass reports no uid. A
+  kubelet or a container runtime that does not report it would fail each provision. The text starts with
+  `refusing: workflow "<workflow>" has a workspace() with rootless Docker access, and the trial pod on the RuntimeClass kata-jr2 on <nodes> reported no uid for its container`.
 - An image with no `docker` on its `PATH` stops the `preflight` step. Its log says:
   `jr2: this Workspace has Docker access, and its Sandbox Image has no docker on its PATH (ADR-0085): jr2 vendors no Docker client. Add one to the image, for example COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker`.
 - A daemon that ends before the pod is ready fails the provision, with the last lines of its output:

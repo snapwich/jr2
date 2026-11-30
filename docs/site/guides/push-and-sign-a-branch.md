@@ -1,11 +1,11 @@
 ---
 title: Push and sign a branch
-description: Push the branch of a Worktree, and sign its commits with a key that the Agent never reads.
+description: Push the branch of a Worktree, and sign its commits with a key that the Agent does not read.
 ---
 
 Push the branch of a [Worktree](../reference/glossary.md#worktree) with a `push`
-[Effect](../reference/glossary.md#effect), signed with a key that the [Agent](../reference/glossary.md#agent) never
-reads.
+[Effect](../reference/glossary.md#effect), signed with a key that the [Agent](../reference/glossary.md#agent) does not
+read. A Sandbox with rootful Docker access is the exception (see [Run jr2 up](#run-jr2-up)).
 
 [`push(options)`](../reference/authoring-surface/push.md) pushes the branch to the [Repo](../reference/glossary.md#repo)
 that the [Binding](../reference/glossary.md#binding) of its [Repo Slot](../reference/glossary.md#repo-slot) names. Its
