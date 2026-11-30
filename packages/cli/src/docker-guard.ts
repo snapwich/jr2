@@ -14,7 +14,7 @@
 // Workspace with Docker access, and checks it with two server-side dry runs, which make nothing.
 
 import { DOCKERD_CONTAINER, LABEL_SANDBOX_NAME, SANDBOX_PRIVILEGED_POLICY } from "@jr2/orchestrator/internal";
-import { compareVersions, KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION } from "./deploy.ts";
+import { KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, policyItemsToApply } from "./deploy.ts";
 import { KATA_RUNTIME_CLASS } from "./kata-install.ts";
 import type { KubeAdmin } from "./kube.ts";
 
@@ -39,7 +39,7 @@ export const PRIVILEGED_GUARD = {
 const labels = (): Record<string, string> => ({ "app.kubernetes.io/managed-by": "jr2", [LABEL_VERSION]: KIT_VERSION });
 
 /** The policy and its binding, as one List. */
-export function dockerGuardObjects(): Json {
+export function dockerGuardObjects(): Json & { items: Json[] } {
   const policy = {
     apiVersion: "admissionregistration.k8s.io/v1",
     kind: "ValidatingAdmissionPolicy",
@@ -127,25 +127,24 @@ export function describeDockerGuard(): string[] {
 }
 
 /**
- * Apply the policy and its binding, at each converge of an Instance with Docker access whose Kit is
- * not older than theirs. A policy that the cluster refuses stops the converge.
+ * Apply the policy and its binding, at each converge of an Instance with Docker access: each of the two that the
+ * cluster does not have with a newer Kit's version, so an absent one is applied also when the other is a newer
+ * Kit's. A policy that the cluster refuses stops the converge.
  */
 export async function applyDockerGuard(
   kube: Pick<KubeAdmin, "listJson" | "apply">,
   opts: { context?: string; log: (line: string) => void },
 ): Promise<void> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
-  const { policies, bindings } = await readGuard(kube, ctx);
-  const newer = [...policies, ...bindings].some((o) => {
-    const v = o.metadata.labels?.[LABEL_VERSION];
-    return v !== undefined && compareVersions(v, KIT_VERSION) > 0;
-  });
-  if (newer) return;
-  if (policies.length === 0 || bindings.length === 0) {
+  const have = await readGuard(kube, ctx);
+  const list = dockerGuardObjects();
+  const items = policyItemsToApply(list.items, have);
+  if (items.length === 0) return;
+  if (have.policies.length === 0 || have.bindings.length === 0) {
     opts.log(`docker: applying the admission policy ${SANDBOX_PRIVILEGED_POLICY} with its binding`);
   }
   try {
-    await kube.apply({ manifest: JSON.stringify(dockerGuardObjects()), ...ctx });
+    await kube.apply({ manifest: JSON.stringify({ ...list, items }), ...ctx });
   } catch (err) {
     throw new Error(
       `docker: jr2 cannot apply its admission policy ${SANDBOX_PRIVILEGED_POLICY} with its binding ` +

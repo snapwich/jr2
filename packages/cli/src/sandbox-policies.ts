@@ -17,7 +17,7 @@
 // must refuse. The API server checks the right before it runs a policy, so a dry run with no right proves nothing.
 
 import { LABEL_POD_CREATED, REPO_CACHE, REPO_GATE_CONDITION } from "@jr2/orchestrator/internal";
-import { compareVersions, KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION } from "./deploy.ts";
+import { KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, policyItemsToApply } from "./deploy.ts";
 import type { KubeAdmin } from "./kube.ts";
 
 /** The policy (and its binding) that refuses a second pod for a Sandbox. */
@@ -94,7 +94,7 @@ const binding = (name: string): Json => ({
 });
 
 /** The two policies and their bindings, as one List. */
-export function sandboxPolicyObjects(): Json {
+export function sandboxPolicyObjects(): Json & { items: Json[] } {
   const createdOnce = {
     apiVersion: "admissionregistration.k8s.io/v1",
     kind: "ValidatingAdmissionPolicy",
@@ -191,28 +191,27 @@ export function describeSandboxPolicies(): string {
 }
 
 /**
- * Apply the policies and their bindings, at each converge of an Instance with a Workspace whose Kit is not older
- * than theirs: an apply that changes nothing changes nothing, and a newer Kit changes them with no question. A policy
- * that the cluster refuses stops the converge.
+ * Apply the policies and their bindings, at each converge of an Instance with a Workspace: each object that the
+ * cluster does not have with a newer Kit's version. An apply that changes nothing changes nothing, a newer Kit changes
+ * them with no question, and an absent object is applied also when a sibling is a newer Kit's. A policy that the
+ * cluster refuses stops the converge.
  */
 export async function applySandboxPolicies(
   kube: Pick<KubeAdmin, "listJson" | "apply">,
   opts: { context?: string; log: (line: string) => void },
 ): Promise<void> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
-  const { policies, bindings } = await readPolicies(kube, ctx);
-  const newer = [...policies, ...bindings].some((o) => {
-    const v = o.metadata.labels?.[LABEL_VERSION];
-    return v !== undefined && compareVersions(v, KIT_VERSION) > 0;
-  });
-  if (newer) return;
-  if (policies.length < SANDBOX_POLICY_NAMES.length || bindings.length < SANDBOX_POLICY_NAMES.length) {
+  const have = await readPolicies(kube, ctx);
+  const list = sandboxPolicyObjects();
+  const items = policyItemsToApply(list.items, have);
+  if (items.length === 0) return;
+  if (have.policies.length < SANDBOX_POLICY_NAMES.length || have.bindings.length < SANDBOX_POLICY_NAMES.length) {
     opts.log(
       `agent-sandbox: applying the admission policies ${SANDBOX_POLICY_NAMES.join(" and ")}, each with its binding`,
     );
   }
   try {
-    await kube.apply({ manifest: JSON.stringify(sandboxPolicyObjects()), ...ctx });
+    await kube.apply({ manifest: JSON.stringify({ ...list, items }), ...ctx });
   } catch (err) {
     throw new Error(
       `agent-sandbox: jr2 cannot apply its admission policies ${SANDBOX_POLICY_NAMES.join(" and ")} with their ` +

@@ -4,7 +4,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { KIT_VERSION } from "../src/deploy.ts";
 import {
+  applySandboxPolicies,
   checkRepoGate,
   CREATED_ONCE,
   REPO_GATE,
@@ -13,6 +15,7 @@ import {
   repoGateCheckObjects,
   sandboxPolicyObjects,
 } from "../src/sandbox-policies.ts";
+import { policyCluster } from "./support/policy-cluster.ts";
 
 type Obj = Record<string, any>;
 const items = (): Obj[] => (sandboxPolicyObjects() as { items: Obj[] }).items;
@@ -149,4 +152,34 @@ test("a denial by something else is no proof: the Role goes, and the refusal quo
   );
   assert.equal(calls.filter((c) => c.startsWith("dry-run")).length, 1, "not tried again");
   assert.ok(calls.includes("delete myinst/role/jr2-repo-cache"));
+});
+
+test("the apply: an absent policy is applied when a sibling is a newer Kit's, and the newer one stays", async () => {
+  const kube = policyCluster({
+    [`validatingadmissionpolicy/${REPO_GATE}`]: "999.0.0",
+    [`validatingadmissionpolicybinding/${REPO_GATE}`]: "999.0.0",
+    [`validatingadmissionpolicybinding/${CREATED_ONCE}`]: KIT_VERSION,
+  });
+  const lines: string[] = [];
+  await applySandboxPolicies(kube, { log: (l) => lines.push(l) });
+  assert.deepEqual(kube.applied, [
+    [`validatingadmissionpolicy/${CREATED_ONCE}`, `validatingadmissionpolicybinding/${CREATED_ONCE}`],
+  ]);
+  assert.equal(lines.length, 1);
+  // All four newer: nothing; all four of this Kit: all four again, with no line.
+  const all = (v: string) =>
+    Object.fromEntries(
+      [CREATED_ONCE, REPO_GATE].flatMap((n) => [
+        [`validatingadmissionpolicy/${n}`, v],
+        [`validatingadmissionpolicybinding/${n}`, v],
+      ]),
+    );
+  const newer = policyCluster(all("999.0.0"));
+  await applySandboxPolicies(newer, { log: () => {} });
+  assert.deepEqual(newer.applied, []);
+  const same = policyCluster(all(KIT_VERSION));
+  const quiet: string[] = [];
+  await applySandboxPolicies(same, { log: (l) => quiet.push(l) });
+  assert.equal(same.applied[0]!.length, 4);
+  assert.deepEqual(quiet, []);
 });

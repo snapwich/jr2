@@ -4,7 +4,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { KIT_VERSION } from "../src/deploy.ts";
 import {
+  applyDockerGuard,
   checkDockerGuard,
   dockerGuardObjects,
   dockerGuardRefusal,
@@ -12,6 +14,7 @@ import {
   removeDockerGuard,
   SANDBOX_POD_LABEL,
 } from "../src/docker-guard.ts";
+import { policyCluster } from "./support/policy-cluster.ts";
 
 test("the policy judges only a Sandbox's pod in an Instance's namespace, and denies a privileged one off kata-jr2", () => {
   const { items } = dockerGuardObjects() as { items: Array<Record<string, any>> };
@@ -117,4 +120,31 @@ test("jr2 down --all deletes the binding, then the policy, and a failed delete w
   ]);
   assert.equal(lines[0], "uninstalling the admission policy of Docker access jr2-sandbox-privileged and its binding");
   assert.match(lines.join("\n"), /warning: jr2 could not delete the validatingadmissionpolicy jr2-sandbox-privileged/);
+});
+
+test("the apply: an absent object is applied when the other is a newer Kit's, and the newer one stays", async () => {
+  const name = "jr2-sandbox-privileged";
+  const absentBinding = policyCluster({ [`validatingadmissionpolicy/${name}`]: "999.0.0" });
+  const lines: string[] = [];
+  await applyDockerGuard(absentBinding, { log: (l) => lines.push(l) });
+  assert.deepEqual(absentBinding.applied, [[`validatingadmissionpolicybinding/${name}`]]);
+  assert.deepEqual(lines, [`docker: applying the admission policy ${name} with its binding`]);
+  const absentPolicy = policyCluster({ [`validatingadmissionpolicybinding/${name}`]: "999.0.0" });
+  await applyDockerGuard(absentPolicy, { log: () => {} });
+  assert.deepEqual(absentPolicy.applied, [[`validatingadmissionpolicy/${name}`]]);
+  // Both newer: nothing; both of this Kit: both again (an apply that changes nothing changes nothing).
+  const newer = policyCluster({
+    [`validatingadmissionpolicy/${name}`]: "999.0.0",
+    [`validatingadmissionpolicybinding/${name}`]: "999.0.0",
+  });
+  await applyDockerGuard(newer, { log: () => {} });
+  assert.deepEqual(newer.applied, []);
+  const same = policyCluster({
+    [`validatingadmissionpolicy/${name}`]: KIT_VERSION,
+    [`validatingadmissionpolicybinding/${name}`]: KIT_VERSION,
+  });
+  const quiet: string[] = [];
+  await applyDockerGuard(same, { log: (l) => quiet.push(l) });
+  assert.equal(same.applied.length, 1);
+  assert.deepEqual(quiet, []);
 });

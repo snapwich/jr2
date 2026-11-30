@@ -30,7 +30,7 @@ import {
   FENCE_DEFAULT_NETWORK_ANNOTATION,
   fenceSlotAttachment,
 } from "@jr2/orchestrator/internal";
-import { compareVersions, KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, OPERATOR_NAMESPACE } from "./deploy.ts";
+import { KIT_VERSION, LABEL_INSTANCE, LABEL_VERSION, OPERATOR_NAMESPACE, policyItemsToApply } from "./deploy.ts";
 import { FENCE_BRIDGE } from "./fence.ts";
 import type { KubeAdmin } from "./kube.ts";
 
@@ -158,7 +158,7 @@ const variables = (vars: Record<string, string>): Json[] =>
   Object.entries(vars).map(([name, expression]) => ({ name, expression }));
 
 /** The two policies and their bindings, as one List. */
-export function fenceGuardObjects(): Json {
+export function fenceGuardObjects(): Json & { items: Json[] } {
   const pods = {
     apiVersion: "admissionregistration.k8s.io/v1",
     kind: "ValidatingAdmissionPolicy",
@@ -267,9 +267,10 @@ export async function planFenceGuard(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx
 }
 
 /**
- * Apply the policies and their bindings, at each converge of an Instance on the Fence whose Kit is
- * not older than theirs: an apply that changes nothing changes nothing, and a newer Kit changes them
- * with no question, as it changes the DaemonSet jr2-fence-node. A policy that the cluster refuses
+ * Apply the policies and their bindings, at each converge of an Instance on the Fence: each object
+ * that the cluster does not have with a newer Kit's version. An apply that changes nothing changes
+ * nothing, a newer Kit changes them with no question, as it changes the DaemonSet jr2-fence-node, and
+ * an absent object is applied also when a sibling is a newer Kit's. A policy that the cluster refuses
  * stops the converge: no attachment of the Fence may exist without them.
  */
 export async function applyFenceGuard(
@@ -277,17 +278,15 @@ export async function applyFenceGuard(
   opts: { context?: string; log: (line: string) => void },
 ): Promise<void> {
   const ctx = opts.context !== undefined ? { context: opts.context } : {};
-  const { policies, bindings } = await readGuard(kube, ctx);
-  const newer = [...policies, ...bindings].some((o) => {
-    const v = o.metadata.labels?.[LABEL_VERSION];
-    return v !== undefined && compareVersions(v, KIT_VERSION) > 0;
-  });
-  if (newer) return;
-  if (policies.length < GUARD_NAMES.length || bindings.length < GUARD_NAMES.length) {
+  const have = await readGuard(kube, ctx);
+  const list = fenceGuardObjects();
+  const items = policyItemsToApply(list.items, have);
+  if (items.length === 0) return;
+  if (have.policies.length < GUARD_NAMES.length || have.bindings.length < GUARD_NAMES.length) {
     opts.log(`fence: applying the admission policies ${GUARD_NAMES.join(" and ")}, each with its binding`);
   }
   try {
-    await kube.apply({ manifest: JSON.stringify(fenceGuardObjects()), ...ctx });
+    await kube.apply({ manifest: JSON.stringify({ ...list, items }), ...ctx });
   } catch (err) {
     throw new Error(
       `fence: jr2 cannot apply its admission policies ${GUARD_NAMES.join(" and ")} with their bindings ` +

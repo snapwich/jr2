@@ -253,6 +253,29 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+type Labeled = { metadata: { name: string; labels?: Record<string, string> } };
+
+/**
+ * The items of a List of jr2's cluster-wide ValidatingAdmissionPolicies and their bindings that this Kit applies:
+ * each item but one that the cluster has with a newer `jr2.dev/version`. An older Kit does not write over a newer
+ * Kit's object, and it applies each object that is absent or not newer, so that a policy or a binding that someone
+ * deleted comes back also when a sibling is newer. `have` is what the cluster has of those names, by kind.
+ */
+export function policyItemsToApply(
+  items: readonly KubeManifest[],
+  have: { policies: readonly Labeled[]; bindings: readonly Labeled[] },
+): KubeManifest[] {
+  const newer = (list: readonly Labeled[], name: string): boolean =>
+    list.some((o) => {
+      const v = o.metadata.name === name ? o.metadata.labels?.[LABEL_VERSION] : undefined;
+      return v !== undefined && compareVersions(v, KIT_VERSION) > 0;
+    });
+  return items.filter((item) => {
+    const name = (item as Labeled).metadata.name;
+    return !newer(item.kind === "ValidatingAdmissionPolicyBinding" ? have.bindings : have.policies, name);
+  });
+}
+
 type KubeManifest = Record<string, unknown>;
 
 /**
