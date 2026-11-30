@@ -207,7 +207,8 @@ When(
             containers: [
               {
                 name: "c",
-                image: "busybox:1.36",
+                // ECR Public, not Docker Hub: Docker Hub limits the pulls of a client with no login, which a hosted runner hits.
+                image: "public.ecr.aws/docker/library/busybox:1.37",
                 command: ["sh", "-c", "sleep 5; dd if=/dev/zero of=/scratch/f bs=1M count=16; sleep 3600"],
                 resources: { requests: { cpu: "1m", memory: "8Mi" }, limits: { cpu: "50m", memory: "32Mi" } },
                 securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
