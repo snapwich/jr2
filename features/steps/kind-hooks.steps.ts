@@ -269,11 +269,16 @@ Given("the chat kind's follow-up host answers in the scenario's namespace", asyn
     await kubectlOut(this.namespace, ["get", "service", "follow", "-o", "jsonpath={.spec.clusterIP}"])
   ).trim();
   assert.ok(ip, "the Service follow has a cluster address");
+  // One deadline for all nodes, below the step's timeout of 120 s, so that this message prints and
+  // no try continues after the step fails.
   const started = Date.now();
+  const deadline = started + 60_000;
   for (const node of await kindNodes()) {
-    for (let i = 0; ; i++) {
-      if (await nodeReaches(node, `https://${ip}:443${FOLLOW_PROBE_PATH}`)) break;
-      assert.ok(i < 120, `the Service follow (${ip}) did not answer on node ${node} in 60 s`);
+    while (!(await nodeReaches(node, `https://${ip}:443${FOLLOW_PROBE_PATH}`))) {
+      assert.ok(
+        Date.now() < deadline,
+        `the Service follow (${ip}) did not answer on node ${node} in 60 s after its create, for all nodes`,
+      );
       await sleep(500);
     }
   }
@@ -293,8 +298,10 @@ function kubectlOut(namespace: string, args: string[]): Promise<string> {
  * before kube-proxy wrote the rules leaves no entry that a later try uses. */
 function nodeReaches(node: string, url: string): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile("docker", ["exec", node, "curl", "-sk", "--max-time", "2", "-o", "/dev/null", url], (err) =>
-      resolve(!err),
+    execFile(
+      "docker",
+      ["exec", node, "curl", "-sk", "--connect-timeout", "1", "--max-time", "2", "-o", "/dev/null", url],
+      (err) => resolve(!err),
     );
   });
 }
