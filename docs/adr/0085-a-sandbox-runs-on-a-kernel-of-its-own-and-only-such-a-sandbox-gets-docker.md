@@ -271,25 +271,26 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   primary group is the pod's work group (`fsGroup`, ADR-0005). Root in a container that the daemon starts is the
   daemon's uid in the guest: a file that such a container writes under a Repo Slot's folder on `/work` belongs to that
   uid and the work group, the folder's default ACL makes it group-writable, and the Harness can change and remove it
-  (measured). In a test of the design, a container that Workspace code started could not write `core_pattern` or another
-  setting of the guest kernel that has no namespace, and `-v /:/host` gave it the daemon container's files, where no
-  credential is. Workspace code that runs in such a container is outside the Landlock domain, but in a container that
-  holds no credential and shares no mount or process namespace with the Harness. So no Workspace code reaches the
-  control Stand-in, and the boundary of ADR-0076 holds. No other container of the pod may run as the daemon's uid: with
-  one uid, root in a container of the daemon is that container's uid in the guest, and a test of the design read a file
-  of the Harness through a volume that the two shared; with two uids it could not. That holds for the Harness, a Sandbox
-  Effector with an image of its own, and a User Container alike. A registry image's `USER` is not one that jr2 reads
-  (ADR-0037), so the Orchestrator's Pod watch reads the uid of each container from the pod's status
-  (`status.containerStatuses[].user.linux.uid`, which the kubelet reports for a pod on jr2's RuntimeClass), by the
-  container's name, as it reads each fact of the pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The
-  provision fails a Workspace with rootless Docker access in which a container other than the daemon's has the daemon's
-  uid, with the container's name, before any Turn. A Ready pod whose status has no uid for such a container fails it
-  too: a fact that jr2 cannot read is never taken for a different uid. `jr2 up` refuses a built Sandbox Image of such a
-  Workspace whose `USER` is the daemon's uid before that. It also refuses each Machine with rootless Docker access, by
-  name, when the trial pod on jr2's RuntimeClass (above) reports no uid for its container: a kubelet or a container
-  runtime that does not report the field would fail each provision of such a Workspace, so the converge names the cause
-  once. With rootful Docker access the daemon runs as root, so the other uids change nothing, and none of these checks
-  applies.
+  (measured). Measured on jr2's own Sandbox pod, from the Agent's shell: a `--privileged` container that Workspace code
+  started could not write `core_pattern`, could not mount the guest's shared folder, saw only the daemon's processes
+  with `--pid=host`, and `-v /:/host` gave it the daemon container's files, where no credential is; the Agent's own
+  shell could not read the control Stand-in's file either. Workspace code that runs in such a container is outside the
+  Landlock domain, but in a container that holds no credential and shares no mount or process namespace with the
+  Harness. So no Workspace code reaches the control Stand-in, and the boundary of ADR-0076 holds. No other container of
+  the pod may run as the daemon's uid: with one uid, root in a container of the daemon is that container's uid in the
+  guest, and a test of the design read a file of the Harness through a volume that the two shared; with two uids it
+  could not. That holds for the Harness, a Sandbox Effector with an image of its own, and a User Container alike. A
+  registry image's `USER` is not one that jr2 reads (ADR-0037), so the Orchestrator's Pod watch reads the uid of each
+  container from the pod's status (`status.containerStatuses[].user.linux.uid`, which the kubelet reports for a pod on
+  jr2's RuntimeClass), by the container's name, as it reads each fact of the pod
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The provision fails a Workspace with rootless Docker
+  access in which a container other than the daemon's has the daemon's uid, with the container's name, before any Turn.
+  A Ready pod whose status has no uid for such a container fails it too: a fact that jr2 cannot read is never taken for
+  a different uid. `jr2 up` refuses a built Sandbox Image of such a Workspace whose `USER` is the daemon's uid before
+  that. It also refuses each Machine with rootless Docker access, by name, when the trial pod on jr2's RuntimeClass
+  (above) reports no uid for its container: a kubelet or a container runtime that does not report the field would fail
+  each provision of such a Workspace, so the converge names the cause once. With rootful Docker access the daemon runs
+  as root, so the other uids change nothing, and none of these checks applies.
 - **Rootful Docker access does not promise ADR-0076's guarantee, and `jr2 up` says so.** The daemon runs as root in the
   guest, and root in a container that it starts is root in the guest. A container that Workspace code starts with
   `--privileged` has each capability in the guest, and nothing that jr2 holds keeps it from the files and processes of
@@ -305,10 +306,15 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
   What still holds: the real value of each Held secret and of each Sandbox token stays in the Custodian, outside the
   Sandbox ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); no Workspace code acts for
   an Agent of another Sandbox; the Orchestrator judges each pick against its Turn's Allowed picks; a Gate stays with its
-  Caller; the guest's kernel boundary holds the node; and the Fence holds the network. At each converge, `jr2 up` prints
-  a warning for each Workspace with rootful Docker access, from the placements of the Held secrets and Effect secrets
-  that the converge reads: that the token protection is off there, and what its Workspace code can do there. It can read
-  and change each file of the pod's other containers and stop their processes; act as each Agent of the Sandbox with the
+  Caller; the guest's kernel boundary holds the node; and the Fence holds the network. Measured on jr2's own Sandbox
+  pod, from the Agent's shell: a `--privileged` container wrote the guest's `core_pattern`, its handler ran as root of
+  the guest and read the control Stand-in from the Harness container's files, and the node's `core_pattern` did not
+  change; from a `--privileged` container with `--network=host`, each dial to a public address, to the node's kubelet
+  and to the API server got the Custodian's refusal, also from a second address and after a change of the interface's
+  hardware address, and only the Custodian's uplink answered an ARP request. At each converge, `jr2 up` prints a warning
+  for each Workspace with rootful Docker access, from the placements of the Held secrets and Effect secrets that the
+  converge reads: that the token protection is off there, and what its Workspace code can do there. It can read and
+  change each file of the pod's other containers and stop their processes; act as each Agent of the Sandbox with the
   Stand-in of the control token, that is, read each Agent's Menu, deliver its picks, and mark its notices heard, so that
   the Agent never gets them; change the Harness's record of the conversations, and send entries to the record of each
   Agent's conversation that the Orchestrator keeps; and spend the Stand-in of each Held secret of the Sandbox, which the
