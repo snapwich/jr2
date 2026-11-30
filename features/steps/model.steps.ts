@@ -711,7 +711,9 @@ const serverSpike = (port: number): string =>
  * Voids, each a setup that did not happen, so the trial measured nothing:
  * - The first Turn did not pick `started` in FIRST_TURN_MS (as `noticed`).
  * - No server answers at the `kill` Gate (as `noticed`).
- * - The Harness container restarted: the kernel killed the container, not one process.
+ * - The Harness container restarted: the kernel killed the container, not one process. Also when
+ *   the kubelet counts the restart late: a read in the container that fails, or a list with no
+ *   report, asks the count again.
  * - The kernel's count did not rise: it killed nothing (the spike gave up, or a probe failed).
  * - The port still answers: the kernel's kill did not take the server.
  * - The pod's list holds a new kill of the guard: the guard acted, which is `noticed`'s claim.
@@ -756,21 +758,45 @@ const kernelNoticed: Driver = async (world, input) => {
   const oomBefore = await oomKills(world, pod);
   const spiked = await inHarness(world, pod, [RUNTIME_NODE, "-e", serverSpike(port)]);
   const spike = `the spike exited ${spiked.code}: ${JSON.stringify(spiked.out.trim())}`;
-  if ((await harnessRestartCount(world, pod)) > restartsBefore)
-    return voided(`the kernel killed the Harness container, not one process (${spike})`);
-  const oomAfter = await oomKills(world, pod);
+  // The kubelet counts a restart 1–3 s after the kill (as in `noticed`), so the count is read now,
+  // again when a read in the Harness container fails, and again before a miss: a restarted Harness
+  // has an empty list, and its kill is the container's, which is a void, never a miss.
+  const restarted = async () => (await harnessRestartCount(world, pod)) > restartsBefore;
+  const containerKilled = () => voided(`the kernel killed the Harness container, not one process (${spike})`);
+  /** A read after the spike, or `undefined` when it failed because the Harness container restarted. */
+  const afterSpike = async <T>(read: () => Promise<T>): Promise<{ value: T } | undefined> => {
+    try {
+      return { value: await read() };
+    } catch (err) {
+      let again: boolean;
+      try {
+        again = await restarted();
+      } catch (also) {
+        throw new Error(`${(also as Error).message} (after: ${(err as Error).message})`, { cause: err });
+      }
+      if (again) return undefined;
+      throw err;
+    }
+  };
+  if (await restarted()) return containerKilled();
+  const oomRead = await afterSpike(() => oomKills(world, pod));
+  if (oomRead === undefined) return containerKilled();
+  const oomAfter = oomRead.value;
   if (oomAfter <= oomBefore) return voided(`the kernel killed nothing (oom_kill ${oomBefore}; ${spike})`);
   if (await portAnswers(world, pod, port))
     return voided(`the kernel's kill did not take the server (oom_kill ${oomBefore} -> ${oomAfter}; ${spike})`);
   let listed: ListedKill[] = [];
   let kind: ReturnType<typeof spikeKills> = "none";
   for (const deadline = Date.now() + KERNEL_REPORT_MS; Date.now() < deadline; await sleep(1000)) {
-    listed = await memoryKills(world, pod);
+    const read = await afterSpike(() => memoryKills(world, pod));
+    if (read === undefined) return containerKilled();
+    listed = read.value;
     kind = spikeKills(before, listed);
     if (kind !== "none") break;
   }
   const kills = `oom_kill ${oomBefore} -> ${oomAfter}; new kills ${JSON.stringify(listed.filter((k) => !before.includes(k.id)))}`;
   if (kind === "guard") return voided(`the guard acted, not the kernel alone (${kills}; ${spike})`);
+  if (kind === "none" && (await restarted())) return containerKilled();
   if (kind === "none") {
     await cancelAndSettle(world, runId);
     return {
