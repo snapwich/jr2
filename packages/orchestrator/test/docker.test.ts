@@ -44,20 +44,35 @@ test("the start script of jr2-dockerd gives the daemon the uid and the subordina
   assert.match(script, /echo "jr2d:x:\$uid:\$group:/, "the daemon's user has the uid of the script");
 });
 
-test("the start script of jr2-dockerd runs each daemon under docker-init, which reaps the line's timer (ADR-0085)", async () => {
-  const script = await readFile(SCRIPT, "utf8");
-  // The rootful daemon, and the rootless one through `su`: the line in su's command runs under the
-  // same docker-init.
-  const starts = script.split("\n").filter((line) => /^\s*exec docker-init -- /.test(line));
-  assert.deepEqual(
-    starts.map((line) => line.trim().split(" ")[3]),
-    ["dockerd-entrypoint.sh", "su"],
-    starts.join("\n"),
+// What a run showed, with the pinned image in a plain `docker run` (no `--privileged`, no device):
+// rootful, the image's `dockerd-entrypoint.sh` execs `dind docker-init -- dockerd`, so docker-init is
+// process 1 with no help, and a second one from this script logged tini's warning that it is not
+// process 1. Rootless, the entry script execs `rootlesskit` in the script's place: process 1 was
+// rootlesskit and the line's timer stayed as a zombie, until the script execs `docker-init -- su …`.
+// The image's own docker-init in rootlesskit's process namespace logged the same warning until
+// `TINI_SUBREAPER` was set for it. A test of the behaviour needs a container, so this one pins the
+// text of the two start lines apart.
+test("the start script of jr2-dockerd makes one docker-init process 1 on each path: the image's for rootful, its own for rootless (ADR-0085)", async () => {
+  const lines = (await readFile(SCRIPT, "utf8")).split("\n");
+  const execs = lines.filter((line) => /^\s*exec /.test(line)).map((line) => line.trim());
+  assert.equal(execs.length, 3, execs.join("\n"));
+  // Rootful: the image's entry script, which execs docker-init itself. No docker-init of the script's.
+  const rootful = execs.filter(
+    (line) => line.startsWith("exec dockerd-entrypoint.sh dockerd ") && line.includes("--data-root"),
   );
-  const bare = script.split("\n").filter((line) => /^\s*exec (?!docker-init )/.test(line));
-  assert.deepEqual(
-    bare.map((line) => line.trim().split(" ")[1]),
-    ["dockerd-entrypoint.sh"],
-    "only the command that su runs execs the daemon with no docker-init of its own",
-  );
+  assert.equal(rootful.length, 1, "the rootful start execs the image's entry script");
+  // Rootless: docker-init as process 1, then su to the daemon's user.
+  const rootless = execs.filter((line) => line.startsWith("exec docker-init -- su jr2d "));
+  assert.equal(rootless.length, 1, "the rootless start execs docker-init, then su");
+  assert.match(rootless[0]!, /TINI_SUBREAPER=1/, "the image's docker-init in rootlesskit's namespace is a subreaper");
+  // The command that su runs: the entry script, with no docker-init of its own (the entry script adds one).
+  const inner = execs.filter((line) => line.startsWith("exec dockerd-entrypoint.sh dockerd --host=unix"));
+  assert.equal(inner.length, 1, "su runs the entry script for the rootless daemon");
+  assert.equal(execs.filter((line) => line.includes("docker-init")).length, 1, "the script names docker-init once");
+  // The rootful start comes before the rootless one, inside its own branch.
+  const branch = lines.findIndex((line) => line.startsWith('if [ "$access" = rootful ]'));
+  const end = lines.findIndex((line, i) => i > branch && line === "fi");
+  const at = (text: string) => lines.findIndex((line) => line.trim() === text);
+  assert.ok(branch < at(rootful[0]!) && at(rootful[0]!) < end, "the rootful start is in the rootful branch");
+  assert.ok(at(rootless[0]!) > end, "the rootless start is after the rootful branch");
 });

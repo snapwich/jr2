@@ -19,9 +19,19 @@
 #
 # Rootful: the daemon runs as root in the guest, with its data in `/var/lib/jr2-docker/root`.
 #
-# Both start the daemon under `docker-init` (tini), which takes the place of this script as the
-# container's first process: it reaps the line's timer below when the timer ends. The daemon, or
-# rootlesskit, does not reap a process that it did not start.
+# The line's timer below is a child of this script, so process 1 of the container must reap it when
+# it ends. In each path, process 1 of the container is one `docker-init` (tini), and only one:
+#
+# - Rootful: the image's `dockerd-entrypoint.sh` takes this script's place and execs `docker-init --
+#   dockerd` itself (through `dind`, which execs too). jr2 adds no `docker-init` there: a second one
+#   is not process 1, and it logs a warning that it cannot reap.
+# - Rootless: the image's start of the daemon execs `rootlesskit` in this script's place, and
+#   rootlesskit reaps no process that it did not start: the timer stayed as a zombie. So jr2 execs
+#   `docker-init -- su …`, and docker-init is process 1. Rootlesskit runs the daemon in a process
+#   namespace of its own (`--pidns`), where its own child is process 1 and reaps (`--reaper`, on with
+#   `--pidns`). The image's entry script puts the image's `docker-init` there too, which is not process
+#   1 in that namespace: with `TINI_SUBREAPER` it reaps what is below it and logs no warning that it
+#   cannot.
 set -eu
 
 access=${1:-rootless}
@@ -57,7 +67,7 @@ esac
 if [ "$access" = rootful ]; then
   log "start: rootful, as root, kernel $(uname -r)"
   mkdir -p "$data/root"
-  exec docker-init -- dockerd-entrypoint.sh dockerd --host=tcp://127.0.0.1:2375 --tls=false --data-root="$data/root"
+  exec dockerd-entrypoint.sh dockerd --host=tcp://127.0.0.1:2375 --tls=false --data-root="$data/root"
 fi
 
 group=$(stat -c %g /work)
@@ -81,6 +91,6 @@ chown "$uid:$group" "$data" "$data/.local" "$data/.local/share" "$data/.local/sh
   "$data/.config/docker"
 mountpoint -q "/run/user/$uid" || mount -t tmpfs -o "mode=0700,uid=$uid,gid=$group" tmpfs "/run/user/$uid"
 
-exec docker-init -- su jr2d -s /bin/sh -c "export HOME=$data XDG_RUNTIME_DIR=/run/user/$uid PATH=$PATH \
+exec docker-init -- su jr2d -s /bin/sh -c "export HOME=$data XDG_RUNTIME_DIR=/run/user/$uid PATH=$PATH TINI_SUBREAPER=1 \
 DOCKERD_ROOTLESS_ROOTLESSKIT_FLAGS='--pidns -p 127.0.0.1:2375:2375/tcp'; \
 exec dockerd-entrypoint.sh dockerd --host=unix:///run/user/$uid/docker.sock --host=tcp://127.0.0.1:2375 --tls=false"
