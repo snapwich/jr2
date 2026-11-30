@@ -58,10 +58,10 @@ The run ends as before, but the Orchestrator does not delete its Sandboxes. To o
 [Placing](../reference/glossary.md#placing) deletes its Sandbox at once, also with `--keep`. Its Sandbox has no node
 yet, so it has nothing to look inside.
 
-Nothing renews the [Lease](../reference/glossary.md#lease) of a Workspace that you keep. The
-[operator](../concepts/architecture.md#the-operator) deletes its Sandbox 30 minutes after the last renewal. To delete
-the Sandbox before then, find its handle with [`jr2 workspace ls`](../reference/cli.md#workspace-ls). After the cancel,
-its `RUN` column shows `released`:
+Nothing renews the [Lease](../reference/glossary.md#lease) of a Workspace that you keep.
+[agent-sandbox](../concepts/architecture.md#agent-sandbox) deletes its Sandbox 30 minutes after the last renewal. To
+delete the Sandbox before then, find its handle with [`jr2 workspace ls`](../reference/cli.md#workspace-ls). After the
+cancel, its `RUN` column shows `released`:
 
 ```sh
 jr2 workspace ls <run id>
@@ -132,7 +132,7 @@ curl -X POST http://localhost:4000/runs/<run id>/events \
 - `CANCEL` changes only a live run. A run that has already ended does not change, and `jr2 send` still prints
   `sent CANCEL to <run id>`. A full id of no run also prints `sent CANCEL to <run id>`, because `jr2 send` does not look
   up a full id.
-- A run that faults is not live, so `CANCEL` does not delete its Sandboxes. The operator deletes them 30 minutes after
+- A run that faults is not live, so `CANCEL` does not delete its Sandboxes. agent-sandbox deletes them 30 minutes after
   the last renewal of their Lease.
 - A cancelled run does not continue. To do the work again, start a new run.
 - [`POST /runs/:runId/events`](../reference/http-api.md#post-runs-runid-events) refuses a body with a different `type`

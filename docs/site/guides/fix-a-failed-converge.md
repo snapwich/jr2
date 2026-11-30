@@ -450,6 +450,25 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
   kernel of its node. See
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#kata-on-the-sandbox-nodes).
 
+- When a Machine has a Sandbox, `jr2 up` installs agent-sandbox, the lifecycle controller of each Sandbox, with jr2's
+  admission policies `jr2-sandbox-created-once` and `jr2-repo-gate`, or uses an agent-sandbox of another owner (see
+  [Converge](../concepts/converge.md#the-lifecycle-controller)). It refuses in these cases:
+  - Before it applies anything, an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox:
+    ``agent-sandbox: the cluster has the CRD sandboxes.agents.x-k8s.io of another owner (it has no annotation jr2.dev/agent-sandbox), and <reason>, which jr2 writes on each Sandbox (ADR-0001, ADR-0019). jr2 needs agent-sandbox <version> or newer. Ask the owner of the cluster to upgrade it, or remove it so that jr2 installs <version>; then run `jr2 up` again. Nothing was applied.``
+    `<reason>` is `it does not serve agents.x-k8s.io/v1beta1`, or `its v1beta1 spec has no field <fields>`.
+  - After every check of the converge, when the cluster refuses the policies. The error starts with
+    `agent-sandbox: jr2 cannot apply its admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings (<reason>).`
+    Give the user of your kubectl context the right to create and update ValidatingAdmissionPolicies and
+    ValidatingAdmissionPolicyBindings, or ask the owner of the cluster to run `jr2 up` once. Then run `jr2 up` again.
+  - Before the Repo cache gets its right on the status of a pod, `jr2 up` proves `jr2-repo-gate` with a server-side dry
+    run, which makes nothing. When the cluster admits the dry run, the error starts with
+    `agent-sandbox: the cluster admits a write through pods/status, as system:serviceaccount:<namespace>:jr2-repo-gate-check, that sets a label on the pod <pod>`.
+    Read `kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding jr2-repo-gate`. When something other
+    than the policy refuses the dry run, the error starts with
+    `agent-sandbox: jr2 cannot see its admission policy jr2-repo-gate in force:`, and names the refusal. The user of
+    your kubectl context needs the right to impersonate ServiceAccounts of the namespace of the Instance. In each case,
+    `jr2 up` removes the Role of the Repo cache, so that the Repo cache has no right with no limit. Fix the cause, then
+    run `jr2 up` again.
 - Each rollout must complete. The error starts with
   `error: <part>: rollout did not complete in namespace <namespace> — the pods say:`. See
   [Fix a rollout that does not complete](#fix-a-rollout-that-does-not-complete). Every rollout comes after the provider

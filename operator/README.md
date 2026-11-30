@@ -3,7 +3,7 @@
 jr2's controller of Repos: the `Repo` CRD, the Repo controller that folds each node's report into one condition, and the
 cache agent that keeps one bare cache per node of every `Repo` a Sandbox mounts. The same binary also runs the read-only
 view of the cache, the DaemonSet `jr2-fence-node` and `jr2 up`'s reads of a Sandbox node. A standalone Go module
-(kubebuilder / controller-runtime). See [ADR-0001](../docs/adr/0001-operator-owned-generic-sandbox.md) and
+(kubebuilder / controller-runtime). See [ADR-0001](../docs/adr/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md) and
 [ADR-0051](../docs/adr/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md).
 
 - **Group/Version:** `core.jr2.dev/v1alpha1`; **Kind:** `Repo`

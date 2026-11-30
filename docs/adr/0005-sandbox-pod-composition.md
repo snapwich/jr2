@@ -210,10 +210,11 @@ jr2's code, and each process it starts in `/work` is confined from that Stand-in
 ## Consequences
 
 - The Orchestrator's `kubeSandbox` composes all of this into the pod template of the Sandbox CR, and agent-sandbox makes
-  the pod from it and understands none of it ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The pod runs one
-  container, plus `user` when the `workspace()` names one and `effector` when an Effect is placed there. Its one network
-  is the Fence (ADR-0084): all that its containers send arrives at the Custodian, and the kubelet's probes of its
-  containers are exec probes. In the Kata case the pod names jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM,
+  the pod from it and understands none of it
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The pod runs
+  one container, plus `user` when the `workspace()` names one and `effector` when an Effect is placed there. Its one
+  network is the Fence (ADR-0084): all that its containers send arrives at the Custodian, and the kubelet's probes of
+  its containers are exec probes. In the Kata case the pod names jr2's RuntimeClass `kata-jr2` (ADR-0085): it is one VM,
   each of its emptyDirs on disk, `/work` among them, is an ext4 block device in the guest (the memory-backed `/dev/shm`
   is a tmpfs there), the `fsGroup` below holds on it, and the `RuntimeDefault` seccomp profile of jr2's containers holds
   in the guest.

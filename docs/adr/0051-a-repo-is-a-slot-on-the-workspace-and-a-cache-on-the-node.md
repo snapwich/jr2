@@ -103,10 +103,11 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   DaemonSet per Instance over its Sandbox nodes (ADR-0052) with a hostPath directory: it clones a repository onto its
   node the first time a Sandbox there needs it, fetches in place on the interval and on demand before an attach, and
   pins gc exactly as ADR-0004 requires. The Orchestrator mounts each node cache that a Sandbox needs read-only, in the
-  pod template of the Sandbox CR ([ADR-0001](0001-operator-owned-generic-sandbox.md)). The source of the mount is a
-  read-only view of the Instance's folder on the node, which an init container of the DaemonSet makes, and its hostPath
-  type is `Directory`: the cache agent makes a key's folder as soon as it sees a pod on its node that names the key, and
-  the pod's mount waits for it
+  pod template of the Sandbox CR
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The source of
+  the mount is a read-only view of the Instance's folder on the node, which an init container of the DaemonSet makes,
+  and its hostPath type is `Directory`: the cache agent makes a key's folder as soon as it sees a pod on its node that
+  names the key, and the pod's mount waits for it
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The Orchestrator
   writes a soft node affinity toward the nodes whose status holds them, and the pod is Ready only once every one is
   present and has been fetched since the pod's creation (the readiness gate, below). The agent works per Repo, four at

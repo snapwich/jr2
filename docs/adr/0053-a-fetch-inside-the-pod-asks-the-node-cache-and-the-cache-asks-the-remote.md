@@ -41,11 +41,11 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
   [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); the Orchestrator patches one
   annotation of the pod template of the Sandbox CR, per Repo key, timestamp value — the Lease's shape, a write of the
   Orchestrator's. agent-sandbox copies it onto the live pod with no restart, as it copies each label and annotation of
-  the template ([ADR-0001](0001-operator-owned-generic-sandbox.md)), and the cache agent's `asked` becomes the later of
-  the pod's creation and its ask for that key. Each ask is a write of the CR's spec, so it raises the CR's generation.
-  Demand stays read off pods alone. The mark is a coalescer: however many fetches are in flight before one lands, the
-  remote is fetched once, and a fetch that started before the ask does not satisfy it — the agent stamps `lastFetched`
-  with the attempt's start, which is what makes that true.
+  the template ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)),
+  and the cache agent's `asked` becomes the later of the pod's creation and its ask for that key. Each ask is a write of
+  the CR's spec, so it raises the CR's generation. Demand stays read off pods alone. The mark is a coalescer: however
+  many fetches are in flight before one lands, the remote is fetched once, and a fetch that started before the ask does
+  not satisfy it — the agent stamps `lastFetched` with the attempt's start, which is what makes that true.
 - **The landing is read from the Repo, standing and per key.** The cache agent writes its node's entry of each Repo's
   status: the last attempt, the last fetch (stamped with the attempt's start) and git's last error, and for each pod
   that asked for LFS objects the ask that it served. The Orchestrator computes the verdict for a pod and a key — fresh,

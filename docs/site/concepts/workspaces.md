@@ -346,7 +346,9 @@ These limits follow from the Fence:
 
 ## The pod
 
-A Sandbox pod has the Harness container, and two more when the Machine needs them. The Custodian is not in the pod:
+The Orchestrator composes the whole pod of a Sandbox, and agent-sandbox, the lifecycle controller of each Sandbox, makes
+it ([Architecture](architecture.md#agent-sandbox)). A Sandbox pod has the Harness container, and two more when the
+Machine needs them. The Custodian is not in the pod:
 
 | Container                                                     | What runs in it                                                                                                             |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -467,23 +469,25 @@ the Sandbox over, with the Worktree and each commit of the attempt before it, as
 When the parent leaves the state, and enters it again later, jr2 deletes the old Sandbox when the parent leaves. The new
 Workspace waits until that delete is done. Then it gets a new Sandbox with the same name, and an empty `/work`.
 
-When a run faults after its Sandbox was placed, the Sandbox stays, so that you can look inside it. jr2's operator
-removes it after an idle timeout of 30 minutes. A defect that a parent catches with `onError` does not fault the run, so
-jr2 deletes the Sandbox of the Workspace that the defect ended after that step. jr2 immediately deletes a Sandbox that
-it never placed. `CANCEL` deletes the Workspaces of the run, unless you send it with `--keep` (see
+When a run faults after its Sandbox was placed, the Sandbox stays, so that you can look inside it. agent-sandbox removes
+it 30 minutes after the last renewal of its Lease. A defect that a parent catches with `onError` does not fault the run,
+so jr2 deletes the Sandbox of the Workspace that the defect ended after that step. jr2 immediately deletes a Sandbox
+that it never placed. `CANCEL` deletes the Workspaces of the run, unless you send it with `--keep` (see
 [`jr2 send`](../reference/cli.md#send)).
 
 ## Lease and Continuity
 
 Nothing in the cluster stands for a run. Thus the Orchestrator must say that it still wants each Sandbox. The
-[Lease](../reference/glossary.md#lease) does this: about every 5 minutes, the Workspace writes an annotation on its
-Sandbox. It does this from the write of the Sandbox to its teardown, `placing` included. When the Lease stops for 30
-minutes, the operator removes the Sandbox. Thus a Sandbox that nobody wants does not stay.
+[Lease](../reference/glossary.md#lease) does this: about every 5 minutes, the Workspace moves the time at which
+agent-sandbox deletes its Sandbox to 30 minutes after the renewal. It does this from the write of the Sandbox to its
+teardown, `placing` included. When the Lease stops for 30 minutes, agent-sandbox removes the Sandbox, and its pod goes
+with it. Thus a Sandbox that nobody wants does not stay. agent-sandbox removes it also when the Orchestrator is down.
 
 [Continuity](../reference/glossary.md#continuity) asks a different question: is the Sandbox still the one that the body
 attached to? A Sandbox has one pod for its life. The work in `/work` is only in that pod. When a person or the cluster
-deletes or evicts the pod, or its node goes, the Sandbox is Lost. jr2 does not make the pod again, because a new pod has
-none of the work.
+deletes or evicts the pod, or its node goes, the Sandbox is Lost. The Orchestrator records the UID of the first pod, and
+judges the Sandbox by it. jr2 does not make the pod again, because a new pod has none of the work: its admission policy
+`jr2-sandbox-created-once` refuses a second pod for a Sandbox.
 
 The Orchestrator watches its Sandboxes. While the body runs, when it sees a Sandbox that is Lost or gone, it sends
 [`workspace.lost`](../reference/mechanism-events.md#workspace-lost) to the body, with the reason. The body decides what

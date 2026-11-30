@@ -38,25 +38,26 @@ loudly narrated, safe to re-run:
   names each object, because a delete of a CRD deletes each object at once with its pod, and no controller ends such an
   object now. `down --all` does the same after it deletes the operator.
 - **The lifecycle controller** (per-cluster, shared): agent-sandbox
-  ([ADR-0001](0001-operator-owned-generic-sandbox.md)), from the core manifest of its pinned release that the CLI ships:
-  the namespace `agent-sandbox-system` with the controller's ServiceAccount, Deployment and metrics Service, a
-  ClusterRole and its binding, and the CRD `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's extensions. `up`
-  converges this layer at each converge of an Instance whose Machines have a Workspace, as it does the kernel boundary,
-  and at no other converge: an Instance with no Workspace makes no Sandbox, so `up` installs nothing of agent-sandbox
-  for it and pulls no image of it. `up` marks each object that it applies with the annotation `jr2.dev/agent-sandbox`,
-  and it runs the controller with `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's
-  annotation is an agent-sandbox of another owner: `up` uses it as it is and never changes it, when the CRD serves
-  `agents.x-k8s.io/v1beta1` with each field of the spec that jr2 writes (`podTemplate`, `service`, `shutdownPolicy` and
-  `shutdownTime`). Otherwise it refuses, and names the version of agent-sandbox that the Kit pins as the version that
-  jr2 needs. `up` cannot read the version of another owner's controller, so it does not judge it. That is the limit that
-  `up` states at each converge that uses such an install: it prints that the agent-sandbox is another owner's and that
-  jr2 needs a controller of the pinned version or newer. A controller older than its CRD can, for example, ignore
-  `service: false` or `shutdownTime`. Then it can make a Service for a Sandbox, whose endpoint is the slot's address,
-  which nothing on the cluster's network reaches ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md));
-  and it can keep a Sandbox after its shutdown time, so a Sandbox whose Orchestrator is gone holds its Size until a
-  person deletes it, while the Orchestrator's own teardown still deletes it. jr2 still reads each fact of Continuity
-  from the pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's
-  install with no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)), from the core
+  manifest of its pinned release that the CLI ships: the namespace `agent-sandbox-system` with the controller's
+  ServiceAccount, Deployment and metrics Service, a ClusterRole and its binding, and the CRD
+  `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's extensions. `up` converges this layer at each converge of an
+  Instance whose Machines have a Workspace, as it does the kernel boundary, and at no other converge: an Instance with
+  no Workspace makes no Sandbox, so `up` installs nothing of agent-sandbox for it and pulls no image of it. `up` marks
+  each object that it applies with the annotation `jr2.dev/agent-sandbox`, and it runs the controller with
+  `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's annotation is an agent-sandbox of
+  another owner: `up` uses it as it is and never changes it, when the CRD serves `agents.x-k8s.io/v1beta1` with each
+  field of the spec that jr2 writes (`podTemplate`, `service`, `shutdownPolicy` and `shutdownTime`). Otherwise it
+  refuses, and names the version of agent-sandbox that the Kit pins as the version that jr2 needs. `up` cannot read the
+  version of another owner's controller, so it does not judge it. That is the limit that `up` states at each converge
+  that uses such an install: it prints that the agent-sandbox is another owner's and that jr2 needs a controller of the
+  pinned version or newer. A controller older than its CRD can, for example, ignore `service: false` or `shutdownTime`.
+  Then it can make a Service for a Sandbox, whose endpoint is the slot's address, which nothing on the cluster's network
+  reaches ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)); and it can keep a Sandbox after its
+  shutdown time, so a Sandbox whose Orchestrator is gone holds its Size until a person deletes it, while the
+  Orchestrator's own teardown still deletes it. jr2 still reads each fact of Continuity from the pod
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's install with
+  no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
   ValidatingAdmissionPolicies of jr2's, each with a ValidatingAdmissionPolicyBinding of the same name that binds it to
   the namespaces with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
   ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits the cache

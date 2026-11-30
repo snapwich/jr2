@@ -21,7 +21,7 @@ never names it.
   kata-deploy manifest names, which `jr2 up` applies to install Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)): the image of its node
   Jobs and of its dispatcher, each by the last segment of its name, at the same tag and digest, and agent-sandbox's
-  controller ([ADR-0001](0001-operator-owned-generic-sandbox.md)),
+  controller ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)),
   `registry.k8s.io/agent-sandbox/agent-sandbox-controller:<tag>@<digest>` becoming
   `<kitRegistry>/agent-sandbox-controller:<tag>@<digest>`. A mirror-only cluster needs them as much as the Harness, and
   the digest does not move with the registry. It is deliberately **separate from `registry`**: the two keys answer

@@ -63,8 +63,11 @@ below explains one field. Set only the fields that your cluster needs.
   - Give pods no node credential. On GKE, use Workload Identity. On AWS, use IMDSv2 with a hop limit of 1. Then a pod
     gets no node credential from the metadata service, also a pod that is not behind a Fence.
 - Your kubectl user can apply objects outside the namespace of the Instance. `jr2 up` applies the operator in the
-  `jr2-system` namespace, with its CustomResourceDefinitions, ClusterRoles and ClusterRoleBindings. It also applies two
-  PriorityClasses, unless you name your own.
+  `jr2-system` namespace, with its CustomResourceDefinition, ClusterRoles and ClusterRoleBindings. It also applies two
+  PriorityClasses, unless you name your own. When a Machine has a Sandbox, it also applies agent-sandbox and two
+  admission policies of jr2, with their bindings. See [agent-sandbox](#agent-sandbox).
+- When a Machine has a Sandbox, your kubectl user can impersonate a ServiceAccount of the namespace of the Instance.
+  `jr2 up` uses this right for the proof of the admission policy `jr2-repo-gate`.
 
 All the Instances on a cluster share one operator. `jr2 up` does not downgrade it. See
 [Converge](../concepts/converge.md#kit-version-and-forward).
@@ -202,7 +205,9 @@ must not reach an Instance:
 4. Do not give the person the right to create or label namespaces.
 5. Do not give the person the right to change ValidatingAdmissionPolicies or their bindings.
 6. Do not give the person the right to create pods, or workloads that make pods, in the namespace of the Instance. A pod
-   there can name an attachment of the Instance.
+   there can name an attachment of the Instance. A Sandbox of agent-sandbox is such a workload.
+7. Do not give the person the right to change the controller of agent-sandbox, its ServiceAccount or its rights. The
+   controller can create pods in each namespace.
 
 [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) states whom jr2 trusts, and
 why.
@@ -294,6 +299,48 @@ and the modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until 
 `/run/kata-containers/shared/direct-volumes`, until the node restarts. The module `vsock_diag`, which the read of the
 node loads, also stays loaded until the node restarts.
 
+### agent-sandbox
+
+agent-sandbox is the lifecycle controller of each Sandbox: it makes the pod that the Orchestrator composes, and it
+deletes the Sandbox when its [Lease](../reference/glossary.md#lease) lapses. When a Machine of the Instance has a
+Sandbox and the cluster has no agent-sandbox, `jr2 up` installs the core release v1.0.12 from the manifest that the CLI
+ships, after it asks: the namespace `agent-sandbox-system` with the controller, the ClusterRole and the
+ClusterRoleBinding `agent-sandbox-controller`, and the CustomResourceDefinition `sandboxes.agents.x-k8s.io`. The list of
+the question says that the controller can make pods in each namespace of the cluster. jr2 installs none of the
+extensions of agent-sandbox.
+
+When the cluster has an agent-sandbox of another owner, `jr2 up` uses it as it is, and never changes it. It is another
+owner's when its CustomResourceDefinition has no annotation `jr2.dev/agent-sandbox`. `jr2 up` refuses it when it does
+not serve `agents.x-k8s.io/v1beta1` with each field of the spec that jr2 writes on a Sandbox: `podTemplate`, `service`,
+`shutdownPolicy` and `shutdownTime`. `jr2 up` cannot read the version of the controller of another owner. At each
+converge, it prints that jr2 needs v1.0.12 or later. An older controller can ignore a field that jr2 writes:
+
+- It can make a Service for a Sandbox. Nothing on the network of the cluster reaches the address of a Sandbox, so the
+  Service reaches nothing.
+- It can keep a Sandbox after the end of its Lease. Then a Sandbox whose Orchestrator is gone holds its Size until a
+  person deletes it. The Orchestrator still deletes each Sandbox at the end of its Workspace.
+
+In each case, `jr2 up` applies two admission policies of jr2, each with a binding of the same name for the namespaces of
+the Instances:
+
+- `jr2-sandbox-created-once` refuses a second pod for a Sandbox. A second pod would start with an empty `/work`.
+- `jr2-repo-gate` limits what the Repo cache may write. On each Sandbox node, the Repo cache sets the readiness gate
+  `jr2.dev/repos` on each Sandbox pod that mounts a Repo, when the node has a fresh cache of its Repos. To do this, its
+  Role has `patch` on `pods/status` in the namespace of the Instance. That right covers the whole status of each pod of
+  the namespace, and the Repo cache runs git on data from remotes. So the policy permits the Repo cache to change only
+  the condition `jr2.dev/repos`, only on the pod of a Sandbox, and nothing else of the pod.
+
+Beside an agent-sandbox of another owner, the list of the question names the policies only. Before the Repo cache gets
+its right, `jr2 up` proves `jr2-repo-gate`. A ServiceAccount of jr2's, `jr2-repo-gate-check`, with the same right and no
+pod, asks for a server-side dry run of a write that sets a label on the pod of the Custodian. The policy must deny it.
+For this, your kubectl user needs the right to impersonate a ServiceAccount of the namespace of the Instance. When the
+proof fails, `jr2 up` removes the Role of the Repo cache and stops. See
+[Fix a failed converge](fix-a-failed-converge.md#rules).
+
+`jr2 down --all` removes the policies, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
+cluster has a Sandbox in a namespace that is not the namespace of an Instance, because the removal of its
+CustomResourceDefinition deletes each Sandbox of each owner at once. See [Clean up](clean-up.md).
+
 ### An optional route
 
 One setting of a node is optional. jr2 does not need it, does not make it and does not check it. Make it at boot (a
@@ -324,9 +371,9 @@ jr2 sets no image pull secret on its pods. The nodes must pull from the registry
 credentials on the nodes or with anonymous pulls.
 
 The [Kit images](../reference/glossary.md#kit-image) do not go to `registry`. The image of the
-[Orchestrator](../reference/glossary.md#orchestrator) is one of them. The nodes pull them from `ghcr.io/snapwich`, and
-the Envoy image of the Custodian from `docker.io`. When the nodes cannot reach those registries, see
-[Mirror the Kit images](mirror-the-kit-images.md).
+[Orchestrator](../reference/glossary.md#orchestrator) is one of them. The nodes pull them from `ghcr.io/snapwich`, the
+Envoy image of the Custodian from `docker.io`, and the controller of agent-sandbox from `registry.k8s.io`. When the
+nodes cannot reach those registries, see [Mirror the Kit images](mirror-the-kit-images.md).
 
 `jr2 up` also checks each model that an [Agent](../reference/glossary.md#agent) names, from a pod in the cluster. That
 pod uses the Harness Kit image, so it needs no other image.
@@ -484,6 +531,9 @@ sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e6
   user context: none (no USER, so the home is jr2's emptyDir)
   push → <registry>
 …
+agent-sandbox: v1.0.12 in place
+agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition was denied (ADR-0051)
+…
 assembly: publishing 42e515b3343d (no current Assembly)
 assembly: 42e515b3343d is current — workflows: hold, ping
 …
@@ -491,12 +541,13 @@ converged — `jr2 run <workflow>` when ready
 ```
 
 In this output, the cluster runs Kubernetes v1.36.1 and has one node, `jr2-control-plane`, with the label
-`pool: agents`, and it has the [prerequisites of the Fence](#prerequisites-of-the-fence) already. On a cluster that
-lacks one, the question also says what `jr2 up` will install, and lines that start with `fence:` show the install. The
-Workflows are `ping` and `hold`, a Workflow with a Workspace. `<version>` is the
-[Kit version](../reference/glossary.md#kit-version) of the Instance. `5e601a543032` changes when the inputs of the image
-change. `42e515b3343d` is the hash of the [Assembly](../reference/glossary.md#assembly) of the Instance. Your version of
-Kubernetes, your nodes and your hashes are different.
+`pool: agents`, and it has the [prerequisites of the Fence](#prerequisites-of-the-fence) and
+[agent-sandbox](#agent-sandbox) with its policies already. On a cluster that lacks one, the question also says what
+`jr2 up` will install, and lines that start with `fence:` or `agent-sandbox:` show the install. The Workflows are `ping`
+and `hold`, a Workflow with a Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the
+Instance. `5e601a543032` changes when the inputs of the image change. `42e515b3343d` is the hash of the
+[Assembly](../reference/glossary.md#assembly) of the Instance. Your version of Kubernetes, your nodes and your hashes
+are different.
 
 The other commands take the same `--context`, such as `jr2 run ping --context <context>`.
 
@@ -548,6 +599,10 @@ These things also change in a shared cluster:
 - [Workspaces](../concepts/workspaces.md): the Size, the Sandbox nodes, and Placing.
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): one command against the
   current context.
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
+  agent-sandbox, and the pod that the Orchestrator composes.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): the Repo cache
+  and the limit of its right on the status of a pod.
 - [ADR-0045](../reference/decisions/0045-the-platform-joins-the-image-address-and-the-cluster-chooses-it.md): the
   platforms.
 - [ADR-0052](../reference/decisions/0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md): the

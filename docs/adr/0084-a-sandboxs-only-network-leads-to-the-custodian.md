@@ -225,8 +225,9 @@ and that holds when Workspace code is root in the Sandbox.
     of the Instance, and the Custodian takes it for the Sandbox of that slot. A Sandbox CR of agent-sandbox is such a
     workload.
   - To change agent-sandbox's controller, its ServiceAccount or its rights: the controller can create pods in each
-    namespace ([ADR-0001](0001-operator-owned-generic-sandbox.md)), also in a namespace that admits privileged pods, so
-    who controls it can make a pod with the node's network or a host path.
+    namespace ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)),
+    also in a namespace that admits privileged pods, so who controls it can make a pod with the node's network or a host
+    path.
   - To label or create namespaces.
   - To change the policies or their bindings.
 
@@ -420,10 +421,10 @@ and that holds when Workspace code is root in the Sandbox.
 
 - **A Sandbox has no part in the cluster's network.** No Service names it: the Orchestrator writes `service: false` on
   each Sandbox CR, so agent-sandbox of the version that jr2 pins, or newer, makes none
-  ([ADR-0001](0001-operator-owned-generic-sandbox.md)); an older controller of another owner can make one, whose
-  endpoint is the slot's address, which nothing on the cluster's network reaches
-  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). No NetworkPolicy or service mesh applies to
-  it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)); an older
+  controller of another owner can make one, whose endpoint is the slot's address, which nothing on the cluster's network
+  reaches ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). No NetworkPolicy or service mesh
+  applies to it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
 - **vsock is a channel to the node outside the Fence.** A Sandbox on a kernel of its own can connect to each vsock
   listener of its node, and no part of the Fence sees vsock: it is not a network. `jr2 up` prints each such listener at
   each converge (ADR-0085).

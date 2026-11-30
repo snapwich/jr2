@@ -188,6 +188,10 @@ your hash is different. The new Orchestrator does not load the Assembly of the o
   upgrade of one Instance upgrades the operator for each Instance on the cluster. `jr2 up` never downgrades the
   operator. When a different Instance upgraded the operator to a later version, `jr2 up` keeps it:
   `operator: leaving v<deployed version> (newer than this kit's v<version> — never downgraded)`.
+- **agent-sandbox.** When a Machine has a Sandbox, `jr2 up` does the same with the agent-sandbox that jr2 installed, at
+  the version that the new Kit pins, and with jr2's two admission policies of it. It does not ask. It never changes an
+  agent-sandbox of another owner. When a different Instance installed a later version, `jr2 up` keeps it:
+  `agent-sandbox: leaving <deployed version> (newer than this kit's <pinned version> — never downgraded)`.
 
 ## What happens to the runs
 

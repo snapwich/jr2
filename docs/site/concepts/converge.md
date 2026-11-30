@@ -13,7 +13,7 @@ it again at any time. When nothing changed, it changes nothing.
 
 A [Workflow](../reference/glossary.md#workflow) needs many parts in the cluster: the Orchestrator, its Secret, its
 images, the [Custodian](../reference/glossary.md#custodian) and the operator. Some Workflows also need a
-[Sandbox Image](../reference/glossary.md#sandbox-image) or the
+[Sandbox Image](../reference/glossary.md#sandbox-image), agent-sandbox or the
 [Instance Harness](../reference/glossary.md#instance-harness). If you put each part there by hand, you must remember the
 steps and their order. When you forget a step, the cluster is not correct, and you find the problem only when a run
 fails. `jr2 up` does every step, in the correct order, each time. It tells you what it does at each step.
@@ -43,12 +43,14 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
     - **Custodian**: with its uplink and its resolver
     - **Instance Effector**: when an Effect runs there, or a Hook needs it
     - **Repo cache**: when a Machine has a Sandbox
-  - ↓ the Orchestrator asks for each Sandbox · ↑ the operator makes its pod
+  - ↓ the Orchestrator asks for each Sandbox · ↑ agent-sandbox makes its pod
+  - **agent-sandbox-system**: one for each cluster
+    - **agent-sandbox**: makes each Sandbox pod
   - **jr2-system**: one for each cluster
-    - **operator**: makes each Sandbox pod
+    - **operator**: keeps the Repo resources
   - **images**: that the pods run
     - **Kit images**: jr2 up pulls them
-    - **Pinned images**: the Envoy of the Custodian, and kata-deploy
+    - **Pinned images**: the Envoy of the Custodian, kata-deploy and agent-sandbox
     - **Sandbox Images**: jr2 up builds them
 
 :::
@@ -56,8 +58,8 @@ The diagram shows what `jr2 up` makes, and what [`jr2 run`](../reference/cli.md#
 `jr2 up` reads the Instance folder. It applies the objects, and then it publishes the Assembly to the Orchestrator,
 which loads it. `jr2 run` and `jr2 send` do not apply objects to the cluster. They read the Instance token from the
 `jr2-instance` Secret. Then they open a port forward to the Orchestrator for the time of the command. The Orchestrator
-starts the run, and it makes each [Sandbox](../reference/glossary.md#sandbox) that the run needs. For all the parts of
-the cluster, see [Architecture](architecture.md).
+starts the run. It composes the pod of each [Sandbox](../reference/glossary.md#sandbox) that the run needs, and
+agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture](architecture.md).
 
 ## What jr2 up does
 
@@ -86,7 +88,10 @@ the cluster, see [Architecture](architecture.md).
    Sandbox node has no such Kata, and jr2 has not recorded it as a node with no KVM, it lists each part of the Kata
    install in the same question, and says that the install restarts the container runtime of each such node. It refuses
    a Kata that jr2 did not install and that has no handler of jr2's, and prints the values that the owner of that Kata
-   adds. It cannot know before the question which nodes have KVM: step 10 reads that.
+   adds. It cannot know before the question which nodes have KVM: step 10 reads that. When a Machine has a Sandbox, it
+   also reads agent-sandbox and jr2's two admission policies of it from the cluster. When one is missing, it lists each
+   part in the same question. It refuses an agent-sandbox of another owner that does not serve what jr2 writes on each
+   Sandbox. See [The lifecycle controller](#the-lifecycle-controller).
 8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the two admission
    policies, before any pod of the Instance. Then it checks that the cluster keeps pod-level resources.
 9. It finds the platforms of the nodes, and it decides the address of each image.
@@ -133,13 +138,16 @@ the cluster, see [Architecture](architecture.md).
     models, and `jr2 up` writes a warning that names each model that it did not check. The same pod asks each remote MCP
     server that an Agent names for its tools, through the Custodian. `jr2 up` refuses an allowlisted tool that the
     server does not list, and a server that refuses the token. The flag skips this check too.
-14. It applies the operator. For a Repo with an ssh url, it asks where the deploy key comes from.
-15. It applies the Secrets and the Orchestrator, and waits for the rollout. When the Machines need them, it also waits
-    for the Repo cache, the Instance Harness and the [Instance Effector](../reference/glossary.md#instance-effector).
-    When each Sandbox uses the kernel of its node, the Repo cache agent on each Sandbox node checks that this kernel has
-    Landlock, which jr2 needs. While a Sandbox node has no Landlock, the converge fails. The error names each such node,
-    the reason, and the fix: keep the node out with `sandbox.nodeSelector` or a taint, or enable Landlock in its kernel.
-    Then run `jr2 up` again.
+14. It applies the operator. When a Machine has a Sandbox, it then installs agent-sandbox, or uses the agent-sandbox of
+    another owner, and applies jr2's two admission policies of it. For a Repo with an ssh url, it asks where the deploy
+    key comes from.
+15. When a Machine has a Sandbox, it proves the admission policy `jr2-repo-gate` with a server-side dry run, before the
+    Repo cache gets its right on the status of a pod. Then it applies the Secrets and the Orchestrator, and waits for
+    the rollout. When the Machines need them, it also waits for the Repo cache, the Instance Harness and the
+    [Instance Effector](../reference/glossary.md#instance-effector). When each Sandbox uses the kernel of its node, the
+    Repo cache agent on each Sandbox node checks that this kernel has Landlock, which jr2 needs. While a Sandbox node
+    has no Landlock, the converge fails. The error names each such node, the reason, and the fix: keep the node out with
+    `sandbox.nodeSelector` or a taint, or enable Landlock in its kernel. Then run `jr2 up` again.
 16. It publishes the Assembly to the Orchestrator. When the Orchestrator already has this Assembly, it publishes
     nothing.
 17. It removes the images that nothing uses now.
@@ -167,7 +175,7 @@ Each image that a converge uses is one of these kinds:
 | Image                                                 | Who owns it | What `jr2 up` does                                                                                                                                                                   |
 | ----------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [Kit image](../reference/glossary.md#kit-image)       | jr2         | It builds nothing. The cluster pulls `jr2-orchestrator`, `jr2-harness` and `jr2-operator` at the tag of the Kit version.                                                             |
-| [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the Envoy image of the Custodian and the images of kata-deploy, each by its tag and its digest.                                                 |
+| [Pinned image](../reference/glossary.md#pinned-image) | Upstream    | It builds nothing. The cluster pulls the Envoy image of the Custodian, the images of kata-deploy and the image of the agent-sandbox controller, each by its tag and its digest.      |
 | Sandbox Image, from a `file:` URL                     | You         | It builds the folder that a [`workspace()`](../reference/authoring-surface/workspace.md) names, and the `images/default/` folder that [`jr2 init`](../reference/cli.md#init) writes. |
 | Sandbox Image, from a registry                        | You         | It builds nothing. The cluster pulls the image.                                                                                                                                      |
 
@@ -244,7 +252,34 @@ the Instance pins. In the Instance, the version of your global `jr2` does not ma
 the Instance, and what the cluster runs.
 
 All the Instances on a cluster share one operator. `jr2 up` upgrades an older operator. It does not downgrade an
-operator that a different Instance upgraded to a later version.
+operator that a different Instance upgraded to a later version. It does the same with the agent-sandbox that jr2
+installed.
+
+## The lifecycle controller
+
+agent-sandbox is the lifecycle controller of each Sandbox: it makes the pod that the Orchestrator composes, and it
+deletes the Sandbox when its [Lease](../reference/glossary.md#lease) lapses
+([Architecture](architecture.md#agent-sandbox)). `jr2 up` converges it when a Machine of the Instance has a Sandbox, and
+at no other converge.
+
+- **No agent-sandbox on the cluster.** `jr2 up` installs the core release that the Kit pins, v1.0.12, from the manifest
+  that the CLI ships: the namespace `agent-sandbox-system` with the controller, its ClusterRole and its binding, and the
+  cluster-wide CustomResourceDefinition `sandboxes.agents.x-k8s.io`. It installs none of the extensions of
+  agent-sandbox. It lists each part, and asks before it installs. The list says that the controller can make pods in
+  each namespace of the cluster.
+- **An agent-sandbox of another owner.** A CustomResourceDefinition `sandboxes.agents.x-k8s.io` that has no annotation
+  `jr2.dev/agent-sandbox` is the agent-sandbox of another owner. `jr2 up` uses it as it is, and never changes it, when
+  it serves each field that jr2 writes on a Sandbox. Else it refuses. `jr2 up` cannot read the version of that
+  controller. At each converge, it prints that jr2 needs v1.0.12 or later.
+- **The admission policies.** In each case, `jr2 up` applies two admission policies of jr2, each with a binding to the
+  namespaces of the Instances. `jr2-sandbox-created-once` refuses a second pod for a Sandbox, which would start with an
+  empty `/work`. `jr2-repo-gate` permits the Repo cache to change only the condition of its readiness gate, and only on
+  the pod of a Sandbox. Beside an agent-sandbox of another owner, the list of the question names the policies only.
+  `jr2 up` proves `jr2-repo-gate` before the Repo cache gets its right: a ServiceAccount of jr2's, with the same right
+  and no pod, asks for a server-side dry run of a write that the policy must deny. The proof is one line of the output.
+
+A converge that finds each part asks nothing. A later `jr2 up` of a newer Kit changes jr2's agent-sandbox and the
+policies to its version, and does not ask.
 
 ## Clean up
 
@@ -262,7 +297,9 @@ and that no run used in the last 7 days, by default. `--repo-ttl` changes the ti
 would remove, and removes nothing.
 
 `jr2 down` deletes the namespace of the Instance. The runs, the store of the runs and the Sandboxes go with it.
-`jr2 down --all` also removes the operator.
+`jr2 down --all` also removes the operator, jr2's admission policies of agent-sandbox, and the agent-sandbox that jr2
+installed. It keeps that agent-sandbox while the cluster has a Sandbox of another owner.
+[Clean up](../guides/clean-up.md) tells what it keeps and why.
 
 ## Rules
 
@@ -287,11 +324,15 @@ would remove, and removes nothing.
   question. It never changes a Kata that it did not install. It refuses a node that has KVM where Kata cannot run, and a
   Kata of another owner that has no handler of jr2's. A node with no KVM is not a refusal: the Sandboxes then share the
   kernel of the node, and `jr2 up` prints a warning at each converge.
+- When a Machine has a Sandbox, `jr2 up` installs agent-sandbox and its two admission policies after the same question,
+  or uses the agent-sandbox of another owner. It never changes an agent-sandbox that it did not install, and refuses one
+  that does not serve what jr2 writes on each Sandbox. It refuses to converge while `jr2-repo-gate` does not deny its
+  dry run.
 - `jr2 up` refuses a cluster that is not kind when `registry` is not set and it must build an image. When no registered
   Machine makes a [Sandbox](../reference/glossary.md#sandbox), `jr2 up` builds no image and needs no `registry`.
 - Each verb that reads the Instance, other than `jr2 version`, refuses when the Instance and the CLI do not use the same
   copy of `@jr2/orchestrator`.
-- `jr2 up` never downgrades the operator.
+- `jr2 up` never downgrades the operator or the agent-sandbox that it installed.
 - `jr2 up` never replaces the pod of a Sandbox that runs.
 - The Orchestrator refuses an Assembly that fails its checks, and the Assembly that was current stays current.
 - Only the publish token publishes an Assembly.
@@ -314,6 +355,8 @@ would remove, and removes nothing.
   [`kitRegistry`](../reference/config.md#kitregistry) and [`platforms`](../reference/config.md#platforms)
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): one converging command
   against the current context
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
+  agent-sandbox runs the pod of each Sandbox
 - [ADR-0038](../reference/decisions/0038-jr2-up-builds-every-image-it-deploys.md): `jr2 up` builds each image that the
   Instance runs
 - [ADR-0039](../reference/decisions/0039-image-garbage-collects-by-reachability.md): `jr2 gc` removes the images that
