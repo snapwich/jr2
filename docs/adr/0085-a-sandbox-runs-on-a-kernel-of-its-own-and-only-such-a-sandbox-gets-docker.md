@@ -353,12 +353,15 @@ where jr2 runs, kind among them, and with Docker inside the Sandbox when a Works
 - **The pod is Ready only when the daemon answers.** The daemon's container has an exec probe that asks the daemon, so
   the first Turn finds Docker. With jr2's daemon container, a rootless daemon answered 6 to 15 s after its container
   started (eighteen Sandboxes; 15 s in a run of the whole `@kind` tier at four workers), and a rootful daemon 5 to 10 s
-  after it (eleven Sandboxes); in one run with five Sandboxes on one node, the pod was Ready 18 s after its creation.
-  The Orchestrator's Pod watch reads the daemon's container's restarts and last end off the pod's status, as it reads
-  the Harness's and the Sandbox Effector's ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the provision
-  fails on a daemon that ended before the pod was Ready, with its last terminated reason and its termination message,
-  which falls back to its last log lines, before any Turn. So a daemon that cannot start, such as a Docker that refuses
-  a TCP listener with no TLS (above), is named, and the provision does not wait with no cause.
+  after it (eleven Sandboxes); in one run with five Sandboxes on one node, the pod was Ready 18 s after its creation. On
+  pods that agent-sandbox made, a rootless daemon answered 6 s and a rootful one 5 s after the start in a run of the
+  whole tier, and 28 s and 27 s in a run of the `@docker` scenarios alone at four workers, the first on a cluster that
+  had not run them before (2026-11-30). The Orchestrator's Pod watch reads the daemon's container's restarts and last
+  end off the pod's status, as it reads the Harness's and the Sandbox Effector's
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the provision fails on a daemon that ended before the
+  pod was Ready, with its last terminated reason and its termination message, which falls back to its last log lines,
+  before any Turn. So a daemon that cannot start, such as a Docker that refuses a TCP listener with no TLS (above), is
+  named, and the provision does not wait with no cause.
 - **The Sandbox Image brings the `docker` CLI; jr2 vendors none.** With Docker access, the preflight of the Sandbox
   Image (ADR-0037) also proves that `docker` is on the PATH, and fails the pod with the fix when it is not.
 - **A privileged container of a Sandbox runs only on jr2's RuntimeClass, and the Instance's namespace must permit it.**
