@@ -72,10 +72,12 @@ jr2 workspace shell <workspace>
 
 The shell runs as the Agent's tools run. The Harness starts it in the same Landlock domain as the Agents, in `/work`.
 Thus it has the same files, the same limits and the same [Stand-ins](../reference/glossary.md#stand-in) as an Agent's
-`bash`, and it cannot read the credential with which the Harness speaks for the Agents. It can see and stop a process
-that an Agent started, such as a dev server. The shell is `bash`, or `sh` when the image has no `bash`. The default
-[Sandbox Image](../reference/glossary.md#sandbox-image) that [`jr2 init`](../reference/cli.md#init) writes starts from
-`node:24-slim`, which has `bash`.
+`bash`, and it cannot read the credential with which the Harness speaks for the Agents. In a Sandbox with rootful
+[Docker access](../reference/glossary.md#docker-access), the shell can start a container that reads that credential, as
+an Agent's `bash` can (see [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker)). It can see and stop a
+process that an Agent started, such as a dev server. The shell is `bash`, or `sh` when the image has no `bash`. The
+default [Sandbox Image](../reference/glossary.md#sandbox-image) that [`jr2 init`](../reference/cli.md#init) writes
+starts from `node:24-slim`, which has `bash`.
 
 To run one command and not a shell, give it after `--`:
 
@@ -212,8 +214,9 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
 - A run that a Machine fails deletes its Sandboxes, as a final state does. See
   [Fail the run](write-a-workflow.md#fail-the-run). To keep the work, wait at a [Gate](../reference/glossary.md#gate)
   before the state that fails.
-- A Workspace that its parent stops after Placing, for example with an `after` on the state that holds it, does not
-  delete its Sandbox. agent-sandbox deletes it 30 minutes after the last renewal of its Lease.
+- A Workspace that its parent stops after Placing, for example with an `after` on the state that holds it, deletes its
+  Sandbox, with each commit in it. When the parent invokes the same Machine again in the same transition, the new
+  Workspace takes the Sandbox over. See [The life of a Workspace](../concepts/workspaces.md#the-life-of-a-workspace).
 - [`jr2 send`](../reference/cli.md#send) `<run id> --event CANCEL` deletes the Sandboxes of the run. To keep them, add
   `--keep`. See [Cancel a run](cancel-a-run.md).
 - A run that faults keeps its Sandboxes. After a fault, and after a CANCEL with `--keep`, nothing renews the Lease of
