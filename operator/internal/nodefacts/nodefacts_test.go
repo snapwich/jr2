@@ -82,6 +82,17 @@ func TestParseDumpError(t *testing.T) {
 	}
 }
 
+// NLMSG_DONE carries the dump's result: a negative errno is a dump that the kernel cut short, not a
+// complete list.
+func TestParseDumpDoneWithAnError(t *testing.T) {
+	e := make([]byte, 4)
+	binary.NativeEndian.PutUint32(e, uint32(0xfffffff4)) // -ENOMEM
+	buf := append(message(sockDiagByFamily, diag(1, stateListen, 2, 1024)), message(nlmsgDone, e)...)
+	if ls, done, err := parseDump(buf); err == nil || !strings.Contains(err.Error(), "errno 12") {
+		t.Fatalf("done=%v %+v err=%v", done, ls, err)
+	}
+}
+
 func TestDumpRequest(t *testing.T) {
 	b := dumpRequest(7)
 	if len(b) != 40 || binary.NativeEndian.Uint32(b) != 40 || b[16] != afVsock {
@@ -95,6 +106,12 @@ func TestDumpRequest(t *testing.T) {
 func TestSortListeners(t *testing.T) {
 	got := sortListeners([]Listener{{CID: 2, Port: 9}, {CID: 1, Port: 1}, {CID: 2, Port: 9}})
 	if len(got) != 2 || got[0].Port != 1 {
+		t.Fatalf("%+v", got)
+	}
+	// Two listeners on one port and CID with other types stay apart, and the same one twice is one.
+	got = sortListeners([]Listener{{CID: 2, Port: 9, Type: "stream"}, {CID: 2, Port: 9, Type: "seqpacket"},
+		{CID: 2, Port: 9, Type: "stream"}})
+	if len(got) != 2 || got[0].Type != "seqpacket" || got[1].Type != "stream" {
 		t.Fatalf("%+v", got)
 	}
 }

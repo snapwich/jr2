@@ -22,7 +22,10 @@ const (
 	nlmsgError       = 0x2
 	nlmsgDone        = 0x3
 	nlmsgHdrLen      = 16
-	// TCP_LISTEN: the state of a listening vsock socket.
+	// TCP_LISTEN: the state of a listening vsock socket. A datagram vsock socket never listens, and the
+	// request does not ask for one: only the VMCI transport of VMware carries datagrams. The transports
+	// of a Kata node (vhost and virtio), of Hyper-V (WSL2) and the loopback carry none, so a guest
+	// cannot send one, and on such a node socket(AF_VSOCK, SOCK_DGRAM) fails with ENODEV.
 	stateListen = 10
 	// The size of `struct vsock_diag_msg`.
 	diagMsgLen = 32
@@ -71,6 +74,12 @@ func parseDump(buf []byte) ([]Listener, bool, error) {
 		data := buf[nlmsgHdrLen:n]
 		switch typ {
 		case nlmsgDone:
+			// Its payload is the dump's result: a negative errno is a list that the kernel cut short.
+			if len(data) >= 4 {
+				if errno := -int32(ne.Uint32(data[0:])); errno > 0 {
+					return nil, false, errnoError(errno)
+				}
+			}
 			return out, true, nil
 		case nlmsgError:
 			if len(data) < 4 {
@@ -98,13 +107,16 @@ func parseDump(buf []byte) ([]Listener, bool, error) {
 	return out, false, nil
 }
 
-// sortListeners orders the listeners by port, then CID, with no two the same.
+// sortListeners orders the listeners by port, then CID, then type, with no two the same.
 func sortListeners(ls []Listener) []Listener {
 	slices.SortFunc(ls, func(a, b Listener) int {
 		if c := cmp.Compare(a.Port, b.Port); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.CID, b.CID)
+		if c := cmp.Compare(a.CID, b.CID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Type, b.Type)
 	})
 	out := ls[:0]
 	for i, l := range ls {
