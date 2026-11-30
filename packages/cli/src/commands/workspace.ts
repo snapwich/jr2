@@ -165,7 +165,9 @@ function carry(io: Io, socket: Socket, relay: RelayConnection, where: string): v
   socket.on("close", () => relay.close());
   void relay.ended.then((ended) => {
     if (ended.code !== 0) activity(io, `a connection to ${where} failed: ${failure(ended)}`);
-    socket.end();
+    // Nothing carries the client's half now. The server keeps a half open (`allowHalfOpen`) for a
+    // client that ended its half first, so it closes the socket when what the port sent is out.
+    socket.end(() => socket.destroy());
   });
 }
 
@@ -203,13 +205,22 @@ async function stdioForward(
   where: string,
 ): Promise<number> {
   const pipe: StdioPipe = given ?? { stdin: process.stdin, stdout: process.stdout };
+  // A stdout that fails (EPIPE: ssh closed it) has no reader: the connection is over, by the
+  // client. A stream that fails with no listener would end the process with an unhandled error.
+  let readerGone = false;
+  pipe.stdout.on("error", () => {
+    readerGone = true;
+    relay.close();
+  });
+  pipe.stdin.on("error", () => relay.close());
+  relay.output.on("error", () => relay.close());
   pipe.stdin.pipe(relay.input);
   relay.output.pipe(pipe.stdout, { end: false });
   const ended = await relay.ended;
   pipe.stdin.unpipe(relay.input);
   // The connection is over: stdin must not hold the process open (ssh may keep it).
   if (given === undefined) process.stdin.destroy();
-  if (ended.code === 0) return 0;
+  if (ended.code === 0 || readerGone) return 0;
   activity(io, `the forward to ${where} failed: ${failure(ended)}`);
   return 1;
 }
