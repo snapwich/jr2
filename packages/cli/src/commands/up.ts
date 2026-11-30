@@ -86,7 +86,7 @@ import {
   matchCredential,
   packAssembly,
   partsOf,
-  DOCKERD_UID,
+  DOCKERD_UIDS_TEXT,
   SANDBOX_PRIVILEGED_POLICY,
   isDockerdUser,
   LABEL_EFFECTOR_POD,
@@ -1039,23 +1039,44 @@ export async function up(args: string[], io: Io): Promise<number> {
       }
       converged.sandbox[key] = ref;
     }
-    // Rootless Docker access keeps ADR-0076's guarantee only when the Harness does not run as the Docker daemon's
-    // uid (ADR-0085): a BUILT Sandbox Image of such a Workspace whose `USER` is that uid is refused here, before the
-    // first provision. A registry ref's `USER` is not read (ADR-0037): its provision reads the uid off the pod. A
-    // rootful daemon runs as root, so the Harness's uid changes nothing there.
+    // Rootless Docker access keeps ADR-0076's guarantee only when no container of the pod but the daemon's runs as
+    // a uid of the daemon: its own, or one of its subordinate range (ADR-0085). Each BUILT image of such a Workspace
+    // whose `USER` is such a uid is refused here, before the first provision: the Sandbox Image (the Harness, and the
+    // Sandbox Effector when it names no image of its own), the User Container's image and the Sandbox Effector's own
+    // image. A registry ref's `USER` is not read (ADR-0037), and nor is the uid of a `USER` given by name: the
+    // provision reads each such uid off the pod. A rootful daemon runs as root, so the other uids change nothing
+    // there.
+    const builtKey = (url: string): string | undefined => {
+      const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
+      return dir && contextDigests.get(dir);
+    };
     for (const d of docker) {
       if (d.access !== "rootless") continue;
-      const dir = d.image === undefined ? fallback : contexts.find((c: CarriedImage) => c.url === d.image)?.dir;
-      const key = d.image === undefined ? (fallback ? "default" : undefined) : dir && contextDigests.get(dir);
-      const user = key !== undefined ? converged.sandboxUser[key] : undefined;
-      if (user === undefined || !isDockerdUser(user)) continue;
-      activity(
-        io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and its Sandbox ` +
-          `Image declares \`USER ${user}\`, the Docker daemon's uid (${DOCKERD_UID}): root in a container of the ` +
-          "daemon would then be the Harness's uid. Give the image another USER (ADR-0085).",
-      );
-      return 1;
+      const seats: Array<{ key: string | undefined; image: string; seat: string }> = [
+        {
+          key: d.image === undefined ? (fallback ? "default" : undefined) : builtKey(d.image),
+          image: "Sandbox Image",
+          seat: "the Harness",
+        },
+        ...(d.userImage !== undefined
+          ? [{ key: builtKey(d.userImage), image: "User Container's image", seat: "the User Container" }]
+          : []),
+        ...(d.effectorImage !== undefined
+          ? [{ key: builtKey(d.effectorImage), image: "Sandbox Effector's image", seat: "the Sandbox Effector" }]
+          : []),
+      ];
+      for (const { key, image, seat } of seats) {
+        const user = key !== undefined ? converged.sandboxUser[key] : undefined;
+        if (user === undefined || !isDockerdUser(user)) continue;
+        activity(
+          io,
+          `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and its ` +
+            `${image} declares \`USER ${user}\`, a uid of the Docker daemon (${DOCKERD_UIDS_TEXT}): root in a ` +
+            `container of the daemon could then read and change the files of ${seat} on a volume that they share. ` +
+            "Give the image a USER that is not one of these uids (ADR-0085).",
+        );
+        return 1;
+      }
     }
   } else {
     activity(io, "sandbox images: skipped (no registered Machine composes a Sandbox)");

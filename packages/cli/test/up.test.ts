@@ -8285,17 +8285,65 @@ test("a namespace that refuses a privileged container stops a converge with Dock
   );
 });
 
-test("a built Sandbox Image whose USER is the Docker daemon's uid is refused for a Workspace with Docker access (ADR-0085)", async () => {
+test("a built Sandbox Image whose USER is a uid of the Docker daemon is refused for a Workspace with Docker access (ADR-0085)", async () => {
   const root = await withDocker(await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"));
   const w = mkWorld(root, { imageUser: "2375:2000" });
   assert.equal(await up(["--yes"], w.io), 1);
   assert.match(
     w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its Sandbox Image declares `USER 2375:2000`, the Docker daemon's uid \(2375\)/,
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its Sandbox Image declares `USER 2375:2000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the Harness on a volume that they share\. Give the image a USER that is not one of these uids \(ADR-0085\)\./,
   );
-  // Another uid converges.
-  const ok = mkWorld(root, { imageUser: "1000" });
-  assert.equal(await up(["--yes"], ok.io), 0, ok.err.join(""));
+  // A uid of the daemon's subordinate range is the daemon's too: root in its container holds each
+  // capability over a file of that uid.
+  for (const user of ["100000", "165535:2000"]) {
+    const ranged = mkWorld(root, { imageUser: user });
+    assert.equal(await up(["--yes"], ranged.io), 1, `USER ${user}`);
+    assert.match(
+      ranged.err.join(""),
+      new RegExp(`its Sandbox Image declares \`USER ${user}\`, a uid of the Docker daemon`),
+    );
+  }
+  // Another uid converges, and so does a USER by name, whose uid the provision reads off the pod.
+  for (const user of ["1000", "99999", "165536"]) {
+    const ok = mkWorld(root, { imageUser: user });
+    assert.equal(await up(["--yes"], ok.io), 0, ok.err.join(""));
+  }
+});
+
+test("a built User Container image or Sandbox Effector image whose USER is a uid of the Docker daemon is refused for a Workspace with rootless Docker access (ADR-0085)", async () => {
+  // The Sandbox Image is a registry ref, which the converge does not read: the refusal is the other image's.
+  const instance = async (seat: string) => {
+    const root = await mkInstance(`export default { name: "myinst" };\n`);
+    await mkdir(join(root, "workflows", "seat"), { recursive: true });
+    await writeFile(join(root, "workflows", "seat", "Dockerfile"), "FROM node:24-slim\n");
+    return withDocker(
+      root,
+      `"rootless", image: "registry.example.test/sandbox:1", ${seat}: import.meta.resolve("./seat")`,
+    );
+  };
+  const user = await instance("user");
+  const refused = mkWorld(user, { imageUser: "120000" });
+  assert.equal(await up(["--yes"], refused.io), 1);
+  assert.match(
+    refused.err.join(""),
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its User Container's image declares `USER 120000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the User Container/,
+  );
+  const userOk = mkWorld(user, { imageUser: "1000" });
+  assert.equal(await up(["--yes"], userOk.io), 0, userOk.err.join(""));
+  const effector = await instance("effector");
+  await writeFile(
+    join(effector, "workflows", "dockered.ts"),
+    (await readFile(join(effector, "workflows", "dockered.ts"), "utf8")).replace(
+      'effector: import.meta.resolve("./seat")',
+      'effector: { image: import.meta.resolve("./seat") }',
+    ),
+  );
+  const effectorRefused = mkWorld(effector, { imageUser: "2375" });
+  assert.equal(await up(["--yes"], effectorRefused.io), 1);
+  assert.match(
+    effectorRefused.err.join(""),
+    /and its Sandbox Effector's image declares `USER 2375`, a uid of the Docker daemon .*the files of the Sandbox Effector/,
+  );
 });
 
 test("rootful Docker access converges with a warning of what its Workspace code can do, and the daemon's uid is no refusal there (ADR-0085)", async () => {

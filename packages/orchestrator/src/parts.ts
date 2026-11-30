@@ -564,8 +564,14 @@ export type CarriedSize = {
   /** The Docker daemon's split of the Size, as stated; absent when it states none (ADR-0085). */
   dockerResources?: Size;
   /** Its Sandbox Image as the `workspace()` names it; absent when it names none (ADR-0037). With
-   * Docker access, `jr2 up` refuses a built image whose `USER` is the daemon's uid. */
+   * rootless Docker access, `jr2 up` refuses a built image whose `USER` is a uid of the daemon. */
   image?: string;
+  /** Its User Container's image as the `workspace()` names it (ADR-0005); absent with no User
+   * Container. Judged as {@link CarriedSize.image} is. */
+  userImage?: string;
+  /** Its Sandbox Effector's image as the `workspace()` names it (ADR-0068); absent when it names
+   * none, and the Effector then runs the Sandbox Image. Judged as {@link CarriedSize.image} is. */
+  effectorImage?: string;
 };
 
 /** One Effect slot a Machine carries (ADR-0067), by its slot key and the `customize()` route to its
@@ -889,6 +895,8 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         ...(docker !== undefined ? { docker: docker.access } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
+        ...(user.image !== undefined ? { userImage: user.image } : {}),
+        ...(parts.effector?.image !== undefined ? { effectorImage: parts.effector.image } : {}),
       });
     }
     const body = wrapperBodyOf(machine);

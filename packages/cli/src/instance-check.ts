@@ -65,6 +65,10 @@ export type CheckedInstance = {
     image?: string;
     /** True when the `workspace()` has a User Container (ADR-0005). */
     userContainer?: true;
+    /** The User Container's image and the Sandbox Effector's own image, as the `workspace()` names
+     * them: with rootless Docker access, `jr2 up` judges the `USER` of each one that it builds. */
+    userImage?: string;
+    effectorImage?: string;
   }>;
   /** The Chart files under `workflows/`, as `<wrapper>/<name>`. */
   chartFiles: string[];
@@ -293,9 +297,8 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   const sizes: Array<{ workflow: string; size: ResolvedSize }> = [];
   const docker: CheckedInstance["docker"] = [];
   for (const w of workflows) {
-    for (const { path, route, resources, user, userContainer, docker: access, dockerResources, image } of partsOf([
-      w.machine,
-    ]).sizes) {
+    for (const carried of partsOf([w.machine]).sizes) {
+      const { path, route, resources, user, userContainer, docker: access, dockerResources, image } = carried;
       if (access !== undefined) {
         docker.push({
           workflow: w.name,
@@ -304,6 +307,8 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
           access,
           ...(image !== undefined ? { image } : {}),
           ...(userContainer ? { userContainer } : {}),
+          ...(carried.userImage !== undefined ? { userImage: carried.userImage } : {}),
+          ...(carried.effectorImage !== undefined ? { effectorImage: carried.effectorImage } : {}),
         });
         activity(io, `docker: workflow "${w.name}"${onMachine(path)}: ${access} Docker access (ADR-0085)`);
       }

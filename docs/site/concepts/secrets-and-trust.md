@@ -224,8 +224,8 @@ token. What else the code can do depends on the value:
 - **Rootless.** Root in the container is a user with no privilege in the kernel of the Sandbox. It shares no folder of
   the Harness but `/work` and the read-only Repo caches, and it cannot see the Harness's processes. Thus it cannot read
   a Stand-in, and the protection of the control token holds, as it does with no Docker access. No container of the pod
-  but the daemon's may run as the uid of the daemon, `2375`: not the Harness, not a Sandbox Effector with its own image,
-  and not a User Container. jr2 refuses a Sandbox where one does (see the
+  but the daemon's may run as a uid of the daemon, `2375` or a uid from `100000` to `165535`: not the Harness, not a
+  Sandbox Effector with its own image, and not a User Container. jr2 refuses a Sandbox where one does (see the
   [Rules of Docker access](../guides/give-a-workspace-docker-access.md#rules)).
 - **Rootful.** Root in the container can be root in the kernel of the Sandbox. A container with `--privileged` can read
   and change each file of the pod's other containers. Thus the token protection is off: Workspace code can act as each

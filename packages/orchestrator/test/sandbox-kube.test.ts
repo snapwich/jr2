@@ -3197,8 +3197,24 @@ test("a Ready Sandbox with Docker access in which another container runs as the 
   });
   await assert.rejects(
     provision("sb-same", uids({ harness: 2375, dockerd: 0 })),
-    /Sandbox "sb-same" cannot serve its Workspace's Docker access: its container "harness" runs as uid 2375, the Docker daemon's uid/,
+    /Sandbox "sb-same" cannot serve its Workspace's Docker access: its container "harness" \(uid 2375\) runs as a uid of the Docker daemon \(2375 and 100000 to 165535\), so root in a container of the daemon could read and change the files of that container on a volume that they share\. Give that container's image a `USER` that is not one of these uids \(ADR-0085\)/,
   );
+  // Each uid of the daemon's subordinate range is the daemon's too: root in a container of the daemon
+  // holds each capability over a file of such a uid.
+  await assert.rejects(
+    provision("sb-range", uids({ harness: 100000, dockerd: 0 })),
+    /its container "harness" \(uid 100000\) runs as a uid of the Docker daemon/,
+  );
+  await assert.rejects(
+    provision("sb-range-both", uids({ harness: 165535, user: 2375, dockerd: 0 }), { user: "ghcr.io/acme/sshd:1" }),
+    /its containers "harness" \(uid 165535\), "user" \(uid 2375\) run as a uid of the Docker daemon .* the files of those containers .*Give each such image a `USER`/,
+  );
+  for (const [n, uid] of [
+    [1, 99999],
+    [2, 165536],
+  ] as const) {
+    assert.deepEqual(await provision(`sb-out-${n}`, uids({ harness: uid, dockerd: 0 })), { endpoint: SLOT_ENDPOINT });
+  }
   await assert.rejects(
     provision("sb-nouid", uids({ harness: undefined, dockerd: 0 })),
     /Sandbox "sb-nouid" cannot serve its Workspace's Docker access: the pod's status gives no uid for its container "harness"/,
@@ -3212,7 +3228,7 @@ test("a Ready Sandbox with Docker access in which another container runs as the 
   const user = { user: "ghcr.io/acme/sshd:1" };
   await assert.rejects(
     provision("sb-user-same", uids({ harness: 1000, user: 2375, dockerd: 0 }), user),
-    /its container "user" runs as uid 2375, the Docker daemon's uid/,
+    /its container "user" \(uid 2375\) runs as a uid of the Docker daemon/,
   );
   await assert.rejects(
     provision("sb-user-nouid", uids({ harness: 1000, dockerd: 0 }), user),

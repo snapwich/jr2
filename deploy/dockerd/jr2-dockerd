@@ -10,14 +10,20 @@
 # Rootless: it makes the device `/dev/net/tun`, which the rootless network (slirp4netns) needs, and
 # adds the daemon's user: uid 2375, which no seat of jr2 uses, with the pod's work group (the group
 # of `/work`) as its primary group, so that a file that a container of the daemon writes on `/work`
-# is the work group's and the Harness can change it. Then it starts Docker's own rootless start
-# script as that user, with its own process namespace.
+# is the work group's and the Harness can change it. Its subordinate range, 100000 to 165535, holds
+# the other uids of its containers. Each of these uids is the daemon's: no other container of the
+# pod may run as one, and jr2 refuses a pod where one does. The numbers are also in
+# `packages/orchestrator/src/docker.ts` (`DOCKERD_UID`, `DOCKERD_SUBUIDS`), and a unit test compares
+# them. Then it starts Docker's own rootless start script as that user, with its own process
+# namespace.
 #
 # Rootful: the daemon runs as root in the guest, with its data in `/var/lib/jr2-docker/root`.
 set -eu
 
 access=${1:-rootless}
 uid=2375
+subuid_first=100000
+subuid_count=65536
 data=/var/lib/jr2-docker
 start=$(date +%s)
 log() { echo "jr2-dockerd: $*"; }
@@ -58,12 +64,12 @@ mkdir -p /dev/net
 chmod 0666 /dev/net/tun
 
 # The daemon's user, once for the life of the container's file system. Its subordinate range maps
-# root and the other uids of the daemon's containers.
+# the uids of the daemon's containers but root, which is the daemon's own uid.
 if ! grep -q '^jr2d:' /etc/passwd; then
   grep -q "^[^:]*:[^:]*:$group:" /etc/group || echo "jr2work:x:$group:" >>/etc/group
   echo "jr2d:x:$uid:$group:jr2 Docker daemon:$data:/bin/sh" >>/etc/passwd
-  echo "jr2d:100000:65536" >>/etc/subuid
-  echo "jr2d:100000:65536" >>/etc/subgid
+  echo "jr2d:$subuid_first:$subuid_count" >>/etc/subuid
+  echo "jr2d:$subuid_first:$subuid_count" >>/etc/subgid
 fi
 
 mkdir -p "$data/.local/share/docker" "$data/.config/docker" "/run/user/$uid"

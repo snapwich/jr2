@@ -90,9 +90,33 @@ export const DOCKER_HOST = `tcp://127.0.0.1:${DOCKERD_PORT}`;
 /**
  * The uid of the rootless daemon in the guest, which no seat of jr2 uses (ADR-0085). Not 1000, the
  * uid of Docker's own rootless image, because 1000 is the fallback seat's uid (ADR-0037). The start
- * script of the Kit image `jr2-dockerd` (`deploy/dockerd/jr2-dockerd`) holds the same number.
+ * script of the Kit image `jr2-dockerd` (`deploy/dockerd/jr2-dockerd`) holds the same number, and a
+ * unit test compares the two.
  */
 export const DOCKERD_UID = 2375;
+
+/**
+ * The subordinate uids of the rootless daemon in the guest (ADR-0085): its `/etc/subuid` (and
+ * `/etc/subgid`) range, which the start script writes. Root in a container of the daemon is
+ * {@link DOCKERD_UID} in the guest, and its uid `n` (from 1) is the guest's uid
+ * `first + n - 1`. Root in such a container holds each capability over a file of a uid of
+ * the daemon, so each uid of this range is the daemon's as much as {@link DOCKERD_UID} is. The
+ * start script holds the same numbers, and a unit test compares them.
+ */
+export const DOCKERD_SUBUIDS = { first: 100_000, count: 65_536 } as const;
+
+/** The last uid of {@link DOCKERD_SUBUIDS}. */
+const DOCKERD_SUBUID_LAST = DOCKERD_SUBUIDS.first + DOCKERD_SUBUIDS.count - 1;
+
+/** The uids of the rootless daemon in the guest, as a message names them. */
+export const DOCKERD_UIDS_TEXT = `${DOCKERD_UID} and ${DOCKERD_SUBUIDS.first} to ${DOCKERD_SUBUID_LAST}`;
+
+/** True for a uid of the rootless daemon in the guest: {@link DOCKERD_UID}, or one of its
+ * subordinate range {@link DOCKERD_SUBUIDS}. No container of a pod with rootless Docker access but
+ * the daemon's may run as one (ADR-0085). */
+export function isDockerdUid(uid: number): boolean {
+  return uid === DOCKERD_UID || (uid >= DOCKERD_SUBUIDS.first && uid <= DOCKERD_SUBUID_LAST);
+}
 
 /** Where the daemon's container mounts its own emptyDir for Docker's data. */
 export const DOCKER_DATA_MOUNT = "/var/lib/jr2-docker";
@@ -147,7 +171,10 @@ export function assertDockerAccess(where: string, value: unknown): asserts value
   if (resources !== undefined) assertSize(`${where} docker.resources`, resources);
 }
 
-/** The USER of an image that runs as the daemon's uid: the uid alone, or `uid:gid`. */
+/** The `USER` of an image that runs as a uid of the daemon ({@link isDockerdUid}): the uid alone, or
+ * `uid:gid`. A user by name is false: jr2 does not read the image's `/etc/passwd`, and the
+ * provision reads the container's uid off the pod. */
 export function isDockerdUser(user: string): boolean {
-  return user.split(":")[0]!.trim() === String(DOCKERD_UID);
+  const uid = user.split(":")[0]!.trim();
+  return /^\d+$/.test(uid) && isDockerdUid(Number(uid));
 }

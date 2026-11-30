@@ -87,11 +87,12 @@ jr2 adds no Docker client to the Sandbox. The Sandbox Image brings it, as the ex
 `docker` on its `PATH`, the pod does not start. [Add tools to the Sandbox](add-tools-to-the-sandbox.md) tells how to
 make the image.
 
-With `"rootless"`, no container of the pod but the daemon's may run as the uid of the daemon, `2375`: not the Harness,
-not a Sandbox Effector with its own image, and not a User Container. jr2 refuses such a Sandbox (see [Rules](#rules)).
-Give each such image a different `USER`. A Sandbox Image or a Sandbox Effector's image that `jr2 up` builds can also
-have no `USER`: then jr2 runs it as uid `1000`. A User Container runs as the `USER` of its image, and as root when the
-image has none, which is not the uid of the daemon.
+With `"rootless"`, the daemon has the uid `2375` and the uids from `100000` to `165535`. Root in a container of the
+daemon can read and change the files of each of these uids. Thus no container of the pod but the daemon's may run as one
+of these uids: not the Harness, not a Sandbox Effector with its own image, and not a User Container. jr2 refuses such a
+Sandbox (see [Rules](#rules)). Give each such image a different `USER`. A Sandbox Image or a Sandbox Effector's image
+that `jr2 up` builds can also have no `USER`: then jr2 runs it as uid `1000`. A User Container runs as the `USER` of its
+image, and as root when the image has none. Root is not a uid of the daemon.
 
 ## Pull images through the Fence
 
@@ -208,8 +209,8 @@ When the Workspace has a Sandbox Effector, the warning also names each of its Ef
 `git.credentials` entry of each `push`, and the signing key of a signed push. When it has a User Container, the warning
 says that Workspace code can reach it, and the credentials of a session there.
 
-With `"rootful"`, the daemon runs as root, so the `USER` of the image can be `2375`. An Agent of such a Workspace cannot
-have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-tools.md).
+With `"rootful"`, the daemon runs as root, so the `USER` of an image can be a uid that `"rootless"` refuses. An Agent of
+such a Workspace cannot have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-tools.md).
 
 ## The cluster
 
@@ -275,12 +276,14 @@ have an allowlist of MCP tools: see [Give an Agent MCP tools](give-an-agent-mcp-
   ``Sandbox "<sandbox>" cannot be provisioned: its Workspace has Docker access ("<access>"), and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so a Sandbox has no kernel of its own, and the Docker daemon's privileged container would be root on the node. Run the Instance on nodes with KVM, or set `docker: "none"` on the `workspace()` (ADR-0085).``
 - When no Sandbox node is there, `jr2 up` warns and continues:
   `warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)`.
-- `jr2 up` refuses a built Sandbox Image of a Workspace with rootless Docker access whose `USER` is the uid of the
-  daemon:
-  ``refusing: workflow "<workflow>" has a workspace() with rootless Docker access, and its Sandbox Image declares `USER <user>`, the Docker daemon's uid (2375): root in a container of the daemon would then be the Harness's uid. Give the image another USER (ADR-0085).``
-  The provision refuses a pod in which another container than the daemon's runs as that uid: the `harness` container,
-  the Sandbox Effector or the User Container. `<containers>` names each one:
-  ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: its container <containers> runs as uid 2375, the Docker daemon's uid, so root in a container of the daemon would be that uid in the guest. Give that container's image another `USER` (ADR-0085).``
+- `jr2 up` refuses a built image of a Workspace with rootless Docker access whose `USER` is a uid of the daemon.
+  `<image>` is `Sandbox Image`, `User Container's image` or `Sandbox Effector's image`, and `<seat>` is the container
+  that runs it:
+  ``refusing: workflow "<workflow>" has a workspace() with rootless Docker access, and its <image> declares `USER <user>`, a uid of the Docker daemon (2375 and 100000 to 165535): root in a container of the daemon could then read and change the files of <seat> on a volume that they share. Give the image a USER that is not one of these uids (ADR-0085).``
+  `jr2 up` does not read the uid of a `USER` by name, or the `USER` of an image from a registry. The provision refuses a
+  pod in which another container than the daemon's runs as a uid of the daemon: the `harness` container, the Sandbox
+  Effector or the User Container. `<containers>` names each one, with its uid:
+  ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: its container <containers> runs as a uid of the Docker daemon (2375 and 100000 to 165535), so root in a container of the daemon could read and change the files of that container on a volume that they share. Give that container's image a `USER` that is not one of these uids (ADR-0085).``
 - The provision of a Workspace with rootless Docker access fails when the cluster does not report the uid of such a
   container. Its text starts with
   ``Sandbox "<sandbox>" cannot serve its Workspace's Docker access: the pod's status gives no uid for its container <containers> (`status.containerStatuses[].user.linux.uid`)``.

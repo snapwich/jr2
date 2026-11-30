@@ -171,7 +171,15 @@ import {
   type Termination,
 } from "./sandbox-watch.ts";
 import { effectorKey, harnessToken, harnessTokenDigest } from "./tokens.ts";
-import { DOCKER_DATA_MOUNT, DOCKER_DATA_VOLUME, DOCKER_HOST, DOCKERD_CONTAINER, DOCKERD_UID } from "./docker.ts";
+import {
+  DOCKER_DATA_MOUNT,
+  DOCKER_DATA_VOLUME,
+  DOCKER_HOST,
+  DOCKERD_CONTAINER,
+  DOCKERD_UID,
+  DOCKERD_UIDS_TEXT,
+  isDockerdUid,
+} from "./docker.ts";
 import type { AttachError, AttachRequest, AttachResponse } from "./wire.ts";
 import type { Continuity, MemoryKill, PlacingWait, ProvisionedRepo, SandboxLoss, SandboxPort } from "./workspace.ts";
 
@@ -1991,7 +1999,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           if (ready?.reason !== undefined && REPO_HELD.has(ready.reason)) held = true;
           if (status?.phase !== "Ready") return undefined;
           // Rootless Docker access keeps ADR-0076's guarantee only when no other container of the pod
-          // runs as the daemon's uid (ADR-0085). A registry image's `USER` is not read, so each uid is
+          // runs as a uid of the daemon: its own, or one of its subordinate range (ADR-0085). A registry image's `USER` is not read, so each uid is
           // the kubelet's word in the pod's status, which the Pod watch reads; a uid that it does not
           // report is never taken for another. A rootful daemon runs as root, so the other uids change
           // nothing there.
@@ -2345,10 +2353,11 @@ export function podContainersOf(sandbox: SandboxObject | undefined): string[] {
 /**
  * The provision's verdict on the uids of a pod with rootless Docker access (ADR-0085), or undefined
  * when it may serve. `containers` are the containers of the pod template; each one but the
- * daemon's must run as another uid than the daemon's: with one uid, root in a container of the
- * daemon is that container's uid in the guest. `facts` are the Pod watch's facts of each container
- * by name, its uid among them. With no uid reported for one, jr2 cannot tell, and a fact that it
- * cannot read is never taken for a different uid.
+ * daemon's must run as a uid that is not the daemon's ({@link isDockerdUid}: its own uid, or one of
+ * its subordinate range): root in a container of the daemon is its own uid in the guest, and holds
+ * each capability over a file of each uid of the range. `facts` are the Pod watch's facts of each
+ * container by name, its uid among them. With no uid reported for one, jr2 cannot tell, and a fact
+ * that it cannot read is never taken for a different uid.
  */
 export function dockerUidFault(
   name: string,
@@ -2362,18 +2371,20 @@ export function dockerUidFault(
     return (
       `Sandbox "${name}" cannot serve its Workspace's Docker access: the pod's status gives no uid for its ` +
       `container${unread.length === 1 ? "" : "s"} ${unread.map((c) => `"${c}"`).join(", ")} ` +
-      "(`status.containerStatuses[].user.linux.uid`), so jr2 cannot see that no container runs as the Docker " +
-      `daemon's uid, ${DOCKERD_UID}. The kubelet reports it for a pod on jr2's RuntimeClass; a cluster whose kubelet ` +
-      "or container runtime reports none cannot give a Workspace Docker access (ADR-0085)."
+      "(`status.containerStatuses[].user.linux.uid`), so jr2 cannot see that no container runs as a uid of the " +
+      `Docker daemon (${DOCKERD_UIDS_TEXT}). The kubelet reports it for a pod on jr2's RuntimeClass; a cluster ` +
+      "whose kubelet or container runtime reports none cannot give a Workspace Docker access (ADR-0085)."
     );
   }
-  const same = others.filter((c) => uidOf(c) === DOCKERD_UID);
+  const same = others.filter((c) => isDockerdUid(uidOf(c)!));
   if (same.length === 0) return undefined;
+  const one = same.length === 1;
   return (
-    `Sandbox "${name}" cannot serve its Workspace's Docker access: its container` +
-    `${same.length === 1 ? "" : "s"} ${same.map((c) => `"${c}"`).join(", ")} run${same.length === 1 ? "s" : ""} as ` +
-    `uid ${DOCKERD_UID}, the Docker daemon's uid, so root in a container of the daemon would be that uid in the ` +
-    "guest. Give that container's image another `USER` (ADR-0085)."
+    `Sandbox "${name}" cannot serve its Workspace's Docker access: its container${one ? "" : "s"} ` +
+    `${same.map((c) => `"${c}" (uid ${uidOf(c)})`).join(", ")} run${one ? "s" : ""} as a uid of the Docker daemon ` +
+    `(${DOCKERD_UIDS_TEXT}), so root in a container of the daemon could read and change the files of ` +
+    `${one ? "that container" : "those containers"} on a volume that they share. Give ${one ? "that container's image" : "each such image"} ` +
+    "a `USER` that is not one of these uids (ADR-0085)."
   );
 }
 
