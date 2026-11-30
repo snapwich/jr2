@@ -225,14 +225,18 @@ const TABLE = [
     verb: "down",
     args: [],
     flags: [
-      { name: "all", description: "also uninstall the operator and what jr2 installed for the Fence" },
+      {
+        name: "all",
+        description:
+          "also uninstall the operator, the Fence, Kata, agent-sandbox, the Docker policy and the old Sandbox CRD, where jr2 installed them",
+      },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,
       CONTEXT_FLAG,
     ],
     env: [],
     summary: "remove the instance from the cluster",
-    lines: ["--yes: no confirmation"],
+    lines: [],
     output: ACTIVITY,
     adrs: ["0019"],
   },
@@ -263,7 +267,7 @@ const TABLE = [
     env: [],
     summary: "mirror the published kit images into a registry",
     lines: [
-      `the v${KIT_VERSION} kit images (harness, operator, orchestrator) from their canonical home, and the Custodian's pinned Envoy from its own, for a cluster whose \`kitRegistry\` names it`,
+      `the v${KIT_VERSION} kit images (harness, operator, orchestrator, dockerd) and the pinned images of Envoy, kata-deploy and agent-sandbox, each from its own home`,
     ],
     output: RESULT,
     adrs: ["0044", "0059", "0069"],

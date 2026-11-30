@@ -22,7 +22,8 @@ The Sandbox Image needs the `docker` CLI. Save this file as `workflows/docker-cl
 
 Docker access needs a Sandbox on a kernel of its own: a cluster whose Sandbox nodes have KVM. The
 [Isolation case](../reference/glossary.md#isolation-case) that `jr2 up` prints tells you. Then run `jr2 up`. It prints
-one line for each Workspace with Docker access:
+one line for each Workspace with Docker access. Before it applies the Custodian, it prints one more line when its
+admission policy is in force (see [The cluster](#the-cluster)):
 
 ```sh
 jr2 up
@@ -33,6 +34,8 @@ jr2 up
 ```text
 …
 docker: workflow "integration": rootless Docker access (ADR-0085)
+…
+docker: jr2-sandbox-privileged is in force: a server-side dry run of a privileged container on kata-jr2 was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)
 …
 ```
 
@@ -61,7 +64,9 @@ Machine of a package.
 
 - A container `dockerd` in the Sandbox pod, from the [Kit image](../reference/glossary.md#kit-image) `jr2-dockerd`. It
   runs Docker 29.9.3. It is privileged in the virtual machine of the Sandbox, not on the node. Because it is privileged,
-  it has no seccomp profile.
+  it has no seccomp profile. The Orchestrator puts it in the pod that it composes, and agent-sandbox makes the pod (see
+  [Workspaces](../concepts/workspaces.md#the-pod)). The Orchestrator reads the restarts, the last end and the uid of the
+  daemon's container from the status of the pod, as it does for each container of the pod.
 - `DOCKER_HOST=tcp://127.0.0.1:2375` in the environment of the `harness` container. The Agent's programs and each
   `command` that names no Effect secret get it. Thus `docker` and each tool that reads `DOCKER_HOST` find the daemon
   with no setting.

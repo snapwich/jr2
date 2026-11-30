@@ -1,5 +1,5 @@
 // The rules of the Custodian of an Instance (ADR-0059, ADR-0084): what its Envoy is told for each
-// slot, and the bootstrap of its pod. Pure functions, no I/O: the control process (M5) writes what
+// slot, and the bootstrap of its pod. Pure functions, no I/O: the control process writes what
 // they return into its in-memory folder, and Envoy reads it from there.
 //
 //   renderSlot(...)            one slot's rules, from its inputs: its listener on `20000 + slot`,

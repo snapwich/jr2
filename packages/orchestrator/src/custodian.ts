@@ -277,8 +277,8 @@ export const CUSTODIAN_PROGRAM: string = readFileSync(new URL("./custodian.lua",
 // ---- the Custodian of an Instance (ADR-0084) -----------------------------------------------------
 //
 // One Custodian pod on each Sandbox node, outside every Harness pod. `custodian-rules.ts` renders
-// what its Envoy is told; these are the fixed facts that the renderer, the control process (M5) and
-// `jr2 up` (M8) share.
+// what its Envoy is told; these are the fixed facts that the renderer, the control process and
+// `jr2 up` share.
 
 /** jr2's own name (ADR-0059, ADR-0084): the resolver of each slot answers it with the first address
  * of the placeholder range, and it is an Intercepted host of every Harness pod. The control routes

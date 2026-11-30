@@ -12,9 +12,10 @@
 // Instance needs what `--all` removes. The plugin files and the kernel module 8021q stay on the nodes. `--all`
 // also removes the Kata Containers that jr2 installed (ADR-0085), by kata-deploy's cleanup; a Kata of another owner
 // stays. And the admission policy of Docker access, `jr2-sandbox-privileged`, with its binding (ADR-0085). And jr2's
-// admission policies of agent-sandbox, in each case, and the agent-sandbox that jr2 installed (ADR-0019): its CRD only
-// while no Sandbox of another owner exists, because a delete of the CRD deletes each Sandbox of each owner at once; an
-// agent-sandbox of another owner stays.
+// admission policies of agent-sandbox, in each case, and the agent-sandbox that jr2 installed (ADR-0019): its CRD and
+// its controller only while no Sandbox of another owner exists, because a delete of the CRD deletes each Sandbox of each
+// owner at once and such a Sandbox is never ended with no controller; an agent-sandbox of another owner stays. And
+// jr2's Sandbox CRD of before agent-sandbox, with its ClusterRoles, when no object of it is left.
 //
 // Each `jr2 down` removes the read-only view of the Instance's Repo cache from each node first (ADR-0085): the cache
 // agent's DaemonSet, in its removal form, unmounts it, and then the namespace goes.
@@ -106,7 +107,8 @@ export async function down(args: string[], io: Io): Promise<number> {
       "vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission " +
       `policy of Docker access ${SANDBOX_PRIVILEGED_POLICY} with its binding; and the admission ` +
       "policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 " +
-      "installed, with its CRD unless the cluster has a Sandbox of another owner (then the CRD stays, with a warning); " +
+      "installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, " +
+      "with a warning; " +
       "and jr2's Sandbox CRD of before agent-sandbox, sandboxes.core.jr2.dev, with its three ClusterRoles, when no " +
       "object of it is left (else they stay, with a warning)"
     : "";

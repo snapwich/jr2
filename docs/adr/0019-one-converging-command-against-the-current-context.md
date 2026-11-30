@@ -80,6 +80,8 @@ loudly narrated, safe to re-run:
   is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A proof that passes is
   one line of the converge, as each layer is. A dry run that is admitted, or that something else refuses, removes the
   cache agent's Role and stops the converge, because a binding that matches nothing leaves that right with no limit.
+  `up` makes no proof of `jr2-sandbox-created-once`: the Orchestrator's verdict by the pod's UID does not depend on it,
+  and a second pod is `Lost` whatever the policy did (ADR-0021).
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API

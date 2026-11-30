@@ -88,12 +88,16 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
    Sandbox node has no such Kata, and jr2 has not recorded it as a node with no KVM, it lists each part of the Kata
    install in the same question, and says that the install restarts the container runtime of each such node. It refuses
    a Kata that jr2 did not install and that has no handler of jr2's, and prints the values that the owner of that Kata
-   adds. It cannot know before the question which nodes have KVM: step 10 reads that. When a Machine has a Sandbox, it
-   also reads agent-sandbox and jr2's two admission policies of it from the cluster. When one is missing, it lists each
-   part in the same question. It refuses an agent-sandbox of another owner that does not serve what jr2 writes on each
-   Sandbox. See [The lifecycle controller](#the-lifecycle-controller). When a Machine has a Workspace with
-   [Docker access](../reference/glossary.md#docker-access) and the cluster has no admission policy
-   `jr2-sandbox-privileged`, it lists that policy in the same question too.
+   adds. It cannot know before the question which nodes have KVM: step 10 reads that. When a Machine has a Sandbox and
+   the Instance does not have the read-only view of its Repo cache yet, it lists the privileged init container of the
+   Repo cache that makes the view on each Sandbox node (see [The Repo cache](architecture.md#the-repo-cache)). When a
+   Machine has a Sandbox, it also reads agent-sandbox and jr2's two admission policies of it from the cluster. When one
+   is missing, it lists each part in the same question. It refuses an agent-sandbox of another owner that does not serve
+   what jr2 writes on each Sandbox. See [The lifecycle controller](#the-lifecycle-controller). When a Machine has a
+   Workspace with [Docker access](../reference/glossary.md#docker-access) and the cluster has no admission policy
+   `jr2-sandbox-privileged`, it lists that policy in the same question too. The list and the question name the parts in
+   this order: the Fence, Kata, the read-only view, agent-sandbox with its two policies, and the policy of Docker
+   access.
 8. It applies the namespace. When a Machine has a Sandbox or a Menu-only Agent, it then applies the two admission
    policies, before any pod of the Instance. When a Machine has a Workspace with Docker access, it also applies the
    policy `jr2-sandbox-privileged`, which refuses a Sandbox pod with a privileged container that does not run on jr2's

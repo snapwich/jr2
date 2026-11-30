@@ -56,7 +56,7 @@ afterEach(async () => {
   for (const host of hosts.splice(0)) for (const run of host.list()) await host.stop(run.runId);
 });
 
-/** The fixture Chart the other seams reuse (C1), read as data. */
+/** The fixture Chart the other seams reuse, read as data. */
 const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/charts/review-loop.chart.json", import.meta.url), "utf8"),
 ) as ChartText;
