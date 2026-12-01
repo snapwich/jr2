@@ -135,8 +135,6 @@ The endpoint has no key, so it keeps its entry. The coder calls the model from t
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 seats: workflow "task" — who may send what, per state (ADR-0015)
@@ -150,7 +148,6 @@ sandbox image "default": building jr2-sandbox-my-instance-default:5e601a543032-a
 …
 agent-sandbox: applying v1.0.12 (registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103)
 agent-sandbox: applying the admission policies jr2-sandbox-created-once and jr2-repo-gate, each with its binding
-…
 agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition was denied (ADR-0051)
 …
 repos: 1 bound Repo(s) — the Orchestrator creates their Repo resources at boot and at each publish (ADR-0069); the cache agent clones on first need (`jr2 status` reports sync state)

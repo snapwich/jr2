@@ -32,8 +32,6 @@ it prints one more line when its admission policy is in force (see [The cluster]
 jr2 up
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 docker: workflow "integration": rootless Docker access (ADR-0085)
@@ -196,8 +194,6 @@ Sandbox keeps the node safe, and the Orchestrator checks each pick against the
 At each converge, `jr2 up` warns for each Workspace with rootful Docker access, and lists what its Workspace code can
 do. It does not stop:
 
-<!-- output: not run -->
-
 ```text
 …
 docker: workflow "integration": rootful Docker access (ADR-0085)
@@ -229,8 +225,6 @@ such a Workspace cannot have an allowlist of [MCP tools](../reference/glossary.m
 - **An admission policy.** The first `jr2 up` of an Instance with Docker access applies the ValidatingAdmissionPolicy
   `jr2-sandbox-privileged` and its binding. It refuses a Sandbox pod with a privileged container that does not run in a
   virtual machine of jr2's Kata. They are cluster-wide objects, so `jr2 up` lists them in its question first:
-
-  <!-- output: not run -->
 
   ```text
   …

@@ -39,8 +39,6 @@ Run `jr2 kit push` in the Instance folder:
 jr2 kit push <registry>
 ```
 
-<!-- output: not run -->
-
 ```text
 …
 jr2 kit push — mirroring the v<version> kit images to <registry>
@@ -71,8 +69,6 @@ an Instance, it copies the images of the version of your global `jr2`.
 
 A version tag of jr2 never moves to different content. Thus `jr2 kit push` does not copy an image that is in the
 registry already. You can run it again at any time:
-
-<!-- output: not run -->
 
 ```text
 …
@@ -127,8 +123,6 @@ Then converge:
 ```sh
 jr2 up
 ```
-
-<!-- output: not run -->
 
 ```text
 …

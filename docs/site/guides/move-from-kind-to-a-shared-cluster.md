@@ -450,8 +450,6 @@ the shapes of the Kubernetes pod spec. The Repo cache runs on the same nodes as 
 When you do not set `platforms` and a Workflow uses a Workspace, `jr2 up` gives the Sandbox nodes that it finds. In this
 output, the cluster has one node, `jr2-control-plane`:
 
-<!-- output: not run -->
-
 ```text
 sandbox nodes: jr2-control-plane
 ```
@@ -473,13 +471,11 @@ earlier converge found it, the Orchestrator keeps that case, and `jr2 up` says s
 `isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps the case of an earlier converge: a kernel of its own, on jr2's RuntimeClass kata-jr2 (ADR-0085)`.
 
 When no Sandbox node can hold the Size of a Workspace now, `jr2 up` also gives a warning and continues. In this output,
-the Workflow `hold` asks for a Size of 512Gi of memory and 64 cpus. The node has KVM, so each Sandbox runs in a VM, and
+the Workflow `hold` asks for a Size of 16Gi of memory and 64 cpus. The node has KVM, so each Sandbox runs in a VM, and
 the line adds the memory and cpu of the VM. With no KVM, the line ends after the Size:
 
-<!-- output: not run -->
-
 ```text
-warning: no Sandbox node right now has the allocatable for a Size of memory 512Gi, cpu 64, and the VM's memory 640Mi and cpu 250m on top (workflow "hold") — its Sandbox stays Pending until one does
+warning: no Sandbox node right now has the allocatable for a Size of memory 16Gi, cpu 64, and the VM's memory 640Mi and cpu 250m on top (workflow "hold") — its Sandbox stays Pending until one does
 ```
 
 The Workspace stays in [Placing](../reference/glossary.md#placing) until a Sandbox node can hold its Sandbox, for
@@ -543,14 +539,13 @@ it continues. In CI, add `--yes`.
 jr2 up --context <context>
 ```
 
-<!-- output: not run -->
-
 ```text
 → .env: JR2_REGISTRY, …
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
 …
 kubernetes: v1.36.1 (floor 1.35, ADR-0037)
+…
 first contact: deploy instance "my-instance" to context <context> (create namespace "my-instance")? [y/N] y
 platforms: linux/amd64 (from 1 schedulable node(s))
 images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from ghcr.io/snapwich
@@ -566,8 +561,8 @@ sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e6
 agent-sandbox: v1.0.12 in place
 agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition was denied (ADR-0051)
 …
-assembly: publishing 42e515b3343d (no current Assembly)
-assembly: 42e515b3343d is current — workflows: hold, ping
+assembly: publishing 21da001a9626 (no current Assembly)
+assembly: 21da001a9626 is current — workflows: hold, ping
 …
 converged — `jr2 run <workflow>` when ready
 ```
@@ -577,7 +572,7 @@ In this output, the cluster runs Kubernetes v1.36.1 and has one node, `jr2-contr
 [agent-sandbox](#agent-sandbox) with its policies already. On a cluster that lacks one, the question also says what
 `jr2 up` will install, and lines that start with `fence:` or `agent-sandbox:` show the install. The Workflows are `ping`
 and `hold`, a Workflow with a Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the
-Instance. `5e601a543032` changes when the inputs of the image change. `42e515b3343d` is the hash of the
+Instance. `5e601a543032` changes when the inputs of the image change. `21da001a9626` is the hash of the
 [Assembly](../reference/glossary.md#assembly) of the Instance. Your version of Kubernetes, your nodes and your hashes
 are different.
 

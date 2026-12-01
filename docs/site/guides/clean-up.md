@@ -75,15 +75,12 @@ Run `jr2 down` in the Instance folder:
 jr2 down
 ```
 
-<!-- output: not run -->
-
 ```text
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance")? [y/N] y
 repo cache: removing the read-only view /var/lib/jr2/my-instance/view from each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
-gave back VLAN range 2 of the Fence
-swept 2 image(s) (482.3 MB)
-…
+gave back VLAN range 0 of the Fence
+swept 3 image(s) (1.0 GB)
 removed
 ```
 
@@ -140,13 +137,11 @@ controller of each Sandbox, with jr2's two admission policies of it. When you re
 jr2 down --all
 ```
 
-<!-- output: not run -->
-
 ```text
 remove instance "my-instance" from context kind-jr2 (delete namespace "my-instance" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = [] line in its config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata that Kata's runtime made, /run/kata-containers/shared/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 (two to five for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and jr2's Sandbox CRD of before agent-sandbox, sandboxes.core.jr2.dev, with its three ClusterRoles, when no object of it is left (else they stay, with a warning))? [y/N] y
 repo cache: removing the read-only view /var/lib/jr2/my-instance/view from each node
 deleting namespace "my-instance" (runs, store, and Sandboxes go with it)
-gave back VLAN range 2 of the Fence
+gave back VLAN range 0 of the Fence
 removing the Kata Containers that jr2 installed (kata-deploy's cleanup; containerd restarts on each node)
 kata: removed. Each node keeps an empty imports = [] line in containerd's config.toml, the empty folders /opt/kata and /etc/crio, /run/lock with the empty file kata-deploy.lock, the empty folder /run/kata, /run/kata-containers/shared/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 (two to five for each Sandbox and one for the trial pod of each converge), which Kata's runtime keeps until the node restarts, and the modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads, until it restarts
 removing the rule table "inet jr2_fence" and the bridge jr2fence0 from each node
@@ -157,8 +152,7 @@ uninstalling the admission policy of Docker access jr2-sandbox-privileged and it
 uninstalling the admission policies jr2-sandbox-created-once and jr2-repo-gate and their bindings
 uninstalling agent-sandbox (agent-sandbox-system, the ClusterRole and ClusterRoleBinding agent-sandbox-controller, the CRD sandboxes.agents.x-k8s.io), which jr2 installed
 uninstalling the operator (jr2-system)
-swept 3 image(s) (532.7 MB)
-…
+swept 4 image(s) (1.1 GB)
 removed
 ```
 

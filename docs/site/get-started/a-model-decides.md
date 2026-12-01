@@ -93,8 +93,6 @@ then a check of the Fence on each node. Each next `jr2 up` finds the parts, asks
 
 The output shows where the model key goes. Then `jr2 up` asks your model for one tool call, from inside the cluster:
 
-<!-- output: not run -->
-
 ```text
 → .env: ANTHROPIC_API_KEY
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
@@ -105,7 +103,6 @@ seats: workflow "triage" — who may send what, per state (ADR-0015)
 agents: triager (carried by 2 workflow machine(s))
 …
 fence: this converge installs the Fence's prerequisites (ADR-0084):
-  - the namespace jr2-system.
   - the DaemonSet jr2-system/jr2-fence-node, on each Linux node. Its pod runs as root on the node's network. At each start, it:
       - loads the rule table "inet jr2_fence" into the node's nftables, with the capability NET_ADMIN alone;
       - runs the node's /opt/cni/bin/bridge, if the node has one, to read its version;
@@ -138,7 +135,7 @@ provider: the check pod is not running yet — check: ContainerCreating
 provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
 …
 instance harness: converging (triager declares workspace: "none")
-instance harness: Fence slot 0 live at version 9811e83677fe38d7
+instance harness: Fence slot 0 live at version 503d7da9f8b2ff34
 instance harness: verified — 1 pod(s) running ghcr.io/snapwich/jr2-harness:<version>
 …
 converged — `jr2 run <workflow>` when ready
@@ -156,8 +153,6 @@ prints what to examine.
 
 `jr2 up` asks your model for one tool call, from inside the cluster:
 
-<!-- output: not run -->
-
 ```text
 → .env: LOCAL_MODEL_URL
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
@@ -168,7 +163,6 @@ seats: workflow "triage" — who may send what, per state (ADR-0015)
 agents: triager (carried by 2 workflow machine(s))
 …
 fence: this converge installs the Fence's prerequisites (ADR-0084):
-  - the namespace jr2-system.
   - the DaemonSet jr2-system/jr2-fence-node, on each Linux node. Its pod runs as root on the node's network. At each start, it:
       - loads the rule table "inet jr2_fence" into the node's nftables, with the capability NET_ADMIN alone;
       - runs the node's /opt/cni/bin/bridge, if the node has one, to read its version;
@@ -199,7 +193,7 @@ provider: the check pod is not running yet — check: ContainerCreating
 provider: local/qwen3.6-35b-a3b reachable, and it completed a tool call
 …
 instance harness: converging (triager declares workspace: "none")
-instance harness: Fence slot 0 live at version 165a46e89c2d426e
+instance harness: Fence slot 0 live at version 7889e51130375760
 instance harness: verified — 1 pod(s) running ghcr.io/snapwich/jr2-harness:<version>
 …
 converged — `jr2 run <workflow>` when ready

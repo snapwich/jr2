@@ -29,16 +29,18 @@ A larger Size is not free. The Sandbox holds all of its Size while the run waits
 tells how to see the wait.
 
 `jr2 up` warns when no node can hold a Size now. It does not stop, because the nodes can change. For example, a kind
-node with 16 cpus cannot hold a Size of memory `64Gi` and cpu `32`:
-
-<!-- output: not run -->
+node with 16 cpus cannot hold a Size of memory `8Gi` and cpu `32`:
 
 ```text
 …
 sandbox nodes: jr2-control-plane
-warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 32, and the VM's memory 640Mi and cpu 250m on top (workflow "e2e") — its Sandbox stays Pending until one does
+warning: no Sandbox node right now has the allocatable for a Size of memory 8Gi, cpu 32, and the VM's memory 640Mi and cpu 250m on top (workflow "e2e") — its Sandbox stays Pending until one does
 …
 ```
+
+`jr2 up` does stop in one case. When a Sandbox runs on a kernel of its own, its VM keeps its memory in `/dev/shm` of the
+node. `jr2 up` stops when the `/dev/shm` of a Sandbox node cannot hold the memory of one Sandbox of the largest Size.
+See [Fix a failed converge](fix-a-failed-converge.md).
 
 When a Sandbox runs on a kernel of its own, its VM costs memory and cpu on the node on top of the Size. jr2 states this
 cost as the overhead of its RuntimeClass: 640 MiB of memory and 250m of cpu. Thus the scheduler and a quota of the
