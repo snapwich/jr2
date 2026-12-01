@@ -64,6 +64,11 @@ ARG GIT_LFS_VERSION=3.8.1
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates patchelf \
  && rm -rf /var/lib/apt/lists/*
 
+# Each download below asks again after a failure, also after an HTTP error (--retry-all-errors): a
+# release asset of GitHub is behind a redirect to a signed URL, and its file server sometimes refuses
+# a new signature (HTTP 618), which failed three of eight runners of one release job. A new request
+# gets a new signature. The sha256 of each asset is checked after the download, as before.
+
 # ripgrep, the OFFICIAL static-musl release: zero shared-library deps, so it runs on any base the
 # user brings — which is the whole reason it is vendored rather than left as a third contract.
 # Pinned version + literal per-arch sha256, because a build that silently accepts a moved asset is
@@ -77,7 +82,7 @@ RUN set -eux; \
       *) echo "jr2: no static-musl ripgrep asset for TARGETARCH='${TARGETARCH}' — the Harness cannot vendor rg for this architecture" >&2; exit 1 ;; \
     esac; \
     tgz="ripgrep-${RG_VERSION}-${rg_arch}.tar.gz"; \
-    curl -fsSLo "/tmp/${tgz}" "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tgz}"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "/tmp/${tgz}" "https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}/${tgz}"; \
     echo "${rg_sha}  /tmp/${tgz}" | sha256sum -c -; \
     tar -xzf "/tmp/${tgz}" -C /tmp; \
     mkdir -p /opt/jr2/bin; \
@@ -96,7 +101,7 @@ RUN set -eux; \
       arm64) tini_sha='eae1d3aa50c48fb23b8cbdf4e369d0910dfc538566bfd09df89a774aa84a48b9' ;; \
       *) echo "jr2: no static tini asset for TARGETARCH='${TARGETARCH}' — the Harness cannot vendor tini for this architecture" >&2; exit 1 ;; \
     esac; \
-    curl -fsSLo /tmp/tini "https://github.com/krallin/tini/releases/download/v${TINI_VERSION}/tini-static-${TARGETARCH}"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/tini "https://github.com/krallin/tini/releases/download/v${TINI_VERSION}/tini-static-${TARGETARCH}"; \
     echo "${tini_sha}  /tmp/tini" | sha256sum -c -; \
     mkdir -p /opt/jr2/bin; \
     install -m 0755 /tmp/tini /opt/jr2/bin/tini; \
@@ -114,7 +119,7 @@ RUN set -eux; \
       *) echo "jr2: no static git-lfs asset for TARGETARCH='${TARGETARCH}' — the Harness cannot vendor git-lfs for this architecture" >&2; exit 1 ;; \
     esac; \
     tgz="git-lfs-linux-${TARGETARCH}-v${GIT_LFS_VERSION}.tar.gz"; \
-    curl -fsSLo "/tmp/${tgz}" "https://github.com/git-lfs/git-lfs/releases/download/v${GIT_LFS_VERSION}/${tgz}"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "/tmp/${tgz}" "https://github.com/git-lfs/git-lfs/releases/download/v${GIT_LFS_VERSION}/${tgz}"; \
     echo "${lfs_sha}  /tmp/${tgz}" | sha256sum -c -; \
     tar -xzf "/tmp/${tgz}" -C /tmp "git-lfs-${GIT_LFS_VERSION}/git-lfs"; \
     mkdir -p /opt/jr2/bin; \

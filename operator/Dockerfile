@@ -18,6 +18,7 @@ RUN go mod download
 # The OFFICIAL release at the SAME version and per-arch sha256 as deploy/harness/Dockerfile, so the
 # cache agent and every seat run one git-lfs; internal/repocache/lfspin_test.go fails when the two
 # pins differ. Fetched here, on the build platform, for TARGETARCH: the release binary is static.
+# The download asks again after a failure, also after an HTTP error: deploy/harness/Dockerfile says why.
 ARG GIT_LFS_VERSION=3.8.1
 RUN set -eux; \
     case "${TARGETARCH}" in \
@@ -26,7 +27,7 @@ RUN set -eux; \
       *) echo "jr2: no static git-lfs asset for TARGETARCH='${TARGETARCH}' — the cache agent cannot vendor git-lfs for this architecture" >&2; exit 1 ;; \
     esac; \
     tgz="git-lfs-linux-${TARGETARCH}-v${GIT_LFS_VERSION}.tar.gz"; \
-    curl -fsSLo "/tmp/${tgz}" "https://github.com/git-lfs/git-lfs/releases/download/v${GIT_LFS_VERSION}/${tgz}"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "/tmp/${tgz}" "https://github.com/git-lfs/git-lfs/releases/download/v${GIT_LFS_VERSION}/${tgz}"; \
     echo "${lfs_sha}  /tmp/${tgz}" | sha256sum -c -; \
     tar -xzf "/tmp/${tgz}" -C /tmp "git-lfs-${GIT_LFS_VERSION}/git-lfs"; \
     install -m 0755 "/tmp/git-lfs-${GIT_LFS_VERSION}/git-lfs" /workspace/git-lfs
@@ -45,7 +46,7 @@ RUN set -eux; \
       *) echo "jr2: no CNI plugins for TARGETARCH='${TARGETARCH}' in cni-plugins.sha256" >&2; exit 1 ;; \
     esac; \
     tgz="cni-plugins-linux-${TARGETARCH}-${CNI_PLUGINS_VERSION}.tgz"; \
-    curl -fsSLo "/tmp/${tgz}" "https://github.com/containernetworking/plugins/releases/download/${CNI_PLUGINS_VERSION}/${tgz}"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o "/tmp/${tgz}" "https://github.com/containernetworking/plugins/releases/download/${CNI_PLUGINS_VERSION}/${tgz}"; \
     cd /tmp; \
     grep "  ${tgz}\$" cni-plugins.sha256 | sha256sum -c -; \
     mkdir -p "linux-${TARGETARCH}"; \
