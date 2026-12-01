@@ -51,8 +51,9 @@ for one Turn, because then the name of the Agent would not tell what it is.
 The [Working tools](../reference/glossary.md#working-tools) are the file and shell tools of an Agent: read, write, edit,
 bash, grep and find. The [Harness](../reference/glossary.md#harness) runs them in its own container. Each program that
 they start, and the file I/O of read, write and edit, runs confined with Landlock. It can do all that the user of the
-container can do, but it cannot read what the Harness holds. [Secrets and trust](secrets-and-trust.md) tells why. The
-`workspace` field selects the Working tools:
+container can do, but it cannot read what the Harness holds. [Secrets and trust](secrets-and-trust.md) tells why, and
+what changes with [Docker access](../reference/glossary.md#docker-access). The `workspace` field selects the Working
+tools:
 
 - `"write"` gives all the Working tools.
 - `"read"` gives no write tool and no edit tool. The Agent keeps bash, so a command can still write a file. A review
@@ -222,9 +223,10 @@ itself. It tells nothing about the task: the prompt tells the task. It has two p
   a Chart runs (see [Charts](charts.md)).
 
 A notice tells a Turn what happened before it. For example: the conversation is new and the earlier context is gone, or
-the processes of the Sandbox stopped at its memory limit. A notice about a conversation goes to the next Turn of that
-conversation. A notice about the Workspace goes to each conversation that was in the Workspace when the processes
-stopped:
+the processes of the Sandbox stopped at its memory limit, or, in a Sandbox on a kernel of its own, the kernel stopped
+one process, at that limit or because the Sandbox had no memory left. A notice about a conversation goes to the next
+Turn of that conversation. A notice about the Workspace goes to each conversation that was in the Workspace when the
+processes stopped:
 
 - A Turn that is open hears it before its next model request.
 - A continued conversation hears it at its next Turn.

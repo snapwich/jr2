@@ -44,21 +44,21 @@ and that holds when Workspace code is root in the Sandbox.
   that no pod answers on the slot's VLAN. A Custodian pod that does not answer stops the reuse of every slot. The
   Orchestrator may not read Secrets, so after it starts again, a slot whose Sandbox went before the start waits for the
   word of the Custodian pods alone, and not for its 2 minutes. The Orchestrator asks the Custodian pods that the
-  EndpointSlices of `jr2-custodian` name, and may not read Pods, so a Custodian pod with no address yet (one that a
-  rollout replaces, or one that is Pending) is not asked. Then the 2 minutes alone keep the slot: they cover a pod of a
-  deleted Sandbox, which leaves its node in its grace period. The uplink of an Instance has the trunk of its own range
-  only, and no port of a pod on the bridge is a member of VLAN 1. So, against each person whom jr2 does not trust
-  (below), a frame of one Instance never reaches the uplink or a Harness pod of another. An Instance keeps its range
-  until `jr2 down`, also while it has no Harness pod, because a pod of it can still be on a VLAN of the range: a held
-  run's Sandbox ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), or an
-  Instance Harness pod that drains. For the same reason, `jr2 up` deletes the Custodian of an Instance with no Harness
-  pod only when its namespace has no Sandbox and no Instance Harness pod left. An Orchestrator that `jr2 up` gave no
-  range refuses each Sandbox provision, with a reason that names `jr2 up`, so the next Sandbox of a held run after such
-  a converge is not on the cluster's network. `jr2 down` gives the range back when the namespace is NotFound, and only
-  the claim that it read: a claim that another Instance took in the meantime stays. `jr2 up` takes a range again only
-  when the namespace that holds it is NotFound: while that namespace is Terminating, a pod of it can still be on a VLAN
-  of the range. The claims are in `jr2-system`, which goes with the operator, so `jr2 down --all` refuses while another
-  namespace on the cluster holds a range.
+  EndpointSlices of `jr2-custodian` name, so a Custodian pod with no address yet (one that a rollout replaces, or one
+  that is Pending) is not asked. Then the 2 minutes alone keep the slot: they cover a pod of a deleted Sandbox, which
+  leaves its node in its grace period. The uplink of an Instance has the trunk of its own range only, and no port of a
+  pod on the bridge is a member of VLAN 1. So, against each person whom jr2 does not trust (below), a frame of one
+  Instance never reaches the uplink or a Harness pod of another. An Instance keeps its range until `jr2 down`, also
+  while it has no Harness pod, because a pod of it can still be on a VLAN of the range: a held run's Sandbox
+  ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), or an Instance Harness
+  pod that drains. For the same reason, `jr2 up` deletes the Custodian of an Instance with no Harness pod only when its
+  namespace has no Sandbox and no Instance Harness pod left. An Orchestrator that `jr2 up` gave no range refuses each
+  Sandbox provision, with a reason that names `jr2 up`, so the next Sandbox of a held run after such a converge is not
+  on the cluster's network. `jr2 down` gives the range back when the namespace is NotFound, and only the claim that it
+  read: a claim that another Instance took in the meantime stays. `jr2 up` takes a range again only when the namespace
+  that holds it is NotFound: while that namespace is Terminating, a pod of it can still be on a VLAN of the range. The
+  claims are in `jr2-system`, which goes with the operator, so `jr2 down --all` refuses while another namespace on the
+  cluster holds a range.
 - **The uplink gives all traffic to the Custodian.** It sends each TCP connection to the Custodian and each DNS query to
   the Custodian's resolver, whatever address the Sandbox dialed. It drops all else: UDP, QUIC, ICMP, IPv6 and frames of
   another type. No tool needs a proxy setting, and `HTTPS_PROXY` is not set.
@@ -105,17 +105,19 @@ and that holds when Workspace code is root in the Sandbox.
   carries the bytes, and the client sees the real host's certificate or host key.
 - **A bound host needs no entry.** Each host that the Custodian holds a secret for, for a pod's Harness or its Sandbox
   Effector, is permitted for that pod, and it is an Intercepted host. The Custodian refuses a request to it that carries
-  no Stand-in. So Workspace code cannot use the model's host unless its Workspace grants a secret for it. When an entry
-  of the list also names a bound host, the Custodian carries a request with no Stand-in to it, with every credential
-  header removed, so Workspace code can read a public repository on the host that the Sandbox Effector pushes to over
-  HTTPS. The Custodian answers a request with no credential toward a host whose secret rides a Basic pair, and that no
-  entry names, with 401, as ADR-0059 states, so git asks its helper.
+  no Stand-in. So Workspace code cannot use the model's host unless its Workspace grants a secret for it, or has rootful
+  Docker access, which reaches each Stand-in of the Sandbox
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). When an entry of the
+  list also names a bound host, the Custodian carries a request with no Stand-in to it, with every credential header
+  removed, so Workspace code can read a public repository on the host that the Sandbox Effector pushes to over HTTPS.
+  The Custodian answers a request with no credential toward a host whose secret rides a Basic pair, and that no entry
+  names, with 401, as ADR-0059 states, so git asks its helper.
 - **The Custodian holds the Sandbox Effector's header secrets.** Each bearer, Basic or header secret of a file-body
   `http` is a binding of the pod's held manifest toward the Effect's target, and the token of each push over HTTPS is
   one toward the url's host, which the provision adds, because only the provision knows the url of a slot that the run
   binds (ADR-0068). The Effector holds the Stand-in of each. The Custodian cannot tell the Effector's connection from
   the Harness's, because both have the pod's one address, so each such Stand-in is secret, and Workspace code cannot
-  read it.
+  read it, except with rootful Docker access (ADR-0085).
 - **A host with no secret needs an entry, also when jr2 itself uses it.** Examples are a model endpoint with no key, an
   MCP server with no token and the url of an Effect with no secret. A secret in a url's path stays in the Effector
   (ADR-0068), so the Custodian holds no secret for that host, and it needs an entry too. `jr2 up` refuses to converge
@@ -137,10 +139,10 @@ and that holds when Workspace code is root in the Sandbox.
   the port of its control process, and each dial carries the Instance's dial token, which the Custodian checks also on a
   cluster whose network enforces no policy. The bearer check stays as the second control
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The Orchestrator finds the Custodian pod on a Harness
-  pod's node from the EndpointSlices of the Custodian's headless Service. It finds a Sandbox's node in the Sandbox's
-  status, and the Instance Harness's node in the EndpointSlices of the headless Service that governs its StatefulSet,
-  which routes nothing; so it reads no Pod ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). The kubelet's
-  probes of the pod's containers are exec probes.
+  pod's node from the EndpointSlices of the Custodian's headless Service. It finds a Sandbox's node from the pod in its
+  Pod watch ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), and the Instance Harness's node in the
+  EndpointSlices of the headless Service that governs its StatefulSet, which routes nothing. The kubelet's probes of the
+  pod's containers are exec probes.
 - **A refusal has a reason, and each one is logged.** A refused name gets a DNS refusal at once. A permitted name has
   only its placeholder address, so a query for another record of it, such as an IPv6 address, gets an empty answer at
   once, and a client that asks for both does not wait. A refused connection gets a TLS alert, an HTTP 403 or a line of
@@ -222,7 +224,12 @@ and that holds when Workspace code is root in the Sandbox.
   - To create a pod with the node's network, or with a capability that `baseline` does not permit (such as `NET_ADMIN`
     or `NET_RAW`): this needs a namespace that enforces no level stricter than `privileged`.
   - To create a pod, or a workload that makes pods, in the Instance's own namespace. Such a pod can name an attachment
-    of the Instance, and the Custodian takes it for the Sandbox of that slot.
+    of the Instance, and the Custodian takes it for the Sandbox of that slot. A Sandbox CR of agent-sandbox is such a
+    workload.
+  - To change agent-sandbox's controller, its ServiceAccount or its rights: the controller can create pods in each
+    namespace ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)),
+    also in a namespace that admits privileged pods, so who controls it can make a pod with the node's network or a host
+    path.
   - To label or create namespaces.
   - To change the policies or their bindings.
 
@@ -231,21 +238,21 @@ and that holds when Workspace code is root in the Sandbox.
   `jr2-system/jr2-fence-node`, which puts the stock CNI plugins `bridge`, `static` and `tuning` on each node and loads
   the rule table. Nothing else on a node is a prerequisite: the bridge plugin makes the bridge, and the kernel loads the
   module for the uplink's VLAN interfaces when the uplink makes the first one. `jr2 up` installs with kubectl alone, on
-  any cluster, so a user who installed jr2 from npm and ran `kind create cluster` needs no other step, and the owner of
-  a shared cluster gets the same steps that a kind user gets. It reads the cluster at each converge of an Instance with
-  a Harness pod, before it applies anything, and a read that fails stops the converge: a part that jr2 cannot read is
-  never taken for absent. When a prerequisite is missing, it writes a list of each part that it will apply, and asks
-  under the first-contact confirmation (`--yes` answers it). The list names: the namespace `jr2-system`, when the
-  cluster has none; the DaemonSet, whose pod runs as root on the node's network, runs the node's `bridge` file to read
-  its version, writes into `/opt/cni/bin`, and loads the rule table with the capability `NET_ADMIN`; the two policies
-  and their bindings, which are cluster-wide objects, and what they refuse; and Multus, whose manifest has a
+  any cluster, so a user who installed jr2 from npm and made a kind cluster needs no other step for the Fence, and the
+  owner of a shared cluster gets the same steps that a kind user gets. It reads the cluster at each converge of an
+  Instance with a Harness pod, before it applies anything, and a read that fails stops the converge: a part that jr2
+  cannot read is never taken for absent. When a prerequisite is missing, it writes a list of each part that it will
+  apply, and asks under the first-contact confirmation (`--yes` answers it). The list names: the namespace `jr2-system`,
+  when the cluster has none; the DaemonSet, whose pod runs as root on the node's network, runs the node's `bridge` file
+  to read its version, writes into `/opt/cni/bin`, and loads the rule table with the capability `NET_ADMIN`; the two
+  policies and their bindings, which are cluster-wide objects, and what they refuse; and Multus, whose manifest has a
   cluster-wide CustomResourceDefinition and ClusterRole, and a privileged DaemonSet in `kube-system` that writes the
-  first CNI configuration of each node, so that the cluster makes each new pod through Multus. It also says that a later
-  converge of a newer Kit changes the DaemonSet and the policies with no question, and what `jr2 down --all` removes.
-  When jr2 installs Multus, it says that jr2 asks before it changes that Multus, and that `jr2 down --all` removes it,
-  but keeps it while the cluster has a NetworkAttachmentDefinition of another owner. When the cluster has a Multus of
-  another owner, it says that jr2 never changes that Multus. A converge that finds each part asks nothing and writes one
-  line.
+  first CNI configuration of each node, so that the cluster makes each new pod through Multus, and the files that Multus
+  writes on each node. It also says that a later converge of a newer Kit changes the DaemonSet and the policies with no
+  question, and what `jr2 down --all` removes. When jr2 installs Multus, it says that jr2 asks before it changes that
+  Multus, and that `jr2 down --all` removes it, but keeps it while the cluster has a NetworkAttachmentDefinition of
+  another owner. When the cluster has a Multus of another owner, it says that jr2 never changes that Multus. A converge
+  that finds each part asks nothing and writes one line.
   - **Multus:** when the cluster has none, `jr2 up` applies the thick Multus v4.3.2 manifest that the CLI ships. Its
     DaemonSet and its CustomResourceDefinition have the annotation `jr2.dev/multus`, which names the manifest's version,
     so that jr2 knows that it installed them; jr2 updates only a Multus that has it, and asks first. The manifest keeps
@@ -318,25 +325,30 @@ and that holds when Workspace code is root in the Sandbox.
   part and the likely causes. Before it applies the Custodian, it reads the API: Multus's CustomResourceDefinition must
   exist, a Ready pod of jr2's Multus must run on each Sandbox node when jr2 installed Multus, and the dry runs of the
   guard must be denied (above). After the Custodian's pods are Ready, it runs a one-shot pod on slot 2 of the Instance's
-  range on each node of a Custodian pod: its address must be the slot's address, the Custodian's resolver must answer
-  it, a dial to the API Service's cluster address must get the Custodian's answer at once, and the node's address must
-  give no answer but the Custodian's. A pod with another address names the node, and says to look at the Multus pod of
-  that node and at the node's first CNI configuration: this is how jr2 sees that a Multus of another owner does not work
-  there. A CustomResourceDefinition with no Multus (one that an uninstall of Multus kept) reads as a Multus of another
-  owner. So, when jr2 took the cluster to have one, this refusal, and a rollout of the Custodian that fails (its pod
-  then has no uplink `net1`), say that the likely cause is a Multus that does not run, and what to look at. When no DNS
-  answer comes, an ARP answer from the uplink says that the bridge carries the frames and the node changes them (a
-  firewall hook on bridged VLAN frames), and no ARP answer says that the bridge or the Custodian pod does not carry
-  them. Then `jr2 up` also replaces that node's Custodian pod, so that the plugin puts its trunk on the bridge that the
-  node has now. When the SYN of the dial to the Service address gets no answer in 3 seconds, the node's NAT changed it,
-  so the node has no rule table: `jr2 up` names the node and that cause, and replaces the node's pod of
-  `jr2-fence-node`, which loads the table again at its start. A dial that a peer accepts and that stays silent, or that
-  fails in another way, is not that sign: `jr2 up` names it as a cause of its own and replaces no pod. The refusal says
-  each pod that `jr2 up` replaced. The probe pod has no privilege: no node network, no capability and no token. So it
-  sees the effect of the VLAN state and of the rule table, not the state; the version check of the `bridge` plugin
-  covers what the effect does not show. The Sandbox node set changes between converges, so the operator also does not
-  count a Sandbox Ready until Multus reports its attachment as the pod's default network: on a node where Multus did not
-  act, the pod has the cluster's network, and its exec probe passes there too.
+  range on each node of a Custodian pod, which are the Sandbox nodes
+  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)): its address must be the
+  slot's address, the Custodian's resolver must answer it, a dial to the API Service's cluster address must get the
+  Custodian's answer at once, and the node's address must give no answer but the Custodian's. A pod with another address
+  names the node, and says to look at the Multus pod of that node and at the node's first CNI configuration: this is how
+  jr2 sees that a Multus of another owner does not work there. A CustomResourceDefinition with no Multus (one that an
+  uninstall of Multus kept) reads as a Multus of another owner. So, when jr2 took the cluster to have one, this refusal,
+  and a rollout of the Custodian that fails (its pod then has no uplink `net1`), say that the likely cause is a Multus
+  that does not run, and what to look at. When no DNS answer comes, an ARP answer from the uplink says that the bridge
+  carries the frames and the node changes them (a firewall hook on bridged VLAN frames), and no ARP answer says that the
+  bridge or the Custodian pod does not carry them. Then `jr2 up` also replaces that node's Custodian pod, so that the
+  plugin puts its trunk on the bridge that the node has now. When the SYN of the dial to the Service address gets no
+  answer in 3 seconds, the node's NAT changed it, so the node has no rule table: `jr2 up` names the node and that cause,
+  and replaces the node's pod of `jr2-fence-node`, which loads the table again at its start. A dial that a peer accepts
+  and that stays silent, or that fails in another way, is not that sign: `jr2 up` names it as a cause of its own and
+  replaces no pod. The refusal says each pod that `jr2 up` replaced. In the Kata case the probe pod runs on jr2's
+  RuntimeClass, as a Sandbox does, so it proves Kata, jr2's handler, Multus on a Kata pod and the Fence together on each
+  node, for a pod in a VM. It reads no fact of the guest: `jr2 up`'s trial pod on jr2's RuntimeClass does that
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The probe pod has no
+  privilege: no node network, no capability and no token. So it sees the effect of the VLAN state and of the rule table,
+  not the state; the version check of the `bridge` plugin covers what the effect does not show. The Sandbox node set
+  changes between converges, so the Orchestrator also does not count a Sandbox Ready until Multus reports its attachment
+  as the pod's default network ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)): on a node where Multus did
+  not act, the pod has the cluster's network, and its exec probe passes there too.
 - **One node setting is optional, and nothing checks it.** An `unreachable` route for the segment makes a dial from the
   node, or from a pod on the cluster's network, to a Sandbox's address fail at once, not after a timeout. The move guide
   gives it.
@@ -409,13 +421,26 @@ and that holds when Workspace code is root in the Sandbox.
 
 ## Consequences
 
-- **A Sandbox has no part in the cluster's network.** No Service names it, no NetworkPolicy or service mesh applies to
-  it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
+- **A Sandbox has no part in the cluster's network.** No Service names it: the Orchestrator writes `service: false` on
+  each Sandbox CR, so agent-sandbox of the version that jr2 pins, or newer, makes none
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)); an older
+  controller of another owner can make one, whose endpoint is the slot's address, which nothing on the cluster's network
+  reaches ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). No NetworkPolicy or service mesh
+  applies to it, and no HTTP or TCP probe reaches it. `kubectl exec` and `kubectl logs` work.
+- **vsock is a channel to the node outside the Fence.** A Sandbox on a kernel of its own can connect to each vsock
+  listener of its node, and no part of the Fence sees vsock: it is not a network. `jr2 up` prints each such listener at
+  each converge (ADR-0085).
 - **A tool with a fixed address fails.** So does a tool that needs UDP or QUIC. A client falls back from QUIC to TCP.
 - **A Tunneled host is permitted for read and for write, at each host behind its address.** The Custodian does not see
   inside its TLS. A client can name a permitted host in the TLS name and another host of the same CDN in the `Host`
   header, and some CDNs serve it. A client can also write to a permitted host with an account of its own.
   `intercept: true` closes both for that host.
+- **A container registry cannot be an Intercepted host.** A pull, also of a public image, sends the registry's own
+  bearer token, and the Custodian removes each credential header that is not the product of a swap (ADR-0059), so the
+  registry answers 401 (measured on `ghcr.io`). So the registry of a Docker pull in a Sandbox is a Tunneled host, and an
+  `intercept: true` entry for it stops the pull
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Its write side stays
+  open: Workspace code can push an image to an account of its own there.
 - **A `*.` entry keeps a DNS channel.** When a Sandbox connects to a name below the domain, the Custodian resolves that
   name, so the domain's owner sees each label. Exact names close it.
 - **A removed entry cuts an open connection after about a minute.** The rule applies to each new connection at once. A
@@ -479,22 +504,26 @@ and that holds when Workspace code is root in the Sandbox.
   also the host side of a Sandbox's port. The policies do not refuse this: each person who can create an attachment has
   this right with Multus, whatever jr2 does, and jr2 trusts that person (Decision).
 - **jr2 writes files and a rule table on each node, and the bridge plugin makes a bridge there.** The plugins stay in
-  `/opt/cni/bin` after `jr2 down --all`, because jr2 cannot tell them from files that another tool put there. The kernel
-  module `8021q` also stays loaded, because another user of the node can need it. `jr2 down --all` removes the rule
-  table, the bridge `jr2fence0`, the DaemonSet `jr2-fence-node`, the two admission policies with their bindings, and a
-  Multus that carries jr2's annotation; `jr2 down` without `--all` removes none of them. It removes the table and the
-  bridge with the DaemonSet itself: it applies the DaemonSet's removal form, whose one init container deletes the table
-  and then the bridge, waits until each pod of it is Ready, and then deletes the DaemonSet. So no other pod with
-  `NET_ADMIN` is needed, and no pod of jr2 stays on a node. A node with no bridge (no pod joined the Fence there) is a
-  success. The container deletes the bridge only when it has no port: a port is a pod that is still on the Fence. Past
-  the refusal of `jr2 down --all` while another Instance holds a range, no port is expected; when one exists, the bridge
-  stays, and `jr2 down` gives a warning with the node and the ports. A node where no pod became Ready in 2 minutes keeps
-  its table and its bridge, and `jr2 down` names the commands that remove them. A read of the DaemonSet or of its pods
-  that fails also gives a warning with those commands; it never skips the removal in silence. Multus goes with each
-  object of its manifest, its CustomResourceDefinition too, and that definition goes with each
-  NetworkAttachmentDefinition of the cluster. So when the cluster has a NetworkAttachmentDefinition after the Instance's
-  namespace is gone (one of another owner), or `jr2 down` cannot list them, jr2's Multus and the definition stay, and a
-  warning names them and gives the commands that remove them. The confirmation of `jr2 down --all` says so.
+  `/opt/cni/bin` after `jr2 down --all`, because jr2 cannot tell them from files that another tool put there. The files
+  that jr2's Multus wrote on each node also stay: `multus-shim` and `passthru` in `/opt/cni/bin`, the folders
+  `/etc/cni/multus` and `/var/lib/cni/multus` (a cache file for each pod that Multus made), and, until the node
+  restarts, the folder `/run/multus` with its socket and the folder `/run/k8s.cni.cncf.io`. An uninstall of Multus
+  removes none of them, and jr2 does not remove them. The kernel module `8021q` also stays loaded, because another user
+  of the node can need it. `jr2 down --all` removes the rule table, the bridge `jr2fence0`, the DaemonSet
+  `jr2-fence-node`, the two admission policies with their bindings, and a Multus that carries jr2's annotation;
+  `jr2 down` without `--all` removes none of them. It removes the table and the bridge with the DaemonSet itself: it
+  applies the DaemonSet's removal form, whose one init container deletes the table and then the bridge, waits until each
+  pod of it is Ready, and then deletes the DaemonSet. So no other pod with `NET_ADMIN` is needed, and no pod of jr2
+  stays on a node. A node with no bridge (no pod joined the Fence there) is a success. The container deletes the bridge
+  only when it has no port: a port is a pod that is still on the Fence. Past the refusal of `jr2 down --all` while
+  another Instance holds a range, no port is expected; when one exists, the bridge stays, and `jr2 down` gives a warning
+  with the node and the ports. A node where no pod became Ready in 2 minutes keeps its table and its bridge, and
+  `jr2 down` names the commands that remove them. A read of the DaemonSet or of its pods that fails also gives a warning
+  with those commands; it never skips the removal in silence. Multus goes with each object of its manifest, its
+  CustomResourceDefinition too, and that definition goes with each NetworkAttachmentDefinition of the cluster. So when
+  the cluster has a NetworkAttachmentDefinition after the Instance's namespace is gone (one of another owner), or
+  `jr2 down` cannot list them, jr2's Multus and the definition stay, and a warning names them and gives the commands
+  that remove them. The confirmation of `jr2 down --all` says so.
 - **The Fence survives a restart of the node with no step.** The bridge, its VLAN state and the rule table are gone
   after a restart. The bridge plugin makes the bridge and the VLAN state again when the first pod of the node joins the
   bridge: each Harness pod and Custodian pod of the node starts again, so each port gets its VLANs again. The pod of
@@ -502,7 +531,7 @@ and that holds when Workspace code is root in the Sandbox.
   answer, and the VLAN state still keeps the Sandbox off the node and off other pods. The plugins are files on the
   node's disk. The thick Multus deletes its CNI configuration (`00-multus.conf`) when it stops in order, and writes it
   again when its pod starts again. Until then, the node's runtime can make a new pod with the primary CNI alone, on the
-  cluster's network. The operator does not count a Sandbox Ready until Multus reports its attachment as the pod's
+  cluster's network. The Orchestrator does not count a Sandbox Ready until Multus reports its attachment as the pod's
   default network. Only the optional route must be made at boot (a unit, or the node's provisioning).
 - **An Instance with no Workspace needs the Fence too,** because its Instance Harness is behind one. So the first model
   call of a new Instance needs the prerequisites on a node.

@@ -88,13 +88,14 @@ spec:
           initialDelaySeconds: 5
           periodSeconds: 10
         # Kit-sized, with no config key (ADR-0060): memory request = limit (it
-        # caches every Pod in the cluster), a CPU request and no CPU limit.
+        # caches the Repos of the cluster and no pod), a CPU request and no CPU
+        # limit.
         resources:
           limits:
-            memory: 256Mi
+            memory: 128Mi
           requests:
             cpu: 50m
-            memory: 256Mi
+            memory: 128Mi
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager

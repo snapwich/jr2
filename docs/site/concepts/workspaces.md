@@ -60,6 +60,8 @@ Only a per-run [Repo Slot](../reference/glossary.md#repo-slot) reads the run inp
 - `egress` is the [Egress list](../reference/glossary.md#egress-list) of the Sandbox: the names that it can reach. It
   replaces the default of the Instance (see [The network of a Sandbox](#the-network-of-a-sandbox)).
 - `workGroup` is the group id that owns the files in `/work`. The default is 2000.
+- `docker` gives the Sandbox [Docker access](../reference/glossary.md#docker-access): `"none"`, the default,
+  `"rootless"` or `"rootful"` (see [Docker access](#docker-access)).
 
 The body gets the run input, plus `workspace`: the handles of the Workspace (see
 [`WorkspaceHandles`](../reference/authoring-surface/type-workspacehandles.md)). `workspace.repos` gives the folder of
@@ -346,13 +348,29 @@ These limits follow from the Fence:
 
 ## The pod
 
-A Sandbox pod has the Harness container, and two more when the Machine needs them. The Custodian is not in the pod:
+The Orchestrator composes the whole pod of a Sandbox, and agent-sandbox, the lifecycle controller of each Sandbox, makes
+it ([Architecture](architecture.md#agent-sandbox)). A Sandbox pod has the Harness container, and up to three more when
+the Machine needs them. The Custodian is not in the pod:
 
 | Container                                                     | What runs in it                                                                                                             |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | The [Harness](../reference/glossary.md#harness) container     | The Harness, the Agent's Working tools, and a `command` that names no Effect secret                                         |
 | The [User Container](../reference/glossary.md#user-container) | Your own image, with its own entrypoint. Only when `user` names one.                                                        |
 | The Sandbox Effector                                          | A `push`, an `http` Effect with a Worktree file, and a `command` that names an Effect secret. Only when an Effect needs it. |
+| The Docker daemon, `dockerd`                                  | The Docker daemon, and each container that it starts. Only with Docker access.                                              |
+
+### The kernel of a Sandbox
+
+Where a Sandbox node has KVM, each Sandbox pod is one Kata Containers VM, with a kernel of its own. Its containers run
+in that VM. A bug in a kernel then gives code in the Sandbox the VM, not the node. Where no Sandbox node has KVM, each
+Sandbox is a pod of regular containers that share the kernel of the node. The
+[Isolation case](../reference/glossary.md#isolation-case) of the Instance tells which, and `jr2 up` prints it at each
+converge. When the Sandboxes use the kernel of the node, that line is a warning.
+
+In a VM, `/work` is a disk of the VM, so a checkout in it is about as fast as in a regular container. The VM costs
+memory on the node on top of the Size (see [Size](#size)). A program in the VM can connect to a vsock listener on the
+node, which the Fence does not see. `jr2 up` prints the listeners that it finds on the network of the node, and says
+that it cannot see the listeners in the network of each pod and container.
 
 ### The Sandbox Image
 
@@ -373,11 +391,37 @@ Without `image`, the Sandbox uses the Instance's `images/default`, which `jr2 in
 
 ### The User Container
 
-The User Container is an optional third container, for a program that must run without an Agent, such as an sshd. It
-runs its own entrypoint, with `/work` mounted. jr2 never builds into it, probes it or sends it commands. `user` names
-its image, in the same two forms as `image`.
+The User Container is an optional container, for a program that must run without an Agent, such as an sshd. It runs its
+own entrypoint, with `/work` mounted. jr2 never builds into it, probes it or sends it commands. `user` names its image,
+in the same two forms as `image`.
 
-The pod has one network. Thus the User Container cannot use the ports of jr2's containers: `8080` and `8082`.
+The pod has one network. Thus the User Container cannot use the ports of jr2's containers: `8080` and `8082`, and `2375`
+with Docker access.
+
+### Docker access
+
+Docker access gives the Sandbox a Docker daemon of its own. A Workspace needs it when its programs build images or run
+containers, for example a database for the tests. The `docker` option of `workspace()` sets it:
+
+- `"none"`, the default: the Sandbox has no Docker daemon.
+- `"rootless"`: the daemon runs as a user with no privilege in the kernel of the Sandbox. A container that it starts
+  holds no credential, and it cannot read what the Harness holds. Thus code in it cannot act as an Agent.
+- `"rootful"`: the daemon runs as root in the kernel of the Sandbox. Only this name gives it. Code in a container that
+  it starts can read each file of the pod, so it can act as each Agent of the Sandbox and spend each Stand-in of the
+  Sandbox. `jr2 up` warns at each converge. [Secrets and trust](secrets-and-trust.md#docker-access) tells what still
+  holds.
+
+The daemon runs in the container `dockerd`, which is privileged in the virtual machine of the Sandbox. Thus only a
+Sandbox on a kernel of its own can have Docker access. In the node's-kernel case, `jr2 up` refuses each Machine that
+asks for it. jr2 never gives such a Workspace less in silence, because the Workspace would then fail later for a reason
+that it cannot see.
+
+The Agent's programs reach the daemon at `DOCKER_HOST`, on the loopback of the pod. The daemon mounts `/work` and the
+Repo caches at their own paths, so a bind mount of a Worktree names the same files. Its containers go out through the
+Fence, with the Egress list of the Sandbox. They use the memory of the `dockerd` container, which has the whole Size as
+its limit unless the Machine gives the daemon a part of it. Docker access is a fact of the Machine. A `customize()` can
+make it lower, or change `"none"` to `"rootless"`, and it can never set `"rootful"`.
+[Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) gives the steps and the limits.
 
 ## Size
 
@@ -395,8 +439,13 @@ The Size is a fact of the Machine, as its image is. It is never set for one run.
    `jr2.config.ts`. A field that it does not state comes from the kit default.
 
 A Size is `{ limits: { memory, cpu } }`, and nothing else (see [`Size`](../reference/authoring-surface/type-size.md)).
-Inside the pod, a User Container gets the part that `user` gives it, or shares the rest. The Harness container gets the
-rest. `jr2 up` refuses a Size that leaves the Harness container less than 256Mi of memory.
+Inside the pod, a User Container gets the part that `user` gives it, or shares the rest. The Docker daemon does the same
+with the part that `docker` gives it. The Harness container gets the rest. `jr2 up` refuses a Size that leaves the
+Harness container less than 256Mi of memory.
+
+When a Sandbox runs on a kernel of its own, its VM uses more memory and cpu on the node than the Size. This cost is on
+top of the Size, and the Harness still gets its whole part. The scheduler and a quota of the cluster count the Size and
+this cost together. `jr2 up` prints the cost beside the Size.
 
 ## Placing
 
@@ -408,8 +457,10 @@ The wait shows in the [Console](../reference/glossary.md#console) and in the CLI
 marks a run that has a Workspace in `placing`. `jr2 status <run id>` gives the reason, in the words of the scheduler or
 the quota. `<run id>` is the id that `jr2 run` printed, or a prefix of it. The body gets no event.
 
-A Sandbox lands where an ordinary pod lands. Each such node needs the prerequisites of the Fence, which `jr2 up`
-installs (see [Converge](converge.md#what-jr2-up-does)). To limit the nodes, set
+A Sandbox lands where an ordinary pod lands. When it runs on a kernel of its own, it lands only on such a node that has
+Kata, which `jr2 up` installs on each node that has KVM. Each such node needs the prerequisites of the Fence too, which
+`jr2 up` installs (see [Converge](converge.md#what-jr2-up-does)). A node that joins the cluster after the last `jr2 up`
+gets no Sandbox until the next `jr2 up` installs Kata there. To limit the nodes, set
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
 seconds to become ready. A Sandbox that waits for the Repo cache to clone has 25 minutes.
@@ -448,23 +499,25 @@ the Sandbox over, with the Worktree and each commit of the attempt before it, as
 When the parent leaves the state, and enters it again later, jr2 deletes the old Sandbox when the parent leaves. The new
 Workspace waits until that delete is done. Then it gets a new Sandbox with the same name, and an empty `/work`.
 
-When a run faults after its Sandbox was placed, the Sandbox stays, so that you can look inside it. jr2's operator
-removes it after an idle timeout of 30 minutes. A defect that a parent catches with `onError` does not fault the run, so
-jr2 deletes the Sandbox of the Workspace that the defect ended after that step. jr2 immediately deletes a Sandbox that
-it never placed. `CANCEL` deletes the Workspaces of the run, unless you send it with `--keep` (see
+When a run faults after its Sandbox was placed, the Sandbox stays, so that you can look inside it. agent-sandbox removes
+it 30 minutes after the last renewal of its Lease. A defect that a parent catches with `onError` does not fault the run,
+so jr2 deletes the Sandbox of the Workspace that the defect ended after that step. jr2 immediately deletes a Sandbox
+that it never placed. `CANCEL` deletes the Workspaces of the run, unless you send it with `--keep` (see
 [`jr2 send`](../reference/cli.md#send)).
 
 ## Lease and Continuity
 
 Nothing in the cluster stands for a run. Thus the Orchestrator must say that it still wants each Sandbox. The
-[Lease](../reference/glossary.md#lease) does this: about every 5 minutes, the Workspace writes an annotation on its
-Sandbox. It does this from the write of the Sandbox to its teardown, `placing` included. When the Lease stops for 30
-minutes, the operator removes the Sandbox. Thus a Sandbox that nobody wants does not stay.
+[Lease](../reference/glossary.md#lease) does this: about every 5 minutes, the Workspace moves the time at which
+agent-sandbox deletes its Sandbox to 30 minutes after the renewal. It does this from the write of the Sandbox to its
+teardown, `placing` included. When the Lease stops for 30 minutes, agent-sandbox removes the Sandbox, and its pod goes
+with it. Thus a Sandbox that nobody wants does not stay. agent-sandbox removes it also when the Orchestrator is down.
 
 [Continuity](../reference/glossary.md#continuity) asks a different question: is the Sandbox still the one that the body
 attached to? A Sandbox has one pod for its life. The work in `/work` is only in that pod. When a person or the cluster
-deletes or evicts the pod, or its node goes, the Sandbox is Lost. jr2 does not make the pod again, because a new pod has
-none of the work.
+deletes or evicts the pod, or its node goes, the Sandbox is Lost. The Orchestrator records the UID of the first pod, and
+judges the Sandbox by it. jr2 does not make the pod again, because a new pod has none of the work: its admission policy
+`jr2-sandbox-created-once` refuses a second pod for a Sandbox.
 
 The Orchestrator watches its Sandboxes. While the body runs, when it sees a Sandbox that is Lost or gone, it sends
 [`workspace.lost`](../reference/mechanism-events.md#workspace-lost) to the body, with the reason. The body decides what
@@ -503,6 +556,10 @@ the Harness container does not lose the Workspace: the pod and `/work` stay.
 - A `push`, a `command` that names an Effect secret, and an `http` Effect with a file body need a Worktree that a cut of
   this run made.
 - Under a Workspace with more than one Repo Slot, a `push` names its `slot`.
+- Docker access is `"none"`, `"rootless"`, `"rootful"`, or `{ access, resources }`. A `customize()` never sets
+  `"rootful"`.
+- `jr2 up` refuses a Machine with Docker access when no Sandbox node has a kernel of its own, and the provision refuses
+  its Workspace too.
 
 The guides and the Reference give the refusal text of each rule.
 
@@ -513,12 +570,14 @@ The guides and the Reference give the refusal text of each rule.
 - [Look inside a Sandbox](../guides/look-inside-a-sandbox.md)
 - [Add tools to the Sandbox](../guides/add-tools-to-the-sandbox.md)
 - [Size a Workspace](../guides/size-a-workspace.md)
+- [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md)
 - [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md)
 - [Effects](effects.md), [Composition](composition.md), [Architecture](architecture.md)
 - Reference: [`workspace`](../reference/authoring-surface/workspace.md),
   [`worktree`](../reference/authoring-surface/worktree.md),
   [`RepoSlot`](../reference/authoring-surface/type-reposlot.md), [`Size`](../reference/authoring-surface/type-size.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md),
+  [`DockerDaemon`](../reference/authoring-surface/type-dockerdaemon.md),
   [`workspace.lost`](../reference/mechanism-events.md#workspace-lost), [`sandbox`](../reference/config.md#sandbox)
 - [ADR-0012](../reference/decisions/0012-workspace-wrapper-machine.md): `workspace()` wraps a body Machine and owns only
   Sandbox lifecycle
@@ -535,6 +594,8 @@ The guides and the Reference give the refusal text of each rule.
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): a Workspace waits for capacity
 - [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md): Workspace Continuity is
   watched, and the Lease asserts
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  a Sandbox runs on a kernel of its own where its node has KVM, and only such a Sandbox gets Docker
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md) and
   [ADR-0037](../reference/decisions/0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md): the pod, and
   the Sandbox Image

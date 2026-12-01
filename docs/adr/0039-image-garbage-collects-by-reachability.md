@@ -21,8 +21,9 @@ parsing names.
 - **Garbage is defined by reachability, not age or naming.** An image is needed iff a live root names it:
   1. the `jr2-images` ConfigMap of **every** jr2 instance on the cluster (namespaces labeled `jr2.dev/instance`) — what
      future Sandboxes will run;
-  2. every Sandbox CR's `spec.image` in those namespaces — a parked Workspace must survive a pod restart (`IfNotPresent`
-     cannot re-pull a local tag);
+  2. every image of each Sandbox CR's pod template in those namespaces — a container of a parked Workspace's pod must
+     survive a restart (`IfNotPresent` cannot re-pull a local tag; a pod made again is `Lost`, ADR-0021, so the
+     container restart is the case);
   3. every pod's container images in those namespaces plus `jr2-system` — the orchestrator, Instance Harness, Custodian,
      and operator actually running, mid-roll pods included, without naming Deployments one by one. The keep set is the
      union, matched by whole ref after the one containerd normalization ADR-0038 already fixed (strip
@@ -30,10 +31,13 @@ parsing names.
      the same rule. **"Kit images are never pruned" dissolves into reachability**: a kit ref is kept because some
      instance's map names it, and when the last instance leaves the cluster, kit images collect like everything else
      instead of being permanent by fiat. A Pinned image — the Custodian's Envoy
-     ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)) — is never taken at all: jr2 did
-     not build it, so it carries no stamp, and what jr2 did not stamp, jr2 does not sweep. It is a root besides (the
-     map's `custodian` key, the Custodian's own pod), so no sweep would take it from under a live pod even if it were
-     stamped.
+     ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), agent-sandbox's controller
+     ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)), the three
+     images of kata-deploy
+     ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) — is never taken at
+     all: jr2 did not build it, so it carries no stamp, and what jr2 did not stamp, jr2 does not sweep. The Envoy is a
+     root besides (the map's `custodian` key, the Custodian's own pod), so no sweep would take it from under a live pod
+     even if it were stamped.
 - **`jr2 up` sweeps after a successful converge** — the moment the root set moves, which is where the iteration garbage
   comes from. Nodes get a **one-generation grace**: refs named by the map this converge replaced stay one more round, so
   the ConfigMap's kubelet propagation window cannot provision a just-swept ref. The **host daemon is swept
@@ -99,12 +103,17 @@ parsing names.
   its refs but not yet applied them names them nowhere the cluster can see, so a sweep finishing in another namespace
   can take a ref between its build and its delivery. On the host the rebuild above answers it; on the nodes nothing
   does, and a ref taken after its `kind load` and before its map lands is an `ImagePullBackOff` at the next provision.
-  In the `@kind` tier under `--parallel` this is mostly out of reach: every scenario converges the same checkout, so
-  each worker's own `extraKeep` already holds the identical refs the others are building
+  It bites two instances on one cluster that converge at once, or one instance converged twice across a source edit. The
+  `@kind` tier has two instances (the kind instance, and the `@docker` scenarios' instance with Docker access), and
+  under `--parallel` their converges took each other's images. So the tier never converges the two at once: the `kind`
+  profile leaves `@docker` out, and `just e2e-kind` runs the `kind-docker` profile after it ends. Inside the `kind` and
+  `kind-docker` profiles every scenario converges the same instance from the same checkout, so each worker's own
+  `extraKeep` already holds the identical refs the others are building
   ([ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md)'s build skip narrows the window further — a
-  warm converge builds nothing). It bites two instances on one cluster, or one instance converged twice across a source
-  edit. Recorded as a known limit; the fix — a claim the converge publishes BEFORE it builds, making an in-flight ref a
-  root like any other — is not taken here.
+  warm converge builds nothing). The `kind-nokvm` profile runs the one `@docker` scenario of the node's-kernel case
+  beside the kind instance's scenarios: its converge loads only the operator's Kit image, which both instances use, and
+  is refused before it builds or sweeps, so it takes no image. Recorded as a known limit; the fix — a claim the converge
+  publishes BEFORE it builds, making an in-flight ref a root like any other — is not taken here.
 - ADR-0038's `jr2 down` prune clause is **superseded by this ADR**; its `imagePullPolicy`/content-address reasoning
   stands untouched, and ADR-0038's seal is what finally makes it true of the Instance's own artifact, its Assembly since
   ADR-0069.

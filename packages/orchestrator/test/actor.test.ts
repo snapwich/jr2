@@ -507,7 +507,7 @@ test("a lost conversation on a Harness the kernel OOM-killed is a fault NAMED `m
 });
 
 /** A Sandbox port that plays the watch's word on its Harness (ADR-0021): `restart()` publishes a
- * new restart count to every listener, as the operator's status write does. */
+ * new restart count to every listener, as the Pod watch does when the Harness container restarts. */
 function restartingSandbox(kill?: { reason: string; limit: string; at: string }) {
   const listeners = new Set<(seen: HarnessRestarts) => void>();
   let seen: HarnessRestarts = { restartCount: 0 };
@@ -1402,6 +1402,94 @@ test("a Turn admitted into a Workspace first reads the pod's guard kills, and a 
   assert.deepEqual(notices.state().pending, [], "no second notice");
 });
 
+test("a kernel kill that the guard counted is told with its count; when it is the newest, the newest kill of every process is told too, and then the sum of the kernel kills after it (ADR-0061, ADR-0062)", async () => {
+  const { notices, binding } = ledgerBinding();
+  earlier(notices, "ws-7", "run-1/root/coder");
+  const kernel = (id: string, processes: number) => ({
+    id,
+    at: new Date().toISOString(),
+    limit: "2Gi",
+    processes,
+    told: [],
+  });
+  const mock = new MockFlueClient();
+  // An older guard kill of every process, then two kernel kills of one process each, all while the
+  // workflow waited at a Gate.
+  mock.podKills = [podKill("k-0", [], "1.7Gi"), podKill("k-1"), kernel("k-2", 1), kernel("k-3", 2)];
+  harness(
+    mock,
+    { ...baseInput, instanceId: "run-1/root/coder", continuation: true, sandbox: "ws-7" },
+    undefined,
+    undefined,
+    binding,
+  );
+  await tick();
+  // k-2 and k-3 killed 1 and 2 processes after k-1 killed every process: 3 died after k-1.
+  const counted = { kind: "memory-limit" as const, scope: "workspace" as const, limit: "2Gi", processes: 3 };
+  assert.deepEqual(
+    mock.notices[0],
+    [listed(), counted],
+    "the newest kill of every process, then the sum of the kernel kills after it",
+  );
+  assert.deepEqual(notices.state().seen.sort(), [
+    "ws-7@guard:k-0",
+    "ws-7@guard:k-1",
+    "ws-7@guard:k-2",
+    "ws-7@guard:k-3",
+  ]);
+
+  // A list with no kill of every process: each kernel kill in it is told, as one notice with the sum.
+  earlier(notices, "ws-9", "run-2/root/coder");
+  const only = new MockFlueClient();
+  only.podKills = [kernel("k-5", 1), kernel("k-6", 1)];
+  harness(
+    only,
+    { ...baseInput, instanceId: "run-2/root/coder", continuation: true, sandbox: "ws-9" },
+    undefined,
+    undefined,
+    binding,
+  );
+  await tick();
+  assert.deepEqual(only.notices[0], [{ ...counted, processes: 2 }], "two kernel kills of one process: 2");
+
+  // A kernel kill on a live stream names the Turn, with its count.
+  const live = new MockFlueClient();
+  harness(live, { ...baseInput, instanceId: "inst-50", sandbox: "ws-8" }, undefined, undefined, binding);
+  await tick();
+  live.guardKill({ id: "k-9", limit: "2Gi", processes: 1 });
+  const pending = notices.state().pending.find((p) => p.source === "ws-8@guard:k-9");
+  assert.deepEqual(pending?.notice, {
+    kind: "memory-limit",
+    scope: "workspace",
+    agent: baseInput.agentName,
+    limit: "2Gi",
+    processes: 1,
+  });
+
+  // The cause rides with the count, on the stream and on the pod's list (ADR-0061).
+  live.guardKill({ id: "k-10", limit: "2Gi", processes: 1, cause: "sandbox" });
+  assert.deepEqual(notices.state().pending.find((p) => p.source === "ws-8@guard:k-10")?.notice, {
+    kind: "memory-limit",
+    scope: "workspace",
+    agent: baseInput.agentName,
+    limit: "2Gi",
+    processes: 1,
+    cause: "sandbox",
+  });
+  earlier(notices, "ws-11", "run-3/root/coder");
+  const caused = new MockFlueClient();
+  caused.podKills = [{ ...kernel("k-11", 1), cause: "limit" as const }];
+  harness(
+    caused,
+    { ...baseInput, instanceId: "run-3/root/coder", continuation: true, sandbox: "ws-11" },
+    undefined,
+    undefined,
+    binding,
+  );
+  await tick();
+  assert.deepEqual(caused.notices[0], [{ ...counted, processes: 1, cause: "limit" }]);
+});
+
 test("a nudge carries the guard kills that no bash call of its conversation answered (ADR-0016, ADR-0062)", async () => {
   const { binding } = ledgerBinding();
   const mock = new MockFlueClient();
@@ -1903,6 +1991,27 @@ test("a step boundary hands the open Turn the kill it was there for, once; the a
   assert.equal(reg.noticesHeard!(["n-unknown"]), 0, "an id the read did not name changes nothing");
   assert.equal(reg.noticesHeard!(read.map((r) => r.id)), 1);
   assert.deepEqual(notices.state().pending, [], "its one member heard it: retired");
+});
+
+test("a step boundary says the kernel kills that reach it as one notice with the sum of their counts; one acknowledgment hears them all (ADR-0061, ADR-0062)", async () => {
+  const { notices, binding } = ledgerBinding();
+  const mock = new MockFlueClient();
+  const h = harness(mock, { ...baseInput, sandbox: "ws-7" }, undefined, undefined, binding);
+  await tick();
+  const reg = h.table.lookup(agentAddress("inst-42"))!;
+  // Two kernel kills of one process each on this Turn's stream before its next step boundary.
+  const kernel = { kind: "memory-limit" as const, scope: "workspace" as const, agent: "coder", limit: "2Gi" };
+  mock.podKills = [];
+  notices.raise({ ...kernel, processes: 1 }, "ws-7", "ws-7@guard:k-1", [], { at: new Date().toISOString() });
+  notices.raise({ ...kernel, processes: 1 }, "ws-7", "ws-7@guard:k-2", [], { at: new Date().toISOString() });
+  const read = await reg.boundaryNotices!();
+  assert.deepEqual(
+    read.map((r) => r.notice),
+    [{ ...kernel, processes: 2 }],
+    "two kills of one process: 2",
+  );
+  assert.equal(reg.noticesHeard!(read.map((r) => r.id)), 1, "the Harness names the one id it said");
+  assert.deepEqual(notices.state().pending, [], "both kills heard: retired");
 });
 
 test("a step boundary leaves out a guard kill its conversation's own bash answer told, and one it cannot check", async () => {

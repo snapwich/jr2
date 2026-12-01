@@ -226,7 +226,7 @@ export function custodianClient(opts: CustodianClientOptions): CustodianClient {
 /**
  * The node of a pod that `jr2 up` makes on the Fence and that a headless Service governs (the
  * Instance Harness, `jr2-instance-harness-pods`, ADR-0031): the `nodeName` of its endpoint in the
- * Service's EndpointSlices, so the Orchestrator reads no Pod (ADR-0063). An endpoint that serves is
+ * Service's EndpointSlices, so the Orchestrator reads no Pod of it (ADR-0063). An endpoint that serves is
  * taken first, then any: a draining pod is still listed while it terminates, and the Custodian
  * carries a dial to it until it is gone. The list serves for `cacheMs` (default 2 s). Undefined when
  * no endpoint names a node.

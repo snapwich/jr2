@@ -20,6 +20,7 @@ import {
   rolloutStatusArgs,
   type KubeAdmin,
   failedMount,
+  failedSandbox,
   podPending,
   podProgress,
   waitPodEnd,
@@ -125,6 +126,7 @@ function mkKube(opts: {
     awaitPodEnd: async () => assert.fail("a diagnosis runs no pods") as never,
     serverVersion: async () => assert.fail("a diagnosis reads no version") as never,
     dryRunCreate: async () => assert.fail("a diagnosis dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("a diagnosis dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,
@@ -583,6 +585,28 @@ test("failedMount: the kubelet's texts for a missing Secret, Secret key or Confi
   assert.equal(
     failedMount([{ reason: "FailedMount", message: "timed out waiting for the condition", count: 5 }], new Map()),
     undefined,
+  );
+});
+
+test("failedSandbox: the runtime's reason counts from the kubelet's second try, with the last message", () => {
+  const vsock = "failed to start sandbox: connect agent server: vsock: failed to connect within 10s";
+  // One failure: the kubelet makes the sandbox again, and a guest that started late starts then.
+  assert.equal(failedSandbox([{ reason: "FailedCreatePodSandBox", message: vsock }]), undefined);
+  assert.equal(failedSandbox([{ reason: "FailedCreatePodSandBox", message: vsock, count: 1 }]), undefined);
+  // Another reason never counts.
+  assert.equal(failedSandbox([{ reason: "FailedMount", message: "x", count: 5 }]), undefined);
+  // Two tries: one event said twice, or two events (each try's message names its own sandbox).
+  assert.deepEqual(failedSandbox([{ reason: "FailedCreatePodSandBox", message: vsock, count: 2 }]), {
+    tries: 2,
+    message: vsock,
+  });
+  assert.deepEqual(
+    failedSandbox([
+      { reason: "FailedCreatePodSandBox", message: "second", lastTimestamp: "2026-11-30T01:22:40Z" },
+      { reason: "Scheduled", message: "placed" },
+      { reason: "FailedCreatePodSandBox", message: "first", lastTimestamp: "2026-11-30T01:22:20Z" },
+    ]),
+    { tries: 2, message: "second" },
   );
 });
 

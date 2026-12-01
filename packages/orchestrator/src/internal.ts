@@ -30,6 +30,7 @@ export * from "./open-body.ts";
 export * from "./charts.ts";
 export * from "./parts.ts";
 export * from "./size.ts";
+export * from "./docker.ts";
 export * from "./customize.ts";
 export * from "./ambient.ts";
 export * from "./config.ts";

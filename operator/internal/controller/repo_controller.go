@@ -27,11 +27,14 @@ import (
 // `kubectl get repos`.
 const conditionSynced = "Synced"
 
+// RepoWorkers is the Repo controller's parallel reconciles: a kit value, not
+// config (ADR-0001). Nobody has a reading to tune it by, and the API server's
+// own priority and fairness still governs.
+const RepoWorkers = 4
+
 // RepoReconciler folds a Repo's per-node status into its Synced condition
 // (ADR-0051). It clones nothing: the cache agent on each node is the one
-// writer of that node's entry, and this reconciler only reads the entries. It
-// is also the reason a Repo change re-evaluates the Sandboxes naming it — the
-// Sandbox controller watches Repos.
+// writer of that node's entry, and this reconciler only reads the entries.
 type RepoReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme

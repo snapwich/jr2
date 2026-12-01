@@ -24,7 +24,17 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { setWorldConstructor } from "@cucumber/cucumber";
-import { issueCa, issueLeaf, JR2Client, kubectlKube, type FetchLike, type Pem, type RunStatus } from "@jr2/cli";
+import {
+  issueCa,
+  issueLeaf,
+  JR2Client,
+  kubectlAdmin,
+  kubectlKube,
+  removeRepoView,
+  type FetchLike,
+  type Pem,
+  type RunStatus,
+} from "@jr2/cli";
 import {
   assemblyHash,
   callerTokenDigest,
@@ -60,6 +70,10 @@ const TMP_BASE = fileURLToPath(new URL("../.tmp/", import.meta.url));
  * into a fresh one (`-n`), and namespace deletion is the teardown.
  */
 const KIND_DIR = fileURLToPath(new URL("../kind-instance/", import.meta.url));
+/** @kind @docker: the Instance with Docker access (ADR-0085), shared like KIND_DIR. Its own, because
+ * `jr2 up` refuses a Machine with Docker access in the node's-kernel case, which the no-KVM profile
+ * converges the kind instance in. */
+const DOCKER_DIR = fileURLToPath(new URL("../docker-instance/", import.meta.url));
 /**
  * The @model tier's instance (ADR-0066): the kind instance's shape with a REAL model endpoint
  * behind it. Shared like KIND_DIR — scenarios isolate by namespace — and its `model-endpoint.json`
@@ -263,6 +277,14 @@ export class E2EWorld {
   takeoverSeen?: string;
   /** @kind: the Sandbox pod whose Effector's port the takeover holds. That pod is never Ready again. */
   takeoverPod?: string;
+  /** @kvm: the Harness container's memory.events counts before and after a kernel kill (ADR-0061). */
+  oomBefore?: { oom: number; oomKill: number };
+  oomAfter?: { oom: number; oomKill: number };
+  /** @kvm: the User Container's memory.events counts before its hog, and what the hog's exec said (ADR-0061). */
+  userOomBefore?: { oom: number; oomKill: number };
+  userHog?: string;
+  /** @kvm: the kernel kills that the Harness keeps, as its file holds them (ADR-0061, ADR-0062). */
+  kernelKills?: Array<Record<string, unknown>>;
   /** The `m-…` segment a `called` run sends, which the echo counts (ADR-0068's one-send proof). */
   marker?: string;
   /** The unbound echo's url, as a pod reaches it. */
@@ -384,6 +406,12 @@ export class E2EWorld {
     this.extraEnv.JR2_MCP_B_KEY = keyB;
   }
 
+  /** @kind @docker: the kind tier's setup, on the Instance with Docker access (ADR-0085). */
+  async setupDocker(): Promise<void> {
+    await this.setupKind();
+    this.dir = DOCKER_DIR;
+  }
+
   /**
    * @kind: the scripted model's name, `model` in the scenario's namespace (ADR-0084): a Service with
    * no selector and an EndpointSlice whose one endpoint is this host, at the model's port, as the
@@ -499,12 +527,21 @@ export class E2EWorld {
     await this.mcp?.close();
     this.mcp = undefined;
     if (this.namespace) {
+      // The read-only view of the Repo cache is a bind mount on each node, and only the removal form of the cache
+      // agent's DaemonSet unmounts it (ADR-0085): a namespace deleted with the DaemonSet in it leaves the mount on each
+      // node until the node restarts. So the view goes first, as `jr2 down` does it. No DaemonSet: nothing to do.
+      await removeRepoView(kubectlAdmin, {
+        namespace: this.namespace,
+        log: (line) => {
+          if (line.startsWith("warning")) console.error(`${this.namespace}: ${line}`);
+        },
+      }).catch((err: unknown) => console.error(`${this.namespace}: warning: the read-only view: ${String(err)}`));
       await execKubectl(["delete", "namespace", this.namespace, "--ignore-not-found", "--wait=false"]).catch(() => {});
     }
     // @kind's instance folder is the ONE exception: it is a workspace package shared by every
     // scenario, so its scenarios own a namespace and nothing on disk. @dist's temp folder is its
     // own, and goes.
-    if (this.dir && this.dir !== KIND_DIR && this.dir !== MODEL_DIR) {
+    if (this.dir && this.dir !== KIND_DIR && this.dir !== MODEL_DIR && this.dir !== DOCKER_DIR) {
       await rm(this.dir, { recursive: true, force: true });
     }
   }
@@ -664,6 +701,14 @@ export class E2EWorld {
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
     child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
     return { child, output: () => ({ stdout, stderr }) };
+  }
+
+  /** How another program runs this scenario's `jr2`, as `startCli` runs it: the argv before jr2's
+   * own words, and the env. For a program that starts `jr2` itself, such as ssh's ProxyCommand. */
+  cliCommand(): { argv: string[]; env: NodeJS.ProcessEnv } {
+    const env = { ...this.sealedEnv(), ...this.extraEnv };
+    if (this.dist) return { argv: ["jr2"], env: { ...env, PATH: `${this.dist.binDir}:${process.env.PATH ?? ""}` } };
+    return { argv: [process.execPath, BIN], env };
   }
 
   /**

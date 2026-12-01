@@ -1,7 +1,7 @@
 @kind
 Feature: a workspace() run drives a real Sandbox on kind
   ADR-0012: a Workspace is ALWAYS a real Sandbox — there is no stubbed workspace mode — so this is
-  the one tier where the data plane is real: the operator's Sandbox CR, a pod running the instance's
+  the one tier where the data plane is real: agent-sandbox's Sandbox CR, a pod running the instance's
   own Sandbox Image with jr2's runtime injected into it (ADR-0037), the node's Repo cache mounted
   read-only (ADR-0051), a git worktree inside the pod, and the Harness endpoint the body's agent is
   admitted against.
@@ -67,7 +67,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     ADR-0053. `origin`'s fetch url is a COMMAND, not a path: git runs the program on the runtime
     volume, which asks the Custodian at jr2's own name (`custodian.jr2.internal`, ADR-0084), waits
     for the landing, and only then execs `git upload-pack` against the node cache. So the ask
-    crosses the Fence, a Sandbox-token route, an annotation on the CR, the operator's copy of it
+    crosses the Fence, a Sandbox-token route, an annotation in the pod template, agent-sandbox's copy of it
     onto the pod, a DaemonSet, and a real remote — and every one of those is real only here. What it buys is the case the grill took: a
     human pushes a fix, and the Agent's next `git fetch` has it, in seconds rather than at the
     5-minute interval or the next attach.
@@ -89,7 +89,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the pushed commit is the head of that branch in repo "app"
       And the fetch cost seconds, not the cache's refresh interval
       # The mark and the landing, read off the CR the way a human reads it: the Orchestrator wrote
-      # one annotation per Repo key, and the operator's standing entry says which fetch answered it
+      # one annotation per Repo key, and the cache agent's entry for the pod's node in the Repo's status
+      # says which fetch answered it
       # — a fetch that STARTED before the ask does not (ADR-0053).
       And the Sandbox's ask for repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" is answered by the fetch its status reports
 
@@ -445,6 +446,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "shared" workflow in mode "job" detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox names no Repo
+      And the run's Sandbox pod declares no readiness gate
       When the Agent writes "notes.md" through its write Working tool
       And the Agent in the Sandbox calls "drafted" with summary "wrote the notes"
       And the Agent runs "cat data.txt notes.md > report.txt && echo shared-in-$(pwd)" through its bash Working tool
@@ -459,7 +461,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     A Sandbox's name comes from its Workspace's actor path, so two Pool workers that invoke their
     children with one invoke id have two Sandboxes, and a parent that enters the state again gives
     its new child the same name. A parent that leaves the state stops the child, and a stop skips the
-    wrapper's `teardown`, so the host deletes the Sandbox, not the operator's idle timeout. A cancel
+    wrapper's `teardown`, so the host deletes the Sandbox, not its shutdown time. A cancel
     deletes every Sandbox of the run.
 
     Scenario: two Pool workers' nested Workspaces have a Sandbox each, and each one's second round takes its name over
@@ -888,6 +890,101 @@ Feature: a workspace() run drives a real Sandbox on kind
         | default     | check           | bridge jr2fence0 through an escape | deny   |
         | default     | check           | bridge br0                        | admit  |
 
+  Rule: agent-sandbox makes a Sandbox's pod once, and with no Service
+    ADR-0019, ADR-0021, ADR-0001. `jr2 up` installs agent-sandbox, the lifecycle controller, from the core manifest
+    that the CLI ships, and jr2's two admission policies beside it, bound to the namespaces of the Instances.
+    agent-sandbox makes a pod again under the same name when the pod is gone; that pod would start with an empty
+    /work. So jr2-sandbox-created-once refuses the CREATE of a pod whose controller owner is an agent-sandbox Sandbox
+    and whose labels carry jr2.dev/pod-created, which the pod template gets after the first pod. A stand-in Sandbox
+    runs `pause`: the policy judges a pod by its owner and its label, not by what it runs. `service: false` makes no
+    Service: jr2 dials a Sandbox through the Custodian's uplink.
+
+    Scenario: a second pod of an agent-sandbox Sandbox is refused, and the Sandbox says why
+      Given the kind instance is serving
+      Then jr2 up installed agent-sandbox and jr2's two policies of it
+      When an agent-sandbox Sandbox of the namespace has its pod
+      Then agent-sandbox made no Service for the Sandbox
+      When the Sandbox's pod template carries the label jr2.dev/pod-created and its pod is deleted
+      Then agent-sandbox makes no second pod for the Sandbox, and its Ready names jr2's refusal
+
+  Rule: the Orchestrator judges a Sandbox's one pod, and writes its verdict on the Sandbox
+    ADR-0001, ADR-0021, ADR-0063, ADR-0064. The Orchestrator writes agent-sandbox's Sandbox with the whole pod in its
+    template, records the first pod's UID with the label that jr2-sandbox-created-once reads, and judges the pod from
+    its Pod watch. A pod that is gone or ended makes the Sandbox Lost, with the pod's own reason, written on the
+    Sandbox, also when the pod went while no Orchestrator ran. agent-sandbox deletes a Sandbox at the shutdown time
+    that the Lease moves, and the garbage collector what it owns. A quota's refusal of the pod is a wait, in the API
+    server's words. The eviction check is a stand-in Sandbox with the run label, which the Orchestrator judges as its
+    own.
+
+    Scenario: the run's Sandbox is agent-sandbox's, and a deleted pod is Lost with no second pod
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox is agent-sandbox's, with no Service, a delete at its shutdown time thirty minutes on, and its pod recorded
+      When the run's attached Sandbox pod is deleted
+      Then the run failed with reason "the Sandbox was lost"
+
+    Scenario: a pod deleted while the orchestrator is down gets its verdict when the orchestrator is back
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the orchestrator stops
+      And the run's Sandbox pod is deleted
+      Then agent-sandbox makes no second pod for the run's Sandbox, and the Sandbox's Ready names jr2's refusal
+      When I watch the run's Sandbox
+      And the orchestrator starts again
+      Then the run's Sandbox carried jr2's verdict "PodDeleted"
+      And the run failed with reason "the Sandbox was lost"
+
+    Scenario: a Sandbox whose Lease stopped is deleted at its shutdown time, with what it owns
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the orchestrator stops
+      And the run's Sandbox's shutdown time passes while the orchestrator is down
+      Then the Sandbox's pod and the objects that it owned are gone with it
+      When the orchestrator starts again
+      Then the run failed with reason "the Sandbox was lost"
+
+    Scenario: a pod that the kubelet evicts is Lost with the kubelet's reason
+      Given the kind instance is serving
+      When a Sandbox of the run label fills an emptyDir past its size limit
+      Then the Sandbox's verdict is the kubelet's eviction, in the kubelet's words
+
+    Scenario: a quota that refuses the pod is a wait in the API server's words, and the pod comes when it goes
+      Given the kind instance is serving
+      When a ResourceQuota of the namespace admits no more pods
+      And I start the "sandboxed" workflow detached
+      Then the run waits for quota in the API server's words
+      When the ResourceQuota goes
+      Then the run's Sandbox becomes Ready once agent-sandbox tries again
+
+  Rule: the cache agent sets the Repo readiness gate of a Sandbox pod, and may change nothing else of a pod
+    ADR-0051. A Sandbox pod that mounts a Repo declares the readiness gate jr2.dev/repos, and the cache agent on its
+    node sets the condition True when each Repo is present and fetched since the pod was made. Its right to patch
+    pods/status covers each pod of the namespace, status and metadata, so jr2-repo-gate refuses each write of it that
+    changes more than that condition of a Sandbox pod. Each check is a server-side dry run, which makes nothing, as the
+    ServiceAccount of the proof that `jr2 up` makes, which jr2-repo-gate judges as it judges the cache agent's.
+
+    Scenario: the gate opens the pod, and the policy admits the gate's condition of a Sandbox pod alone
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox pod declares the Repo readiness gate, which the cache agent set True with the reason "Fetched"
+      And the API server answers each server-side dry run of a write through pods/status as the table says
+        | pod       | write                | answer |
+        | Sandbox   | the gate's condition | admit  |
+        | Sandbox   | a label              | deny   |
+        | Sandbox   | an annotation        | deny   |
+        | Sandbox   | a finalizer          | deny   |
+        | Sandbox   | another condition    | deny   |
+        | Sandbox   | the status message   | deny   |
+        | Custodian | the gate's condition | deny   |
+        | Custodian | a label              | deny   |
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+      And the run's Sandbox is destroyed
+
   Rule: an Agent's turn ends when the state that asked for it stops waiting
     ADR-0024. Leaving an Agent invoke means "I am no longer interested in this answer", so the
     submission behind it is ended — at the Harness, which is the only place that end is observable
@@ -949,6 +1046,115 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the review worktree gets a write probe and a commit
       Then the branch ref of repo "app" branch "feat-e2e" is unmoved
       And the coder's worktree for repo "app" branch "feat-e2e" is untouched
+
+  @kvm
+  Rule: a Sandbox runs on a kernel of its own
+    ADR-0085. Where a Sandbox node has KVM, `jr2 up` installs jr2's Kata and says so, and each
+    Sandbox's pod is one VM on jr2's RuntimeClass: each container on the guest's kernel, the pod's
+    seccomp profile held in the guest, each folder on disk a block device of the guest (not a
+    virtio-fs share of the node), and the Repo cache a folder of the read-only view on the node.
+    `@kvm`: the tier's cluster from `deploy/kind.yaml` on a host with KVM. The `kind-nokvm` profile
+    leaves it out.
+
+    Scenario: a Sandbox's pod is one VM on jr2's RuntimeClass, with block devices and guest seccomp
+      Given the kind instance is serving
+      Then jr2 up printed the Isolation case "a kernel of its own"
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
+      And the run's Sandbox runs on a kernel of its own
+
+  @kvm
+  Rule: in a Sandbox on a kernel of its own the memory guard ends the Agent's processes, and the Harness lives
+    ADR-0061, ADR-0085. The Harness container's cgroup and the kernel that kills are the guest's. The VM is sized from
+    the Size and jr2's handler's `overhead_memory`, so a process of the Agent that passes the Harness's limit is ended
+    by the guard, not by the guest's OOM killer: the bash call says so, the Harness container does not restart, and
+    the run goes on. In the guest the `sizeLimit` of the Harness container's `/dev/shm` does not hold: the mount is a
+    tmpfs in the guest with no size of its own, full at about half the guest's memory, so a write there ends with
+    ENOSPC at that size, a tool error, and the Harness lives. At the kit Size, 2Gi and 1 cpu (the `hogged` workflow).
+
+    Scenario: a hog in the Agent's bash is ended by the guard, and the next call and the run go on
+      Given the kind instance is serving
+      When I start the "hogged" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Agent's bash allocates memory past its limit
+      Then the guard in the guest ended the hog, and the Harness lives
+      And the Harness keeps one kill, the guard's, with its peak
+      When the Agent's bash fills /dev/shm
+      Then a full /dev/shm in the guest is ENOSPC, and the Harness lives
+      When a later bash call of the Agent prints "after-the-hog"
+      Then the Agent's bash printed "after-the-hog"
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @kvm
+  Rule: in a Sandbox on a kernel of its own a kernel memory kill ends single processes of the Agent, and jr2 reports it
+    ADR-0061, ADR-0062, ADR-0085. Kata's agent sets no `memory.oom.group` in the guest, so when the guest's kernel
+    kills for the Harness container's limit, it ends single processes: those with the highest mark, the Agent's
+    processes (layer 3), not the container. The spike here holds about half of its memory in page tables, which the
+    guard does not read (it reads anon + shmem), so the guard cannot act first and the kernel must. In each targeted
+    run the kernel killed one process, the spike, and the call's shell lived to print its exit code; in one run of the
+    whole tier (4 workers) it killed 3, the call's shell among them, and the call read `Command exited with code 137`.
+    So the Rule takes a count from 1 up, and asserts that the Harness reports as many processes as the kernel counted.
+    The Harness container does not restart, so the Sandbox publishes no last end `OOMKilled`; and the run goes on. The
+    guard reads the kernel's counts (`oom_kill` and `oom` in `memory.events`), so the Harness keeps the kills, with
+    their count, the cause "at the container's limit" (its `oom` rose) and no peak, and the open Turn hears the notice
+    at its next step boundary. At the kit Size (the `hogged` workflow).
+
+    Scenario: a spike that the guard cannot see is ended by the guest's kernel, reported, and the Harness lives
+      Given the kind instance is serving
+      When I start the "hogged" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Agent's bash passes its limit with memory that the guard does not read
+      Then the guest's kernel ended the spike, and the Harness lives
+      And the Harness keeps the kernel's kills, as many processes as the kernel counted, at the container's limit
+      When a later bash call of the Agent prints "after-the-kernel-kill"
+      Then the Agent's bash printed "after-the-kernel-kill"
+      And the Agent was told in its Turn how many processes the kernel killed
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @kvm
+  Rule: in a Sandbox on a kernel of its own a User Container with no split can use the guest's memory, and the kill of an Agent's process for it is told with that cause
+    ADR-0061, ADR-0060, ADR-0005. In the guest a User Container with no split of the Size has the whole Size as its own
+    limit, as the Harness container has, so the two can use more memory than the guest has. Then the guest's kernel
+    kills for the guest's memory, not for a container's limit: the process with the highest mark, an Agent's (layer 3).
+    The Agent's server here holds 300 MiB, so the guest runs out before the User Container's hog reaches its own limit,
+    and the server is the process with the mark 1000. The Harness container's `oom_kill` rises and its `oom` does not, so
+    the Harness keeps the kill with the cause "the Sandbox ran out of memory", and the notice does not say that the
+    Agent's processes were at their limit. For the record only: a second hog, with no process of the Agent's mark left,
+    ends at the User Container's own limit; the Harness cannot read that container's count, and reports nothing. At the
+    Instance's default Size (1Gi; the `seated` workflow).
+
+    Scenario: a User Container with no split fills the guest, the kernel kills the Agent's server, and the notice names the Sandbox's memory
+      Given the kind instance is serving
+      When I start the "seated" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Agent's bash starts a server that holds 300 MiB
+      Then the server runs with the mark of an Agent's process
+      When the User Container uses memory until the kernel kills
+      Then the guest's kernel killed the Agent's server for the Sandbox's memory, and the Harness lives
+      And the Harness keeps the kernel's kill, for the Sandbox's memory
+      When a later bash call of the Agent prints "after-the-sandbox-kill"
+      Then the Agent's bash printed "after-the-sandbox-kill"
+      And the Agent was told in its Turn that the kernel killed its process because the Sandbox ran out of memory
+      When the User Container uses memory until the kernel kills
+      Then what a kill in the User Container alone leaves is recorded, and the Harness lives
+      When the Agent in the Sandbox calls "finish" with summary "ok"
+      Then the run's status shows "done"
+
+  @nokvm
+  Rule: with no KVM a Sandbox shares the node's kernel, and jr2 up says so at each converge
+    ADR-0085. On a cluster whose Sandbox nodes have no KVM (`just e2e-kind-nokvm-up`), `jr2 up`
+    installs no Kata and warns that each Sandbox has no kernel boundary; the Fence still holds.
+    `@nokvm`: the `kind-nokvm` profile alone runs it.
+
+    Scenario: a Sandbox's pod is regular containers on the node's kernel, after the warning
+      Given the kind instance is serving
+      Then jr2 up printed the Isolation case "the node's kernel"
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the run's Sandbox shares the node's kernel
 
   Rule: jr2 mounts its runtime into the user's image, and the floor holds inside the pod
     ADR-0037. A Sandbox Image is the user's Dockerfile — zero jr2 knowledge, any base — run

@@ -104,9 +104,10 @@ kit_registry="$("$root/scripts/dist-image-registry.sh" address)"
 # them an uninstall, and this one should owe nothing.
 npm i -g @jr2/cli --registry "$registry" --prefix "$dir/npm-global"
 
-# The Custodian's image, by the INSTALLED binary's own mirror verb (ADR-0044, ADR-0059). Every Harness
-# pod runs it, and `kitRegistry` re-homes its ref like a Kit image's, so without it any Workflow with
-# an Agent fails the provider preflight on ErrImagePull. kit-push.sh does not carry it, because jr2
-# never builds Envoy; `jr2 kit push` copies it, finds the three Kit images above already present, and
-# so runs here as a self-hoster runs it. Instance-less, so it runs outside any Instance folder.
+# The Pinned images, by the INSTALLED binary's own mirror verb (ADR-0044): the Custodian's Envoy
+# (ADR-0059), agent-sandbox's controller (ADR-0001) and the images of kata-deploy (ADR-0085).
+# `kitRegistry` re-homes their refs like a Kit image's, so without the Envoy any Workflow with an
+# Agent fails the provider preflight on ErrImagePull. kit-push.sh does not carry them, because jr2
+# builds none of them; `jr2 kit push` copies them, finds the four Kit images above already present,
+# and so runs here as a self-hoster runs it. Instance-less, so it runs outside any Instance folder.
 (cd "$dir" && "$dir/npm-global/bin/jr2" kit push "$kit_registry")

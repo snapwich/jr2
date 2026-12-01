@@ -80,7 +80,8 @@ export type MessageAppendedEvent = StreamChunk<"message-appended"> & {
 export type SubmissionSettledEvent = StreamChunk<"submission-settled"> & Settlement;
 
 /**
- * The Harness's memory guard killed the Agent's processes (ADR-0061, layer 4), on the stream of the
+ * The Harness's memory guard killed the Agent's processes (ADR-0061, layer 4), or counted a kernel
+ * kill of `processes` of them that it did not act on first, on the stream of the
  * conversation whose Turn was running. The Agent heard it in its `bash` answer; this is how the
  * Orchestrator hears it, so the next Turn in the Workspace is told (ADR-0062). `id` is the kill's:
  * the same on every stream that carries it and in `GET /memory-kills`, so one kill is one notice.
@@ -89,8 +90,13 @@ export type SubmissionSettledEvent = StreamChunk<"submission-settled"> & Settlem
 export type MemoryLimitEvent = StreamChunk<"memory-limit"> & {
   /** Absent from an older Harness's event, which had none. */
   id?: string;
-  peak: string;
+  /** Absent for a kernel kill that the guard counted (`processes`). */
+  peak?: string;
   limit: string;
+  /** A kernel kill that the guard counted and did not act on first: how many processes. */
+  processes?: number;
+  /** Only with `processes`: why the kernel killed, where the guard could tell (`KillCause`). */
+  cause?: KillCause;
 };
 
 /** One event on the durable stream (`GET ?offset=…&view=updates` → 200 JSON array). */
@@ -103,8 +109,12 @@ export type StreamEvent = MessageAppendedEvent | SubmissionSettledEvent | Memory
 
 /** The Sandbox's processes were killed at its memory limit during `agent`'s Turn — by the
  * Harness's guard (`peak` known) or by the kernel (`peak` unknown). `agent` is absent for every
- * kill read from the pod's list, which cannot say whose Turn a kill ended. Workspace scope: the next
- * Turn of any Agent in that Workspace. */
+ * kill read from the pod's list, which cannot say whose Turn a kill ended. `processes`: the kernel
+ * killed that many processes and the Harness lived to count them (ADR-0061): these kills ended those
+ * processes alone, and `cause`, only with `processes`, says why the kernel killed where the guard
+ * could tell (`KillCause`). Kernel kills that tell the same otherwise are said as one notice with the
+ * sum (`NoticeLedger.take`). Absent, every process in the Sandbox died. Workspace scope: the next Turn
+ * of any Agent in that Workspace. */
 export type MemoryLimitNotice = {
   kind: "memory-limit";
   scope: "workspace";
@@ -112,6 +122,8 @@ export type MemoryLimitNotice = {
   peak?: string;
   /** Absent with `peak` when the sizes read were not sizes: the notice says no sizes. */
   limit?: string;
+  processes?: number;
+  cause?: KillCause;
 };
 
 /** This conversation is new; earlier context is gone. Conversation scope: that Agent's next
@@ -207,15 +219,21 @@ export type NotKeptResponse = { error: string; kept: false };
 // it admits a Turn into the Workspace. The read is idempotent: the notice ledger keeps each `id` it
 // raised (`seen`), whichever path it came by.
 
-/** One guard kill: `id` unique for the pod's life and the stream events' `id`, `at` when the guard
- * fired, the guard's own `peak` and `limit`, and `told` — the conversations with a `bash` call
- * running then, whose answer told the Agent of the kill. None when no call ran. */
+/** One kill that the guard reports: `id` unique for the pod's life and the stream events' `id`,
+ * `at` when the guard fired or counted the kernel's kill, the guard's own `peak` and `limit`, and
+ * `told` — the conversations with a `bash` call running then, whose answer told the Agent of the
+ * kill. None when no call ran, and none for a kernel kill. */
 export type PodMemoryKill = {
   id: string;
   at: string;
-  /** Absent, with `limit`, when the pod could not keep the sizes as sizes. */
+  /** Absent, with `limit`, when the pod could not keep the sizes as sizes; absent alone for a
+   * kernel kill. */
   peak?: string;
   limit?: string;
+  /** A kernel kill that the guard counted: how many processes, from 1 to `MAX_KILLED_PROCESSES`. */
+  processes?: number;
+  /** Only with `processes`: why the kernel killed, where the guard could tell. */
+  cause?: KillCause;
   told: LiveConversation[];
 };
 
@@ -224,9 +242,19 @@ export type MemoryKillsResponse = { kills: PodMemoryKill[] };
 
 // The bounds of the list, the same on the two sides of the wire (ADR-0062). The Agent's uid can
 // write the file the list is read from, so the Harness keeps no kill, and no `told` entry, that the
-// Orchestrator drops. With these bounds the largest answer is 149,259 bytes, under the
-// Orchestrator's read of 256 KiB: 16 kills of 208 bytes and 32 `told` entries of 284 bytes each.
+// Orchestrator drops. With these bounds the largest answer is 149,387 bytes, under the
+// Orchestrator's read of 256 KiB: 16 kernel kills of 216 bytes (a kill of the guard, with its
+// peak and no count or cause, is 208) and 32 `told` entries of 284 bytes each.
 
+/** The most processes one kernel kill reports. */
+export const MAX_KILLED_PROCESSES = 999;
+
+/** Why the kernel killed for memory, as the Harness's guard tells it (ADR-0061): `limit`, the
+ * Harness container was at its memory limit; `sandbox`, the Sandbox ran out of memory while that
+ * container was below its limit. A kill with no cause is one the guard could not tell. The same
+ * values as the Harness's `KILL_CAUSES`. */
+export const KILL_CAUSES = ["limit", "sandbox"] as const;
+export type KillCause = (typeof KILL_CAUSES)[number];
 /** How many kills the pod keeps. A guard kill is rare; a burst of them is one piece of news. */
 export const KEPT_KILLS = 16;
 /** The most conversations one kill's `told` holds: far more Agents than a Workspace runs. */
@@ -283,7 +311,7 @@ export type EchoRequest = { events: EchoEvent[] };
 
 /** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` and cache `key`
  * (repo-identity.ts) — the Harness never re-derives them, so the cache it clones from and the node
- * cache the operator mounted agree by construction (ADR-0051). `url` is the Binding's own spelling,
+ * cache that the pod template mounted agree by construction (ADR-0051). `url` is the Binding's own spelling,
  * the push url (ADR-0005); `ref` is the base that `default/` stays on and a new branch starts from,
  * omitted for the Repo's default branch. */
 export type AttachSlot = { slot: string; url: string; identity: string; key: string; ref?: string };
@@ -293,7 +321,7 @@ export type AttachSlot = { slot: string; url: string; identity: string; key: str
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness is the operator's verdict on the Sandbox, which the Orchestrator
+ * `default/` holds. Freshness is the cache agent's verdict on the pod, which the Orchestrator
  * reads itself — never the Harness's to report. */
 export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
 

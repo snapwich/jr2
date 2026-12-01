@@ -33,19 +33,30 @@ one invariant: **objects in a cache are never deleted while clones borrow them.*
 threshold, which prunes unreachable objects (e.g. commits a force-push orphaned that a long-lived clone still borrows).
 Enforcement, by side:
 
-- **Sandboxes cannot violate it**: the cache is mounted read-only, and gc is a write. Structural.
+- **Sandboxes cannot violate it**: the cache is mounted read-only, and gc is a write. Structural. A read-only mount
+  alone does not hold against a privileged container in a Kata guest, which can mount the hostPath again read-write; so
+  the mount's source on the node is a read-only bind of the Instance's folder, which the guest cannot make writable
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **The cache agent is the one writer per node, and it is config-pinned**: it sets `gc.auto=0`, `gc.pruneExpire=never`,
   and `maintenance.auto=false` on every checkout it clones **or adopts**, before any fetch — so neither its own fetches
   nor a human running git inside the checkout can trigger object deletion. Only a deliberate `git gc --prune=now`
-  defeats it, which is `rm -rf` territory.
+  defeats it, which is `rm -rf` territory. It checks the pins at each reconcile and writes a key only when its value
+  differs, because a write replaces the `config` file that a Sandbox reads
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 - **Maintenance that deletes no object is allowed, and it is the agent's** (scaling review R13, 2026-09-30). A cache
   that is only ever fetched accumulates a pack per fetch until every object lookup in every borrowing clone opens
   thousands of packs. So the agent consolidates on its interval, once loose objects or packs pass a count:
   `git repack -a -d -k` (one pack holding EVERY object, unreachable ones included — `-k` is the invariant, spelled as a
-  flag: a force-pushed branch's commits stay for the clone that borrows them), `git commit-graph write` and
-  `git pack-refs --all`. Git is built for readers under a repack — an open pack stays readable after its unlink, and a
-  missed object re-scans the pack list — so a borrowing clone never sees an absent object. The rule for anyone who edits
-  that command: no `--prune`, no `gc`, and `gc.pruneExpire=never` stays.
+  flag: a force-pushed branch's commits stay for the clone that borrows them) and `git commit-graph write`. Git is built
+  for readers under a repack — an open pack stays readable after its unlink, a missed object re-scans the pack list, and
+  a commit-graph that git cannot open is skipped — so on the node's kernel a borrowing clone never sees an absent
+  object. In a Kata guest, a fetch from the cache during the repack can fail, loudly, at a measured rate, and no object
+  is lost ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The agent
+  does not pack the refs. The consolidation runs while the Sandboxes of the node fetch from the cache, `git pack-refs`
+  replaces `packed-refs` by a rename, and a fetch in a Kata guest that opens that file during the rename dies
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The refs that a fetch
+  moves stay loose files. The rule for anyone who edits that command: no `--prune`, no `gc`, `gc.pruneExpire=never`
+  stays, and no step replaces a file that `git upload-pack` opens by name.
 - **Eviction is deletion of the whole checkout**, never of objects inside one, and only once no pod on the node mounts
   it (ADR-0051). A live clone never loses what it borrows.
 
@@ -79,11 +90,11 @@ chosen by a human; there is no name to derive twice or to orphan.
 
 The contract every Sandbox needs is narrow — _a read-only directory per repository it attaches, on the node it runs on_
 — and the writable side is always pod-local (`emptyDir`), which scales with agent count by construction. The backing is
-a **hostPath directory per node** that the Instance's cache agent (a DaemonSet) populates and the operator mounts
-read-only into Sandboxes, with a soft affinity toward nodes already holding the repositories a Sandbox names. A node
-that lacks one clones it on first need — the image-pull model, and the reason the cluster's node count is not a limit on
-Sandbox placement. A single-node cluster (kind) is the one-node case of the same model; there is no separate volume path
-to keep.
+a **hostPath directory per node** that the Instance's cache agent (a DaemonSet) populates and the Orchestrator mounts
+read-only into each Sandbox's pod, with a soft affinity toward nodes already holding the repositories a Sandbox names. A
+node that lacks one clones it on first need — the image-pull model, and the reason the cluster's node count is not a
+limit on Sandbox placement. A single-node cluster (kind) is the one-node case of the same model; there is no separate
+volume path to keep.
 
 Read-only-ness is load-bearing twice over: nobody can write the shared thing (no write contention), and nobody can `gc`
 it (the structural half of the invariant). Shell-in (`kubectl exec`) needs none of this — the cache exists purely for
@@ -91,9 +102,9 @@ fast setup.
 
 ## Where setup runs
 
-The clone is a post-`Ready` step owned by the Orchestrator: the Sandbox CRD names repositories by identity so the
-operator can place and mount them, but it knows nothing about clones or worktrees (ADR-0001, ADR-0051). `workspace()`'s
-attach is one idempotent in-pod script the Harness runs on `POST /attach` (ADR-0012,
+The clone is a post-`Ready` step owned by the Orchestrator: the Sandbox CR's pod template mounts the caches and prefers
+the nodes that hold them, but it knows nothing about clones or worktrees (ADR-0001, ADR-0051). `workspace()`'s attach is
+one idempotent in-pod script the Harness runs on `POST /attach` (ADR-0012,
 [ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), once `Ready` says every cache is present and fetched. The
 attach only clones. A Machine cuts each Worktree with the kit Effect `worktree()`
 ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)).

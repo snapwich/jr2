@@ -49,6 +49,7 @@ Feature: Worktrees in a real pod
       Given the kind instance is serving
       When the Worktree load runs with <coders> coders for 90 seconds
       Then the Worktree load is reported
+      And no fetch of the Worktree load failed
 
       Examples:
         | coders |

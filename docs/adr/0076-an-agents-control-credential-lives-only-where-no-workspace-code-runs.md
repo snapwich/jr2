@@ -25,7 +25,8 @@ another, whatever it writes.
 - **The boundary.** A credential that lets a request act for an Agent lives only where no Workspace code runs.
   **Workspace code** is each process whose program or input comes from `/work`: the Working tools, tests, builds, git
   (its hooks, its filters, fsmonitor, textconv and each repository-local config), `command` Effects and stdio MCP
-  servers. The boundary needs no separate container for each Agent.
+  servers, and each container that a Docker daemon of the Sandbox starts for them. The boundary needs no separate
+  container for each Agent.
 - **One Harness container for each Sandbox.** It serves every workspace-ful Agent below the `workspace()`
   ([ADR-0005](0005-sandbox-pod-composition.md)). A Menu-only Agent has no Sandbox, and it runs on the Instance Harness,
   as before ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)).
@@ -47,8 +48,10 @@ another, whatever it writes.
     which the Harness starts through the spawner, never with its MCP client's own spawn.
 
   So the trust boundary is inside the Harness container: the Harness process on one side, the domain on the other.
-  [ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md) makes Landlock a requirement of jr2, so no path runs a
-  program unconfined.
+  [ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md) makes Landlock a requirement of jr2
+  in the kernel that runs Workspace code, so no path runs a program unconfined. In the Kata case that kernel is the
+  Sandbox's guest kernel, and the domain is a domain of the guest
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
 
 - **One spawner makes the domain.** At its start, the Harness starts the **spawner**, `effector spawner` on the runtime
   volume ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), confined once. The spawner
@@ -72,22 +75,23 @@ another, whatever it writes.
 - **A person's shell is a process of the domain.** `jr2 workspace shell`
   ([ADR-0009](0009-cli-and-instance-interface.md)) is `kubectl exec -c harness` of a small client in `/opt/jr2`, which
   starts as the Harness starts (`effector nocore --harness-env`). The client starts nothing itself. It asks the Harness,
-  on a Unix socket in `/run/jr2/shell`, for the shell or for the one command after `--`, and the Harness asks the
-  spawner. So the shell is in the one domain, with the domain's env (the Stand-ins that the Workspace grants), its umask
-  and git identity, and the Workspace's cwd. It sees, signals and traces the Agents' processes, as a later `bash` call
-  does: a person can stop a dev server that an Agent left. With a terminal, the spawner opens a pseudo-terminal for the
-  shell, as its controlling terminal in a session of its own. The client sends the keys, the terminal's size and the
+  on a Unix socket in `/run/jr2/harness/shell`, for the shell or for the one command after `--`, and the Harness asks
+  the spawner. So the shell is in the one domain, with the domain's env (the Stand-ins that the Workspace grants), its
+  umask and git identity, and the Workspace's cwd. It sees, signals and traces the Agents' processes, as a later `bash`
+  call does: a person can stop a dev server that an Agent left. With a terminal, the spawner opens a pseudo-terminal for
+  the shell, as its controlling terminal in a session of its own. The client sends the keys, the terminal's size and the
   hang-up, and the spawner closes the terminal when the shell exits. The output has flow control: while the socket to
   the client is full, the Harness pauses the spawn, and the spawner reads none of its output until the resume. So the
   terminal fills and the shell's writes block, as on a slow terminal, and a fast shell does not fill the memory of the
-  Harness that serves the Agents' Turns. `/run/jr2/shell` is an emptyDir of the Harness container alone, and the domain
-  can make no file under `/run/jr2`, so no process of the domain listens in the Harness's place. A process of the domain
-  can connect to the socket, because Landlock does not control a connect. So the client proves that it is not one: its
-  first frame carries a digest of the control Stand-in, which it reads from the file and which the domain cannot read.
-  The Stand-in itself never goes on the socket. Without the proof, the Harness starts nothing.
+  Harness that serves the Agents' Turns. `/run/jr2/harness/shell` is a folder of the Harness folder, an emptyDir of the
+  Harness container alone, and the domain can make no file under `/run/jr2`, so no process of the domain listens in the
+  Harness's place. A process of the domain can connect to the socket, because Landlock does not control a connect. So
+  the client proves that it is not one: its first frame carries a digest of the control Stand-in, which it reads from
+  the file and which the domain cannot read. The Stand-in itself never goes on the socket. Without the proof, the
+  Harness starts nothing.
 - **The domain can do what the container's uid can do, except reach jr2's secrets.** The rules give every right on every
   path, with one exception: `/run/jr2`. There the domain can list the names in each folder, and do nothing else, except
-  read the files in `/run/jr2/output` (below) and in `/run/jr2/user-context`, the image user's context
+  read the files in `/run/jr2/harness/output` (below) and in `/run/jr2/user-context`, the image user's context
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)), which the pod also mounts at `~/.pi/agent`.
   Landlock only narrows the Unix permissions, so a confined program can do everything that the uid can do without
   Landlock, except:
@@ -114,6 +118,18 @@ another, whatever it writes.
   network: the Fence limits it for the whole Sandbox (ADR-0084). A request reaches a held credential only through the
   Custodian ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
 
+- **Docker access keeps the boundary when it is rootless and does not promise it when it is rootful.** A Sandbox with
+  Docker access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) has a
+  daemon in a container of its own, which the domain reaches at `127.0.0.1:2375`. Each container that it starts for
+  Workspace code runs outside the domain, in the daemon's container, which holds no credential and shares no mount or
+  process namespace with the Harness. With rootless Docker access, root in such a container is a uid of the guest that
+  is not the Harness's, so the control Stand-in stays where no Workspace code runs, and the boundary holds. jr2 refuses
+  a Sandbox in which a container other than the daemon's (the Harness, a Sandbox Effector with its own image, a User
+  Container) has a uid of the daemon: its own, or one of its subordinate range. With rootful Docker access, such a
+  container can be root in the guest with each capability, which reaches the files and processes of each container of
+  the pod, the Harness's among them. There Workspace code can read the control Stand-in and act as each Agent of its
+  Sandbox, and `jr2 up` warns at each converge. It cannot act for an Agent of another Sandbox: the control token stays
+  in the Custodian, and each control Stand-in is good only in its own Sandbox.
 - **No Harness pod reaches a cloud metadata address.** Where the metadata service of a node answers pods, it gives the
   node's cloud credential, which no `workspace()` grants. Each Harness pod, the Instance Harness and each check pod
   included, reaches no address but the Custodian (ADR-0084), and the Custodian's dial guard refuses each link-local
@@ -204,18 +220,19 @@ another, whatever it writes.
   tries the variants of a name with `access`, and `write` and `edit` order their calls by the `realpath` of the file.
   These tell only whether a name is there and where a link points, which `stat` in the domain tells too, and they read
   no content. The file that holds the full output of a `bash` call is the Harness's own. pi's `bash` makes it in the
-  Harness process's `TMPDIR` and opens it by its path again to read it, so the Harness's `TMPDIR` is `/run/jr2/output`:
-  an emptyDir of the Harness container alone, where the domain reads a file and writes, makes, removes, moves and links
-  nothing. So no command can put a link or a FIFO in the place of that file. The model reads the file by the path in the
-  result, with `read` or `bash`. A Harness without that folder refuses to serve. Nothing of pi removes a file there, so
-  the Harness bounds the folder: when a `bash` call ends, it removes the oldest files until the folder holds at most 256
-  MiB. It keeps the newest file, and each file that a call in flight can still use (one changed after the oldest call in
-  flight started). So the folder holds at most 256 MiB, plus the newest file, plus the files of the calls in flight. A
-  model that reads a removed file gets the error of a missing file. The bound is not an emptyDir `sizeLimit`: the
-  kubelet evicts the pod when a disk-backed emptyDir passes its limit, which would lose the Workspace for one long
-  output. The domain keeps the `TMPDIR` that the container started with, so an image's own `TMPDIR` works as it works
-  outside jr2. The Harness process has its own `HOME`, `/run/jr2/home`, from its start (above), which does not exist and
-  which no process can make, because code in the Harness process reads files under `HOME`: node looks for modules in
+  Harness process's `TMPDIR` and opens it by its path again to read it, so the Harness's `TMPDIR` is
+  `/run/jr2/harness/output`: a folder of the Harness folder, an emptyDir of the Harness container alone, which the
+  Harness makes at its start, where the domain reads a file and writes, makes, removes, moves and links nothing. So no
+  command can put a link or a FIFO in the place of that file. The model reads the file by the path in the result, with
+  `read` or `bash`. A Harness without that folder refuses to serve. Nothing of pi removes a file there, so the Harness
+  bounds the folder: when a `bash` call ends, it removes the oldest files until the folder holds at most 256 MiB. It
+  keeps the newest file, and each file that a call in flight can still use (one changed after the oldest call in flight
+  started). So the folder holds at most 256 MiB, plus the newest file, plus the files of the calls in flight. A model
+  that reads a removed file gets the error of a missing file. The bound is not an emptyDir `sizeLimit`: the kubelet
+  evicts the pod when a disk-backed emptyDir passes its limit, which would lose the Workspace for one long output. The
+  domain keeps the `TMPDIR` that the container started with, so an image's own `TMPDIR` works as it works outside jr2.
+  The Harness process has its own `HOME`, `/run/jr2/home`, from its start (above), which does not exist and which no
+  process can make, because code in the Harness process reads files under `HOME`: node looks for modules in
   `~/.node_modules`, the AWS SDK reads `~/.aws/config`, which can name a `credential_process` to run, and Google's
   library reads `~/.config/gcloud`. The domain keeps the Workspace's `HOME`.
 - **One secret control Stand-in for each Sandbox.** Only the Harness process holds it, as a file under `/run/jr2`. It is
@@ -303,8 +320,10 @@ another, whatever it writes.
   `CAP_SETUID`, and under `no_new_privs` that likely also needs `allowPrivilegeEscalation: true`. It adds privilege to
   the container that runs code a model controls.
 - **A user namespace**, so that the Harness maps a second uid with no host privilege. Rejected: the default seccomp
-  profile (`RuntimeDefault`) blocks `unshare(CLONE_NEWUSER)` from a process with no privilege. It needs a custom seccomp
-  profile and a kernel that permits it, so it is not portable to a self-hosted cluster.
+  profile (`RuntimeDefault`) blocks `unshare(CLONE_NEWUSER)` from a process with no privilege. This holds in a Kata
+  guest too, because jr2's handler applies the pod's seccomp profile in the guest (ADR-0085); Kata's default handler
+  does not. It needs a custom seccomp profile and a kernel that permits it, so it is not portable to a self-hosted
+  cluster.
 - **No right to list `/` and the folders above `/run/jr2`.** Rejected. `ls /`, `ls /run`, `find /` and a glob such as
   `/*` then fail, which stops normal work. Landlock can only add rights, and a right on a folder holds on its whole
   tree, so a right to list `/` also lists `/run/jr2`. The names there are not secrets.
@@ -348,9 +367,10 @@ another, whatever it writes.
 
 ## Consequences
 
-- **No Workspace code can act as an Agent.** Planted code finds no control credential: not in its env, not in a file
-  that it can read, not through the Harness's `/proc`. It cannot deliver a pick for any Agent, its own included. Only
-  the Harness process delivers a pick, for the conversation whose model called the pick.
+- **No Workspace code can act as an Agent, except in a Sandbox with rootful Docker access** (above). Planted code finds
+  no control credential: not in its env, not in a file that it can read, not through the Harness's `/proc`. It cannot
+  deliver a pick for any Agent, its own included. Only the Harness process delivers a pick, for the conversation whose
+  model called the pick.
 - **What remains.**
   - An Agent can still try to persuade another Agent through what that Agent reads: a file, a commit message, the output
     of a test. It can also change those files, because the Agents of one Sandbox have free rein over the files
@@ -361,7 +381,8 @@ another, whatever it writes.
     ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)).
   - A confined child can spend only a held secret that its `workspace()` grants. Every Stand-in but the fetch Stand-in
     is secret, and the child's env holds only the granted ones (ADR-0059). So code in `/work` reaches a model key only
-    when the author grants that key.
+    when the author grants that key, or when the author gives its Workspace rootful Docker access, which lets that code
+    read each Stand-in of the Sandbox (ADR-0085).
   - Below Landlock ABI 6, a confined process can still send a signal to the Harness process, which has the same uid. So
     the Harness starts with no core file (`effector nocore`, a core limit of zero), and with Node's `--disable-sigusr1`.
     Without them, a dumping signal writes the Harness's memory, with its Stand-ins, to a file in its working folder, and

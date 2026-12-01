@@ -641,8 +641,8 @@ func TestHarnessRulesMainWritesConfinesFormat(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if code := HarnessRulesMain([]string{"--deny", "/run/jr2", "--read", "/run/jr2/output"}, &out, &errs); code != 0 ||
-		!strings.Contains(out.String(), "--ro\x00/run/jr2/output\x00") {
+	if code := HarnessRulesMain([]string{"--deny", "/run/jr2", "--read", "/run/jr2/harness/output"}, &out, &errs); code != 0 ||
+		!strings.Contains(out.String(), "--ro\x00/run/jr2/harness/output\x00") {
 		t.Fatalf("--read: exit %d: %q %s", code, out.String(), errs.String())
 	}
 	for _, bad := range [][]string{{"--deny", "run/jr2"}, {}, {"--rw", "/work"}, {"--deny"}, {"--deny", "/run/jr2", "--read"}} {

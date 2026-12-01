@@ -53,7 +53,7 @@ class FakeSandbox implements SandboxPort {
     this._present = v;
     this.tell();
   }
-  /** The operator's Lost verdict (ADR-0021): set it to simulate an eviction or a node loss — same
+  /** The Pod watch's Lost verdict (ADR-0021): set it to simulate an eviction or a node loss — same
    * CR, same name, same endpoint, and a pod that ended with the `work` volume on it. */
   get lost(): SandboxLoss | undefined {
     return this._lost;
@@ -69,7 +69,7 @@ class FakeSandbox implements SandboxPort {
 
   /**
    * Hold every `place()` until {@link schedule} — a Sandbox with no node (ADR-0064). While held,
-   * {@link waitFor} plays the operator's reason for the wait.
+   * {@link waitFor} plays the Pod watch's reason for the wait.
    */
   holdPlacing = false;
   private placing = new Set<{
@@ -77,7 +77,7 @@ class FakeSandbox implements SandboxPort {
     resolve: () => void;
     reject: (err: unknown) => void;
   }>();
-  /** Say why the held Sandboxes wait, as the operator does on its status. */
+  /** Say why the held Sandboxes wait, as the Pod watch does. */
   waitFor(wait: PlacingWait): void {
     for (const p of this.placing) p.onWait(wait);
   }
@@ -114,6 +114,10 @@ class FakeSandbox implements SandboxPort {
   composition: Array<{ user?: string; workGroup?: number }> = [];
   /** The `projectContext` each provision was asked for (ADR-0062), as the Machine states it. */
   projectContexts: Array<string | undefined> = [];
+  /** The Docker access each provision was asked for (ADR-0085), as the Machine states it. */
+  dockers: Array<string | undefined> = [];
+  /** The Docker daemon's share of the Size each provision was asked for (ADR-0085). */
+  dockerShares: unknown[] = [];
   /** The Repo Slots each provision resolved (ADR-0051), in declaration order. */
   repos: ProvisionedRepo[][] = [];
   /** The Size each provision was handed, as the Machine states it (ADR-0060). */
@@ -132,6 +136,8 @@ class FakeSandbox implements SandboxPort {
     this.images.push(req.image);
     this.composition.push({ user: req.user, workGroup: req.workGroup });
     this.projectContexts.push(req.projectContext);
+    this.dockers.push(req.docker);
+    this.dockerShares.push(req.dockerResources);
     this.repos.push(req.repos);
     this.routes.push(req.route);
     this.assemblies.push(req.assembly);
@@ -403,6 +409,49 @@ test("`projectContext` is a static option that reaches the provision as the Mach
   assert.deepEqual(sandbox.projectContexts, ["workspace", undefined]);
 });
 
+test("`docker` is a static option: rootless and rootful reach the provision with a share, none and absent ask for no daemon (ADR-0085)", async () => {
+  const sandbox = new FakeSandbox();
+  const host = new RunHost({ store: await mkStore(), sandbox });
+  const share = { limits: { memory: "1Gi" } };
+  host.register({ name: "dockered", machine: workspace(slotlessBody, { docker: "rootless" }), provide: () => ({}) });
+  host.register({ name: "rootful", machine: workspace(slotlessBody, { docker: "rootful" }), provide: () => ({}) });
+  host.register({
+    name: "shared",
+    machine: workspace(slotlessBody, { docker: { access: "rootful", resources: share } }),
+    provide: () => ({}),
+  });
+  host.register({ name: "none", machine: workspace(slotlessBody, { docker: "none" }), provide: () => ({}) });
+  host.register({ name: "plain", machine: workspace(slotlessBody, {}), provide: () => ({}) });
+  for (const name of ["dockered", "rootful", "shared", "none", "plain"]) {
+    const { runId } = await host.start(name);
+    await waitFor(() => host.gates(runId).length === 1);
+    await host.stop(runId);
+  }
+  assert.deepEqual(sandbox.dockers, ["rootless", "rootful", "rootful", undefined, undefined]);
+  assert.deepEqual(sandbox.dockerShares, [undefined, undefined, share, undefined, undefined]);
+});
+
+test("a `docker` that is not a value or { access, resources? } is refused when the Machine is built (ADR-0085)", () => {
+  for (const docker of ["yes", true, "", null, ["rootless"]] as never[]) {
+    assert.throws(
+      () => workspace(slotlessBody, { docker }),
+      /workspace\(\): `docker` is "none", "rootless", "rootful" or \{ access, resources\? \} \(got .*\) — .*\(ADR-0085\)/,
+    );
+  }
+  assert.throws(
+    () => workspace(slotlessBody, { docker: { access: "none" } as never }),
+    /workspace\(\): docker\.access is "rootless" or "rootful" in the object form \(got "none"\)/,
+  );
+  assert.throws(
+    () => workspace(slotlessBody, { docker: { access: "rootless", memory: "1Gi" } as never }),
+    /workspace\(\): docker\.memory is not accepted/,
+  );
+  assert.throws(
+    () => workspace(slotlessBody, { docker: { access: "rootless", resources: { requests: {} } } as never }),
+    /workspace\(\) docker\.resources\.requests is not accepted/,
+  );
+});
+
 test("a `projectContext` that is not worktree or workspace is refused when the Machine is built", () => {
   for (const projectContext of ["user", "", 1, null] as never[]) {
     assert.throws(
@@ -669,7 +718,7 @@ test("pod composition: `user` and `workGroup` are static options too", async () 
   assert.deepEqual(sandbox.composition, [{ user: "ghcr.io/acme/sshd:1", workGroup: 4000 }]);
 });
 
-test("a terminal fault after placing leaves the pod inspectable, and its lease stops (idle GC reaps it)", async () => {
+test("a terminal fault after placing leaves the pod inspectable, and its lease stops (it ends at its shutdown time)", async () => {
   const sandbox = new FakeSandbox();
   sandbox.attach = async () => {
     throw new Error("attach exploded");
@@ -683,7 +732,7 @@ test("a terminal fault after placing leaves the pod inspectable, and its lease s
   assert.equal((await host.read(runId))?.status, "error");
   // Placed, then faulted: no destroy (the pod stays inspectable — ADR-0012, ADR-0064). Nothing
   // releases anything: the lease is one of the run's actors, so it stopped with them, and the
-  // operator's idle GC reaps the CR one idle timeout after its last renewal.
+  // agent-sandbox deletes the CR at the shutdown time that its last renewal set.
   assert.ok(sandbox.calls.some((c) => c.startsWith("place:")));
   assert.ok(!sandbox.calls.some((c) => c.startsWith("destroy:")));
   const settled = renews(sandbox);
@@ -773,8 +822,8 @@ test("live Lost: same CR, its one pod ended → workspace.lost carrying the pod'
   await waitFor(() => host.gates(runId).length === 1);
 
   // Eviction or node loss: the CR is present and the endpoint still resolves — but the pod that
-  // held `work` ended, and the operator never gives the Sandbox another (ADR-0021). Presence alone
-  // cannot see this; the operator's Lost verdict can.
+  // held `work` ended, and the Sandbox never gets another (ADR-0021). Presence alone
+  // cannot see this; the Pod watch's Lost verdict can.
   sandbox.lost = { reason: "Evicted", message: "The node was low on resource: memory." };
 
   await waitFor(() => host.status(runId) === undefined);
@@ -1420,7 +1469,7 @@ test("placing: the wait has no deadline, its reason rides RunStatus.waiting, and
   assert.equal("waiting" in open, false);
   assert.doesNotMatch(JSON.stringify(open), /Insufficient|quota/);
 
-  // The lease renews while it waits (ADR-0064): the idle GC must never take it for abandoned.
+  // The lease renews while it waits (ADR-0064): its shutdown time must never pass while it waits.
   const before = renews(sandbox);
   await waitFor(() => renews(sandbox) > before);
 
@@ -1651,7 +1700,7 @@ test("cancel finds a restored run's Sandboxes from its own snapshot, before any 
   assert.deepEqual(destroyed(sandbox), [placed], "the same CR the wrapper placed");
 });
 
-test("cancel with keep destroys nothing: the Sandboxes age out at the idle timeout (ADR-0025)", async () => {
+test("cancel with keep destroys nothing: the Sandboxes end at their shutdown time (ADR-0025)", async () => {
   const sandbox = new FakeSandbox();
   const host = new RunHost({ store: await mkStore(), sandbox });
   host.register(twoDef());
@@ -1959,7 +2008,7 @@ test("a place request's path is the wrapper's actor path: the wsId at the root, 
   assert.deepEqual(sandbox.paths.slice(1), ["F-1", "outer/F-1"]);
 });
 
-test("cancel shrugs off a delete that fails: the run is cancelled, the idle GC has the CR", async () => {
+test("cancel shrugs off a delete that fails: the run is cancelled, the CR ends at its shutdown time", async () => {
   const sandbox = new FakeSandbox();
   sandbox.destroy = async (name) => {
     sandbox.calls.push(`destroy:${name}`);
@@ -2324,7 +2373,7 @@ test("placing: a Sandbox Lost before its node faults the run by name, and is del
   assert.deepEqual(lifecycle(sandbox), ["place", "destroy"]);
 });
 
-test("attaching: a Sandbox Lost under the attach faults the run at once, naming the operator's reason", async () => {
+test("attaching: a Sandbox Lost under the attach faults the run at once, naming the Pod watch's reason", async () => {
   const sandbox = new FakeSandbox();
   let attaching!: () => void;
   const entered = new Promise<void>((r) => (attaching = r));

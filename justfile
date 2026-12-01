@@ -2,7 +2,7 @@
 set shell := ["bash", "-uc"]
 
 cluster := "jr2"
-# The @dist tier's own kind cluster: a stock one, which no recipe prepares (see `e2e-dist-up`).
+# The @dist tier's own kind cluster: made from the install page's kind config file, as a user makes it (see `e2e-dist-up`).
 dist_cluster := "jr2-dist"
 
 # install JS deps
@@ -42,7 +42,7 @@ kind-down:
 # --- the Fence on kind (ADR-0084; requires docker + kind) ---
 #
 # A kind cluster with three nodes, so that a test can put two Sandboxes of one Instance on two nodes.
-# It is a stock cluster: the Fence's prerequisites (jr2's admission policies, Multus, and the DaemonSet
+# It holds none of the Fence's prerequisites: they (jr2's admission policies, Multus, and the DaemonSet
 # jr2-fence-node that puts the CNI plugins bridge, static and tuning on each node and loads the rule table) are not this
 # recipe's, because `jr2 up` installs each one that the cluster lacks (packages/cli/src/fence-install.ts). The command names the cluster's own kubeconfig file, never the
 # shell's current context.
@@ -97,11 +97,33 @@ custodian-test:
 # (or a `kitRegistry` mirror). Pre-loading a `:local` tag here would be exactly the
 # invisible-stale-image bug that deletes. Nothing is added to the cluster either: the first `jr2 up`
 # of the tier installs the Fence's prerequisites, jr2's admission policies, Multus and the DaemonSet
-# jr2-fence-node (the CNI plugins and the rule table), as it does on any cluster (ADR-0084), and a later one finds them. An existing cluster of this name is kept. Nothing is instance-bound to the cluster (ADR-0019): each @kind
+# jr2-fence-node (the CNI plugins and the rule table), as it does on any cluster (ADR-0084), and Kata with jr2's
+# handler where the node has KVM (ADR-0085), and a later one finds them. deploy/kind.yaml holds the two node settings
+# that Kata needs on a kind node. An existing cluster of this name is kept. Nothing is instance-bound to the cluster (ADR-0019): each @kind
 # scenario `jr2 up`s into a fresh namespace, operator included.
 e2e-kind-up:
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind.yaml --name {{ cluster }}
     @echo "now: \`just e2e-kind\`"
+
+# A kind cluster whose node has no KVM (deploy/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: `jr2 up`
+# installs no Kata there, and each Sandbox shares the node's kernel. Its own name and kubeconfig file, so it can stand
+# beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
+# mounted read-only: never a device of the host (deploy/kind-nokvm.yaml says why).
+e2e-kind-nokvm-up:
+    mkdir -p features/.tmp tmp
+    test -f tmp/jr2-nokvm-kvm || touch tmp/jr2-nokvm-kvm
+    kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config deploy/kind-nokvm.yaml --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+
+# run the kind e2e tier on the no-KVM cluster (needs `just e2e-kind-nokvm-up`): each Sandbox shares the node's kernel,
+# and the last line names the case.
+e2e-kind-nokvm parallel="":
+    kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-jr2-nokvm pnpm --filter @jr2/e2e test:e2e:kind-nokvm {{ if parallel != "" { "--parallel " + parallel } else { "" } }}; rc=$?; just _isolation jr2-nokvm; exit $rc
+
+# delete the no-KVM kind cluster
+e2e-kind-nokvm-down:
+    kind delete cluster --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
 
 # run the kind e2e tier (needs `just e2e-kind-up`). The tier addresses the kind cluster by its own
 # exported kubeconfig, never the shell's current context: `jr2 up` converges whatever `kubectl`
@@ -120,17 +142,50 @@ e2e-kind-up:
 # at once ask a node for 5.8 cpu. A 4-vCPU hosted runner allocates 4, of which the system pods ask
 # 1,050m with Multus (100m and 300Mi on each node; measured on jr2-control-plane), and the pod of
 # jr2-fence-node asks 10m (v0.4.0's run:
-# every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). Two at once ask 2.9, which
-# fits and leaves about 50m; the release job passes 2. Measured on a kind node capped at 4 allocatable cpu: 4 workers fail 34
-# of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered for a runner.
+# every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the
+# node's kernel, two at once ask 2.9, which fits and leaves about 50m. Measured on a kind node capped at 4 allocatable
+# cpu: 4 workers fail 34 of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered
+# for a runner. On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks
+# 1.7 cpu and two at once ask 3.4: with the system pods' 1,060m, more than the 4 cpu of a 4-vCPU runner. So the release
+# job, which runs each Sandbox on Kata, passes 1: one scenario asks 1.7 cpu, or 2.45 with two Sandboxes at once, and
+# fits beside the system pods.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
-# own `--shard`. The release job runs the tier as four shards on four runners, each with its own
-# cluster, because two workers on one runner took 37 minutes (v0.5.0). The n shards together run
-# every scenario once.
+# own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own
+# cluster and one worker, because two workers on one runner took 37 minutes (v0.5.0) and Kata leaves room for only
+# one worker on a runner. The n shards together run every scenario once.
+#
+# The tier converges two Instances: the kind instance, and the `@docker` scenarios' Instance with Docker access
+# (features/docker-instance). Each converge sweeps the node's images that no live root names, so two Instances that
+# converge at once take each other's images between a `kind load` and the image map (ADR-0039). So the `@docker`
+# scenarios run in a second run (the `kind-docker` profile) after the first ends, and the recipe fails when either run
+# fails. A shard of that run with no scenario makes cucumber's parallel coordinator wait forever (see
+# `e2e-kind-warm`), so the second run is not sharded: the first shard runs all of it, and the n shards together still
+# run every scenario once.
 e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; exit $rc
+
+# Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
+# KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata. With
+# `require=kata` it also fails in the node's-kernel case.
+_isolation name require="":
+    #!/usr/bin/env bash
+    kc={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ name }}
+    nodes=$(command kubectl --kubeconfig "$kc" get nodes -l katacontainers.io/kata-runtime=true -o name 2>/dev/null | sed 's|node/||' | tr '\n' ' ')
+    if command kubectl --kubeconfig "$kc" get runtimeclass kata-jr2 >/dev/null 2>&1 && [ -n "$nodes" ]; then
+      echo "isolation of this run: a kernel of its own where a Sandbox node has jr2's Kata ($nodes)"
+    else
+      echo "isolation of this run: the node's kernel (no Sandbox node has jr2's Kata)"
+      if [ "{{ require }}" = kata ]; then
+        echo "this run must run each Sandbox on Kata, and no Sandbox node of {{ name }} has jr2's Kata (ADR-0085): read the first converge's output" >&2
+        exit 1
+      fi
+    fi
+
+# fail unless the tier's cluster runs each Sandbox on jr2's Kata (the release job runs it after its warm converge)
+e2e-kind-require-kata:
+    just _isolation {{ cluster }} kata
 
 # A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
@@ -149,13 +204,36 @@ e2e-kind parallel="" shard="":
 # line that names no scenario selects nothing. `--parallel 0` runs it in-process — cucumber's
 # parallel coordinator given zero scenarios starts no worker and waits forever, which is how the
 # v0.3.0 release job sat in this step until its timeout.
-e2e-kind-warm:
+#
+# `instance=docker` warms the Instance with Docker access (features/docker-instance) the same way, with
+# a scenario of the `kind-docker` profile: its converge builds the daemon's Kit image `jr2-dockerd` and
+# the tier's Sandbox Image with the docker CLI, which no converge of the kind instance builds. The
+# release job runs it in the shard that runs the `@docker` scenarios (the first), before the tier, so
+# that the first `@docker` scenario does not build both inside its bound. A converge of the kind
+# instance later sweeps those images from the node AND from the host's docker, because no live
+# Instance names them then (one keep set for both, ADR-0039), so the first `@docker` converge builds
+# them again from BuildKit's cache, which no sweep touches, and loads them. The warm still saves the
+# pulls of their base images and the cold build.
+e2e-kind-warm instance="kind":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js --profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e exec cucumber-js {{ if instance == "docker" { "--profile kind-docker --parallel 0 --name '^a container writes into the Worktree as the daemon.s uid, the Agent changes the file, and a published port answers$'" } else { "--profile kind --parallel 0 --name '^the body works in a real worktree, and its Sandbox is reaped when it finishes$'" } }}
 
 # render the operator install manifest shipped inside the npm package (ADR-0019; check in the result)
 operator-manifest:
     kubectl kustomize operator/config/default > packages/cli/manifests/operator.yaml
+
+# render the kata-deploy manifest shipped inside the npm package (ADR-0085; needs helm, docker buildx, and python3
+# with PyYAML; check in the result). The chart is the public kata-deploy 4.3.1 release; deploy/kata/render.py splits
+# the render by Helm hook, pins each image to its digest and adds jr2's annotation. An image that the shipped manifest
+# pins keeps its digest; `just kata-manifest refresh=1` reads each digest from its registry again.
+kata-manifest refresh="":
+    helm template kata-deploy oci://ghcr.io/kata-containers/kata-deploy-charts/kata-deploy --version 4.3.1 -n kube-system -f deploy/kata/values.yaml | python3 -I deploy/kata/render.py deploy/kata/values.yaml packages/cli/manifests/kata/kata-deploy.json {{ if refresh == "" { "" } else { "--refresh" } }} > packages/cli/manifests/kata/kata-deploy.json.new
+    mv packages/cli/manifests/kata/kata-deploy.json.new packages/cli/manifests/kata/kata-deploy.json
+
+# render the agent-sandbox manifest shipped inside the npm package from the core manifest of its pinned release (ADR-0001, ADR-0019; check in the result)
+agent-sandbox-manifest version="v1.0.12":
+    curl -fsSL https://github.com/kubernetes-sigs/agent-sandbox/releases/download/{{ version }}/sandbox.yaml | python3 -I deploy/agent-sandbox/render.py {{ version }} > packages/cli/manifests/agent-sandbox/agent-sandbox.json.new
+    mv packages/cli/manifests/agent-sandbox/agent-sandbox.json.new packages/cli/manifests/agent-sandbox/agent-sandbox.json
 
 # write the Orchestrator's MODEL_KEYS from pi-ai's data at the pin (ADR-0059; run at each pi bump, check in the result)
 model-keys:
@@ -184,7 +262,7 @@ kit-push registry platforms="linux/amd64,linux/arm64":
 
 # --- operator (requires kubebuilder; see operator/README.md) ---
 
-# install the Sandbox CRD into the current kube context
+# install the Repo CRD into the current kube context
 operator-install:
     cd operator && make install
 
@@ -208,10 +286,6 @@ effector-test:
 effector-lint:
     cd effector && make lint
 
-# apply the sample Sandbox CR
-sandbox-sample:
-    kubectl apply -f operator/config/samples/core_v1alpha1_sandbox.yaml
-
 # --- the manual release loop (ADR-0043/0044; requires docker + kind, and network every run) ---
 #
 # EVERY run, not just the first: the npm registry's storage is wiped on each `up` — that wipe is what
@@ -229,6 +303,10 @@ sandbox-sample:
 # mode by walking up from its own real path, so a global prefix under the kit root would run the
 # very mode this loop exists to skip (ADR-0043; scripts/dist-publish.sh refuses it outright).
 dist_dir := env_var_or_default("TMPDIR", "/tmp") / "jr2-dist"
+
+# the kind cluster for `dist-up` and for the walk of the output blocks: the install page's kind config file and the registry patch; it refuses when the cluster exists
+dist-kind-up: (_install-page-kind-config "features/.tmp/kind-" + cluster + "-installed.yaml")
+    kind create cluster --config features/.tmp/kind-{{ cluster }}-installed.yaml --name {{ cluster }}
 
 # publish the kit locally, push its images at the published tags, install the CLI globally
 dist-up:
@@ -321,20 +399,36 @@ dist-down:
 # default to the same two: the tier refuses to start while a manual loop holds them
 # (`just dist-down`).
 #
-# The cluster is the tier's own, `jr2-dist`: a STOCK one-node kind cluster, as a user makes it with
-# `kind create cluster`, with no prerequisite of the Fence. So the tier's first `jr2 up` is the one
-# that installs them (ADR-0084), as on a user's computer, and no recipe of this repo hides a step
-# the user would miss. deploy/kind.yaml tells containerd that per-registry config exists (ADR-0044),
-# which is what lets the fixture point the node at its own registry; a cluster created before the
-# containerd patch is refused by name at bring-up, not diagnosed later as a pull failure. The
-# cluster is made fresh, so `e2e-dist-up` deletes one that a run left; `e2e-dist-down` deletes it.
+# The cluster is the tier's own, `jr2-dist`: a one-node kind cluster made from the kind config file
+# that the install page gives (docs/site/examples/get-started/install/kind-jr2.yaml), as a user makes
+# it, with no prerequisite of the Fence and no Kata. So the tier's first `jr2 up` is the one that
+# installs the Fence's prerequisites (ADR-0084), as on a user's computer, and no recipe of this repo
+# hides a step the user would miss. The recipe adds one patch to that file, and only for the stand-in
+# registry: it tells containerd that per-registry config exists (ADR-0044), which is what lets the
+# fixture point the node at its own registry; a cluster created without it is refused by name at
+# bring-up, not diagnosed later as a pull failure. The cluster is made fresh, so `e2e-dist-up`
+# deletes one that a run left; `e2e-dist-down` deletes it.
 
-# a fresh stock kind cluster for the @dist tier, with no image and no prerequisite of the Fence in it
-e2e-dist-up:
-    mkdir -p features/.tmp
+# write the install page's kind config file to `out`, with the one patch that the stand-in Kit image registry needs
+_install-page-kind-config out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "$(dirname '{{ out }}')"
+    config=docs/site/examples/get-started/install/kind-jr2.yaml
+    # The patch is one more item of the file's last key; a file whose last key is another one is refused, not mended.
+    if [ "$(grep -E '^[A-Za-z]' "$config" | tail -1)" != "containerdConfigPatches:" ]; then
+      echo "$config no longer ends with containerdConfigPatches: change _install-page-kind-config to add the registry patch there" >&2
+      exit 1
+    fi
+    { cat "$config"; printf '%s\n' '  - |-' '    [plugins."io.containerd.grpc.v1.cri".registry]' '      config_path = "/etc/containerd/certs.d"'; } > '{{ out }}'
+
+# a fresh kind cluster for the @dist tier from the install page's kind config file, with no image and no prerequisite of the Fence in it
+e2e-dist-up: (_install-page-kind-config "features/.tmp/kind-" + dist_cluster + ".yaml")
+    #!/usr/bin/env bash
+    set -euo pipefail
     kind delete cluster --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
-    kind create cluster --config deploy/kind.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
-    @echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"
+    kind create cluster --config features/.tmp/kind-{{ dist_cluster }}.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
+    echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"
 
 # run the @dist e2e tier (needs `just e2e-dist-up`, and network on every run — the storage is wiped)
 e2e-dist:
@@ -363,7 +457,7 @@ e2e-dist-down:
 # when it is above 1; its `parallel` is how many trials each claim keeps in flight. So `workers` ×
 # `parallel` runs are in flight, and the product must stay within what the endpoint serves (the
 # home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB a scenario,
-# plus 0.5 CPU and 1 GiB a Sandbox trial in flight; a 16 CPU, 45 GB host that three kind clusters
+# plus 0.75 CPU and 1.6 GiB a Sandbox trial in flight: its Size and, on Kata, its VM's overhead; a 16 CPU, 45 GB host that three kind clusters
 # share). Like `e2e-kind`'s `parallel`, it is a property of the endpoint and the host, so it lives
 # in the profile, not in `cucumber.json`.
 #
@@ -426,7 +520,7 @@ _e2e-model cucumber_profile:
 # never rewritten at publish time. The recipe bumps, runs the unit gate, commits `release: <ver>`
 # and tags `v<ver>`; the human pushes `main` and the tag, and .github/workflows/release.yml does
 # the rest in order — check the tag against the manifests and every refusal of the publish, every
-# tier (each heavy tier on its own runner kind cluster, @kind as four shards), Kit images to their
+# tier (each heavy tier on its own runner kind cluster with each Sandbox on Kata, @kind as eight shards), Kit images to their
 # home, THEN the packages STAGED on npm — a 2FA approval per package makes them
 # live. `just publish` is the same irreversible half run by hand from the pushed tag, for a 0.x
 # release that cannot wait on the job: a 2FA prompt per package instead of an approval, and the

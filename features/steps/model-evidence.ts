@@ -13,7 +13,8 @@
 // fails the trial.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { spawn, type ChildProcess } from "node:child_process";
+import { SANDBOX_KIND } from "../lib/sandbox-cr.ts";
+import { PodRelay } from "./pod-relay.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -129,7 +130,9 @@ export class TrialEvidence {
   readonly dir: string | undefined;
   private stopped = false;
   private readonly abort = new AbortController();
-  private forward: PortForward | undefined;
+  /** The relay to the trial's Harness port, held open for the trial so a long-poll and the view reads
+   * share its local address: each connection is a `kubectl exec` of jr2's relay (ADR-0085). */
+  private forward: PodRelay | undefined;
   private headers: Promise<Record<string, string>> | undefined;
   private readonly settled = new Map<string, SettlementSeen[]>();
   private readonly streams = new Map<string, Promise<void>>();
@@ -273,7 +276,7 @@ export class TrialEvidence {
       try {
         const names = await this.ctx.probes.kubectl([
           "get",
-          "sandbox",
+          SANDBOX_KIND,
           "-l",
           `jr2.dev/run=${this.runId}`,
           "-o",
@@ -427,7 +430,7 @@ export class TrialEvidence {
         }
         await res.body?.cancel(); // 404: the conversation is not seated yet
       } catch {
-        // A port-forward or a read that failed: made again below while the pod lives.
+        // A relay or a read that failed: made again below while the pod lives.
       }
       if (this.stopped) return;
       if (
@@ -440,11 +443,11 @@ export class TrialEvidence {
     }
   }
 
-  /** One read of the trial's Harness over its port-forward, with the placement's bearer. */
+  /** One read of the trial's Harness over its relay, with the placement's bearer. */
   private async get(path: string, ms = 10_000): Promise<Response> {
     const pod = this.pod;
     if (pod === undefined) throw new Error("no pod to read");
-    this.forward ??= new PortForward(this.ctx.probes.namespace, pod);
+    this.forward ??= new PodRelay(this.ctx.probes.namespace, pod);
     if (this.headers === undefined) {
       const asked = this.ctx.probes.auth(this.ctx.sandbox ? pod : INSTANCE_PLACEMENT);
       asked.catch(() => {
@@ -534,65 +537,3 @@ export class TrialEvidence {
 }
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err)).trim();
-
-/**
- * One `kubectl port-forward` to a pod's Harness port, held open for the trial so a long-poll and
- * the view reads share it; made again when it ended (a pod made again, a dropped forward).
- */
-class PortForward {
-  private child: ChildProcess | undefined;
-  private local: Promise<string> | undefined;
-  private closed = false;
-  private readonly namespace: string;
-  private readonly pod: string;
-
-  constructor(namespace: string, pod: string) {
-    this.namespace = namespace;
-    this.pod = pod;
-  }
-
-  port(): Promise<string> {
-    if (this.closed) return Promise.reject(new Error("the port-forward is closed"));
-    if (this.local) return this.local;
-    const pod = this.pod;
-    const child = spawn("kubectl", ["--namespace", this.namespace, "port-forward", `pod/${pod}`, ":8080"], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    this.child = child;
-    const local = new Promise<string>((resolve, reject) => {
-      let out = "";
-      const timer = setTimeout(() => {
-        reject(new Error(`port-forward pod/${pod} did not start`));
-        child.kill();
-      }, 10_000);
-      child.stdout?.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /Forwarding from 127\.0\.0\.1:(\d+)/.exec(out);
-        if (m) {
-          clearTimeout(timer);
-          resolve(m[1]!);
-        }
-      });
-      child.on("error", (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`port-forward pod/${pod} exited (${code})`));
-        if (this.child === child) {
-          this.child = undefined;
-          this.local = undefined;
-        }
-      });
-    });
-    local.catch(() => {});
-    this.local = local;
-    return local;
-  }
-
-  close(): void {
-    this.closed = true;
-    this.child?.kill();
-  }
-}

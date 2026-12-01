@@ -48,9 +48,8 @@ built.
   placement (`sandbox.nodeSelector`, `sandbox.tolerations`,
   [ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)), so a Custodian pod is on
   its node. No Service routes to it: the StatefulSet keeps its headless governing Service, and the Orchestrator reads
-  the pod's node from that Service's EndpointSlices, which list the pod also while it drains, and reads no Pod
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). For this pod it holds what the `"none"` Agents it hosts
-  name — the keys their providers read, and the secrets of the remote MCP servers they name
+  the pod's node from that Service's EndpointSlices, which list the pod also while it drains. For this pod it holds what
+  the `"none"` Agents it hosts name — the keys their providers read, and the secrets of the remote MCP servers they name
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)) — and
   none of the held secrets a `workspace()` lists: a `"none"` Agent cannot execute code, so it had no way to use the
   rest. A `"none"` Agent names no stdio MCP server, because the Instance Harness has no Landlock domain to start one in.
@@ -133,9 +132,10 @@ change is a volume the actor reloads on a cold boot. These decisions take that s
   whose route left the Agent's state, was answered as a notice to this Turn, and a restart at Rest in this Turn is still
   the fault. A route that leaves the Agent's state ends the Turn while it waits, as any route does.
 - **Both placements persist, to different volumes.** The Instance Harness to a PersistentVolumeClaim of its own; a
-  Sandbox's Harness to an emptyDir mounted into the Harness container alone (the User Container must not read it), so a
-  Harness container that restarts inside a living pod keeps its conversations. A pod that is gone takes the emptyDir
-  with it — that Workspace is `Lost` (ADR-0021), and no conversation persistence should say otherwise.
+  Sandbox's Harness to a folder of its Harness folder, an emptyDir mounted into the Harness container alone (the User
+  Container must not read it), so a Harness container that restarts inside a living pod keeps its conversations. A pod
+  that is gone takes the emptyDir with it — that Workspace is `Lost` (ADR-0021), and no conversation persistence should
+  say otherwise.
 - **The Instance Harness is a StatefulSet of one, with a per-ordinal volume.** The value is the stable volume; the
   stable name is what N > 1 would pin a conversation to (the admission ledger already records its endpoint). N is a kit
   value, 1 until a measured need; never an HPA, which would kill conversations on a scale-down and land a continuation

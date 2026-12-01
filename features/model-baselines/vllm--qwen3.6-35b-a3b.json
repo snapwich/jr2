@@ -23,6 +23,10 @@
     "passed": 10,
     "trials": 10
   },
+  "kernel-noticed/off": {
+    "passed": 10,
+    "trials": 10
+  },
   "mode-follow/off": {
     "passed": 10,
     "trials": 10

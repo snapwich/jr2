@@ -16,11 +16,11 @@ import (
 )
 
 // AskedAnnotationPrefix is the prefix of the ask (ADR-0053): one annotation
-// per Repo key, its value an RFC3339 instant, written on the Sandbox by the
-// Orchestrator when something inside the pod asks for a fetch. The operator
-// copies every one of them onto the pod, because the cache agent reads demand
-// off pods alone; the agent then takes the later of the pod's creation and
-// its ask for a key as what that node was asked for.
+// per Repo key, its value an RFC3339 instant, written by the Orchestrator in
+// the pod template of the Sandbox when something inside the pod asks for a
+// fetch. agent-sandbox copies the template's annotations onto the live pod,
+// where the cache agent reads demand; the agent then takes the later of the
+// pod's creation and its ask for a key as what that node was asked for.
 //
 // It is a mark, not a queue: however many fetches are in flight before one
 // lands, the remote is fetched once, and a fetch that started before the ask
@@ -56,9 +56,9 @@ func AskedAt(t time.Time) time.Time {
 }
 
 // LFSAnnotationPrefix is the prefix of the LFS ask (ADR-0053): one annotation
-// per Repo key, written on the Sandbox by the Orchestrator when something in
-// the pod asks the node's cache for Git LFS objects by oid. The operator copies
-// it onto the pod, as it copies the asked- ones, and the cache agent reads it
+// per Repo key, written by the Orchestrator in the pod template of the Sandbox
+// when something in the pod asks the node's cache for Git LFS objects by oid.
+// It reaches the live pod as the asked- ones do, and the cache agent reads it
 // there. An LFS ask causes no git fetch.
 //
 // A Repo key has at most 49 characters, so the name part of the annotation
@@ -85,7 +85,7 @@ type LFSObject struct {
 }
 
 // LFSAsk is the parsed value of a `jr2.dev/lfs-<key>` annotation (ADR-0053).
-// The operator and the cache agent use the same parser.
+// The cache agent parses it here.
 // +kubebuilder:object:generate=false
 type LFSAsk struct {
 	// At is the instant of the ask. The Orchestrator makes it strictly

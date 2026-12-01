@@ -4,10 +4,11 @@
 // cache agent is the only thing that fetches (ADR-0051). So a `git fetch` in a pod is a program on
 // the runtime volume (`jr2-upload-pack`, operator/cmd) asking the Custodian on localhost, the Custodian
 // asking the Orchestrator with the Sandbox token it already holds, and this port marking the
-// Sandbox CR: one annotation per Repo key, timestamp value. The operator copies the mark onto the
-// pod, the agent reads its demand off pods alone, and the landing comes back on the Sandbox's
-// status — one standing entry per key, computed against the later of the CR's creation and the
-// ask. This port writes the mark and waits for that entry. That is the whole route home.
+// Sandbox's pod template: one annotation per Repo key, timestamp value. agent-sandbox copies the mark
+// onto the live pod, the agent reads its demand off pods alone, and the landing comes back on the
+// Repo's status for the pod's node, which the one watch turns into one standing entry per key,
+// computed against the later of the CR's creation and the ask. This port writes the mark and waits
+// for that entry. That is the whole route home.
 //
 // The mark is a COALESCER, which is what makes the timestamps load-bearing: however many fetches
 // are in flight before one lands, the remote is fetched once, and a fetch that STARTED before the
@@ -42,15 +43,21 @@
 // cannot get, never because this process was busy. For the same reason, a mark that the API server
 // refuses for a time (a 5xx, a 429, a dropped connection) is sent again inside the asks' budget.
 //
-// The mark is a merge patch through the Orchestrator's own client, and the wait is the one
-// Sandbox watch (ADR-0063): the watch event that carries the landing answers the ask. Both are
+// The mark is a merge patch of the CR's template through the Orchestrator's own client, and the
+// wait is the one Sandbox watch (ADR-0063): the Repo event that carries the landing answers the ask. Both are
 // injectable, so the mapping is unit-testable against a fake API server; the kind e2e tier
 // exercises the real thing.
 
 import { KubeError, SANDBOXES, kubeClient, type KubeClient } from "./kube-client.ts";
 import { askedAnnotation, baseAnnotation, lfsAnnotation } from "./names.ts";
 import { repoKeyOfIdentity } from "./repo-identity.ts";
-import { watchSandboxes, type SandboxObject, type SandboxRepoStatus, type SandboxWatch } from "./sandbox-watch.ts";
+import {
+  watchSandboxes,
+  type AgentSandbox,
+  type SandboxObject,
+  type SandboxRepoStatus,
+  type SandboxWatch,
+} from "./sandbox-watch.ts";
 
 /** What one ask settles as. `fetched` is the landing's timestamp; `stale` is git's own words (or
  * this port's, when the budget ran out) beside the time the cache's objects are as of — `null`
@@ -103,8 +110,8 @@ export function parseLfsAsk(value: unknown): LfsAsk | string {
 
 /**
  * Why a base cannot go in a mark, or undefined when it can: at most 255 BYTES of UTF-8, as the
- * operator's parser counts them (`len` in Go), with no NUL, no newline and no leading `-`, because
- * the cache agent gives it to git. A mark that the operator cannot parse would never land.
+ * cache agent's parser counts them (`len` in Go), with no NUL, no newline and no leading `-`, because
+ * the cache agent gives it to git. A mark that the cache agent cannot parse would never land.
  */
 export function lfsBaseFault(base: string): string | undefined {
   if (Buffer.byteLength(base, "utf8") > 255) return "is longer than 255 bytes";
@@ -152,8 +159,8 @@ const LFS_MARK_GAP_MS = 1_000;
  * up to {@link MARK_RETRY_MAX_MS}; the asks' own budget ends the tries. */
 const MARK_RETRY_MS = 500;
 const MARK_RETRY_MAX_MS = 8_000;
-/** Watch slack on top of it: the agent's verdict has to reach the Repo CR, the operator has to
- * compute the Sandbox entry from it, and the watch has to carry it here. It is the agent's
+/** Watch slack on top of it: the agent's verdict has to reach the Repo CR, and the watch has to
+ * carry it here. It is the agent's
  * budget plus the round trip, not a second policy: this process owns no timeout of its own (ADR-0053). */
 const WATCH_SLACK_MS = 15_000;
 
@@ -177,8 +184,22 @@ export type KubeRepoFetchesOptions = {
   maxLfsLines?: number;
   /** The shortest time between two marks of one LFS line. Default {@link LFS_MARK_GAP_MS}. */
   lfsMarkGapMs?: number;
+  /** The clock and the timer of that gap. Default: the process clock and `setTimeout`. */
+  lfsGapTimer?: GapTimer;
   /** The first wait before a refused mark is sent again. Default {@link MARK_RETRY_MS}. */
   markRetryMs?: number;
+};
+
+/** The clock and the timer of the gap between two marks of one LFS line: `now` in ms on a clock that
+ * only goes forward, and `after` calls `fn` once `ms` have passed, unless it is cancelled first. */
+export type GapTimer = { now(): number; after(ms: number, fn: () => void): { cancel(): void } };
+
+const PROCESS_GAP_TIMER: GapTimer = {
+  now: () => performance.now(),
+  after: (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    return { cancel: () => clearTimeout(timer) };
+  },
 };
 
 const TOO_MANY = "the orchestrator is holding too many fetches at once";
@@ -220,7 +241,7 @@ type LfsLine = {
   /** When the latest mark went out, on the process clock, for the gap between marks. */
   sentAt: number;
   /** The next mark, while it waits for the gap. */
-  due?: ReturnType<typeof setTimeout>;
+  due?: { cancel(): void };
   askers: Set<LfsAsker>;
   unsubscribe: () => void;
 };
@@ -232,6 +253,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   const maxInFlight = opts.maxInFlight ?? MAX_IN_FLIGHT;
   const maxLfsLines = opts.maxLfsLines ?? MAX_LFS_LINES;
   const lfsMarkGapMs = opts.lfsMarkGapMs ?? LFS_MARK_GAP_MS;
+  const gapTimer = opts.lfsGapTimer ?? PROCESS_GAP_TIMER;
   const markRetryMs = opts.markRetryMs ?? MARK_RETRY_MS;
   let client: KubeClient | undefined = opts.client;
   const kube = () => (client ??= kubeClient());
@@ -247,7 +269,9 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   /** The Sandbox as the watch holds it; the API server itself for one the watch has not seen (or
    * before its first list has landed). */
   const get = async (sandbox: string): Promise<SandboxObject | undefined> => {
-    return sandboxes().get(sandbox) ?? (await kube().get<SandboxObject>(SANDBOXES, opts.namespace, sandbox));
+    if (sandboxes().get(sandbox)) return sandboxes().get(sandbox);
+    const cr = await kube().get<AgentSandbox>(SANDBOXES, opts.namespace, sandbox);
+    return cr === undefined ? undefined : sandboxes().view(cr);
   };
 
   // The LFS lines, one per Sandbox and key, each while it has an ask open; the asks that wait for
@@ -393,7 +417,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
 
   function closeLine(line: LfsLine): void {
     line.unsubscribe();
-    clearTimeout(line.due);
+    line.due?.cancel();
     if (lfsLines.get(line.name) === line) lfsLines.delete(line.name);
     pumpLines();
   }
@@ -438,12 +462,12 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   /** The next mark: now, or when the gap since the last one has passed. */
   function schedule(line: LfsLine): void {
     if (line.due !== undefined) return;
-    const wait = line.sentAt + lfsMarkGapMs - performance.now();
+    const wait = line.sentAt + lfsMarkGapMs - gapTimer.now();
     if (wait <= 0) return send(line);
-    line.due = setTimeout(() => {
+    line.due = gapTimer.after(wait, () => {
       line.due = undefined;
       send(line);
-    }, wait);
+    });
   }
 
   /** One mark: the union, with an `at` later than every earlier one of this line. */
@@ -451,7 +475,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
     const at = Math.max(now().getTime(), line.lastAt + 1);
     line.lastAt = at;
     line.markAt = at;
-    line.sentAt = performance.now();
+    line.sentAt = gapTimer.now();
     line.sent = new Set(line.union);
     for (const a of line.askers) {
       if (!a.next) continue;
@@ -478,9 +502,14 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   async function mark(line: LfsLine, at: number, value: string): Promise<SandboxObject> {
     for (let wait = markRetryMs; ; wait = Math.min(wait * 2, MARK_RETRY_MAX_MS)) {
       try {
-        return await kube().patch<SandboxObject>(SANDBOXES, opts.namespace, line.sandbox, {
-          metadata: { annotations: { [lfsAnnotation(line.key)]: value } },
-        });
+        return sandboxes().view(
+          await kube().patch<AgentSandbox>(
+            SANDBOXES,
+            opts.namespace,
+            line.sandbox,
+            ask({ [lfsAnnotation(line.key)]: value }),
+          ),
+        );
       } catch (err) {
         const live = lfsLines.get(line.name) === line && line.markAt === at && line.askers.size > 0;
         if (!transient(err) || !live) throw err;
@@ -507,7 +536,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
     line.sent = new Set(held.flatMap((a) => a.entries));
     line.union = new Set(line.sent);
     line.markAt = held.reduce((max, a) => Math.max(max, a.at!), 0);
-    clearTimeout(line.due);
+    line.due?.cancel();
     line.due = undefined;
     for (const a of line.askers) a.next = false;
     drain(line);
@@ -551,10 +580,10 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
   async function wait(sandbox: string, key: string, asked: string): Promise<FetchAnswer> {
     // The mark. The merge patch answers the object as it stands afterwards, so a fetch that
     // already landed since an earlier ask answers at once, with no event to wait for.
-    const marked = await kube().patch<SandboxObject>(SANDBOXES, opts.namespace, sandbox, {
-      metadata: { annotations: { [askedAnnotation(key)]: asked } },
-    });
-    const first = verdict(marked, key, asked);
+    const marked = sandboxes().view(
+      await kube().patch<AgentSandbox>(SANDBOXES, opts.namespace, sandbox, ask({ [askedAnnotation(key)]: asked })),
+    );
+    const first = fetchVerdict(marked, key, asked);
     if (first) return first;
     // Then the watch: the event that carries the landing is the answer (ADR-0063). The budget is
     // the cache agent's, and running past it looks like this from here: the agent may still be at
@@ -576,7 +605,7 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
         // refusal beats inventing a verdict on a resource that no longer exists.
         if (!item) return done(() => reject(new UnmountedRepoError(`Sandbox "${sandbox}" is gone`)));
         last = item;
-        const answer = verdict(item, key, asked);
+        const answer = fetchVerdict(item, key, asked);
         if (answer) done(() => resolve(answer));
       });
     });
@@ -587,18 +616,21 @@ export function kubeRepoFetches(opts: KubeRepoFetchesOptions): RepoFetches {
  * One Sandbox status entry read as an answer, or `undefined` while the ask is still outstanding.
  *
  * Two comparisons, and both are load-bearing. First the entry must have been computed with THIS
- * ask in hand: the operator republishes `asked` as the later of the pod's creation and the mark,
- * so an entry whose `asked` predates ours is a reconcile from before the mark was seen, and
- * anything it reports settles an older ask, not this one. Then the landing is read against the
- * ENTRY's own ask, which is the same bar raised the same way — the operator and the node both
+ * ask in hand: the watch computes `asked` as the later of the CR's creation and the mark, so an
+ * entry whose `asked` predates ours was judged from a CR that does not hold the mark yet, and
+ * anything it reports settles an older ask, not this one. Such an entry comes after the patch: the
+ * Repo watch and the Pod watch are streams apart from the Sandbox watch, so a Repo's or a pod's
+ * event can come before the event of the CR that holds the mark, and the watch then judges the CR
+ * in its cache. Then the landing is read against the
+ * ENTRY's own ask, which is the same bar raised the same way — the watch and the node both
  * raise an ask to the next whole second, because that is the granularity every stamp that can
  * answer one is kept at, and rounding the other way would count a fetch that BEGAN before the ask
  * as answering it. That is the coalescer's one rule, and it is why the stamps are the attempt's
  * start.
  *
- * `error` is the other verdict, and the operator scopes it to an attempt made for that same ask.
+ * `error` is the other verdict, and the watch scopes it to an attempt made for that same ask.
  */
-function verdict(item: SandboxObject, key: string, asked: string): FetchAnswer | undefined {
+export function fetchVerdict(item: SandboxObject, key: string, asked: string): FetchAnswer | undefined {
   const entry = entryOf(item, key);
   if (!entry) return undefined;
   const entryAsked = at(entry.asked);
@@ -613,7 +645,7 @@ function verdict(item: SandboxObject, key: string, asked: string): FetchAnswer |
 }
 
 /** This ask raised to the next whole second — the bar a fetch must clear to answer it, spelled
- * exactly as the operator and the cache agent spell it (`AskedAt`, operator/api). The mark carries
+ * exactly as the watch and the cache agent spell it (`AskedAt`, operator/api). The mark carries
  * milliseconds so two asks in one second stay distinguishable to a human reading the CR; nothing
  * that answers one records them, so the comparison rounds UP: a fetch that began under a second
  * BEFORE the ask cannot hold what the ask is about. */
@@ -640,9 +672,9 @@ function baseOf(item: SandboxObject, key: string): string {
   return item.metadata?.annotations?.[baseAnnotation(key)] ?? "";
 }
 
-/** The `at` of the LFS mark the Sandbox CR carries for `key`, in ms; `undefined` for none. */
+/** The `at` of the LFS mark the Sandbox's template carries for `key`, in ms; `undefined` for none. */
 function lfsMarkAt(item: SandboxObject, key: string): number | undefined {
-  const raw = item.metadata?.annotations?.[lfsAnnotation(key)];
+  const raw = item.template?.annotations?.[lfsAnnotation(key)];
   if (raw === undefined) return undefined;
   try {
     return at((JSON.parse(raw) as { at?: string }).at);
@@ -650,6 +682,10 @@ function lfsMarkAt(item: SandboxObject, key: string): number | undefined {
     return undefined;
   }
 }
+
+/** A mark of an ask (ADR-0053): an annotation of the pod template, which agent-sandbox copies onto the
+ * live pod with no restart (ADR-0001). */
+const ask = (annotations: Record<string, string>) => ({ spec: { podTemplate: { metadata: { annotations } } } });
 
 function entryOf(item: SandboxObject, key: string): SandboxRepoStatus | undefined {
   return (item.status?.repos ?? []).find((r) => r.key === key);

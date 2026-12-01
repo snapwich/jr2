@@ -34,13 +34,13 @@ version, images, gate, trigger.
   (`scripts/publish.sh --stage --check`: the tree, the ref, the strict docs build, no output block not yet run). These
   take seconds, so a tag that cannot publish starts no tier. Then the full gate, as parallel jobs that each need that
   first one — unit, harness conformance, the default e2e profile, the docs site build and the Custodian suite in one
-  job; `@kind` as four shards, each on a kind cluster its own runner creates (the operator's own e2e job already works
-  this way); and `@dist` on one more — so the installed path is proven on the tree that publishes, not on a maintainer's
-  box the day before. The tiers are jobs and not steps of one job because one runner ran them in series: v0.5.0's job
-  spent 37 minutes in `@kind` alone, two workers being the most a 4-vCPU runner holds, and then failed at a refusal of
-  the publish that takes a second. Only when every tier job passes does the one job that holds the rights run:
-  `scripts/kit-push.sh ghcr.io/snapwich` (multi-arch, `GITHUB_TOKEN` with `packages: write`), and **only then** npm:
-  each public package is packed with pnpm, which rewrites `workspace:*` to the exact version, and **staged** with
+  job; `@kind` as eight shards of one worker, each on a kind cluster its own runner creates (the operator's own e2e job
+  already works this way); and `@dist` on one more — so the installed path is proven on the tree that publishes, not on
+  a maintainer's box the day before. The tiers are jobs and not steps of one job because one runner ran them in series:
+  v0.5.0's job spent 37 minutes in `@kind` alone, two workers being the most a 4-vCPU runner held, and then failed at a
+  refusal of the publish that takes a second. Only when every tier job passes does the one job that holds the rights
+  run: `scripts/kit-push.sh ghcr.io/snapwich` (multi-arch, `GITHUB_TOKEN` with `packages: write`), and **only then**
+  npm: each public package is packed with pnpm, which rewrites `workspace:*` to the exact version, and **staged** with
   `npm stage publish`, the client that speaks trusted publishing — in pnpm's topological order, dependencies first,
   skipping a version npm already holds live so a re-run converges. The order is the contract: a package whose images are
   not at the home fails at pull on the user's first `jr2 up`
@@ -49,6 +49,21 @@ version, images, gate, trigger.
   the same tree to GitHub Pages
   ([ADR-0072](0072-the-docs-ship-inside-the-kit-and-an-instances-agents-md-indexes-them.md)). It does not wait for the
   npm approval, so the site can be ahead of the live packages until the maintainer approves them.
+- **The heavy tiers run each Sandbox on Kata, and a runner with no KVM fails the job.** The `kind` and `dist` jobs make
+  their clusters from jr2's kind config files, which give a node the host's `/dev/shm` and the cgroupfs driver
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Their first step
+  fails with one line when the runner has no `/dev/kvm`, and each `@kind` shard fails after its warm converge unless its
+  node has jr2's Kata (`just e2e-kind-require-kata`). The tier never runs the node's-kernel case in place of the Kata
+  case: a release that passed on the node's kernel would ship a Kata path that no tier ran. A probe on 2026-11-29
+  measured a hosted `ubuntu-latest` runner: `/dev/kvm` present, 4 cpus, 16 GB of memory, 7.9 GiB of `/dev/shm`, 107 GB
+  of free disk; kata-deploy installed in 153 s, and a pod on `kata-jr2` was Ready 2.5 s after its create, on a guest
+  kernel with seccomp mode 2. On Kata a scenario asks its node for about 1.7 cpu (one Sandbox and the RuntimeClass's
+  250m overhead), and two at once with the system pods' 1,060m ask more than the 4 cpu of the runner, so each shard runs
+  one worker, and the shards are twice as many as two workers needed. A Sandbox of the tier's Size keeps 1.4 GiB of
+  guest memory in `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps about 2.4 GiB and asks 1.25 cpu
+  with the overhead. One worker runs at most two Sandboxes at once, so the runner's 7.9 GiB holds them. The `@dist` tier
+  has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an install of Kata
+  ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 - **The job stages; the maintainer approves.** Each trusted publisher is configured for `npm stage publish` only, so the
   tag produces one staged tarball per public package and one 2FA approval per package (`npm stage approve`, dependencies
   first) makes them live. This is the one human act a release keeps, and it is kept on purpose: the job's identity is
@@ -84,6 +99,9 @@ version, images, gate, trigger.
   so adopting it later changes no ADR.
 - **`workflow_dispatch` with a version input.** CI would make the bump commit, so the gate runs on a tree the maintainer
   never saw at that version.
+- **The `kind` job on the node's kernel, and a committed record of a local Kata run as a gate of `just release`.** The
+  choice if a hosted runner could not run Kata. The probe of 2026-11-29 showed that it can, and a record of a run on a
+  maintainer's host is a run of another host, which a release gate must not take in place of a run of the tagged tree.
 - **Manual `just kit-push` before tagging.** A runbook step in front of a release (ADR-0019 calls that an interface
   failure), and nothing checks the images exist before npm publish.
 

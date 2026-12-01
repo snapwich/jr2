@@ -12,6 +12,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { down } from "../src/commands/down.ts";
+import { KATA_DIRECT_VOLUME_FOLDERS } from "../src/kata-install.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
@@ -40,27 +41,55 @@ function mkKube(
     context: async () => opts.context ?? "kind-test",
     getJson: async <T = KubeObject>(o: { kind: string; name: string; namespace?: string }) =>
       store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.name}`) as T | undefined,
-    // The one apply of `down`: the removal form of the fence node's DaemonSet (`--all`).
+    // The applies of `down`: the removal forms of the cache agent's DaemonSet (the read-only view, ADR-0085) and of
+    // the fence node's DaemonSet (`--all`), and kata-deploy's cleanup Job (`--all`, ADR-0085), which ends at once.
     apply: async (o: { manifest: string }) => {
-      const doc = JSON.parse(o.manifest) as { kind: string; metadata: { name: string } };
-      assert.equal(`${doc.kind}/${doc.metadata.name}`, "DaemonSet/jr2-fence-node", "down applies nothing else");
+      const doc = JSON.parse(o.manifest) as {
+        kind: string;
+        metadata: { name: string };
+        items?: Array<{ metadata: { name: string } }>;
+      };
+      const named =
+        doc.kind === "List"
+          ? `List ${doc.items!.map((i) => i.metadata.name).join(",")}`
+          : `${doc.kind}/${doc.metadata.name}`;
+      assert.ok(
+        ["DaemonSet/jr2-fence-node", "DaemonSet/jr2-repo-cache", "List kata-deploy-cleanup-dispatcher"].includes(named),
+        `down applies nothing else (${named})`,
+      );
+      if (named.startsWith("List kata-deploy-cleanup")) {
+        store.set("kube-system/job/kata-deploy-cleanup-dispatcher", {
+          metadata: { name: "kata-deploy-cleanup-dispatcher" },
+          status: { conditions: [{ type: "Complete", status: "True" }] },
+        } as Partial<KubeObject>);
+      }
       fake.applied.push(o.manifest);
     },
     label: async () => assert.fail("down labels nothing"),
-    deleteObject: async (o: { kind: string; name: string; namespace?: string }) =>
-      void fake.deleted.push(`${o.namespace ?? ""}/${o.kind}/${o.name}`),
+    deleteObject: async (o: { kind: string; name: string; namespace?: string }) => {
+      fake.deleted.push(`${o.namespace ?? ""}/${o.kind}/${o.name}`);
+      // The delete of agent-sandbox's CRD takes the resource type with it, and the sweep runs after (see the `--all`
+      // test).
+      if (o.kind === "customresourcedefinition" && o.name === "sandboxes.agents.x-k8s.io") crdGone = true;
+    },
     deleteManifest: async (o: { manifest: string }) => {
       if (o.manifest.includes("name: kube-multus-ds")) return void fake.deleted.push("(multus manifest)");
+      if (o.manifest.includes('"jr2.dev/kata"')) {
+        return void fake.deleted.push(
+          o.manifest.includes("kata-deploy-install-dispatcher") ? "(kata install)" : "(kata cleanup)",
+        );
+      }
       fake.deleted.push("(operator manifest)");
-      // The manifest CARRIES the `sandboxes.core.jr2.dev` CRD, so `--all` takes the resource type
-      // with it — and the sweep runs after (see the `--all` test).
-      crdGone = true;
     },
     waitRollout: async () => {},
     listJson: async <T>(o: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> => {
       // One object by name (the DaemonSets that `--all` removes), and the NetworkAttachmentDefinitions.
       if (o.kind === "daemonset" && o.fieldSelector?.startsWith("metadata.name=")) {
         const one = store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.fieldSelector.slice(14)}`);
+        return (one ? [one] : []) as T[];
+      }
+      if (o.kind === "customresourcedefinition" && o.fieldSelector?.startsWith("metadata.name=")) {
+        const one = store.get(`/customresourcedefinition/${o.fieldSelector.slice(14)}`);
         return (one ? [one] : []) as T[];
       }
       if (o.kind === "network-attachment-definitions.k8s.cni.cncf.io") {
@@ -70,7 +99,7 @@ function mkKube(
       }
       if (o.kind.startsWith("sandboxes") && crdGone) {
         throw new Error(
-          'Command failed: kubectl get sandboxes.core.jr2.dev\nerror: the server doesn\'t have a resource type "sandboxes"',
+          'Command failed: kubectl get sandboxes.agents.x-k8s.io\nerror: the server doesn\'t have a resource type "sandboxes"',
         );
       }
       if (o.kind === "namespace") return (roots.namespaces ?? []).map((name) => ({ metadata: { name } })) as T[];
@@ -78,6 +107,12 @@ function mkKube(
         return Object.entries(roots.maps ?? {}).map(([namespace, map]) => ({
           metadata: { name: "jr2-images", namespace },
           data: { "images.json": JSON.stringify(map) },
+        })) as T[];
+      }
+      if (o.kind === "sandboxes.agents.x-k8s.io") {
+        return (roots.sandboxes ?? []).map((sb: { metadata: unknown; spec?: { image?: string } }) => ({
+          metadata: sb.metadata,
+          spec: { podTemplate: { spec: { containers: [{ name: "harness", image: sb.spec?.image }] } } },
         })) as T[];
       }
       if (o.kind.startsWith("sandboxes")) return (roots.sandboxes ?? []) as T[];
@@ -88,6 +123,7 @@ function mkKube(
     awaitPodEnd: async () => assert.fail("down runs no check pod") as never,
     serverVersion: async () => assert.fail("down reads no version") as never,
     dryRunCreate: async () => assert.fail("down dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("down dry-runs no status write") as never,
     create: async () => assert.fail("down creates nothing") as never,
     replace: async () => assert.fail("down replaces nothing") as never,
     // A claim's delete is conditional (ADR-0084); this one always finds the claim it read.
@@ -206,6 +242,12 @@ test("down deletes the instance's namespace; --all takes the operator too, BEFOR
     "/validatingadmissionpolicybinding/jr2-fence-guard-attachments",
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
+    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
+    "/validatingadmissionpolicy/jr2-sandbox-privileged",
+    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
+    "/validatingadmissionpolicybinding/jr2-repo-gate",
+    "/validatingadmissionpolicy/jr2-sandbox-created-once",
+    "/validatingadmissionpolicy/jr2-repo-gate",
     "(operator manifest)",
   ]);
   assert.deepEqual(sweep.listed, ["host", "node test"], "the stores are read only once both roots are gone");
@@ -232,7 +274,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   assert.equal(await down(["--all"], w.io), 0);
   assert.match(
     w.confirms[0]!,
-    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so\)\?$/,
+    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to five for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and jr2's Sandbox CRD of before agent-sandbox, sandboxes\.core\.jr2\.dev, with its three ClusterRoles, when no object of it is left \(else they stay, with a warning\)\)\?$/,
   );
   // The table goes first: the removal form of the DaemonSet, with the image that it runs.
   assert.equal(all.applied.length, 1);
@@ -251,6 +293,12 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
     "(multus manifest)",
+    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
+    "/validatingadmissionpolicy/jr2-sandbox-privileged",
+    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
+    "/validatingadmissionpolicybinding/jr2-repo-gate",
+    "/validatingadmissionpolicy/jr2-sandbox-created-once",
+    "/validatingadmissionpolicy/jr2-repo-gate",
     "(operator manifest)",
   ]);
   const err = w.err.join("");
@@ -260,7 +308,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   );
   assert.match(
     err,
-    /uninstalling Multus \(kube-system\), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions\.k8s\.cni\.cncf\.io\n/,
+    /uninstalling Multus \(kube-system\), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions\.k8s\.cni\.cncf\.io; the files multus-shim and passthru in \/opt\/cni\/bin, the folders \/etc\/cni\/multus and \/var\/lib\/cni\/multus, and in \/run the folder multus with its socket and the folder k8s\.cni\.cncf\.io stay on each node, those in \/run until the node restarts\n/,
   );
 
   // A NetworkAttachmentDefinition of another owner: jr2's Multus and its definition stay, with a warning.
@@ -288,8 +336,108 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
     "/validatingadmissionpolicybinding/jr2-fence-guard-attachments",
     "/validatingadmissionpolicy/jr2-fence-guard-pods",
     "/validatingadmissionpolicy/jr2-fence-guard-attachments",
+    "/validatingadmissionpolicybinding/jr2-sandbox-privileged",
+    "/validatingadmissionpolicy/jr2-sandbox-privileged",
+    "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
+    "/validatingadmissionpolicybinding/jr2-repo-gate",
+    "/validatingadmissionpolicy/jr2-sandbox-created-once",
+    "/validatingadmissionpolicy/jr2-repo-gate",
     "(operator manifest)",
   ]);
+});
+
+test("--all removes jr2's agent-sandbox and keeps its CRD while the cluster has a Sandbox of another owner; another owner's agent-sandbox stays (ADR-0019)", async () => {
+  const crd = (annotations?: Record<string, string>) => ({
+    "/customresourcedefinition/sandboxes.agents.x-k8s.io": {
+      metadata: { name: "sandboxes.agents.x-k8s.io", ...(annotations ? { annotations } : {}) },
+    } as Partial<KubeObject>,
+  });
+  const jr2s = crd({ "jr2.dev/agent-sandbox": "v1.0.12" });
+  const removed = [
+    "/namespace/agent-sandbox-system",
+    "/clusterrolebinding/agent-sandbox-controller",
+    "/clusterrole/agent-sandbox-controller",
+  ];
+
+  // No Sandbox of another owner: each part goes, the CRD last.
+  const alone = mkKube({ ...ownNs, ...jr2s });
+  const w = await mkWorld(alone, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  const after = alone.deleted.slice(alone.deleted.indexOf("/validatingadmissionpolicy/jr2-repo-gate") + 1);
+  assert.deepEqual(after, [...removed, "/customresourcedefinition/sandboxes.agents.x-k8s.io", "(operator manifest)"]);
+
+  // A Sandbox in a namespace that is not an Instance's: the CRD and the controller stay, named with the Sandbox.
+  const shared = mkKube(
+    { ...ownNs, ...jr2s },
+    { roots: { sandboxes: [{ metadata: { name: "theirs", namespace: "team" } }] } },
+  );
+  const sw = await mkWorld(shared, true);
+  assert.equal(await down(["--all"], sw.io), 0);
+  assert.ok(
+    removed.every((r) => !shared.deleted.includes(r)),
+    "its controller stays: those Sandboxes end on time",
+  );
+  assert.ok(!shared.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
+  assert.ok(shared.deleted.includes("/validatingadmissionpolicy/jr2-repo-gate"), "jr2's policies go in each case");
+  assert.match(
+    sw.err.join(""),
+    /warning: the cluster has Sandboxes of another owner \(team\/theirs\), so jr2 keeps the agent-sandbox that it installed: the CRD sandboxes\.agents\.x-k8s\.io.*and its controller/,
+  );
+
+  // Another owner's agent-sandbox: only jr2's policies go.
+  const foreign = mkKube({ ...ownNs, ...crd() });
+  assert.equal(await down(["--all"], (await mkWorld(foreign, true)).io), 0);
+  assert.ok(foreign.deleted.includes("/validatingadmissionpolicy/jr2-repo-gate"));
+  assert.ok(!foreign.deleted.some((d) => d.includes("agent-sandbox") || d.includes("sandboxes.agents")));
+});
+
+test("--all removes jr2's Sandbox CRD of before agent-sandbox and its three ClusterRoles after the operator when no object of it is left, and keeps them while one is left (ADR-0019)", async () => {
+  const old = {
+    "/customresourcedefinition/sandboxes.core.jr2.dev": {
+      metadata: { name: "sandboxes.core.jr2.dev" },
+    } as Partial<KubeObject>,
+  };
+  const roles = ["jr2-sandbox-admin-role", "jr2-sandbox-editor-role", "jr2-sandbox-viewer-role"];
+  const withOld = (left: Array<{ metadata: { name: string; namespace: string } }>) => {
+    const kube = mkKube({ ...ownNs, ...old });
+    const listJson = kube.listJson.bind(kube);
+    kube.listJson = async <T>(o: { kind: string; allNamespaces?: boolean }): Promise<T[]> => {
+      if (o.kind === "sandboxes.core.jr2.dev") {
+        assert.equal(o.allNamespaces, true, "the objects of each namespace count");
+        return left as T[];
+      }
+      return listJson(o);
+    };
+    return kube;
+  };
+
+  // No object of the kind: the three ClusterRoles and the CRD go, after the operator's manifest.
+  const empty = withOld([]);
+  const w = await mkWorld(empty, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  const after = empty.deleted.slice(empty.deleted.indexOf("(operator manifest)") + 1);
+  assert.deepEqual(after, [
+    ...roles.map((r) => `/clusterrole/${r}`),
+    "/customresourcedefinition/sandboxes.core.jr2.dev",
+  ]);
+  assert.match(
+    w.confirms[0]!,
+    /jr2's Sandbox CRD of before agent-sandbox, sandboxes\.core\.jr2\.dev, with its three ClusterRoles/,
+  );
+
+  // One object is left: nothing of the kind is deleted, and the warning names the object.
+  const kept = withOld([{ metadata: { name: "sb-old", namespace: "team" } }]);
+  const kw = await mkWorld(kept, true);
+  assert.equal(await down(["--all"], kw.io), 0);
+  assert.ok(kept.deleted.includes("(operator manifest)"));
+  assert.ok(
+    !kept.deleted.some((d) => d.includes("sandboxes.core.jr2.dev") || roles.some((r) => d.endsWith(`/${r}`))),
+    `nothing of the old kind goes while an object is left (${kept.deleted.join(", ")})`,
+  );
+  assert.match(
+    kw.err.join("\n"),
+    /warning: 1 Sandbox of jr2's kind of before agent-sandbox is left \(team\/sb-old\), so jr2 keeps the CRD sandboxes\.core\.jr2\.dev and its ClusterRoles/,
+  );
 });
 
 test("down gives back the Instance's VLAN range of the Fence, after its namespace is gone, and no other (ADR-0084)", async () => {
@@ -351,18 +499,25 @@ test("--all refuses while another Instance that is still there holds a VLAN rang
   assert.ok(alone.deleted.includes("(operator manifest)"));
 });
 
-test("--all takes the Sandbox CRD with the operator, and the sweep still collects", async () => {
+test("--all takes jr2's agent-sandbox CRD, and the sweep still collects", async () => {
   // The case ADR-0039 cites for collecting kit images at all — the last instance leaves, so the
-  // whole kit generation is unreachable — is also the one that deletes the `sandboxes.core.jr2.dev`
-  // CRD moments before the roots read. `kubectl get sandboxes…` then exits 1, and reading that as
+  // whole kit generation is unreachable — is also the one that deletes the `sandboxes.agents.x-k8s.io`
+  // CRD that jr2 installed moments before the roots read. `kubectl get sandboxes…` then exits 1, and reading that as
   // a failed root made `jr2 down --all` sweep NOTHING while narrating a warning and exiting 0.
   const sweep = mkSweep({
     host: [image({ id: "sha256:h", tags: ["jr2-harness:0f1e2d3c4b5a"], bytes: 238_000_000 })],
     node: [image({ id: "sha256:n", tags: ["docker.io/library/jr2-operator:99cc"], bytes: 77_000_000 })],
   });
-  const w = await mkWorld(mkKube(ownNs), true, sweep);
+  const kube = mkKube({
+    ...ownNs,
+    "/customresourcedefinition/sandboxes.agents.x-k8s.io": {
+      metadata: { name: "sandboxes.agents.x-k8s.io", annotations: { "jr2.dev/agent-sandbox": "v1.0.12" } },
+    },
+  });
+  const w = await mkWorld(kube, true, sweep);
 
   assert.equal(await down(["--all"], w.io), 0);
+  assert.ok(kube.deleted.includes("/customresourcedefinition/sandboxes.agents.x-k8s.io"));
   assert.deepEqual(sweep.removed, ["host jr2-harness:0f1e2d3c4b5a", "node test-control-plane sha256:n"]);
   assert.match(w.err.join("\n"), /swept 2 image\(s\) \(315\.0 MB\)/);
   assert.ok(!/sweep failed/.test(w.err.join("\n")), "no CRD means no Sandbox CRs, not an unreadable root");
@@ -492,8 +647,8 @@ test("down refuses a foreign namespace and errors when the instance isn't deploy
 });
 
 test("a Sandbox CR another instance parked keeps its image alive across this instance's removal", async () => {
-  // A parked Workspace must survive a pod restart: `IfNotPresent` cannot re-pull a local tag, so
-  // the CR's `spec.image` is a root in its own right, separate from any running pod (ADR-0039).
+  // A Sandbox whose pod is not made yet (it waits for a node) runs nothing: `IfNotPresent` cannot
+  // re-pull a local tag, so the image of the CR's template is a root in its own right (ADR-0039).
   const parked = "docker.io/library/jr2-sandbox-other-default:c0ffee123456";
   const sweep = mkSweep({ node: [image({ id: "sha256:p", tags: [parked], bytes: 5 })] });
   const kube = mkKube(ownNs, {
@@ -510,4 +665,114 @@ test("a Sandbox CR another instance parked keeps its image alive across this ins
   const w = await mkWorld(kube, true, sweep);
   assert.equal(await down([], w.io), 0);
   assert.deepEqual(sweep.removed, []);
+});
+
+test("each down removes the read-only view of the Repo cache from each node, before the namespace goes (ADR-0085)", async () => {
+  const kube = mkKube({
+    ...ownNs,
+    "myinst/daemonset/jr2-repo-cache": {
+      metadata: { name: "jr2-repo-cache", labels: { app: "jr2-repo-cache" } },
+      spec: {
+        selector: { matchLabels: { app: "jr2-repo-cache" } },
+        template: {
+          metadata: { labels: { app: "jr2-repo-cache" } },
+          spec: {
+            nodeSelector: { pool: "sandbox" },
+            tolerations: [{ key: "pool", operator: "Exists", effect: "NoSchedule" }],
+            initContainers: [{ name: "view", image: "jr2-operator:7" }],
+            containers: [{ name: "agent", image: "jr2-operator:7" }],
+          },
+        },
+      },
+    } as Partial<KubeObject>,
+  });
+  const w = await mkWorld(kube, true);
+  assert.equal(await down([], w.io), 0);
+  assert.equal(kube.applied.length, 1);
+  const removal = JSON.parse(kube.applied[0]!) as Record<string, any>;
+  assert.equal(removal.metadata.namespace, "myinst");
+  const pod = removal.spec.template.spec;
+  // Also on a node that left the Sandbox nodes by a label, where an earlier start made a view; on the tainted nodes
+  // that the cache agent reaches, and no other.
+  assert.equal(pod.nodeSelector, undefined, "no label keeps the removal off a node that has a view");
+  assert.deepEqual(pod.tolerations, [{ key: "pool", operator: "Exists", effect: "NoSchedule" }]);
+  assert.deepEqual(pod.initContainers[0].command, [
+    "/manager",
+    "repo-view",
+    "--source",
+    "/host/repos",
+    "--view",
+    "/host/view",
+    "--remove",
+  ]);
+  assert.equal(pod.initContainers[0].volumeMounts[0].mountPropagation, "Bidirectional");
+  assert.deepEqual(pod.volumes, [
+    { name: "instance", hostPath: { path: "/var/lib/jr2/myinst", type: "DirectoryOrCreate" } },
+  ]);
+  assert.equal(pod.containers[0].securityContext.privileged, undefined, "the idle container has no privilege");
+  assert.deepEqual(kube.deleted, ["/Namespace/myinst"]);
+  assert.match(
+    w.err.join(""),
+    /repo cache: removing the read-only view \/var\/lib\/jr2\/myinst\/view from each node\n/,
+  );
+});
+
+test("--all removes the Kata that jr2 installed by kata-deploy's cleanup, and keeps a Kata of another owner (ADR-0085)", async () => {
+  const { kataManifest } = await import("../src/kata-install.ts");
+  const version = (await kataManifest()).version;
+  const kube = mkKube({
+    ...ownNs,
+    "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2", annotations: { "jr2.dev/kata": version } } },
+  });
+  const w = await mkWorld(kube, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  assert.equal(kube.applied.length, 1);
+  assert.ok(kube.applied[0]!.includes("kata-deploy-cleanup-dispatcher"));
+  assert.deepEqual(kube.deleted.slice(0, 4), [
+    "/Namespace/myinst",
+    "kube-system/job/kata-deploy-cleanup-dispatcher",
+    "(kata cleanup)",
+    "(kata install)",
+  ]);
+  assert.match(w.err.join(""), /kata: removed\. Each node keeps an empty imports = \[\] line/);
+  // The question and the line after the removal name the same folders that Kata's runtime keeps (ADR-0085).
+  const kept = `/run/kata-containers/shared/direct-volumes with ${KATA_DIRECT_VOLUME_FOLDERS}`;
+  assert.ok(w.confirms.join("").includes(kept));
+  assert.ok(w.err.join("").includes(kept));
+
+  const other = mkKube({ ...ownNs, "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2" } } });
+  assert.equal(await down(["--all"], (await mkWorld(other, true)).io), 0);
+  assert.deepEqual(other.applied, []);
+  assert.ok(!other.deleted.some((d) => d.includes("kata")));
+});
+
+test("--all goes on with its other removals when a step of the Kata removal fails, and says what failed (ADR-0085)", async () => {
+  const { kataManifest } = await import("../src/kata-install.ts");
+  const version = (await kataManifest()).version;
+  const kube = mkKube({
+    ...ownNs,
+    "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2", annotations: { "jr2.dev/kata": version } } },
+  });
+  // The API refuses kata-deploy's cleanup.
+  const apply = kube.apply.bind(kube);
+  kube.apply = async (o) => {
+    if (o.manifest.includes("kata-deploy-cleanup-dispatcher")) {
+      throw new Error('Error from server (Forbidden): jobs.batch "kata-deploy-cleanup-dispatcher" is forbidden');
+    }
+    return apply(o);
+  };
+  const w = await mkWorld(kube, true);
+  assert.equal(await down(["--all"], w.io), 0);
+  const err = w.err.join("");
+  assert.match(
+    err,
+    /warning: kata-deploy's cleanup did not run to its end \(Error from server \(Forbidden\): jobs\.batch "kata-deploy-cleanup-dispatcher" is forbidden\)\. jr2 keeps the objects of its Kata install/,
+  );
+  assert.doesNotMatch(err, /kata: removed/);
+  // The objects of the install stay, and each other removal of --all runs.
+  assert.ok(!kube.deleted.some((d) => d.startsWith("(kata")));
+  assert.ok(kube.deleted.includes("/validatingadmissionpolicy/jr2-fence-guard-pods"));
+  assert.ok(kube.deleted.includes("/validatingadmissionpolicy/jr2-sandbox-privileged"));
+  assert.ok(kube.deleted.includes("(operator manifest)"));
+  assert.match(err, /\nremoved\n/);
 });

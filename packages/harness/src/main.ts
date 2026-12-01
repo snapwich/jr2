@@ -7,7 +7,7 @@
 // admission brings its own Agent definition, so this process boots knowing no Agents at all.
 //
 // It is the container's command in BOTH placements: the stock image's own `CMD` (the Instance
-// Harness, ADR-0031), and the command the operator overrides a Sandbox Image with, where jr2's
+// Harness, ADR-0031), and the command the Orchestrator's pod template gives a Sandbox Image, where jr2's
 // runtime is mounted at `/opt/jr2` and nothing about this process came from the image (ADR-0037).
 
 // First, before any other module of the Harness runs: node must look for modules in jr2's folders
@@ -35,6 +35,7 @@ import {
   USER_CONTEXT_DIR,
   takeStartEnv,
   useOutputDir,
+  makeOutputDir,
   type ChildPolicy,
 } from "./children.ts";
 import { syncer } from "./sync.ts";
@@ -96,7 +97,7 @@ function required(name: string, why: string): string {
 }
 
 /** A start that cannot serve: said in the log and in the container's termination message, which
- * the operator publishes on the Sandbox's status (ADR-0063), then exit 1. */
+ * the Orchestrator reads from the pod's status (ADR-0063), then exit 1. */
 function refuse(line: string): never {
   console.error(`jr2 harness: ${line}`);
   try {
@@ -176,6 +177,9 @@ if (!menuOnly) {
     );
   }
   try {
+    // The output folder is a folder of the Harness folder (ADR-0085), and the domain's rules name it:
+    // it is made first.
+    makeOutputDir(OUTPUT_DIR);
     // The start env, with PATH and HOME as startup.ts makes them: the toolchain's. git's identity
     // comes below.
     const domainStart: Record<string, string | undefined> = { ...startEnv };

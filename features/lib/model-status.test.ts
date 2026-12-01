@@ -11,6 +11,8 @@ import {
   nextTurnNoticed,
   outputOf,
   noticedAsk,
+  KERNEL_KILL_NOTICE,
+  spikeKills,
   stillStarting,
 } from "./model-status.ts";
 
@@ -154,6 +156,36 @@ test("noticed's kill is a guard kill that was not on the pod's list before the h
   const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `k${from + i}`);
   assert.equal(newKill(ids(1, 16), ids(2, 17)), true, "a list that keeps the newest kills dropped k1 and took k17");
   assert.equal(newKill(ids(1, 16), ids(1, 16)), false, "a full list with no new kill");
+});
+
+test("kernel-noticed's second Turn was told only when its prompt carries the kernel's notice, not the guard's", () => {
+  const ask = noticedAsk(8765);
+  const kernel =
+    "Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi. jr2 cannot say which process it was.";
+  const guard =
+    "Notice: the Sandbox's processes were killed at its memory limit (peak 1.9Gi of 2Gi); /dev/shm was cleared.";
+  const prompt = (notice: string) => [{ role: "user", text: `${ask} Call \`report\`.\n\n${notice}` }];
+  assert.equal(nextTurnNoticed(prompt(kernel), ask, KERNEL_KILL_NOTICE), true);
+  assert.equal(nextTurnNoticed(prompt(guard), ask, KERNEL_KILL_NOTICE), false, "the guard's notice is another claim's");
+  assert.equal(nextTurnNoticed(prompt(kernel), ask), false, "and the kernel's notice is not the guard's");
+  assert.equal(nextTurnNoticed(prompt(""), ask, KERNEL_KILL_NOTICE), false);
+  // The words are the Briefing's: this pins the copy against the source.
+  const briefing = readFileSync(new URL("../../packages/harness/src/briefing.ts", import.meta.url), "utf8");
+  assert.ok(briefing.includes(`\`${KERNEL_KILL_NOTICE}\${one ?`), "the Briefing still writes the notice's words");
+});
+
+test("kernel-noticed's spike is measured only when every new kill on the pod's list is a kernel kill", () => {
+  const kernel = (id: string) => ({ id, processes: 1 });
+  const guard = (id: string) => ({ id, peak: "1.9Gi" });
+  assert.equal(spikeKills([], [kernel("k1")]), "kernel");
+  assert.equal(
+    spikeKills(["k0"], [guard("k0"), kernel("k1"), kernel("k2")]),
+    "kernel",
+    "an older guard kill is not new",
+  );
+  assert.equal(spikeKills([], [kernel("k1"), guard("k2")]), "guard", "the guard acted too");
+  assert.equal(spikeKills(["k1"], [kernel("k1")]), "none");
+  assert.equal(spikeKills([], [{ id: "k1", processes: 1, peak: "1Gi" }]), "guard", "a kill with a peak is the guard's");
 });
 
 test("a re-answer that found its Gate gone is scored from the final record; any other refusal throws", () => {

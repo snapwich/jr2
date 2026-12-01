@@ -86,6 +86,9 @@ import {
   matchCredential,
   packAssembly,
   partsOf,
+  DOCKERD_UIDS_TEXT,
+  SANDBOX_PRIVILEGED_POLICY,
+  isDockerdUser,
   LABEL_EFFECTOR_POD,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
@@ -119,6 +122,7 @@ import {
   workspaceHeldPod,
   type JR2Config,
   memoryBytes,
+  cpuMillis,
   egressRulesOf,
   egressText,
   fenceRangesOf,
@@ -172,6 +176,7 @@ import {
 import {
   ANNOTATION_IMAGES,
   compareVersions,
+  deployedIsolation,
   INSTANCE_HARNESS_DRAIN_SECONDS,
   INSTANCE_HARNESS_PODS_SERVICE,
   INSTANCE_HARNESS_PVC,
@@ -212,7 +217,29 @@ import {
 import { claimRange, ensureNamespace, makeSlotLive, type LiveKube } from "../fence.ts";
 import { checkFenceApi, FOREIGN_MULTUS_NOTE, fenceRefusal, probeFenceNodes } from "../fence-probe.ts";
 import { applyFenceGuard } from "../fence-guard.ts";
+import {
+  agentSandboxManifest,
+  agentSandboxQuestion,
+  describeAgentSandbox,
+  installAgentSandbox,
+  planAgentSandbox,
+} from "../agent-sandbox-install.ts";
+import { applySandboxPolicies, checkRepoGate } from "../sandbox-policies.ts";
+import { rootfulWarnings } from "../docker-access.ts";
+import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { describeInstall, installFence, planFenceInstall } from "../fence-install.ts";
+import {
+  convergeKata,
+  describeKataInstall,
+  KATA_RUNTIME_CLASS,
+  kataManifest,
+  kataPodOverhead,
+  planKata,
+  sandboxesOffKata,
+  type IsolationCase,
+} from "../kata-install.ts";
+import { OLD_SANDBOX_CRD, removeOldSandboxKind } from "../old-sandbox-kind.ts";
+import { describeRepoView, removeRepoView, repoViewIsNew } from "../repo-view.ts";
 import { syncAgentsMd } from "../agents-md.ts";
 import { planCallerTokens } from "../caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
@@ -233,10 +260,10 @@ import {
   type RolloutTarget,
 } from "../kube.ts";
 import { awaitCacheAgent } from "../landlock.ts";
-import { anyNodeHolds, buildNodes, sandboxNodes, type NodeObject } from "../nodes.ts";
+import { anyNodeHolds, buildNodes, sandboxNodes, withKataNodes, type NodeObject } from "../nodes.ts";
 import { activity, chooseOrBail, confirmOrBail, promptLine, readSecretInput, type Io } from "../output.ts";
 import { kindCluster, sweepImages } from "../sweep.ts";
-import { chartFilesIn, checkInstance } from "../instance-check.ts";
+import { chartFilesIn, checkInstance, onMachine } from "../instance-check.ts";
 import { standingLine } from "./status.ts";
 import { parseCommand } from "../command-table.ts";
 
@@ -274,7 +301,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Assistant that may not run `jr2 up` gets the answer of this converge.
   const checked = await checkInstance(io, root, config);
   if (!checked) return 1;
-  const { workflows, carried, placementWalk, sizes, chartFiles } = checked;
+  const { workflows, carried, placementWalk, sizes, docker, chartFiles } = checked;
   const { agents, images: contexts } = carried;
 
   // --- the Assembly (ADR-0069): staged here, published last ---------------------------------------
@@ -442,24 +469,70 @@ export async function up(args: string[], io: Io): Promise<number> {
   const fenced = carried.composesSandbox || carried.instanceHarness !== undefined;
   const allNodes =
     config.platforms === undefined || fenced ? await kube.listJson<NodeObject>({ kind: "node", ...ctx }) : [];
-  const fenceNodes = sandboxNodes(allNodes, config.sandbox).nodes;
+  const fenceRead = sandboxNodes(allNodes, config.sandbox);
+  const fenceNodes = fenceRead.nodes;
   const fencePlan = fenced ? await planFenceInstall(kube, { nodes: fenceNodes, ...ctx }) : undefined;
   for (const note of fencePlan?.notes ?? []) activity(io, note);
   // The first time a converge installs something on the cluster, it lists what, and asks in the
   // first-contact question when there is one: one question, one `--yes`.
   const fenceList = fencePlan !== undefined ? describeInstall(fencePlan) : undefined;
+  // The kernel boundary (ADR-0085), when a Machine has a Sandbox: what the cluster has of Kata, read from the API
+  // only. A Kata of another owner with no handler of jr2's refuses here. The install of Kata, and the read-only view
+  // of the Repo cache the first time that this Instance gets it, are parts of the same question.
+  // With no Sandbox node right now there is nothing to read: the warning below names why, and the case is found at
+  // the converge that has one.
+  const kata = carried.composesSandbox && fenceNodes.length > 0 ? await kataManifest() : undefined;
+  const kataPlan = kata !== undefined ? await planKata(kube, { nodes: fenceNodes, manifest: kata, ...ctx }) : undefined;
+  const kataList = kataPlan !== undefined ? describeKataInstall(kataPlan, kata!) : undefined;
+  const viewList =
+    carried.composesSandbox && (!ns || !owner || (await repoViewIsNew(kube, { namespace, ...ctx })))
+      ? describeRepoView(namespace)
+      : undefined;
+  // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
+  // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
+  // jr2 writes refuses here. Its install, and the policies, are parts of the same question.
+  const sandboxManifest = carried.composesSandbox ? await agentSandboxManifest() : undefined;
+  const sandboxPlan =
+    sandboxManifest !== undefined ? await planAgentSandbox(kube, { manifest: sandboxManifest, ...ctx }) : undefined;
+  const sandboxList = sandboxPlan !== undefined ? describeAgentSandbox(sandboxPlan) : undefined;
+  // The admission policy of Docker access (ADR-0085), when a Machine has a Workspace with it: cluster-wide objects,
+  // so the first converge that applies them asks in the same question; a converge that finds them asks nothing.
+  const dockerList =
+    docker.length > 0 && (await planDockerGuard(kube, ctx)) === "install" ? describeDockerGuard() : undefined;
 
-  if (!ns || !owner || fenceList !== undefined) {
-    for (const line of fenceList ?? []) activity(io, line);
+  if (
+    !ns ||
+    !owner ||
+    fenceList !== undefined ||
+    kataList !== undefined ||
+    viewList !== undefined ||
+    sandboxList !== undefined ||
+    dockerList !== undefined
+  ) {
+    for (const line of [
+      ...(fenceList ?? []),
+      ...(kataList ?? []),
+      ...(viewList ?? []),
+      ...(sandboxList ?? []),
+      ...(dockerList ?? []),
+    ]) {
+      activity(io, line);
+    }
     const fenceAsk = "install the Fence's prerequisites in the list above";
     const what = [
       ...(!ns ? [`create namespace "${namespace}"`] : !owner ? [`adopt existing namespace "${namespace}"`] : []),
       ...(fenceList !== undefined ? [fenceAsk] : []),
+      ...(kataList !== undefined ? ["install Kata on each Sandbox node with KVM in the list above"] : []),
+      ...(viewList !== undefined && ns && owner ? ["add the privileged init container of the Repo cache above"] : []),
+      ...(sandboxList !== undefined && sandboxPlan !== undefined ? [agentSandboxQuestion(sandboxPlan)] : []),
+      ...(dockerList !== undefined ? ["apply the admission policy of Docker access above"] : []),
     ].join("; ");
     const question =
       !ns || !owner
         ? `first contact: deploy instance "${name}" to context ${context} (${what})?`
-        : `first setup of the Fence on context ${context}: ${what}?`;
+        : kataList === undefined && viewList === undefined && sandboxList === undefined && dockerList === undefined
+          ? `first setup of the Fence on context ${context}: ${what}?`
+          : `setup on context ${context}: ${what}?`;
     const ok = values.yes === true || (await confirmOrBail(io, question));
     if (!ok) {
       activity(io, "aborted — nothing was changed");
@@ -474,14 +547,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     }),
     ...ctx,
   });
-  // The admission policies of the Fence (ADR-0084), before the first pod of the Instance and before
-  // any attachment of the Fence. Each converge applies them, so a newer Kit applies its version; one
-  // that the cluster refuses stops the converge here.
-  if (fencePlan !== undefined) await applyFenceGuard(kube, { ...ctx, log: (line) => activity(io, line) });
-
   // --- pod-level resources (ADR-0060): the whole Size is one pod-level ceiling (KEP-2837) ------
   // A server with the PodLevelResources gate off drops `spec.resources` silently, and every
-  // Sandbox runs Burstable. A server-side dry-run shows it; it needs the namespace, so it runs here.
+  // Sandbox runs Burstable. A server-side dry-run shows it; it needs the namespace, so it runs here,
+  // before anything else is applied, as its refusal says.
   try {
     const admitted = await kube.dryRunCreate({ manifest: JSON.stringify(podResourcesProbe(namespace)), ...ctx });
     if (admitted.spec?.resources === undefined) {
@@ -494,6 +563,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   } catch (e) {
     activity(io, `warning: could not confirm pod-level resources on ${context}: ${(e as Error).message}`);
   }
+
+  // The admission policies of the Fence (ADR-0084), before the first pod of the Instance and before
+  // any attachment of the Fence. Each converge applies them, so a newer Kit applies its version; one
+  // that the cluster refuses stops the converge here.
+  if (fencePlan !== undefined) await applyFenceGuard(kube, { ...ctx, log: (line) => activity(io, line) });
+  // The admission policy of Docker access (ADR-0085), with the Fence's, before the first pod of the Instance: a
+  // privileged container of a Sandbox runs only on jr2's RuntimeClass. One that the cluster refuses stops here.
+  if (docker.length > 0) await applyDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
 
   // --- image resolution (ADR-0038): decide every ref BEFORE any layer spends a build -----------
   const registry = config.registry;
@@ -532,42 +609,6 @@ export async function up(args: string[], io: Io): Promise<number> {
   for (const arch of skipped) {
     activity(io, `  skipping node arch ${arch} — the kit publishes no Kit image for it, so no pod there could run`);
   }
-  // The Sandbox nodes (ADR-0052), when a Machine will need one and the nodes were read: the set
-  // the scheduler will use, at this moment. Empty WARNS and the converge goes on — a pool that
-  // autoscales from zero, a node cordoned mid-converge, a GPU box joining tomorrow are all the
-  // ordinary case, and a refusal would make `jr2 up` a point-in-time check of a moving set. The
-  // truth while a run waits is the operator's: a Pending Sandbox carries the scheduler's own
-  // words in its Ready condition, and `jr2 status` shows them.
-  if (carried.composesSandbox && config.platforms === undefined) {
-    const { nodes: candidates, excluded } = sandboxNodes(nodes, config.sandbox);
-    if (candidates.length > 0) {
-      activity(io, `sandbox nodes: ${candidates.map((n) => n.metadata.name).join(", ")}`);
-    } else {
-      activity(io, "warning: no Sandbox node right now — a Sandbox stays Pending until one appears:");
-      for (const { name, reason } of excluded) activity(io, `  ${name}: ${reason}`);
-      activity(
-        io,
-        "  a Sandbox lands where an ordinary pod lands; to admit a tainted or labeled node, set " +
-          "`sandbox: { nodeSelector, tolerations }` in jr2.config.ts (raw pod-spec shapes, ADR-0052).",
-      );
-    }
-    // A Size no Sandbox node could hold today WARNS (ADR-0060, the ADR-0052 stance): the node set
-    // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
-    // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
-    const unheld = new Map<string, string[]>();
-    for (const { workflow, size } of sizes) {
-      if (candidates.length === 0 || anyNodeHolds(candidates, size) !== false) continue;
-      const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}`;
-      unheld.set(key, [...new Set([...(unheld.get(key) ?? []), workflow])]);
-    }
-    for (const [key, names] of unheld) {
-      activity(
-        io,
-        `warning: no Sandbox node right now has the allocatable for a Size of ${key} ` +
-          `(workflow ${names.map((n) => `"${n}"`).join(", ")}) — its Sandbox stays Pending until one does`,
-      );
-    }
-  }
   // A multi-platform build is `docker buildx build --push`: it delivers by pushing, and there is
   // nowhere to push without a registry. By CONSTRUCTION this never fires — a mixed-arch cluster is
   // never kind (kind nodes are containers on one host, one arch), and the non-kind transport branch
@@ -592,11 +633,14 @@ export async function up(args: string[], io: Io): Promise<number> {
   const refs: KitImageRefs = kitRoot
     ? await kitImageRefs(kitRoot, { platforms, registry })
     : publishedKitRefs(config.kitRegistry);
+  // The Docker daemon's Kit image comes too when a registered Machine has Docker access (ADR-0085).
+  const kitImages =
+    docker.length > 0 ? "Harness, operator, Orchestrator and Docker daemon" : "Harness, operator and Orchestrator";
   activity(
     io,
     kitRoot
-      ? `images: kit checkout at ${kitRoot} — building the Harness, operator and Orchestrator from source`
-      : `images: installed kit — the published v${KIT_VERSION} Harness, operator and Orchestrator, pulled from ` +
+      ? `images: kit checkout at ${kitRoot} — building the ${kitImages} from source`
+      : `images: installed kit — the published v${KIT_VERSION} ${kitImages}, pulled from ` +
           `${config.kitRegistry ? `${config.kitRegistry} (kitRegistry)` : KIT_IMAGE_HOME}`,
   );
   // The Custodian's image is deployed and never built, in either world (ADR-0038, ADR-0059): the
@@ -762,6 +806,169 @@ export async function up(args: string[], io: Io): Promise<number> {
     });
   }
 
+  // --- the kernel boundary (ADR-0085): the Isolation case, and Kata where a Sandbox node has KVM ---------------
+  // A short pod reads each Sandbox node (KVM, and the vsock listeners); Kata goes on each node with KVM and no Kata;
+  // a pod on jr2's RuntimeClass checks it on each node that has it. The case is printed at each converge.
+  let isolation: IsolationCase | undefined;
+  if (kataPlan !== undefined) {
+    isolation = await convergeKata(kube, kataPlan, {
+      manifest: kata!,
+      nodes: fenceNodes,
+      others: fenceRead.excluded.flatMap((e) => {
+        const node = allNodes.find((n) => n.metadata.name === e.name);
+        return node ? [{ node, why: e.reason }] : [];
+      }),
+      image: operatorImage!,
+      ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
+      ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
+      ...ctx,
+      log: (line) => activity(io, line),
+    });
+    if (isolation.case === "kata" && ns && owner) {
+      const off = await sandboxesOffKata(kube, { namespace, ...ctx });
+      if (off.length > 0) {
+        activity(
+          io,
+          `warning: isolation: ${off.length} live Sandbox${off.length === 1 ? "" : "es"} of this Instance ` +
+            `run${off.length === 1 ? "s" : ""} on the node's kernel, with no kernel boundary, until ` +
+            `${off.length === 1 ? "it ends" : "they end"}: ${off.join(", ")}`,
+        );
+      }
+    }
+  }
+  // A converge that does not find the case (no Machine has a Workspace, or no Sandbox node is there now) keeps the case
+  // that the Orchestrator has from an earlier converge (ADR-0085): a Sandbox of a held run (ADR-0069), or one that waits
+  // for a Sandbox node, never gets a lower case in silence. A case that this converge finds replaces it.
+  // `getJson` gives undefined also for a read that failed, and a case that jr2 cannot read is never taken for no
+  // case: with no Deployment from that read, the case is read again as a list, which throws when it fails.
+  const deployed =
+    isolation !== undefined || orch !== undefined
+      ? orch
+      : (
+          await kube.listJson<Record<string, unknown> & { metadata: { name: string } }>({
+            kind: "deployment",
+            fieldSelector: `metadata.name=${ORCHESTRATOR_SERVICE}`,
+            namespace,
+            ...ctx,
+          })
+        ).find((d) => d.metadata.name === ORCHESTRATOR_SERVICE);
+  const keptIsolation = isolation === undefined ? deployedIsolation(deployed) : undefined;
+  if (carried.composesSandbox && keptIsolation !== undefined) {
+    activity(
+      io,
+      "isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps " +
+        "the case of an earlier converge: " +
+        (keptIsolation.case === "kata"
+          ? `a kernel of its own, on jr2's RuntimeClass ${keptIsolation.runtimeClass}`
+          : "the node's kernel") +
+        " (ADR-0085)",
+    );
+  }
+  // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods behind the Fence that
+  // are regular containers (the Instance Harness, the check pod), the Custodian, the Fence's probe and the cache agent
+  // select them as jr2's RuntimeClass does, by kata-deploy's node label.
+  const sandboxPlacement = isolation?.case === "kata" ? withKataNodes(config.sandbox) : config.sandbox;
+  // Docker access needs a Sandbox on a kernel of its own (ADR-0085): its daemon's container is privileged, which on
+  // the node's kernel is root on the node. Each such Machine is refused by name, never given less in silence.
+  if (docker.length > 0 && isolation?.case === "node") {
+    for (const d of docker) {
+      activity(
+        io,
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access ("${d.access}"), ` +
+          "and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker " +
+          "daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, " +
+          'or set `docker: "none"` on that workspace() (or with customize() where it is registered).',
+      );
+    }
+    return 1;
+  }
+  // The provision of a Workspace with rootless Docker access reads each container's uid from the pod's status,
+  // and fails a pod that reports none (ADR-0085). A trial pod on jr2's RuntimeClass that reports none shows a kubelet
+  // or container runtime that never reports it, so each such Machine is refused here, by name, and not at each
+  // provision of a run.
+  const noUid = isolation?.case === "kata" ? (isolation.noUid ?? []) : [];
+  const unreadable = docker.filter((d) => d.access === "rootless");
+  if (unreadable.length > 0 && noUid.length > 0) {
+    for (const d of unreadable) {
+      activity(
+        io,
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and ` +
+          `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} on ${noUid.join(", ")} reported no uid for its ` +
+          "container (`status.containerStatuses[].user.linux.uid`): jr2 reads the uid of each container of a " +
+          "Sandbox pod with Docker access there, to see that none runs as a uid of the Docker daemon, and a uid that " +
+          "the kubelet does not report is never taken for another (ADR-0085). The kubelet and the container runtime " +
+          'of each Sandbox node must report it (a kubelet and a containerd that support it), or set `docker: "none"` ' +
+          "on that workspace() (or with customize() where it is registered).",
+      );
+    }
+    return 1;
+  }
+  if (docker.length > 0 && isolation === undefined) {
+    activity(
+      io,
+      keptIsolation?.case === "kata"
+        ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the Kata case of an earlier converge, so " +
+            `a Sandbox with Docker access stays Pending until a Sandbox node with jr2's Kata is there (ADR-0085)`
+        : keptIsolation?.case === "node"
+          ? "warning: docker: no Sandbox node right now; the Orchestrator keeps the node's-kernel case of an earlier " +
+            "converge, so a Workspace with Docker access is refused at its provision until a converge finds a " +
+            "Sandbox node with jr2's Kata (ADR-0085)"
+          : "warning: docker: no Sandbox node right now, so the Isolation case is not known; a Workspace with Docker " +
+            "access is refused at its provision until a converge finds a Sandbox node with jr2's Kata (ADR-0085)",
+    );
+  }
+
+  // The Sandbox nodes (ADR-0052), when a Machine will need one and the nodes were read: the set
+  // the scheduler will use, at this moment. Empty WARNS and the converge goes on — a pool that
+  // autoscales from zero, a node cordoned mid-converge, a GPU box joining tomorrow are all the
+  // ordinary case, and a refusal would make `jr2 up` a point-in-time check of a moving set. The
+  // truth while a run waits is the Pod watch's: a Pending Sandbox carries the scheduler's own
+  // words in its Ready condition, and `jr2 status` shows them. In the Kata case only the Sandbox
+  // nodes with jr2's Kata count (ADR-0085), so the line and the check come after the case is known.
+  if (carried.composesSandbox && config.platforms === undefined) {
+    const read = sandboxNodes(nodes, config.sandbox);
+    const excluded = read.excluded;
+    const candidates =
+      isolation?.case === "kata" ? read.nodes.filter((n) => isolation.nodes.includes(n.metadata.name)) : read.nodes;
+    if (candidates.length > 0) {
+      activity(io, `sandbox nodes: ${candidates.map((n) => n.metadata.name).join(", ")}`);
+    } else {
+      activity(io, "warning: no Sandbox node right now — a Sandbox stays Pending until one appears:");
+      for (const { name, reason } of excluded) activity(io, `  ${name}: ${reason}`);
+      activity(
+        io,
+        "  a Sandbox lands where an ordinary pod lands; to admit a tainted or labeled node, set " +
+          "`sandbox: { nodeSelector, tolerations }` in jr2.config.ts (raw pod-spec shapes, ADR-0052).",
+      );
+    }
+    // A Size no Sandbox node could hold today WARNS (ADR-0060, the ADR-0052 stance): the node set
+    // moves, and an autoscaler may bring a bigger node for the Pending pod. A node that reports no
+    // allocatable is an unknown, never a no. One line per distinct Size, naming its workflows.
+    // In the Kata case each Sandbox pod also holds its VM's overhead on the node (ADR-0085, ADR-0064).
+    const fixed = isolation?.case === "kata" ? await kataPodOverhead(kube, ctx) : {};
+    const overhead = {
+      memoryBytes: fixed.memory !== undefined ? memoryBytes(fixed.memory) : 0,
+      cpuMillis: fixed.cpu !== undefined ? cpuMillis(fixed.cpu) : 0,
+    };
+    const withVm =
+      overhead.memoryBytes + overhead.cpuMillis > 0
+        ? `, and the VM's memory ${formatMemory(overhead.memoryBytes)} and cpu ${formatCpu(overhead.cpuMillis)} on top`
+        : "";
+    const unheld = new Map<string, string[]>();
+    for (const { workflow, size } of sizes) {
+      if (candidates.length === 0 || anyNodeHolds(candidates, size, overhead) !== false) continue;
+      const key = `memory ${formatMemory(size.memory.bytes)}, cpu ${formatCpu(size.cpu.millis)}${withVm}`;
+      unheld.set(key, [...new Set([...(unheld.get(key) ?? []), workflow])]);
+    }
+    for (const [key, names] of unheld) {
+      activity(
+        io,
+        `warning: no Sandbox node right now has the allocatable for a Size of ${key} ` +
+          `(workflow ${names.map((n) => `"${n}"`).join(", ")}) — its Sandbox stays Pending until one does`,
+      );
+    }
+  }
+
   // --- the kit's own runtime images (ADR-0038) ---------------------------------------------------
   // Built here rather than lazily beside its consumers. The Harness is the injection source
   // (ADR-0037): every Sandbox mounts this exact ref as an `image` volume, its `/opt/jr2` read-only
@@ -771,6 +978,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   // The Orchestrator is a Kit image too (ADR-0069): the engine and its closure, nothing of this
   // Instance. A Machine edit moves the Assembly, never this ref, so it never rolls the pod.
   await ensureKitImage("orchestrator");
+  // The Docker daemon's Kit image (ADR-0085), only when a registered Machine has Docker access: the map names it,
+  // and a provision of such a Workspace mounts nothing else for its daemon.
+  if (docker.length > 0) converged.dockerd = await ensureKitImage("dockerd");
 
   // --- Sandbox Images (ADR-0037/0049): the contexts the Machines carry, plus `images/default` -----
   // Gated on the data-plane switch (ADR-0012/0031/0051): an instance none of whose Machines
@@ -865,6 +1075,45 @@ export async function up(args: string[], io: Io): Promise<number> {
         await onHost(ref, () => deliver(ref));
       }
       converged.sandbox[key] = ref;
+    }
+    // Rootless Docker access keeps ADR-0076's guarantee only when no container of the pod but the daemon's runs as
+    // a uid of the daemon: its own, or one of its subordinate range (ADR-0085). Each BUILT image of such a Workspace
+    // whose `USER` is such a uid is refused here, before the first provision: the Sandbox Image (the Harness, and the
+    // Sandbox Effector when it names no image of its own), the User Container's image and the Sandbox Effector's own
+    // image. A registry ref's `USER` is not read (ADR-0037), and nor is the uid of a `USER` given by name: the
+    // provision reads each such uid off the pod. A rootful daemon runs as root, so the other uids change nothing
+    // there.
+    const builtKey = (url: string): string | undefined => {
+      const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
+      return dir && contextDigests.get(dir);
+    };
+    for (const d of docker) {
+      if (d.access !== "rootless") continue;
+      const seats: Array<{ key: string | undefined; image: string; seat: string }> = [
+        {
+          key: d.image === undefined ? (fallback ? "default" : undefined) : builtKey(d.image),
+          image: "Sandbox Image",
+          seat: "the Harness",
+        },
+        ...(d.userImage !== undefined
+          ? [{ key: builtKey(d.userImage), image: "User Container's image", seat: "the User Container" }]
+          : []),
+        ...(d.effectorImage !== undefined
+          ? [{ key: builtKey(d.effectorImage), image: "Sandbox Effector's image", seat: "the Sandbox Effector" }]
+          : []),
+      ];
+      for (const { key, image, seat } of seats) {
+        const user = key !== undefined ? converged.sandboxUser[key] : undefined;
+        if (user === undefined || !isDockerdUser(user)) continue;
+        activity(
+          io,
+          `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and its ` +
+            `${image} declares \`USER ${user}\`, a uid of the Docker daemon (${DOCKERD_UIDS_TEXT}): root in a ` +
+            `container of the daemon could then read and change the files of ${seat} on a volume that they share. ` +
+            "Give the image a USER that is not one of these uids (ADR-0085).",
+        );
+        return 1;
+      }
     }
   } else {
     activity(io, "sandbox images: skipped (no registered Machine composes a Sandbox)");
@@ -984,6 +1233,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   const placements = secretPlacementsOf(config, placementWalk, { secretKeys, valueLength });
   for (const line of placements.report) activity(io, line);
   for (const warning of placements.warnings) activity(io, `warning: ${warning}`);
+  // Rootful Docker access (ADR-0085): what Workspace code can do in such a Sandbox, from the placements just read.
+  for (const line of rootfulWarnings(docker, placements)) activity(io, line);
   // The `token` Hooks' digests (ADR-0078): the sha-256 of each value, which the Orchestrator mounts
   // in `jr2-hook-digests`. The value itself never leaves this host or the user's Secret.
   const hookDigests: Record<string, string> = {};
@@ -1038,6 +1289,17 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...ctx,
     });
   }
+  // The admission policy of Docker access (ADR-0085), in the Kata case, before the Custodian as the Fence's guard is:
+  // the namespace admits a privileged container on jr2's RuntimeClass, and jr2's policy denies one without it.
+  // One line when it passes, as each layer says what it proved (ADR-0019).
+  if (docker.length > 0 && isolation?.case === "kata") {
+    await checkDockerGuard(kube, { namespace, ...ctx });
+    activity(
+      io,
+      `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a privileged container on ` +
+        `${KATA_RUNTIME_CLASS} was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)`,
+    );
+  }
   if (fenced || custodianLeft !== undefined) {
     fenceRange = await claimRange(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
   }
@@ -1061,7 +1323,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         dialToken: custodianDialToken(Buffer.from(signingKey, "base64")),
         valueSecrets: custodianValueSecrets(held.objects, pushTokenSecrets(config, placements.sandbox, io.env)),
         upstreamTrust: trustBundles("", caPem).upstream,
-        ...(config.sandbox ? { placement: config.sandbox } : {}),
+        ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
         ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
       }),
       // Server-side: the ConfigMap carries every root certificate, past client-side apply's
@@ -1099,7 +1361,10 @@ export async function up(args: string[], io: Io): Promise<number> {
       range,
       ranges: fenceRangesOf(config.fence),
       image: refs.orchestrator,
-      ...(config.sandbox ? { placement: config.sandbox } : {}),
+      ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
+      // In the Kata case the probe is a pod on jr2's RuntimeClass, as a Sandbox is (ADR-0085): it proves
+      // Multus and the Fence for a pod in a VM.
+      ...(isolation?.case === "kata" ? { runtimeClassName: isolation.runtimeClass } : {}),
       ...ctx,
       log: (line) => activity(io, line),
     });
@@ -1145,7 +1410,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Instance's pods, its Assembly and the operator as they were. The namespace, the PriorityClasses,
   // the delivered images, the VLAN range and the Custodian come first, because the check pod needs
   // them (ADR-0084).
-  const checkPods = checkPodsOf(config, placementWalk, held.objects.pods);
+  const checkPods = checkPodsOf({ ...config, sandbox: sandboxPlacement }, placementWalk, held.objects.pods);
   const custom = config.harness?.provider;
   if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
     activity(
@@ -1232,7 +1497,23 @@ export async function up(args: string[], io: Io): Promise<number> {
         image,
         ...ctx,
       });
+      // The operator serves the Repo kind alone; jr2's Sandbox kind of before agent-sandbox goes once it is empty.
+      await removeOldSandboxKind(kube, { ...ctx, log: (line) => activity(io, line) });
     }
+  }
+
+  // --- the lifecycle controller (ADR-0001, ADR-0019): after the provider preflight, with the operator -------------
+  // agent-sandbox, which jr2 installs or uses as another owner's, and jr2's two admission policies beside it: one that
+  // refuses a second pod for a Sandbox (ADR-0021), and one that limits the cache agent's right on pods/status
+  // (ADR-0051). Each converge applies the policies, so a newer Kit applies its version.
+  if (sandboxPlan !== undefined) {
+    await installAgentSandbox(kube, sandboxPlan, {
+      manifest: sandboxManifest!,
+      ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
+      ...ctx,
+      log: (line) => activity(io, line),
+    });
+    await applySandboxPolicies(kube, { ...ctx, log: (line) => activity(io, line) });
   }
 
   // --- git over ssh: where the key comes from (ADR-0019, ADR-0047) -------------------------------
@@ -1256,6 +1537,21 @@ export async function up(args: string[], io: Io): Promise<number> {
 
   // --- dispatch preflight (ADR-0071): each foreign target's door, from the host ------------------
   await preflightDispatch(io, carried.effects);
+
+  // --- the proof of jr2-repo-gate (ADR-0019, ADR-0051): before the cache agent's Role gets its right ----------------
+  // The instance List below gives the cache agent's Role `patch` on pods/status. jr2-repo-gate must be in force first:
+  // a ServiceAccount of jr2's with the same right and no pod that runs dry-runs a write that sets a label on the
+  // proof's own pod, which is not a Sandbox pod and never runs, and the policy must deny it. So the proof needs no
+  // Sandbox node (ADR-0052) and no pod of the Custodian. Else the converge stops here, and jr2 removes the cache
+  // agent's Role, so that no running agent keeps the right with no limit.
+  if (sandboxPlan !== undefined) {
+    await checkRepoGate(kube, { namespace, ...ctx });
+    activity(
+      io,
+      "agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition " +
+        "was denied (ADR-0051)",
+    );
+  }
 
   // --- apply + rollout ---------------------------------------------------------------------------
   // The trust ConfigMap first, and server-side: every pod that mounts it must find it. With no
@@ -1285,12 +1581,22 @@ export async function up(args: string[], io: Io): Promise<number> {
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
     imageRefs: converged,
-    repoCache: carried.composesSandbox ? { image: operatorImage!, placement: config.sandbox } : undefined,
+    repoCache: carried.composesSandbox ? { image: operatorImage!, placement: sandboxPlacement } : undefined,
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
     sandboxEffectors: placements.sandbox,
     gitPush,
     gitClone,
     ...(fenceRange !== undefined ? { fence: { range: fenceRange, ranges: fenceRangesOf(config.fence) } } : {}),
+    ...(isolation !== undefined
+      ? {
+          isolation:
+            isolation.case === "kata"
+              ? { case: "kata" as const, runtimeClass: isolation.runtimeClass }
+              : { case: "node" as const },
+        }
+      : keptIsolation !== undefined
+        ? { isolation: keptIsolation }
+        : {}),
   });
   activity(io, `orchestrator: applying (image ${refs.orchestrator})`);
   await kube.apply({ manifest: instanceList, warn: (line) => activity(io, line), ...ctx });
@@ -1430,8 +1736,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     // `/var/lib/jr2/<ns>/repos` outlive the agent that would evict them — inert, like the ones
     // `jr2 down` leaves (down.ts), and swept by the agent's own walk if a `workspace()` ever
     // returns here.
-    for (const kind of ["daemonset", "rolebinding", "role", "serviceaccount"]) {
-      await kube.deleteObject({ kind, name: REPO_CACHE, namespace, ...ctx });
+    // A Sandbox of the namespace (a held run keeps its own, ADR-0069) fetches through the cache agent on its node
+    // (ADR-0053) and mounts its Repo from the view, so the agent stays, as the Custodian does, while one is left.
+    const left = await sandboxesLeft(kube, namespace, ctx);
+    if (left > 0) {
+      activity(
+        io,
+        `repo cache: kept — ${left} Sandbox${left === 1 ? " still uses" : "es still use"} it; a later \`jr2 up\` deletes it`,
+      );
+    } else {
+      // The read-only view of the cache goes first, from each node (ADR-0085): the DaemonSet's removal form.
+      await removeRepoView(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
+      for (const kind of ["daemonset", "rolebinding", "role", "serviceaccount"]) {
+        await kube.deleteObject({ kind, name: REPO_CACHE, namespace, ...ctx });
+      }
     }
   }
 
@@ -1541,7 +1859,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         // The wire's gate (ADR-0058): the digest of the bearer the Orchestrator derives for this
         // placement from the kept key — the same shape it stamps onto every Sandbox at provision.
         bearerSha256: harnessTokenDigest(signing, INSTANCE_HARNESS_SERVICE),
-        ...(config.sandbox ? { placement: config.sandbox } : {}),
+        ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
         ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
       }),
       ...ctx,
@@ -1735,9 +2053,14 @@ function previousImages(orch?: KubeObject): Partial<ConvergedImages> | undefined
 
 /** Every ref one image map names, flattened — the kit's own plus each Sandbox Image. */
 function mapRefs(map: Partial<ConvergedImages>): string[] {
-  return [map.harness, map.custodian, map.operator, map.orchestrator, ...Object.values(map.sandbox ?? {})].filter(
-    (ref): ref is string => typeof ref === "string",
-  );
+  return [
+    map.harness,
+    map.custodian,
+    map.operator,
+    map.orchestrator,
+    map.dockerd,
+    ...Object.values(map.sandbox ?? {}),
+  ].filter((ref): ref is string => typeof ref === "string");
 }
 
 /** What `GET /assembly` answers (ADR-0069), read loosely: this is the CLI's view of the door.
@@ -2119,12 +2442,7 @@ async function harnessPodsLeft(
   namespace: string,
   ctx: { context?: string },
 ): Promise<string | undefined> {
-  let sandboxes = 0;
-  try {
-    sandboxes = (await kube.listJson({ kind: "sandboxes.core.jr2.dev", namespace, ...ctx })).length;
-  } catch (err) {
-    if (!/doesn't have a resource type/.test((err as Error).message)) throw err;
-  }
+  const sandboxes = await sandboxesLeft(kube, namespace, ctx);
   const harness = await kube.listJson({ kind: "pod", selector: `app=${INSTANCE_HARNESS_SERVICE}`, namespace, ...ctx });
   const parts = [
     ...(sandboxes > 0 ? [`${sandboxes} Sandbox${sandboxes === 1 ? "" : "es"}`] : []),
@@ -2133,18 +2451,29 @@ async function harnessPodsLeft(
   return parts.length > 0 ? parts.join(" and ") : undefined;
 }
 
+/** The count of the namespace's Sandboxes of agent-sandbox. A Sandbox kind that the cluster does not know counts as no
+ * Sandbox; another failed read throws. */
+async function sandboxesLeft(kube: KubeAdmin, namespace: string, ctx: { context?: string }): Promise<number> {
+  try {
+    return (await kube.listJson({ kind: "sandboxes.agents.x-k8s.io", namespace, ...ctx })).length;
+  } catch (err) {
+    if (!/doesn't have a resource type/.test((err as Error).message)) throw err;
+    return 0;
+  }
+}
+
 /** The NetworkPolicies that selected each Sandbox pod before the Fence (ADR-0084). */
 const SANDBOX_POLICIES_BEFORE_THE_FENCE = ["jr2-sandbox-ingress", "jr2-sandbox-egress"];
 
 /**
- * The names of the namespace's Sandboxes that are not on the Fence: a CR with no `spec.network`,
- * which only an Orchestrator of before the Fence made (ADR-0084). A Sandbox kind that the cluster
- * does not know counts as no Sandbox.
+ * The names of the namespace's Sandboxes that are not on the Fence: a CR of jr2's Sandbox kind of
+ * before agent-sandbox with no `spec.network`, which only an Orchestrator of before the Fence made
+ * (ADR-0084). A Sandbox kind that the cluster does not know counts as no Sandbox.
  */
 async function sandboxesOffTheFence(kube: KubeAdmin, namespace: string, ctx: { context?: string }): Promise<string[]> {
   try {
     const sandboxes = await kube.listJson<{ metadata: { name: string }; spec?: { network?: unknown } }>({
-      kind: "sandboxes.core.jr2.dev",
+      kind: OLD_SANDBOX_CRD,
       namespace,
       ...ctx,
     });
@@ -2172,15 +2501,20 @@ async function reportOlderWorkspaces(
 ): Promise<void> {
   const current = new Set([converged.harness, ...Object.values(converged.sandbox)]);
   try {
-    const sandboxes = await kube.listJson<{ metadata: { name: string }; spec?: { image?: string } }>({
-      kind: "sandboxes.core.jr2.dev",
+    const sandboxes = await kube.listJson<{
+      metadata: { name: string };
+      spec?: { podTemplate?: { spec?: { containers?: Array<{ name: string; image?: string }> } } };
+    }>({
+      kind: "sandboxes.agents.x-k8s.io",
       namespace,
       ...ctx,
     });
-    const older = sandboxes.filter((s) => s.spec?.image && !current.has(s.spec.image));
+    const imageOf = (s: (typeof sandboxes)[number]) =>
+      s.spec?.podTemplate?.spec?.containers?.find((c) => c.name === "harness")?.image;
+    const older = sandboxes.filter((s) => imageOf(s) && !current.has(imageOf(s)!));
     if (older.length === 0) return;
     const byImage = new Map<string, number>();
-    for (const s of older) byImage.set(s.spec!.image!, (byImage.get(s.spec!.image!) ?? 0) + 1);
+    for (const s of older) byImage.set(imageOf(s)!, (byImage.get(imageOf(s)!) ?? 0) + 1);
     for (const [image, count] of byImage) {
       activity(io, `${count} running workspace(s) keep \`${image}\` — delete those runs to re-image them`);
     }

@@ -42,7 +42,7 @@
   "types": "./src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p console --noEmit",
-    "test": "node --test --test-global-setup=../../scripts/test-tmpdir.ts",
+    "test": "node --test --test-timeout=120000 --test-global-setup=../../scripts/test-tmpdir.ts",
     "prepack": "pnpm --dir ../.. docs:build"
   },
   "dependencies": {

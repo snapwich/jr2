@@ -1,12 +1,12 @@
 // kubeSandbox — the CR MAPPING and the waits, against the fake API server (_fake-kube.ts) with
-// the operator played by the test (the cluster itself is the kind e2e tier's job). What matters
+// agent-sandbox, the kubelet and the cache agent played by the test (the cluster itself is the kind e2e tier's job). What matters
 // here: the CR carries the run labels and names its Repos by cache key (ADR-0051), Ready gates
 // provisioning on WATCH EVENTS (ADR-0063) and returns its slot's address (ADR-0084), the attach is
 // the Harness's `POST /attach` with the Harness bearer (ADR-0058, ADR-0063), every Repo's resource
-// is ensured before the CR names it and the operator's Ready verdict on it is read (a clone that
+// is ensured before the CR names it and the cache agent's Repo gate on the pod is read (a clone that
 // failed fails the provision by name; a fetch that failed makes the attach stale), the credentials
 // fence refuses a per-run url no entry admits before anything is applied, the lease is a merge
-// patch and Continuity is the watch's (ADR-0021), a memory kill is named from the operator's
+// patch and Continuity is the watch's (ADR-0021), a memory kill is named from the pod's
 // status (ADR-0061), and — since ADR-0037/0038/0049 — `spec.image` is RESOLVED from the mounted
 // image map on every provision rather than pinned at construction, by the CONTENT DIGEST of the
 // `file:` context the `workspace()` named.
@@ -58,11 +58,12 @@ import {
 } from "../src/workspace.ts";
 import { answers, fakeConnection, neverOpens } from "./_fake-connection.ts";
 import { fakeKube, type FakeCall } from "./_fake-kube.ts";
+import { playSandbox } from "./_sandbox-play.ts";
 import { waitFor } from "./_fixtures.ts";
 
-/** The operator's word that the pod has a node (ADR-0063, ADR-0064). */
+/** The watch's word that the pod has a node (ADR-0063, ADR-0064). */
 const SCHEDULED = { type: "Scheduled", status: "True", reason: "Scheduled" };
-/** The status the operator publishes once a Sandbox is serving. */
+/** The status the watch gives once a Sandbox is serving. */
 const READY = { phase: "Ready", podUID: "pod-uid-1" };
 /** The Harness's address of the first Sandbox a test provisions: slot 3 of range 2 (ADR-0084). */
 const SLOT_ENDPOINT = "http://198.19.1.5:8080";
@@ -89,7 +90,7 @@ const stops: Array<() => void> = [];
 after(() => stops.forEach((stop) => stop()));
 
 /**
- * A scripted status the way the operator writes it for a pod that has a node: a script that says
+ * A scripted status the way the Pod watch reads it for a pod that has a node: a script that says
  * nothing about scheduling is about what comes AFTER it (the Ready wait, ADR-0064), so it gets
  * `Scheduled=True` — the placing tests script their own `Scheduled`.
  */
@@ -100,9 +101,9 @@ function placed(status: object): object {
 }
 
 /**
- * The fake API server with the operator played: every Sandbox APPLIED is answered by each status
+ * The fake API server with agent-sandbox, the kubelet and the cache agent played: every Sandbox APPLIED is answered by each status
  * in `script`, one watch event apiece, in order — `[READY]` unless a test says otherwise, `[]` for
- * an operator that never answers. `exec` is what the port is wired with (the client, the watch,
+ * a cluster that never answers. `exec` is what the port is wired with (the client, the watch,
  * and a fake Harness for the attach); `calls` is every write the port made.
  */
 function cluster(script: object[] = [READY], harness?: (req: AttachRequest, auth: string | null) => Response) {
@@ -116,7 +117,7 @@ function cluster(script: object[] = [READY], harness?: (req: AttachRequest, auth
     void (async () => {
       for (const status of script) {
         await new Promise((r) => setTimeout(r, 1));
-        api.setStatus("sandboxes", name, placed(status));
+        playSandbox(api, name, placed(status));
       }
     })();
   });
@@ -158,7 +159,66 @@ const applies = (calls: FakeCall[], plural: string): any[] =>
   calls
     .filter((c) => c.contentType === "application/apply-patch+yaml" && c.target.startsWith(`${plural}/`))
     .map((c) => c.body);
-const crOf = (calls: FakeCall[]): any => applies(calls, "sandboxes")[0];
+const crOf = (calls: FakeCall[]): any => {
+  const cr = applies(calls, "sandboxes")[0];
+  return cr === undefined ? undefined : { ...cr, spec: podParts(cr) };
+};
+
+/**
+ * The parts of the pod that a Sandbox CR's template composes (ADR-0001), one key each, so a test
+ * reads the part it is about: the Harness container's own fields (`image`, `env`, `volumeMounts`
+ * without the Repo and `/dev/shm` mounts, ...), the containers beside it (`sidecars`), the pod's
+ * fields, the Repo keys, the `/dev/shm` size, the push Secrets projected into the Sandbox Effector,
+ * and the attachment with its nameserver.
+ */
+function podParts(cr: any): any {
+  const pod = cr.spec.podTemplate.spec;
+  const [harness, ...sidecars] = pod.containers;
+  const repoVolume = (v: { name: string; hostPath?: unknown }) =>
+    v.name.startsWith("repo-") && v.hostPath !== undefined;
+  const shm = pod.volumes.find((v: { name: string }) => v.name === "shm");
+  const git = pod.volumes.flatMap((v: any) =>
+    (v.projected?.sources ?? []).flatMap((src: any) =>
+      src.secret?.items?.[0]?.path?.startsWith("@git/") ? [{ name: src.secret.name }] : [],
+    ),
+  );
+  const network = cr.spec.podTemplate.metadata.annotations["v1.multus-cni.io/default-network"];
+  return {
+    ...Object.fromEntries(
+      ["image", "command", "env", "envFrom", "securityContext", "resources"].flatMap((k) =>
+        harness[k] !== undefined ? [[k, harness[k]]] : [],
+      ),
+    ),
+    volumeMounts: harness.volumeMounts.filter(
+      (m: { name: string; mountPath: string }) => !m.name.startsWith("repo-") && m.mountPath !== "/dev/shm",
+    ),
+    volumes: pod.volumes
+      .filter((v: { name: string }) => !repoVolume(v as never) && v.name !== "shm")
+      .map((v: any) =>
+        v.projected
+          ? {
+              ...v,
+              projected: {
+                ...v.projected,
+                sources: v.projected.sources.filter((src: any) => !src.secret?.items?.[0]?.path?.startsWith("@git/")),
+              },
+            }
+          : v,
+      ),
+    sidecars,
+    initContainers: pod.initContainers,
+    podResources: pod.resources,
+    priorityClassName: pod.priorityClassName,
+    fsGroup: pod.securityContext.fsGroup,
+    ...(pod.nodeSelector ? { nodeSelector: pod.nodeSelector } : {}),
+    ...(pod.tolerations ? { tolerations: pod.tolerations } : {}),
+    ...(pod.runtimeClassName ? { runtimeClassName: pod.runtimeClassName } : {}),
+    repos: pod.volumes.filter(repoVolume).map((v: { name: string }) => ({ key: v.name.slice("repo-".length) })),
+    ...(shm ? { shmSize: shm.emptyDir.sizeLimit } : {}),
+    ...(git.length ? { gitCredentials: git } : {}),
+    network: { attachment: network.slice(network.indexOf("/") + 1), nameserver: pod.dnsConfig.nameservers[0] },
+  };
+}
 
 /** The mounted `jr2-images` map (ADR-0038) as a real file — the port reads it per provision. */
 async function mkImages(refs: unknown): Promise<string> {
@@ -263,7 +323,7 @@ test("the Instance's `sandbox` placement rides the CR verbatim; absent, the CR s
   const port = kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, placement, ...placed.exec });
   await port.provision({ name: "sb-p", runId: "run-1", workflow: "coding", ...withApp });
   const spec = crOf(placed.calls).spec;
-  // Raw pod-spec shapes, copied by the operator onto the pod with nothing merged in — its own soft
+  // Raw pod-spec shapes, copied into the pod template with nothing merged in — the template's own soft
   // affinity toward nodes holding the caches is a preference, and never meets these requirements.
   assert.deepEqual(spec.nodeSelector, { pool: "agents" });
   assert.deepEqual(spec.tolerations, [{ key: "gpu", operator: "Exists", effect: "NoSchedule" }]);
@@ -289,9 +349,9 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
   assert.equal(endpoint, SLOT_ENDPOINT);
   // Waited on WATCH EVENTS (ADR-0063): the Sandbox was never read by name, and no Pod ever was.
   assert.deepEqual(
-    api.calls.filter((c) => c.method === "GET" && c.target !== "sandboxes"),
+    api.calls.filter((c) => c.method === "GET" && c.target.includes("/")),
     [],
-    "no get, no poll — the watch carried every status",
+    "no get, no poll — the watches carried every status",
   );
   // Written the ADR-0063 way: server-side apply as field manager jr2, forced.
   const write = calls.find((c) => c.target === "sandboxes/sb-1")!;
@@ -314,10 +374,10 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
   // No `image` on the request (the wrapper named none) → `images/default` (ADR-0037's middle
   // leg), resolved from the map.
   assert.equal(applied.spec.image, "jr2-sandbox-inst-default:d00");
-  // The Repos, by cache key (ADR-0051): the operator mounts each node cache read-only at
-  // `/repos/<key>` itself, places the pod, and gates Ready on it — so the CR names them and mounts
-  // nothing for them. No PVC anywhere: the cache is the node's, not a volume.
-  assert.deepEqual(applied.spec.repos, [{ key: APP_KEY, url: APP_URL }]);
+  // The Repos, by cache key (ADR-0051): the composition mounts each node cache read-only at
+  // `/repos/<key>`, places the pod near it, and declares the Repo readiness gate — so the spec names
+  // them and mounts nothing for them. No PVC anywhere: the cache is the node's, not a volume.
+  assert.deepEqual(applied.spec.repos, [{ key: APP_KEY }]);
   // The worktree root is a writable POD volume. Proven necessary on kind: every jr2-owned seat runs
   // as an unprivileged uid, so a work dir owned by the image (or absent) makes every `attach` fail
   // with "mkdir /work: permission denied" — and `/work` is what all three containers share
@@ -326,14 +386,10 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
     { name: "work", mountPath: "/work" },
     // jr2's runtime, read-only in the container where the Agent has code execution.
     RUNTIME_AT_OPT,
-    // The conversations' directory (ADR-0031), the Harness container's alone, under `/run/jr2`,
-    // which no confined child can read (ADR-0076).
-    { name: "conversations", mountPath: "/run/jr2/conversations" },
-    // The socket of a person's shell (ADR-0076): the Harness container's alone.
-    { name: "shell", mountPath: "/run/jr2/shell" },
-    // The Harness's TMPDIR, the whole output of a long bash call (ADR-0076): the Harness
-    // container's alone, which its confined processes read and do not write.
-    { name: "output", mountPath: "/run/jr2/output" },
+    // The Harness folder (ADR-0005, ADR-0085), the Harness container's alone, under `/run/jr2`,
+    // which no confined child can read (ADR-0076): its conversations (ADR-0031), the socket of a
+    // person's shell, and its TMPDIR, the whole output of a long bash call, each a folder of it.
+    { name: "harness", mountPath: "/run/jr2/harness" },
     // The trust files of the pod's CA (ADR-0059, ADR-0084): the Custodian ends TLS at jr2's own
     // name with a leaf of it, so each Harness pod trusts it, whether or not it holds a secret.
     { name: "ca", mountPath: "/etc/jr2/ca", readOnly: true },
@@ -344,19 +400,32 @@ test("provision applies the labeled CR naming its Repos by cache key, gates on R
   // volume of it here.
   assert.deepEqual(
     applied.spec.volumes.map((v: { name: string }) => v.name),
-    ["work", "runtime", "conversations", "shell", "output", "ca", "harness-credentials"],
+    ["work", "runtime", "harness", "ca", "harness-credentials"],
   );
-  assert.deepEqual(applied.spec.volumes.slice(0, 5), [
+  assert.deepEqual(applied.spec.volumes.slice(0, 3), [
     { name: "work", emptyDir: {} },
     // The KIT's image, mounted as a volume (ADR-0037): no pull policy of its own, so the kubelet
     // treats the ref exactly as it treats the same ref on a container.
     { name: "runtime", image: { reference: "jr2-harness:h00" } },
-    // An emptyDir: a Harness restart inside the pod keeps its conversations, and a pod that is
-    // gone takes them with it — that Workspace is Lost (ADR-0021, ADR-0031).
-    { name: "conversations", emptyDir: {} },
-    { name: "shell", emptyDir: {} },
-    { name: "output", emptyDir: {} },
+    // One emptyDir: a Harness restart inside the pod keeps its conversations, and a pod that is
+    // gone takes them with it — that Workspace is Lost (ADR-0021, ADR-0031). One, not three: in the
+    // Kata case each emptyDir on disk is a block device whose metadata costs the node's disk.
+    { name: "harness", emptyDir: {} },
   ]);
+  // No mount takes a folder of an emptyDir with subPath (ADR-0085): on jr2's RuntimeClass it would
+  // be a folder of the node, not of the guest's block device.
+  const emptyDirs = new Set(
+    applied.spec.volumes.filter((v: { emptyDir?: unknown }) => v.emptyDir).map((v: { name: string }) => v.name),
+  );
+  for (const c of [
+    { volumeMounts: applied.spec.volumeMounts },
+    ...applied.spec.sidecars,
+    ...applied.spec.initContainers,
+  ]) {
+    for (const m of c.volumeMounts ?? []) {
+      assert.ok(!(emptyDirs.has(m.name) && m.subPath !== undefined), `${m.name} is an emptyDir mounted with subPath`);
+    }
+  }
   assert.ok(!JSON.stringify(applied).includes("persistentVolumeClaim"), "no source PVC — the cache is per node");
 });
 
@@ -370,15 +439,15 @@ test("a Sandbox's Harness persists its conversations to an emptyDir no other con
   assert.ok(
     applied.spec.env.some(
       (e: { name: string; value?: string }) =>
-        e.name === "JR2_CONVERSATIONS_DIR" && e.value === "/run/jr2/conversations",
+        e.name === "JR2_CONVERSATIONS_DIR" && e.value === "/run/jr2/harness/conversations",
     ),
   );
-  // CR-level volumeMounts are the Harness container's (the operator's contract); every other
+  // CR-level volumeMounts are the Harness container's (the pod template's contract); every other
   // container — the User Container, the preflight — mounts it nowhere.
-  assert.ok(applied.spec.volumeMounts.some((m: { name: string }) => m.name === "conversations"));
+  assert.ok(applied.spec.volumeMounts.some((m: { name: string }) => m.name === "harness"));
   for (const c of [...applied.spec.sidecars, ...applied.spec.initContainers]) {
     assert.ok(
-      !(c.volumeMounts ?? []).some((m: { name: string }) => m.name === "conversations"),
+      !(c.volumeMounts ?? []).some((m: { name: string }) => m.name === "harness"),
       `${c.name} must not read an Agent's history`,
     );
     // Nor the Harness's Stand-ins: the User Container gets no credential at all (ADR-0005, ADR-0076).
@@ -387,6 +456,136 @@ test("a Sandbox's Harness persists its conversations to an emptyDir no other con
       `${c.name} must not read the Harness's Stand-ins`,
     );
   }
+});
+
+test("the Kata case puts the Sandbox on jr2's RuntimeClass; the node's-kernel case names none (ADR-0085)", async () => {
+  const kata = cluster();
+  await kubeSandbox({
+    imagesPath: await mkImages(REFS),
+    ...provisionable,
+    ...kata.exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-kata", runId: "r", workflow: "w", ...withApp });
+  assert.equal(crOf(kata.calls).spec.runtimeClassName, "kata-jr2");
+  const node = cluster();
+  await kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, ...node.exec }).provision({
+    name: "sb-node",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+  });
+  assert.equal(crOf(node.calls).spec.runtimeClassName, undefined);
+});
+
+test("the template holds the pod's isolation baseline, as applied: agent-sandbox adds nothing to it (ADR-0001, ADR-0005, ADR-0063, ADR-0084)", async () => {
+  // The CR as the port sends it, not the parts above: agent-sandbox makes the pod from this
+  // template and changes nothing in its spec, so each part of the baseline must be here.
+  const placed = cluster();
+  // The nodes that hold the Repo's cache now (ADR-0052): w2 and w1, and w3 that holds none.
+  placed.api.seed("repos", {
+    metadata: { name: APP_KEY },
+    status: {
+      nodes: [
+        { node: "w2", present: true },
+        { node: "w3", present: false },
+        { node: "w1", present: true },
+      ],
+    },
+  } as never);
+  const before = Date.now();
+  await kubeSandbox({
+    imagesPath: await mkImages(REFS),
+    ...provisionable,
+    ...placed.exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-base", runId: "r", workflow: "w", user: "ghcr.io/acme/sshd:1", ...withApp });
+  const cr = applies(placed.calls, "sandboxes")[0];
+
+  // On the CR: no Service, and the end at the shutdown time, 30 minutes on (ADR-0001, ADR-0021).
+  assert.equal(cr.spec.service, false);
+  assert.equal(cr.spec.shutdownPolicy, "Delete");
+  const end = Date.parse(cr.spec.shutdownTime);
+  assert.ok(end >= before + 30 * 60_000 && end <= Date.now() + 30 * 60_000, "the first Lease: 30 minutes on");
+
+  const { metadata, spec } = cr.spec.podTemplate;
+  // What the Pod watch selects by, and who composed the pod (ADR-0063).
+  assert.deepEqual(metadata.labels, {
+    "app.kubernetes.io/managed-by": "jr2-orchestrator",
+    "sandbox.jr2.dev/name": "sb-base",
+  });
+  // No autoscaler takes the pod away (ADR-0021), and the slot's attachment is its only network (ADR-0084).
+  assert.deepEqual(metadata.annotations, {
+    "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+    "karpenter.sh/do-not-disrupt": "true",
+    "v1.multus-cni.io/default-network": "default/jr2-fence-3",
+  });
+
+  // The hardening at the host boundary (ADR-0001, ADR-0005).
+  assert.equal(spec.automountServiceAccountToken, false, "no ServiceAccount token reaches an Agent");
+  assert.ok(!("shareProcessNamespace" in spec), "the Agent cannot read another container's /proc");
+  assert.deepEqual(spec.securityContext.seccompProfile, { type: "RuntimeDefault" });
+  assert.ok(!("runAsNonRoot" in spec.securityContext), "the User Container may run root (ADR-0005)");
+  const hardened = (c: { name: string; securityContext?: any }) => {
+    assert.equal(c.securityContext?.runAsNonRoot, true, `${c.name}: runAsNonRoot`);
+    assert.equal(c.securityContext?.allowPrivilegeEscalation, false, `${c.name}: no privilege escalation`);
+    assert.deepEqual(c.securityContext?.capabilities?.drop, ["ALL"], `${c.name}: drops every capability`);
+    assert.deepEqual(c.securityContext?.seccompProfile, { type: "RuntimeDefault" }, `${c.name}: RuntimeDefault`);
+  };
+  assert.deepEqual(
+    spec.containers.map((c: { name: string }) => c.name),
+    ["harness", "user"],
+  );
+  for (const c of spec.containers) if (c.name !== "user") hardened(c);
+  assert.ok(spec.initContainers.length > 0);
+  for (const c of spec.initContainers) hardened(c);
+
+  // The Harness's exec probes (ADR-0063, ADR-0084): no probe of the kubelet reaches a pod on the
+  // Fence over the network.
+  const harness = spec.containers[0];
+  assert.ok(harness.startupProbe.exec.command.length > 0);
+  assert.equal(harness.startupProbe.failureThreshold, 600);
+  assert.equal(harness.startupProbe.periodSeconds, 1);
+  assert.deepEqual(harness.readinessProbe.exec.command, harness.startupProbe.exec.command);
+  assert.equal(harness.readinessProbe.periodSeconds, 10);
+  assert.ok(!("httpGet" in harness.startupProbe) && !("httpGet" in harness.readinessProbe));
+  assert.deepEqual(harness.ports, [{ name: "http", containerPort: 8080, protocol: "TCP" }]);
+  assert.equal(harness.terminationMessagePolicy, "FallbackToLogsOnError");
+
+  // Restart in place (ADR-0021); the Repo gate (ADR-0051); toward the nodes with the cache (ADR-0052).
+  assert.equal(spec.restartPolicy, "Always");
+  assert.deepEqual(spec.readinessGates, [{ conditionType: "jr2.dev/repos" }]);
+  assert.deepEqual(spec.affinity, {
+    nodeAffinity: {
+      preferredDuringSchedulingIgnoredDuringExecution: ["w1", "w2"].map((node) => ({
+        weight: 1,
+        preference: { matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] },
+      })),
+    },
+  });
+  // On the Fence, the uplink's nameserver alone (ADR-0084).
+  assert.equal(spec.dnsPolicy, "None");
+  assert.deepEqual(spec.dnsConfig, {
+    nameservers: ["198.19.0.1"],
+    searches: [],
+    options: [{ name: "ndots", value: "1" }],
+  });
+  assert.equal(spec.runtimeClassName, "kata-jr2");
+
+  // With no Repo: no gate, since nothing would set it, and no affinity; with no RuntimeClass, none.
+  const bare = cluster();
+  await kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, ...bare.exec }).provision({
+    name: "sb-bare",
+    runId: "r",
+    workflow: "w",
+    repos: [],
+    route: [],
+    path: "ws",
+  });
+  const bareSpec = applies(bare.calls, "sandboxes")[0].spec.podTemplate.spec;
+  assert.ok(!("readinessGates" in bareSpec));
+  assert.ok(!("affinity" in bareSpec));
+  assert.ok(!("runtimeClassName" in bareSpec));
+  assert.equal(bareSpec.automountServiceAccountToken, false);
 });
 
 test("two slots spelling one repository are ONE CR entry; two repositories are two", async () => {
@@ -405,9 +604,9 @@ test("two slots spelling one repository are ONE CR entry; two repositories are t
     ],
   });
   assert.deepEqual(crOf(calls).spec.repos, [
-    // First spelling wins: one cache, however many slots borrow from it.
-    { key: repoKey("https://github.com/acme/app"), url: "git@github.com:acme/app.git" },
-    { key: repoKey("https://github.com/acme/handbook.git"), url: "https://github.com/acme/handbook.git" },
+    // One cache, however many slots borrow from it.
+    { key: repoKey("https://github.com/acme/app") },
+    { key: repoKey("https://github.com/acme/handbook.git") },
   ]);
 });
 
@@ -420,7 +619,7 @@ test("the Harness arrives at POD time: an /opt/jr2 image volume and a command ov
 
   const applied = crOf(calls);
   // The one thing jr2 takes from the image. A container has one command and it must be the
-  // Harness's, or the operator's Ready probe and restart semantics are lies.
+  // Harness's, or the pod template's Ready probe and restart semantics are lies.
   // `tini` is PID 1 (ADR-0061): a tree the memory guard kills leaves no zombies. A confined child
   // can still signal the Harness below Landlock ABI 6 (ADR-0076): no core file, and no inspector
   // on SIGUSR1.
@@ -458,7 +657,7 @@ test("the Harness arrives at POD time: an /opt/jr2 image volume and a command ov
   assert.match(script, /export PATH="\$PATH:\/opt\/jr2\/bin"/, "APPENDED, never prepended");
   assert.match(script, /ADR-0037/, "the failure names the fix, not `node did not execute`");
 
-  // The jr2-owned init step carries the hardened context itself: the operator schedules init
+  // The jr2-owned init step carries the hardened context itself: the pod template carries init
   // containers verbatim (ADR-0001), so nothing else would supply one.
   for (const c of applied.spec.initContainers) {
     assert.equal(c.securityContext.runAsNonRoot, true, `${c.name} runs non-root`);
@@ -511,7 +710,7 @@ test("the User Container is the zero-contract seat: own entrypoint, /work, and N
     // resolve objects from (ADR-0004/0051) — /work without /repos/<key> is a checkout with every
     // borrowed object missing — and the runtime volume, because `origin`'s fetch url is a program
     // on it (ADR-0053), so /work without /opt/jr2 is a checkout whose `git fetch` dies. Mounted by
-    // the volume NAME the operator defines per key. Still no env: `ext::` names the program by
+    // the volume NAME the pod template defines per key. Still no env: `ext::` names the program by
     // absolute path, and safe.directory stays the image's own line (ADR-0005).
     volumeMounts: [
       { name: "work", mountPath: "/work" },
@@ -519,7 +718,7 @@ test("the User Container is the zero-contract seat: own entrypoint, /work, and N
       { name: `repo-${APP_KEY}`, mountPath: `/repos/${APP_KEY}`, readOnly: true },
     ],
   });
-  // And no securityContext, which is how the operator reads the exemption: root is allowed here.
+  // And no securityContext, which is how the pod template states the exemption: root is allowed here.
   assert.ok(!("securityContext" in user), "the seat jr2 does not own is not hardened by jr2");
 
   // Absent → the Harness container alone.
@@ -803,7 +1002,7 @@ test("a recorded USER the kubelet would refuse fails the provision by NAME, not 
 });
 
 test("a Harness that keeps dying before Ready fails the provision BY NAME, with the kubelet's reason", async () => {
-  // ADR-0063: the operator publishes the Harness container's restarts and last end, so a Harness
+  // ADR-0063: the Pod watch reads the Harness container's restarts and last end, so a Harness
   // that dies on start is seen as it happens — not as the rest of a 120s budget.
   const crashing = {
     phase: "Pending",
@@ -878,7 +1077,7 @@ test("a Harness that keeps dying before Ready fails the provision BY NAME, with 
 test("a brought image that runs as root fails the provision at once, BY NAME, with the USER fix (ADR-0063)", async () => {
   // A registry ref is never inspected (ADR-0037), so a root or non-numeric USER is knowable only
   // from the cluster: the kubelet refuses the preflight with CreateContainerConfigError and it never
-  // starts — no log, no termination. The operator publishes the waiting reason; the judge reads it.
+  // starts — no log, no termination. The Pod watch reads the waiting reason; the judge reads it.
   const root = 'container has runAsNonRoot and image will run as root (pod: "sb-root_default", container: preflight)';
   const { exec } = cluster([
     PENDING,
@@ -952,7 +1151,7 @@ const NO_MEMORY = "0/3 nodes are available: 3 Insufficient memory.";
 const NO_QUOTA = 'pods "sb" is forbidden: exceeded quota: jr2, requested: requests.cpu=500m, used: requests.cpu=2';
 
 test("place(): a Sandbox with no node waits with NO deadline, says each reason once, and ends when scheduled", async () => {
-  // The operator is played by hand: the pod waits longer than the whole Ready budget, which it
+  // agent-sandbox and the scheduler are played by hand: the pod waits longer than the whole Ready budget, which it
   // must not spend — jr2 cannot tell "full now" from "never fits" (ADR-0064).
   const { exec, api } = cluster([]);
   const port = kubePort({ imagesPath: await mkImages(REFS), ...provisionable, readyTimeoutMs: 100, ...exec });
@@ -962,24 +1161,26 @@ test("place(): a Sandbox with no node waits with NO deadline, says each reason o
     .place({ name: "sb-wait", runId: "r", workflow: "w", ...withApp }, { onWait: (w) => waits.push(w) })
     .then(() => (placed = true));
   await waitFor(() => api.object("sandboxes", "sb-wait") !== undefined);
-  api.setStatus("sandboxes", "sb-wait", unplaced("Unschedulable", NO_MEMORY));
+  // A quota refuses the pod create (no pod exists), then the pod is made and the scheduler finds
+  // no node for it.
+  playSandbox(api, "sb-wait", unplaced("QuotaExceeded", NO_QUOTA));
   await waitFor(() => waits.length === 1);
-  // The same reason again (the operator writes on any change) is no new wait; a quota's is.
-  api.setStatus("sandboxes", "sb-wait", { ...unplaced("Unschedulable", NO_MEMORY), podUID: "p" });
-  api.setStatus("sandboxes", "sb-wait", unplaced("QuotaExceeded", NO_QUOTA));
+  playSandbox(api, "sb-wait", unplaced("Unschedulable", NO_MEMORY));
   await waitFor(() => waits.length === 2);
+  // The same reason again (any change of the pod is an event) is no new wait.
+  playSandbox(api, "sb-wait", unplaced("Unschedulable", NO_MEMORY));
   await new Promise((r) => setTimeout(r, 250));
   assert.equal(placed, false, "still waiting, well past the Ready budget");
   assert.deepEqual(waits, [
-    { on: "node", message: NO_MEMORY },
     { on: "quota", message: NO_QUOTA },
+    { on: "node", message: NO_MEMORY },
   ]);
 
   // Scheduled: the wait ends, and the Ready budget starts only now.
-  api.setStatus("sandboxes", "sb-wait", { ...PENDING, conditions: [SCHEDULED] });
+  playSandbox(api, "sb-wait", { ...PENDING, conditions: [SCHEDULED] });
   await placing;
   const ready = port.provision("sb-wait");
-  setTimeout(() => api.setStatus("sandboxes", "sb-wait", READY), 50);
+  setTimeout(() => playSandbox(api, "sb-wait", READY), 50);
   assert.deepEqual(await ready, { endpoint: SLOT_ENDPOINT });
 });
 
@@ -1066,7 +1267,7 @@ test("the map is re-read PER provision, so a converge reaches the next Sandbox w
   await writeFile(imagesPath, JSON.stringify({ ...REFS, sandbox: { default: "jr2-sandbox-inst-default:d99" } }));
   await port.provision({ name: "sb-b", runId: "r", workflow: "w", ...withApp });
 
-  const images = applies(calls, "sandboxes").map((cr: { spec: { image: string } }) => cr.spec.image);
+  const images = applies(calls, "sandboxes").map((cr) => podParts(cr).image);
   assert.deepEqual(images, ["jr2-sandbox-inst-default:d00", "jr2-sandbox-inst-default:d99"]);
 });
 
@@ -1125,7 +1326,7 @@ test("env/envFrom pass through to the HARNESS container spec; mechanism env ride
     [
       "FLUE_LOG",
       "JR2_CUSTODIAN_URL",
-      // Where the control Stand-in's file is (C1): never a Stand-in in env.
+      // Where the control Stand-in's file is (ADR-0076): never a Stand-in in env.
       "JR2_CONTROL_STANDIN_FILE",
       // The trust of the pod's CA (ADR-0059, ADR-0084): the Custodian's leaves chain to it.
       "NODE_EXTRA_CA_CERTS",
@@ -1195,9 +1396,9 @@ test("each Sandbox's Harness gets the DIGEST of its own placement's bearer, last
   });
   await port.provision({ name: "sb-a", runId: "r", workflow: "w", ...withApp });
   await port.provision({ name: "sb-b", runId: "r", workflow: "w", ...withApp });
-  const crs = applies(calls, "sandboxes");
-  const digestOf = (cr: { spec: { env: Array<{ name: string; value?: string }> } }) =>
-    cr.spec.env.filter((e) => e.name === "JR2_HARNESS_TOKEN_SHA256").at(-1)?.value;
+  const crs = applies(calls, "sandboxes").map(podParts);
+  const digestOf = (pod: { env: Array<{ name: string; value?: string }> }) =>
+    pod.env.filter((e) => e.name === "JR2_HARNESS_TOKEN_SHA256").at(-1)?.value;
 
   assert.equal(digestOf(crs[0]), harnessTokenDigest(provisionable.signingKey, "sb-a"));
   assert.equal(digestOf(crs[1]), harnessTokenDigest(provisionable.signingKey, "sb-b"));
@@ -1221,7 +1422,7 @@ test("the pod holds no credential: no Custodian container, the control Stand-in 
   const applied = crOf(calls);
   // No User Container was named, and the Custodian is outside the pod: no sidecar at all.
   assert.deepEqual(applied.spec.sidecars, []);
-  // The Harness holds the control Stand-in as a file, never a token, and no Stand-in in env (C1).
+  // The Harness holds the control Stand-in as a file, never a token, and no Stand-in in env (ADR-0076).
   assert.ok(!applied.spec.env.some((e: { name: string }) => /TOKEN$/.test(e.name)));
   const credentials = applied.spec.volumes.find((v: { name: string }) => v.name === "harness-credentials");
   assert.deepEqual(credentials.projected.sources, [
@@ -1318,7 +1519,7 @@ test("the Sandbox Effector joins the pod when jr2 up placed an Effect there: its
   ]);
   // The Harness container mounts none of them.
   for (const m of spec.volumeMounts) assert.ok(!String(m.name).startsWith("effector"), m.name);
-  // The push credential (ADR-0051): the matched entry's push Secret, by name, for the operator to
+  // The push credential (ADR-0051): the matched entry's push Secret, by name, for the pod template to
   // project into the Effector alone — no value, no key of it, in the CR.
   assert.deepEqual(spec.gitCredentials, [{ name: gitPushSecretName("*") }]);
   assert.ok(!JSON.stringify(spec).includes("password"));
@@ -1488,7 +1689,7 @@ test("a CR apply that fails writes no Custodian ConfigMap (ADR-0001)", async () 
 });
 
 test("a slot Secret that fails after its CR fails the provision, and the CR is its caller's to delete (ADR-0001)", async () => {
-  const { api, exec } = cluster([]); // no operator: the CR is deleted before it would answer
+  const { api, exec } = cluster([]); // nothing answers: the CR is deleted before a pod would come
   api.refuse((call) =>
     call.target === "secrets/jr2-custodian-slot-3" ? Response.json({ message: "no" }, { status: 500 }) : undefined,
   );
@@ -1609,7 +1810,7 @@ test("a held secret: the Harness gets Stand-in files and the trust of its CA, an
       ...CPU_HINTS.map((h) => [h.name, undefined]),
       ["JR2_PROJECT_CONTEXT", "worktree"],
       ["JR2_USER_CONTEXT", ""],
-      ["JR2_CONVERSATIONS_DIR", "/run/jr2/conversations"],
+      ["JR2_CONVERSATIONS_DIR", "/run/jr2/harness/conversations"],
       ["JR2_HARNESS_TOKEN_SHA256", harnessTokenDigest(provisionable.signingKey, "sb-held")],
     ],
   );
@@ -1651,7 +1852,10 @@ test("a held secret: the Harness gets Stand-in files and the trust of its CA, an
   for (const name of ["jr2-held-secrets", "team-keys", "jr2-held-tls", "jr2-held-ca", "jr2-custodian-slot-"]) {
     assert.ok(!JSON.stringify(applied).includes(name), `no pod names ${name}`);
   }
-  assert.ok(!("shareProcessNamespace" in applied.spec), "the Agent cannot read another container's /proc");
+  assert.ok(
+    !("shareProcessNamespace" in applies(calls, "sandboxes")[0].spec.podTemplate.spec),
+    "the Agent cannot read another container's /proc",
+  );
 });
 
 test("caBundle, nothing held: the jr2-ca ConfigMap's ca.crt joins the HARNESS container's trust files; absent → the pod's CA alone", async () => {
@@ -1674,13 +1878,13 @@ test("caBundle, nothing held: the jr2-ca ConfigMap's ca.crt joins the HARNESS co
     ...CPU_HINTS,
     { name: "JR2_PROJECT_CONTEXT", value: "worktree" },
     { name: "JR2_USER_CONTEXT", value: "" },
-    { name: "JR2_CONVERSATIONS_DIR", value: "/run/jr2/conversations" },
+    { name: "JR2_CONVERSATIONS_DIR", value: "/run/jr2/harness/conversations" },
     { name: "JR2_HARNESS_TOKEN_SHA256", value: harnessTokenDigest(provisionable.signingKey, "sb-ca") },
   ]);
   const ca = (cr: { spec: { volumes: Array<{ name: string }> } }) =>
     JSON.stringify(cr.spec.volumes.find((v) => v.name === "ca"));
   assert.match(ca(applied), /"sb-ca-trust".*"jr2-ca".*"ca\.crt"/);
-  // CR-level volumeMounts land on the HARNESS container only (operator contract).
+  // CR-level volumeMounts land on the HARNESS container only (the pod template's contract).
   assert.ok(
     applied.spec.volumeMounts.some(
       (m: { name: string; mountPath: string }) => m.name === "ca" && m.mountPath === "/etc/jr2/ca",
@@ -1708,19 +1912,22 @@ test("provision resolves with the Harness endpoint, and nothing else (ADR-0021: 
   });
 });
 
-test("renew() is a merge patch of the keepalive stamp — a write, and nothing is read back (ADR-0021)", async () => {
+test("renew() is a merge patch of the shutdown time — a write, and nothing is read back (ADR-0001, ADR-0021)", async () => {
   const { exec, calls, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
+  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } } } as never);
   const port = kubeSandbox({ ...exec });
 
+  const before = Date.now();
   assert.equal(await port.renew("sb-1"), undefined);
   assert.equal(calls.length, 1, "one write per renewal");
   const [patch] = calls;
   assert.equal(patch!.method, "PATCH");
   assert.equal(patch!.target, "sandboxes/sb-1");
   assert.equal(patch!.contentType, "application/merge-patch+json");
-  const stamp = patch!.body.metadata.annotations["jr2.dev/keepalive"];
-  assert.ok(!Number.isNaN(Date.parse(stamp)), "value is a parseable timestamp");
+  // agent-sandbox deletes the Sandbox 30 minutes after the renewal, unless the next one moves it.
+  const end = Date.parse(patch!.body.spec.shutdownTime);
+  assert.ok(end >= before + 30 * 60_000 && end <= Date.now() + 30 * 60_000, "30 minutes after the renewal");
+  assert.deepEqual(Object.keys(patch!.body.spec), ["shutdownTime"], "the spec's one field: the pod is not touched");
   assert.equal(patch!.body.metadata.annotations["jr2.dev/hold"], "held", "a restored run's Lease marks it again");
 
   // The Lease's last word (ADR-0021): the hold mark alone, `released`.
@@ -1734,9 +1941,9 @@ test("renew() is a merge patch of the keepalive stamp — a write, and nothing i
 
 test("releaseRun() marks each Sandbox of the run released, found by its run label (ADR-0021)", async () => {
   const { exec, calls, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
-  api.seed("sandboxes", { metadata: { name: "sb-2", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
-  api.seed("sandboxes", { metadata: { name: "sb-3", labels: { "jr2.dev/run": "other" } }, status: READY } as never);
+  seedReady(api, "sb-1", READY, "r");
+  seedReady(api, "sb-2", READY, "r");
+  seedReady(api, "sb-3", READY, "other");
   const port = kubeSandbox({ ...exec });
 
   await port.releaseRun!("r");
@@ -1756,7 +1963,7 @@ function heard(port: ReturnType<typeof kubeSandbox>, name: string): Continuity[]
 
 test("continuity(): the watch's first list is the reconcile — present, or gone (ADR-0012, ADR-0021)", async () => {
   const { exec, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
+  seedReady(api, "sb-1");
   const port = kubeSandbox({ ...exec });
   const live = heard(port, "sb-1");
   const gone = heard(port, "sb-reaped-while-we-were-down");
@@ -1765,36 +1972,37 @@ test("continuity(): the watch's first list is the reconcile — present, or gone
   assert.deepEqual(gone, [{ present: false }]);
 });
 
-test("continuity(): Lost is heard within one event, with the pod's reason — and a new podUID is not loss", async () => {
+test("continuity(): Lost is heard within one event, with the pod's reason — and a pod with another UID is Lost", async () => {
   // What an eviction looks like from here: the CR is there, the name and endpoint unchanged — and
-  // the operator says its one pod ended. It judges identity, because it knows which pod it created;
-  // nothing here compares UIDs (ADR-0021).
+  // its one pod ended. The UID that jr2 recorded is the identity (ADR-0021): a pod under the name
+  // with another UID is not the pod the run attached to.
   const { exec, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
+  seedReady(api, "sb-1");
   const port = kubeSandbox({ ...exec });
   const seen = heard(port, "sb-1");
-  await waitFor(() => seen.length === 1);
-  api.setStatus("sandboxes", "sb-1", { ...READY, podUID: "pod-uid-2" });
-  await waitFor(() => seen.length === 2);
-  assert.deepEqual(seen[1], { present: true });
+  await waitFor(() => seen.length >= 1);
+  assert.deepEqual(seen[0], { present: true });
+  playSandbox(api, "sb-1", { ...READY, podUID: "pod-uid-2" });
+  await waitFor(() => (seen.at(-1) as { lost?: unknown }).lost !== undefined);
+  assert.deepEqual(seen.at(-1), {
+    present: true,
+    lost: { reason: "PodDeleted", message: "pod sb-1 (uid pod-uid-1) was deleted; its work volume went with it" },
+  });
+  // The verdict on the CR is the word that stands, also with no Orchestrator.
+  await waitFor(() => api.object("sandboxes", "sb-1").metadata.annotations["jr2.dev/lost"] !== undefined);
   api.lose("sb-1", "NodeShutdown", "Pod was terminated in response to imminent node shutdown.");
-  await waitFor(() => seen.length === 3);
-  assert.deepEqual(seen[2], {
+  await waitFor(() => (seen.at(-1) as { lost?: { reason: string } }).lost?.reason === "NodeShutdown");
+  assert.deepEqual(seen.at(-1), {
     present: true,
     lost: { reason: "NodeShutdown", message: "Pod was terminated in response to imminent node shutdown." },
   });
-  // A Lost condition the operator left without words still names the loss.
-  api.setStatus("sandboxes", "sb-1", { ...READY, phase: "Lost" });
-  await waitFor(() => seen.length === 4);
-  assert.equal((seen[3] as { lost?: { reason: string } }).lost?.reason, "Lost");
   api.remove("sandboxes", "sb-1");
-  await waitFor(() => seen.length === 5);
-  assert.deepEqual(seen[4], { present: false });
+  await waitFor(() => (seen.at(-1) as { present: boolean }).present === false);
 });
 
 test("continuity(): a dropped watch reports NOTHING — unknown is never loss", async () => {
   const { exec, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
+  seedReady(api, "sb-1");
   let down = false;
   api.refuse((c) => (down && c.method === "GET" ? new Response("unavailable", { status: 503 }) : undefined));
   const port = kubeSandbox({ ...exec });
@@ -1808,7 +2016,7 @@ test("continuity(): a dropped watch reports NOTHING — unknown is never loss", 
 
 test("harnessRestarts(): the Harness container's restarts and last end, off the watch — silent for no Sandbox", async () => {
   const { exec, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
+  seedReady(api, "sb-1");
   const port = kubeSandbox({ ...exec });
   const seen: unknown[] = [];
   const none: unknown[] = [];
@@ -1817,7 +2025,7 @@ test("harnessRestarts(): the Harness container's restarts and last end, off the 
   await waitFor(() => seen.length === 1);
   assert.deepEqual(seen[0], { restartCount: 0 });
   const last = { reason: "Error", exitCode: 1, finishedAt: "2026-09-29T10:00:00Z" };
-  api.setStatus("sandboxes", "sb-1", { ...READY, harness: { restartCount: 1, lastTerminated: last } });
+  playSandbox(api, "sb-1", { ...READY, harness: { restartCount: 1, lastTerminated: last } });
   await waitFor(() => seen.length === 2);
   assert.deepEqual(seen[1], { restartCount: 1, lastTerminated: last });
   assert.deepEqual(none, [], "the Instance Harness is not a Sandbox: nothing to hear");
@@ -1829,7 +2037,10 @@ const TURN = new Date("2026-09-28T10:00:00Z");
 const killed = (finishedAt: string, reason = "OOMKilled") => ({
   metadata: { name: "sb-1" },
   spec: { resources: { limits: { memory: "1920Mi" } } },
-  status: { ...READY, harness: { restartCount: 1, lastTerminated: { reason, exitCode: 137, finishedAt } } },
+  status: {
+    ...READY,
+    containers: { harness: { restartCount: 1, lastTerminated: { reason, exitCode: 137, finishedAt } } },
+  },
 });
 
 test("memoryFaultOf: OOMKilled since the Turn began → the fixed prefix `memory limit`, with the limit", () => {
@@ -1848,13 +2059,14 @@ test("memoryFaultOf: OOMKilled since the Turn began → the fixed prefix `memory
   assert.equal(memoryFaultOf(undefined, TURN), undefined);
 });
 
-test("memoryFault(): waits a moment for the operator's word, which can trail the Harness's restart", async () => {
+test("memoryFault(): waits a moment for the kubelet's word, which can trail the Harness's restart", async () => {
   const { exec, api } = cluster();
-  api.seed("sandboxes", { metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" } }, status: READY } as never);
+  seedReady(api, "sb-1");
   const port = kubeSandbox({ ...exec });
-  await waitFor(() => api.openWatches === 1);
+  await waitFor(() => api.openWatches === 3);
   const named = port.memoryFault("sb-1", TURN);
-  setTimeout(() => api.setStatus("sandboxes", "sb-1", killed("2026-09-28T10:03:00Z").status), 5);
+  const kill = { reason: "OOMKilled", exitCode: 137, finishedAt: "2026-09-28T10:03:00Z" };
+  setTimeout(() => playSandbox(api, "sb-1", { ...READY, harness: { restartCount: 1, lastTerminated: kill } }), 5);
   assert.match((await named)!.reason, /^memory limit \(OOMKilled/);
   // A name the watch does not hold (the Instance Harness is a StatefulSet) answers at once.
   assert.equal(await port.memoryFault("jr2-instance-harness", TURN), undefined);
@@ -1971,9 +2183,7 @@ test("a STATIC binding is admitted without a match; a matching entry — or the 
     path: "ws",
     repos: [{ slot: "t", url: "git@github.com:ourorg/app.git", perRun: true }],
   });
-  assert.deepEqual(crOf(org.calls).spec.repos, [
-    { key: repoKey("https://github.com/ourorg/app"), url: "git@github.com:ourorg/app.git" },
-  ]);
+  assert.deepEqual(crOf(org.calls).spec.repos, [{ key: repoKey("https://github.com/ourorg/app") }]);
 
   // The scaffold's `*` entry — today's implicit defaults made visible — admits everything.
   const any = await mk([{ match: "*" }]);
@@ -1988,10 +2198,10 @@ test("a STATIC binding is admitted without a match; a matching entry — or the 
   assert.ok(crOf(any.calls));
 });
 
-// --- the Repo resources and the operator's verdict on them (ADR-0051) -------------------------------
+// --- the Repo resources and the cache agent's verdict on them (ADR-0051) -------------------------------
 
 test("provision ENSURES every Repo's resource — per key, identity and boundness resolved — before the Secret and the CR", async () => {
-  // The operator holds Ready until every key the CR names exists as a `Repo` resource, and
+  // The Repo readiness gate holds Ready until every key the CR names exists as a `Repo` resource, and
   // creating them is the provision's job: a per-run url's resource is born here, at its first
   // attach; a bound one is found as the boot stated it — ensured, never bound, so this run's
   // spelling does not rewrite the spec. Ordered after the image resolution (a refused image still
@@ -2074,7 +2284,7 @@ test("the CR records the Binding's base of each Repo whose Binding names one, th
 });
 
 test("a port with NO Repo-resource port refuses to provision, naming what would otherwise happen", async () => {
-  // Without it the CR names keys no resource backs, and the operator parks the Sandbox on
+  // Without it the CR names keys no resource backs, and the cache agent holds the pod's gate on
   // `RepoMissing` for the whole Ready budget — a hang with a cause nobody printed.
   const { exec, calls } = cluster();
   const { repos: _omitted, ...rest } = provisionable;
@@ -2091,7 +2301,7 @@ test("a port with NO Repo-resource port refuses to provision, naming what would 
   assert.deepEqual(calls, [], "nothing applied");
 });
 
-/** A Sandbox CR as the operator reports it while holding Ready on a Repo (sandbox_controller.go). */
+/** A Sandbox as the watch judges it while the Repo readiness gate holds it (`operator/internal/repogate`). */
 const heldOn = (reason: string, message: string) => ({
   phase: "Pending",
   conditions: [{ type: "Ready", status: "False", reason, message }],
@@ -2099,8 +2309,8 @@ const heldOn = (reason: string, message: string) => ({
 
 test("Ready held with reason RepoCloneFailed fails the provision BY NAME, not as a timeout", async () => {
   // ADR-0051: absence does not degrade — a clone that fails on a cold node fails that provision
-  // pointedly, naming the repository and git's error. The operator's condition carries all three
-  // (key, node, error); the port adds what the operator cannot know: the agent keeps retrying,
+  // pointedly, naming the repository and git's error. The cache agent's condition carries all three
+  // (key, node, error); the port adds what the cache agent cannot know: the agent keeps retrying,
   // `jr2 status` shows the same line, and where the credential is configured.
   const { exec } = cluster([
     heldOn("RepoPending", `Repo "${APP_KEY}" is not on node kind-worker yet`),
@@ -2128,10 +2338,10 @@ test("Ready held with reason RepoCloneFailed fails the provision BY NAME, not as
   );
 });
 
-test("a Sandbox the operator holds on its Repos waits on the REPO budget, not the pod's", async () => {
+test("a Sandbox that the Repo gate holds waits on the REPO budget, not the pod's", async () => {
   // ADR-0051: a Sandbox that lands on a cold node pays one clone there — the image-pull
-  // economics — and a clone is not bounded by what a pod takes to come up. The operator holds
-  // on a Repo reason only once the pod IS Ready, so from that poll on the wait is the Repo
+  // economics — and a clone is not bounded by what a pod takes to come up. The gate holds
+  // on a Repo reason only once the pod's containers ARE Ready, so from that poll on the wait is the Repo
   // budget's: the pod budget here is long gone before the cache lands, and the provision still
   // returns Ready.
   const pending = heldOn("RepoPending", `Repo "${APP_KEY}" is not on node kind-worker yet`);
@@ -2152,9 +2362,9 @@ test("a Sandbox the operator holds on its Repos waits on the REPO budget, not th
   assert.equal(out.endpoint, SLOT_ENDPOINT);
 });
 
-test("the Repo budget runs out BY NAME: the operator's verdict, the node, and where to look — never the preflight", async () => {
+test("the Repo budget runs out BY NAME: the cache agent's verdict, the node, and where to look — never the preflight", async () => {
   // The pod came up, so the preflight passed; a timeout that pointed at the image would lie. The
-  // operator's condition names the Repo and the node, and the port adds that the agent is still
+  // cache agent's condition names the Repo and the node, and the port adds that the agent is still
   // at it, that `jr2 status` shows it per node, and that the budget is the port's own.
   const { exec } = cluster([heldOn("RepoPending", `Repo "${APP_KEY}" is not on node kind-worker yet`)]);
   const port = kubeSandbox({
@@ -2167,7 +2377,10 @@ test("the Repo budget runs out BY NAME: the operator's verdict, the node, and wh
   await assert.rejects(
     () => port.provision({ name: "sb-slow", runId: "r", workflow: "w", ...withApp }),
     (err: Error) => {
-      assert.match(err.message, /Sandbox "sb-slow" waited \d+m for its Repos and the operator still holds it/);
+      assert.match(
+        err.message,
+        /Sandbox "sb-slow" waited \d+m for its Repos and the Repo readiness gate still holds it/,
+      );
       assert.match(err.message, new RegExp(`RepoPending: Repo "${APP_KEY}" is not on node kind-worker yet`));
       assert.match(err.message, /jr2 status/);
       assert.match(err.message, /repoTimeoutMs/);
@@ -2179,7 +2392,7 @@ test("the Repo budget runs out BY NAME: the operator's verdict, the node, and wh
 });
 
 test("a pod that never comes up is still the POD budget's timeout, with the preflight hint", async () => {
-  // The Repo budget applies only once the operator has held the Sandbox on a Repo reason, which
+  // The Repo budget applies only once the cache agent has held the pod on a Repo reason, which
   // it reports after the pod is Ready. A placed pod stuck before that — PodNotReady, or no
   // condition at all — runs out the pod budget and gets the image hint, Repo budget untouched.
   const { exec } = cluster([heldOn("PodNotReady", "pod is not yet Ready")]);
@@ -2203,10 +2416,65 @@ test("a pod that never comes up is still the POD budget's timeout, with the pref
   );
 });
 
+test("a pod that the kubelet got no sandbox for names a volume wait and the runtime, not the image (ADR-0063, ADR-0085)", async () => {
+  // The kubelet sets the pod's PodReadyToStartContainers False both while it waits on a volume of
+  // the pod and while the container runtime fails to make the sandbox (on jr2's Kata, a guest that
+  // did not start). No container ever waits on anything but PodInitializing. The pod's status cannot
+  // tell the two apart, so the words name both and the pod's events, never the image.
+  const { exec } = cluster([
+    {
+      phase: "Pending",
+      waiting: [{ container: "preflight", reason: "PodInitializing" }],
+      conditions: [
+        { type: "Scheduled", status: "True", reason: "Scheduled" },
+        { type: "ReadyToStartContainers", status: "False" },
+        { type: "Ready", status: "False", reason: "PodNotReady", message: "pod is not yet Ready" },
+      ],
+    },
+  ]);
+  const port = kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, readyTimeoutMs: 5, ...exec });
+  await assert.rejects(
+    () => port.provision({ name: "sb-guest", runId: "r", workflow: "w", ...withApp }),
+    (err: Error) => {
+      assert.match(err.message, /never reached Ready \(last phase: Pending\) — the kubelet got no sandbox for its pod/);
+      assert.match(err.message, /it waits on a volume of the pod \(FailedMount\)/);
+      assert.match(err.message, /the container runtime failed to make the sandbox \(FailedCreatePodSandBox/);
+      assert.match(err.message, /on jr2's Kata, the guest that holds the pod did not start/);
+      assert.match(err.message, /the pod's events name which: `kubectl describe pod sb-guest`/);
+      assert.doesNotMatch(err.message, /preflight/, "no container started, so the image is not the question");
+      assert.doesNotMatch(err.message, /operator/);
+      return true;
+    },
+  );
+});
+
+test("the Pod watch restates the pod's PodReadyToStartContainers as ReadyToStartContainers (ADR-0063)", async () => {
+  const { exec } = cluster([
+    {
+      phase: "Pending",
+      conditions: [
+        { type: "Scheduled", status: "True", reason: "Scheduled" },
+        { type: "ReadyToStartContainers", status: "True" },
+        { type: "Ready", status: "False", reason: "PodNotReady", message: "pod is not yet Ready" },
+      ],
+    },
+  ]);
+  const port = kubeSandbox({ imagesPath: await mkImages(REFS), ...provisionable, readyTimeoutMs: 5, ...exec });
+  await assert.rejects(
+    () => port.provision({ name: "sb-started", runId: "r", workflow: "w", ...withApp }),
+    (err: Error) => {
+      // The sandbox exists, so the cause is a container's: the image hint, as before.
+      assert.match(err.message, /check the preflight/);
+      assert.doesNotMatch(err.message, /got no sandbox/);
+      return true;
+    },
+  );
+});
+
 test("Ready with ReposFresh=False makes the attach STALE per slot, with git's own error; fresh → no stale", async () => {
   // Freshness degrades, absence does not (ADR-0051): the caches are there but the fetch since
   // this Sandbox asked failed, so the attach proceeds on the objects the node holds and says so.
-  // The operator's clause names the KEY; the port keys it back to the slot the body knows.
+  // The cache agent's clause names the KEY; the port keys it back to the slot the body knows.
   const infraUrl = "https://example.test/infra.git";
   const infraKey = repoKey(infraUrl);
   const staleReady = {
@@ -2248,15 +2516,27 @@ test("Ready with ReposFresh=False makes the attach STALE per slot, with git's ow
 
 // --- the attach (ADR-0004, ADR-0051, ADR-0063) ------------------------------------------------------
 
-/** A Sandbox the operator already reports Ready, in the store before the port is built. */
+/** A Sandbox CR on slot 3 whose pod is recorded, in `status` (`_sandbox-play.ts`). */
 function readySandbox(name: string, status: object = READY) {
   const c = cluster([]);
-  c.api.seed("sandboxes", {
-    metadata: { name, labels: { "jr2.dev/run": "r" } },
-    spec: { network: { attachment: "jr2-fence-3", nameserver: "198.19.0.1" } },
-    status,
-  } as never);
+  seedReady(c.api, name, status);
   return c;
+}
+
+function seedReady(api: ReturnType<typeof fakeKube>, name: string, status: object = READY, run = "r") {
+  api.seed("sandboxes", {
+    metadata: { name, labels: { "jr2.dev/run": run }, annotations: { "jr2.dev/pod-uid": "pod-uid-1" } },
+    spec: {
+      podTemplate: {
+        metadata: {
+          labels: { "sandbox.jr2.dev/name": name },
+          annotations: { "v1.multus-cni.io/default-network": "default/jr2-fence-3" },
+        },
+        spec: { containers: [{ name: "harness" }] },
+      },
+    },
+  } as never);
+  playSandbox(api, name, placed(status));
 }
 
 test("attach is the Harness's POST /attach at the Sandbox's endpoint, with the Harness bearer (ADR-0058, ADR-0063)", async () => {
@@ -2275,7 +2555,7 @@ test("attach is the Harness's POST /attach at the Sandbox's endpoint, with the H
   assert.equal(call!.url, `${SLOT_ENDPOINT}/attach`);
   assert.equal(call!.auth, `Bearer ${harnessToken(provisionable.signingKey, "sb-3")}`, "the bearer for THIS pod");
   // The identity and cache key are resolved HERE, so the cache the Harness clones from is the one
-  // the operator mounted — the Harness never re-derives them (ADR-0051).
+  // the pod template mounted — the Harness never re-derives them (ADR-0051).
   assert.deepEqual(call!.body, {
     slots: [
       { slot: "app", url: APP_URL, identity: "example.test/app", key: APP_KEY },
@@ -2482,11 +2762,7 @@ test("a failed attach carries the Harness's own words — the slot, the step, gi
       { status: 500 },
     ),
   );
-  c.api.seed("sandboxes", {
-    metadata: { name: "sb-f", labels: { "jr2.dev/run": "r" } },
-    spec: { network: { attachment: "jr2-fence-3", nameserver: "198.19.0.1" } },
-    status: READY,
-  } as never);
+  seedReady(c.api, "sb-f");
   const port = kubeSandbox({ ...provisionable, ...c.exec });
   await assert.rejects(
     () => port.attach({ name: "sb-f", repos: [{ slot: "app", url: APP_URL }] }),
@@ -2537,7 +2813,7 @@ test("the CR carries the whole Size: pod-level ceiling, per-container split, req
     requests: { cpu: "10m", memory: "32Mi" },
     limits: { memory: "128Mi" },
   });
-  // `/dev/shm`: a quarter of the Harness share. The operator mounts it, in the Harness container
+  // `/dev/shm`: a quarter of the Harness share. The composition mounts it, in the Harness container
   // alone, so the CR composes no volume for it.
   assert.equal(spec.shmSize, "768Mi");
   assert.ok(!spec.volumes.some((v: { name: string }) => v.name === "shm"));
@@ -2637,7 +2913,7 @@ test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector
   assert.equal(sandboxEffectorKeySecret("ws-a-b"), "ws-a-b-effector");
 });
 
-test("a secret named `git` takes no path of the push credentials, which the operator projects at @git in the same mount", () => {
+test("a secret named `git` takes no path of the push credentials, which the pod template projects at @git in the same mount", () => {
   const plan = {
     placement: "sandbox" as const,
     pod: workspaceHeldPod({ workflow: "w", route: [] }),
@@ -2675,7 +2951,7 @@ test("a secret named `git` takes no path of the push credentials, which the oper
   });
   const gitVar = container.env.find((e) => e.name === "JR2_EFFECTOR_GIT");
   const gitDir = gitVar && "value" in gitVar ? gitVar.value : "";
-  // Where the operator projects them: `@git` under the secrets mount, a name no secret can take.
+  // Where the pod template projects them: `@git` under the secrets mount, a name no secret can take.
   assert.equal(gitDir, "/run/jr2/secrets/@git");
 });
 
@@ -2684,10 +2960,10 @@ test("a secret named `git` takes no path of the push credentials, which the oper
 /** A mount in the Harness container, as the pod spec states it. */
 type Mount = { name: string; mountPath: string; readOnly?: boolean };
 
-/** The mounts that the operator adds to the Harness container (its contract,
- * `operator/internal/controller/sandbox_controller.go`): each Repo cache, read-only at
+/** The mounts that the composition adds to the Harness container beside the spec's own
+ * (`sandboxCr` in `sandbox-kube.ts`): each Repo cache, read-only at
  * `/repos/<key>`, and the memory-backed `/dev/shm` when the CR states a `shmSize`. */
-function operatorMounts(spec: { repos?: Array<{ key: string }>; shmSize?: unknown }): Mount[] {
+function composedMounts(spec: { repos?: Array<{ key: string }>; shmSize?: unknown }): Mount[] {
   return [
     ...(spec.repos ?? []).map((r) => ({
       name: repoVolumeName(r.key),
@@ -2752,18 +3028,18 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
     }).provision({ name: `sb-mounts-${i}`, runId: "r", workflow: "w", ...shape.req, ...withApp });
     const spec = crOf(calls).spec;
     const home = (spec.env as Array<{ name: string; value?: string }>).find((e) => e.name === "HOME")?.value;
-    const mounts: Mount[] = [...spec.volumeMounts, ...operatorMounts(spec)];
+    const mounts: Mount[] = [...spec.volumeMounts, ...composedMounts(spec)];
     assert.deepEqual(unclassified(mounts, home), [], `shape ${i}: a mount that the Harness and the domain share`);
     // The paths that the Harness holds alone are each under `/run/jr2` (ADR-0076): the Stand-ins,
-    // and the conversations.
-    for (const path of ["/run/jr2", "/run/jr2/conversations"]) {
+    // and the Harness folder, where its conversations are.
+    for (const path of ["/run/jr2", "/run/jr2/harness"]) {
       assert.ok(
         mounts.some((m) => m.mountPath === path),
         `shape ${i}: ${path} is mounted`,
       );
     }
-    // The operator's Repo mounts are read-only: a Sandbox names its Repos, so the list is not empty.
-    assert.ok(operatorMounts(spec).some((m) => m.mountPath.startsWith("/repos/") && m.readOnly === true));
+    // The pod template's Repo mounts are read-only: a Sandbox names its Repos, so the list is not empty.
+    assert.ok(composedMounts(spec).some((m) => m.mountPath.startsWith("/repos/") && m.readOnly === true));
   }
   // The classifier itself: a writable mount outside `/run/jr2` and the Workspace's own fails it.
   assert.deepEqual(
@@ -2780,4 +3056,291 @@ test("each mount of the Harness container is read-only, under /run/jr2, or the W
       { name: "lookalike", mountPath: "/run/jr2x" },
     ],
   );
+});
+
+// --- Docker access (ADR-0085) --------------------------------------------------------------------
+
+const DOCKER_REFS = { ...REFS, dockerd: "jr2-dockerd:k00" };
+const DOCKER_READY = { ...READY, containers: { harness: { uid: 1000 }, dockerd: { uid: 0 } } };
+
+test("Docker access adds the daemon's container, its data volume, DOCKER_HOST and the docker preflight (ADR-0085)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-docker", runId: "r", workflow: "w", ...withApp, docker: "rootless" });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.ok(dockerd, "the pod has the container dockerd");
+  assert.equal(dockerd.image, "jr2-dockerd:k00");
+  assert.deepEqual(dockerd.args, ["rootless"], "the start script's one argument is the Docker access");
+  assert.deepEqual(dockerd.securityContext, {
+    privileged: true,
+    runAsUser: 0,
+    runAsNonRoot: false,
+    allowPrivilegeEscalation: true,
+  });
+  // /work at /work, each Repo read-only at its own path, and Docker's data: no Stand-in, no /run/jr2,
+  // no trust bundle, no runtime.
+  assert.deepEqual(dockerd.volumeMounts, [
+    { name: "work", mountPath: "/work" },
+    { name: repoVolumeName(APP_KEY), mountPath: repoMountPath(APP_KEY), readOnly: true },
+    { name: "docker-data", mountPath: "/var/lib/jr2-docker" },
+  ]);
+  assert.equal(dockerd.env, undefined, "the daemon's container gets no env of jr2's");
+  assert.equal(dockerd.resources, undefined, "no share of the Size by default");
+  assert.deepEqual(dockerd.readinessProbe.exec.command.slice(0, 4), [
+    "docker",
+    "--host",
+    "tcp://127.0.0.1:2375",
+    "version",
+  ]);
+  assert.equal(dockerd.startupProbe.periodSeconds, 1);
+  assert.equal(dockerd.terminationMessagePolicy, "FallbackToLogsOnError");
+  assert.ok(spec.volumes.some((v: { name: string; emptyDir?: object }) => v.name === "docker-data" && v.emptyDir));
+  assert.ok(
+    spec.env.some(
+      (e: { name: string; value?: string }) => e.name === "DOCKER_HOST" && e.value === "tcp://127.0.0.1:2375",
+    ),
+  );
+  const [preflight] = spec.initContainers;
+  assert.match(preflight.command[2], /command -v docker/);
+  assert.match(preflight.command[2], /has no docker on its PATH \(ADR-0085\)/);
+});
+
+test("a Sandbox with no Docker access has no daemon, no DOCKER_HOST and the plain preflight (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  await kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec }).provision({
+    name: "sb-plain",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+  });
+  const spec = crOf(calls).spec;
+  assert.ok(!(spec.sidecars ?? []).some((c: { name: string }) => c.name === "dockerd"));
+  assert.ok(!spec.volumes.some((v: { name: string }) => v.name === "docker-data"));
+  assert.ok(!spec.env.some((e: { name: string }) => e.name === "DOCKER_HOST"));
+  assert.doesNotMatch(spec.initContainers[0].command[2], /docker/);
+});
+
+test("in the node's-kernel case a Workspace with Docker access is refused before anything is written (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  const port = kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec });
+  await assert.rejects(
+    port.provision({ name: "sb-nokvm", runId: "r", workflow: "w", ...withApp, docker: "rootless" }),
+    /Sandbox "sb-nokvm" cannot be provisioned: its Workspace has Docker access \("rootless"\), and this Instance's Isolation case is the node's kernel.*\(ADR-0085\)/s,
+  );
+  assert.deepEqual(calls, [], "no Secret, no CR, no slot");
+});
+
+test("an image map with no daemon's image refuses a Workspace with Docker access, with the fix (ADR-0085)", async () => {
+  const { exec } = cluster();
+  const port = kubeSandbox({
+    imagesPath: await mkImages(REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  });
+  await assert.rejects(
+    port.provision({ name: "sb-nomap", runId: "r", workflow: "w", ...withApp, docker: "rootless" }),
+    /the image map names no `dockerd` image\. .*run `jr2 up` again \(ADR-0085\)/,
+  );
+});
+
+test("a Docker daemon that ends before the pod is Ready fails the provision in its own words (ADR-0085)", async () => {
+  const message = "failed to start daemon: listen tcp 127.0.0.1:2375: bind: address already in use";
+  const { exec } = cluster([
+    {
+      phase: "Pending",
+      containers: { dockerd: { restartCount: 1, lastTerminated: { reason: "Error", exitCode: 1, message } } },
+    },
+  ]);
+  const port = kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  });
+  await assert.rejects(
+    port.provision({ name: "sb-dd", runId: "r", workflow: "w", ...withApp, docker: "rootless" }),
+    (err: Error) => {
+      assert.match(
+        err.message,
+        /Sandbox "sb-dd" cannot start: its Docker daemon ended before the pod was Ready \(Error, exit 1\)/,
+      );
+      assert.match(err.message, /bind: address already in use/);
+      assert.match(err.message, /kubectl logs sb-dd -c dockerd --previous/);
+      return true;
+    },
+  );
+});
+
+test("a Ready Sandbox with Docker access in which another container runs as the daemon's uid, or reports no uid, fails with the container's name (ADR-0085)", async () => {
+  const provision = async (name: string, status: object, extra: object = {}) => {
+    const { exec } = cluster([status]);
+    return kubeSandbox({
+      imagesPath: await mkImages(DOCKER_REFS),
+      ...provisionable,
+      ...exec,
+      runtimeClassName: "kata-jr2",
+    }).provision({ name, runId: "r", workflow: "w", ...withApp, docker: "rootless", ...extra });
+  };
+  // The uid of each container as the kubelet reports it on the pod; undefined is a container whose
+  // status has no uid.
+  const uids = (entries: Record<string, number | undefined>) => ({
+    ...READY,
+    containers: Object.fromEntries(
+      Object.entries(entries).map(([container, uid]) => [container, uid === undefined ? {} : { uid }]),
+    ),
+  });
+  await assert.rejects(
+    provision("sb-same", uids({ harness: 2375, dockerd: 0 })),
+    /Sandbox "sb-same" cannot serve its Workspace's Docker access: its container "harness" \(uid 2375\) runs as a uid of the Docker daemon \(2375 and 100000 to 165535\), so root in a container of the daemon could read and change the files of that container on a volume that they share\. Give that container's image a `USER` that is not one of these uids \(ADR-0085\)/,
+  );
+  // Each uid of the daemon's subordinate range is the daemon's too: root in a container of the daemon
+  // holds each capability over a file of such a uid.
+  await assert.rejects(
+    provision("sb-range", uids({ harness: 100000, dockerd: 0 })),
+    /its container "harness" \(uid 100000\) runs as a uid of the Docker daemon/,
+  );
+  await assert.rejects(
+    provision("sb-range-both", uids({ harness: 165535, user: 2375, dockerd: 0 }), { user: "ghcr.io/acme/sshd:1" }),
+    /its containers "harness" \(uid 165535\), "user" \(uid 2375\) run as a uid of the Docker daemon .* the files of those containers .*Give each such image a `USER`/,
+  );
+  for (const [n, uid] of [
+    [1, 99999],
+    [2, 165536],
+  ] as const) {
+    assert.deepEqual(await provision(`sb-out-${n}`, uids({ harness: uid, dockerd: 0 })), { endpoint: SLOT_ENDPOINT });
+  }
+  await assert.rejects(
+    provision("sb-nouid", uids({ harness: undefined, dockerd: 0 })),
+    /Sandbox "sb-nouid" cannot serve its Workspace's Docker access: the pod's status gives no uid for its container "harness"/,
+  );
+  await assert.rejects(
+    provision("sb-nolist", { ...READY }),
+    /the pod's status gives no uid for its container "harness"/,
+    "a pod whose status reports no uid at all is no uid",
+  );
+  // A User Container is checked as the Harness is: an image with the daemon's uid, or with no uid reported.
+  const user = { user: "ghcr.io/acme/sshd:1" };
+  await assert.rejects(
+    provision("sb-user-same", uids({ harness: 1000, user: 2375, dockerd: 0 }), user),
+    /its container "user" \(uid 2375\) runs as a uid of the Docker daemon/,
+  );
+  await assert.rejects(
+    provision("sb-user-nouid", uids({ harness: 1000, dockerd: 0 }), user),
+    /the pod's status gives no uid for its container "user"/,
+  );
+  assert.deepEqual(await provision("sb-user-ok", uids({ harness: 1000, user: 0, dockerd: 0 }), user), {
+    endpoint: SLOT_ENDPOINT,
+  });
+  // The daemon's own container is not judged: it starts as root and runs the daemon as its uid.
+  assert.deepEqual(await provision("sb-ok", uids({ harness: 1000, dockerd: 2375 })), { endpoint: SLOT_ENDPOINT });
+  assert.deepEqual(await provision("sb-ok2", DOCKER_READY), { endpoint: SLOT_ENDPOINT });
+  // A Sandbox with no Docker access serves whatever the uid, and with none reported.
+  const { exec } = cluster([uids({ harness: 2375 })]);
+  assert.deepEqual(
+    await kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec }).provision({
+      name: "sb-nodocker",
+      runId: "r",
+      workflow: "w",
+      ...withApp,
+    }),
+    { endpoint: SLOT_ENDPOINT },
+  );
+});
+
+test("rootful Docker access composes the same daemon's container, with the argument rootful (ADR-0085)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({ name: "sb-rootful", runId: "r", workflow: "w", ...withApp, docker: "rootful" });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.deepEqual(dockerd.args, ["rootful"]);
+  assert.equal(dockerd.image, "jr2-dockerd:k00", "one Kit image for both values");
+  assert.equal(dockerd.securityContext.privileged, true);
+  assert.equal(dockerd.env, undefined, "no env of jr2's, and no Stand-in, in rootful either");
+  const env = spec.env as Array<{ name: string; value?: string }>;
+  assert.ok(env.some((e) => e.name === "DOCKER_HOST" && e.value === "tcp://127.0.0.1:2375"));
+  assert.match(spec.initContainers[0].command[2], /command -v docker/);
+});
+
+test("in the node's-kernel case rootful Docker access is refused, naming its value (ADR-0085)", async () => {
+  const { exec, calls } = cluster();
+  const port = kubeSandbox({ imagesPath: await mkImages(DOCKER_REFS), ...provisionable, ...exec });
+  await assert.rejects(
+    port.provision({ name: "sb-nokvm-rf", runId: "r", workflow: "w", ...withApp, docker: "rootful" }),
+    /its Workspace has Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
+  );
+  assert.deepEqual(calls, [], "nothing is written");
+});
+
+test("a stated share of the Docker daemon lands on its container and comes out of the Harness share (ADR-0085, ADR-0060)", async () => {
+  const { exec, calls } = cluster([DOCKER_READY]);
+  await kubeSandbox({
+    imagesPath: await mkImages(DOCKER_REFS),
+    ...provisionable,
+    ...exec,
+    runtimeClassName: "kata-jr2",
+  }).provision({
+    name: "sb-dshare",
+    runId: "r",
+    workflow: "w",
+    ...withApp,
+    docker: "rootless",
+    dockerResources: { limits: { memory: "768Mi", cpu: "500m" } },
+  });
+  const spec = crOf(calls).spec;
+  const dockerd = spec.sidecars.find((c: { name: string }) => c.name === "dockerd");
+  assert.deepEqual(dockerd.resources, {
+    requests: { cpu: "500m", memory: "768Mi" },
+    limits: { cpu: "500m", memory: "768Mi" },
+  });
+  assert.deepEqual(spec.resources.limits, { cpu: "500m", memory: "1280Mi" });
+});
+
+test("a Docker daemon's share that leaves the Harness below its floor fails the provision, with nothing applied (ADR-0085, ADR-0060)", async () => {
+  const { exec, calls } = cluster();
+  await assert.rejects(
+    kubeSandbox({
+      imagesPath: await mkImages(DOCKER_REFS),
+      ...provisionable,
+      ...exec,
+      runtimeClassName: "kata-jr2",
+    }).provision({
+      name: "sb-dtiny",
+      runId: "r",
+      workflow: "w",
+      ...withApp,
+      docker: "rootless",
+      dockerResources: { limits: { memory: "1920Mi" } },
+    }),
+    /Sandbox "sb-dtiny" cannot be provisioned: the Size leaves the Harness container 128Mi memory, below its 256Mi floor: .* − the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\) — raise the Size's limits\.memory, or shrink the Docker daemon's split/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("a Ready Sandbox with rootful Docker access serves whatever its Harness's uid, and with none reported (ADR-0085)", async () => {
+  for (const [name, uids] of [
+    ["sb-rf-same", { harness: { uid: 2375 } }],
+    ["sb-rf-nouid", { harness: {} }],
+  ] as const) {
+    const { exec } = cluster([{ ...READY, containers: uids }]);
+    assert.deepEqual(
+      await kubeSandbox({
+        imagesPath: await mkImages(DOCKER_REFS),
+        ...provisionable,
+        ...exec,
+        runtimeClassName: "kata-jr2",
+      }).provision({ name, runId: "r", workflow: "w", ...withApp, docker: "rootful" }),
+      { endpoint: SLOT_ENDPOINT },
+    );
+  }
 });

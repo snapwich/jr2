@@ -3,9 +3,15 @@
 // steps run the real `jr2` binary in the scenario's namespace and read the CRs with kubectl.
 
 import { After, Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { connect } from "node:net";
+import { constants as osConstants, tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { ANNOTATION_WORKSPACE_PATH, LABEL_SANDBOX_WORKSPACE, workspaceLabel } from "@jr2/orchestrator/internal";
 import { kubectl, podStandIns, waitForReadySandbox } from "./kind.steps.ts";
 import { E2EWorld } from "./world.ts";
@@ -20,7 +26,7 @@ async function sandboxCr(
   world: E2EWorld,
 ): Promise<{ metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string> } }> {
   const name = (await waitForReadySandbox(world)).metadata.name;
-  return JSON.parse(await kubectl(world, ["get", "sandbox", name, "-o", "json"])) as {
+  return JSON.parse(await kubectl(world, ["get", SANDBOX_KIND, name, "-o", "json"])) as {
     metadata: { name: string; labels?: Record<string, string>; annotations?: Record<string, string> };
   };
 }
@@ -48,7 +54,7 @@ Then(
     // The label is for a selector: kubectl finds the Sandbox by it.
     const found = await kubectl(this, [
       "get",
-      "sandbox",
+      SANDBOX_KIND,
       "-l",
       `${LABEL_SANDBOX_WORKSPACE}=${label},jr2.dev/run=${this.runId}`,
       "-o",
@@ -164,12 +170,19 @@ After({ tags: "@kind" }, function (this: E2EWorld): void {
   servers.delete(this);
 });
 
+/** How many requests to `/together` the server holds until it answers them all: the proof that the
+ * forward carries that many connections at once. */
+const TOGETHER = 3;
+
 When(
   "a server in the run's Sandbox answers {string} on port {int}",
   { timeout: 60_000 },
   async function (this: E2EWorld, text: string, port: number): Promise<void> {
     const pod = (await waitForReadySandbox(this)).metadata.name;
-    const server = `require("http").createServer((q,s)=>s.end(${JSON.stringify(text)})).listen(${port},"127.0.0.1")`;
+    // `/together` waits until TOGETHER of them are open, then answers each; each other path answers at once.
+    const server =
+      `const w=[];require("http").createServer((q,s)=>{if(q.url!=="/together")return s.end(${JSON.stringify(text)});` +
+      `w.push(s);if(w.length>=${TOGETHER})w.splice(0).forEach((r)=>r.end(${JSON.stringify(text)}))}).listen(${port},"127.0.0.1")`;
     const exec = ["-n", this.namespace!, "exec", `pod/${pod}`, "-c", "harness", "--", "node", "-e"];
     // The exec holds the server for the scenario. Its output goes into the error below.
     const child = spawn("kubectl", [...exec, server]);
@@ -192,21 +205,69 @@ When(
   },
 );
 
+/** `jr2 workspace forward <ws> <port>` started, and the address that it printed. */
+async function startForward(
+  world: E2EWorld,
+  port: number,
+): Promise<{ child: ChildProcess; address: string; output: () => { stdout: string; stderr: string } }> {
+  const handle = await handleOf(world);
+  const started = world.startCli(["workspace", "forward", handle, String(port)]);
+  let address = "";
+  for (let i = 0; i < 300 && !address; i++) {
+    address = /127\.0\.0\.1:\d+/.exec(started.output().stdout)?.[0] ?? "";
+    if (!address) await sleep(100);
+  }
+  if (!address) started.child.kill("SIGINT");
+  assert.ok(address, `forward printed its address: ${JSON.stringify(started.output())}`);
+  return { ...started, address };
+}
+
 Then(
   "jr2 workspace forward to port {int} reaches it at the address it prints",
   { timeout: 120_000 },
   async function (this: E2EWorld, port: number): Promise<void> {
-    const handle = await handleOf(this);
-    const started = this.startCli(["workspace", "forward", handle, String(port)]);
+    const started = await startForward(this, port);
     try {
-      let address = "";
-      for (let i = 0; i < 300 && !address; i++) {
-        address = /127\.0\.0\.1:\d+/.exec(started.output().stdout)?.[0] ?? "";
-        if (!address) await sleep(100);
-      }
-      assert.ok(address, `forward printed its address: ${JSON.stringify(started.output())}`);
-      const res = await fetch(`http://${address}/`);
+      const res = await fetch(`http://${started.address}/`);
       assert.equal(await res.text(), "hello from the pod");
+      // The setup of one connection: one `kubectl exec` and the relay's dial, then one answer. Five
+      // new connections, one after the other (HTTP/1.0: the server closes each).
+      const [host, local] = started.address.split(":");
+      const took: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const t0 = performance.now();
+        const got = await new Promise<string>((resolve, reject) => {
+          let text = "";
+          const socket = connect({ host: host!, port: Number(local) }, () =>
+            socket.write("GET / HTTP/1.0\r\nHost: pod\r\n\r\n"),
+          );
+          socket.on("data", (d: Buffer) => (text += d.toString()));
+          socket.on("error", reject);
+          socket.on("close", () => resolve(text));
+        });
+        took.push(Math.round(performance.now() - t0));
+        assert.ok(got.includes("hello from the pod"), got);
+      }
+      console.log(`forward: a new connection's answer, in ms: ${took.join(", ")}`);
+    } finally {
+      started.child.kill("SIGINT");
+    }
+  },
+);
+
+Then(
+  "jr2 workspace forward to port {int} carries three connections to it at once",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, port: number): Promise<void> {
+    const started = await startForward(this, port);
+    try {
+      // The server answers none of them until all three are open, so each answer proves the three.
+      const answers = await Promise.all(
+        Array.from({ length: TOGETHER }, () =>
+          fetch(`http://${started.address}/together`, { signal: AbortSignal.timeout(60_000) }).then((r) => r.text()),
+        ),
+      );
+      assert.deepEqual(answers, Array(TOGETHER).fill("hello from the pod"), JSON.stringify(started.output()));
     } finally {
       started.child.kill("SIGINT");
     }
@@ -220,7 +281,9 @@ Then(
   async function (this: E2EWorld, port: number): Promise<void> {
     const name = (await waitForReadySandbox(this)).metadata.name;
     const started = this.startCli(["workspace", "forward", `${name}.jr2`, String(port), "--stdio"]);
+    const exited = new Promise<number | null>((r) => started.child.on("exit", (code) => r(code)));
     try {
+      // HTTP/1.0: the server closes the connection after its answer, and the verb ends with it.
       started.child.stdin?.write("GET / HTTP/1.0\r\nHost: pod\r\n\r\n");
       let out = "";
       for (let i = 0; i < 300 && !out.includes("hello from the pod"); i++) {
@@ -229,9 +292,184 @@ Then(
       }
       assert.match(out, /^HTTP\/1\.[01] 200/, `the answer came back on stdout: ${JSON.stringify(started.output())}`);
       assert.ok(out.includes("hello from the pod"));
+      const code = await Promise.race([exited, sleep(30_000).then(() => "still running")]);
+      assert.equal(code, 0, `the verb ended with its connection: ${JSON.stringify(started.output())}`);
     } finally {
       started.child.kill("SIGINT");
     }
+  },
+);
+
+/** Every process below `root`, as `ps` lists them: pid and command. */
+async function descendants(root: number): Promise<Array<{ pid: number; args: string }>> {
+  const { stdout } = await promisify(execFile)("ps", ["-e", "-o", "pid=,ppid=,args="]);
+  const rows = stdout
+    .split("\n")
+    .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), args: m[3]! }));
+  const found: Array<{ pid: number; args: string }> = [];
+  const parents = new Set([root]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of rows) {
+      if (parents.has(r.ppid) && !parents.has(r.pid)) {
+        parents.add(r.pid);
+        found.push({ pid: r.pid, args: r.args });
+        grew = true;
+      }
+    }
+  }
+  return found;
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+Then(
+  "a SIGHUP, a SIGTERM and a Ctrl-C to jr2 workspace forward on port {int} each end every kubectl exec that it holds",
+  { timeout: 300_000 },
+  async function (this: E2EWorld, port: number): Promise<void> {
+    for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const) {
+      const started = await startForward(this, port);
+      const [host, local] = started.address.split(":");
+      // Two connections held open (HTTP/1.1 keep-alive), so two `kubectl exec` children live.
+      const sockets = [connect({ host: host!, port: Number(local) }), connect({ host: host!, port: Number(local) })];
+      try {
+        const answered = sockets.map(
+          (socket) =>
+            new Promise<void>((resolve) => {
+              let got = "";
+              socket.on("data", (d: Buffer) => {
+                got += d.toString();
+                if (got.includes("hello from the pod")) resolve();
+              });
+              socket.write("GET / HTTP/1.1\r\nHost: pod\r\n\r\n");
+            }),
+        );
+        await Promise.all(answered);
+        const execs = (await descendants(started.child.pid!)).filter((p) => /\bkubectl\b.* exec /.test(p.args));
+        assert.equal(execs.length, 2, `one kubectl exec for each connection: ${JSON.stringify(execs)}`);
+        const exited = new Promise<number | null>((r) => started.child.on("exit", (code) => r(code)));
+        started.child.kill(signal);
+        assert.equal(await exited, 128 + osConstants.signals[signal], `the verb exits as ${signal} would end it`);
+        for (let i = 0; i < 100 && execs.some((p) => alive(p.pid)); i++) await sleep(50);
+        assert.deepEqual(
+          execs.filter((p) => alive(p.pid)),
+          [],
+          `${signal}: no kubectl exec of the forward stays`,
+        );
+      } finally {
+        for (const socket of sockets) socket.destroy();
+        started.child.kill("SIGKILL");
+      }
+    }
+  },
+);
+
+/** The scenario's throwaway ssh key: its folder, and the private key's path. */
+const sshKeys = new WeakMap<E2EWorld, { dir: string; key: string }>();
+
+After({ tags: "@kind" }, async function (this: E2EWorld): Promise<void> {
+  const keys = sshKeys.get(this);
+  sshKeys.delete(this);
+  if (keys) await rm(keys.dir, { recursive: true, force: true });
+});
+
+When(
+  "the sshd of the run's User Container accepts a throwaway key",
+  { timeout: 60_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const dir = await mkdtemp(join(tmpdir(), "jr2-ssh-"));
+    const key = join(dir, "id_ed25519");
+    sshKeys.set(this, { dir, key });
+    await promisify(execFile)("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "jr2-e2e", "-f", key]);
+    const pub = await readFile(`${key}.pub`, "utf8");
+    const pod = (await waitForReadySandbox(this)).metadata.name;
+    const write =
+      "mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys";
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn("kubectl", [
+        "-n",
+        this.namespace!,
+        "exec",
+        "-i",
+        `pod/${pod}`,
+        "-c",
+        "user",
+        "--",
+        "sh",
+        "-c",
+        write,
+      ]);
+      let err = "";
+      child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+      child.on("error", reject);
+      child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`the key was not written: ${err}`))));
+      child.stdin.end(pub);
+    });
+  },
+);
+
+Then(
+  "ssh to the Sandbox's name.jr2, with jr2 workspace forward --stdio as its ProxyCommand, runs {string} in the User Container and prints {string}",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, command: string, text: string): Promise<void> {
+    const keys = sshKeys.get(this);
+    assert.ok(keys, "the scenario made its ssh key");
+    const name = (await waitForReadySandbox(this)).metadata.name;
+    const cli = this.cliCommand();
+    // ssh runs the ProxyCommand with the user's shell; each word is quoted for it. `%h` is the host
+    // that ssh was given: the Sandbox's name with `.jr2` after it (ADR-0009).
+    const quote = (w: string) => `'${w.replaceAll("'", "'\\''")}'`;
+    const proxy = [
+      ...cli.argv.map(quote),
+      "workspace",
+      "forward",
+      "%h",
+      "22",
+      "--stdio",
+      "-n",
+      quote(this.namespace!),
+    ].join(" ");
+    const args = [
+      "-F",
+      "/dev/null",
+      "-i",
+      keys.key,
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-o",
+      "ConnectTimeout=60",
+      "-o",
+      `ProxyCommand=${proxy}`,
+      `root@${name}.jr2`,
+      command,
+    ];
+    const t0 = performance.now();
+    const ran = await promisify(execFile)("ssh", args, { env: cli.env, timeout: 100_000 }).then(
+      (r) => ({ code: 0, ...r }),
+      (e: { code?: number; stdout?: string; stderr?: string }) => ({
+        code: e.code ?? 1,
+        stdout: e.stdout ?? "",
+        stderr: e.stderr ?? "",
+      }),
+    );
+    console.log(`forward: ssh through the ProxyCommand ran in ${Math.round(performance.now() - t0)} ms`);
+    assert.equal(ran.code, 0, `ssh failed: ${ran.stderr}`);
+    assert.equal(ran.stdout.trim(), text, ran.stderr);
   },
 );
 

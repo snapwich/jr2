@@ -8,8 +8,9 @@ SPDX-License-Identifier: MIT
 // per node, per Instance, and keeps `<cache-dir>/<key>` — one bare clone per
 // Repo the Instance's Sandboxes on this node need — cloned, fetched, gc-pinned
 // (ADR-0004), and evicted. It is the one writer of that directory and of this
-// node's entry in every Repo's status; the operator reads the entries to place
-// Sandboxes and to hold their Ready until the cache is present and fetched.
+// node's entry in every Repo's status; the Orchestrator reads the entries to
+// place Sandboxes, and the agent holds each pod's Repo readiness gate until the
+// cache is present and fetched.
 package repocache
 
 import (
@@ -53,10 +54,11 @@ const (
 	// turns a hang into a failure.
 	//
 	// The clone budget sits inside the Orchestrator's Repo budget for a
-	// provision (sandbox-kubectl.ts, 25m), which sits inside the Sandbox's
-	// idleTimeout (30m): a clone that runs out of time is then reported to
-	// the waiting provision BY NAME, with git's words, before that provision
-	// gives up on its own — and before the operator reaps the Sandbox.
+	// provision (sandbox-kube.ts, 25m), which sits inside the Sandbox's first
+	// Lease (30m, ADR-0001): a clone that runs out of time is then reported
+	// to the waiting provision BY NAME, with git's words, before that
+	// provision gives up on its own — and before agent-sandbox deletes the
+	// Sandbox at its shutdown time.
 	defaultCloneTimeout = 20 * time.Minute
 	defaultFetchTimeout = 5 * time.Minute
 	// defaultOnDemandFetchTimeout bounds the fetch a Sandbox WAITS on — the
@@ -129,7 +131,9 @@ type Agent struct {
 
 // The agent's RBAC is `jr2 up`'s to grant (the DaemonSet's Role, not the
 // operator's): repos get/list/watch, repos/status get/update/patch, pods
-// get/list/watch, secrets get — all namespaced.
+// get/list/watch, pods/status patch (the Repo readiness gate, which jr2's
+// admission policy jr2-repo-gate limits, ADR-0051), secrets get — all
+// namespaced.
 
 // Reconcile brings `<cache-dir>/<key>` to what the Repo and the pods on this
 // node ask for (ADR-0051):
@@ -181,6 +185,17 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	if err := a.discardHalfClone(key); err != nil {
 		return ctrl.Result{}, err
 	}
+	// A pod here waits for the key's folder: it mounts the folder from the
+	// read-only view with the type `Directory`, and the kubelet cannot make a
+	// folder in the view (ADR-0085). So the folder comes first, empty, before
+	// the clone that can take minutes: the pod's mount then waits for no backoff
+	// of the kubelet, and its Ready waits for the clone (ADR-0051). The clone
+	// fills this folder and never makes it again (`clear`).
+	if wanted {
+		if err := a.makeFolder(key); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if !present(dir) {
 		// The LFS serve comes after the clone or the probe, because each of
 		// them writes this node's entry, and the LFS answer goes into it. A
@@ -189,7 +204,7 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 		// cache, so the serve only removes the items of pods that left.
 		var result ctrl.Result
 		if wanted {
-			result, err = a.clone(ctx, &repo, key)
+			result, err = a.clone(ctx, &repo, key, asked)
 		} else {
 			err = a.probe(ctx, &repo)
 		}
@@ -213,9 +228,9 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 // moment it is deleted while its pod is still terminating, and a cache is
 // evicted "once no pod on that node mounts it" (ADR-0051) — a live bind mount,
 // not a resource. A pod is created after its Sandbox, so a fetch after the
-// pod's creation is a fetch after the Sandbox's, which is what its Ready
-// compares the cache's lastFetched against; an ask copied onto the pod after
-// that (ADR-0053) moves the same bar forward, and the newest bar over the pods
+// pod's creation is a fetch after the Sandbox's, which is what the pod's Repo
+// readiness gate compares the cache's lastFetched against; an ask that reaches
+// the pod after that (ADR-0053) moves the same bar forward, and the newest bar over the pods
 // here wins.
 func (a *Agent) demand(ctx context.Context, key string) (wanted bool, asked time.Time, err error) {
 	var list corev1.PodList
@@ -236,16 +251,17 @@ func (a *Agent) demand(ctx context.Context, key string) (wanted bool, asked time
 }
 
 // askOf is when a pod last asked this node for one key: its creation, because
-// a creation is an ask (ADR-0051), or the `jr2.dev/asked-<key>` annotation the
-// operator copied from the Sandbox when that is later (ADR-0053). A garbage
+// a creation is an ask (ADR-0051), or the `jr2.dev/asked-<key>` annotation
+// that agent-sandbox copied from the Sandbox's pod template when that is later
+// (ADR-0053). A garbage
 // value is treated as absent, loudly.
 //
 // The ask is raised to the next whole second (AskedAt), the granularity this
 // agent stamps every attempt at and the granularity a metav1.Time survives a
 // round trip at — so the bar an ask raises is a bar `lastFetched` can clear,
-// and only a fetch that began at or after the ask clears it. The operator
+// and only a fetch that began at or after the ask clears it. The Orchestrator
 // raises the same annotation the same way, so what this node fetches for and
-// what the Sandbox's status calls answered are one bar.
+// what the Orchestrator calls answered are one bar.
 func askOf(ctx context.Context, pod *corev1.Pod, key string) time.Time {
 	created := pod.CreationTimestamp.Time
 	raw, ok := pod.Annotations[corev1alpha1.AskedAnnotation(key)]
@@ -275,19 +291,30 @@ func (a *Agent) mounts(pod *corev1.Pod, key string) bool {
 }
 
 // keysOf lists the Repo keys a pod's hostPath volumes name under this
-// Instance's node directory — the leaf of `HostPath(namespace, key)`.
+// Instance's view — the leaf of `ViewPath(namespace, key)` — or under its
+// cache folder, as a pod of an earlier version of jr2 names it.
 func (a *Agent) keysOf(pod *corev1.Pod) []string {
-	prefix := HostDir(a.Namespace) + "/"
+	return keysOf(a.Namespace, pod)
+}
+
+// keysOf lists the Repo keys that a pod of the namespace mounts, in the order
+// of its volumes, which is the order of its Workspace's Repos.
+func keysOf(namespace string, pod *corev1.Pod) []string {
+	prefixes := []string{ViewDir(namespace) + "/", HostDir(namespace) + "/"}
 	var keys []string
 	for _, volume := range pod.Spec.Volumes {
-		if volume.HostPath == nil || !strings.HasPrefix(volume.HostPath.Path, prefix) {
+		if volume.HostPath == nil {
 			continue
 		}
-		key := strings.TrimPrefix(volume.HostPath.Path, prefix)
-		if key == "" || strings.Contains(key, "/") {
-			continue
+		for _, prefix := range prefixes {
+			if !strings.HasPrefix(volume.HostPath.Path, prefix) {
+				continue
+			}
+			key := strings.TrimPrefix(volume.HostPath.Path, prefix)
+			if key != "" && !strings.Contains(key, "/") {
+				keys = append(keys, key)
+			}
 		}
-		keys = append(keys, key)
 	}
 	return keys
 }
@@ -304,7 +331,7 @@ func (a *Agent) remote(ctx context.Context, budget, fallback time.Duration) (con
 // clone creates the cache for a Repo a Sandbox on this node is waiting on.
 // The marker brackets the clone so a crash mid-way leaves a half clone that
 // the next reconcile discards, never one that reads as present.
-func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string) (ctrl.Result, error) {
+func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string, asked time.Time) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 	dir := a.dir(key)
 	started := a.now()
@@ -361,6 +388,12 @@ func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string) 
 		return ctrl.Result{}, err
 	}
 	log.Info("Cloned", "key", key, "url", repo.Spec.URL)
+	// A clone whose stamp sits below the ask settles nothing for it: the ask came in the clone's own
+	// second, or the node's clock is behind the API server's, which stamped the pod's creation. Come
+	// back at the ask for one fetch, as `refresh` does, rather than sleep out the interval (ADR-0053).
+	if asked.After(started.Time) {
+		return ctrl.Result{RequeueAfter: max(asked.Sub(a.clock()), time.Millisecond)}, nil
+	}
 	return ctrl.Result{RequeueAfter: jittered(refreshInterval(repo))}, nil
 }
 
@@ -373,7 +406,7 @@ func (a *Agent) clone(ctx context.Context, repo *corev1alpha1.Repo, key string) 
 // The probe is skipped only when the entry already says absent and synced at
 // this generation. An entry that says present describes a cache this node no
 // longer holds — the directory was removed, or the node was re-imaged under
-// its name — and it must not stand: the operator places Sandboxes by it, and
+// its name — and it must not stand: the Orchestrator places Sandboxes by it, and
 // `jr2 status` reports it. The probe is the write that corrects it.
 func (a *Agent) probe(ctx context.Context, repo *corev1alpha1.Repo) error {
 	if entry := a.own(repo); entry != nil && !entry.Present && entry.Synced && entry.ObservedGeneration == repo.Generation {
@@ -543,10 +576,10 @@ func (a *Agent) refresh(ctx context.Context, repo *corev1alpha1.Repo, dir string
 // for any human running git in the directory — and fixes the protocol every
 // fetch from it speaks (ADR-0051). Idempotent and cheap, so it runs on every
 // reconcile of a present cache, which is how an adopted checkout gets pinned
-// too.
+// too. A key that already has its value is not written (ensureConfig).
 func (a *Agent) pin(ctx context.Context, dir string) error {
 	for _, kv := range slices.Concat(gcPins, wirePins) {
-		if err := a.config(ctx, dir, kv[0], kv[1]); err != nil {
+		if err := a.ensureConfig(ctx, dir, kv[0], []string{kv[1]}, []string{kv[0], kv[1]}); err != nil {
 			return err
 		}
 	}
@@ -580,31 +613,51 @@ const fetchRefspecKey = "remote.origin.fetch"
 // CR field a per-run url reaches, and git reads a leading `-` as an option
 // (`--upload-pack=<command>` runs a shell as this pod). The Orchestrator's
 // identity refuses that spelling first; this is the second lock.
+//
+// Each key is written only when it differs (ensureConfig); the refspec list is
+// compared whole, in order.
 func (a *Agent) configureRemote(ctx context.Context, dir, url string) error {
-	for _, args := range [][]string{
-		{"--", "remote.origin.url", url},
-		{"--replace-all", fetchRefspecKey, "+refs/heads/*:refs/heads/*"},
-		{"--add", fetchRefspecKey, "+refs/tags/*:refs/tags/*"},
-	} {
-		if err := a.config(ctx, dir, args...); err != nil {
+	const heads, tags = "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"
+	if err := a.ensureConfig(ctx, dir, "remote.origin.url", []string{url},
+		[]string{"--", "remote.origin.url", url}); err != nil {
+		return err
+	}
+	return a.ensureConfig(ctx, dir, fetchRefspecKey, []string{heads, tags},
+		[]string{"--replace-all", fetchRefspecKey, heads},
+		[]string{"--add", fetchRefspecKey, tags})
+}
+
+// ensureConfig makes the cache's own config hold exactly `want` for `key`, in
+// order: it reads the key first, and runs the `git config` writes only when
+// the values differ. A write replaces the whole config file by a lock file
+// and a rename, also when the value does not change, and a Sandbox reads that
+// file at each fetch (`git upload-pack`, ADR-0053). A Kata guest reads the
+// cache over virtio-fs, where a reader that opens the name during the rename
+// gets ESTALE, and its git dies with "unknown error occurred while reading the
+// configuration files" (ADR-0085). So a reconcile of a cache whose config is
+// right replaces no file. A read that fails (the key is absent, or git cannot
+// read the folder) leads to the writes, and a write that fails gives git's
+// words to the caller.
+func (a *Agent) ensureConfig(ctx context.Context, dir, key string, want []string, writes ...[]string) error {
+	got, err := a.Git.Run(ctx, dir, nil, "config", "--local", "--get-all", key)
+	if err == nil && slices.Equal(strings.Split(got, "\n"), want) {
+		return nil
+	}
+	for _, args := range writes {
+		if _, err := a.Git.Run(ctx, dir, nil, append([]string{"config"}, args...)...); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// config runs one `git config` write in the cache.
-func (a *Agent) config(ctx context.Context, dir string, args ...string) error {
-	_, err := a.Git.Run(ctx, dir, nil, append([]string{"config"}, args...)...)
-	return err
-}
-
 // Sweep walks the cache directory for clones no Repo names: one a pod on
 // this node still mounts is adopted — pinned, never refreshed, evicted once
 // nothing mounts it (ADR-0004); one nothing mounts is removed. A mounted
-// directory with no clone in it is the kubelet's (`DirectoryOrCreate` for a
-// Sandbox whose Repo is already gone): nothing to adopt, and not the sweep's
-// to remove while the pod's bind mount follows its inode. It runs at startup
+// directory with no clone in it is the folder the agent made for a pod that
+// names the key (`makeFolder`, ADR-0085), for a Sandbox whose Repo is already
+// gone: nothing to adopt, and not the sweep's to remove while the pod's bind
+// mount follows its inode. It runs at startup
 // and then on an interval; Repos that exist are the reconciler's.
 func (a *Agent) Sweep(ctx context.Context) error {
 	log := logf.FromContext(ctx)
@@ -658,10 +711,11 @@ func (a *Agent) discardHalfClone(key string) error {
 }
 
 // clear empties the cache directory and drops its marker, keeping the
-// directory itself: the kubelet creates it for a Sandbox pod's hostPath, and a
-// bind mount follows the inode, so a directory deleted and recreated under a
-// running pod would show that pod an empty cache forever. The retry clones
-// into the same, now empty, directory.
+// directory itself: the agent makes it for a pod that names the key, before
+// the pod mounts it (`makeFolder`, ADR-0085), and a bind mount follows the
+// inode, so a directory deleted and recreated under a running pod would show
+// that pod an empty cache forever. The retry clones into the same, now empty,
+// directory.
 func (a *Agent) clear(key string) error {
 	entries, err := os.ReadDir(a.dir(key))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -673,6 +727,14 @@ func (a *Agent) clear(key string) error {
 		}
 	}
 	return a.unmark(key)
+}
+
+// makeFolder makes the key's cache folder, empty, when it is not there.
+func (a *Agent) makeFolder(key string) error {
+	if err := os.MkdirAll(a.dir(key), 0o755); err != nil {
+		return fmt.Errorf("make the folder of cache %s: %w", key, err)
+	}
+	return nil
 }
 
 // remove deletes the cache and its marker, whether or not either exists —
@@ -704,11 +766,25 @@ func HostDir(namespace string) string {
 	return hostRoot + "/" + namespace + "/repos"
 }
 
-// HostPath is where a node keeps one Repo's bare clone for one Instance —
-// the path the operator mounts read-only into a Sandbox pod there, and the
-// path by which the agent recognizes a pod that mounts the cache.
+// HostPath is where a node keeps one Repo's bare clone for one Instance: the
+// folder that the agent writes.
 func HostPath(namespace, key string) string {
 	return HostDir(namespace) + "/" + key
+}
+
+// ViewDir is the read-only view of HostDir on the node (ADR-0085): a read-only
+// bind mount that the init container `view` of the agent's DaemonSet makes
+// (`/manager repo-view`). A Sandbox mounts its Repo's folder from here, so that
+// a privileged container in a Kata guest cannot write the node's cache.
+func ViewDir(namespace string) string {
+	return hostRoot + "/" + namespace + "/view"
+}
+
+// ViewPath is one Repo's folder in the view: the path the Orchestrator mounts
+// read-only into a Sandbox pod, with the hostPath type `Directory`, and the
+// path by which the agent recognizes a pod that mounts the cache.
+func ViewPath(namespace, key string) string {
+	return ViewDir(namespace) + "/" + key
 }
 
 // now is the current instant at the API's own granularity, so what the agent
@@ -726,8 +802,8 @@ func (a *Agent) clock() time.Time {
 	return a.Now()
 }
 
-// present reports a bare clone at dir. The kubelet creates the directory
-// itself (`DirectoryOrCreate`) before the agent has cloned anything, so the
+// present reports a bare clone at dir. The agent makes the directory for a
+// pod that waits on it (`makeFolder`) before it has cloned anything, so the
 // directory's existence says nothing; its HEAD does.
 func present(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "HEAD"))
@@ -755,7 +831,7 @@ func earliest(interval time.Duration) time.Duration {
 
 // reposOfPod maps a pod event on this node to the Repos whose caches it
 // mounts, so a pod landing here (or leaving) reconciles exactly those caches —
-// and so does an ask the operator copies onto a pod already here (ADR-0053),
+// and so does an ask that reaches a pod already here (ADR-0053),
 // which is an update like any other. No predicate filters these: the annotation
 // the ask rides on changes nothing else about the pod.
 func (a *Agent) reposOfPod(_ context.Context, obj client.Object) []reconcile.Request {

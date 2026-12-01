@@ -102,15 +102,22 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   reconciles (spec: url, refresh interval; status: per node — synced, generation, last error). A cache agent runs as a
   DaemonSet per Instance over its Sandbox nodes (ADR-0052) with a hostPath directory: it clones a repository onto its
   node the first time a Sandbox there needs it, fetches in place on the interval and on demand before an attach, and
-  pins gc exactly as ADR-0004 requires. The Sandbox CR names the repositories it needs by identity; the operator mounts
-  each node cache read-only, sets a soft node affinity toward nodes whose status holds them, and reports `Ready` only
-  once every one is present and has been fetched since the CR asked. The agent works per Repo, four at once on a node (a
-  kit value; a fetch is network and CPU beside the Sandboxes it serves), so one Repo's cold clone never holds another's
-  on-demand fetch; every cache speaks git protocol v2, so a fetch advertises only the refs it asks for; and the refresh
-  interval carries ±20% jitter, like the Lease, so R Repos on N nodes do not hit a remote on one beat (scaling review
-  R13, 2026-09-30). The agent also consolidates a cache's packs without deleting an object (ADR-0004). The
-  Orchestrator's attach then runs unchanged: `git clone --shared` off the mount. A Sandbox that lands on a cold node
-  pays one clone there, once — the same economics as an image pull, and the reason a Sandbox can run on any node.
+  pins gc exactly as ADR-0004 requires. The Orchestrator mounts each node cache that a Sandbox needs read-only, in the
+  pod template of the Sandbox CR
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The source of
+  the mount is a read-only view of the Instance's folder on the node, which an init container of the DaemonSet makes,
+  and its hostPath type is `Directory`: the cache agent makes a key's folder as soon as it sees a pod on its node that
+  names the key, and the pod's mount waits for it
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). The Orchestrator
+  writes a soft node affinity toward the nodes whose status holds them, and the pod is Ready only once every one is
+  present and has been fetched since the pod's creation (the readiness gate, below). The agent works per Repo, four at
+  once on a node (a kit value; a fetch is network and CPU beside the Sandboxes it serves), so one Repo's cold clone
+  never holds another's on-demand fetch; every cache speaks git protocol v2, so a fetch advertises only the refs it asks
+  for; and the refresh interval carries ±20% jitter, like the Lease, so R Repos on N nodes do not hit a remote on one
+  beat (scaling review R13, 2026-09-30). The agent also consolidates a cache's packs without deleting an object
+  (ADR-0004). The Orchestrator's attach then runs unchanged: `git clone --shared` off the mount. A Sandbox that lands on
+  a cold node pays one clone there, once — the same economics as an image pull, and the reason a Sandbox can run on any
+  node.
 - **The Orchestrator creates `Repo` CRs; it does not sync them.** At boot it walks its registered Machines and creates
   one CR per bound identity, so a statically known repository is KNOWN before a run can ask: the cache agent on every
   node probes it (`git ls-remote`) as soon as the CR exists, so a wrong url or a credential that does not reach shows in
@@ -176,18 +183,18 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   data and never decoded (`identity`, `identity.pub`, `known_hosts`); the signing key as `sign.identity` or
   `sign.private.asc`; and `entry.json`, what the entry is (its match, what it pushes with, the committer it signs as).
   The token from `.env` goes into a second Secret of the entry, `jr2-git-push-<hash>-token`, which holds it alone, has
-  the same label and goes with the entry: the operator does not project it, and the Custodian reads it and swaps the
+  the same label and goes with the entry: the Orchestrator does not project it, and the Custodian reads it and swaps the
   token into the push ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). The Custodian's
   Role names that Secret and never the push Secret, which holds the ssh push key and the signing key. An entry with no
   `push` field pushes with its clone credentials, each over its own scheme, so the scaffold's wildcard holds both. An
   entry with nothing it can place — its token unset, its key's Secret absent — gets no Secret, and `jr2 up` says why. It
   writes `git-push.json` in `jr2-held` beside them: which entries have a Secret and what each can spend, names only. At
   provision the Orchestrator matches each pushed slot's url — static, per-run or `customize()`-bound, one path — against
-  the list (longest prefix, the attach match), and the Sandbox CR carries the matched entry's Secret name
-  (`gitCredentials`, the `secretRef` shape); the operator projects it into the Sandbox Effector alone (ADR-0005). The
-  Custodian holds the value of a push token, and the Effector holds its Stand-in (ADR-0068). The Orchestrator reads no
-  value. The Effector holds only the entries named there and matches a push's url as the provision does, longest match
-  first, and refuses a url outside the entry.
+  the list (longest prefix, the attach match), and the Sandbox CR carries the matched entry's Secret name (a projected
+  volume of the pod template); the Orchestrator projects it into the Sandbox Effector alone (ADR-0005). The Custodian
+  holds the value of a push token, and the Effector holds its Stand-in (ADR-0068). The Orchestrator reads no value. The
+  Effector holds only the entries named there and matches a push's url as the provision does, longest match first, and
+  refuses a url outside the entry.
 - **A push is refused with a fix that works, at `jr2 up` for a static Binding and at provision for any url.** One rule
   (`pushRefusal`), and the fix each refusal names is one the same rule then accepts: a url no entry matches (the entry
   to add, its `match` the url's host and directories, so always a prefix of the url); a local path (git's local
@@ -211,7 +218,38 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   the worktree's `origin` asks the cache, and the cache asks the remote (ADR-0053) — no container the Agent executes in
   holds a credential (ADR-0005), and the same failure lets that fetch fall through to the cache's objects with a warning
   on stderr. A clone that fails on a cold node fails that provision pointedly, naming the repository and the error, and
-  the CR status carries it for `jr2 status` (ADR-0048's pattern).
+  the readiness gate's condition on the pod carries it for `jr2 status` (ADR-0048's pattern).
+- **The cache agent sets the Repo readiness gate on the pod.** A Sandbox pod that mounts at least one Repo declares the
+  readiness gate `jr2.dev/repos`, so the kubelet holds the pod's `Ready` until that condition is True. A pod of a
+  Workspace with no Repo Slot mounts no Repo and declares no readiness gate, because nothing would set it. The cache
+  agent on the pod's node sets it, because it is the first to know that a cache is present and fetched. True means that
+  every Repo the pod mounts is present on the node and its first fetch since the pod's creation ended: with the reason
+  `Fetched`, or with `FetchFailed` and git's words for a warm cache whose fetch failed, which is stale and not absent
+  (above). The agent sets it True once and never sets it back, so the verdict stands for the pod's life. Before that the
+  condition is False with `RepoMissing`, `RepoPending` or `RepoCloneFailed` and git's words, and the Orchestrator fails
+  a provision at once on `RepoCloneFailed`. The agent writes the condition with a strategic merge patch of that one
+  condition, which leaves each other condition and their order as they are, and which has the pod's `resourceVersion` as
+  its precondition: the agent reads the pod from its cache, and a verdict from a read that has not seen the True must
+  not write over it. The cache agent's Role gets `patch` on `pods/status` in its own namespace, beside the `get`, `list`
+  and `watch` on pods that it has; its client writes with no read. That right covers the whole status of every pod of
+  the namespace, the Orchestrator's, the Custodian's and the Instance Harness's included, and also the pod's metadata: a
+  merge patch through `pods/status` changed a pod's labels, added an annotation and added a finalizer (measured on kind,
+  Kubernetes v1.36.1, 2026-11-29). The cache agent runs git on data from remotes. So a ValidatingAdmissionPolicy of
+  jr2's, `jr2-repo-gate`, limits it: a write of the cache agent's ServiceAccount through `pods/status` is refused unless
+  the pod is a Sandbox pod (its controller owner is a Sandbox of `agents.x-k8s.io`) and the write changes nothing of the
+  pod but the condition `jr2.dev/repos` in `status.conditions`: no other field of the status, no other condition and no
+  change of their order, and no label, annotation, finalizer or other field of `metadata`. So the policy compares the
+  whole old pod with the whole new pod, with two parts left out: that condition, and `metadata.managedFields`, which the
+  API server writes for each write before admission. No other field changes on such a write: a server-side dry run of a
+  write of that condition alone was admitted, and each write that also changed a label, an annotation, a finalizer,
+  another condition or another field of the status was refused (measured on kind, Kubernetes v1.36.1, 2026-11-29). A
+  policy that compared the status alone would let the cache agent change `k8s.v1.cni.cncf.io/network-status`, which the
+  Orchestrator reads before it counts a Sandbox Ready on the Fence
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), the label that the Pod watch selects by, or a finalizer
+  that holds a pod from its delete. The Fence's guard still judges each status write of a pod
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). `jr2 up` proves that `jr2-repo-gate` is in force
+  before the cache agent's Role gets the right in a converge
+  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).
 - **Eviction is reachability plus age.** `jr2 gc` deletes a `Repo` CR that no Machine of a held Assembly binds (the
   current one's, and every one a live run holds,
   [ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) and no run has attached
@@ -229,15 +267,20 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   the kit's first cluster requirement a storage class most small clusters lack.
 - **A Flux-style `GitRepository` serving an artifact over HTTP.** Rejected: an artifact download is a clone per Sandbox
   — the cost the cache exists to avoid.
+- **The Repo controller sets the readiness gate.** Rejected: it is one controller for the cluster, so it would need
+  `pods/status` in every namespace, and the cache agent knows first when a fetch has landed on its node.
+- **The cache agent's right to patch `pods/status` with no policy.** Rejected: it could change the status, the labels,
+  the annotations and the finalizers of every pod of the Instance's namespace, and the cache agent runs git on data from
+  remotes.
 - **Urls from a per-run function of the `workspace()`, not the slot** (the shape before this decision, with a url in
   place of a name). Rejected: the walk cannot see inside a function, so a bound repository would be invisible to
   `jr2 up` and to prewarm, and `customize` would have nothing to bind.
 
 ## Consequences
 
-- The operator becomes git-aware, which ADR-0001 kept it from being: the `Repo` CRD and the cache agent are its. The
-  Sandbox CRD stays free of git semantics beyond a list of identities; the clone remains the Orchestrator's post-`Ready`
-  step, and a Worktree is a Machine's cut (ADR-0004).
+- The operator is git-aware: the `Repo` CRD and the cache agent are its, and it has no other kind. A Sandbox CR carries
+  no git semantics beyond its mounts and its readiness gate; the clone remains the Orchestrator's post-`Ready` step, and
+  a Worktree is a Machine's cut (ADR-0004).
 - `workspace()`'s `repos` names at least one slot, or is `open` whole — in which case the `customize` that names the map
   is held to the same rule — or is left out, for a Workspace with no Repo Slot; a Machine that composes no Sandbox has
   no repos to customize, and the data-plane switch ("does this Instance need Sandboxes") is "a registered Machine

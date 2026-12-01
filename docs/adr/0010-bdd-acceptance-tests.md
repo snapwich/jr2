@@ -36,18 +36,25 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   and it hung only on the machine that had one.) Nothing is shared across scenarios, so the suite is safe under
   `cucumber-js --parallel`.
 - **An opt-in `@kind` tier for the data plane** (added once the `workspace()` slice landed — ADR-0012). Workspaces are
-  always real Sandboxes, so the only way to test them is against a real cluster: the `@kind` scenarios drive the
-  operator's Sandbox CR, a pod, the node's read-only Repo cache, an in-pod git worktree, and the Harness endpoint —
-  faking only the LLM. (Originally the Sandbox ran a **dev Harness image**, a wire-compatible stub in a container with
-  `git`; [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md) retired it. The pod runs the STOCK Harness now — real
-  pi, the real Menu through the Custodian, real Working tools — and the substitution moved to the provider: a scripted
+  always real Sandboxes, so the only way to test them is against a real cluster: the `@kind` scenarios drive the Sandbox
+  CR of agent-sandbox, a pod, the node's read-only Repo cache, an in-pod git worktree, and the Harness endpoint — faking
+  only the LLM. (Originally the Sandbox ran a **dev Harness image**, a wire-compatible stub in a container with `git`;
+  [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md) retired it. The pod runs the STOCK Harness now — real pi, the
+  real Menu through the Custodian, real Working tools — and the substitution moved to the provider: a scripted
   OpenAI-compatible endpoint the World serves from the host. Which is what makes this tier a second pi canary.) They are
   tagged `@kind` and **excluded from the default profile**, so the everyday suite needs no docker. Bring-up is the
-  product's own path (ADR-0019): one shared kind cluster with no image in it and nothing on its nodes, then **`jr2 up`
-  per scenario into a fresh namespace** — which since ADR-0038 builds and loads every image it deploys, so no image is
-  pre-loaded by hand, and which installs the Fence's prerequisites, jr2's admission policies, Multus and the DaemonSet
-  that loads the rule table and puts the CNI plugins on each node
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so no recipe prepares the nodes.
+  product's own path (ADR-0019): one shared kind cluster with no image in it and nothing on its nodes, made from the
+  kind config file that jr2 ships, then **`jr2 up` per scenario into a fresh namespace** — which since ADR-0038 builds
+  and loads every image it deploys, so no image is pre-loaded by hand, and which installs the Fence's prerequisites,
+  jr2's admission policies, Multus and the DaemonSet that loads the rule table and puts the CNI plugins on each node
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and Kata with jr2's handler on each node that
+  has KVM ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), so no recipe
+  prepares the nodes. **The tier runs on Kata, so it needs KVM on the host**: each Sandbox of the tier runs on a kernel
+  of its own, as on a cluster whose nodes have KVM. The scenarios whose claim needs a kernel of its own are also tagged
+  `@kvm`. The case where the Sandbox runs on the node's kernel runs as its own profile, on a kind cluster whose nodes
+  have no KVM, with the scenarios of that case tagged `@nokvm`, so a run on a host with no KVM never stands in for a run
+  on Kata. The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not run Kata's path for
+  the systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no tier of this ADR does.
   Namespace-as-identity makes the scenario the isolation unit here too, so nothing is instance-bound to the cluster.
   **The host address behind the provider's name is discovered, not assumed.** The scripted provider runs host-side. A
   Harness pod reaches it through the Custodian, by a name or by an exact address with a port that the Egress list
@@ -69,22 +76,25 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   [ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md) makes a warm scenario's converge build nothing
   (~13s fresh-namespace converge, every build disk-skipped); and connection retries at the seats that dial a path before
   anything else ever has — [ADR-0042](0042-ready-is-not-routable-an-admission-retries-its-connection.md) has the
-  diagnosis (a Sandbox CR at `phase: Ready` is not yet ROUTABLE, so an unretried first dial is a lost turn; the Menu
-  read was a second instance of the same defect). Parallelism does not create those windows, it only samples them more
-  often — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect
-  first, not as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a
-  sealed tree (serial: ~5m). **The wired default is now `--parallel 4`** (in the `kind` profile, so a direct
-  `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. Three tier
-  changes came out of the hunt and stay. A FAILED `@kind` scenario dumps its evidence (the provider's request count,
-  `jr2 status`, the Harness's `?view=history`, every pod log with timestamps, events, EndpointSlices) to
-  `features/.tmp/kind-failures/` before its namespace is deleted. The tier's own workflow ROUTES `agent.fault` instead
-  of ignoring it — an ignored terminal fault is an invisible one, and a tier that hangs where it could name the reason
-  is a tier that costs a session per defect. And **every** scenario, passing or not, is now scraped for what ADR-0042's
-  retries COST (`jr2.routability seat=… attempts=… ms=… last=…`), against a budget of 30s or 8 attempts judged per
-  worker in `AfterAll` — two meters because a REJECT spends attempts and a dropped SYN spends time, and the tier
-  measured one of each in its first two runs (2 attempts / 10667ms, then 3 attempts / 502ms / `ECONNREFUSED`). That last
-  one is the tier watching the fix rather than merely enjoying it: the retry is absorbed by design, so without it a
-  cluster drifting toward the 90s window would keep passing — slightly slower, silently — until the day it did not.
+  diagnosis (a Sandbox whose pod is Ready is not yet ROUTABLE, so an unretried first dial is a lost turn; the Menu read
+  was a second instance of the same defect). Parallelism does not create those windows, it only samples them more often
+  — which is why any tier flake that vanishes at `--parallel 1` should be read as a routability-class defect first, not
+  as an isolation bug. Measured: **degree 4 → 8 consecutive runs, 88/88 scenarios, 1m30–1m43s each** on a sealed tree
+  (serial: ~5m). **The wired default is now `--parallel 4`** (in the `kind` profile, so a direct
+  `npx cucumber-js --profile kind` gets it too); pass `--parallel 1` to bisect a suspected isolation bug. The `@docker`
+  scenarios converge a second Instance, so they are in the `kind-docker` profile, which `just e2e-kind` runs after the
+  `kind` profile ends: two Instances that converge at once take each other's images from the node
+  ([ADR-0039](0039-image-garbage-collects-by-reachability.md)). Three tier changes came out of the hunt and stay. A
+  FAILED `@kind` scenario dumps its evidence (the provider's request count, `jr2 status`, the Harness's `?view=history`,
+  every pod log with timestamps, events, EndpointSlices) to `features/.tmp/kind-failures/` before its namespace is
+  deleted. The tier's own workflow ROUTES `agent.fault` instead of ignoring it — an ignored terminal fault is an
+  invisible one, and a tier that hangs where it could name the reason is a tier that costs a session per defect. And
+  **every** scenario, passing or not, is now scraped for what ADR-0042's retries COST
+  (`jr2.routability seat=… attempts=… ms=… last=…`), against a budget of 30s or 8 attempts judged per worker in
+  `AfterAll` — two meters because a REJECT spends attempts and a dropped SYN spends time, and the tier measured one of
+  each in its first two runs (2 attempts / 10667ms, then 3 attempts / 502ms / `ECONNREFUSED`). That last one is the tier
+  watching the fix rather than merely enjoying it: the retry is absorbed by design, so without it a cluster drifting
+  toward the 90s window would keep passing — slightly slower, silently — until the day it did not.
 - **An opt-in `@console` tier for the Console's UX** (added with
   [ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). The Console's risky behavior is interaction —
   token-mode switching, the frame-triggered gate inbox, selection vs. folding — which no reducer test sees and no CLI

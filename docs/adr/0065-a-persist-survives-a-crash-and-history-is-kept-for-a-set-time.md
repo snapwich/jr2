@@ -83,8 +83,9 @@ upserts cost 0.04 ms (1 KB) and 0.18 ms (100 KB). A run's blob is about 1 KB; a 
   the fsync gone there is nothing left to amortize.
 - **A row per worker.** Rejected: it splits an atomic tree across rows (a worker's row saved, the Pool's not), makes
   restore reassemble what xstate restores whole, and buys nothing measurable at 0.2 ms per blob.
-- **A fixed retention, like the Sandbox idle timeout.** Rejected: a list of ended runs and their kept conversations are
-  a history surface, and how long a team reads its history is the team's decision, not jr2's.
+- **A fixed retention, like the 30 minutes that a Sandbox outlives its last Lease renewal.** Rejected: a list of ended
+  runs and their kept conversations are a history surface, and how long a team reads its history is the team's decision,
+  not jr2's.
 - **A count cap per workflow.** Rejected: a count cap does not bound a busy workflow's disk and punishes a quiet one.
   The space guard bounds the disk, and it deletes only the conversations, which are the largest part; run rows stay.
 - **An upper limit on `retain`.** Rejected: how long a team reads its history is the team's decision, and the space

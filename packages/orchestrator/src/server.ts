@@ -27,6 +27,9 @@
 //                      own, which speaks the same signed wire (the e2e tier's `mac` Hook check).
 //   JR2_STATE_VOLUME    the size of the state volume claim that `jr2 up` applied (ADR-0065): the
 //                      space guard measures against it. Absent: `runs.volume`, or `5Gi`.
+//   JR2_RUNTIME_CLASS   the RuntimeClass of each Sandbox pod in the Kata case (ADR-0085): jr2's
+//                      `kata-jr2`, which `jr2 up` found. Absent: the node's-kernel case, and a
+//                      Sandbox pod names no RuntimeClass. (`JR2_ISOLATION_CASE` names the case.)
 //   JR2_NAMESPACE       the pod's own namespace (Deployment fieldRef) — presence = "deployed":
 //                      Sandboxes are driven in it, and the Custodians' route home is Service DNS.
 //
@@ -210,14 +213,14 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       cloneSecrets: async () => new Set((await readGitCloneManifest(join(HELD_MOUNT, GIT_CLONE_MANIFEST_KEY))).secrets),
       client,
     });
-    // The one watch (ADR-0063): every Sandbox of this Instance, shared by the provision, the lease
-    // and the fetch ask. Lazy, because a cluster where `jr2 up` deployed no operator serves no
-    // Sandbox kind, and a watch on it would only log. It starts at boot when the current Assembly
+    // The one watch (ADR-0063): every Sandbox of this Instance with its pod and the Repos, shared by
+    // the provision, the lease and the fetch ask. Lazy, because a cluster where `jr2 up` installed no
+    // agent-sandbox serves no Sandbox kind, and a watch on it would only log. It starts at boot when the current Assembly
     // composes a Sandbox: its first list IS the restore reconcile (ADR-0012).
     watch = lazyWatch(() => watchSandboxes(client, { namespace }));
     if (carried.composesSandbox) watch.start();
-    // The ask a pod makes when something inside it fetches (ADR-0053): it marks the Sandbox CR and
-    // waits on the same watch the provision waits on.
+    // The ask a pod makes when something inside it fetches (ADR-0053): it marks the Sandbox's pod
+    // template and waits on the same watch the provision waits on.
     fetches = kubeRepoFetches({ namespace, client, watch });
     sandbox = kubeSandbox({
       // Named here the same way HARNESS_CONFIGMAP is: a jr2-owned mount path, deliberately NOT an
@@ -246,7 +249,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
           // Presence only — the PEM itself was materialized into the jr2-ca ConfigMap by `jr2 up`
           // (ADR-0020); the in-cluster config eval never reads the file.
           caBundle: config?.harness?.caBundle !== undefined,
-          // Which nodes are Sandbox nodes (ADR-0052) — the CR carries it, the operator reads no config.
+          // Which nodes are Sandbox nodes (ADR-0052) — the pod template carries it.
           ...(config?.sandbox ? { placement: config.sandbox } : {}),
           // The Size of a Workspace that states none (ADR-0060), and the class its pod runs under.
           ...(config?.sandbox?.resources ? { defaultSize: config.sandbox.resources } : {}),
@@ -257,6 +260,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       currentAssembly: () => currentHash,
       // Where a provision records the Repos it names, before the CR names them.
       repos,
+      // The Isolation case (ADR-0085): `jr2 up` gives this process jr2's RuntimeClass in the Kata
+      // case, and none in the node's-kernel case. A new case rolls the process.
+      ...(env.JR2_RUNTIME_CLASS ? { runtimeClassName: env.JR2_RUNTIME_CLASS } : {}),
       signingKey,
       namespace,
       client,
@@ -267,7 +273,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // The process's route to a Harness pod behind the Fence (ADR-0084): each client of a Harness or
     // a Sandbox Effector that dials a slot address goes through the Custodian pod on its node.
     // The Instance Harness is on slot 0, and its node is in the EndpointSlices of its headless
-    // Service (ADR-0031): the Orchestrator reads no Pod.
+    // Service (ADR-0031): the Orchestrator reads no Pod of it.
     if (fence) {
       const kube = sandbox;
       const { ranges, range } = fence;
@@ -498,7 +504,7 @@ type LazyWatch = SandboxWatch & { start(): void };
 
 /**
  * A watch that starts on its first use (ADR-0063, ADR-0069). The data plane is wired on every
- * deployed boot, but a cluster with no operator serves no Sandbox kind: a watch started there
+ * deployed boot, but a cluster with no agent-sandbox serves no Sandbox kind: a watch started there
  * would only log its retries. Every method but `stop` starts it.
  */
 function lazyWatch(begin: () => SandboxWatch): LazyWatch {
@@ -509,6 +515,8 @@ function lazyWatch(begin: () => SandboxWatch): LazyWatch {
     synced: () => live().synced(),
     get: (name) => live().get(name),
     subscribe: (name, listener) => live().subscribe(name, listener),
+    view: (cr) => live().view(cr),
+    repo: (key) => live().repo(key),
     stop: () => inner?.stop(),
   };
 }

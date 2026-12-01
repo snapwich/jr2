@@ -5,18 +5,6 @@ metadata:
   name: manager-role
 rules:
 - apiGroups:
-  - ""
-  resources:
-  - pods
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
   - core.jr2.dev
   resources:
   - repos
@@ -30,26 +18,7 @@ rules:
   - core.jr2.dev
   resources:
   - repos/status
-  - sandboxes/status
   verbs:
   - get
   - patch
-  - update
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - sandboxes
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - core.jr2.dev
-  resources:
-  - sandboxes/finalizers
-  verbs:
   - update

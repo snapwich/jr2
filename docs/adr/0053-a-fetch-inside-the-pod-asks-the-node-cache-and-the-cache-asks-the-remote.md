@@ -21,12 +21,17 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
   Git runs the program and bridges stdio, so the program owes no remote-helper protocol: it asks for a fetch, waits for
   the landing, then execs `git upload-pack /repos/<key>` and gets out of the way. Git speaks its ordinary protocol and
   prints its ordinary output; refs update once, at the end. What the caller sees is a fetch on a slow handshake, never
-  an early return and never a partial state. `git fetch`, `git pull`, `git ls-remote origin`, and `git fetch --dry-run`
-  all pass through it, so every fetch inside a pod is a fetch of the remote's now. `git archive --remote=origin` is the
-  one other read git asks a remote for, and the program serves it the same way — the same ask, then `git upload-archive`
-  against the same cache — because the path url served it and a decision about fetching may not quietly take it away.
-  Nothing else in git talks to a remote, so `status`, `log`, and `rebase` stay local. The push url is unchanged: the
-  Binding's own spelling, the caller's own credential, never the Agent's (ADR-0005).
+  an early return and never a partial state. `git upload-pack` opens the cache's `config` and `packed-refs` by name, and
+  on Kata the guest reads them over virtio-fs, where an open during a rename on the node fails. So the cache agent
+  replaces neither file unless its content must change: a pin that drifted, or a Repo whose url changed. In that rare
+  case, and while the agent repacks the cache, a fetch in a guest can fail. The failure is loud, never a partial state
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). `git fetch`,
+  `git pull`, `git ls-remote origin`, and `git fetch --dry-run` all pass through it, so every fetch inside a pod is a
+  fetch of the remote's now. `git archive --remote=origin` is the one other read git asks a remote for, and the program
+  serves it the same way — the same ask, then `git upload-archive` against the same cache — because the path url served
+  it and a decision about fetching may not quietly take it away. Nothing else in git talks to a remote, so `status`,
+  `log`, and `rebase` stay local. The push url is unchanged: the Binding's own spelling, the caller's own credential,
+  never the Agent's (ADR-0005).
 
 - **The ask rides the Sandbox CR and reaches the agent through the pod.** The program asks the Custodian through the
   Fence (`POST /fetch` to a name of jr2's own, [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md), with
@@ -34,18 +39,21 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
   in place of the Stand-in, on this route alone and asks the Orchestrator for THIS Sandbox, which the Fence names to it
   (`POST /sandboxes/<name>/fetch` — the program cannot name another,
   [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); the Orchestrator patches one
-  annotation on the Sandbox CR, per Repo key, timestamp value — the Lease's shape, an annotation the Orchestrator
-  writes. The operator copies it onto the pod as it copies everything else the pod needs from the CR, and the cache
-  agent's `asked` becomes the later of the pod's creation and its ask for that key. Demand stays read off pods alone.
-  The mark is a coalescer: however many fetches are in flight before one lands, the remote is fetched once, and a fetch
-  that started before the ask does not satisfy it — the agent stamps `lastFetched` with the attempt's start, which is
-  what makes that true.
-- **The landing is reported on the Sandbox, standing and per key.** The verdict the operator already computes on the way
-  to `Ready` — fresh, stale with git's error, or still cloning, per Repo, against the CR's creation — becomes a standing
-  entry on the Sandbox status computed against the later of creation and the ask. `Ready` itself stays as it was:
-  sticky, once per pod life. The Orchestrator's route waits on that entry — a Sandbox watch event, never a poll
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) — then answers the Custodian, which answers the program.
-  One wait, and it is the wait an attach already makes.
+  annotation of the pod template of the Sandbox CR, per Repo key, timestamp value — the Lease's shape, a write of the
+  Orchestrator's. agent-sandbox copies it onto the live pod with no restart, as it copies each label and annotation of
+  the template ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)),
+  and the cache agent's `asked` becomes the later of the pod's creation and its ask for that key. Each ask is a write of
+  the CR's spec, so it raises the CR's generation. Demand stays read off pods alone. The mark is a coalescer: however
+  many fetches are in flight before one lands, the remote is fetched once, and a fetch that started before the ask does
+  not satisfy it — the agent stamps `lastFetched` with the attempt's start, which is what makes that true.
+- **The landing is read from the Repo, standing and per key.** The cache agent writes its node's entry of each Repo's
+  status: the last attempt, the last fetch (stamped with the attempt's start) and git's last error, and for each pod
+  that asked for LFS objects the ask that it served. The Orchestrator computes the verdict for a pod and a key — fresh,
+  stale with git's error, or still cloning — from that entry for the pod's node, against the later of the pod's creation
+  and the ask. The readiness gate itself stays as it was: sticky, once per pod life
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)). The Orchestrator's route waits on
+  that verdict — a Repo watch event, never a poll ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) — then
+  answers the Custodian, which answers the program. One wait, and it is the wait an attach already makes.
 - **The scope is the fetch token's scope, and no seat gains a credential.** The fetch token is valid on the fetch route
   alone, and the control token is not valid there
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). A Sandbox may ask for the
@@ -94,9 +102,9 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
   download for longer than one HTTP request may wait, so `POST /attach` answers 202 while the attach runs, and the
   Orchestrator asks again with the same body until it ends.
 - **Names.** `fetch` is what an Agent, a human, and a cache do; `refresh` is what the interval does and stays on
-  `refreshInterval`; an _ask_ is the mark, the word the agent and the operator already use. The url carries the Repo's
-  identity, never the cache key — a key is a derived directory name, never chosen by a human (ADR-0004), and not the
-  name a human should read in `git remote -v`.
+  `refreshInterval`; an _ask_ is the mark, the word the agent and the Orchestrator already use. The url carries the
+  Repo's identity, never the cache key — a key is a derived directory name, never chosen by a human (ADR-0004), and not
+  the name a human should read in `git remote -v`.
 - **What stays.** An attach still fetches before it runs, because a creation is an ask. The interval still runs, so a
   cold attach and `jr2 status` stay honest without anyone asking. There is no CLI verb: the human who wants the fetch is
   in the pod, where `git fetch` is the verb, and the mark makes a `jr2` verb additive if a caller outside the pod ever
@@ -115,7 +123,7 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
 - **Shorten the interval.** Rejected: polling per node per Repo, and the latency is still the interval.
 - **The ask on the Repo CR.** Rejected: every node holding the cache fetches, and the wait must then name a node.
 - **The cache agent reads Sandbox CRs.** Rejected: two sources of demand where one exists, and a new RBAC grant for the
-  DaemonSet, to save one copy the operator makes for every other field.
+  DaemonSet, to save one copy that agent-sandbox makes for every other label and annotation.
 - **A `jr2::` remote helper found on PATH.** Rejected: PATH is env, the User Container gets none (ADR-0005), and an owed
   image line where `ext::` costs nothing but a longer line in `git remote -v`.
 - **The human's credentialed fetch pushed into the cache.** Rejected: the cache is read-only in the pod by design, the
@@ -140,9 +148,8 @@ a fetch inside a pod reaches the remote, and who may ask** is one decision.
 - The cache agent serves a Repo's git asks and its LFS asks one at a time, and it works on at most four Repos at once.
   While it downloads large files for one pod, a fetch that another pod on that node asks for the same Repo can run out
   of its budget and land `stale`. Four such downloads at once hold the agent, so a fetch of any Repo on that node waits.
-- The Sandbox status grows a standing per-key Repo entry; the Custodian carries one route for it; the Orchestrator gains
-  a Sandbox-token route. No new credential, no new watch in the cache agent, no git knowledge in the operator beyond the
-  timestamp comparison it already makes.
+- The Orchestrator computes a standing per-key Repo verdict for each Sandbox; the Custodian carries one route for it;
+  the Orchestrator gains a Sandbox-token route. No new credential and no new watch in the cache agent.
 - The rewind gotcha vanishes: a human who fetched around the cache with their own credential advanced a remote-tracking
   ref the Agent's next cache fetch forced back. Nobody fetches around the cache now.
 - The Harness `bash` tool's own timeout still bounds a fetch the way it bounds any slow command.

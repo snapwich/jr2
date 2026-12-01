@@ -16,8 +16,16 @@
 // under test would not be tested.
 
 import { After, AfterAll, Given, Then, When, type ITestCaseHookParameter } from "@cucumber/cucumber";
+import {
+  SANDBOX_KIND,
+  attachmentOf,
+  repoKeysOf,
+  sandboxPhase,
+  templateAnnotations,
+  type SandboxCR,
+} from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -51,18 +59,15 @@ import {
 } from "./seed.ts";
 import { isSettled } from "../lib/run-settled.ts";
 import { E2EWorld } from "./world.ts";
+import { withPodRelay } from "./pod-relay.ts";
 
 const exec = promisify(execFile);
 
-/** One entry of the Sandbox's standing per-Repo report (ADR-0053): what was asked of the node's
- * cache for that key, and which fetch answered it. Spelled here rather than imported because it is
- * the OPERATOR's shape — the CR is what a user reads, so the tier reads it the same way. */
-type SandboxRepoStatus = { key: string; asked: string; fetched?: string; attempted?: string; error?: string };
-
-type SandboxCR = {
-  metadata: { name: string; annotations?: Record<string, string> };
-  status?: { phase?: string; repos?: SandboxRepoStatus[] };
-};
+/** One node's entry of a Repo's status (ADR-0053), which the cache agent writes: the last fetch of
+ * that node's cache, the last attempt and its error. Spelled here rather than imported because it
+ * is the cache agent's shape in Go — the Repo is what a user reads, so the tier reads it the same
+ * way. */
+type RepoNodeStatus = { node: string; lastFetched?: string; lastAttempt?: string; lastError?: string };
 
 /** Run kubectl in the scenario's namespace (the isolation unit — ADR-0010/0019). */
 export async function kubectl(world: E2EWorld, args: string[]): Promise<string> {
@@ -88,7 +93,8 @@ function kubectlInput(world: E2EWorld, args: string[], input: string): Promise<s
   });
 }
 
-/** Port-forward a pod for the duration of one callback (the host's stand-in for pod-net access). */
+/** Reach a port in a pod's Harness container for the duration of one callback: each connection is a
+ * `kubectl exec` of jr2's relay, which reaches a Sandbox in each Isolation case (ADR-0085). */
 async function withPodForward(
   world: E2EWorld,
   pod: string,
@@ -96,26 +102,12 @@ async function withPodForward(
   fn: (localUrl: string) => Promise<void>,
 ): Promise<void> {
   assert.ok(world.namespace, "a @kind scenario has its namespace set");
-  const child = spawn("kubectl", ["--namespace", world.namespace, "port-forward", `pod/${pod}`, `:${port}`]);
-  try {
-    const local = await new Promise<string>((resolve, reject) => {
-      let out = "";
-      child.stdout.on("data", (d: Buffer) => {
-        out += d.toString();
-        const m = /Forwarding from 127\.0\.0\.1:(\d+)/.exec(out);
-        if (m) resolve(m[1]!);
-      });
-      child.on("close", (code) => reject(new Error(`port-forward pod/${pod} exited (${code})`)));
-    });
-    await fn(`http://127.0.0.1:${local}`);
-  } finally {
-    child.kill();
-  }
+  await withPodRelay(world.namespace, pod, port, fn);
 }
 
 /**
  * The Harness bearer for one placement (ADR-0058), as this tier must present it: every Harness
- * route is gated, so reading a conversation over a port-forward is the Orchestrator's call to
+ * route is gated, so reading a conversation over a relay is the Orchestrator's call to
  * make, made here with the Orchestrator's own derivation over the instance's signing key (read the
  * way the CLI reads the Instance token — over the kube API, RBAC the gate). `placement` is the
  * Sandbox's name, or `jr2-instance-harness`.
@@ -144,21 +136,21 @@ export async function scaleOrchestrator(world: E2EWorld, replicas: 0 | 1): Promi
 /** Every Sandbox CR labeled with this run. */
 async function sandboxesFor(world: E2EWorld): Promise<SandboxCR[]> {
   assert.ok(world.runId, "a runId was carried from a prior step");
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
 }
 
-/** Poll the cluster until this run's Sandbox reports `phase: Ready` (a real pod, really pulling). */
+/** Poll the cluster until this run's Sandbox is Ready (a real pod, really pulling, its UID recorded). */
 export async function waitForReadySandbox(world: E2EWorld): Promise<SandboxCR> {
   for (let i = 0; i < 120; i++) {
-    const ready = (await sandboxesFor(world)).find((s) => s.status?.phase === "Ready");
+    const ready = (await sandboxesFor(world)).find((s) => sandboxPhase(s) === "Ready");
     if (ready) return ready;
     await sleep(1000);
   }
   throw new Error(
     `no Sandbox for run ${world.runId} reached Ready — \`jr2 up\` builds and loads every image ` +
-      `itself (ADR-0038), so check the operator (kubectl -n jr2-system get pods) and the pod's ` +
-      `own events: kubectl -n ${world.namespace} describe sandbox`,
+      `itself (ADR-0038), so check agent-sandbox (kubectl -n agent-sandbox-system get pods) and the pod's ` +
+      `own events: kubectl -n ${world.namespace} describe ${SANDBOX_KIND}`,
   );
 }
 
@@ -307,8 +299,8 @@ When("the orchestrator stops", async function (this: E2EWorld): Promise<void> {
 
 When("the run's Sandbox is reaped behind its back", async function (this: E2EWorld): Promise<void> {
   assert.ok(this.sandboxBefore, "the Sandbox name was captured while the orchestrator was up");
-  // What an idle-timeout GC or a lost node does, done deterministically.
-  await kubectl(this, ["delete", "sandbox", this.sandboxBefore, "--wait=true"]);
+  // What a shutdown time that passed does, done deterministically.
+  await kubectl(this, ["delete", SANDBOX_KIND, this.sandboxBefore, "--wait=true"]);
 });
 
 When("the orchestrator starts again", async function (this: E2EWorld): Promise<void> {
@@ -509,7 +501,7 @@ export async function podStandIns(world: E2EWorld): Promise<string[]> {
  * The text of the first tool result, in any request to the model, that holds `marker`. Only a
  * message with the `tool` role counts: the command that printed the marker holds it too.
  */
-export async function toolResultWith(world: E2EWorld, marker: string, ms = 300_000): Promise<string> {
+export async function toolResultWith(world: E2EWorld, marker: string | RegExp, ms = 300_000): Promise<string> {
   assert.ok(world.provider, "the scenario's scripted model is running");
   const textOf = (content: unknown): string =>
     typeof content === "string"
@@ -521,16 +513,17 @@ export async function toolResultWith(world: E2EWorld, marker: string, ms = 300_0
         : "";
   for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
     for (const c of world.provider.calls) {
-      if (!c.stream || !c.raw.includes(marker)) continue;
+      const has = (text: string): boolean => (typeof marker === "string" ? text.includes(marker) : marker.test(text));
+      if (!c.stream || !has(c.raw)) continue;
       const messages = (JSON.parse(c.raw) as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? [];
       const hit = messages
         .filter((m) => m.role === "tool")
         .map((m) => textOf(m.content))
-        .find((t) => t.includes(marker));
+        .find((t) => has(t));
       if (hit) return hit;
     }
   }
-  throw new Error(`no request to the model held a tool result with "${marker}"`);
+  throw new Error(`no request to the model held a tool result with "${String(marker)}"`);
 }
 
 /** The JSON a probe printed after `marker` on one line. */
@@ -1738,15 +1731,10 @@ export async function fenceOf(
   world: E2EWorld,
 ): Promise<{ pod: FencePod; node: string; slot: number; attachment: string }> {
   const name = (await waitForReadySandbox(world)).metadata.name;
-  const cr = JSON.parse(await kubectl(world, ["get", "sandbox", name, "-o", "json"])) as {
-    spec: { network?: { attachment?: string } };
-  };
-  const attachment = cr.spec.network?.attachment ?? "";
+  const cr = JSON.parse(await kubectl(world, ["get", SANDBOX_KIND, name, "-o", "json"])) as SandboxCR;
+  const attachment = attachmentOf(cr);
   const slot = Number(/^jr2-fence-(\d+)$/.exec(attachment)?.[1] ?? NaN);
-  assert.ok(
-    Number.isInteger(slot),
-    `the Sandbox CR names a slot's attachment (got ${JSON.stringify(cr.spec.network)})`,
-  );
+  assert.ok(Number.isInteger(slot), `the Sandbox's template names a slot's attachment (got ${attachment})`);
   const pod = JSON.parse(await kubectl(world, ["get", "pod", name, "-o", "json"])) as FencePod;
   assert.ok(pod.spec.nodeName, `the Sandbox pod ${name} is on a node`);
   return { pod, node: pod.spec.nodeName, slot, attachment };
@@ -2119,7 +2107,7 @@ async function kindClusterName(): Promise<string> {
 }
 
 /** The nodes of the tier's cluster. */
-async function kindNodes(): Promise<string[]> {
+export async function kindNodes(): Promise<string[]> {
   const { stdout } = await exec("kind", ["get", "nodes", "--name", await kindClusterName()]);
   return stdout
     .split("\n")
@@ -2286,8 +2274,8 @@ Then("every node still holds the images this instance's map names", async functi
 // `origin`'s fetch url is a PROGRAM on the runtime volume, not a path: git runs it, it asks the
 // Custodian at `custodian.jr2.internal` (ADR-0084), the ask rides the Sandbox CR onto the pod, the
 // node's cache agent fetches the remote, and only then does `git upload-pack` serve the cache. Every
-// leg of that exists nowhere else — a static binary on a mounted volume, the Fence, a CR annotation the
-// operator copies onto the pod, a DaemonSet, and a real remote — so this is the one tier that can
+// leg of that exists nowhere else — a static binary on a mounted volume, the Fence, an annotation of the pod template
+// that agent-sandbox copies onto the pod, a DaemonSet, and a real remote — so this is the one tier that can
 // watch a commit pushed a moment ago arrive on the next `git fetch`.
 
 /** How long a fetch inside the pod may take before it stops being evidence. The Orchestrator's own
@@ -2393,7 +2381,13 @@ Then(
       clonePath(slot),
       "rev-parse",
       `refs/remotes/origin/${this.pushedBranch}`,
-    ]);
+    ]).catch((err: { stderr?: string; message?: string }) => {
+      // An unknown ref fails rev-parse before the assertion: keep what the fetch said in that failure too.
+      throw new Error(
+        `rev-parse of origin/${this.pushedBranch} failed after the fetch: ${(err.stderr ?? err.message ?? "").trim()} ` +
+          `(git fetch said: ${this.podSays?.trim()})`,
+      );
+    });
     assert.equal(
       head.trim(),
       this.pushedSha,
@@ -2416,9 +2410,9 @@ Then("the fetch cost seconds, not the cache's refresh interval", function (this:
 /**
  * The trace the ask leaves, read off the CR the way a human would (ADR-0053). Two halves of one
  * mechanism: the Orchestrator's MARK — one annotation per Repo key, timestamp value, the Lease's
- * shape — and the operator's standing per-key entry saying which fetch answered it. The entry's
- * own `asked` is the later of the pod's birth and the mark, so it can never be older than the
- * annotation; `fetched` at or after it is the landing the program waited for.
+ * shape — and the Repo's status entry for the pod's node, which the cache agent writes. That entry
+ * has no `asked`: its `lastFetched`, at or after the mark raised to the next whole second, is the
+ * landing that the program waited for.
  *
  * The annotation is SPELLED here rather than imported, for the reason `ROUTABILITY_MARKER` gives
  * below: the Orchestrator writes it in TypeScript and the operator reads it in Go, so no import
@@ -2430,22 +2424,29 @@ Then(
   async function (this: E2EWorld, url: string): Promise<void> {
     const key = repoKey(url);
     const name = (await waitForReadySandbox(this)).metadata.name;
-    const cr = JSON.parse(await kubectl(this, ["get", "sandbox", name, "-o", "json"])) as SandboxCR;
-    const mark = cr.metadata.annotations?.[`jr2.dev/asked-${key}`];
+    const cr = JSON.parse(await kubectl(this, ["get", SANDBOX_KIND, name, "-o", "json"])) as SandboxCR;
+    const mark = templateAnnotations(cr)[`jr2.dev/asked-${key}`];
     assert.ok(
       mark,
-      `the Sandbox carries jr2.dev/asked-${key} (annotations: ${JSON.stringify(cr.metadata.annotations)})`,
+      `the Sandbox's pod template carries jr2.dev/asked-${key} (${JSON.stringify(templateAnnotations(cr))})`,
     );
-    const entry = cr.status?.repos?.find((r) => r.key === key);
-    assert.ok(entry, `the Sandbox reports a standing entry for ${key} (status: ${JSON.stringify(cr.status)})`);
-    const at = (stamp: string | undefined): number => (stamp ? Date.parse(stamp) : Number.NaN);
+    // agent-sandbox copies the mark onto the live pod, where the cache agent reads it.
+    const pod = JSON.parse(await kubectl(this, ["get", "pod", name, "-o", "json"])) as {
+      metadata: { annotations?: Record<string, string> };
+      spec: { nodeName?: string };
+    };
+    assert.equal(pod.metadata.annotations?.[`jr2.dev/asked-${key}`], mark, "the mark reached the live pod");
+    // The cache agent's report for the pod's node: a fetch that began at or after the ask, raised to
+    // the next whole second, as each side raises it (ADR-0053).
+    const repo = JSON.parse(await kubectl(this, ["get", "repos.core.jr2.dev", key, "-o", "json"])) as {
+      status?: { nodes?: RepoNodeStatus[] };
+    };
+    const entry = repo.status?.nodes?.find((n) => n.node === pod.spec.nodeName);
+    assert.ok(entry, `the Repo reports the pod's node ${pod.spec.nodeName} (status: ${JSON.stringify(repo.status)})`);
+    const askedAt = Math.ceil(Date.parse(mark) / 1000) * 1000;
     assert.ok(
-      at(entry.asked) >= at(mark),
-      `the entry's ask is the later of the pod's birth and the mark (asked ${entry.asked}, mark ${mark})`,
-    );
-    assert.ok(
-      at(entry.fetched) >= at(entry.asked),
-      `a fetch that started BEFORE the ask does not answer it (entry: ${JSON.stringify(entry)})`,
+      Date.parse(entry.lastFetched ?? "") >= askedAt,
+      `a fetch that started BEFORE the ask does not answer it (mark ${mark}, entry: ${JSON.stringify(entry)})`,
     );
   },
 );
@@ -2737,7 +2738,7 @@ Then(
 
 /**
  * The moment the degradation bites is the moment it is reported, to the run that owns the
- * consequence (ADR-0048): the operator holds the Sandbox on its Repo, the cache agent's clone onto
+ * consequence (ADR-0048): the Repo readiness gate holds the Sandbox's pod, the cache agent's clone onto
  * the pod's node fails, and the provision fails BY NAME — the Repo, the node, git's words — rather
  * than burning the Repo budget. The fault is the run's, readable through `jr2 status <runId>`.
  */
@@ -3188,7 +3189,7 @@ async function probe(fn: () => Promise<string>): Promise<string> {
  * `failed` settlement means the turn started and died on the pod, and says how.
  */
 async function harnessHistory(world: E2EWorld, iid: string): Promise<string> {
-  const pod = (await sandboxesFor(world)).find((s) => s.status?.phase === "Ready")?.metadata.name;
+  const pod = (await sandboxesFor(world)).find((s) => sandboxPhase(s) === "Ready")?.metadata.name;
   if (!pod) return "<no Ready Sandbox to read the history from>\n";
   const headers = await harnessAuth(world, pod);
   let body = "";
@@ -3200,7 +3201,7 @@ async function harnessHistory(world: E2EWorld, iid: string): Promise<string> {
 }
 
 /** Every container of every pod in the namespace, timestamped. Named pod by pod rather than by
- * label: the Sandbox's pod carries the operator's labels, not the run's, and a selector that
+ * label: the Sandbox's pod carries its pod template's labels, not the run's, and a selector that
  * silently matches nothing writes an empty file that reads exactly like a silent container. */
 async function allPodLogs(world: E2EWorld): Promise<string> {
   const names = (await kubectl(world, ["get", "pods", "-o", "name"])).split("\n").filter(Boolean);
@@ -3344,7 +3345,7 @@ async function dumpKindDiagnostics(world: E2EWorld, scenarioName: string): Promi
       iid ? probe(() => harnessHistory(world, iid)) : "<no runId to derive a conversation from>\n",
     ],
     ["pods.txt", probe(() => kubectl(world, ["get", "pods", "-o", "wide"]))],
-    ["sandboxes.yaml", probe(() => kubectl(world, ["get", "sandbox", "-o", "yaml"]))],
+    ["sandboxes.yaml", probe(() => kubectl(world, ["get", SANDBOX_KIND, "-o", "yaml"]))],
     // The other side of an ask (ADR-0051/0053): the cache agent writes its per-node verdict here —
     // when it last fetched, when it last attempted, and git's own words when that failed. A
     // Sandbox entry that never answered an ask is explained on this resource and nowhere else.
@@ -3400,7 +3401,9 @@ After({ tags: "@kind" }, async function (this: E2EWorld, scenario: ITestCaseHook
     await exec("docker", ["exec", node, "ctr", "-n", "k8s.io", "images", "rm", ...refs]).catch(() => {});
   }
   if (!this.runId) return;
-  await kubectl(this, ["delete", "sandbox", "-l", `jr2.dev/run=${this.runId}`, "--ignore-not-found"]).catch(() => {});
+  await kubectl(this, ["delete", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "--ignore-not-found"]).catch(
+    () => {},
+  );
 });
 
 // The failure dump, for @model scenarios too (ADR-0066): their namespace goes at teardown the same
@@ -3791,12 +3794,13 @@ Then(
 // --- the Sandbox Effector (ADR-0067, ADR-0068) ----------------------------------------------------
 
 /** The run's Sandbox pod has an `effector` container, and the Harness container mounts none of its
- * volumes — read off the pod the operator made from the CR the provision wrote. */
+ * volumes — read off the pod that agent-sandbox made from the template the provision wrote. */
 Then("the run's Sandbox pod has a Sandbox Effector beside the Agent", async function (this: E2EWorld): Promise<void> {
   let podName: string | undefined;
   for (let i = 0; i < 120 && podName === undefined; i++) {
-    const ready = (await sandboxesFor(this)).find((sb) => sb.status?.phase === "Ready");
-    podName = (ready?.status as { podRef?: { name?: string } } | undefined)?.podRef?.name;
+    const ready = (await sandboxesFor(this)).find((sb) => sandboxPhase(sb) === "Ready");
+    // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
+    podName = ready?.metadata.name;
     if (podName === undefined) await sleep(500);
   }
   assert.ok(podName, "the run's Sandbox never reported its pod");
@@ -3855,13 +3859,13 @@ Then(
   },
 );
 
-/** A Workspace with no Repo Slot (ADR-0051): the Sandbox CR the provision wrote names no Repo, so
- * the operator mounts no cache and gates on none. */
+/** A Workspace with no Repo Slot (ADR-0051): the pod template the provision wrote mounts no cache
+ * and declares no Repo readiness gate. */
 Then("the run's Sandbox names no Repo", async function (this: E2EWorld): Promise<void> {
-  const out = await kubectl(this, ["get", "sandbox", "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]);
-  const [sandbox] = (JSON.parse(out) as { items: Array<{ spec?: { repos?: unknown[] } }> }).items;
+  const out = await kubectl(this, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]);
+  const [sandbox] = (JSON.parse(out) as { items: SandboxCR[] }).items;
   assert.ok(sandbox, "the run has a Sandbox");
-  assert.deepEqual(sandbox.spec?.repos ?? [], [], "a Workspace with no Repo Slot names no Repo");
+  assert.deepEqual(repoKeysOf(sandbox), [], "a Workspace with no Repo Slot mounts no Repo");
 });
 
 /** The `shared` workflow's output: the command's answer, and the upload's. The upload's body is
@@ -4076,12 +4080,27 @@ const TAKEOVER = [
 export async function sandboxPodOf(world: E2EWorld): Promise<string> {
   let podName: string | undefined;
   for (let i = 0; i < 240 && podName === undefined; i++) {
-    const ready = (await sandboxesFor(world)).find((sb) => sb.status?.phase === "Ready");
-    podName = (ready?.status as { podRef?: { name?: string } } | undefined)?.podRef?.name;
+    const ready = (await sandboxesFor(world)).find((sb) => sandboxPhase(sb) === "Ready");
+    // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
+    podName = ready?.metadata.name;
     if (podName === undefined) await sleep(500);
   }
   assert.ok(podName, "the run's Sandbox never reported its pod");
   return podName;
+}
+
+/** How many times the Sandbox pod's Effector container restarted. */
+async function effectorRestarts(world: E2EWorld, pod: string): Promise<number> {
+  const out = await kubectl(world, [
+    "get",
+    "pod",
+    pod,
+    "-o",
+    `jsonpath={.status.containerStatuses[?(@.name=="effector")].restartCount}`,
+  ]);
+  const n = Number(out.trim());
+  assert.ok(out.trim() !== "" && Number.isInteger(n), `the pod reports the Effector's restart count: "${out}"`);
+  return n;
 }
 
 When(
@@ -4108,7 +4127,19 @@ When(
       "setsid node /work/takeover.js > /work/takeover.out 2>&1 < /dev/null &",
     ]);
     // The Effector stops (SIGTERM: it drains and exits); its container restarts into a port taken.
-    await kubectl(this, ["exec", `pod/${pod}`, "-c", "effector", "--", "sh", "-c", "kill -TERM 1"]);
+    const before = await effectorRestarts(this, pod);
+    await kubectl(this, ["exec", `pod/${pod}`, "-c", "effector", "--", "sh", "-c", "kill -TERM 1"]).catch(
+      (err: { stderr?: string }) => {
+        // In a Kata VM the exec's shell ends with the container when its PID 1 exits (exit 137). That
+        // is the stop this step asks for, and the restart count below proves it. Any other error fails.
+        if (!/command terminated with exit code 137/.test(err.stderr ?? "")) throw err;
+      },
+    );
+    for (let i = 0; ; i++) {
+      if ((await effectorRestarts(this, pod)) > before) break;
+      assert.notEqual(i, 120, `the Effector container never restarted after its stop (restarts ${before})`);
+      await sleep(500);
+    }
     for (let i = 0; i < 120; i++) {
       const bound = await kubectl(this, [
         "exec",
@@ -4782,4 +4813,18 @@ When(
 
 Then("the Worktree load is reported", function (this: E2EWorld) {
   assert.ok(this.worktreeLoad);
+});
+
+// A fetch opens the node cache's `config` and `packed-refs`; on Kata the guest reads them over virtio-fs, where a
+// file that the node replaces by rename gives the reader ESTALE. The cache agent replaces neither file unless its
+// content must change (ADR-0085), so no fetch fails, in either Isolation case.
+Then("no fetch of the Worktree load failed", function (this: E2EWorld) {
+  const load = this.worktreeLoad as { output?: { output?: { outcome?: string; tail?: string } } } | undefined;
+  const command = load?.output?.output;
+  assert.equal(command?.outcome, "exited", JSON.stringify(load));
+  const report = JSON.parse(String(command?.tail).trim().split("\n").pop() ?? "{}") as {
+    fetches?: { ok: number; fail: number; reasons: Record<string, number> };
+  };
+  assert.ok(report.fetches && report.fetches.ok > 0, `the load ran no fetch: ${command?.tail}`);
+  assert.equal(report.fetches.fail, 0, `failed fetches: ${JSON.stringify(report.fetches.reasons)}`);
 });

@@ -56,7 +56,7 @@ import type { HarnessRestarts, MemoryKill } from "./workspace.ts";
 import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
 import { SENDER_KEY } from "@jr2/agent-protocol";
 import { agentAddress, agentSlot, continuedIid, allowedPicks, resolveAccepts, runBindingOf } from "./registration.ts";
-import type { LedgerBody, NoticeScope } from "./notices.ts";
+import { sayOnce, type LedgerBody, type NoticeScope } from "./notices.ts";
 import { restOf } from "./rest.ts";
 import {
   SUBMISSION_HARNESS_RESTARTED,
@@ -65,7 +65,7 @@ import {
   type PodMemoryKill,
   type SteeringMessage,
 } from "./wire.ts";
-import type { AbortCause } from "./wire.ts";
+import type { AbortCause, KillCause } from "./wire.ts";
 
 /**
  * One admitted Submission — the durable re-attach handle (ADR-0016). The wire fields are
@@ -390,18 +390,32 @@ export type AgentAdmitOptions = {
   kept?: boolean;
 };
 
-/** A memory kill by the Harness's own guard (ADR-0061, layer 4), as the Orchestrator reads it on
+/** A memory kill by the Harness's own guard (ADR-0061, layer 4), or a kernel kill that the guard
+ * counted (`processes`), as the Orchestrator reads it on
  * an updates stream — the twin of {@link ListedKill}, which it reads in the pod's list:
  * the guard's `peak` and `limit` — absent when what the stream said was not a size — and the
  * kill's `id`, the same on every stream that carries it and in the pod's list
  * (`AgentRunPort.memoryKills`), so every witness of one kill is one notice. `legacy`: an older
  * Harness's event, which has no id; `id` is then the source the Orchestrator raised such an event
  * with before, its place on the stream, so a replayed read is still the same kill. */
-export type StreamedKill = { id: string; legacy?: true; peak?: string; limit?: string };
+export type StreamedKill = {
+  id: string;
+  legacy?: true;
+  peak?: string;
+  limit?: string;
+  processes?: number;
+  cause?: KillCause;
+};
 
 /** A kill read from the pod's list, as the port answers it: the wire's, but `peak` and `limit` are
- * absent when the list's were not sizes — the kill is kept, and worded with no sizes (ADR-0062). */
-export type ListedKill = Omit<PodMemoryKill, "peak" | "limit"> & { peak?: string; limit?: string };
+ * absent when the list's were not sizes, `processes` when it was not a count, and `cause` when it
+ * was not a cause — the kill is kept, and worded with less (ADR-0062). */
+export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes" | "cause"> & {
+  peak?: string;
+  limit?: string;
+  processes?: number;
+  cause?: KillCause;
+};
 
 /** The source a guard kill's notice is raised with: the Workspace and the kill's id. Both paths use
  * it — the stream and the pod's list — so the ledger's `seen` makes them one notice. */
@@ -887,11 +901,26 @@ export function agentActorWith(
     const conversationIid = (): string | undefined => (input.continuation ? instanceId : undefined);
     // No `agent`: the notice names no Turn — what the pod's list says (below).
     // No `limit`: the sizes read were not sizes, and the notice says none.
-    const memoryLimit = ({ limit, peak, agent }: { limit?: string; peak?: string; agent?: string }): Notice => ({
+    // `processes`: a kernel kill that the guard counted, which ended those processes alone, and
+    // `cause`, why the kernel killed, where the guard could tell.
+    const memoryLimit = ({
+      limit,
+      peak,
+      agent,
+      processes,
+      cause,
+    }: {
+      limit?: string;
+      peak?: string;
+      agent?: string;
+      processes?: number;
+      cause?: KillCause;
+    }): Notice => ({
       kind: "memory-limit",
       scope: "workspace",
       ...(agent === undefined ? {} : { agent }),
       ...(limit === undefined ? {} : { limit, ...(peak === undefined ? {} : { peak }) }),
+      ...(processes === undefined ? {} : { processes, ...(cause === undefined ? {} : { cause }) }),
     });
     // The Harness's guard killed this Workspace's processes while this Turn's Submission ran
     // (ADR-0061, layer 4), read on its stream while the wait is live — so the notice can name this
@@ -902,7 +931,13 @@ export function agentActorWith(
     const onMemoryLimit = (kill: StreamedKill): void => {
       if (stopped || noticeWorkspace === undefined) return;
       binding.raiseNotice?.(
-        memoryLimit({ limit: kill.limit, peak: kill.peak, agent: input.agentName }),
+        memoryLimit({
+          limit: kill.limit,
+          peak: kill.peak,
+          processes: kill.processes,
+          cause: kill.cause,
+          agent: input.agentName,
+        }),
         noticeWorkspace,
         kill.legacy ? kill.id : guardSource(noticeWorkspace, kill.id),
         [],
@@ -916,9 +951,10 @@ export function agentActorWith(
     // taken, and this admission carries what it finds. Keyed as on the stream: the ledger's `seen`,
     // persisted with the run, makes a kill read on both paths, or read again after a restart of
     // either side, one notice. The notice names no Turn: the list cannot say whose Turn a kill
-    // ended. One read raises at most one notice, the newest kill's; the older kills in it are only
-    // marked seen, so they never give a notice. A read that fails or times out is none: the list
-    // keeps the kill, and the next admission reads again.
+    // ended. One read raises the newest kill's notice, and the older kills in it are only marked
+    // seen, so they never give a notice — except, when the newest is a kernel kill that the guard
+    // counted (ADR-0061), the newest kill that ended every process. A read that fails or times out
+    // is none: the list keeps the kill, and the next admission reads again.
     //
     // The Turn's first read sets its `killMark`, the newest kill it saw, ledgered with every
     // admission of the Turn. Answers the sources a nudge or a wake of THIS conversation may carry:
@@ -929,7 +965,7 @@ export function agentActorWith(
     // A kernel kill (ADR-0061, layer 5) ends the Harness container, so no list keeps it and no
     // stream carries it. A Turn it ended faults on it, and the fault raises its notice (below). A
     // kill while no Turn ran faults nothing: the restarted Harness rebuilds its conversations. But
-    // the operator publishes the container's last end on the Sandbox, and the watch keeps it until
+    // the pod keeps the container's last end, and the watch keeps it until
     // the next end. So before each admission into the Workspace, a last end `OOMKilled` raises the
     // notice, keyed by that end as the fault keys it: one notice for one kill, whichever path saw
     // it first, and none again after a restart of either side. It names no Turn: the end cannot say
@@ -976,13 +1012,26 @@ export function agentActorWith(
       if (first) killMark = kills.at(-1)?.id ?? NO_KILLS;
       const newest = kills.at(-1);
       if (newest === undefined) return none;
-      binding.raiseNotice?.(
-        memoryLimit({ limit: newest.limit, peak: newest.peak }),
-        noticeWorkspace,
-        guardSource(noticeWorkspace, newest.id),
-        kills.slice(0, -1).map((kill) => guardSource(noticeWorkspace, kill.id)),
-        { at: newest.at, told: newest.told.map((t) => t.instanceId) },
-      );
+      // The newest kill of every process tells what each older kill told, and the older ones are
+      // only marked seen. A kernel kill that the guard counted (`processes`) ended those processes
+      // alone, so each one after the newest kill of every process is raised too, in order, under
+      // its own source: one that a stream raised already adds nothing, and the ledger says the
+      // others with the sum of their counts (`take`), so that the Agent does not hear less than
+      // happened. With no kill of every process in the list, each kernel kill in it is raised.
+      let lastAll = -1;
+      kills.forEach((kill, i) => {
+        if (kill.processes === undefined) lastAll = i;
+      });
+      const raised = newest.processes === undefined ? [newest] : kills.slice(Math.max(lastAll, 0));
+      for (const kill of raised) {
+        binding.raiseNotice?.(
+          memoryLimit({ limit: kill.limit, peak: kill.peak, processes: kill.processes, cause: kill.cause }),
+          noticeWorkspace,
+          guardSource(noticeWorkspace, kill.id),
+          kills.filter((k) => !raised.includes(k)).map((k) => guardSource(noticeWorkspace, k.id)),
+          { at: kill.at, told: kill.told.map((t) => t.instanceId) },
+        );
+      }
       applyTold(kills);
       const toldHere = (kill: ListedKill): boolean =>
         kill.told.some((t) => t.agent === input.agentName && t.instanceId === currentIid);
@@ -1036,17 +1085,18 @@ export function agentActorWith(
       if (stopped || iid !== currentIid) return [];
       const taken = binding.takeNotices(scope);
       const held = boundary.get(iid) ?? new Map();
-      const said = new Map<string, string>();
+      // Each notice is said once, as an admission says it (`sayOnce`, with the sum of the counts of
+      // kernel kills), under the id of the first notice it says; the others are held with it.
+      const raisedAll = taken.ids.map((_, i) => taken.raised?.[i] ?? { notice: taken.notices[i]! });
+      const { said, into } = sayOnce(raisedAll.map((r) => r.notice));
       const out: Array<{ id: string; notice: LedgerBody }> = [];
       taken.ids.forEach((id, i) => {
-        const raised = taken.raised?.[i] ?? { notice: taken.notices[i]! };
-        const key = JSON.stringify(raised.notice);
-        const first = said.get(key);
-        if (first === undefined) {
-          said.set(key, id);
+        const raised = raisedAll[i]!;
+        const place = into[i]!;
+        if (out[place] === undefined) {
           held.set(id, [{ id, raised }]);
-          out.push({ id, notice: raised.notice });
-        } else held.get(first)!.push({ id, raised });
+          out[place] = { id, notice: said[place]! };
+        } else held.get(out[place]!.id)!.push({ id, raised });
       });
       if (held.size > 0) boundary.set(iid, held);
       return out;
@@ -1680,8 +1730,8 @@ export function agentActorWith(
               ? `Turn lost (${restartSettled})`
               : (providerLimitReason(err) ?? errorMessage(err));
         // A lost conversation may be a memory kill (ADR-0061): the kernel's group kill took the
-        // Harness with the Agent's processes. The operator publishes the container's last end on
-        // the Sandbox, so the fault is NAMED — the fixed prefix `memory limit` — instead of
+        // Harness with the Agent's processes. The Orchestrator's Pod watch reads the container's
+        // last end, so the fault is NAMED — the fixed prefix `memory limit` — instead of
         // "Turn lost", and the Machine's policy can tell the two apart.
         //
         // The fault reaches the Machine (ADR-0016); the next Agent in this Workspace is told

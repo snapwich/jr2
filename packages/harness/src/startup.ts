@@ -14,7 +14,7 @@
 //   - `/opt/jr2/bin` APPENDED to PATH, never prepended (ADR-0037): the image's own `node`, `rg`, and
 //     toolchain win where present and jr2's vendored ones are the fallback. Prepending would
 //     silently shadow a pinned toolchain inside the user's own image.
-//   - `HOME` filled only when the image left it empty, matching the operator's no-`USER` fallback
+//   - `HOME` filled only when the image left it empty, matching the pod template's no-`USER` fallback
 //     (uid 1000, `HOME=/home/jr2` on an emptyDir). The attach writes `$HOME/.gitconfig` and any real
 //     toolchain wants `~/.npm`, `~/.cargo`, `~/.cache`; git with no `HOME` at all fails obscurely.
 //   - `GIT_CONFIG_SYSTEM` pointed at jr2's `/opt/jr2/etc/gitconfig`, a default git identity
@@ -38,7 +38,7 @@ export const RUNTIME_BIN = "/opt/jr2/bin";
 /** jr2's default git identity on the runtime volume: git's system level, at the lowest rung (ADR-0037). */
 export const RUNTIME_GITCONFIG = "/opt/jr2/etc/gitconfig";
 
-/** The home the operator gives an image that declares no `USER` (ADR-0037). */
+/** The home that the Orchestrator's pod template gives an image that declares no `USER` (ADR-0037). */
 export const FALLBACK_HOME = "/home/jr2";
 
 /** Group-writable for the work group, world-unchanged (ADR-0005). */

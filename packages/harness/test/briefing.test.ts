@@ -145,6 +145,63 @@ test("a kernel memory kill has no peak — the notice says the limit alone", () 
   assert.match(part, /Allowed now: none/);
 });
 
+test("a kernel kill that the guard counted says how many processes died, that jr2 cannot name them, and that the kill did not end the others (ADR-0061, ADR-0062)", () => {
+  const part = (notice: Record<string, unknown>) =>
+    turnPart({
+      workspace: "write",
+      cwd: "/work",
+      allowed: [],
+      notices: [{ kind: "memory-limit", scope: "workspace", ...notice } as never],
+    });
+  // At the limit of the Agents' processes (`oom` rose with `oom_kill`).
+  assert.match(
+    part({ agent: "coder", limit: "2Gi", processes: 1, cause: "limit" }),
+    /Notice: the kernel killed one process in the Sandbox at its memory limit of 2Gi during `coder`'s Turn\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
+  );
+  assert.match(
+    part({ limit: "2Gi", processes: 3, cause: "limit" }),
+    /Notice: the kernel killed 3 processes in the Sandbox at its memory limit of 2Gi\. jr2 cannot say which processes they were\. These kills did not end the other processes, and \/dev\/shm was not cleared\./,
+  );
+  // Sizes that were not sizes are not said.
+  assert.match(
+    part({ processes: 1, cause: "limit" }),
+    /Notice: the kernel killed one process in the Sandbox at its memory limit\. /,
+  );
+  assert.doesNotMatch(
+    part({ agent: "coder", limit: "2Gi", processes: 1, cause: "limit" }),
+    /Anything that was running|was cleared/,
+  );
+});
+
+test("a kernel kill for memory outside the Agents' limit, or of no known cause, never says that they were at their limit (ADR-0061, ADR-0062)", () => {
+  const part = (notice: Record<string, unknown>) =>
+    turnPart({
+      workspace: "write",
+      cwd: "/work",
+      allowed: [],
+      notices: [{ kind: "memory-limit", scope: "workspace", ...notice } as never],
+    });
+  // The Sandbox ran out of memory (`oom_kill` rose, `oom` did not): for example a User Container
+  // with no split of the Size used it.
+  const sandbox = part({ agent: "coder", limit: "1Gi", processes: 1, cause: "sandbox" });
+  assert.match(
+    sandbox,
+    /Notice: the kernel killed one process in the Sandbox during `coder`'s Turn, because the Sandbox ran out of memory\. The Agents' processes used less than their memory limit of 1Gi: a process outside them, for example in another container of the Sandbox, may have used that memory\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
+  );
+  assert.doesNotMatch(sandbox, /at its memory limit/);
+  assert.match(
+    part({ processes: 2, cause: "sandbox" }),
+    /Notice: the kernel killed 2 processes in the Sandbox, because the Sandbox ran out of memory\. The Agents' processes used less than their memory limit: /,
+  );
+  // No cause: the guard could not tell, and the words say only what is known.
+  const unknown = part({ agent: "coder", limit: "2Gi", processes: 1 });
+  assert.match(
+    unknown,
+    /Notice: the kernel killed one process in the Sandbox for memory during `coder`'s Turn\. jr2 cannot say whether the Agents' processes were at their memory limit of 2Gi\. jr2 cannot say which process it was\. This kill did not end the other processes, and \/dev\/shm was not cleared\./,
+  );
+  assert.doesNotMatch(unknown, /at its memory limit|ran out of memory/);
+});
+
 test("a guard kill while no Submission ran names no Turn and says nothing of when, and keeps the fixed words (ADR-0062)", () => {
   const part = turnPart({
     workspace: "write",

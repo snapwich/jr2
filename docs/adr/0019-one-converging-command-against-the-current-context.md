@@ -27,8 +27,63 @@ loudly narrated, safe to re-run:
   the canonical home, re-homed by `kitRegistry`
   ([ADR-0044](0044-kit-images-live-at-a-canonical-home-a-self-host-mirrors-it.md)). `up` upgrades an older deployed
   operator and **never downgrades** — if another instance upgraded it past this kit's pin, warn and leave it (CRD
-  versioning is the skew contract). `operator.manage: false` skips the layer to run the controller loop in the
-  foreground (kit development).
+  versioning is the skew contract). The Orchestrator of each Instance composes its own Sandbox pod (ADR-0001), so what
+  still couples an Instance to the operator's version is the Repo kind and the cache agent's read-only view of the
+  cache, which each Sandbox pod mounts. `operator.manage: false` skips the layer to run the controller loop in the
+  foreground (kit development). The operator serves the Repo kind alone. So an Instance whose Kit is from before
+  agent-sandbox cannot make a Sandbox on a cluster that this Kit converged: converge such an Instance with this Kit or a
+  newer one. A cluster that an older Kit converged can still have jr2's own Sandbox kind (the CRD
+  `sandboxes.core.jr2.dev`, ADR-0001's Considered option): after the operator's rollout, `up` deletes that CRD and its
+  three ClusterRoles when no object of it is left. While one is left, it keeps the CRD and the three ClusterRoles and
+  names each object, because a delete of a CRD deletes each object at once with its pod, and no controller ends such an
+  object now. `down --all` does the same after it deletes the operator.
+- **The lifecycle controller** (per-cluster, shared): agent-sandbox
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)), from the core
+  manifest of its pinned release that the CLI ships: the namespace `agent-sandbox-system` with the controller's
+  ServiceAccount, Deployment and metrics Service, a ClusterRole and its binding, and the CRD
+  `sandboxes.agents.x-k8s.io`, and none of agent-sandbox's extensions. `up` converges this layer at each converge of an
+  Instance whose Machines have a Workspace, as it does the kernel boundary, and at no other converge: an Instance with
+  no Workspace makes no Sandbox, so `up` installs nothing of agent-sandbox for it and pulls no image of it. `up` marks
+  each object that it applies with the annotation `jr2.dev/agent-sandbox`, and it runs the controller with
+  `--cache-label-selectors=true`. A CRD `sandboxes.agents.x-k8s.io` without jr2's annotation is an agent-sandbox of
+  another owner: `up` uses it as it is and never changes it, when the CRD serves `agents.x-k8s.io/v1beta1` with each
+  field of the spec that jr2 writes (`podTemplate`, `service`, `shutdownPolicy` and `shutdownTime`). Otherwise it
+  refuses, and names the version of agent-sandbox that the Kit pins as the version that jr2 needs. `up` cannot read the
+  version of another owner's controller, so it does not judge it. That is the limit that `up` states at each converge
+  that uses such an install: it prints that the agent-sandbox is another owner's and that jr2 needs a controller of the
+  pinned version or newer. A controller older than its CRD can, for example, ignore `service: false` or `shutdownTime`.
+  Then it can make a Service for a Sandbox, whose endpoint is the slot's address, which nothing on the cluster's network
+  reaches ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)); and it can keep a Sandbox after its
+  shutdown time, so a Sandbox whose Orchestrator is gone holds its Size until a person deletes it, while the
+  Orchestrator's own teardown still deletes it. jr2 still reads each fact of Continuity from the pod
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). A later converge of a newer Kit changes jr2's install with
+  no question, as it does the operator, and never downgrades it. With it, in each case, `up` applies two
+  ValidatingAdmissionPolicies of jr2's, each with a ValidatingAdmissionPolicyBinding of the same name that binds it to
+  the namespaces with the label `jr2.dev/instance`: `jr2-sandbox-created-once`, which refuses a second pod for a Sandbox
+  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)), and `jr2-repo-gate`, which limits the cache
+  agent to the condition of the Repo readiness gate on a Sandbox pod
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)). The first install of a part is under
+  the first-contact confirmation, which lists each part: the objects of agent-sandbox when `up` installs it, with the
+  statement that the controller can make pods in each namespace of the cluster; and the two policies and their bindings,
+  which are cluster-wide objects, with what each refuses. Beside an agent-sandbox of another owner, the list names the
+  policies only, and `up` asks for them in the same way. A converge that finds each part asks nothing. `up` applies
+  agent-sandbox and the policies after every check of the converge passed, with the operator, and proves `jr2-repo-gate`
+  before the instance's objects give the cache agent's Role `patch` on `pods/status`: a ServiceAccount of jr2's,
+  `jr2-repo-gate-check`, with `get` and `patch` on `pods/status` in the Instance's namespace, no token and no pod that
+  runs, makes a server-side dry run of a write through `pods/status` that sets a label on the proof's own pod of that
+  name, which is not a Sandbox pod. A scheduling gate keeps that pod from each node, so it never runs, and the proof
+  needs no Sandbox node ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md)) and
+  no other pod of the Instance. `jr2-repo-gate` judges that ServiceAccount as it judges the cache agent's, and it must
+  deny the write and be named. The proof has its own ServiceAccount because the API server checks the right before it
+  runs a policy, so a dry run with no right proves nothing, and the cache agent's own ServiceAccount gets the right only
+  from the objects that the proof comes before. So no pod of the cache agent holds the right before the proof, also on a
+  converge that adds the right to an Instance whose cache agent runs. The user of the context needs the right to
+  impersonate a ServiceAccount of the Instance's namespace. An admitted dry run, or one that RBAC refuses while the new
+  Role settles, is tried again for 30 s, as for the Fence's guard. Then the proof's objects go, in each case. A proof
+  that passes is one line of the converge, as each layer is. A dry run that is admitted, or that something else refuses,
+  removes the cache agent's Role and stops the converge, because a binding that matches nothing leaves that right with
+  no limit. `up` makes no proof of `jr2-sandbox-created-once`: the Orchestrator's verdict by the pod's UID does not
+  depend on it, and a second pod is `Lost` whatever the policy did (ADR-0021).
 - **Orchestrator** (per-instance): a Kit image at the Kit version, resolved like the operator's, plus the instance's
   **Assembly** — its `workflows/`, config and deps, with the kit's packages stripped — staged, sealed, and
   **content-addressed by the staged tree**, then published to the running Orchestrator over its API
@@ -89,12 +144,63 @@ loudly narrated, safe to re-run:
   node with no rule table is a refusal too. ADR-0084 states what it checks and what it cannot see. `jr2 down --all`
   removes the rule table and the bridge `jr2fence0` from each node, the DaemonSet, the policies with their bindings, and
   a Multus that jr2 installed, with its definition, unless the cluster has a NetworkAttachmentDefinition of another
-  owner; the plugin files and the kernel module `8021q` stay.
-- **Landlock**: `up` refuses to converge while a Sandbox node lacks Landlock. It reads the pods of the Repo cache
-  agent's DaemonSet, which probe Landlock on each Sandbox node, within the rollout wait it already makes for the cache.
-  It is an ordinary converge failure: it names each node whose agent reports none, the probe's reason, and the fix (keep
-  the node out with `sandbox.nodeSelector` or a taint, ADR-0052, or enable Landlock); a run after the fix converges
-  ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)).
+  owner; the plugin files, the files of Multus on each node and the kernel module `8021q` stay.
+- **The kernel boundary**: at each converge of an Instance whose Machines have a Workspace, `up` finds the Instance's
+  Isolation case and prints it: a Sandbox runs on a kernel of its own, in a Kata Containers VM, where a Sandbox node has
+  KVM, and on the node's kernel where no Sandbox node has it
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). When a Sandbox node
+  with KVM has no Kata with jr2's handler, `up` installs Kata on each such node, with kubectl, from the kata-deploy
+  manifest that the CLI ships, with jr2's handler as a custom runtime of it. It reads KVM after the question, with a
+  short pod with no privilege on each Sandbox node, so the question lists the install for each Sandbox node with no Kata
+  that jr2 has not recorded as a node with no KVM. It lists each part (in the namespace `kube-system` the dispatcher Job
+  with its objects and the node Jobs, `/opt/kata`, the line and the drop-in in containerd's configuration, the files in
+  `/etc/modules-load.d` and the kernel modules that the install loads, an empty `/etc/crio` and `/run/lock` on a node
+  that has none, the lock file in `/run/lock`, `/run/kata` and `/run/kata-containers` that Kata's runtime makes, with
+  the folder that it keeps in `/run/kata-containers/shared/direct-volumes` for each block-plain emptyDir of each pod on
+  jr2's RuntimeClass until the node restarts, the node labels and annotation, the RuntimeClass, the cluster RBAC, and a
+  Role and a RoleBinding in the namespace `default`) and says that the install restarts containerd on each such node. It
+  asks under the first-contact confirmation; a converge that finds each part asks nothing and writes one line. In the
+  node's-kernel case it prints a warning at each converge, which says that the Sandboxes share the node's kernel; in the
+  Kata case it names each live Sandbox that still runs on the node's kernel. At each converge it prints the vsock
+  listeners of each Sandbox node's network namespace, with the node and the port, and says that those of the other
+  network namespaces are unknown; a node whose read fails prints as unknown, never as none. It refuses a node with KVM
+  where Kata cannot run, or whose `/dev/shm` cannot hold one Sandbox's VM, with the node, the cause and the fix, and a
+  Kata of another owner that has no handler of jr2's, with the values that the owner of that Kata adds. It asks again,
+  and installs again, on a node of jr2's Kata whose containerd lists no handler of jr2's. In the Kata case, at each
+  converge, the trial pod on jr2's RuntimeClass reads the guest on each node of jr2's Kata, and `up` refuses a node
+  whose guest has Landlock below ABI 3, a seccomp mode other than 2, or an emptyDir that is not a block device
+  (ADR-0085); the Fence's probe pod also runs on jr2's RuntimeClass, and proves Multus and the Fence for a pod in a VM.
+  For Docker access (ADR-0085), `up` refuses each Machine whose `workspace()` asks for it in the node's-kernel case, a
+  built image of such a Workspace (its Sandbox Image, its User Container's image or its Sandbox Effector's own image)
+  whose `USER` is a uid of the Docker daemon, each Machine with rootless Docker access when the trial pod on jr2's
+  RuntimeClass reports no uid for its container, and an Instance whose namespace refuses a privileged container on jr2's
+  RuntimeClass (a server-side dry run), with the cluster's reason; at each converge of an Instance with Docker access,
+  right after the Instance's namespace, it applies the admission policy that keeps a privileged container of a Sandbox
+  on jr2's RuntimeClass, a cluster-wide object, which the first such converge lists with what it refuses under the
+  first-contact confirmation and a later converge of a newer Kit changes with no question; before it applies the
+  Custodian, it checks the policy with a dry run that must be denied by it, and a dry run that is admitted, or that
+  something else refuses, stops the converge; a check that passes says so in one line. The policy matches a Sandbox's
+  pod by the label `sandbox.jr2.dev/name`, which the Orchestrator writes in the pod template and agent-sandbox gives the
+  pod; the pod of the dry run has that label and no controller owner, so `jr2-sandbox-created-once` does not judge it,
+  and `jr2-repo-gate` judges only a write through `pods/status`. `up` warns at each converge for each Workspace with
+  rootful Docker access, with what its code can do there: read and change the files of the pod's other containers, act
+  as each Agent, change the Harness's record of the conversations, send entries to the Orchestrator's record of them,
+  spend the Stand-ins that it names, use the key, the Effect secrets and the push and signing keys of its Sandbox
+  Effector, and reach a User Container. `jr2 down --all` removes the Kata that jr2 installed, and never a Kata of
+  another owner, and the admission policy of Docker access with its binding; the empty `imports = []` line in
+  containerd's configuration, the empty `/opt/kata`, `/etc/crio` and `/run/lock`, the lock file in `/run/lock`, the
+  empty `/run/kata`, `/run/kata-containers` with the folders that Kata's runtime keeps for the block-plain emptyDirs of
+  the pods that ran on jr2's RuntimeClass (two to five for each Sandbox and one for each converge's trial pod, until the
+  node restarts), and the loaded modules stay. For each Instance, `up` also lists the privileged init container of the
+  cache agent's DaemonSet and the read-only bind mount that it leaves on each Sandbox node, under the first-contact
+  confirmation.
+- **Landlock**: `up` refuses to converge while the kernel that runs Workspace code lacks Landlock
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). In the Kata case that is the guest
+  kernel, and the trial pod on jr2's RuntimeClass reports its Landlock ABI on each Sandbox node (ADR-0085). In the
+  node's-kernel case it is the node's kernel: `up` reads the pods of the Repo cache agent's DaemonSet, which probe
+  Landlock on each Sandbox node, within the rollout wait it already makes for the cache. It is an ordinary converge
+  failure: it names each node that reports none, the probe's reason, and the fix (keep the node out with
+  `sandbox.nodeSelector` or a taint, ADR-0052, or enable Landlock); a run after the fix converges.
 - **Provider preflight**: `up` checks each provider that a carried model names, and the tool list of each remote MCP
   server that an Agent names (below). It checks from inside the cluster, with one trivial tool-call completion for a
   model. An endpoint that the pods cannot reach, a wrong or missing key, or a vLLM without `--enable-auto-tool-choice`
@@ -201,17 +307,20 @@ loudly narrated, safe to re-run:
     final error counts: a 429 followed by a retry that never answers fails the check, where for the other apis it is
     busy. A second call that runs out does not change the verdict of the first.
   - **The order.** The checks run before `up` writes an object that the Instance or the operator reads. Only these come
-    before them, because the check pod needs them: the namespace and its label, the PriorityClasses, the images that
-    `up` builds and delivers, the Fence's prerequisites (the namespace `jr2-system`, the admission policies, the
-    DaemonSet `jr2-fence-node` and Multus, ADR-0084), and the Custodian, its uplink and its resolver, which the check
-    pod's calls cross. The operator (its CRDs, RBAC and Deployment, its label and its rollout), a deploy key and the
+    before them, because the check pod needs them, in this order: the namespace and its label; the admission policies of
+    the Fence (ADR-0084) and of Docker access (ADR-0085), with their bindings; the PriorityClasses; the operator's
+    image; the rest of the Fence's prerequisites (the namespace `jr2-system`, the DaemonSet `jr2-fence-node` and
+    Multus); the node read on each Sandbox node, the install of Kata where it asks for one, and the trial pod on jr2's
+    RuntimeClass (ADR-0085); the other images that `up` builds and delivers; the dry runs of the policy of Docker access
+    (ADR-0085); and the Custodian, its uplink and its resolver, which the check pod's calls cross. The operator (its
+    CRDs, RBAC and Deployment, its label and its rollout), agent-sandbox and jr2's policies of it, a deploy key and the
     wait for its registration (ADR-0047), the trust bundles, the held objects and the instance List come after every
     check passes.
   - **When a check fails.** The converge stops. `up` applied only the items above and the check pod with its own
     objects, and it deleted the check pod and its objects. It also deleted the leftovers of earlier runs (below). The
-    Fence's prerequisites stay, as when the DaemonSet refuses a node (above). The operator, the Orchestrator, its
-    Assembly and every pod of the Instance continue to run as before. Nothing else is deleted, and no Assembly is
-    published.
+    Fence's prerequisites, Kata and the admission policy of Docker access stay, as when the DaemonSet refuses a node
+    (above). The operator, agent-sandbox, the Orchestrator, its Assembly and every pod of the Instance continue to run
+    as before. Nothing else is deleted, and no Assembly is published.
   - **The pod.** `up` reports every failure of the check pod in one error. When the cluster refuses the check pod (a
     quota, a Pod Security level, a webhook), the check of each of its models fails. In a new namespace, `up` waits up to
     10 s for the `default` ServiceAccount before it calls a refusal a refusal. The check container writes a start line
@@ -251,7 +360,15 @@ loudly narrated, safe to re-run:
     can let a check pass while a Turn of that pod fails.
 
 **`jr2 down`** removes the instance from the cluster. It asks for confirmation unless `--yes` is given (for CI). `--all`
-takes the operator too.
+takes the operator too, and jr2's two policies `jr2-sandbox-created-once` and `jr2-repo-gate` with their bindings, also
+when the agent-sandbox is another owner's. It takes the agent-sandbox that jr2 installed — the namespace
+`agent-sandbox-system` (with the controller's leader-election Lease), the ClusterRole and its binding, and the CRD
+`sandboxes.agents.x-k8s.io` — only while no Sandbox CR exists in a namespace without the label `jr2.dev/instance`. A
+delete of the CRD deletes each Sandbox of each owner at once, with its pod (measured on kind, 2026-11-29), and a Sandbox
+with no controller runs on with nothing to delete it at its shutdown time (measured on kind: a Sandbox of another owner
+stayed `Running` after the controller went, 2026-11-29). So while such a Sandbox exists, or when the list fails, the CRD
+and the controller stay, as Multus stays for a NetworkAttachmentDefinition of another owner (ADR-0084), and `down` names
+what it kept, why, and the commands that remove it. It never removes an agent-sandbox of another owner.
 
 ## Addressing: cluster is address, namespace is identity, the cluster is the record
 

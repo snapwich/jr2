@@ -225,14 +225,18 @@ const TABLE = [
     verb: "down",
     args: [],
     flags: [
-      { name: "all", description: "also uninstall the operator and what jr2 installed for the Fence" },
+      {
+        name: "all",
+        description:
+          "also uninstall the operator, the Fence, Kata, agent-sandbox, the Docker policy and the old Sandbox CRD, where jr2 installed them",
+      },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,
       CONTEXT_FLAG,
     ],
     env: [],
     summary: "remove the instance from the cluster",
-    lines: ["--yes: no confirmation"],
+    lines: [],
     output: ACTIVITY,
     adrs: ["0019"],
   },
@@ -263,7 +267,7 @@ const TABLE = [
     env: [],
     summary: "mirror the published kit images into a registry",
     lines: [
-      `the v${KIT_VERSION} kit images (harness, operator, orchestrator) from their canonical home, and the Custodian's pinned Envoy from its own, for a cluster whose \`kitRegistry\` names it`,
+      `the v${KIT_VERSION} kit images (harness, operator, orchestrator, dockerd) and the pinned images of Envoy, kata-deploy and agent-sandbox, each from its own home`,
     ],
     output: RESULT,
     adrs: ["0044", "0059", "0069"],
@@ -416,7 +420,7 @@ const TABLE = [
       },
       { name: "gate", value: "gate", description: "the open gate to deliver the event to" },
       { name: "input", value: "json", description: "the event's input, as a JSON object (with --gate)" },
-      { name: "keep", description: "with --event CANCEL: keep the Workspaces for inspection until the idle timeout" },
+      { name: "keep", description: "with --event CANCEL: keep the Workspaces to inspect until their shutdown time" },
       ...TARGET_FLAGS,
     ],
     env: TARGET_ENV,
@@ -427,7 +431,7 @@ const TABLE = [
         flags: ["event", "keep"],
         values: { event: "CANCEL" },
         summary:
-          "abandon a live run and destroy its Workspaces; --keep keeps them for inspection until the idle timeout",
+          "abandon a live run and destroy its Workspaces; --keep keeps them for inspection until their shutdown time",
       },
       {
         flags: ["gate", "event", "input"],
@@ -524,7 +528,7 @@ const TABLE = [
     lines: [
       "reads the Sandbox CRs over the kube API, with no Orchestrator: kube RBAC is the gate",
       "a handle is <run-prefix>/<workspace path>, or the Sandbox's name",
-      "held: the run's Lease marked it (a live run, or one that an Orchestrator crash left); released: its run is over; idle: no Lease renewed it for the idle timeout",
+      "held: the run's Lease marked it (a live run, or one that an Orchestrator crash left); released: its run is over; idle: its shutdown time passed",
     ],
     output: [{ kind: "report" }],
     adrs: ["0009", "0012", "0021"],
@@ -574,6 +578,7 @@ const TABLE = [
     lines: [
       "ssh: Host *.jr2 with ProxyCommand jr2 workspace forward %h 22 --stdio -n <ns>, then ssh <sandbox name>.jr2",
       "there is no Service for the User Container: the forward goes through the kube API",
+      "each connection is one kubectl exec -i into the harness container, where jr2's relay connects to 127.0.0.1:<port>",
     ],
     output: [{ kind: "value" }],
     adrs: ["0005", "0009"],
@@ -584,10 +589,10 @@ const TABLE = [
     args: [{ name: "ws", description: "the Workspace: <run-prefix>/<path>, or its Sandbox's name" }],
     flags: [NAMESPACE_FLAG, CONTEXT_FLAG],
     env: [],
-    summary: "remove a Sandbox that no run holds: released, or idle past its idle timeout",
+    summary: "remove a Sandbox that no run holds: released, or idle past the end its last Lease set",
     lines: [
       "refuses the Sandbox of a live run: cancel the run first; there is no --force",
-      "the keepalive's age is read on the API server's clock",
+      "the CR's `shutdownTime` is read on the API server's clock",
     ],
     output: ACTIVITY,
     adrs: ["0009", "0021"],

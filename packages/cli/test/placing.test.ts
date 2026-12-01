@@ -21,7 +21,7 @@ import { main } from "../src/cli.ts";
 import type { RunStatus, RunSummary } from "../src/client.ts";
 import type { Io } from "../src/output.ts";
 
-/** Holds every `place()` until {@link schedule}; {@link waitFor} plays the operator's reason. */
+/** Holds every `place()` until {@link schedule}; {@link waitFor} plays the Pod watch's reason for the wait. */
 class HeldSandbox implements SandboxPort {
   private held = new Set<{ onWait: (wait: PlacingWait) => void; resolve: () => void }>();
   get waiting(): number {

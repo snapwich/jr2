@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { KIT_VERSION } from "../src/deploy.ts";
+import { policyCluster } from "./support/policy-cluster.ts";
 import {
   applyFenceGuard,
   ATTACHMENT_GUARD,
@@ -176,6 +177,24 @@ test("the apply: at each converge whose Kit is not older; a newer Kit's policies
     assert.match(e.message, /create and update ValidatingAdmissionPolicies and ValidatingAdmissionPolicyBindings/);
     return true;
   });
+});
+
+test("the apply: an absent object is applied when a sibling is a newer Kit's, and the newer one stays", async () => {
+  const kube = policyCluster({
+    [`validatingadmissionpolicy/${GUARD_PODS}`]: "999.0.0",
+    [`validatingadmissionpolicybinding/${GUARD_PODS}`]: KIT_VERSION,
+    [`validatingadmissionpolicy/${GUARD_ATTACHMENTS}`]: KIT_VERSION,
+  });
+  const lines: string[] = [];
+  await applyFenceGuard(kube, { log: (l) => lines.push(l) });
+  assert.deepEqual(kube.applied, [
+    [
+      `validatingadmissionpolicybinding/${GUARD_PODS}`,
+      `validatingadmissionpolicy/${GUARD_ATTACHMENTS}`,
+      `validatingadmissionpolicybinding/${GUARD_ATTACHMENTS}`,
+    ],
+  ]);
+  assert.equal(lines.length, 1);
 });
 
 /** A fake of server-side dry runs: `answer` says what the API server does with each object. */

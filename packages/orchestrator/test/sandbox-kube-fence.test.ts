@@ -2,7 +2,7 @@
 // attachment and no Custodian container, writes the Sandbox's Fence objects once, waits until the
 // Custodian says the rules are live, and answers the slot's address; the attach and the Sandbox
 // Effector go through the Custodian pod on the pod's node; a deleted Sandbox's slot waits before it
-// is given again. Against the fake API server (_fake-kube.ts), the operator and the Custodian
+// is given again. Against the fake API server (_fake-kube.ts), agent-sandbox and the Custodian
 // played by the test. Socket-free (ADR-0010).
 
 import { after, test } from "node:test";
@@ -17,7 +17,7 @@ import { EMPTY_HELD, gitPushStandIn, workspaceHeldPod } from "../src/held-secret
 import { GIT_PUSH_MANIFEST_KEY, gitPushSecretName, gitPushTokenSecretName } from "../src/git-push.ts";
 import { effectorManifestKey, sandboxEffectorObjectsOf } from "../src/sandbox-effector.ts";
 import { readSlotSecret } from "../src/custodian-slot.ts";
-import { kubeClient } from "../src/kube-client.ts";
+import { SANDBOXES, kubeClient } from "../src/kube-client.ts";
 import { issueCa } from "../src/pki.ts";
 import type { PlacementRoute } from "../src/parts.ts";
 import type { RepoResources } from "../src/repos.ts";
@@ -26,6 +26,7 @@ import { kubeSandbox, sandboxSidecars, type FenceWiring } from "../src/sandbox-k
 import { watchSandboxes } from "../src/sandbox-watch.ts";
 import type { AttachRequest } from "../src/wire.ts";
 import { fakeKube } from "./_fake-kube.ts";
+import { playSandbox } from "./_sandbox-play.ts";
 
 const stops: Array<() => void> = [];
 after(() => stops.forEach((stop) => stop()));
@@ -78,7 +79,7 @@ function custodian(opts: { live?: (slot: number) => Promise<string>; reports?: (
   return { client, live, asked };
 }
 
-/** The fake API with the operator played: an applied CR is placed on node w1, then Ready. */
+/** The fake API with agent-sandbox and the kubelet played: an applied CR's pod is placed on node w1, then Ready. */
 function cluster(c: CustodianClient, fenceOpts: Partial<FenceWiring> = {}) {
   const api = fakeKube();
   const client = kubeClient({ baseUrl: "https://kube.test", fetch: api.fetch, token: async () => api.token });
@@ -88,9 +89,8 @@ function cluster(c: CustodianClient, fenceOpts: Partial<FenceWiring> = {}) {
     if (plural !== "sandboxes" || call.contentType !== "application/apply-patch+yaml") return;
     const name = obj.metadata.name;
     setTimeout(() => {
-      api.setStatus("sandboxes", name, {
+      playSandbox(api, name, {
         phase: "Ready",
-        endpoint: `http://${name}.default.svc:8080`,
         node: "w1",
         conditions: [{ type: "Scheduled", status: "True" }],
       });
@@ -157,17 +157,25 @@ test("a provision on the Fence: slot, CR on the slot's attachment, objects once,
   assert.deepEqual(c.live, [3]);
 
   const cr = applies(k.api, "sandboxes/ws-a")[0]!.body;
-  assert.deepEqual(cr.spec.network, { attachment: "jr2-fence-3", nameserver: "198.19.0.1" });
+  const pod = cr.spec.podTemplate;
+  assert.equal(pod.metadata.annotations["v1.multus-cni.io/default-network"], "default/jr2-fence-3");
+  assert.deepEqual(pod.spec.dnsConfig.nameservers, ["198.19.0.1"]);
   // No Custodian container, and no proxy variable: the Custodian is outside the pod.
-  assert.deepEqual(cr.spec.sidecars, []);
-  const env = cr.spec.env.map((e: { name: string }) => e.name);
+  assert.deepEqual(
+    pod.spec.containers.map((c: { name: string }) => c.name),
+    ["harness"],
+  );
+  const env = pod.spec.containers[0].env.map((e: { name: string }) => e.name);
   assert.ok(env.includes("JR2_CUSTODIAN_URL"));
   assert.ok(!env.some((n: string) => /proxy/i.test(n)), "no proxy variable");
   assert.ok(!env.includes("JR2_CUSTODIAN_SOCKET"));
 
   // The Fence objects, owned by the CR, and the CR marked; no token Secret, no Custodian
   // ConfigMap, no Effector Service of the in-pod Custodian.
-  const order = k.api.writes.map((w) => `${w.method} ${w.target}`);
+  // The watch's record of the pod's UID (ADR-0021) is a write of its own, after these.
+  const order = k.api.writes
+    .filter((w) => w.body?.metadata?.annotations?.["jr2.dev/pod-uid"] === undefined)
+    .map((w) => `${w.method} ${w.target}`);
   assert.deepEqual(order, [
     "PATCH sandboxes/ws-a",
     "PATCH secrets/jr2-custodian-slot-3",
@@ -253,7 +261,10 @@ test("delete a Sandbox and provision at once: the new one gets another slot, and
   await k.port.destroy("ws-g");
   const { endpoint } = await k.provision("ws-h");
   assert.equal(endpoint, "http://198.19.1.6:8080", "slot 4, not the slot 3 of a Sandbox that just went");
-  assert.equal(applies(k.api, "sandboxes/ws-h")[0]!.body.spec.network.attachment, "jr2-fence-4");
+  assert.equal(
+    applies(k.api, "sandboxes/ws-h")[0]!.body.spec.podTemplate.metadata.annotations["v1.multus-cni.io/default-network"],
+    "default/jr2-fence-4",
+  );
 });
 
 test("the Sandbox's slot Secret and objects are not written for a Sandbox refused before a slot", async () => {
@@ -380,7 +391,128 @@ test("a push over https on the Fence: the slot binds the entry's token toward th
     gitPushStandIn(Buffer.from("k"), secret),
     "the entry's Stand-in, which its push Secret holds as `password`",
   );
-  // The operator projects the entry's Secret into the Effector; the CR names it.
+  // The entry's Secret is projected into the Sandbox Effector alone, under `@git/<name>/`.
   const cr = applies(k.api, "sandboxes/ws-push")[0]!.body;
-  assert.deepEqual(cr.spec.gitCredentials, [{ name: secret }]);
+  const projected = cr.spec.podTemplate.spec.volumes.flatMap(
+    (v: { projected?: { sources: Array<{ secret?: { name: string; items: Array<{ path: string }> } }> } }) =>
+      v.projected?.sources ?? [],
+  );
+  const push = projected.find((src: { secret?: { name: string } }) => src.secret?.name === secret);
+  assert.ok(push, "the push Secret is a source of the Effector's secrets");
+  assert.ok(push.secret.items.every((i: { path: string }) => i.path.startsWith(`@git/${secret}/`)));
+});
+
+/** The port of `cluster`, with a client whose calls can fail as an API server that cannot be reached. */
+async function portOf(k: ReturnType<typeof cluster>, client: typeof k.client, repoResources: RepoResources = repos) {
+  return kubeSandbox({
+    imagesPath: await mkImages(),
+    heldDir: await mkHeld(),
+    signingKey: Buffer.from("k"),
+    repos: repoResources,
+    client,
+    watch: k.watch,
+    harnessFetch: k.harnessFetch,
+    fence: k.fence,
+  });
+}
+
+const placeOf = (name: string) => ({
+  name,
+  runId: "run-1",
+  workflow: "coding",
+  path: "ws",
+  route: [] as PlacementRoute,
+  repos: [{ slot: "app", url: APP_URL, perRun: false }],
+});
+
+/** The refusal of a take when no Custodian pod answers: it counts the slots that are held and those that wait. */
+const slotCount = async (p: ReturnType<typeof kubeSandbox>, name: string): Promise<string> => {
+  const err = await p.place(placeOf(name), { onWait: () => {} }).then(
+    () => assert.fail("the place must be refused"),
+    (e: Error) => e.message,
+  );
+  return /(\d+ of the 125 Sandbox slots are held, \d+ wait)/.exec(err)?.[1] ?? err;
+};
+
+test("a provision that fails before its CR is written gives its slot back, also when the delete after it fails", async () => {
+  let down = false;
+  const reports = (): SlotReport[] => {
+    if (down) throw new Error("the Custodian pod c-1 does not answer");
+    return [{ pod: "c-1", status: { active: null, present: false } }];
+  };
+  const c = custodian({ reports });
+  const k = cluster(c.client);
+  // The API server cannot be reached: the Repo write fails, and so does the delete of the Workspace's end.
+  const outage = new Error("connect ECONNREFUSED kube.test:443");
+  const client = {
+    ...k.client,
+    delete: async () => {
+      throw outage;
+    },
+  };
+  const p = await portOf(k, client, {
+    ...repos,
+    ensure: async () => {
+      throw outage;
+    },
+  });
+  await assert.rejects(p.place(placeOf("ws-j"), { onWait: () => {} }), /ECONNREFUSED/);
+  await assert.rejects(p.destroy("ws-j"), /ECONNREFUSED/);
+  down = true;
+  assert.equal(await slotCount(p, "ws-k"), "0 of the 125 Sandbox slots are held, 1 wait");
+});
+
+test("a Sandbox whose apply failed but was written gives its slot back when its CR goes", async () => {
+  let down = false;
+  const reports = (): SlotReport[] => {
+    if (down) throw new Error("the Custodian pod c-1 does not answer");
+    return [{ pod: "c-1", status: { active: null, present: false } }];
+  };
+  const c = custodian({ reports });
+  const k = cluster(c.client);
+  // The write lands, and its answer is lost; the delete of the Workspace's end fails too.
+  const client = {
+    ...k.client,
+    apply: (async (...args: Parameters<typeof k.client.apply>) => {
+      await k.client.apply(...args);
+      throw new Error("the connection to kube.test was reset");
+    }) as typeof k.client.apply,
+    delete: async () => {
+      throw new Error("connect ECONNREFUSED kube.test:443");
+    },
+  };
+  const p = await portOf(k, client);
+  await assert.rejects(p.place(placeOf("ws-l"), { onWait: () => {} }), /was reset/);
+  await assert.rejects(p.destroy("ws-l"), /ECONNREFUSED/);
+  // The CR names the slot: it stays held.
+  await new Promise((r) => setTimeout(r, 20));
+  down = true;
+  assert.equal(await slotCount(p, "ws-m"), "1 of the 125 Sandbox slots are held, 0 wait");
+  // agent-sandbox deletes the CR at its shutdown time; the watch gives the slot back.
+  await k.client.delete(SANDBOXES, "default", "ws-l");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await slotCount(p, "ws-n"), "0 of the 125 Sandbox slots are held, 1 wait");
+});
+
+test("a place again that fails before the apply keeps the slot that the Sandbox's CR names", async () => {
+  let down = false;
+  const reports = (): SlotReport[] => {
+    if (down) throw new Error("the Custodian pod c-1 does not answer");
+    return [{ pod: "c-1", status: { active: null, present: false } }];
+  };
+  const c = custodian({ reports });
+  const k = cluster(c.client);
+  let refuse = false;
+  const p = await portOf(k, k.client, {
+    ...repos,
+    ensure: async () => {
+      if (refuse) throw new Error("connect ECONNREFUSED kube.test:443");
+    },
+  });
+  await p.place(placeOf("ws-o"), { onWait: () => {} });
+  // An Orchestrator restarted mid-provision places the Sandbox again, and the Repo write fails.
+  refuse = true;
+  await assert.rejects(p.place(placeOf("ws-o"), { onWait: () => {} }), /ECONNREFUSED/);
+  down = true;
+  assert.equal(await slotCount(p, "ws-p"), "1 of the 125 Sandbox slots are held, 0 wait");
 });

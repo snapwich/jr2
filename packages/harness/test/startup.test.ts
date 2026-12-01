@@ -62,7 +62,7 @@ test("HOME: an image's own HOME is left alone — the exec'ing human lands where
   assert.equal(env.HOME, "/home/dev");
 });
 
-test("HOME: unset or empty falls back to the operator's no-USER home", () => {
+test("HOME: unset or empty falls back to the pod template's no-USER home", () => {
   assert.equal(rig({}).env.HOME, FALLBACK_HOME);
   assert.equal(rig({ HOME: "" }).env.HOME, FALLBACK_HOME);
 });

@@ -20,9 +20,8 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
 - **`up` materializes the `jr2-ca` ConfigMap** beside the harness ConfigMap. It holds `ca.crt` (the `caBundle`) and
   nothing else, and it exists only while `caBundle` is set: with no `caBundle`, `up` deletes it. Both Harness placements
   mount its `ca.crt` at `/etc/jr2/ca` on the **Harness container**, and the Instance Effector reads it too (ADR-0068).
-  CR-level `volumeMounts` land on the primary container by the operator's contract, so the asymmetry costs no operator
-  change: the User Container (user-owned image — same rule as `harness.env`, ADR-0005/0013) never inherits the trust
-  path.
+  The Orchestrator puts the mount on the Harness container alone in the Sandbox's pod template, so the User Container
+  (user-owned image — same rule as `harness.env`, ADR-0005/0013) never inherits the trust path.
 - **A pod with an Intercepted host also trusts the CA that the Custodian's leaves for it chain to**
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
   [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). Every Harness pod, a Sandbox or the Instance
@@ -45,8 +44,7 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
 
 - **Generic `sandbox.volumes`/`volumeMounts` passthrough.** More powerful and precedent-consistent, but it cannot reach
   the check pod, splits one intent across three keys, and adds a forever-surface for a need that has appeared exactly
-  once. Deferred until a second real need for arbitrary volumes shows up — the CRD support is already there when it
-  does.
+  once. Deferred until a second real need for arbitrary volumes shows up — the pod template takes them when it does.
 - **`NODE_TLS_REJECT_UNAUTHORIZED=0` via `harness.env`.** Zero kit change, but it disables verification for _every_ TLS
   connection the Harness makes (git, MCP, everything), and the preflight still fails — `up` would refuse to converge an
   instance whose pods would work.

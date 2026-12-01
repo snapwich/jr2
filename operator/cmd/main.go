@@ -27,7 +27,9 @@ import (
 
 	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
 	"github.com/snapwich/jr2/operator/internal/controller"
+	"github.com/snapwich/jr2/operator/internal/nodefacts"
 	"github.com/snapwich/jr2/operator/internal/repocache"
+	"github.com/snapwich/jr2/operator/internal/repoview"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -56,6 +58,18 @@ func main() {
 	// runs one node's agent instead of the manager, with its own flags.
 	if len(os.Args) > 1 && os.Args[1] == "repo-cache" {
 		os.Exit(repocache.Main(os.Args[2:]))
+	}
+	// The cache agent's init container makes the read-only view of the Repo cache on its node (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "repo-view" {
+		os.Exit(repoview.Main(os.Args[2:]))
+	}
+	// `jr2 up` reads each Sandbox node's KVM and vsock listeners with a short pod (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "node-read" {
+		os.Exit(nodefacts.Main(os.Args[2:]))
+	}
+	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp, Landlock and emptyDir (ADR-0085).
+	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
+		os.Exit(nodefacts.GuestMain(os.Args[2:]))
 	}
 
 	var metricsAddr string
@@ -158,15 +172,14 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	// A burst of CRs is placed in a fraction of a second instead of one API
-	// round trip at a time (ADR-0001).
+	// A burst of Repo changes is folded in a fraction of a second instead of one
+	// API round trip at a time (ADR-0001).
 	restConfig := ctrl.GetConfigOrDie()
 	restConfig.QPS = clientQPS
 	restConfig.Burst = clientBurst
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  controller.CacheOptions(),
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -189,14 +202,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&controller.SandboxReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		APIReader: mgr.GetAPIReader(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "sandbox")
-		os.Exit(1)
-	}
 	if err := (&controller.RepoReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),

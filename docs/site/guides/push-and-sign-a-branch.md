@@ -1,11 +1,11 @@
 ---
 title: Push and sign a branch
-description: Push the branch of a Worktree, and sign its commits with a key that the Agent never reads.
+description: Push the branch of a Worktree, and sign its commits with a key that the Agent does not read.
 ---
 
 Push the branch of a [Worktree](../reference/glossary.md#worktree) with a `push`
-[Effect](../reference/glossary.md#effect), signed with a key that the [Agent](../reference/glossary.md#agent) never
-reads.
+[Effect](../reference/glossary.md#effect), signed with a key that the [Agent](../reference/glossary.md#agent) does not
+read. A Sandbox with rootful Docker access is the exception (see [Run jr2 up](#run-jr2-up)).
 
 [`push(options)`](../reference/authoring-surface/push.md) pushes the branch to the [Repo](../reference/glossary.md#repo)
 that the [Binding](../reference/glossary.md#binding) of its [Repo Slot](../reference/glossary.md#repo-slot) names. Its
@@ -153,6 +153,13 @@ uses the entry `github.com/<you>/`, so the warning does not stop it. `jr2 up` re
 when `jr2 up` built that image. When the Workspace names no image and the Instance has no `images/default`, the Sandbox
 Effector runs in the stock [Harness](../reference/glossary.md#harness) image. `jr2 up` knows what that image holds. When
 the image does not hold a program that the push needs, `jr2 up` stops. See [Rules](#rules).
+
+[Workspace code](../reference/glossary.md#workspace-code) cannot read the push credential or the signing key. A
+`workspace()` with rootful [Docker access](../reference/glossary.md#docker-access) is the exception: there, Workspace
+code can read each file of the Sandbox Effector. Then `jr2 up` warns at each converge that the code can push with the
+credential and sign with the key. The Sandbox Effector holds the signing key of the entry also for a `push` that does
+not sign, so the warning names the key for such a `push` too. See
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker).
 
 ## Run the Workflow
 

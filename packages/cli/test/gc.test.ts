@@ -55,6 +55,7 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): KubeAdmin & { dele
     awaitPodEnd: async () => assert.fail("gc runs no check pod") as never,
     serverVersion: async () => assert.fail("gc reads no version") as never,
     dryRunCreate: async () => assert.fail("gc dry-runs nothing") as never,
+    dryRunPatchStatus: async () => assert.fail("gc dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     deleteIf: async () => assert.fail("unused") as never,
@@ -209,8 +210,8 @@ test("a non-kind context sweeps the host and leaves the cluster's nodes alone", 
 });
 
 test("a cluster with no Sandbox CRD is not a failed read — it is a cluster with no Sandboxes", async () => {
-  // "disk is full now" after `kind delete cluster && kind create cluster`: no operator has ever
-  // run here, so `kubectl get sandboxes.core.jr2.dev` exits 1 — and treating that as an unreadable
+  // "disk is full now" after `kind delete cluster && kind create cluster`: no agent-sandbox has
+  // ever been installed here, so `kubectl get sandboxes.agents.x-k8s.io` exits 1 — and treating that as an unreadable
   // root made the escape hatch exit 1 and sweep nothing on the one cluster with nothing to protect.
   const build = mkBuild({ host: [image({ id: "sha256:a", tags: ["jr2-harness:0f1e"], bytes: 238_000_000 })] });
   const { io, err } = mkIo(mkKube({ noSandboxCrd: true }), build);

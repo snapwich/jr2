@@ -67,7 +67,7 @@ The parts of the run then continue:
   is gone or its pod ended, its [Worktrees](../reference/glossary.md#worktree) and the commits that nobody pushed are
   gone too. The Workspace then sends [`workspace.lost`](../reference/mechanism-events.md#workspace-lost) to its body,
   and the Machine decides what to do. jr2 never makes the Sandbox again for that Workspace.
-  [Workspaces](workspaces.md#lease-and-continuity) explains how the operator decides to remove a Sandbox.
+  [Workspaces](workspaces.md#lease-and-continuity) explains when agent-sandbox removes a Sandbox.
 - **Timers.** A timer, such as an [xstate](https://xstate.js.org) `after`, fires after the time that remained. A timer
   whose time passed while the Orchestrator was stopped fires at once.
 - **Effects.** jr2 runs an Effect a second time only when that is safe. When the Orchestrator cannot find out if an
@@ -128,11 +128,11 @@ things:
 3. It deletes the Sandbox of each Workspace of the run, because nothing can use it now.
 
 With `--keep`, `CANCEL` does not delete the Sandboxes, so that you can look inside them. Nothing renews their
-[Lease](../reference/glossary.md#lease), so the operator removes each one after its idle timeout of 30 minutes.
+[Lease](../reference/glossary.md#lease), so agent-sandbox removes each one 30 minutes after the last renewal.
 
 A run that has a fault ends with the status `error`. It keeps its Sandboxes, because they are the evidence of the fault.
-The operator removes them after the same idle timeout. A run that a Machine fails, with `fail()`, ends with the status
-`failed`, and the Orchestrator deletes its Sandboxes as `CANCEL` does: the Machine chose that end
+agent-sandbox removes them 30 minutes after the last renewal too. A run that a Machine fails, with `fail()`, ends with
+the status `failed`, and the Orchestrator deletes its Sandboxes as `CANCEL` does: the Machine chose that end
 ([ADR-0073](../reference/decisions/0073-a-machine-fails-a-run-with-fail-and-an-uncaught-failure-ends-it-failed.md)).
 
 `jr2 status` shows a cancelled run with the status `cancelled` and the state that it was in.

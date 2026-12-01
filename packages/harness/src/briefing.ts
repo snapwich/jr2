@@ -38,7 +38,7 @@ export type SeatFacts = {
   memoryBytes?: number;
 };
 
-/** Read the seat's facts: `JR2_CPUS` from the env the operator sets through the Downward API, and
+/** Read the seat's facts: `JR2_CPUS` from the env that the Orchestrator's pod template sets through the Downward API, and
  * `memory.max` from this container's cgroup (cgroup v2). `max`, unreadable, or not a positive
  * number reads as unknown. */
 export function seatFacts(env: Record<string, string | undefined>, cgroupRoot = "/sys/fs/cgroup"): SeatFacts {
@@ -262,6 +262,34 @@ export function codeSpan(text: string): string {
 export function noticeText(notice: Notice, toolName: (name: string) => string = (name) => name): string {
   switch (notice.kind) {
     case "memory-limit": {
+      // The kernel killed some processes and the Harness lived to count them (a Kata guest,
+      // ADR-0061). The kernel kills one process at a time, so these kills ended those processes
+      // alone, and /dev/shm was not cleared. The guard cannot say which processes they were, and
+      // the text says so. It says nothing of a process that these kills did not end: jr2 counts
+      // the Harness container alone, and another kill may be told in a notice of its own. The
+      // cause is said only where the guard could tell it: at the limit of the Agents' processes,
+      // or the Sandbox out of memory while they were below it — then a process outside them, in
+      // the Kata case a User Container with no split of the Size (ADR-0060), may have used it.
+      if (notice.processes !== undefined) {
+        const one = notice.processes === 1;
+        const killed = `Notice: the kernel killed ${one ? "one process" : `${notice.processes} processes`} in the Sandbox`;
+        const limit = notice.limit === undefined ? "" : ` of ${notice.limit}`;
+        const turn = notice.agent === undefined ? "" : ` during \`${notice.agent}\`'s Turn`;
+        const why =
+          notice.cause === "limit"
+            ? `${killed} at its memory limit${limit}${turn}. `
+            : notice.cause === "sandbox"
+              ? `${killed}${turn}, because the Sandbox ran out of memory. The Agents' processes used less than ` +
+                `their memory limit${limit}: a process outside them, for example in another container of the ` +
+                "Sandbox, may have used that memory. "
+              : `${killed} for memory${turn}. jr2 cannot say whether the Agents' processes were at their ` +
+                `memory limit${limit}. `;
+        return (
+          why +
+          `jr2 cannot say which ${one ? "process it was" : "processes they were"}. ` +
+          `${one ? "This kill" : "These kills"} did not end the other processes, and /dev/shm was not cleared.`
+        );
+      }
       // No `limit`: the sizes the Orchestrator read were not sizes, and are not said.
       const at =
         notice.limit === undefined

@@ -103,6 +103,10 @@ the git ssh key. [Use a hosted provider](use-a-hosted-provider.md) gives the oth
 [Workflow](../reference/glossary.md#workflow) module. [Push and sign a branch](push-and-sign-a-branch.md) gives the
 refusals of a push and of the [Effector](../reference/glossary.md#effector) image.
 [Use a local model](use-a-local-model.md) gives the refusals of `caBundle`.
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#rules) gives the refusals of a Workspace with
+[Docker access](../reference/glossary.md#docker-access): in the case of the node's kernel, for the `USER` of its Sandbox
+Image, for the Pod Security level of the namespace, for the admission policy `jr2-sandbox-privileged`, and for a trial
+pod on jr2's RuntimeClass that reports no uid.
 
 - `jr2 up` runs only in an Instance folder:
   `error: not inside a jr2 instance — no jr2.config.ts found walking up from cwd`
@@ -255,7 +259,9 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
   and why a Sandbox cannot use it. A [Sandbox node](../reference/glossary.md#sandbox-node) can appear later. To admit a
   node with a taint or a label, set [`sandbox`](../reference/config.md#sandbox) in `jr2.config.ts`.
 - When no Sandbox node has the memory and cpu for a Size, `jr2 up` warns and continues:
-  `warning: no Sandbox node right now has the allocatable for a Size of <size> (workflow "<workflow>") — its Sandbox stays Pending until one does`
+  `warning: no Sandbox node right now has the allocatable for a Size of <size> (workflow "<workflow>") — its Sandbox stays Pending until one does`.
+  When each Sandbox runs in a VM, `<size>` ends with `, and the VM's memory <m> and cpu <c> on top`: the node holds the
+  VM's overhead as well as the Size.
 - Images for two or more platforms need a `registry`:
   `` error: this cluster needs a <platforms> build, which docker buildx delivers by PUSHING a manifest list (kind load cannot carry one) — set `registry` in jr2.config.ts, or name a single platform with `platforms` ``
 - A cluster that is not kind needs a [`registry`](../reference/config.md#registry) when `jr2 up` builds an image:
@@ -420,6 +426,60 @@ refusals of a push and of the [Effector](../reference/glossary.md#effector) imag
   configuration of Multus; a node firewall that changes bridged VLAN frames; or a node with no rule table
   `inet jr2_fence`. It also gives the page of the prerequisites:
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#prerequisites-of-the-fence).
+- When a Machine has a Sandbox and a Sandbox node has KVM, a [Sandbox](../reference/glossary.md#sandbox) runs on a
+  kernel of its own, and `jr2 up` installs Kata on that node. `jr2 up` refuses to converge, and names the node, the
+  cause and the fix, in these cases:
+  - A node has KVM, but Kata cannot run there: a short pod on jr2's RuntimeClass cannot start on the node, or runs on
+    the kernel of the node. When the pod cannot start, the error gives the event of the runtime. The kubelet tries again
+    after a failure, so `jr2 up` refuses only when the runtime failed the pod two times. On kind, make the cluster with
+    the file `kind-jr2.yaml` of [Install](../get-started/install.md).
+  - The short pod on jr2's RuntimeClass runs in a VM, but the VM has a seccomp mode other than 2, has Landlock below ABI
+    3, or has an emptyDir that is not a disk of the VM. The settings of the node do not cause this, also on kind. The
+    kernel of the VM and the configuration of the handler `kata-jr2` cause it. For a Kata of another owner, its owner
+    sets `disable_guest_seccomp = false` under `[runtime]` and `emptydir_mode = "block-plain"` in that handler, or uses
+    a release of Kata whose kernel has Landlock ABI 3 or later. For the Kata that jr2 installed, remove the label
+    `katacontainers.io/kata-runtime` from the node, and `jr2 up` asks to install there again. Or keep the node out of
+    the Sandbox nodes with `sandbox.nodeSelector` or a taint.
+  - A node has KVM, but its `/dev/shm` is smaller than the VM of one Sandbox of the largest Size of the Instance. The VM
+    keeps its memory in a file there. The error gives the two sizes. On kind, the file `kind-jr2.yaml` gives the node
+    the `/dev/shm` of your computer.
+  - A node has the label of a Kata of another owner, but has no KVM, or its containerd has no runtime handler
+    `kata-jr2`. jr2 does not change that Kata. Its owner removes Kata from the node or installs it again there, or you
+    keep the node out of the Sandbox nodes.
+  - A node has KVM, but no Sandbox node has the Kata of another owner. The owner of that Kata installs it on the node,
+    or you keep the node out of the Sandbox nodes. While another Sandbox node has that Kata, `jr2 up` leaves the node
+    out and names it.
+  - A node has KVM, but it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata. The Jobs of
+    kata-deploy in `kube-system` and their logs give the cause. Fix it, and run `jr2 up` again: it asks to install there
+    again.
+  - `jr2 up` cannot read whether a node has KVM: the short pod that reads the node did not answer. A Pod Security level
+    or a policy that refuses that pod in `jr2-system` causes this.
+  - The cluster has a Kata of another owner and no RuntimeClass `kata-jr2`. The error prints the `customRuntimes` values
+    that the owner of that Kata adds.
+
+  When no Sandbox node has KVM, `jr2 up` does not refuse. It prints a warning at each converge: each Sandbox shares the
+  kernel of its node. See
+  [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#kata-on-the-sandbox-nodes).
+
+- When a Machine has a Sandbox, `jr2 up` installs agent-sandbox, the lifecycle controller of each Sandbox, with jr2's
+  admission policies `jr2-sandbox-created-once` and `jr2-repo-gate`, or uses an agent-sandbox of another owner (see
+  [Converge](../concepts/converge.md#the-lifecycle-controller)). It refuses in these cases:
+  - Before it applies anything, an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox:
+    ``agent-sandbox: the cluster has the CRD sandboxes.agents.x-k8s.io of another owner (it has no annotation jr2.dev/agent-sandbox), and <reason>, which jr2 writes on each Sandbox (ADR-0001, ADR-0019). jr2 needs agent-sandbox <version> or newer. Ask the owner of the cluster to upgrade it, or remove it so that jr2 installs <version>; then run `jr2 up` again. Nothing was applied.``
+    `<reason>` is `it does not serve agents.x-k8s.io/v1beta1`, or `its v1beta1 spec has no field <fields>`.
+  - After every check of the converge, when the cluster refuses the policies. The error starts with
+    `agent-sandbox: jr2 cannot apply its admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings (<reason>).`
+    Give the user of your kubectl context the right to create and update ValidatingAdmissionPolicies and
+    ValidatingAdmissionPolicyBindings, or ask the owner of the cluster to run `jr2 up` once. Then run `jr2 up` again.
+  - Before the Repo cache gets its right on the status of a pod, `jr2 up` proves `jr2-repo-gate` with a server-side dry
+    run, which makes nothing. When the cluster admits the dry run, the error starts with
+    `agent-sandbox: the cluster admits a write through pods/status, as system:serviceaccount:<namespace>:jr2-repo-gate-check, that sets a label on the pod jr2-repo-gate-check`.
+    Read `kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding jr2-repo-gate`. When something other
+    than the policy refuses the dry run, the error starts with
+    `agent-sandbox: jr2 cannot see its admission policy jr2-repo-gate in force:`, and names the refusal. The user of
+    your kubectl context needs the right to impersonate ServiceAccounts of the namespace of the Instance. In each case,
+    `jr2 up` removes the Role of the Repo cache, so that the Repo cache has no right with no limit. Fix the cause, then
+    run `jr2 up` again.
 - Each rollout must complete. The error starts with
   `error: <part>: rollout did not complete in namespace <namespace> — the pods say:`. See
   [Fix a rollout that does not complete](#fix-a-rollout-that-does-not-complete). Every rollout comes after the provider

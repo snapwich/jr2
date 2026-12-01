@@ -21,6 +21,9 @@
 // node's address must give no answer but the Custodian's: the node's own side of the bridge is in
 // no VLAN of a pod.
 //
+// In the Kata case (ADR-0085) the probe pod runs on jr2's RuntimeClass, as a Sandbox does: one VM, so
+// the probe proves Multus and the Fence for a pod in a VM, on each Sandbox node.
+//
 // A behaviour probe with no privilege: the pod has no node network, no capability, no writable root
 // and no token. It writes its result as its termination message, as the Repo cache agent writes a
 // missing Landlock (`landlock.ts`). The limit: it sees the effect of the VLAN state and of the rule
@@ -51,7 +54,7 @@ import {
 import { OPERATOR_NAMESPACE } from "./deploy.ts";
 import { auditFenceGuard, checkFenceGuard } from "./fence-guard.ts";
 import type { FenceInstallPlan } from "./fence-install.ts";
-import type { KubeAdmin } from "./kube.ts";
+import { failedSandbox, type KubeAdmin } from "./kube.ts";
 
 /** The slot of the Fence probe in each range (ADR-0084: slot 0 the Instance Harness, slot 1 the check
  * pod, slot 2 the node probes). */
@@ -342,6 +345,8 @@ export function fenceProbePods(opts: {
   /** The API Service's cluster address and port (`default/kubernetes`). */
   service: { address: string; port: number };
   placement?: SandboxPlacement;
+  /** jr2's RuntimeClass in the Kata case (ADR-0085): the probe pod is then a pod in a VM, as a Sandbox is. */
+  runtimeClassName?: string;
 }): string {
   const vlan = slotVlan(opts.range, FENCE_PROBE_SLOT);
   const uplink = slotAddress(opts.ranges.segment, 1);
@@ -360,6 +365,7 @@ export function fenceProbePods(opts: {
     },
     spec: {
       nodeName: node,
+      ...(opts.runtimeClassName ? { runtimeClassName: opts.runtimeClassName } : {}),
       restartPolicy: "Never",
       activeDeadlineSeconds: (START_MS + RUN_MS) / 1000,
       automountServiceAccountToken: false,
@@ -428,7 +434,7 @@ const PART: Record<NonNullable<ProbeResult["part"]>, string> = {
 };
 
 type ProbePod = {
-  metadata?: { name?: string; deletionTimestamp?: string };
+  metadata?: { name?: string; uid?: string; deletionTimestamp?: string };
   spec?: { nodeName?: string };
   status?: {
     phase?: string;
@@ -608,6 +614,8 @@ export async function probeFenceNodes(
     ranges: FenceRanges;
     image: string;
     placement?: SandboxPlacement;
+    /** jr2's RuntimeClass in the Kata case (ADR-0085). */
+    runtimeClassName?: string;
     context?: string;
     log: (line: string) => void;
     pollMs?: number;
@@ -671,6 +679,7 @@ export async function probeFenceNodes(
       image: opts.image,
       service,
       ...(opts.placement ? { placement: opts.placement } : {}),
+      ...(opts.runtimeClassName ? { runtimeClassName: opts.runtimeClassName } : {}),
     }),
     ...ctx,
   });
@@ -696,23 +705,33 @@ export async function probeFenceNodes(
         }
         const running = pod?.status?.containerStatuses?.[0]?.state?.terminated === undefined && phase === "Running";
         const waited = now() - started;
-        // A pod that gets no network says why only in its events (FailedCreatePodSandBox).
-        if (!running && waited >= SANDBOX_GRACE_MS) {
+        // A pod that gets no network says why only in its events (FailedCreatePodSandBox). The kubelet tries again,
+        // and one failure can be a guest that did not start in time, so it counts from the second (`failedSandbox`).
+        // The pod's name is the same at each converge, and the events of an earlier pod of that name stay for the
+        // API server's event TTL, so only the events of THIS pod, by its uid, count.
+        const uid = pod?.metadata?.uid;
+        if (!running && waited >= SANDBOX_GRACE_MS && uid !== undefined) {
           const events = await kube
-            .listJson<{ reason?: string; message?: string }>({
+            .listJson<{
+              reason?: string;
+              message?: string;
+              count?: number;
+              lastTimestamp?: string;
+              involvedObject?: { uid?: string };
+            }>({
               kind: "event",
-              fieldSelector: `involvedObject.name=${w.pod}`,
+              fieldSelector: `involvedObject.name=${w.pod},involvedObject.uid=${uid}`,
               namespace: opts.namespace,
               ...ctx,
             })
             .catch(() => []);
-          const failed = events.filter((e) => e.reason === "FailedCreatePodSandBox").pop();
+          const failed = failedSandbox(events.filter((e) => e.involvedObject?.uid === uid));
           if (failed) {
             ended.set(w.pod, pod ?? {});
             gaps.push({
               node: w.node,
               part: PART.attachment,
-              why: `the probe pod got no network: ${(failed.message ?? "").slice(0, 400)}`,
+              why: `the probe pod got no network in ${failed.tries} tries: ${failed.message.slice(0, 400)}`,
             });
             continue;
           }

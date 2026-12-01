@@ -17,6 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { issueLeaf, kubectlKube } from "@jr2/cli";
 import { ORCHESTRATOR_PORT, ORCHESTRATOR_SERVICE } from "@jr2/orchestrator/internal";
 import { isSettled } from "../lib/run-settled.ts";
+import { kindNodes } from "./kind.steps.ts";
 import { E2EWorld, fakeProviderCa, kindHostAddress } from "./world.ts";
 
 /** What one scenario's Hook steps saw: the door's last answer, and each follow-up post. */
@@ -203,8 +204,17 @@ Then(
  * The follow-up host of the chat kind, `https://follow/`: a Service of the scenario's namespace with
  * no selector, whose one endpoint is a server on this host (the address the pods reach the scripted
  * model at). The server holds a leaf of the tier's CA for the name `follow`, and the instance's
- * `caBundle` is that CA, which the Instance Effector trusts (ADR-0020). It records each post.
+ * `caBundle` is that CA, which the Instance Effector trusts (ADR-0020). It records each request but
+ * the step's own probe.
+ *
+ * The step ends only when the Service answers on each node. kube-proxy writes a new Service's rules
+ * on a node some time after the Service exists: on a loaded one-node cluster, 1 to 4 s for about
+ * half of the changes. A connection that the Instance Effector opens before then has no translation,
+ * and its connection-tracking entry keeps it so when the rules come, so the follow-up settles
+ * `unreachable` at its bound.
  */
+const FOLLOW_PROBE_PATH = "/jr2-e2e-probe";
+
 Given("the chat kind's follow-up host answers in the scenario's namespace", async function (this: E2EWorld) {
   assert.ok(this.namespace, "a @kind scenario has its namespace");
   const s = seenOf(this);
@@ -214,6 +224,10 @@ Given("the chat kind's follow-up host answers in the scenario's namespace", asyn
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
+      if (req.url === FOLLOW_PROBE_PATH) {
+        res.writeHead(200, { "content-type": "text/plain" }).end("probe");
+        return;
+      }
       let json: unknown;
       try {
         json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -251,7 +265,46 @@ Given("the chat kind's follow-up host answers in the scenario's namespace", asyn
       ],
     }),
   );
+  const ip = (
+    await kubectlOut(this.namespace, ["get", "service", "follow", "-o", "jsonpath={.spec.clusterIP}"])
+  ).trim();
+  assert.ok(ip, "the Service follow has a cluster address");
+  // One deadline for all nodes, below the step's timeout of 120 s, so that this message prints and
+  // no try continues after the step fails.
+  const started = Date.now();
+  const deadline = started + 60_000;
+  for (const node of await kindNodes()) {
+    while (!(await nodeReaches(node, `https://${ip}:443${FOLLOW_PROBE_PATH}`))) {
+      assert.ok(
+        Date.now() < deadline,
+        `the Service follow (${ip}) did not answer on node ${node} in 60 s after its create, for all nodes`,
+      );
+      await sleep(500);
+    }
+  }
+  console.log(`follow-up host: the Service answered on each node ${Date.now() - started} ms after its create`);
 });
+
+/** `kubectl` in the scenario's namespace, its output. */
+function kubectlOut(namespace: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile("kubectl", ["--namespace", namespace, ...args], (err, stdout, stderr) =>
+      err ? reject(new Error(`kubectl ${args[0]}: ${stderr || err.message}`)) : resolve(stdout),
+    );
+  });
+}
+
+/** Does a kind node connect to this URL? Each try is a new connection from a new port, so a try
+ * before kube-proxy wrote the rules leaves no entry that a later try uses. */
+function nodeReaches(node: string, url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(
+      "docker",
+      ["exec", node, "curl", "-sk", "--connect-timeout", "1", "--max-time", "2", "-o", "/dev/null", url],
+      (err) => resolve(!err),
+    );
+  });
+}
 
 /** `kubectl apply -f -` in the scenario's namespace. */
 function applyInNamespace(namespace: string, manifest: string): Promise<void> {

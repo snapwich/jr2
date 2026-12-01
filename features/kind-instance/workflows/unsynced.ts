@@ -4,7 +4,7 @@
 // serves anyway — every other kind scenario passing IS that claim. `jr2 status` names the Repo
 // with git's own error, and a run of THIS workflow — the one that needs the cache — faults at
 // provision naming the Repo and the error, while nothing else in the instance is held on it (the
-// operator gates a Sandbox on the Repos its own CR names, ADR-0051).
+// cache agent gates a Sandbox's pod on the Repos that its own pod mounts, ADR-0051).
 
 import { workspace } from "@jr2/orchestrator";
 import { body } from "./_body.ts";

@@ -119,8 +119,22 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "packages/orchestrator/src/index.ts": "export {};\n",
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     "packages/agent-protocol/src/index.ts": protocolSrc,
+    // The Docker daemon's Kit image (ADR-0085): its own folder, and nothing else.
+    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind-rootless\n",
+    "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
   };
 }
+
+test("an edit to the Docker daemon's folder moves only its ref, and no other image's (ADR-0085)", async () => {
+  const base = kitFiles("export const x = 1;\n");
+  const before = await kitImageRefs(await mkTree(base), { platforms: AMD64 });
+  const after = await kitImageRefs(await mkTree({ ...base, "deploy/dockerd/jr2-dockerd": "#!/bin/sh\nexit 0\n" }), {
+    platforms: AMD64,
+  });
+  assert.match(before.dockerd, /^jr2-dockerd:[0-9a-f]+-amd64$/);
+  assert.notEqual(after.dockerd, before.dockerd);
+  for (const other of ["harness", "operator", "orchestrator"] as const) assert.equal(after[other], before[other]);
+});
 
 test("installed from npm, the Kit images resolve to the published <kitversion> tags at the canonical home", () => {
   // These were `jr2.config.ts`'s `images` defaults; the block is gone (ADR-0038), so they live here
@@ -131,6 +145,7 @@ test("installed from npm, the Kit images resolve to the published <kitversion> t
     harness: `${KIT_IMAGE_HOME}/jr2-harness:${KIT_VERSION}`,
     operator: `${KIT_IMAGE_HOME}/jr2-operator:${KIT_VERSION}`,
     orchestrator: `${KIT_IMAGE_HOME}/jr2-orchestrator:${KIT_VERSION}`,
+    dockerd: `${KIT_IMAGE_HOME}/jr2-dockerd:${KIT_VERSION}`,
   });
   assert.equal(KIT_IMAGE_HOME, "ghcr.io/snapwich");
 });
@@ -142,6 +157,7 @@ test("kitRegistry re-homes the published refs — the same tags, a self-hosted m
     harness: `zot.example.test/jr2-harness:${KIT_VERSION}`,
     operator: `zot.example.test/jr2-operator:${KIT_VERSION}`,
     orchestrator: `zot.example.test/jr2-orchestrator:${KIT_VERSION}`,
+    dockerd: `zot.example.test/jr2-dockerd:${KIT_VERSION}`,
   });
   // The version is the CLI's own either way: re-homing says where the tags live, not which ones.
   assert.ok(Object.values(publishedKitRefs("localhost:5000/jr2")).every((r) => r.endsWith(`:${KIT_VERSION}`)));
@@ -183,7 +199,11 @@ test("a CLI installed under node_modules is never a checkout, even inside one", 
 test("each kit image addresses its own sources and platform set; the registry prefixes a built ref", async () => {
   const kit = await mkTree(kitFiles("export const x = 1;\n"));
   const refs = await kitImageRefs(kit, { platforms: AMD64 });
-  assert.deepEqual(Object.keys(refs).sort(), ["harness", "operator", "orchestrator"], "every Kit image has a ref");
+  assert.deepEqual(
+    Object.keys(refs).sort(),
+    ["dockerd", "harness", "operator", "orchestrator"],
+    "every Kit image has a ref",
+  );
   for (const [name, ref] of Object.entries(refs)) {
     // `<hash>-<arch>` (ADR-0045): the bytes are a function of (inputs × platform), so the address
     // says which — a tag that named only the inputs delivered an amd64 image to an arm64 cluster.

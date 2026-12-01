@@ -26,7 +26,7 @@
 //
 // `podFenceObjects` gives the same three objects for a Harness pod that `jr2 up` makes (the
 // Instance Harness on slot 0, the check pod on slot 1), with leaves of the Instance's CA and no
-// owner, and `fencePodNetwork` the pod-level part that the operator writes for a Sandbox.
+// owner, and `fencePodNetwork` the pod-level part, which a Sandbox's pod template carries too.
 
 import type { HarnessEnvVar } from "./config.ts";
 import {
@@ -56,7 +56,7 @@ import {
   type HeldBinding,
   type HeldManifest,
 } from "./held-secrets.ts";
-import type { KubeObject } from "./kube-client.ts";
+import { SANDBOX_API_VERSION, type KubeObject } from "./kube-client.ts";
 import {
   CA_CONFIGMAP,
   custodianSlotSecret,
@@ -237,7 +237,7 @@ export function sandboxFenceObjects(input: SandboxFenceInput): SandboxFenceObjec
     labels: { "jr2.dev/sandbox": sandbox, ...labels },
     ownerReferences: [
       {
-        apiVersion: "core.jr2.dev/v1alpha1",
+        apiVersion: SANDBOX_API_VERSION,
         kind: "Sandbox",
         name: sandbox,
         uid: input.uid,
@@ -393,13 +393,13 @@ export function podFenceObjects(input: PodFenceInput): SandboxFenceObjects {
 
 /** The exec probe of a Harness container on the Fence (ADR-0063, ADR-0084): the Effector binary's own
  * GET of the Harness's `/healthz`, bounded at 1 s, because no HTTP probe of the kubelet reaches a pod
- * on the Fence. The operator gives a Sandbox's Harness the same command. */
+ * on the Fence. A Sandbox's Harness container has the same probe. */
 export function harnessHealthcheck(port: number): string[] {
   return ["/opt/jr2/bin/effector", "healthcheck", `http://127.0.0.1:${port}/healthz`];
 }
 
-/** The pod-level part of a pod on the Fence that `jr2 up` makes (ADR-0084), as the operator writes it
- * for a Sandbox: Multus's default network is the slot's attachment, and the one nameserver is the
+/** The pod-level part of a pod on the Fence (ADR-0084), of a pod that `jr2 up` makes and of a
+ * Sandbox's pod template: Multus's default network is the slot's attachment, and the one nameserver is the
  * uplink's, with no search domain and `ndots:1`. */
 export function fencePodNetwork(
   namespace: string,

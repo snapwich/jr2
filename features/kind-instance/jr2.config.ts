@@ -121,7 +121,7 @@ export default defineConfig({
   // Sandboxes Pending. The Harness gets the whole Size, because the Custodian is a pod of its own
   // (ADR-0084). The Size alone is not enough there: before any Sandbox, a scenario's control pods
   // ask 850m and its Custodian pod asks 100m and 1,920Mi, so 950m a scenario, and Multus asks 100m
-  // on the node. So the runner also runs fewer workers (`just e2e-kind 2`; the recipe has the
+  // on the node. So the runner also runs fewer workers (`just e2e-kind 1`; the recipe has the
   // arithmetic).
   // One named Caller token (ADR-0078): `jr2 up` makes its value in a Secret of its own and gives the
   // Orchestrator only the digest. The Callers Rule reads it, sends it and rotates it.

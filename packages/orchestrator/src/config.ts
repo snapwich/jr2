@@ -177,7 +177,7 @@ export function isSshUrl(url: string): boolean {
 }
 
 // An env var on the Harness container, in the CR's (corev1.EnvVar) shape — `value` or a
-// `valueFrom` secret/configmap reference, passed through to the operator verbatim.
+// `valueFrom` secret/configmap reference, passed through to the pod template verbatim.
 /** One env var of the Harness container, in the Kubernetes `EnvVar` shape. The Agent can read it,
  * so it must not hold a model key: put a model key in `secrets`. */
 export type HarnessEnvVar = {

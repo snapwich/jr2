@@ -9,9 +9,10 @@ the containers in which an [Agent](../reference/glossary.md#agent) executes code
 uses through the [Custodian](../reference/glossary.md#custodian), and the Harness container holds only its
 [Stand-in](../reference/glossary.md#stand-in). An [Effect secret](../reference/glossary.md#effect-secret) is a
 credential that an [Effect](../reference/glossary.md#effect) uses. An [Effector](../reference/glossary.md#effector) or
-the Custodian holds its value, and the Agent executes nothing in either of them. jr2 also makes its own tokens, for each
-caller of the [Orchestrator](../reference/glossary.md#orchestrator) and of each Harness. Without a token, a caller can
-see each [Machine](../reference/glossary.md#machine) and where each live run is in it, but it cannot control a run.
+the Custodian holds its value, and the Agent executes nothing in either of them, except in the Sandbox Effector of a
+Sandbox with rootful Docker access (see [Docker access](#docker-access)). jr2 also makes its own tokens, for each caller
+of the [Orchestrator](../reference/glossary.md#orchestrator) and of each Harness. Without a token, a caller can see each
+[Machine](../reference/glossary.md#machine) and where each live run is in it, but it cannot control a run.
 
 ## Why it exists
 
@@ -23,9 +24,9 @@ Agent.
 
 jr2 does not try to hide the API from the Agent. Instead, it keeps the credentials out of the Agent's reach. The
 Instance token enters no Harness pod. Each credential of the `secrets` list, and the key of `harness.provider.apiKey`,
-goes to a place in which the Agent executes nothing. [Architecture](architecture.md) tells where those places are. The
-Harness itself holds one secret value, and [Confined programs](#confined-programs) tells how jr2 keeps it from the
-Agent's code.
+goes to a place in which the Agent executes nothing (with rootful Docker access, a Sandbox Effector is not such a place:
+see [Docker access](#docker-access)). [Architecture](architecture.md) tells where those places are. The Harness itself
+holds one secret value, and [Confined programs](#confined-programs) tells how jr2 keeps it from the Agent's code.
 
 ## One list, and the name decides
 
@@ -159,9 +160,9 @@ A confined program can do all that the user of the container can do, with these 
 - It cannot read, write, make, remove, move or link a file in `/run/jr2`. That folder holds the control Stand-in, the
   Stand-in of each Held secret, and the conversations of the Harness. A program can list the names in `/run/jr2`, as it
   can list each folder: `ls /` and `find /` work. The names are not secrets. Two folders there it can read and not
-  change. `/run/jr2/output`: when the output of a `bash` call is too long, the Harness writes all of it to a file there,
-  and the result gives the path of that file. `/run/jr2/user-context`: the image user's `~/.pi/agent`, when the image
-  has one, which jr2 reads for the [project context](agents-and-turns.md#the-project-context).
+  change. `/run/jr2/harness/output`: when the output of a `bash` call is too long, the Harness writes all of it to a
+  file there, and the result gives the path of that file. `/run/jr2/user-context`: the image user's `~/.pi/agent`, when
+  the image has one, which jr2 reads for the [project context](agents-and-turns.md#the-project-context).
 - It can send a request to the routes of the Menu and the picks, but the Custodian refuses each request that does not
   have the control Stand-in, and the program cannot read that Stand-in.
 - It cannot trace the Harness process, or read its environment or its memory.
@@ -210,7 +211,39 @@ Thus code in `/work` cannot send a pick for an Agent, also when a different Agen
 change what a different Agent does with the text that it writes, such as a comment in a file. The other Agent's model
 decides each of its own picks.
 
-jr2 needs Landlock in the kernel of each node. See [Rules](#rules).
+jr2 needs Landlock in the kernel that runs the code of the Sandbox. When the Sandbox runs on a kernel of its own, that
+is the kernel of its VM, and the domain is in that VM. Else it is the kernel of the node. See [Rules](#rules).
+
+## Docker access
+
+With [Docker access](../reference/glossary.md#docker-access), [Workspace code](../reference/glossary.md#workspace-code)
+can ask the Docker daemon of the Sandbox for a container. The container runs outside the Landlock domain, in the
+daemon's own container. That container holds no credential: no Stand-in, nothing of `/run/jr2`, and no ServiceAccount
+token. What else the code can do depends on the value:
+
+- **Rootless.** Root in the container is a user with no privilege in the kernel of the Sandbox. It shares no folder of
+  the Harness but `/work` and the read-only Repo caches, and it cannot see the Harness's processes. Thus it cannot read
+  a Stand-in, and the protection of the control token holds, as it does with no Docker access. No container of the pod
+  but the daemon's may run as a uid of the daemon, `2375` or a uid from `100000` to `165535`: not the Harness, not a
+  Sandbox Effector with its own image, and not a User Container. jr2 refuses a Sandbox where one does (see the
+  [Rules of Docker access](../guides/give-a-workspace-docker-access.md#rules)).
+- **Rootful.** Root in the container can be root in the kernel of the Sandbox. A container with `--privileged` can read
+  and change each file of the pod's other containers. Thus the token protection is off: Workspace code can act as each
+  Agent of the Sandbox, spend each Stand-in of the Sandbox at the host that its secret is bound to, change the
+  conversations that the Harness keeps, send entries to the conversations that the Orchestrator keeps, and read the key,
+  the Effect secrets, the push credentials and the signing keys of the Sandbox Effector. With the key, it can give the
+  Orchestrator an outcome of its choice for each Effect of the Sandbox Effector. `jr2 up` warns at each converge, and
+  names each of them. Workspace code can also reach the files and processes of the
+  [User Container](../reference/glossary.md#user-container), and thus the credentials of a session there, such as a
+  forwarded ssh agent. jr2 does not see these credentials: the warning names the User Container, not what a session
+  there holds.
+
+These hold in each case: the value of each Held secret and of each token of the Sandbox stays in the Custodian, outside
+the Sandbox. Workspace code cannot act for an Agent of a different Sandbox. The Orchestrator checks each pick against
+the [Allowed picks](../reference/glossary.md#allowed-picks) of its Turn, and Workspace code cannot answer a Gate. The
+kernel of the Sandbox keeps the node safe, and the Fence holds for each container. With Docker access, a container can
+also open a vsock socket to the node, which the Fence does not see.
+[Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md) tells more.
 
 ## Effect secrets
 
@@ -219,8 +252,10 @@ Effects name. A Sandbox Effector holds a Stand-in for each Effect secret that go
 credential, a header value, and the token of a push over `https://`. The Custodian puts the value in place of the
 Stand-in, as it does for a Held secret. A Sandbox Effector holds the value itself for a signing key, the ssh key of a
 push, a secret in the path of a url, and each secret of a `command`. The Effector puts each value that it holds into the
-call, or into the environment of a `command`. The Agent executes nothing in the Effector, and the Orchestrator never
-holds the value. [Effects](effects.md) tells which Effects run in which Effector.
+call, or into the environment of a `command`. The Agent executes nothing in the Effector, except in a Sandbox with
+rootful Docker access, where Workspace code can read each value that the Sandbox Effector holds (see
+[Docker access](#docker-access)). The Orchestrator never holds the value. [Effects](effects.md) tells which Effects run
+in which Effector.
 
 The Custodian swaps a Stand-in in three forms: the Stand-in alone, one scheme and the Stand-in (`Bearer <Stand-in>`),
 and the password of a Basic credential. `jr2 up` refuses a header that holds an Effect secret in another form, such as a
@@ -349,10 +384,12 @@ kept copy with `GET /runs/:runId/conversations`.
 - The name of a Held secret is an env var name. It cannot start with `JR2_`, and it cannot be a proxy or trust variable.
 - The Orchestrator can make and change a Secret, but it cannot get or list one.
 - The Custodian uses a changed value of a Held secret while the pods run. No Harness pod restarts for it.
-- jr2 needs Landlock ABI 3 or later in the kernel of each Sandbox node: Linux 6.2 or later, or a kernel with a backport,
-  with `landlock` in its list of security modules. `jr2 up` refuses to converge while a Sandbox node has no Landlock, or
-  only ABI 1 or 2. On a node without it, a Harness or a Sandbox Effector does not start, and the provision of the
-  Sandbox fails.
+- jr2 needs Landlock ABI 3 or later in the kernel that runs the code of each Sandbox. When the Sandbox runs on a kernel
+  of its own, the kernel of its VM has it: at each converge, `jr2 up` runs a short pod on jr2's RuntimeClass on each
+  Sandbox node, reads the kernel of the VM, and refuses a node where that kernel has no Landlock, or only ABI 1 or 2.
+  Else the kernel of each Sandbox node needs it: Linux 6.2 or later, or a kernel with a backport, with `landlock` in its
+  list of security modules. `jr2 up` refuses to converge while a Sandbox node has no Landlock, or only ABI 1 or 2. On a
+  node without it, a Harness or a Sandbox Effector does not start, and the provision of the Sandbox fails.
 - A name in `harness.env`, or a key that `harness.envFrom` loads, cannot start with `JR2_`.
 - In each Sandbox, `SSL_CERT_FILE` and the other trust variables replace the trust store of the image. They hold the
   public roots, `harness.caBundle` and the CA of the Sandbox. Thus a private CA goes in
@@ -375,6 +412,7 @@ kept copy with `GET /runs/:runId/conversations`.
 - [Give the cluster git credentials](../guides/give-the-cluster-git-credentials.md)
 - [Run a command or call a URL with an Effect](../guides/run-a-command-or-call-a-url.md)
 - [Give an Agent MCP tools](../guides/give-an-agent-mcp-tools.md)
+- [Give a Workspace Docker access](../guides/give-a-workspace-docker-access.md)
 - [Open the Console](../guides/open-the-console.md)
 - [Callers and Hooks](callers-and-hooks.md), [Architecture](architecture.md) and [Effects](effects.md)
 - The [`secrets`](../reference/config.md#secrets), [`git`](../reference/config.md#git) and
@@ -389,6 +427,7 @@ kept copy with `GET /runs/:runId/conversations`.
   [ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
-  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-on-every-sandbox-node.md),
-  [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)
-  and [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md)
+  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md),
+  [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md),
+  [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) and
+  [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)

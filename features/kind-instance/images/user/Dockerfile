@@ -11,8 +11,11 @@
 FROM alpine:3.21
 
 # git, because this seat's sessions run git: the fetch url lives in the SHARED `default/.git/config`
-# and a seat without git has checkouts it cannot read at all.
-RUN apk add --no-cache git
+# and a seat without git has checkouts it cannot read at all. openssh-server, because this seat is
+# the managed-access shape: a root sshd that a person reaches with `ssh <sandbox>.jr2` through
+# `jr2 workspace forward --stdio` as the ProxyCommand (ADR-0005, ADR-0009). The host keys are made
+# here; the authorized key is the scenario's own throwaway key, written by exec.
+RUN apk add --no-cache git openssh-server && ssh-keygen -A
 
 # The dubious-ownership line ADR-0005 names as this seat's own cost. The checkouts under /work were
 # created by the Harness's uid and this seat runs as another (root — jr2 hardens nothing here), so
@@ -21,6 +24,5 @@ RUN apk add --no-cache git
 RUN git config --system --add safe.directory '*'
 
 # Its own entrypoint, untouched — jr2 overrides no command in this seat, so an image that exits
-# takes the pod's readiness with it. A managed-access image would run its sshd here; this one just
-# waits to be exec'd into. `while true; do sleep`, because busybox `sleep` has no `infinity`.
-CMD ["sh", "-c", "while true; do sleep 3600; done"]
+# takes the pod's readiness with it. The sshd stays in the foreground and logs to stderr.
+CMD ["/usr/sbin/sshd", "-D", "-e"]

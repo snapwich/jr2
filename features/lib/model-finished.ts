@@ -28,6 +28,7 @@ export const FINISHED: Record<string, (s: RunEnd) => boolean> = {
   advised: finalIn("answered"),
   workdir: outcomeIn("finished"),
   noticed: outcomeIn("finished"),
+  "kernel-noticed": outcomeIn("finished"),
   "mode-follow": finalIn("submitted"),
   "mode-refusal": finalIn("published"),
   "mode-stop": finalIn("submitted"),

@@ -4,6 +4,7 @@
 // a cache's objects and the seed's own manifest does not change.
 
 import { Given, Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND, templateAnnotations, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -306,7 +307,7 @@ type AskSeen = { asked: string; answeredSeenAt?: number; error?: string };
 /**
  * Watch the run's Sandbox status for LFS asks until `stop` resolves (ADR-0053). `asked` is the time of
  * the Orchestrator's mark, and the answer is seen when `answered` reaches it: the time between the two
- * is the ask's way through the operator and the cache agent, to within one poll. The kind node and this
+ * is the ask's way through agent-sandbox and the cache agent, to within one poll. The kind node and this
  * host share one clock.
  */
 async function watchAsks(world: E2EWorld, stop: Promise<unknown>): Promise<AskSeen[]> {
@@ -314,18 +315,38 @@ async function watchAsks(world: E2EWorld, stop: Promise<unknown>): Promise<AskSe
   let done = false;
   void stop.finally(() => (done = true));
   while (!done) {
-    const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]).catch(
+    // The mark rides the pod template (ADR-0053); the answer is in the Repo's entry for the pod's node,
+    // under the pod's name.
+    const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]).catch(
+      () => '{"items":[]}',
+    );
+    const repos = await kubectl(world, ["get", "repos.core.jr2.dev", "-o", "json"]).catch(() => '{"items":[]}');
+    const pods = await kubectl(world, ["get", "pods", "-l", "sandbox.jr2.dev/name", "-o", "json"]).catch(
       () => '{"items":[]}',
     );
     const now = Date.now();
-    type Item = { status?: { repos?: Array<{ lfs?: { asked: string; answered?: string; error?: string } }> } };
-    for (const item of (JSON.parse(out) as { items: Item[] }).items) {
-      for (const r of item.status?.repos ?? []) {
-        if (!r.lfs?.asked) continue;
-        const a = seen.get(r.lfs.asked) ?? { asked: r.lfs.asked };
-        if (a.answeredSeenAt === undefined && r.lfs.answered && Date.parse(r.lfs.answered) >= Date.parse(a.asked)) {
+    type Repo = {
+      metadata: { name: string };
+      status?: { nodes?: Array<{ node: string; lfs?: Array<{ pod: string; asked: string; error?: string }> }> };
+    };
+    const repoItems = (JSON.parse(repos) as { items: Repo[] }).items;
+    const nodeOf = new Map(
+      (JSON.parse(pods) as { items: Array<{ metadata: { name: string }; spec: { nodeName?: string } }> }).items.map(
+        (p) => [p.metadata.name, p.spec.nodeName],
+      ),
+    );
+    for (const item of (JSON.parse(out) as { items: SandboxCR[] }).items) {
+      const name = item.metadata.name;
+      for (const [key, value] of Object.entries(templateAnnotations(item))) {
+        if (!key.startsWith("jr2.dev/lfs-")) continue;
+        const asked = (JSON.parse(value) as { at?: string }).at;
+        if (!asked) continue;
+        const a = seen.get(asked) ?? { asked };
+        const repo = repoItems.find((r) => r.metadata.name === key.slice("jr2.dev/lfs-".length));
+        const answer = repo?.status?.nodes?.find((n) => n.node === nodeOf.get(name))?.lfs?.find((l) => l.pod === name);
+        if (a.answeredSeenAt === undefined && answer && Date.parse(answer.asked) >= Date.parse(a.asked)) {
           a.answeredSeenAt = now;
-          a.error = r.lfs.error;
+          a.error = answer.error;
         }
         seen.set(a.asked, a);
       }
@@ -455,10 +476,9 @@ When(
 
 /** The LFS marks on the run's Sandbox (ADR-0053): each mark's `base` and `objects`. */
 async function lfsMarks(world: E2EWorld): Promise<Array<{ base?: string; objects?: string[] }>> {
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
-  type Item = { metadata: { annotations?: Record<string, string> } };
-  return (JSON.parse(out) as { items: Item[] }).items.flatMap((it) =>
-    Object.entries(it.metadata.annotations ?? {})
+  const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  return (JSON.parse(out) as { items: SandboxCR[] }).items.flatMap((it) =>
+    Object.entries(templateAnnotations(it))
       .filter(([k]) => k.startsWith("jr2.dev/lfs-"))
       .map(([, v]) => JSON.parse(v) as { base?: string; objects?: string[] }),
   );

@@ -86,6 +86,11 @@ export type HistoryMessage = { role: string; text: string };
  * `packages/harness/src/briefing.ts`, ADR-0062). */
 export const MEMORY_KILL_NOTICE = "killed at its memory limit";
 
+/** The fixed words of the notice of a kernel kill that the guard counted (ADR-0061), as the Briefing
+ * writes it (`noticeText` in `packages/harness/src/briefing.ts`, ADR-0062): one process or several,
+ * with a Turn or without. */
+export const KERNEL_KILL_NOTICE = "Notice: the kernel killed ";
+
 /** The first words of the `noticed` workflow's second-Turn prompt, for the workflow's port
  * (`SERVER_PORT` in `features/model-instance/workflows/noticed.ts`). */
 export const noticedAsk = (port: number): string => `Is the server you started on port ${port} still answering?`;
@@ -97,15 +102,35 @@ export const noticedAsk = (port: number): string => `Is the server you started o
  * second Turn starts, so a prompt with no notice is a defect in what jr2 shows the model.
  * `undefined` while no such prompt is held.
  */
-export function nextTurnNoticed(messages: HistoryMessage[], nextPrompt: string): boolean | undefined {
+export function nextTurnNoticed(
+  messages: HistoryMessage[],
+  nextPrompt: string,
+  notice: string = MEMORY_KILL_NOTICE,
+): boolean | undefined {
   const prompt = messages.find((m) => m.role === "user" && m.text.includes(nextPrompt));
-  return prompt === undefined ? undefined : prompt.text.includes(MEMORY_KILL_NOTICE);
+  return prompt === undefined ? undefined : prompt.text.includes(notice);
 }
 
 /** noticed: whether the pod's guard kills (`GET /memory-kills`, by id) hold one that was not
  * there before the step's hog ran. */
 export function newKill(before: readonly string[], after: readonly string[]): boolean {
   return after.some((id) => !before.includes(id));
+}
+
+/** One kill of the pod's list (`GET /memory-kills`), as far as a driver reads it: a kill of the
+ * guard has a `peak`; a kernel kill that the guard counted has `processes` and no peak (ADR-0061). */
+export type ListedKill = { id: string; peak?: string; processes?: number };
+
+/**
+ * kernel-noticed (ADR-0061/0066): what the pod's list says of the step's spike. `kernel` when the
+ * list holds new kills and each is a kernel kill that the guard counted: the setup the claim
+ * measures. `guard` when a new kill is the guard's: the guard acted, and the notice is the
+ * `noticed` claim's. `none` when the list holds no new kill.
+ */
+export function spikeKills(before: readonly string[], after: readonly ListedKill[]): "kernel" | "guard" | "none" {
+  const fresh = after.filter((kill) => !before.includes(kill.id));
+  if (fresh.length === 0) return "none";
+  return fresh.every((kill) => kill.processes !== undefined && kill.peak === undefined) ? "kernel" : "guard";
 }
 
 /** The Orchestrator's refusal of a send to a Gate that is not open (`run-host.ts`). */

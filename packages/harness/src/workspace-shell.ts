@@ -14,7 +14,8 @@
 // a terminal, the spawner gives the shell a pseudo-terminal of its own (`tty`), and the client
 // carries the bytes, the size and the hang-up.
 //
-// The socket is in `/run/jr2/shell`, an emptyDir of the Harness container's alone (sandbox-kube.ts).
+// The socket is in `/run/jr2/harness/shell`, a folder of the Harness folder, an emptyDir of the
+// Harness container's alone (sandbox-kube.ts).
 // No process of the domain can make a file there, so none can listen in the Harness's place. A
 // process of the domain can connect to the socket (Landlock does not govern a connect), so the
 // client proves that it is not one: its first frame carries the digest of the control Stand-in,

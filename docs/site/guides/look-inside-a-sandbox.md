@@ -18,8 +18,9 @@ In the commands on this page, replace `<run id>` with the run id, or its first 4
 [`jr2 runs`](../reference/cli.md#runs) prints the `runId` of each live run.
 
 Give each `jr2` command in the [Instance](../reference/glossary.md#instance) folder. The `jr2 workspace` commands read
-the Sandbox resources from the cluster with your kubectl credentials. They do not use the
-[Orchestrator](../reference/glossary.md#orchestrator), so they also work when the Orchestrator is down.
+the Sandbox resources of [agent-sandbox](../concepts/architecture.md#agent-sandbox) from the cluster with your kubectl
+credentials. They do not use the [Orchestrator](../reference/glossary.md#orchestrator), so they also work when the
+Orchestrator is down.
 
 ## Find the Sandbox
 
@@ -42,12 +43,14 @@ WORKSPACE      SANDBOX                        WORKFLOW  PHASE  AGE  RUN
 - `SANDBOX` is the name of the Sandbox, here `ws-4fed0b50-x-16-70285a90bcd3`. Your name is different. The pod has the
   same name.
 - A run that has two Workspaces at the same time has two rows.
-- `PHASE` is `Pending` until the pod is ready and its node has a fresh cache of each
-  [Repo](../reference/glossary.md#repo). Then it is `Ready`. It is `Lost` when the pod is gone, and a `Lost` Sandbox
-  does not get a new pod. A delete removes the Sandbox at once, so you seldom see the phase `Terminating`.
+- `PHASE` is `Pending` until the pod is ready, each [Repo](../reference/glossary.md#repo) of the pod is on its node, and
+  the first fetch of each since the pod was made has ended. Then it is `Ready`. It is `Lost` when the Orchestrator found
+  that the pod is gone, has ended or is not the first pod of the Sandbox, and a `Lost` Sandbox does not get a new pod.
+  The Orchestrator writes this verdict on the Sandbox, so `jr2 workspace ls` shows it also when the Orchestrator is
+  down. A delete removes the Sandbox at once, so you seldom see the phase `Terminating`.
 - `RUN` tells if a run holds the Sandbox. `held`: a run holds it, or an Orchestrator that stopped held it. `released`:
-  its run does not hold it now. `idle`: nothing renewed its [Lease](../reference/glossary.md#lease) for its idle time.
-  `unknown`: the Sandbox has no mark.
+  its run does not hold it now. `idle`: nothing renewed its [Lease](../reference/glossary.md#lease) for 30 minutes, and
+  agent-sandbox deletes it. `unknown`: the Sandbox has no mark.
 - When the run has no Sandbox now, the table has only its header.
 - `--json` prints the list as one JSON object.
 - [`jr2 status <run id>`](../reference/cli.md#status) prints each [Worktree](../reference/glossary.md#worktree) that the
@@ -69,10 +72,12 @@ jr2 workspace shell <workspace>
 
 The shell runs as the Agent's tools run. The Harness starts it in the same Landlock domain as the Agents, in `/work`.
 Thus it has the same files, the same limits and the same [Stand-ins](../reference/glossary.md#stand-in) as an Agent's
-`bash`, and it cannot read the credential with which the Harness speaks for the Agents. It can see and stop a process
-that an Agent started, such as a dev server. The shell is `bash`, or `sh` when the image has no `bash`. The default
-[Sandbox Image](../reference/glossary.md#sandbox-image) that [`jr2 init`](../reference/cli.md#init) writes starts from
-`node:24-slim`, which has `bash`.
+`bash`, and it cannot read the credential with which the Harness speaks for the Agents. In a Sandbox with rootful
+[Docker access](../reference/glossary.md#docker-access), the shell can start a container that reads that credential, as
+an Agent's `bash` can (see [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker)). It can see and stop a
+process that an Agent started, such as a dev server. The shell is `bash`, or `sh` when the image has no `bash`. The
+default [Sandbox Image](../reference/glossary.md#sandbox-image) that [`jr2 init`](../reference/cli.md#init) writes
+starts from `node:24-slim`, which has `bash`.
 
 To run one command and not a shell, give it after `--`:
 
@@ -82,6 +87,9 @@ jr2 workspace shell <workspace> -- git -C /work status
 
 A command after `--` has no terminal. Ctrl-C stops `jr2`, and the command gets the end of its input but no signal. Thus
 a command that does not stop at the end of its input, such as a dev server, can continue to run.
+
+When the Sandbox runs on a kernel of its own, the shell is in its VM. `uname -r` then gives the kernel of the VM, not
+the kernel of the node, and `/work` is a disk of the VM. The commands are the same in each case.
 
 When the Workspace has a [User Container](../reference/glossary.md#user-container), add `--user` to open a shell in it.
 [Add tools to the Sandbox](add-tools-to-the-sandbox.md#run-a-service-beside-the-agent) tells how to reach a service in
@@ -184,8 +192,8 @@ commit that you did not push goes with it.
 
 ## Remove a Sandbox that no run holds
 
-A Sandbox that a cancel with `--keep` or a fault left stays until the operator deletes it. To delete it before then, run
-[`jr2 workspace rm`](../reference/cli.md#workspace-rm):
+A Sandbox that a cancel with `--keep` or a fault left stays until agent-sandbox deletes it, 30 minutes after the last
+renewal of its Lease. To delete it before then, run [`jr2 workspace rm`](../reference/cli.md#workspace-rm):
 
 ```sh
 jr2 workspace rm <workspace>
@@ -206,13 +214,13 @@ of a live run, cancel the run. See [Cancel a run](cancel-a-run.md).
 - A run that a Machine fails deletes its Sandboxes, as a final state does. See
   [Fail the run](write-a-workflow.md#fail-the-run). To keep the work, wait at a [Gate](../reference/glossary.md#gate)
   before the state that fails.
-- A Workspace that its parent stops after Placing, for example with an `after` on the state that holds it, does not
-  delete its Sandbox. The [operator](../concepts/architecture.md#the-operator) deletes it 30 minutes after the last
-  renewal of its [Lease](../reference/glossary.md#lease).
+- A Workspace that its parent stops after Placing, for example with an `after` on the state that holds it, deletes its
+  Sandbox, with each commit in it. When the parent invokes the same Machine again in the same transition, the new
+  Workspace takes the Sandbox over. See [The life of a Workspace](../concepts/workspaces.md#the-life-of-a-workspace).
 - [`jr2 send`](../reference/cli.md#send) `<run id> --event CANCEL` deletes the Sandboxes of the run. To keep them, add
   `--keep`. See [Cancel a run](cancel-a-run.md).
 - A run that faults keeps its Sandboxes. After a fault, and after a CANCEL with `--keep`, nothing renews the Lease of
-  its Workspace. The operator deletes the Sandbox 30 minutes after the last renewal.
+  its Workspace. agent-sandbox deletes the Sandbox 30 minutes after the last renewal.
 - A Workspace in [Placing](../reference/glossary.md#placing) deletes its Sandbox at once, also after a fault and after a
   CANCEL with `--keep`. Its Sandbox has no node yet, so it has nothing to look inside.
 - The `jr2 workspace` commands need your kubectl credentials to list the Sandbox resources. Without them, the command

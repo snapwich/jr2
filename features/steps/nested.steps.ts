@@ -5,6 +5,7 @@
 // path has no `/`, and a nested one's has.
 
 import { Then, When } from "@cucumber/cucumber";
+import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { kubectl } from "./kind.steps.ts";
@@ -31,22 +32,15 @@ function runOf(world: E2EWorld, label: string): string {
 }
 
 async function sandboxesOf(world: E2EWorld, runId: string): Promise<Sandbox[]> {
-  const out = await kubectl(world, ["get", "sandbox", "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
-  const items = (
-    JSON.parse(out) as {
-      items: Array<{
-        metadata: { name: string; annotations?: Record<string, string>; deletionTimestamp?: string };
-        status?: { phase?: string };
-      }>;
-    }
-  ).items;
+  const out = await kubectl(world, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${runId}`, "-o", "json"]);
+  const items = (JSON.parse(out) as { items: SandboxCR[] }).items;
   // A CR that is going away is gone for these claims: the delete was sent.
   return items
     .filter((s) => s.metadata.deletionTimestamp === undefined)
     .map((s) => ({
       name: s.metadata.name,
       path: s.metadata.annotations?.["jr2.dev/workspace-path"] ?? "",
-      phase: s.status?.phase,
+      phase: sandboxPhase(s),
     }));
 }
 
@@ -92,7 +86,7 @@ When("I send {string} to the Gate of {string}", async function (this: E2EWorld, 
 });
 
 /** The parent left the state that invokes the child. The child's Sandbox goes at the stop, not at
- * the operator's idle timeout (30 minutes); the parent's stays while the run goes on. */
+ * its shutdown time (30 minutes after the last Lease renewal); the parent's stays while the run goes on. */
 Then(
   "the nested Workspace's Sandbox of {string} is deleted within {int} seconds, and the run and its parent's Sandbox go on",
   { timeout: 300_000 },

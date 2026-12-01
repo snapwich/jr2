@@ -291,7 +291,7 @@ const MCP_CONFIG: JR2Config = {
 function mcpWorkflow(
   coder: AgentMcpServer[],
   triage: AgentMcpServer[] = [],
-  opts: { grants?: string[]; command?: string } = {},
+  opts: { grants?: string[]; command?: string; docker?: "rootless" | "rootful" } = {},
 ): LoadedWorkflow {
   const body = jr2Setup({
     events: [],
@@ -312,6 +312,7 @@ function mcpWorkflow(
   const ws = workspace(body, {
     repos: { app: "https://example.test/app.git" },
     ...(opts.grants ? { secrets: opts.grants } : {}),
+    ...(opts.docker ? { docker: opts.docker } : {}),
   });
   const machine = jr2Setup({ events: [], actors: { ws } }).createMachine({
     id: "top",
@@ -393,6 +394,20 @@ test('a list on a server whose secret Workspace code can spend is refused; "*" i
     MCP_CONFIG,
   );
   assert.match(byCommand[0] ?? "", /the command Effect "deploy" names it/);
+  // Rootful Docker access (ADR-0085): Workspace code reads each Stand-in of the pod; rootless keeps the list.
+  const rootful = mcpRefusals(
+    [mcpWorkflow([{ server: "slack", tools: ["post"] }], [], { docker: "rootful" })],
+    MCP_CONFIG,
+  );
+  assert.equal(rootful.length, 1, rootful.join("\n"));
+  assert.match(
+    rootful[0]!,
+    /can spend that server's secret, SLACK_TOKEN: its workspace\(\) has rootful Docker access, so Workspace code can read each Stand-in of its Sandbox\. /,
+  );
+  assert.deepEqual(
+    mcpRefusals([mcpWorkflow([{ server: "slack", tools: ["post"] }], [], { docker: "rootless" })], MCP_CONFIG),
+    [],
+  );
   assert.deepEqual(
     mcpRefusals([mcpWorkflow([{ server: "slack", tools: "*" }], [], { grants: ["SLACK_TOKEN"] })], MCP_CONFIG),
     [],

@@ -7,8 +7,8 @@
 //   trust      the SA `ca.crt`, through NODE_EXTRA_CA_CERTS on the Deployment (deploy.ts) — so
 //              this module holds no TLS code at all
 //
-// It speaks for jr2's own kinds alone — Sandbox, Repo, Secret — and every call stays behind the
-// Sandbox and Repo ports, so swapping it for a client library is a contained change if jr2 ever
+// It speaks for the kinds the Orchestrator uses alone — agent-sandbox's Sandbox, Pod, Repo, Secret,
+// ConfigMap — and every call stays behind the Sandbox and Repo ports, so swapping it for a client library is a contained change if jr2 ever
 // needs exec or many more kinds (ADR-0063's considered options).
 //
 // Its rules, each observed on a real cluster (ADR-0063):
@@ -42,7 +42,12 @@ const DEFAULT_MAX_WRITES = 12;
 /** One kind, as its REST path spells it. The core group is `""` (`/api/v1`). */
 export type KubeKind = { group: string; version: string; plural: string };
 
-export const SANDBOXES: KubeKind = { group: "core.jr2.dev", version: "v1alpha1", plural: "sandboxes" };
+/** agent-sandbox's Sandbox (ADR-0001): the lifecycle controller makes each Sandbox's pod from it. */
+export const SANDBOXES: KubeKind = { group: "agents.x-k8s.io", version: "v1beta1", plural: "sandboxes" };
+/** The `apiVersion` of a Sandbox CR, which each object that a Sandbox owns names (ADR-0001). */
+export const SANDBOX_API_VERSION = `${SANDBOXES.group}/${SANDBOXES.version}`;
+/** The Sandbox pods, which the Orchestrator reads and never writes (ADR-0063). */
+export const PODS: KubeKind = { group: "", version: "v1", plural: "pods" };
 export const REPOS: KubeKind = { group: "core.jr2.dev", version: "v1alpha1", plural: "repos" };
 export const SECRETS: KubeKind = { group: "", version: "v1", plural: "secrets" };
 export const CONFIGMAPS: KubeKind = { group: "", version: "v1", plural: "configmaps" };
@@ -59,6 +64,8 @@ export type KubeObject = {
     resourceVersion?: string;
     labels?: Record<string, string>;
     annotations?: Record<string, string>;
+    creationTimestamp?: string;
+    deletionTimestamp?: string;
   };
 };
 

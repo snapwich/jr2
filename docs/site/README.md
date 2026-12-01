@@ -153,14 +153,14 @@ solves, so that a reader sees what jr2 does for them before they read a Concept.
       list permits. Then the keys: the Custodian holds the Held secrets. The Effector uses the Effect secrets: the
       Instance Effector holds their values, and for a Sandbox Effector the Custodian holds the value of each secret that
       goes in a header, the token of a push over https too. Tell when a key is a Held secret, when it is an Effect
-      secret, and that one key can be both. When a Lease lapses, the operator removes what the Agents left behind.
+      secret, and that one key can be both. When a Lease lapses, agent-sandbox removes what the Agents left behind.
    5. **Model agnostic.** The line from the Held secrets of the Custodian to the model provider. One Harness, jr2's own,
       speaks to each provider. An Agent is a model and its instructions.
    6. **Distribution.** The bracket: the compute is in your cluster. The Orchestrator holds only the Actor, and the
       Harness runs where the cluster puts it.
    7. **One converging command.** The label of the bracket. `jr2 up` converges the same Instance folder into kind on a
-      laptop or into a shared cluster. Only the kubectl context changes. It does not start a Sandbox: the operator makes
-      one for each Workspace during a run.
+      laptop or into a shared cluster. Only the kubectl context changes. It does not start a Sandbox: during a run, the
+      Orchestrator asks agent-sandbox for one for each Workspace.
    8. **A typed Instance.** The typecheck and `jr2 up` find an error in a Machine or in the config before a run starts.
 4. `## One run`: a `steps` diagram that follows one run of the example Machine through the bands. The example Machine is
    one that the reader writes, not one that jr2 ships: its states are `code`, `review`, `approval` and `done`. Then a
@@ -209,22 +209,22 @@ shows its idea better than the text. See [When to draw a diagram](#when-to-draw-
 Each term has one Concept page that explains it. The table gives the terms that each page owns (from grill Q7). Another
 page that uses a term links to the page that owns it, and does not explain the term again.
 
-| Concept                           | The terms that it owns                                                                                                                           |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                    |
-| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                   |
-| `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                   |
-| `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                   |
-| `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                    |
-| `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container |
-| `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                         |
-| `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                  |
-| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                   |
-| `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Effector, the operator, the Repo cache                                                       |
-| `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, open observation and guarded control                          |
-| `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                   |
-| `concepts/converge`               | `jr2 up`, Assembly, Kit version, Forward, Kit image, Pinned image, Sandbox Image as an image to build, `gc`                                      |
-| `concepts/durable-runs`           | snapshots, restart and re-attach, Machine shape and drift, `CANCEL` and stop, `runs.retain`, the space guard                                     |
+| Concept                           | The terms that it owns                                                                                                                                          |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `concepts/machines-and-workflows` | Machine, Workflow, the door (the run input), Vocabulary, Emit                                                                                                   |
+| `concepts/agents-and-turns`       | Agent, Dials, Frame, Turn, Conversation, `continue`, Briefing, Working tools, MCP tools, Runaway, Compaction, Steering message                                  |
+| `concepts/the-menu`               | Menu, Allowed picks, mode, Rest, outstanding, Sender, `answer`                                                                                                  |
+| `concepts/gates`                  | Gate: an external input from a human, the CLI, the Console or a Hook; Gate slot, look, `reply`                                                                  |
+| `concepts/effects`                | Effect: `command`, `http`, `push`, `dispatch`, `mcp`, dispatched by, at-most-once, `fromPick`                                                                   |
+| `concepts/workspaces`             | Workspace, Sandbox, Fence, Egress list, Repo, Repo Slot, Worktree, cut, Handoff, Size, Placing, Lease, Continuity, Sandbox Image, User Container, Docker access |
+| `concepts/composition`            | nesting by invoke, `customize`, Open parts, `@jr2/machines`, a Machine as an npm package                                                                        |
+| `concepts/charts`                 | Chart, Chart wrapper, Open body, Reference, the Chart door, ceilings, Chart file, runtime Chart                                                                 |
+| `concepts/pools-and-sources`      | Pool, Source, Work Source, Ready-set, push Source, Pool of runs, standing Pool                                                                                  |
+| `concepts/architecture`           | Orchestrator, Harness, Instance Harness, Custodian, Effector, agent-sandbox, the operator, the Repo cache                                                       |
+| `concepts/secrets-and-trust`      | Held secret, Stand-in, Intercepted host, Tunneled host, Effect secret, the tokens, open observation and guarded control                                         |
+| `concepts/callers-and-hooks`      | Caller, scope, on behalf of, JWT issuer, the record of each act, Hook, Hook kind, the door of a Hook, hook log                                                  |
+| `concepts/converge`               | `jr2 up`, Assembly, Kit version, Forward, Kit image, Pinned image, Sandbox Image as an image to build, `gc`                                                     |
+| `concepts/durable-runs`           | snapshots, restart and re-attach, Machine shape and drift, `CANCEL` and stop, `runs.retain`, the space guard                                                    |
 
 Workspaces owns the Sandbox Image as a part of the Sandbox. Converge owns only how `jr2 up` builds and loads it.
 
@@ -254,6 +254,7 @@ The first link in `## Read next` is the Concept in this table. A Guide can link 
 | `run-a-command-or-call-a-url`, `push-and-sign-a-branch`, `start-a-run-from-a-run`        | `concepts/effects`                |
 | `call-an-mcp-tool-from-a-machine`                                                        | `concepts/effects`                |
 | `look-inside-a-sandbox`, `add-tools-to-the-sandbox`, `size-a-workspace`                  | `concepts/workspaces`             |
+| `give-a-workspace-docker-access`                                                         | `concepts/workspaces`             |
 | `cut-a-worktree`, `review-in-a-nested-workspace`                                         | `concepts/workspaces`             |
 | `bind-open-parts`, `publish-a-machine-as-an-npm-package`                                 | `concepts/composition`            |
 | `let-an-agent-write-a-chart`, `run-a-chart-by-name`                                      | `concepts/charts`                 |
@@ -773,11 +774,13 @@ The user must decide these items. Until then, obey the rule for each item.
   each command, replaces the output, and removes the comment. `scripts/release.sh` refuses to make a release commit, and
   `scripts/publish.sh` refuses a release, while a page has this comment. Thus do the manual check before `just release`,
   in these steps:
-  1. Make the kind cluster `jr2` as page 1 tells the reader (`kind create cluster --name jr2`), with no other step: the
-     first `jr2 up` of an Instance with a Harness pod installs the prerequisites of the Fence (jr2's admission policies,
-     Multus, and the DaemonSet that puts the CNI plugins on each node and loads the rule table), as it does for the
-     reader. Then run `just dist-up`. Use the `jr2` that it installs, because the reader uses the installed CLI, not a
-     checkout.
+  1. Make the kind cluster `jr2` with `just dist-kind-up`, on a host with KVM, with no other step. The recipe makes the
+     cluster from the file of page 1 (`kind-jr2.yaml`), as page 1 tells the reader, and adds one patch that only the
+     stand-in Kit image registry of `just dist-up` needs. The first `jr2 up` of an Instance with a Harness pod installs
+     the prerequisites of the Fence (jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins on
+     each node and loads the rule table), and the first `jr2 up` of an Instance with a Sandbox installs Kata and
+     agent-sandbox, as they do for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the
+     reader uses the installed CLI, not a checkout.
   2. Make the Instance as the pages tell the reader: `jr2 init my-instance`, with the model of the Local tab. When a
      page needs a fork, use a public GitHub repo that has the `main` and the release tags of jr2, and show it as
      `<you>/jr2`. When a page needs a remote MCP server, serve the fake of `features/steps/fake-mcp.ts` on the host with
@@ -793,10 +796,12 @@ The user must decide these items. Until then, obey the rule for each item.
 | Fact                | Value                                                                                                                                                                                                                                                                            |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The tools (page 1)  | Node.js 24 or later, Docker, kind and kubectl.                                                                                                                                                                                                                                   |
-| The kernel (page 1) | Linux 6.2 or later with Landlock: the kernel of the computer, or of Docker's VM.                                                                                                                                                                                                 |
+| The kernel (page 1) | KVM on Docker's host (`/dev/kvm`), so that a Sandbox runs on a kernel of its own. Without KVM, a Sandbox uses the node's kernel, which needs Linux 6.2 or later with Landlock: the kernel of the computer, or of Docker's VM.                                                    |
 | The Fence on kind   | The first `jr2 up` of an Instance with a Harness pod (page 4) installs jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins `bridge`, `static` and `tuning` on each node and loads the rule table, after a question. The tutorial has no step for them. |
+| Kata on kind        | The first `jr2 up` of an Instance with a Sandbox (page 5) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. The tutorial has no step for it.                                      |
+| agent-sandbox       | The same `jr2 up` (page 5) installs agent-sandbox v1.0.12, the lifecycle controller of each Sandbox, and jr2's two admission policies of it, after the same question. The tutorial has no step for it.                                                                           |
 | The jr2 CLI         | `npm i -g @jr2/cli`                                                                                                                                                                                                                                                              |
-| The kind cluster    | `kind create cluster --name jr2`. Its kubectl context is `kind-jr2`.                                                                                                                                                                                                             |
+| The kind cluster    | `kind create cluster --name jr2 --config kind-jr2.yaml`, with the file `kind-jr2.yaml` that page 1 gives. Its kubectl context is `kind-jr2`.                                                                                                                                     |
 | The package manager | npm.                                                                                                                                                                                                                                                                             |
 | The Sandbox Image   | The `images/default/Dockerfile` that `jr2 init` writes. The tutorial does not change it.                                                                                                                                                                                         |
 

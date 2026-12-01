@@ -6,10 +6,10 @@ instance — package.json, runtime config, Dockerfile, per-agent source (under f
 hands: the [ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md) leash (read the Menu per
 Submission — forget it and the Agent is silently mute, the same footgun class ADR-0016 removed from workflows), the
 ADR-0004/0012 sandbox geography (working tools execute in the Harness container against `/work`), the dependency pin
-that must match the Orchestrator's wire, and the image contracts the operator imposes (numeric uid, `:8080` = Ready, git
-present). The only content a user genuinely owns is the Agent's definition: model + instructions, and the MCP servers it
-uses. GLOSSARY.md already promised the split — an Agent is a definition jr2 maps into the Harness, and the Instance
-folder holds only what a Machine cannot carry (ADR-0049/0050: the definition is one of the things it can).
+that must match the Orchestrator's wire, and the image contracts the Sandbox pod imposes (numeric uid, `:8080` = Ready,
+git present). The only content a user genuinely owns is the Agent's definition: model + instructions, and the MCP
+servers it uses. GLOSSARY.md already promised the split — an Agent is a definition jr2 maps into the Harness, and the
+Instance folder holds only what a Machine cannot carry (ADR-0049/0050: the definition is one of the things it can).
 
 ## Decision
 
@@ -22,7 +22,7 @@ folder holds only what a Machine cannot carry (ADR-0049/0050: the definition is 
   Instance rosters, and a roster cannot hold two Machines' `coder`s.)
 - **The Harness image is stock and published** — `jr2-harness:<kitversion>`, one release train with the kit (like the
   operator image, ADR-0019). An instance builds **no** Harness image. The image is `@jr2/harness`, jr2's own server
-  (ADR-0027), honoring the operator's image contracts.
+  (ADR-0027), honoring the Sandbox pod's image contracts.
 - **The definition rides the Turn, never the image.** The admission body carries the slot's definition (ADR-0049); the
   server validates it loudly and re-reads model/instructions per Submission, with the Turn's Frame (`prompt`, `cwd`) and
   Dials beside it on the admit body (ADR-0057). No image is built anywhere for a definition edit. (A ConfigMap roster
@@ -99,7 +99,7 @@ Definitions keep converge-time safety; overrides pay the later check for the fle
 
 - **Thin wrapper** (a jr2 identity imported inside a user-owned harness project). Rejected: shrinks the per-agent file
   but leaves the dependency pin, the runtime config, and the Dockerfile contracts in user space — the parts that break
-  silently when they drift from the Orchestrator's wire and the operator's pod.
+  silently when they drift from the Orchestrator's wire and the Sandbox pod.
 - **Instance owns the harness project** (the first cut). Rejected: violates the documented Instance/Agent split, and
   every new agent re-copies the leash.
 - **Per-instance Harness image built by a `jr2 harness build`** (the second cut: jr2 generates the project under

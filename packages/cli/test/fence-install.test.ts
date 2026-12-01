@@ -208,12 +208,15 @@ test("a stock cluster: the policies, Multus and the fence node are installed, an
       "bridge jr2fence0 outside an Instance's namespace.",
     "  - Multus v4.3.2 (thick), from the manifest that the CLI ships: a cluster-wide CustomResourceDefinition and " +
       "ClusterRole, and a privileged DaemonSet kube-system/kube-multus-ds. Multus writes the first CNI " +
-      "configuration of each node, so the cluster makes each new pod through Multus.",
+      "configuration of each node, so the cluster makes each new pod through Multus. On each node it also writes " +
+      "the files multus-shim and passthru in /opt/cni/bin, the folders /etc/cni/multus and /var/lib/cni/multus, " +
+      "and in /run the folder multus with its socket and the folder k8s.cni.cncf.io.",
     "  A later jr2 up of a newer Kit changes the DaemonSet jr2-fence-node and the policies to its version, and does " +
       "not ask. It asks before it changes the Multus that jr2 installs.",
     "  jr2 down --all removes the rule table, the bridge jr2fence0 that the bridge plugin makes, the DaemonSet, the " +
       "policies with their bindings, and the Multus that jr2 installs. It keeps that Multus while the cluster has a " +
-      "NetworkAttachmentDefinition of another owner. The plugin files and the kernel module 8021q stay on the nodes.",
+      "NetworkAttachmentDefinition of another owner. The plugin files, the files of Multus on each node (those in " +
+      "/run until the node restarts) and the kernel module 8021q stay on the nodes.",
   ]);
   assert.doesNotMatch(describeInstall(plan)!.join("\n"), /namespaceIsolation|global namespace/);
   // A cluster that has jr2-system (the operator of another Instance): no line for the namespace.
@@ -1371,7 +1374,9 @@ test("the removal: the removal form with the running image, its rollout, then th
     'removing the rule table "inet jr2_fence" and the bridge jr2fence0 from each node',
     "uninstalling the DaemonSet jr2-system/jr2-fence-node; the CNI plugins bridge, static, tuning stay in /opt/cni/bin on each node",
     "uninstalling the admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments and their bindings",
-    "uninstalling Multus (kube-system), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions.k8s.cni.cncf.io",
+    "uninstalling Multus (kube-system), which jr2 installed, and its CustomResourceDefinition network-attachment-definitions.k8s.cni.cncf.io; " +
+      "the files multus-shim and passthru in /opt/cni/bin, the folders /etc/cni/multus and /var/lib/cni/multus, and in " +
+      "/run the folder multus with its socket and the folder k8s.cni.cncf.io stay on each node, those in /run until the node restarts",
   ]);
 
   // A node that does not take the removal in time: a warning with the command, and the DaemonSet goes.

@@ -4,7 +4,7 @@
 // streaming watch — over an in-memory store with a real resourceVersion counter, and it lets a
 // test play the cluster: publish a status, delete an object, send a bookmark, close every watch,
 // answer a resume with ERROR 410, stall a stream into fetch's body timeout, refuse a token, or make
-// a Sandbox Lost the way the operator does (ADR-0021).
+// a Sandbox Lost (ADR-0021). A Sandbox's delete takes its pod, as the garbage collector does.
 
 type Obj = {
   apiVersion?: string;
@@ -84,7 +84,7 @@ export function fakeKube(opts: { token?: string } = {}) {
   let gate: Promise<void> | undefined;
   /** Scripted refusals: return a Response to answer instead of the store. */
   const refusals: Array<(call: FakeCall) => Response | undefined> = [];
-  /** Called after every create/apply/patch of an object, so a test can play the operator. */
+  /** Called after every create/apply/patch of an object, so a test can play the cluster. */
   const onWrite: Array<(plural: string, obj: Obj, call: FakeCall) => void> = [];
 
   const bucket = (plural: string) => {
@@ -180,6 +180,13 @@ export function fakeKube(opts: { token?: string } = {}) {
         bucket(plural).delete(name!);
         obj.metadata.resourceVersion = String(++rv);
         emit(plural, "DELETED", obj);
+        // The garbage collector: a Sandbox's pod goes with it.
+        const pod = plural === "sandboxes" ? bucket("pods").get(name!) : undefined;
+        if (pod) {
+          bucket("pods").delete(name!);
+          pod.metadata.resourceVersion = String(++rv);
+          emit("pods", "DELETED", pod);
+        }
         return json(200, { kind: "Status", status: "Success" });
       }
       if (method === "PATCH" && call.contentType === "application/apply-patch+yaml") {
@@ -287,34 +294,27 @@ export function fakeKube(opts: { token?: string } = {}) {
     object(plural: string, name: string): any {
       return bucket(plural).get(name);
     },
-    /** Put an object in, as another writer (the operator, a human) would. */
+    /** Put an object in, as another writer (a controller, a human) would. */
     seed(plural: string, obj: Obj) {
       const o = structuredClone(obj);
       o.metadata.uid ??= `uid-${++uid}`;
       put(plural, o, bucket(plural).has(o.metadata.name) ? "MODIFIED" : "ADDED");
     },
-    /** Publish a status, as the operator does — one MODIFIED event. */
+    /** Publish a status, as a controller does — one MODIFIED event. */
     setStatus(plural: string, name: string, s: unknown) {
       const obj = bucket(plural).get(name);
       if (!obj) throw new Error(`no ${plural}/${name} to set a status on`);
       put(plural, { ...obj, status: s } as Obj, "MODIFIED");
     },
     /**
-     * Make a Sandbox Lost, as the operator does once its one pod is gone or terminal (ADR-0021):
-     * phase `Lost`, `Ready` False, and a `Lost` condition with the pod's reason and words — on top
-     * of the status it had, so the endpoint and the pod facts stay. One MODIFIED event.
+     * Make a Sandbox Lost, as the Orchestrator's verdict on the CR says (ADR-0021): the annotation
+     * `jr2.dev/lost` with the reason and the pod's words. One MODIFIED event.
      */
     lose(name: string, reason: string, message: string) {
       const obj = bucket("sandboxes").get(name);
       if (!obj) throw new Error(`no sandboxes/${name} to lose`);
-      const was = (obj.status ?? {}) as { conditions?: Array<{ type: string }> };
-      const kept = (was.conditions ?? []).filter((c) => c.type !== "Ready" && c.type !== "Lost");
-      const conditions = [
-        ...kept,
-        { type: "Ready", status: "False", reason: "Lost", message },
-        { type: "Lost", status: "True", reason, message },
-      ];
-      put("sandboxes", { ...obj, status: { ...was, phase: "Lost", conditions } } as Obj, "MODIFIED");
+      const annotations = { ...obj.metadata.annotations, "jr2.dev/lost": JSON.stringify({ reason, message }) };
+      put("sandboxes", { ...obj, metadata: { ...obj.metadata, annotations } } as Obj, "MODIFIED");
     },
     /** Delete an object as another writer — one DELETED event. */
     remove(plural: string, name: string) {

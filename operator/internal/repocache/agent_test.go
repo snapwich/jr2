@@ -52,9 +52,13 @@ type fakeGit struct {
 	envs    [][]string
 	budgets []time.Duration
 	fail    map[string]string // subcommand → error text (git's words)
+	before  func(args []string)
 }
 
 func (g *fakeGit) Run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	if g.before != nil {
+		g.before(args)
+	}
 	g.calls = append(g.calls, args)
 	g.envs = append(g.envs, env)
 	var budget time.Duration
@@ -152,8 +156,8 @@ func repo(generation int64, nodes ...corev1alpha1.RepoNodeStatus) *corev1alpha1.
 }
 
 // podOn is a Sandbox's pod scheduled onto `on`, mounting the key's cache the
-// way the operator mounts it — a hostPath volume at HostPath(ns, key) —
-// created at t.
+// way the Orchestrator's pod template mounts it — a hostPath volume at ViewPath(ns, key), the
+// read-only view (ADR-0085) — created at t.
 func podOn(name, on string, created time.Time) *corev1.Pod {
 	return podMounting(name, on, created, key)
 }
@@ -174,7 +178,7 @@ func podMounting(name, on string, created time.Time, keys ...string) *corev1.Pod
 	for _, k := range keys {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
 			Name:         "repo-" + k,
-			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: HostPath(ns, k)}},
+			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: ViewPath(ns, k)}},
 		})
 	}
 	return pod
@@ -259,6 +263,71 @@ func TestClonesWhenASandboxOnThisNodeNamesTheRepo(t *testing.T) {
 	}
 	if !slices.Contains(git.envs[0], "GIT_TERMINAL_PROMPT=0") {
 		t.Fatalf("git must never prompt, got env %v", git.envs[0])
+	}
+}
+
+// A clone whose stamp sits below the pod's ask settles nothing for it: the node's clock is behind
+// the API server's, which stamped the pod's creation. The agent comes back at the ask for one
+// fetch, as a fetch does (ADR-0053), and does not sleep out the interval.
+func TestACloneBelowTheAskComesBackForIt(t *testing.T) {
+	git := &fakeGit{}
+	a := newAgent(t, git, repo(1), podOn("sb", node, fixedNow.Add(2*time.Second)))
+	res, err := reconcile1(t, a)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if e := entry(t, a); e == nil || !e.Present || !e.LastFetched.Time.Equal(fixedNow) {
+		t.Fatalf("the clone's entry: %+v", e)
+	}
+	if res.RequeueAfter != 2*time.Second {
+		t.Fatalf("expected a requeue at the ask, got %v", res.RequeueAfter)
+	}
+}
+
+func TestTheFolderOfAWantedKeyIsMadeBeforeTheClone(t *testing.T) {
+	// ADR-0085: a Sandbox mounts its Repo's folder from the read-only view with
+	// the hostPath type `Directory`, and the kubelet cannot make a folder there.
+	// So the agent makes the folder, empty, as soon as a pod on this node names
+	// the key: before the clone, and also when the clone fails.
+	var made bool
+	git := &fakeGit{fail: map[string]string{"clone": "fatal: early EOF"}}
+	a := newAgent(t, git, repo(1), podOn("sb", node, fixedNow))
+	git.before = func(args []string) {
+		if len(args) > 0 && args[0] == "clone" {
+			info, err := os.Stat(a.dir(key))
+			made = err == nil && info.IsDir()
+		}
+	}
+	_, _ = reconcile1(t, a)
+	if !made {
+		t.Fatal("the key's folder must be there when the clone starts")
+	}
+	if info, err := os.Stat(a.dir(key)); err != nil || !info.IsDir() {
+		t.Fatalf("the key's folder must stay after a failed clone: %v", err)
+	}
+}
+
+func TestNoPodNoFolder(t *testing.T) {
+	// With no pod on this node that names the key, the agent probes the remote
+	// and makes no folder: a folder is a pod's to wait on.
+	git := &fakeGit{}
+	a := newAgent(t, git, repo(1))
+	if _, err := reconcile1(t, a); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if _, err := os.Stat(a.dir(key)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no pod names the key, so no folder: %v", err)
+	}
+}
+
+func TestAPodOfAnEarlierShapeIsStillDemand(t *testing.T) {
+	// A live pod of an earlier operator mounts the cache folder itself, not
+	// the view; it keeps its cache until it ends.
+	pod := podOn("sb", node, fixedNow)
+	pod.Spec.Volumes[1].HostPath.Path = HostPath(ns, key)
+	a := newAgent(t, &fakeGit{})
+	if got := a.keysOf(pod); !slices.Equal(got, []string{key}) {
+		t.Fatalf("expected the key from the cache folder's path, got %v", got)
 	}
 }
 
@@ -1038,15 +1107,12 @@ func TestCloneFailureLeavesNoCacheAndReports(t *testing.T) {
 	}
 }
 
-func TestCloneFailureKeepsTheDirectoryTheKubeletMade(t *testing.T) {
-	// The kubelet creates the hostPath directory for the Sandbox pod before
-	// the agent clones; a bind mount follows the inode, so the agent empties
-	// the directory and clones into it again rather than replacing it.
+func TestCloneFailureKeepsTheDirectoryThePodMounts(t *testing.T) {
+	// The agent makes the directory for the Sandbox pod before it clones; a
+	// bind mount follows the inode, so the agent empties the directory and
+	// clones into it again rather than replacing it.
 	git := &fakeGit{fail: map[string]string{"clone": "fatal: early EOF"}}
 	a := newAgent(t, git, repo(1), podOn("sb", node, fixedNow))
-	if err := os.MkdirAll(a.dir(key), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	_, _ = reconcile1(t, a)
 	info, err := os.Stat(a.dir(key))
 	if err != nil || !info.IsDir() {
@@ -1156,9 +1222,9 @@ func TestSweepAdoptsWhatIsMountedAndRemovesTheRest(t *testing.T) {
 }
 
 func TestSweepAdoptsNothingFromAMountedDirectoryWithNoClone(t *testing.T) {
-	// The kubelet creates a Sandbox's hostPath leaf (`DirectoryOrCreate`)
-	// before any clone lands in it; with the Repo gone, the sweep finds an
-	// empty mounted directory. There is no clone to pin, and the directory
+	// The agent makes a Sandbox's folder (`makeFolder`) before any clone
+	// lands in it; with the Repo gone, the sweep finds an empty mounted
+	// directory. There is no clone to pin, and the directory
 	// must stay for the pod's bind mount.
 	git := &fakeGit{}
 	a := newAgent(t, git)
@@ -1241,8 +1307,9 @@ func TestReposOfPodMapsOnlyThisNodesCacheMounts(t *testing.T) {
 	other := podOn("other", node, fixedNow)
 	other.Spec.Volumes = []corev1.Volume{
 		{Name: "docker", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/run/docker.sock"}}},
-		{Name: "theirs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: HostPath("other-ns", key)}}},
+		{Name: "theirs", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: ViewPath("other-ns", key)}}},
 		{Name: "cache", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: HostDir(ns)}}},
+		{Name: "view", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: ViewDir(ns)}}},
 	}
 	if got := a.reposOfPod(context.Background(), other); len(got) != 0 {
 		t.Fatalf("no volume over a cache leaf, so no request, got %v", got)
@@ -1331,4 +1398,89 @@ func TestTheAgentWorksFourReposAtOnce(t *testing.T) {
 	if concurrentRepos != 4 {
 		t.Fatalf("the agent works four Repos at once on a node, got %d", concurrentRepos)
 	}
+}
+
+func TestAReconcileOfARightCacheReplacesNoConfigFile(t *testing.T) {
+	// ADR-0085: a Kata guest reads the cache over virtio-fs, and its
+	// `git upload-pack` reads `config` at each fetch (ADR-0053). `git config`
+	// replaces that file by a rename also when the value does not change, and
+	// a reader in the guest that opens the name during the rename gets ESTALE.
+	// So a reconcile of a pinned cache with the right remote writes no key:
+	// `config` keeps its inode, through a fetch and through a refresh that only
+	// pins.
+	isolateGit(t)
+	src := filepath.Join(t.TempDir(), "src")
+	realGit(t, "", "init", "--initial-branch=main", src)
+	realGit(t, src, "commit", "--allow-empty", "-m", "root")
+
+	old := fixedNow.Add(-time.Hour)
+	r := repo(1, corev1alpha1.RepoNodeStatus{Node: node, Present: true, Synced: true, Attempted: corev1alpha1.RepoAttemptFetch, LastAttempt: ts(old), LastFetched: ts(old), ObservedGeneration: 1})
+	r.Spec.URL = src
+	git := &recGit{inner: ExecGit()}
+	a := newAgent(t, &fakeGit{}, r, podOn("sb", node, old))
+	a.Git = git
+	realGit(t, "", "clone", "--bare", "--", src, a.dir(key))
+
+	// The first reconcile pins the cache and points origin at the Repo.
+	if _, err := reconcile1(t, a); err != nil {
+		t.Fatalf("first reconcile: %v", err)
+	}
+	if !git.wrote() {
+		t.Fatalf("a fresh clone has no pins, so the first reconcile must write them, got %v", git.calls)
+	}
+	for _, kv := range slices.Concat(gcPins, wirePins) {
+		if got := realGit(t, a.dir(key), "config", "--local", "--get", kv[0]); got != kv[1] {
+			t.Fatalf("%s: want %q, got %q", kv[0], kv[1], got)
+		}
+	}
+	if got := realGit(t, a.dir(key), "config", "--local", "--get-all", fetchRefspecKey); got != "+refs/heads/*:refs/heads/*\n+refs/tags/*:refs/tags/*" {
+		t.Fatalf("the refspecs must mirror branches and tags, got %q", got)
+	}
+	config := filepath.Join(a.dir(key), "config")
+	before, err := os.Stat(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The next reconciles: one with a fetch due (the interval passed), and one
+	// that only pins (nothing is due).
+	later := fixedNow.Add(time.Hour)
+	for i, now := range []time.Time{later, later.Add(time.Second)} {
+		a.Now = func() time.Time { return now }
+		git.calls = nil
+		if _, err := reconcile1(t, a); err != nil {
+			t.Fatalf("reconcile %d: %v", i+2, err)
+		}
+		if i == 0 && !slices.ContainsFunc(git.calls, func(c []string) bool { return c[0] == "fetch" }) {
+			t.Fatalf("the interval passed, so reconcile 2 must fetch, got %v", git.calls)
+		}
+		if git.wrote() {
+			t.Fatalf("reconcile %d of a right cache must write no config key, got %v", i+2, git.calls)
+		}
+		after, err := os.Stat(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatalf("reconcile %d replaced the cache's config file", i+2)
+		}
+	}
+
+	// A key that drifts is written again.
+	realGit(t, a.dir(key), "config", "gc.auto", "1")
+	git.calls = nil
+	if _, err := reconcile1(t, a); err != nil {
+		t.Fatalf("reconcile after drift: %v", err)
+	}
+	if !slices.ContainsFunc(git.calls, func(c []string) bool { return slices.Equal(c, pinned(gcPins[0])) }) {
+		t.Fatalf("a drifted pin must be written again, got %v", git.calls)
+	}
+}
+
+// wrote reports a `git config` call that writes: every config call of the
+// agent but the read of ensureConfig.
+func (g *recGit) wrote() bool {
+	return slices.ContainsFunc(g.calls, func(c []string) bool {
+		return c[0] == gitConfig && !slices.Contains(c, "--get-all")
+	})
 }

@@ -25,7 +25,4 @@ resources:
 - repo_admin_role.yaml
 - repo_editor_role.yaml
 - repo_viewer_role.yaml
-- sandbox_admin_role.yaml
-- sandbox_editor_role.yaml
-- sandbox_viewer_role.yaml
 

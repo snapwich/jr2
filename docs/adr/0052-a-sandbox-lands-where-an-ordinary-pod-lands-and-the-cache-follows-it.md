@@ -15,38 +15,50 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
   cordoned, matches the Instance's `sandbox.nodeSelector`, and carries no taint the Instance's `sandbox.tolerations` do
   not tolerate. With no config that is exactly the default scheduler's answer: taints already express "not for ordinary
   work" for every workload on the cluster, so jr2 reads them instead of asking for a second, jr2-only opt-in that every
-  kind cluster and every fresh pool would have to perform before `jr2 up` could work.
+  kind cluster and every fresh pool would have to perform before `jr2 up` could work. In the Kata case
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) a Sandbox node must
+  also have jr2's Kata: the Sandbox nodes are the nodes of that set where jr2's Kata runs, and `jr2 up` names each node
+  of the set that it leaves out, and why. kata-deploy labels each node where it installs Kata, and jr2's RuntimeClass
+  selects that label, so the scheduler keeps a Sandbox off a node with no Kata. That label is kata-deploy's, which
+  `jr2 up` installs; jr2 asks for no label of its own, and a person labels nothing.
 - **The override is Instance-level and raw Kubernetes**: `sandbox: { nodeSelector?, tolerations? }` in `jr2.config.ts`,
   pod-spec shapes verbatim, the stance `harness.env` takes for `EnvVar`. A node label or taint is a deployment fact a
-  Machine cannot know (ADR-0050), so it lives in the file that holds deployment facts. No `affinity` key: the operator
-  owns the Sandbox's affinity (the soft preference toward nodes holding its Repo caches), and a user preference beside
-  it would need a merge rule for a case no cluster has asked for. A requirement (`nodeSelector`) never conflicts with a
-  preference, so the two sit side by side untouched.
+  Machine cannot know (ADR-0050), so it lives in the file that holds deployment facts. No `affinity` key: the
+  Orchestrator writes the Sandbox's affinity (the soft preference toward nodes holding its Repo caches), and a user
+  preference beside it would need a merge rule for a case no cluster has asked for. A requirement (`nodeSelector`) never
+  conflicts with a preference, so the two sit side by side untouched.
 - **One predicate, three readers.** The Sandbox pod, the cache-agent DaemonSet, and `jr2 up`'s summary all use the same
-  `nodeSelector` and `tolerations`. The DaemonSet loses its blanket `operator: Exists` toleration: one cache agent per
-  Sandbox node, so a cache is only ever present where a Sandbox can land, and the affinity it feeds only ever names a
-  usable node. The build set (ADR-0045) is the union of the nodes an ordinary pod lands on — the Orchestrator
-  Deployment's own placement — and the Sandbox nodes, intersected with the supported set as before. The Instance
-  Harness, the check pod of the provider preflight and the Custodian's DaemonSet use the same predicate too, because
-  each Harness pod reaches the Instance's Custodian through the Custodian pod on its own node
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
-- **The cache agent also reports Landlock for its node.** It probes Landlock when it starts, and on a node without it
-  the agent is NotReady, with the reason. `jr2 up` reads the DaemonSet's pods and refuses to converge while a Sandbox
-  node lacks Landlock, naming each one ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)). This is the
-  one refusal on the node set: Landlock is a fact that each Sandbox node must have, not a set that can be empty. The
-  admin keeps a bad node out with `sandbox.nodeSelector` or a taint.
-- **The Sandbox CR carries the placement.** `Sandbox.spec` gains `nodeSelector` and `tolerations` beside `resources`,
-  `initContainers`, and `volumes`; the Orchestrator writes them from its baked config at provision and the operator
-  copies them onto the pod, merging nothing. The operator stays config-blind (ADR-0001), and every Instance's placement
-  is its own: the CR is namespaced, the DaemonSet is per Instance with a per-namespace hostPath, and the shared operator
-  holds no placement state. Version skew is ADR-0019's contract: an older operator would place a pod without the new
-  fields, and the `jr2 up` that introduces them is the one that upgrades the operator.
+  `nodeSelector` and `tolerations`, and in the Kata case the same selection of jr2's Kata. The DaemonSet loses its
+  blanket `operator: Exists` toleration: one cache agent per Sandbox node, so a cache is only ever present where a
+  Sandbox can land, and the affinity it feeds only ever names a usable node. The build set (ADR-0045) is the union of
+  the nodes an ordinary pod lands on — the Orchestrator Deployment's own placement — and the Sandbox nodes, intersected
+  with the supported set as before. The Instance Harness, the check pod of the provider preflight and the Custodian's
+  DaemonSet use the same predicate too, because each Harness pod reaches the Instance's Custodian through the Custodian
+  pod on its own node ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). In the Kata case they also
+  use the selection of jr2's Kata, as a `nodeSelector` of their own: the Instance Harness and the check pod run no
+  Workspace code and stay regular containers (ADR-0085), but they are behind the Fence, and the Fence's probe runs on
+  jr2's RuntimeClass on each node of a Custodian pod. So each pod behind the Fence lands on a Sandbox node, which the
+  probe checked, and the Custodian's DaemonSet has a pod on each Sandbox node, so that each Harness pod finds one on its
+  node.
+- **The kernel that runs Workspace code must have Landlock on each Sandbox node.** In the node's-kernel case the cache
+  agent probes Landlock when it starts, and on a node without it the agent is NotReady, with the reason; `jr2 up` reads
+  the DaemonSet's pods. In the Kata case `jr2 up`'s trial pod reports the guest's Landlock (ADR-0085). `jr2 up` refuses
+  to converge while a Sandbox node lacks Landlock, naming each one
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)). This is the one refusal on the
+  node set: Landlock is a fact that each Sandbox node must have, not a set that can be empty. The admin keeps a bad node
+  out with `sandbox.nodeSelector` or a taint.
+- **The Sandbox CR carries the placement.** The Orchestrator writes `nodeSelector` and `tolerations` from its baked
+  config into the pod template at provision, beside the resources, the init containers and the volumes, merging nothing,
+  and agent-sandbox makes the pod from the template unchanged
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The lifecycle
+  controller stays config-blind, and every Instance's placement is its own: the CR is namespaced, the DaemonSet is per
+  Instance with a per-namespace hostPath, and the shared controller holds no placement state.
 - **An empty set warns; it never refuses.** `jr2 up` prints the Sandbox nodes it sees, and when there are none names
   each node with the taint or selector that excluded it and the `sandbox.*` line that would admit it — then converges.
   The set moves: a pool autoscales from zero, a node is cordoned mid-converge, a GPU box joins tomorrow. A refusal would
-  turn `jr2 up` into a point-in-time check of a moving set. The run-time truth is the operator's: a `Pending` Sandbox
-  reports the scheduler's own `FailedScheduling` message through its condition, so `jr2 status` shows the taint or
-  selector while the run waits (ADR-0048's pattern).
+  turn `jr2 up` into a point-in-time check of a moving set. The run-time truth is the scheduler's: the CR of a Sandbox
+  whose pod is `Pending` carries the scheduler's own message in its `PodScheduled` condition, so `jr2 status` shows the
+  taint or selector while the run waits (ADR-0048's pattern).
 - **A Machine says nothing about placement — for now.** A packaged `workspace()` that needs a GPU cannot write the
   consumer's label (the encapsulation gap ADR-0049/0051 closed for Agents and Repos). The extension, when a Machine
   needs it, is a named class: `workspace(body, { node: "gpu" })` and
@@ -66,11 +78,15 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
 - **A jr2 vocabulary** (`sandbox.nodes: ["node-4"]`, or `pool: "workers"`). Rejected: simpler to type and wrong on the
   first autoscaled pool, where node names are not stable and "pool" is a cloud provider's word with a different label on
   each.
-- **The operator reads placement from a per-Instance object** (a ConfigMap, or the DaemonSet's own template) instead of
-  the CR. Rejected: a second read per reconcile and a cross-object dependency the CR does not declare, for no gain — the
-  CR already carries everything else the pod needs.
+- **The pod's maker reads placement from a per-Instance object** (a ConfigMap, or the DaemonSet's own template) instead
+  of the CR. Rejected: a second read per pod and a cross-object dependency the CR does not declare, for no gain — the CR
+  already carries everything else the pod needs.
 - **Refuse `jr2 up` on an empty set**, the ADR-0051 stance for an unbound slot. Rejected: a slot is a static fact of the
   code; the node set is a fact of the cluster right now.
+- **In the Kata case, the Instance Harness, the check pod and the Custodian on each node of the set, with no selection
+  of jr2's Kata.** It lets the Instance Harness use a node with no KVM in a cluster that has both kinds. Rejected: a
+  node with no Kata cannot run the probe on jr2's RuntimeClass, so the Fence there needs a second probe, a regular pod,
+  and two kinds of probe for one Fence.
 - **Keep the DaemonSet on every node.** Rejected: a cache on a node no Sandbox reaches is a clone nobody reads, a probe
   that fails on a control-plane node's egress rules, and an affinity term the scheduler cannot honor.
 
@@ -84,6 +100,6 @@ use. **Which nodes are an Instance's Sandbox nodes, and who follows that set** i
 - A Sandbox node of a NEW architecture that joins after a converge meets a Sandbox Image the cluster never built for it
   and fails with `exec format error` until the next `jr2 up` — as any node did before this ADR; `platforms` is the
   answer for a pool that autoscales from zero.
-- The Orchestrator and operator Deployments keep their own placement; `sandbox.*` names Sandboxes only.
+- The Orchestrator, operator and agent-sandbox Deployments keep their own placement; `sandbox.*` names Sandboxes only.
 - A `NoExecute` taint an Instance tolerates on the Sandbox pod is tolerated verbatim: jr2 adds no `tolerationSeconds`,
   so a Sandbox stays through the taint for as long as its Lease is renewed (ADR-0021).

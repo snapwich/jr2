@@ -15,6 +15,7 @@ import {
   raise,
   sendTo,
   setup,
+  SimulatedClock,
   type AnyActor,
   type AnyStateMachine,
 } from "xstate";
@@ -48,8 +49,8 @@ function shape(children: Record<string, unknown>, actors: Record<string, unknown
 const reading = (actor: AnyActor) => restOf({ invoker: actor, invokeId: "agent" });
 const drained = () => sleep(0);
 
-async function picked(machine: AnyStateMachine): Promise<AnyActor> {
-  const actor = createActor(machine);
+async function picked(machine: AnyStateMachine, clock?: SimulatedClock): Promise<AnyActor> {
+  const actor = createActor(machine, clock ? { clock } : {});
   actor.start();
   assert.equal(reading(actor), "rest", "at Rest before the pick");
   actor.send({ type: "go" });
@@ -96,20 +97,26 @@ test("a Gate (an invoked callback) holds until its answer routes; an answer with
 });
 
 test("another Agent and a child Machine are each running something", async () => {
+  // The test ends each child after it reads `busy`: no wall-clock timer races the reading.
+  let advise: (() => void) | undefined;
   const advisor = fromCallback(({ sendBack }) => {
-    const t = setTimeout(() => sendBack({ type: "advice" }), 5);
-    return () => clearTimeout(t);
+    advise = () => sendBack({ type: "advice" });
+    return () => {};
   });
   const nested = await picked(shape({ x: { invoke: { src: "adv" }, on: { advice: "ready" } } }, { adv: advisor }));
   assert.equal(reading(nested), "busy");
-  await sleep(20);
+  advise?.();
+  await drained();
   assert.equal(reading(nested), "rest");
   nested.stop();
 
-  const kid = createMachine({ initial: "w", states: { w: { after: { 5: "f" } }, f: { type: "final" } } });
-  const child = await picked(shape({ x: { invoke: { src: "k", onDone: "ready" } } }, { k: kid }));
+  const kid = createMachine({ initial: "w", states: { w: { on: { end: "f" } }, f: { type: "final" } } });
+  const child = await picked(shape({ x: { invoke: { src: "k", id: "kid", onDone: "ready" } } }, { k: kid }));
   assert.equal(reading(child), "busy");
-  await sleep(20);
+  const running = (child.getSnapshot().children as Record<string, AnyActor | undefined>).kid;
+  assert.ok(running, "the child Machine runs as kid");
+  running.send({ type: "end" });
+  await drained();
   assert.equal(reading(child), "rest");
   child.stop();
 });
@@ -120,9 +127,12 @@ test("a timer holds when it moves the workflow inside the Agent's state — `aft
     { entry: raise({ type: "TICK" }, { delay: 10 }), on: { TICK: "ready" } },
     { entry: sendTo(({ self }) => self, { type: "TICK" }, { delay: 10 }), on: { TICK: "ready" } },
   ]) {
-    const actor = await picked(shape({ x }));
+    // A simulated clock: the timer fires only when the test moves the clock, after it reads `busy`.
+    const clock = new SimulatedClock();
+    const actor = await picked(shape({ x }), clock);
     assert.equal(reading(actor), "busy", JSON.stringify(Object.keys(x)));
-    await sleep(30);
+    clock.increment(10);
+    await drained();
     assert.equal(reading(actor), "rest");
     actor.stop();
   }

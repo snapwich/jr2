@@ -8,8 +8,9 @@
 // wrapper's own states because an xstate stop is synchronous — multi-step async cleanup must be
 // states the machine transitions through itself, which forces the thing that provisions to also
 // observe the body's completion (the ADR's load-bearing argument). There is no retain policy: a
-// body that parks in a non-final state keeps its Sandbox alive by construction; the operator's
-// idle-timeout GC is the backstop for the paths no machine can cover (kill -9, body error).
+// body that parks in a non-final state keeps its Sandbox alive by construction; agent-sandbox's
+// delete at the shutdown time that the last Lease set is the backstop for the paths no machine can
+// cover (kill -9, body error).
 //
 // The SandboxPort is HOST infrastructure reached via the run binding (like the registration
 // table): one cluster per orchestrator instance, so the port rides `RunHostOptions.sandbox`,
@@ -75,6 +76,7 @@ import {
 } from "./parts.ts";
 import { actorPath, runBindingOf, type AnyActorSystem } from "./registration.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
+import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
 import { parseEgressList, type EgressEntry } from "./egress.ts";
 import {
   attachInputSchema,
@@ -85,7 +87,8 @@ import {
   type HostInjectedInput,
 } from "./vocabulary.ts";
 
-/** Lease cadence when the backend names none. Well inside the 30m default idle timeout, so a
+/** Lease cadence when the backend names none. Well inside the 30m that each renewal moves the
+ * shutdown time on (ADR-0001), so a
  * few missed renewals in a row are survivable. It bounds only how long an orphan waits to be
  * reaped: loss is the watch's news, within seconds (ADR-0021, ADR-0063). */
 export const DEFAULT_LEASE_INTERVAL_MS = 5 * 60_000;
@@ -97,8 +100,8 @@ const LEASE_JITTER = 0.2;
 /**
  * When the lease renews next (ADR-0021), for a draw `random` in [0, 1]: every renewal at the
  * interval ±20%, and the FIRST within a fifth of it — spread, like the rest, but soon, because a
- * restore may follow an Orchestrator that was away for a while and the idle timeout has been
- * running since its last stamp. Exported for the tests; the lease draws `Math.random()`.
+ * restore may follow an Orchestrator that was away for a while and the shutdown time has been
+ * coming nearer since its last renewal. Exported for the tests; the lease draws `Math.random()`.
  */
 export function leaseDelay(interval: number, which: "first" | "next", random: number): number {
   if (which === "first") return interval * LEASE_JITTER * random;
@@ -271,15 +274,15 @@ type WithoutEmptyIndex<T> = string extends keyof T
   : T;
 
 /**
- * What the watch says about a workspace (ADR-0021, ADR-0063): gone, or present — and, once the
- * operator has judged its one pod gone or terminal, `lost` with the operator's reason and the pod's
- * own words. A Sandbox has one pod for its life, so a Lost Sandbox never comes back; the operator
- * judges identity because it knows which pod it created, and nothing here compares pod UIDs.
+ * What the watch says about a workspace (ADR-0021, ADR-0063): gone, or present — and, once its one
+ * pod is gone or terminal, `lost` with the reason and the pod's own words. A Sandbox has one pod for
+ * its life, so a Lost Sandbox never comes back; the watch judges identity by the pod UID that it
+ * recorded on the CR before the attach.
  */
 export type Continuity = { present: false } | { present: true; lost?: SandboxLoss };
 
 /** Why a Sandbox is Lost (ADR-0021): the pod's own reason (`Evicted`, `NodeShutdown`, ...) or the
- * operator's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`), and its message. */
+ * watch's (`PodDeleted`, `NodeLost`, `PodFailed`, `PodSucceeded`), and its message. */
 export type SandboxLoss = { reason: string; message: string };
 
 /**
@@ -289,8 +292,8 @@ export type SandboxLoss = { reason: string; message: string };
  */
 export type PlacingWait = { on: "node" | "quota"; message: string };
 
-/** The Harness container's restarts on the Sandbox's one pod, and how it last ended — as the
- * operator publishes them (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
+/** The Harness container's restarts on the Sandbox's one pod, and how it last ended — off the pod
+ * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
 export type HarnessRestarts = {
   restartCount: number;
   lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string };
@@ -321,6 +324,12 @@ export type PlaceRequest = {
   effector?: string;
   /** How far up the Harness reads an Agent's context files (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
+  /** The Workspace's Docker access (ADR-0085), only when it has one: the pod gets the container
+   * `dockerd`, whose daemon runs rootless or as root in the guest. Absent → `"none"`: no Docker
+   * daemon. */
+  docker?: "rootless" | "rootful";
+  /** The Docker daemon's split of the Size (ADR-0085), as stated. Absent → no limit of its own. */
+  dockerResources?: Size;
   /** The hash of the Assembly the run holds (ADR-0069). When it is not the current one, an image
    * the map lacks fails naming it. Absent for a run no Assembly started. */
   assembly?: string;
@@ -339,8 +348,7 @@ export type ProvisionedRepo = { slot: string; url: string; ref?: string; perRun:
 export interface SandboxPort {
   /**
    * Write the Sandbox (its token Secret, then the CR, labeled with its run, its Workflow and its
-   * path for `jr2 workspace ls`) and wait, with NO deadline, until the operator says its pod is
-   * scheduled (ADR-0064). `image`/`user` are the wrapper's static image options
+   * path for `jr2 workspace ls`) and wait, with NO deadline, until its pod is scheduled (ADR-0064). `image`/`user` are the wrapper's static image options
    * (ADR-0037/0005/0049) — a `file:` context or a registry ref,
    * the port resolves both, and a context the last converge did not build fails here rather than
    * converge-time. `repos` are the wrapper's slots, resolved, in declaration order (ADR-0051): the
@@ -376,11 +384,11 @@ export interface SandboxPort {
     stale?: Record<string, string>;
   }>;
   /**
-   * Renew this workspace's keepalive lease — a WRITE, and only that (ADR-0021, ADR-0063). Nothing
-   * in the cluster represents a run (ADR-0001), so the lease is the Orchestrator's assertion
-   * that lets the operator reap an orphan and no one else. It learns nothing: Continuity is the
-   * watch's. Idempotent, called on a jittered timer; a failure rejects and the caller shrugs —
-   * the next renewal is minutes away and the idle timeout is thirty.
+   * Renew this workspace's Lease — a WRITE, and only that (ADR-0021, ADR-0063). Nothing in the
+   * cluster represents a run (ADR-0001), so the Lease is the Orchestrator's assertion: it moves
+   * the CR's `shutdownTime`, at which agent-sandbox deletes an orphan. It learns nothing:
+   * Continuity is the watch's. Idempotent, called on a jittered timer; a failure rejects and the
+   * caller shrugs — the next renewal is minutes away and the end it set is thirty.
    */
   renew(name: string): Promise<void>;
   /**
@@ -400,7 +408,7 @@ export interface SandboxPort {
   /**
    * Hear this workspace's Continuity from the watch (ADR-0021, ADR-0063): once the watch has
    * listed, what it holds now, then again on every change the cluster reports — a Sandbox gone, or
-   * one the operator has made Lost. A dropped watch reports NOTHING: unknown is never loss, and the
+   * one whose pod is gone or ended (Lost). A dropped watch reports NOTHING: unknown is never loss, and the
    * listener never hears a fabricated `{present: false}`. Returns the unsubscribe.
    */
   continuity(name: string, listener: (seen: Continuity) => void): () => void;
@@ -415,7 +423,7 @@ export interface SandboxPort {
    * Name a memory kill (ADR-0061): when the Harness container of this Sandbox last ended
    * `OOMKilled` at or after `since`, the kill — its fault reason, starting with the fixed prefix
    * `memory limit`, and the data the next Turn's notice is made of (ADR-0062) — else undefined.
-   * Asked when a Turn faults on a lost conversation; it may wait a moment for the operator's word,
+   * Asked when a Turn faults on a lost conversation; it may wait a moment for the kubelet's word,
    * which can trail the Harness's restart. Asked too before an admission into the Workspace whose
    * watch shows a last end `OOMKilled`, with `since` that end: a kill while no Turn ran (ADR-0062).
    * A backend that cannot see the container answers undefined, and every lost conversation stays
@@ -424,8 +432,8 @@ export interface SandboxPort {
   memoryFault(name: string, since: Date): Promise<MemoryKill | undefined>;
   /** Delete the Sandbox CR. Absent is success. */
   destroy(name: string): Promise<void>;
-  /** How often to renew. Must be well inside the backend's idle-timeout, since a lapsed lease is
-   * what lets the operator reap. */
+  /** How often to renew. Must be well inside the end that a renewal sets, since a lapsed Lease is
+   * what lets agent-sandbox delete the Sandbox. */
   readonly leaseIntervalMs?: number;
 }
 
@@ -703,7 +711,7 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // The widening ADR-0005 foresaw: `{ image, resources }` states the seat's split of the Size
   // (ADR-0060). There is no default, because the seat's whole identity is "what jr2 does not own"
   // and jr2 has nothing to put there. Env and ports are deliberately not forwarded.
-  /** The User Container: a third container in the Sandbox, for a service that must run beside the
+  /** The User Container: a container of its own in the Sandbox, for a service that must run beside the
    * Agent, such as an sshd. Its image, in the same two forms as `image`, or `{ image, resources }`
    * to give it a part of the Size. It runs its own entrypoint, with `/work` mounted. jr2 adds
    * nothing to it. Default: none. Without `resources`, it has no limit of its own and shares the
@@ -798,6 +806,41 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
    * The skills stay `<cwd>/.pi/skills` with either value.
    */
   projectContext?: "worktree" | "workspace";
+  // ADR-0085: a fact of the Machine, like its image, and never of a run. The daemon is a container
+  // of the pod that is privileged in the guest, so only a Sandbox on a kernel of its own has it.
+  /**
+   * Docker access: whether the Sandbox has a Docker daemon that its Agents' programs can use, and
+   * as whom the daemon runs.
+   * - `"none"` (default): no Docker daemon.
+   * - `"rootless"`: a rootless Docker daemon in a container of the Sandbox. Use this value when
+   *   your Agents need Docker. Code that runs in a container of the daemon cannot read what the
+   *   Harness holds, so it cannot act as an Agent.
+   * - `"rootful"`: the daemon runs as root in the Sandbox's kernel. Only this name gives it. A
+   *   container that the Agents' programs start can then be root in that kernel, read and change
+   *   each file of the Sandbox's other containers, act as each Agent of the Sandbox, spend each
+   *   Stand-in of the Sandbox at its host, use the secrets and the push and signing keys that its
+   *   Sandbox Effector holds, and reach a person's session in its User Container. `jr2 up` warns at
+   *   each converge. `docker run --memory` holds.
+   * - `{ access, resources }`: one of the two values above, and the daemon's part of the Size
+   *   (see {@link DockerDaemon}).
+   *
+   * The Agents' programs reach the daemon at `DOCKER_HOST=tcp://127.0.0.1:2375`, which is in their
+   * env. The Sandbox Image brings the `docker` CLI: jr2 adds none, and the Sandbox does not start
+   * without it. The daemon mounts `/work` and each `/repos/<key>` at the same paths, so
+   * `-v /work/...:/...` names the same files. A file that a container of the daemon writes under a
+   * Repo Slot's folder on `/work` belongs to the work group and is group-writable, so the Agent can
+   * change it; elsewhere it has the mode that the container gives it. A container that runs git on
+   * a Worktree also needs `-v /repos:/repos:ro`. An image pull goes through the Egress list: list
+   * each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io` and
+   * `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
+   *
+   * Docker access needs a Sandbox on a kernel of its own: in the node's-kernel case, `jr2 up`
+   * refuses the Machine. Without a part of the Size, the daemon's containers use the Size of the
+   * Sandbox, and with `"rootless"`, `docker run --memory` does not limit them. The Instance that
+   * registers the Machine can lower the value, or raise `"none"` to `"rootless"`, with
+   * `customize(machine, { docker })`; it can never set `"rootful"`.
+   */
+  docker?: "none" | "rootless" | "rootful" | DockerDaemon;
 };
 
 // How a Workspace with a declared door is configured (ADR-0012, ADR-0033) — the wrapper's own
@@ -893,7 +936,7 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * same Failure goes up to the parent. With no parent to catch it, the run ends `failed`. When the
  * body has a defect (an error that is not a Failure), the defect goes up to the parent. When no
  * Machine catches it, the run faults: it ends `error`, and the Sandbox stays for you to inspect,
- * until jr2's operator removes it after an idle timeout. When a Machine above catches it (an
+ * until agent-sandbox deletes it at the end that its last Lease set. When a Machine above catches it (an
  * `onError`), jr2 deletes the Sandbox after that step, as for a Workspace that its parent stops. Only
  * an invoke again in the step that catches it takes over the old Sandbox.
  *
@@ -931,6 +974,9 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *   `jr2 up` checks the list again against the Instance's `fence`.
  * - a `projectContext` that is not `"worktree"` or `"workspace"`: ``workspace(): `projectContext` is
  *   "worktree" or "workspace" (got <value>) (ADR-0062).``
+ * - a `docker` that is not `"none"`, `"rootless"`, `"rootful"` or a {@link DockerDaemon}:
+ *   ``workspace(): `docker` is "none", "rootless", "rootful" or { access, resources? } (got <value>)
+ *   — …`` (ADR-0085), and the refusals of {@link DockerDaemon}
  * - a bad `effector`: ``workspace(): `effector` is { image } — a `file:` URL to a docker context
  *   or a registry ref (got <value>) — effector: { image: import.meta.resolve("./effector") }
  *   (ADR-0068).``
@@ -949,7 +995,7 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * input; does `jr2 run --input` carry every field this workflow's workspace() slot reads?``
  *
  * @param body - The Machine to run in the Sandbox. Its input is `Workspaced<RunInput, Slots>`.
- * @param options - What the Sandbox is made of (`image`, `user`, `resources`, `effector`), the
+ * @param options - What the Sandbox is made of (`image`, `user`, `resources`, `effector`, `docker`), the
  *   Repo Slots it clones (`repos`), the Held secrets it can use (`secrets`), the pod's `fsGroup`
  *   (`workGroup`), and the run input (`input`).
  * @returns A Machine whose input is the run input and whose output is the body's output.
@@ -1140,7 +1186,7 @@ export function workspace(
   // declared door checks the body against. A Failure of the body is caught: the wrapper destroys
   // the Sandbox and fails again with the same payload (ADR-0073). Every other body error (a defect)
   // is not caught here: it goes up. Uncaught above too, it faults the run (RunStatus.fault) and leaves
-  // the Sandbox to the operator's idle-timeout GC, so the trail stays as evidence. Caught above, the
+  // the Sandbox until the end that its last Lease set, so the trail stays as evidence. Caught above, the
   // host deletes the Sandbox after the step (ADR-0012).
   //
   // A body that still declares its own run input is a dead declaration under the door design: the
@@ -1235,6 +1281,8 @@ export function workspace(
       `workspace(): \`projectContext\` is "worktree" or "workspace" (got ${JSON.stringify(projectContext)}) (ADR-0062).`,
     );
   }
+  const docker = options.docker;
+  if (docker !== undefined) assertDockerAccess("workspace()", docker);
   if (repos === open || Object.keys(repos).length > 0) refuseUnnamedWorktrees(body);
   const wrapper = buildWorkspaceMachine(body);
   // The wrapper is TRANSPARENT to its body (ADR-0049): `customize(machine, { agents })` on a
@@ -1256,6 +1304,7 @@ export function workspace(
     ...(egress !== undefined ? { egress: [...egress] } : {}),
     ...(effector !== undefined ? { effector: { image: effector.image } } : {}),
     ...(projectContext !== undefined ? { projectContext } : {}),
+    ...(docker !== undefined ? { docker } : {}),
   });
   // The body's vocabulary stays the BODY's (ADR-0011, ADR-0049): the wrapper declares no events
   // of its own and merges none, because the actors that use the body's names resolve against the
@@ -1446,6 +1495,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
       ? parsedNestedDoor(door, input.runInput, ["instanceId"], "workspace input invalid, before any pod")
       : input.runInput;
     const user = userSeatOf(parts.user);
+    const docker = dockerSeatOf(parts.docker);
     const path = actorSlotPath(self._parent);
     // Read before the port: a Workspace no walk can see placed nothing, and is refused with the slot form.
     const route = actorRoute(self._parent);
@@ -1498,6 +1548,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         ...(user.resources !== undefined ? { userResources: user.resources } : {}),
         ...(parts.effector !== undefined ? { effector: parts.effector.image } : {}),
         ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
+        // Re-read like the images (ADR-0049): a `customize()` that changed it reaches this provision.
+        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(binding.assembly !== undefined ? { assembly: binding.assembly } : {}),
       },
       { onWait, signal },
@@ -1512,7 +1565,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         void placed
           .catch(() => {})
           .then(() => (binding.heldSandboxes?.().has(name) ? undefined : port.destroy(name)))
-          .catch(() => {}); // a delete that fails leaves the CR to the idle GC, as ever
+          .catch(() => {}); // a delete that fails leaves the CR to agent-sandbox at its shutdown time
       },
       { once: true },
     );
@@ -1618,7 +1671,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   /**
    * The lease (ADR-0021). One actor owns both halves of the exchange with the cluster for one
    * workspace: it ASSERTS liveness with a write (nothing in the cluster represents a run, so the
-   * Orchestrator must keep saying "still mine" or the operator's idle GC reaps — ADR-0001), and it
+   * Orchestrator must keep saying "still mine" or agent-sandbox deletes the Sandbox at its shutdown time — ADR-0001), and it
    * LISTENS to the watch for whether what the body attached to is still there (ADR-0063).
    *
    * Being an INVOKED actor is the whole design. It is invoked beside the work of every state from
@@ -1628,7 +1681,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
    * a restart reconciles for free: the watch's first list is the first thing it hears), and it
    * stops on every exit — body final, run stopped, run faulted. That last one is why there is no
    * `release()`: a faulted run stops its actors, the lease stops with them, and the abandoned pod
-   * ages out of the idle timeout on its own.
+   * ends at its shutdown time on its own.
    *
    * Continuity is JUDGED only in `running`, once there is an attached pod: before that, a Sandbox
    * that is Lost or gone fails the placing, the provisioning or the attach, by name, on its own. The two halves
@@ -1646,9 +1699,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           if (stopped || lost) return;
           // Two ways to lose a workspace, one event. Gone: reaped, deleted, namespace cleared. Lost:
           // the CR survived but its one pod did not — evicted, its node lost or shut down — so
-          // every name still resolves over an empty `work` volume, and the operator never gives it
-          // a second pod. Re-provisioning either silently would resume into an inconsistent world
-          // — the body decides (ADR-0012).
+          // every name still resolves over an empty `work` volume, and the admission policy
+          // jr2-sandbox-created-once refuses it a second pod (ADR-0021). Re-provisioning either
+          // silently would resume into an inconsistent world — the body decides (ADR-0012).
           const loss: SandboxLoss | undefined = !seen.present ? GONE : seen.lost;
           if (loss !== undefined) {
             lost = true; // once: the body has been told, and the workspace does not come back
@@ -1679,7 +1732,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           return;
         }
         // A failed renewal is unknown, never lost: the next one is an interval away, well inside
-        // the idle timeout, and loss is the watch's to report. Before the CR's write lands it is a
+        // the shutdown time, and loss is the watch's to report. Before the CR's write lands it is a
         // 404, and the same shrug.
         port.renew(name).catch(() => {});
         schedule(leaseDelay(interval, "next", Math.random()));
@@ -1879,7 +1932,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
           src: "destroy",
           input: ({ context }) => wsKeyOf(context as unknown as WsContext),
           onDone: "done",
-          // A failed delete is the operator GC's problem (ADR-0012 backstop), not the run's.
+          // A failed delete ends at the Sandbox's shutdown time (ADR-0012 backstop), not the run's problem.
           onError: "done",
         },
       },
@@ -1894,7 +1947,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
               src: "destroy",
               input: ({ context }) => wsKeyOf(context as unknown as WsContext),
               onDone: "raising",
-              // A failed delete is the operator GC's problem, and the run host's (ADR-0012 backstop).
+              // A failed delete ends at the Sandbox's shutdown time, and is the run host's (ADR-0012 backstop).
               onError: "raising",
             },
           },
@@ -1910,9 +1963,9 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
   });
 }
 
-/** A Sandbox the watch says is gone — reaped by the idle GC, deleted by hand, its namespace
+/** A Sandbox the watch says is gone — deleted by agent-sandbox at its shutdown time, deleted by hand, its namespace
  * cleared — as the loss `workspace.lost` carries. */
 const GONE: SandboxLoss = {
   reason: "Deleted",
-  message: "the Sandbox is gone: deleted, or reaped by the operator's idle GC (ADR-0001)",
+  message: "the Sandbox is gone: deleted, or past the end that its last Lease set (ADR-0001)",
 };

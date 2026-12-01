@@ -462,8 +462,11 @@ export async function mkStore(): Promise<SnapshotStore> {
 }
 
 export const tick = () => new Promise((r) => setTimeout(r, 10));
-export async function waitFor(pred: () => boolean): Promise<void> {
-  for (let i = 0; i < 100; i++) {
+/** Wait until `pred` holds, polling each 5 ms, for at most `ms` (default 500). A wait on a process
+ * that the test starts gives a bound that a slow host cannot reach: the bound only ends a test whose
+ * predicate never holds. */
+export async function waitFor(pred: () => boolean, ms = 500): Promise<void> {
+  for (let i = 0; i < Math.ceil(ms / 5); i++) {
     if (pred()) return;
     await new Promise((r) => setTimeout(r, 5));
   }

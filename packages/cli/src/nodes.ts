@@ -51,6 +51,17 @@ export function buildNodes(nodes: readonly NodeObject[], placement: SandboxPlace
   );
 }
 
+/** The label that kata-deploy puts on each node where it installed Kata, and that jr2's RuntimeClass selects. */
+export const KATA_NODE_LABEL = "katacontainers.io/kata-runtime";
+
+/**
+ * The Sandbox placement of the Kata case (ADR-0085): the Instance's own predicate, and the node label of jr2's Kata, so
+ * that a pod that is not on jr2's RuntimeClass lands on the nodes that the RuntimeClass selects.
+ */
+export function withKataNodes(placement: SandboxPlacement | undefined): SandboxPlacement {
+  return { ...placement, nodeSelector: { ...placement?.nodeSelector, [KATA_NODE_LABEL]: "true" } };
+}
+
 /** Why `node` is not a Sandbox node under `placement`, or undefined when it is. */
 export function excludedBecause(node: NodeObject, placement: SandboxPlacement | undefined): string | undefined {
   if (node.spec?.unschedulable === true) return "cordoned (spec.unschedulable)";
@@ -81,11 +92,17 @@ export function tolerates(t: Toleration, taint: Taint): boolean {
 
 /**
  * Whether any of `nodes` could hold `size` (ADR-0060): its allocatable memory and cpu both at least
- * the whole Size — what the scheduler compares a Guaranteed pod against on an empty node. `undefined`
+ * the whole Size and the pod's overhead — what the scheduler compares a Guaranteed pod against on an
+ * empty node. The overhead is the `overhead.podFixed` of jr2's RuntimeClass in the Kata case, the VM's
+ * cost on top of the Size (ADR-0085, ADR-0064), and none in the node's-kernel case. `undefined`
  * when no node reports allocatable, which is an unknown, never a no. A WARNING at `jr2 up`, never a
  * refusal: the node set moves (ADR-0052), and a pool may scale up a bigger node tomorrow.
  */
-export function anyNodeHolds(nodes: readonly NodeObject[], size: ResolvedSize): boolean | undefined {
+export function anyNodeHolds(
+  nodes: readonly NodeObject[],
+  size: ResolvedSize,
+  overhead: { memoryBytes: number; cpuMillis: number } = { memoryBytes: 0, cpuMillis: 0 },
+): boolean | undefined {
   let known = false;
   for (const node of nodes) {
     const alloc = node.status?.allocatable;
@@ -99,7 +116,7 @@ export function anyNodeHolds(nodes: readonly NodeObject[], size: ResolvedSize): 
       continue;
     }
     known = true;
-    if (memory >= size.memory.bytes && cpu >= size.cpu.millis) return true;
+    if (memory >= size.memory.bytes + overhead.memoryBytes && cpu >= size.cpu.millis + overhead.cpuMillis) return true;
   }
   return known ? false : undefined;
 }

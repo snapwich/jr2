@@ -21,6 +21,7 @@ Use this table to choose:
 | An image that you build and push yourself      | Write its registry ref in the `image` option.                                                                                             |
 | A service that runs beside the Agent           | Name its image in the `user` option. It runs in the [User Container](../reference/glossary.md#user-container).                            |
 | A tool that the model calls by name            | Put an MCP server in the image, and declare it in `jr2.config.ts`. See [Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md). |
+| Docker, to build images and run containers     | Put the `docker` CLI in the image, and set the `docker` option. See [Give a Workspace Docker access](give-a-workspace-docker-access.md).  |
 
 `jr2 up` builds the image on your computer, so the build gets its packages as each docker build does. In the Sandbox, a
 program that an Agent downloads while it works, such as a package that `npm install` gets, comes through the
@@ -179,8 +180,8 @@ When you build and push the image yourself, write its ref in place of the `file:
 
 ## Run a service beside the Agent
 
-The User Container is a third container in the Sandbox pod. Use it for a process that must run without an Agent, such as
-an sshd for a person. This image gives a person a shell beside the Agent:
+The User Container is a container of its own in the Sandbox pod. Use it for a process that must run without an Agent,
+such as an sshd for a person. This image gives a person a shell beside the Agent:
 
 <<< @/examples/guides/add-tools-to-the-sandbox/workflows/shell/Dockerfile{dockerfile}
 
@@ -202,7 +203,8 @@ The User Container is not a second Sandbox Image:
 - It has no floor: an Alpine base is correct here. It runs as the `USER` of its image, and root is permitted.
 - Its user can be different from the user that owns the Worktrees, for example root. Thus an image that runs git needs
   `git config --system --add safe.directory '*'`, as the example has.
-- The pod has one network. The User Container cannot listen on the ports of jr2's containers: `8080` and `8082`.
+- The pod has one network. The User Container cannot listen on the ports of jr2's containers: `8080` and `8082`, and
+  `2375` with [Docker access](../reference/glossary.md#docker-access).
 - Its traffic goes through the Custodian, as all traffic of the Sandbox does. It reaches only the names that the Egress
   list permits.
 - To give it a part of the [Size](../reference/glossary.md#size), write `user: { image, resources }`. See
@@ -218,11 +220,15 @@ container, the [Sandbox Effector](../reference/glossary.md#sandbox-effector). By
 
 No Service of the cluster goes to the User Container. To reach a port in the Sandbox pod, run
 [`jr2 workspace forward`](../reference/cli.md#workspace-forward). It forwards a port on your computer to the port in the
-pod, through the API server of the cluster, until you push Ctrl-C:
+pod, through the API server of the cluster, until you push Ctrl-C. It carries each connection through one `kubectl exec`
+into the `harness` container, where a relay of jr2 connects to the port. Thus it works the same when the Sandbox runs on
+a kernel of its own:
 
 ```sh
 jr2 workspace forward <workspace> 3000
 ```
+
+<!-- output: not run -->
 
 ```text
 → context <context> / namespace <namespace>
@@ -247,8 +253,10 @@ ssh <sandbox>.jr2
 ```
 
 With `-n`, `jr2 workspace forward` needs no Instance folder, so `ssh` can run it from each folder. The sshd and its keys
-are yours: jr2 gives the User Container no key. With `ssh -A`, your `ssh-agent` goes only to the User Container, and the
-Agent runs nothing there.
+are yours: jr2 gives the User Container no key. With `ssh -A`, your `ssh-agent` goes only to the User Container. The
+Agent runs nothing there, except in a Sandbox with rootful Docker access: there, Workspace code can reach the files and
+processes of the User Container, and thus use your `ssh-agent`. See
+[Rootful Docker](give-a-workspace-docker-access.md#rootful-docker).
 
 ## Rules
 

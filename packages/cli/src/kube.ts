@@ -156,6 +156,8 @@ export type KubeAdmin = {
     apiPath: string;
     uid: string;
     resourceVersion: string;
+    /** The API's `propagationPolicy`; unset, the kind's default (a batch/v1 Job's keeps its pods). */
+    propagationPolicy?: "Background" | "Foreground";
     context?: string;
   }): Promise<"deleted" | "changed">;
   /** `kubectl label --overwrite`. */
@@ -200,6 +202,15 @@ export type KubeAdmin = {
   /** `kubectl create --dry-run=server -o json -f -`: the object as admission would store it,
    * stored nowhere. THROWS on a refusal, with kubectl's reason. */
   dryRunCreate(opts: { manifest: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
+  /** `kubectl patch pod --subresource=status --type=merge --dry-run=server --as=<as>`: a write through pods/status as
+   * another user, stored nowhere (ADR-0051's proof of jr2-repo-gate). THROWS on a refusal, with kubectl's reason. */
+  dryRunPatchStatus(opts: {
+    namespace: string;
+    name: string;
+    patch: string;
+    as: string;
+    context?: string;
+  }): Promise<void>;
   /** Wait until one pod has run to its end, and read its logs — the provider preflight's seam
    * (ADR-0019, ADR-0084). Its pod is on the Fence, which `kubectl run` cannot make, so `jr2 up`
    * applies it and waits here. Two bounds: `startSeconds` until the check container runs (the image
@@ -263,6 +274,22 @@ export function podPending(pod: CheckPodObject | undefined): string | undefined 
   }
   // A pod that runs, with no container waiting, is not waiting to start: its check is on its way.
   return pod?.status?.phase === "Running" ? undefined : pod?.status?.phase;
+}
+
+/** A pod whose sandbox the container runtime did not make: the kubelet says why in a FailedCreatePodSandBox event
+ * alone, keeps the pod waiting, and makes the sandbox again. One failure can be a guest of jr2's Kata that did not start
+ * in time while the node was busy, or a race in the runtime, and the next try starts it (ADR-0085); a cause that holds
+ * (a Multus that does not run, a node setting that Kata needs) fails each try. So it counts from the second failure: the
+ * counts of the pod's FailedCreatePodSandBox events add to two or more. The result has the number of tries and the
+ * last event's message. */
+export function failedSandbox(
+  events: ReadonlyArray<{ reason?: string; message?: string; count?: number; lastTimestamp?: string }>,
+): { tries: number; message: string } | undefined {
+  const failed = events.filter((e) => e.reason === "FailedCreatePodSandBox");
+  const tries = failed.reduce((n, e) => n + (e.count ?? 1), 0);
+  if (tries < 2) return undefined;
+  const last = failed.reduce((a, b) => ((b.lastTimestamp ?? "") >= (a.lastTimestamp ?? "") ? b : a));
+  return { tries, message: (last.message ?? "").trim() };
 }
 
 /** A volume a pod cannot mount because a Secret, a ConfigMap or a key it names is missing: the
@@ -577,8 +604,13 @@ export const kubectlAdmin: KubeAdmin = {
     }
   },
 
-  async deleteIf({ apiPath, uid, resourceVersion, context }) {
-    const body = { kind: "DeleteOptions", apiVersion: "v1", preconditions: { uid, resourceVersion } };
+  async deleteIf({ apiPath, uid, resourceVersion, propagationPolicy, context }) {
+    const body = {
+      kind: "DeleteOptions",
+      apiVersion: "v1",
+      preconditions: { uid, resourceVersion },
+      ...(propagationPolicy ? { propagationPolicy } : {}),
+    };
     try {
       await execStdin(["kubectl", ...ctxArgs(context), "delete", "--raw", apiPath, "-f", "-"], JSON.stringify(body));
       return "deleted";
@@ -650,6 +682,28 @@ export const kubectlAdmin: KubeAdmin = {
       manifest,
     );
     return JSON.parse(out) as { spec?: { resources?: unknown } };
+  },
+
+  async dryRunPatchStatus({ namespace, name, patch, as, context }) {
+    try {
+      await exec("kubectl", [
+        ...ctxArgs(context),
+        "patch",
+        "pod",
+        name,
+        "-n",
+        namespace,
+        "--subresource=status",
+        "--type=merge",
+        "-p",
+        patch,
+        "--dry-run=server",
+        `--as=${as}`,
+      ]);
+    } catch (e) {
+      const err = e as { stderr?: string; message?: string };
+      throw new Error((err.stderr ?? err.message ?? String(e)).trim());
+    }
   },
 
   async awaitPodEnd({ namespace, name, container, startSeconds, runSeconds, context, onPending, onLog }) {

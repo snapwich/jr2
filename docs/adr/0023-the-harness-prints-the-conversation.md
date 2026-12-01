@@ -17,9 +17,9 @@ both user and assistant messages, plus text, thinking, and tool-call content
 replayable from any offset. The gap was a read decision, not a missing capability, and the fix is not new plumbing.
 
 **A conversation that lives only in its pod is gone when a person needs it.** A run that failed overnight is read the
-next day. By then its Sandbox is torn down (ADR-0012) or reaped (ADR-0021), and the log plane, if the cluster has one,
-is not jr2's and is not always there. So the print stays for the cluster's log plane, and the Orchestrator also keeps
-each conversation for as long as it keeps its run.
+next day. By then its Sandbox is torn down (ADR-0012) or deleted at its shutdown time (ADR-0021), and the log plane, if
+the cluster has one, is not jr2's and is not always there. So the print stays for the cluster's log plane, and the
+Orchestrator also keeps each conversation for as long as it keeps its run.
 
 ## Decision
 
@@ -205,8 +205,8 @@ each conversation for as long as it keeps its run.
   stream only while it waits on a Submission, so a restart of the Orchestrator loses what the stream sent in the gap,
   and the Orchestrator would have to render pi's events, which is the Harness's craft. The Harness makes the print, so
   it makes the entries, with the same cut.
-- **Read the conversation from the pod logs.** Rejected: the Orchestrator has no RBAC on Pods and must not get it for
-  this, and the kubelet rotates a log at 10Mi, so a long Turn loses its start before anyone reads it.
+- **Read the conversation from the pod logs.** Rejected: the Orchestrator has no right to `pods/log` and must not get it
+  for this, and the kubelet rotates a log at 10Mi, so a long Turn loses its start before anyone reads it.
 - **Copy the conversation at the end of the run.** Rejected: a pod that dies (an eviction, a lost node, a memory kill)
   takes the copy with it, and that is the run a person wants to read. The entries go to the Orchestrator during the
   Turn.

@@ -1,12 +1,13 @@
-// The canonical SandboxPort (ADR-0012 / GAP(3)): drives the operator's Sandbox CRD through the
-// Orchestrator's own Kubernetes client (kube-client.ts, ADR-0063) — plain REST on built-in
-// `fetch`, no dependency — and reads it back through the one watch (sandbox-watch.ts). Every wait
-// that polled is now a watch event: the placing's node (ADR-0064), the provision's Ready,
-// Continuity and the Harness's restarts (ADR-0021). The Orchestrator never reads a Pod: the
-// operator owns it (ADR-0001) and publishes what this port needs on the Sandbox's status — the
-// scheduler's word or a quota's refusal, `Lost` with the pod's reason, the Harness container's
-// restarts and last end. The client and the watch are injectable, so the mapping is unit-testable against a
-// fake API server; the kind e2e tier exercises the real thing.
+// The canonical SandboxPort (ADR-0012 / GAP(3)): writes agent-sandbox's Sandbox CR (ADR-0001), with
+// the whole pod composed here in its template, through the Orchestrator's own Kubernetes client
+// (kube-client.ts, ADR-0063) — plain REST on built-in `fetch`, no dependency — and reads the CR, its
+// pod and the Repos back through the one watch (sandbox-watch.ts), which judges each Sandbox. Every
+// wait that polled is now a watch event: the placing's node (ADR-0064), the provision's Ready,
+// Continuity and the Harness's restarts (ADR-0021). agent-sandbox makes the pod and ends the CR at
+// its shutdown time; the scheduler's word or a quota's refusal, `Lost` with the pod's reason, and
+// each container's restarts and last end come off the CR and the pod. The client and the watch are
+// injectable, so the mapping is unit-testable against a fake API server; the kind e2e tier
+// exercises the real thing.
 //
 // Reachability: the orchestrator always runs in-cluster (ADR-0019). It dials the slot's address
 // that the CR names, through the Custodian pod on the pod's node (ADR-0084) — stable across
@@ -18,8 +19,8 @@
 // ignores absent.
 //
 // WHICH REPOS a Sandbox attaches arrive resolved from the `workspace()`'s Repo Slots (ADR-0051):
-// the CR names each by its cache key, the operator mounts the node's cache read-only at
-// `/repos/<key>` and gates Ready on it, and the Harness's attach clones off that mount. The one judgement
+// the pod mounts each by its cache key, the node's cache read-only at `/repos/<key>`, and its Repo
+// readiness gate holds Ready on it, and the Harness's attach clones off that mount. The one judgement
 // made here is the FENCE: a per-run url must match a `git.credentials` entry, or it is refused
 // before anything is applied.
 //
@@ -35,7 +36,7 @@
 // mounts the image's own layers, so every Sandbox on a node reads one set of runtime pages. The
 // image's own `USER` and `HOME` are respected (the human who execs in lands in the environment its
 // author built); only its `ENTRYPOINT`/`CMD` do not run, because a container has one command and the
-// Harness must own it — its death must be the container's death, which is what the operator's
+// Harness must own it — its death must be the container's death, which is what the pod's
 // Ready probe and restart semantics at `:8080` mean. A process the image WANTS running is not
 // lost: it has its own seat, the User Container (ADR-0005), composed here when the wrapper's static
 // `user` option names an image (ADR-0049).
@@ -44,12 +45,11 @@
 // containers:
 //
 //   volume        runtime     the kit's Harness image, as an `image` volume → /opt/jr2
-//   volume        conversations  an emptyDir → /run/jr2/conversations, the Harness container's alone
-//                             (ADR-0031: a Harness restart inside the pod keeps its conversations)
-//   volume        shell       an emptyDir → /run/jr2/shell, the Harness container's alone: the
-//                             socket of a person's shell (`jr2 workspace shell`, ADR-0076)
-//   volume        output      an emptyDir → /run/jr2/output, the Harness container's alone: the
-//                             whole output of a long `bash` call, which the domain reads (ADR-0076)
+//   volume        harness     an emptyDir → /run/jr2/harness, the Harness container's alone, with a
+//                             folder that the Harness makes for each of: its conversations
+//                             (ADR-0031: a Harness restart inside the pod keeps them), the socket of
+//                             a person's shell (`jr2 workspace shell`, ADR-0076), and the whole
+//                             output of a long `bash` call, which the domain reads (ADR-0076)
 //   initContainer preflight   the USER'S image + that volume → ADR-0037's probe, the thing that
 //                             proves a registry ref, whose first appearance is this provision
 //   container     harness     the Sandbox Image, command overridden, /work + /opt/jr2 mounted
@@ -74,7 +74,7 @@
 //   objects   the slot Secret, the Stand-in Secret and the trust ConfigMap, with a new CA for the
 //             Sandbox whose key goes with the call, written once for the Sandbox's life
 //   live      each ready Custodian pod makes the slot's rules live (custodian-client.ts)
-//   Ready     the operator's word
+//   Ready     the pod's Ready, for the pod whose UID jr2 recorded, on the Fence (sandbox-watch.ts)
 //   attach    `http://<slot address>:8080`, through the Custodian pod on the pod's node (`fenceRouted`)
 //
 // The Sandbox Effector is reached the same way, at `<slot address>:8082`, the address its requests
@@ -93,7 +93,14 @@ import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDet
 import { fenceRouted, fenceSlotAddress, LIVE_WAIT_MS, type CustodianClient } from "./custodian-client.ts";
 import { httpHostOf, type FenceRanges } from "./egress.ts";
 import { slotAllocator, slotOfAttachment, type SlotAllocator } from "./fence-slots.ts";
-import { fenceComposition, sandboxFenceObjects, withPushTokens, type PushToken } from "./sandbox-fence.ts";
+import {
+  fenceComposition,
+  fencePodNetwork,
+  harnessHealthcheck,
+  sandboxFenceObjects,
+  withPushTokens,
+  type PushToken,
+} from "./sandbox-fence.ts";
 import { readHeldManifest, workspaceHeldPod, type HeldManifest } from "./held-secrets.ts";
 import { markHarnessEnv } from "./harness-env.ts";
 import {
@@ -106,13 +113,10 @@ import {
 import { GIT_PUSH_MANIFEST_KEY, placedPushRefusal, readGitPushManifest } from "./git-push.ts";
 import { readImageRefs, resolveSandboxImage, resolveUserImage, type HeldImageScope, type ImageRefs } from "./images.ts";
 import {
-  CONVERSATIONS_DIR,
   CONVERSATIONS_DIR_ENV,
-  CONVERSATIONS_VOLUME,
-  SHELL_DIR,
-  SHELL_VOLUME,
-  OUTPUT_DIR,
-  OUTPUT_VOLUME,
+  HARNESS_DIR,
+  HARNESS_VOLUME,
+  SANDBOX_CONVERSATIONS_DIR,
   PROJECT_CONTEXT_ENV,
   USER_CONTEXT_DIR,
   USER_CONTEXT_ENV,
@@ -127,18 +131,22 @@ import {
   sandboxStandInSecret,
   sandboxTrustConfigMap,
   ANNOTATION_HOLD,
-  ANNOTATION_KEEPALIVE,
   ANNOTATION_WORKSPACE_PATH,
   baseAnnotation,
   HOLD_HELD,
   HOLD_RELEASED,
+  LABEL_SANDBOX_NAME,
   LABEL_SANDBOX_RUN,
   LABEL_SANDBOX_WORKFLOW,
+  REPO_CACHE_HOSTPATH,
+  REPO_GATE_CONDITION,
+  SANDBOX_POD_MANAGER,
   LABEL_SANDBOX_WORKSPACE,
   workspaceLabel,
 } from "./names.ts";
 import {
   CONFIGMAPS,
+  SANDBOX_API_VERSION,
   SANDBOXES,
   SECRETS,
   isAlreadyExists,
@@ -149,15 +157,29 @@ import {
 } from "./kube-client.ts";
 import { repoIdentity } from "./repo-identity.ts";
 import type { RepoResources } from "./repos.ts";
-import { resolveSize, splitSize, type Size, type SizeSplit } from "./size.ts";
+import { resolveSize, splitSize, type ResourceRequirements, type Size, type SizeSplit } from "./size.ts";
 import {
+  attachmentOf,
+  REASON_QUOTA_EXCEEDED,
   watchSandboxes,
+  type AgentSandbox,
   type Condition,
+  type ContainerFacts,
   type ContainerWaiting,
   type SandboxObject,
   type SandboxWatch,
+  type Termination,
 } from "./sandbox-watch.ts";
 import { effectorKey, harnessToken, harnessTokenDigest } from "./tokens.ts";
+import {
+  DOCKER_DATA_MOUNT,
+  DOCKER_DATA_VOLUME,
+  DOCKER_HOST,
+  DOCKERD_CONTAINER,
+  DOCKERD_UID,
+  DOCKERD_UIDS_TEXT,
+  isDockerdUid,
+} from "./docker.ts";
 import type { AttachError, AttachRequest, AttachResponse } from "./wire.ts";
 import type { Continuity, MemoryKill, PlacingWait, ProvisionedRepo, SandboxLoss, SandboxPort } from "./workspace.ts";
 
@@ -208,10 +230,9 @@ const WORK_ROOT = "/work";
 const DEFAULT_WORK_GROUP = 2000;
 
 /**
- * The isolation baseline for a jr2-owned seat, spelled out HERE for the init container because the
- * operator's hardened default covers the primary container and the sidecars only (ADR-0001/0005) —
- * init steps pass through verbatim, which is what keeps the operator agent-agnostic. Deliberately
- * not applied to the `user` container: that seat's identity is "what jr2 does not own".
+ * The isolation baseline for a jr2-owned seat (ADR-0001/0005): the Harness container, the init
+ * step, and each container beside them that states nothing about itself. Deliberately not applied
+ * to the `user` container: that seat's identity is "what jr2 does not own".
  */
 const HARDENED = {
   runAsNonRoot: true,
@@ -223,15 +244,14 @@ const HARDENED = {
 /** The Sandbox Effector's port in its pod (ADR-0068's default). */
 export const SANDBOX_EFFECTOR_PORT = 8082;
 
-/** The Harness's port in a Sandbox pod (the operator's default, ADR-0001). */
+/** The Harness's port in a Sandbox pod (ADR-0001). */
 const HARNESS_PORT = 8080;
 
 export { sandboxEffectorSecret } from "./sandbox-effector.ts";
 
 /**
- * The Sandbox Effector's container (ADR-0067, ADR-0068), for the Sandbox CR's `sidecars`: the
- * operator schedules it as it does any sidecar, and projects the CR's `gitCredentials`
- * into it alone, by its name `effector`. The provision adds it for a `workspace()` whose body
+ * The Sandbox Effector's container (ADR-0067, ADR-0068), beside the Harness in the pod template: the
+ * push Secrets go into it alone, by its name `effector`. The provision adds it for a `workspace()` whose body
  * holds an Effect placed there (`push`, a file-body `http`, a credentialed `command`) — which `jr2 up` read
  * off the Machines and declared in the pod's manifest. Its image is the Sandbox Image unless the
  * `workspace()` names `effector: { image }`; its command is jr2's binary on the runtime volume; it
@@ -239,11 +259,11 @@ export { sandboxEffectorSecret } from "./sandbox-effector.ts";
  * the secrets its Effects name and the credentials its pushes spend at `/run/jr2/secrets` (0400),
  * its per-pod key (derived from the Sandbox's name, like the Sandbox token) and `effector.json` at
  * `/run/jr2/effector`, and an emptyDir scratch that is its `$HOME`. The push credentials are not
- * the provision's to mount: the operator projects each entry Secret the CR's `gitCredentials`
- * names into `/run/jr2/secrets/@git/<name>/` (ADR-0051). No `harness.env`, and no env
+ * mounted by its own volumes: each entry Secret is projected into `/run/jr2/secrets/@git/<name>/`
+ * (`projectGitCredentials`, ADR-0051). No `harness.env`, and no env
  * beyond where its mounts are and the downward API's name, address and node — the node is what
- * its Landlock refusal names. It says why it ended in its termination message, which the operator
- * publishes on the Sandbox's status (`status.effector`).
+ * its Landlock refusal names. It says why it ended in its termination message, which the Pod watch
+ * reads (`status.containers.effector`).
  */
 export function sandboxEffectorContainer(opts: {
   image: string;
@@ -280,8 +300,8 @@ export function sandboxEffectorContainer(opts: {
     // signed before the Effector process that verifies it started, which it would refuse, unsigned
     // (ADR-0068). It answers only once it holds its key and listens. The pod is on the Fence, where no
     // probe of the kubelet reaches it (ADR-0084), so the probes are `effector healthcheck` from inside
-    // the container (ADR-0063): every second until it first answers, then every 10 s, as the operator
-    // probes the Harness.
+    // the container (ADR-0063): every second until it first answers, then every 10 s, as the Harness
+    // is probed.
     startupProbe: {
       exec: { command: EFFECTOR_HEALTHCHECK },
       timeoutSeconds: 2,
@@ -386,7 +406,7 @@ const cpuHintEnv = (): HarnessEnvVar[] =>
 
 /**
  * How many times the Harness container may end before the provision stops waiting for it
- * (ADR-0063). The operator publishes its restarts and last end on the Sandbox's status, so a
+ * (ADR-0063). The Pod watch reads its restarts and last end, so a
  * Harness that dies on start — a Sandbox Image that misses ADR-0037's floor in a way the preflight
  * did not catch, a runtime the image cannot run — fails the provision by NAME, with the kubelet's
  * reason and exit code, instead of burning the whole Ready budget. Two, not one: a single restart
@@ -412,9 +432,9 @@ const TERMINAL_WAITING = new Set(["InvalidImageName", "ErrImageNeverPull"]);
 /** The kubelet's reason for a container the kernel killed at its memory limit (ADR-0061). */
 const OOM_KILLED = "OOMKilled";
 
-/** How long a lost conversation waits for the operator's word on a memory kill (ADR-0061). The
+/** How long a lost conversation waits for the kubelet's word on a memory kill (ADR-0061). The
  * Harness can be serving again — and answering 404 — a moment before the kubelet's status for its
- * last run has reached the Sandbox, and this port never reads the Pod to learn it sooner. */
+ * last run has reached the pod. */
 const MEMORY_FAULT_GRACE_MS = 5_000;
 
 /** Clock skew allowed between a node's kubelet stamping `finishedAt` and this process's `since`. */
@@ -474,9 +494,25 @@ const PREFLIGHT_SCRIPT = [
 ].join("\n");
 
 /**
+ * The preflight of a Sandbox with Docker access (ADR-0085, ADR-0037): the floor, and then `docker` on
+ * the image's own PATH. jr2 vendors no Docker client, so the Sandbox Image brings it, and a Sandbox
+ * whose Agents would find no `docker` fails here, with the fix, before any Turn.
+ */
+const DOCKER_PREFLIGHT_SCRIPT = [
+  `${preflightShell()} || { echo "jr2: this Sandbox Image does not meet the floor (ADR-0037): a glibc base no ` +
+    `older than jr2's node (musl is out entirely), git on the system PATH, a writable HOME for the image's ` +
+    `USER, and /opt/jr2 + /work + :8080 unclaimed. jr2 vendors the rest." >&2; exit 1; }`,
+  `command -v docker >/dev/null 2>&1 && exit 0`,
+  `echo "jr2: this Workspace has Docker access, and its Sandbox Image has no docker on its PATH (ADR-0085): ` +
+    `jr2 vendors no Docker client. Add one to the image, for example ` +
+    `COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker" >&2`,
+  `exit 1`,
+].join("\n");
+
+/**
  * The one init step (ADR-0037): `preflight`, the USER'S image with the runtime volume mounted,
- * running the probe. It is a plain container fragment the operator schedules without
- * understanding, exactly like a sidecar — the operator stays agent-agnostic (ADR-0001), so "how a
+ * running the probe. It is a plain init container of the pod template, which agent-sandbox makes
+ * without understanding — agent-sandbox stays agent-agnostic (ADR-0001), so "how a
  * Sandbox proves its image" is composed here, not reconciled there. Nothing populates the volume
  * first: it is the kit's image, mounted (see `runtimeVolume`).
  *
@@ -484,12 +520,12 @@ const PREFLIGHT_SCRIPT = [
  * will get — the image's own user, or ADR-0037's fallback — because a probe that proved a
  * different uid's `$HOME` proved nothing.
  */
-function initContainersFor(seat: Seat, split: SizeSplit) {
+function initContainersFor(seat: Seat, split: SizeSplit, docker: boolean) {
   return [
     {
       name: "preflight",
       image: seat.image,
-      command: ["/bin/sh", "-c", PREFLIGHT_SCRIPT],
+      command: ["/bin/sh", "-c", docker ? DOCKER_PREFLIGHT_SCRIPT : PREFLIGHT_SCRIPT],
       ...(seat.env.length ? { env: seat.env } : {}),
       volumeMounts: [RUNTIME_VOLUME_MOUNT, ...seat.homeMount],
       // Small and fixed, inside the pod's budget (ADR-0060): it runs before the others start.
@@ -528,25 +564,76 @@ type Seat = {
 };
 
 /**
- * The Fence's place of a Sandbox pod (`fenceComposition`, ADR-0084): the CR's `spec.network`, the
- * Harness container's env and mounts, and the pod's volumes. The Custodian is outside the pod.
+ * The Fence's place of a Sandbox pod (`fenceComposition`, ADR-0084): the slot's attachment and
+ * nameserver, the Harness container's env and mounts, and the pod's volumes. The Custodian is
+ * outside the pod.
  */
 export type PodComposition = {
   harnessEnv: HarnessEnvVar[];
   harnessMounts: Array<{ name: string; mountPath: string; readOnly?: boolean }>;
   volumes: Array<Record<string, unknown>>;
-  /** The CR's `spec.network` (ADR-0084): the slot's attachment and its nameserver. */
+  /** The pod's place on the Fence (ADR-0084): the slot's attachment and its nameserver. */
   network: { attachment: string; nameserver: string };
 };
 
-/** The pod's sidecar list (ADR-0001: opaque fragments the operator schedules verbatim), in order:
- * the User Container when the spec named one, the Sandbox Effector when `jr2 up` placed an Effect
- * there. */
+/** The containers beside the Harness (ADR-0005), in order: the User Container when the spec named
+ * one, the Sandbox Effector when `jr2 up` placed an Effect there, the Docker daemon when the
+ * Workspace has Docker access. */
 export function sandboxSidecars(
   user?: Record<string, unknown>,
   effector?: Record<string, unknown>,
+  dockerd?: Record<string, unknown>,
 ): Array<Record<string, unknown>> {
-  return [...(user !== undefined ? [user] : []), ...(effector !== undefined ? [effector] : [])];
+  return [
+    ...(user !== undefined ? [user] : []),
+    ...(effector !== undefined ? [effector] : []),
+    ...(dockerd !== undefined ? [dockerd] : []),
+  ];
+}
+
+/**
+ * The Docker daemon's container (ADR-0085, ADR-0005), beside the Harness in the pod template: the Kit image
+ * `jr2-dockerd`, privileged in the guest of the Sandbox's VM, root at its start. Its one argument is
+ * the Docker access: with `rootless`, its own start drops the daemon to uid {@link DOCKERD_UID} in a
+ * user namespace of its own; with `rootful`, the daemon runs as root in the guest. It holds no credential: no
+ * Stand-in, nothing of `/run/jr2`, no trust bundle, no `/opt/jr2`, and the pod mounts no
+ * ServiceAccount token. Its mounts: `/work` at `/work`, so a bind mount of a path in `/work` names the
+ * same files on both sides; each `/repos/<key>` read-only at the same path, so git in a container of
+ * the daemon finds the objects that a Worktree borrows; and its own emptyDir for Docker's data, a
+ * block device of the guest. Its share of the Size when the Machine states one; otherwise none, and
+ * its containers use the pod's.
+ *
+ * The pod is Ready only when the daemon answers: an exec probe of `docker version` against its
+ * listener, each second until it first answers, then each 10 s, as the Harness is probed. It says
+ * why it ended in its termination message (its last log lines), which the Orchestrator's Pod watch
+ * reads off the pod's status, as it reads every container's.
+ */
+export function dockerdContainer(opts: {
+  image: string;
+  keys: readonly string[];
+  access: "rootless" | "rootful";
+  resources?: ResourceRequirements;
+}) {
+  const probe = ["docker", "--host", DOCKER_HOST, "version", "--format", "{{.Server.Version}}"];
+  return {
+    name: DOCKERD_CONTAINER,
+    image: opts.image,
+    args: [opts.access],
+    ...(opts.resources !== undefined ? { resources: opts.resources } : {}),
+    // Privileged in the guest (ADR-0085): the rootless network needs `/dev/net/tun`, which the start
+    // makes, and the daemon's own process namespace needs the whole `/proc`; a rootful daemon is root
+    // in the guest. The guest's kernel boundary holds the node; the admission policy keeps such a
+    // container on jr2's RuntimeClass.
+    securityContext: { privileged: true, runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: true },
+    startupProbe: { exec: { command: probe }, timeoutSeconds: 2, periodSeconds: 1, failureThreshold: 600 },
+    readinessProbe: { exec: { command: probe }, timeoutSeconds: 2, periodSeconds: 10 },
+    terminationMessagePolicy: "FallbackToLogsOnError",
+    volumeMounts: [
+      { name: "work", mountPath: WORK_ROOT },
+      ...opts.keys.map((key) => ({ name: repoVolumeName(key), mountPath: repoMountPath(key), readOnly: true })),
+      { name: DOCKER_DATA_VOLUME, mountPath: DOCKER_DATA_MOUNT },
+    ],
+  };
 }
 
 /** What `sandboxCr` composes a Sandbox CR from: each part resolved, so the composition is pure. */
@@ -557,9 +644,16 @@ export type SandboxCrInput = {
   repos: ReadonlyArray<{ key: string; url: string; base?: string }>;
   pod: PodComposition;
   split: SizeSplit;
-  /** The sidecars, in order (ADR-0001): the User Container, the Sandbox Effector. */
+  /** The containers beside the Harness, in order: the User Container, the Sandbox Effector. More
+   * containers are more entries; each that states no `securityContext` gets jr2's, except the User
+   * Container (ADR-0005). */
   sidecars: Array<Record<string, unknown>>;
-  effectorVolumes?: Array<Record<string, unknown>>;
+  /** The volumes of the containers beside the Harness: the Sandbox Effector's (ADR-0068), Docker's
+   * data (ADR-0085). */
+  sidecarVolumes?: Array<Record<string, unknown>>;
+  /** The Workspace has Docker access (ADR-0085): the preflight also proves `docker`. The daemon's
+   * container is in `sidecars`, its data volume in `sidecarVolumes`. */
+  docker?: boolean;
   /** The Harness container's env, marked (`markHarnessEnv`, ADR-0076). */
   env: HarnessEnvVar[];
   envFrom: HarnessEnvFromSource[];
@@ -567,15 +661,238 @@ export type SandboxCrInput = {
   harnessImage: string;
   gitCredentials: readonly string[];
   placement?: SandboxPlacement;
+  /** jr2's RuntimeClass in the Kata case (ADR-0085); absent in the node's-kernel case. */
+  runtimeClassName?: string;
   priorityClassName: string;
-  idleTimeout: string;
+  /** The nodes whose Repo status holds each key's cache, for the pod's soft affinity (ADR-0052). */
+  repoNodes?: Readonly<Record<string, readonly string[]>>;
+  /** The CR's first `shutdownTime` (ADR-0001): the first Lease. RFC 3339. */
+  shutdownTime: string;
 };
 
-/** A Sandbox CR (ADR-0001): the operator's input for one Sandbox's pod. Pure. */
-export function sandboxCr(input: SandboxCrInput) {
-  const { req, seat, repos, pod, split, sidecars, gitCredentials, placement } = input;
+/** Each Sandbox pod is on these (ADR-0060): moving the pod loses `/work`, so neither the cluster
+ * autoscaler nor Karpenter may consolidate it away. A drain still ends in `workspace.lost`, and the
+ * body's policy decides (ADR-0021). No PodDisruptionBudget: `maxUnavailable: 0` would block node
+ * upgrades without end. */
+const NO_DISRUPTION = {
+  "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+  "karpenter.sh/do-not-disrupt": "true",
+};
+
+/** The keys of an entry's push Secret that jr2 writes (ADR-0051): Flux's names for a token and an
+ * ssh key, the signing key, and what the entry is. Each is projected when the Secret holds it. */
+const GIT_CREDENTIAL_KEYS = [
+  "entry.json",
+  "username",
+  "password",
+  "identity",
+  "identity.pub",
+  "known_hosts",
+  "sign.identity",
+  "sign.private.asc",
+];
+/** Where the Sandbox Effector mounts its secrets; the push Secrets sit beside them (ADR-0068). */
+const EFFECTOR_SECRETS = "/run/jr2/secrets";
+
+/** The Harness's exec probes (ADR-0063, ADR-0084): no HTTP or TCP probe of the kubelet reaches a pod
+ * on the Fence. The startup probe asks every second until the Harness first answers, so the pod is
+ * Ready within a second of it; then the readiness probe asks every 10 s, which bounds the probes'
+ * CPU (each exec probe is a process the runtime starts). 600 failures is 10 minutes: not shorter
+ * than the wait for a Ready pod, because a restart there counts toward the crash loop that ends the
+ * provision. The command bounds its GET at 1 s and must start first, so each timeout is 2 s. */
+const HARNESS_PROBES = {
+  startupProbe: {
+    exec: { command: harnessHealthcheck(HARNESS_PORT) },
+    timeoutSeconds: 2,
+    periodSeconds: 1,
+    failureThreshold: 600,
+  },
+  readinessProbe: { exec: { command: harnessHealthcheck(HARNESS_PORT) }, timeoutSeconds: 2, periodSeconds: 10 },
+};
+
+/**
+ * The push Secret of each entry the Sandbox's pushes spend, projected into the Sandbox Effector
+ * ALONE (ADR-0051, ADR-0068), at `@git/<name>/<key>` beside its secrets: as more sources of the
+ * projected volume that container mounts at /run/jr2/secrets. Each source is optional per key (a
+ * token's Secret holds no ssh key), and the kubelet reads the Secret, never the Orchestrator. With no
+ * Sandbox Effector nothing is projected: no other container may hold a push credential.
+ */
+function projectGitCredentials(
+  names: readonly string[],
+  volumes: Array<Record<string, unknown>>,
+  containers: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  if (names.length === 0) return volumes;
+  const effector = containers.find((c) => c["name"] === "effector");
+  const mount = (effector?.["volumeMounts"] as Array<{ name: string; mountPath: string }> | undefined)?.find(
+    (m) => m.mountPath === EFFECTOR_SECRETS,
+  );
+  if (mount === undefined) return volumes;
+  const sources = names.map((name) => ({
+    secret: {
+      name,
+      items: GIT_CREDENTIAL_KEYS.map((key) => ({ key, path: `${SANDBOX_EFFECTOR_GIT_DIR}/${name}/${key}` })),
+      optional: true,
+    },
+  }));
+  return volumes.map((v) => {
+    const projected = v["projected"] as { sources?: unknown[] } | undefined;
+    return v["name"] === mount.name && projected !== undefined
+      ? { ...v, projected: { ...projected, sources: [...(projected.sources ?? []), ...sources] } }
+      : v;
+  });
+}
+
+/** One hostPath volume per Repo — the key's folder in the read-only view of the node's cache
+ * (ADR-0085) — and its read-only mount in the Harness container. The type is `Directory`: the view
+ * is read-only on the node, so the kubelet cannot make the folder, and the cache agent makes it in
+ * the writable cache as soon as it sees a pod on its node that names the key. Until then the mount
+ * fails and the kubelet tries again: the pod waits, and never mounts an empty folder in its place.
+ * Read-only is load-bearing twice (ADR-0004): no write contention on the shared thing, and nothing in
+ * a Sandbox can `gc` the objects its clones borrow. */
+function repoVolumes(namespace: string, keys: readonly string[]) {
   return {
-    apiVersion: "core.jr2.dev/v1alpha1",
+    volumes: keys.map((key) => ({
+      name: repoVolumeName(key),
+      hostPath: { path: `${REPO_CACHE_HOSTPATH}/${namespace}/view/${key}`, type: "Directory" },
+    })),
+    mounts: keys.map((key) => ({ name: repoVolumeName(key), mountPath: repoMountPath(key), readOnly: true })),
+  };
+}
+
+/** The soft affinity toward the nodes that hold the Sandbox's caches (ADR-0052): one preferred term
+ * of weight 1 for each (key, node), so a node holding more of them scores higher. A term matches the
+ * node by `metadata.name`, the name the cache agent reports; the `kubernetes.io/hostname` label is
+ * not that name on every cluster. Never a requirement, so node count never bounds placement. */
+function repoAffinity(keys: readonly string[], nodes: Readonly<Record<string, readonly string[]>> | undefined) {
+  const terms = keys.flatMap((key) =>
+    [...(nodes?.[key] ?? [])].sort().map((node) => ({
+      weight: 1,
+      preference: { matchFields: [{ key: "metadata.name", operator: "In", values: [node] }] },
+    })),
+  );
+  return terms.length ? { affinity: { nodeAffinity: { preferredDuringSchedulingIgnoredDuringExecution: terms } } } : {};
+}
+
+/**
+ * A Sandbox CR (ADR-0001): agent-sandbox's `Sandbox`, with the WHOLE pod in `spec.podTemplate`.
+ * agent-sandbox makes the pod from it and changes nothing in its spec, so each part of the pod is
+ * composed here. Pure.
+ */
+export function sandboxCr(input: SandboxCrInput) {
+  const { req, seat, repos, pod, split, gitCredentials, placement } = input;
+  const keys = repos.map((r) => r.key);
+  const repo = repoVolumes(input.namespace, keys);
+  const fence = fencePodNetwork(input.namespace, pod.network);
+  const harness = {
+    name: "harness",
+    // The Sandbox Image, unmodified (ADR-0037) — the user's tools, its own USER and HOME, and
+    // jr2's runtime arriving beside it on a volume. This container is both the Harness and the
+    // human's `exec` shell.
+    image: seat.image,
+    // The one thing jr2 takes from the image: its command. A container has exactly one, and it
+    // must be the Harness's — a pod whose main process is the user's entrypoint keeps "Running"
+    // through a Harness death, which makes the Ready probe a lie.
+    command: HARNESS_COMMAND,
+    // Never empty: the Custodian's URL is unconditional. The seat's own vars (the fallback
+    // `HOME`) come FIRST, so the instance's `harness.env` can still override them the way it
+    // overrides anything the image set. Marked (`harness-env.ts`, ADR-0076): the Harness's start
+    // tells jr2's names from the image's. What the AGENT gets: the Custodian's URL and a Stand-in
+    // for every credential, and no credential anywhere (ADR-0013, ADR-0059, ADR-0084).
+    env: input.env,
+    ...(input.envFrom.length ? { envFrom: input.envFrom } : {}),
+    // The Size (ADR-0060): the rest of the Size after the User Container, requests = limits, plus
+    // the `/work` disk as an ephemeral-storage request with no limit.
+    resources: split.harness,
+    ports: [{ name: "http", containerPort: HARNESS_PORT, protocol: "TCP" }],
+    ...HARNESS_PROBES,
+    // A Harness that dies says why in its log, not in a termination-log file it never writes
+    // (ADR-0063): the kubelet takes the last log lines as the termination message.
+    terminationMessagePolicy: "FallbackToLogsOnError",
+    // Hardened, and the ONLY place jr2 ever names a uid: ADR-0037's fallback for an image that
+    // declared none.
+    securityContext: seat.securityContext,
+    volumeMounts: [
+      { name: "work", mountPath: WORK_ROOT },
+      RUNTIME_VOLUME_MOUNT,
+      { name: HARNESS_VOLUME, mountPath: HARNESS_DIR },
+      ...seat.homeMount,
+      // Twice, read-only. At its own path (`JR2_USER_CONTEXT`): a program that reads
+      // `~/.pi/agent` reads the image's files, and no Agent writes them. And under /run/jr2: an
+      // Agent can move `~/.pi` in its HOME and put a folder of its own in its place, and under
+      // /run/jr2 it moves nothing. The Harness reads the user context there alone, and the
+      // system prompt names its files there, where the model reads a skill's file (ADR-0062).
+      ...(seat.userContext !== undefined
+        ? [seat.userContext, USER_CONTEXT_DIR].map((mountPath) => ({
+            name: USER_CONTEXT_VOLUME,
+            mountPath,
+            subPath: seat.userContext!.slice(1),
+            readOnly: true,
+          }))
+        : []),
+      // The trust bundles and the Stand-ins (ADR-0020, ADR-0059).
+      ...pod.harnessMounts,
+      // The Repos this Sandbox attaches, by cache key (ADR-0051).
+      ...repo.mounts,
+      // `/dev/shm` (ADR-0060), in the Harness container only: a quarter of the Harness share,
+      // minimum 64Mi, charged inside its limit, so it reserves nothing extra; full, it is ENOSPC or
+      // SIGBUS — a tool error, never a memory kill. In the Kata case (ADR-0085) the `sizeLimit`
+      // does not hold: the mount is a tmpfs in the guest with no size of its own, full at about half
+      // the guest's memory, and still charged inside the Harness container's limit.
+      { name: SHM_VOLUME, mountPath: "/dev/shm" },
+    ],
+  };
+  // The containers beside it (ADR-0005): each that states nothing about itself is hardened, except
+  // the User Container, whose identity is "what jr2 does not own".
+  const containers = [
+    harness,
+    ...input.sidecars.map((c) =>
+      c["securityContext"] === undefined && c["name"] !== "user" ? { ...c, securityContext: HARDENED } : c,
+    ),
+  ];
+  const volumes = projectGitCredentials(
+    gitCredentials,
+    [
+      // The worktree root is a POD volume, not a directory baked into the image. Two reasons, both
+      // load-bearing: every jr2-owned seat runs as an unprivileged uid, which cannot mkdir under `/`
+      // — so an image-owned `/work` would make every attach fail — and `/work` is the one thing all
+      // three containers share (ADR-0005), so human and Agent see identical files. An emptyDir
+      // lands group-writable under the pod's fsGroup, so it is writable whatever uid the Sandbox
+      // Image runs as: `/work` unclaimed is the only image contract.
+      { name: "work", emptyDir: {} },
+      // jr2's runtime (ADR-0037): the kit's Harness image, mounted.
+      runtimeVolume(input.harnessImage),
+      // The Harness folder (ADR-0005, ADR-0076): one emptyDir, mounted into the Harness container
+      // ALONE, with a folder that the Harness makes at its start for each thing it holds alone. Its
+      // conversations (ADR-0031): a Harness container that restarts inside a living pod rebuilds
+      // them from here; the folder goes with the pod, and that Workspace is `Lost` (ADR-0021); the
+      // User Container must not read an Agent's history. Its shell socket (ADR-0076), where no
+      // process that it confines makes a file. Its TMPDIR (ADR-0076): pi's `bash` keeps a long
+      // command's whole output there and opens it by its path again; the confined processes read
+      // there and write nothing. No `sizeLimit`: the kubelet would evict the pod past it. The
+      // Harness prunes the output after each `bash` call (`output-folder.ts`). One volume, not
+      // three: on jr2's RuntimeClass each emptyDir on disk is a block device of the guest whose ext4
+      // metadata costs the node's disk (ADR-0085), and no mount takes a folder of it with
+      // `subPath`, which there would be a folder of the node.
+      { name: HARNESS_VOLUME, emptyDir: {} },
+      // Only for ADR-0037's fallback seat: uid 1000 on a stranger's base has no home at all.
+      ...seat.homeVolume,
+      // The image user's context (ADR-0062): the Sandbox Image itself, a second time, for the
+      // read-only mount above. Only when the converge saw that folder in the image.
+      ...(seat.userContext !== undefined ? [{ name: USER_CONTEXT_VOLUME, image: { reference: seat.image } }] : []),
+      // The Stand-ins and the trust files (ADR-0020, ADR-0059).
+      ...pod.volumes,
+      // The volumes of the containers beside the Harness: the Sandbox Effector's secrets, its key
+      // and config, its scratch (ADR-0068); Docker's data, which only the daemon's container mounts
+      // (ADR-0085).
+      ...(input.sidecarVolumes ?? []),
+      ...repo.volumes,
+      { name: SHM_VOLUME, emptyDir: { medium: "Memory", sizeLimit: split.shmSizeLimit } },
+    ],
+    containers,
+  );
+  return {
+    apiVersion: SANDBOX_API_VERSION,
     kind: "Sandbox",
     metadata: {
       name: req.name,
@@ -590,7 +907,8 @@ export function sandboxCr(input: SandboxCrInput) {
         ...(req.path ? { [LABEL_SANDBOX_WORKSPACE]: workspaceLabel(req.path) } : {}),
       },
       // The Binding's base of each Repo that has one (ADR-0051): the LFS ask names it, so an Agent
-      // cannot choose the `.lfsconfig` that picks the LFS server. The pod cannot write this CR.
+      // cannot choose the `.lfsconfig` that picks the LFS server. On the CR, not on the template:
+      // the pod cannot read it, and cannot write this CR.
       annotations: {
         ...(req.path ? { [ANNOTATION_WORKSPACE_PATH]: req.path } : {}),
         [ANNOTATION_HOLD]: HOLD_HELD,
@@ -598,134 +916,70 @@ export function sandboxCr(input: SandboxCrInput) {
       },
     },
     spec: {
-      // The Sandbox Image, unmodified (ADR-0037) — the user's tools, its own USER and HOME, and
-      // jr2's runtime arriving beside it on a volume. This container is both the Harness and the
-      // human's `exec` shell.
-      image: seat.image,
-      // The one thing jr2 takes from the image: its command. A container has exactly one, and it
-      // must be the Harness's — a pod whose main process is the user's entrypoint keeps
-      // "Running" through a Harness death, which makes the operator's Ready probe a lie.
-      command: HARNESS_COMMAND,
-      // Hardened, and the ONLY place jr2 ever names a uid: ADR-0037's fallback for an image that
-      // declared none. Stating the whole context here rather than leaving it to the operator's
-      // default is what makes that possible — the operator hardens only what says nothing.
-      securityContext: seat.securityContext,
-      idleTimeout: input.idleTimeout,
-      // The Fence (ADR-0084): the slot's attachment as the pod's only network, and its one
-      // nameserver. The operator gives the pod exec probes.
-      network: pod.network,
-      // Placement (ADR-0052): the Instance's word on which nodes are Sandbox nodes, raw pod-spec
-      // shapes the operator copies verbatim. Absent keys are absent here too — the CR says
-      // nothing, and the pod lands wherever an ordinary pod lands. The operator's own soft
-      // affinity toward nodes holding this Sandbox's caches sits beside these untouched: a
-      // preference never conflicts with a requirement.
-      ...(placement?.nodeSelector ? { nodeSelector: placement.nodeSelector } : {}),
-      ...(placement?.tolerations?.length ? { tolerations: placement.tolerations } : {}),
-      // Priority (ADR-0060): a pod of ordinary priority cannot preempt a live Workspace, and a
-      // waiting Sandbox evicts nobody (the class's preemptionPolicy is Never).
-      priorityClassName: input.priorityClassName,
-      // The Size (ADR-0060). `resources` is the HARNESS container's (the operator's contract):
-      // the rest of the Size after the User Container, requests = limits, plus
-      // the `/work` disk as an ephemeral-storage request with no limit. `podResources` is the
-      // whole Size, pod-level (KEP-2837) — the ceiling the pod never passes.
-      resources: split.harness,
-      podResources: split.pod,
-      // `/dev/shm` (ADR-0060): the operator mounts a memory-backed emptyDir there, in the Harness
-      // container only, with this `sizeLimit` — a quarter of the Harness share, minimum 64Mi.
-      // Charged inside the Harness container's limit, so it reserves nothing extra; full, it is
-      // ENOSPC or SIGBUS — a tool error, never a memory kill.
-      shmSize: split.shmSizeLimit,
-      // The work group (ADR-0005), the ownership half of cross-uid sharing on `/work`.
-      // Kubernetes grants it as a supplemental group to every container, and puts a setgid
-      // group on the volume root that propagates down; the WRITABILITY half is the default ACL
-      // the Harness's attach stamps on each repo root (ADR-0063), without which fsGroup gives
-      // group-READ, which is the trap. Both are inert when the uids match.
-      fsGroup: req.workGroup ?? DEFAULT_WORK_GROUP,
-      // Before any container starts: prove the image on the mounted `/opt/jr2`.
-      initContainers: initContainersFor(seat, split),
-      // Never empty: the Custodian's URL is unconditional. The seat's own vars (the fallback
-      // `HOME`) come FIRST, so the instance's `harness.env` can still override them the way it
-      // overrides anything the image set.
-      // Marked (`harness-env.ts`, ADR-0076): the Harness's start tells jr2's names from the image's.
-      env: input.env,
-      ...(input.envFrom.length ? { envFrom: input.envFrom } : {}),
-      // What the AGENT gets: the Custodian's URL and a Stand-in for every credential, and no
-      // credential anywhere. The Custodian holds them (ADR-0013, ADR-0059), outside the pod
-      // (ADR-0084).
-      sidecars,
-      // The Repos this Sandbox attaches, by cache key (ADR-0051). The operator does the rest: a
-      // `repo-<key>` volume per entry — the node's cache, hostPath, read-only in the primary
-      // container at `/repos/<key>` — a soft affinity toward nodes already holding them, and
-      // `Ready` only once every one is present on the pod's node and fetched since this CR
-      // asked. Read-only is load-bearing twice (ADR-0004): no write contention, and nothing in
-      // a Sandbox can `gc` the object store its `--shared` clones borrow from.
-      repos: repos.map(({ key, url }) => ({ key, url })),
-      // The push Secret of each `git.credentials` entry this Sandbox's pushes spend (ADR-0051), by
-      // name, as a Repo CR's `secretRef` names one: the operator projects each into the Sandbox
-      // Effector alone, at `/run/jr2/secrets/@git/<name>/`. No value passes through here.
-      ...(gitCredentials.length ? { gitCredentials: gitCredentials.map((name) => ({ name })) } : {}),
-      volumes: [
-        // The worktree root is a POD volume, not a directory baked into the image. Two reasons,
-        // both load-bearing: every jr2-owned seat runs as an unprivileged uid, which cannot mkdir
-        // under `/` — so an image-owned `/work` would make every attach fail — and `/work` is
-        // the one thing all three containers share (ADR-0005), so human and Agent see identical
-        // files. An emptyDir lands group-writable under the pod's fsGroup, so it is writable
-        // whatever uid the Sandbox Image runs as: `/work` unclaimed is the only image contract.
-        { name: "work", emptyDir: {} },
-        // jr2's runtime (ADR-0037): the kit's Harness image, mounted.
-        runtimeVolume(input.harnessImage),
-        // The conversations' directory (ADR-0031): a Harness container that restarts inside a
-        // living pod rebuilds its conversations from here. An emptyDir, so it goes with the pod —
-        // that Workspace is `Lost` (ADR-0021) — and mounted below into the Harness container
-        // ALONE: the User Container must not read an Agent's history.
-        { name: CONVERSATIONS_VOLUME, emptyDir: {} },
-        // The shell socket's folder (ADR-0076): the Harness listens there for `jr2 workspace
-        // shell`, in the Harness container ALONE, where no process that it confines makes a file.
-        { name: SHELL_VOLUME, emptyDir: {} },
-        // The Harness's TMPDIR (ADR-0076): pi's `bash` keeps a long command's whole output
-        // there and opens it by its path again. The Harness container ALONE, and its confined
-        // processes read there and write nothing, so none can put a link in a file's place. No
-        // `sizeLimit`: the kubelet would evict the pod past it. The Harness prunes the folder
-        // after each `bash` call (`output-folder.ts`).
-        { name: OUTPUT_VOLUME, emptyDir: {} },
-        // Only for ADR-0037's fallback seat: uid 1000 on a stranger's base has no home at all.
-        ...seat.homeVolume,
-        // The image user's context (ADR-0062): the Sandbox Image itself, a second time, for the
-        // read-only mount below. Only when the converge saw that folder in the image.
-        ...(seat.userContext !== undefined ? [{ name: USER_CONTEXT_VOLUME, image: { reference: seat.image } }] : []),
-        // The Stand-ins and the trust files (ADR-0020, ADR-0059).
-        ...pod.volumes,
-        // The Sandbox Effector's (ADR-0068): its secrets, its key and config, its scratch.
-        ...(input.effectorVolumes ?? []),
-      ],
-      // CR-level volumeMounts land on the HARNESS container only (the operator's contract): the
-      // trust bundles and the Stand-ins. The Repo caches are not listed: the
-      // operator mounts each `repo-<key>` into this container itself.
-      volumeMounts: [
-        { name: "work", mountPath: WORK_ROOT },
-        RUNTIME_VOLUME_MOUNT,
-        { name: CONVERSATIONS_VOLUME, mountPath: CONVERSATIONS_DIR },
-        { name: SHELL_VOLUME, mountPath: SHELL_DIR },
-        { name: OUTPUT_VOLUME, mountPath: OUTPUT_DIR },
-        ...seat.homeMount,
-        // Twice, read-only. At its own path (`JR2_USER_CONTEXT`): a program that reads
-        // `~/.pi/agent` reads the image's files, and no Agent writes them. And under /run/jr2: an
-        // Agent can move `~/.pi` in its HOME and put a folder of its own in its place, and under
-        // /run/jr2 it moves nothing. The Harness reads the user context there alone, and the
-        // system prompt names its files there, where the model reads a skill's file (ADR-0062).
-        ...(seat.userContext !== undefined
-          ? [seat.userContext, USER_CONTEXT_DIR].map((mountPath) => ({
-              name: USER_CONTEXT_VOLUME,
-              mountPath,
-              subPath: seat.userContext!.slice(1),
-              readOnly: true,
-            }))
-          : []),
-        ...pod.harnessMounts,
-      ],
+      // No Service: the Orchestrator reaches the pod at its slot's address, through the Custodian
+      // (ADR-0084). Stated, because agent-sandbox keeps a Service of another owner under the
+      // Sandbox's name when the field is unset, and reports an error.
+      service: false,
+      // The end (ADR-0001): agent-sandbox deletes the CR at `shutdownTime`, and the garbage
+      // collector the pod and each object the CR owns. Stated, because agent-sandbox's default
+      // keeps the CR. The Lease moves the time.
+      shutdownPolicy: "Delete",
+      shutdownTime: input.shutdownTime,
+      podTemplate: {
+        metadata: {
+          // What the Pod watch selects by (ADR-0063), and who composed the pod.
+          labels: { "app.kubernetes.io/managed-by": SANDBOX_POD_MANAGER, [LABEL_SANDBOX_NAME]: req.name },
+          // The Fence (ADR-0084): the slot's attachment as the pod's only network.
+          annotations: { ...NO_DISRUPTION, ...fence.annotations },
+        },
+        spec: {
+          // Long-lived and interactive: restart a crashed container in place (ADR-0021).
+          restartPolicy: "Always",
+          // The Repo readiness gate (ADR-0051): the kubelet holds the pod's Ready until the cache
+          // agent on its node sets the condition True. A pod that mounts no Repo declares none,
+          // since nothing would set it.
+          ...(keys.length ? { readinessGates: [{ conditionType: REPO_GATE_CONDITION }] } : {}),
+          // Before any container starts: prove the image on the mounted `/opt/jr2`.
+          initContainers: initContainersFor(seat, split, input.docker === true),
+          containers,
+          volumes,
+          // The whole Size, pod-level (KEP-2837): the ceiling the pod never passes (ADR-0060).
+          resources: split.pod,
+          // Priority (ADR-0060): a pod of ordinary priority cannot preempt a live Workspace, and a
+          // waiting Sandbox evicts nobody (the class's preemptionPolicy is Never).
+          priorityClassName: input.priorityClassName,
+          // A node already holding the caches saves a clone (ADR-0052).
+          ...repoAffinity(keys, input.repoNodes),
+          // Placement (ADR-0052): the Instance's word on which nodes are Sandbox nodes, raw pod-spec
+          // shapes. Absent keys are absent here too, and the pod lands wherever an ordinary pod
+          // lands. The affinity above is a preference, and never meets these requirements.
+          ...(placement?.nodeSelector ? { nodeSelector: placement.nodeSelector } : {}),
+          ...(placement?.tolerations?.length ? { tolerations: placement.tolerations } : {}),
+          // The Isolation case (ADR-0085): in the Kata case the pod runs on jr2's RuntimeClass, one
+          // VM with a kernel of its own, whose own scheduling keeps it on a node with jr2's Kata and
+          // whose overhead the scheduler adds to the Size. Absent in the node's-kernel case.
+          ...(input.runtimeClassName ? { runtimeClassName: input.runtimeClassName } : {}),
+          // An untrusted Agent must not reach the Kubernetes API: no ServiceAccount token, and every
+          // jr2-owned container runs non-root under the default seccomp profile.
+          automountServiceAccountToken: false,
+          // The work group (ADR-0005), the ownership half of cross-uid sharing on `/work`.
+          // Kubernetes grants it as a supplemental group to every container, and puts a setgid
+          // group on the volume root that propagates down; the WRITABILITY half is the default ACL
+          // the Harness's attach stamps on each repo root (ADR-0063), without which fsGroup gives
+          // group-READ, which is the trap. Both are inert when the uids match. No pod-level
+          // `runAsNonRoot`: the User Container may run root (ADR-0005).
+          securityContext: { seccompProfile: { type: "RuntimeDefault" }, fsGroup: req.workGroup ?? DEFAULT_WORK_GROUP },
+          // On the Fence, the uplink's nameserver alone (ADR-0084).
+          dnsPolicy: fence.dnsPolicy,
+          dnsConfig: fence.dnsConfig,
+        },
+      },
     },
   };
 }
+
+/** The memory-backed emptyDir at `/dev/shm` of the Harness container (ADR-0060). */
+const SHM_VOLUME = "shm";
 
 export type KubeSandboxOptions = {
   /** The mounted image map (ADR-0037/0038) — every ref this port can name, written by `jr2 up`.
@@ -745,8 +999,7 @@ export type KubeSandboxOptions = {
    * Harness gets its model API key without the value ever touching jr2 config. */
   envFrom?: HarnessEnvFromSource[];
   /** Where a Sandbox may land (ADR-0052): the Instance's `sandbox.nodeSelector` and
-   * `sandbox.tolerations`, written on the CR verbatim and copied onto the pod by the operator, which
-   * merges nothing with them. Absent → wherever an ordinary pod lands. */
+   * `sandbox.tolerations`, written on the pod template verbatim, with nothing merged in. Absent → wherever an ordinary pod lands. */
   placement?: SandboxPlacement;
   /** The Instance's default Size (`sandbox.resources`, ADR-0060): applied only to a Workspace
    * that states no Size, never under or over a stated one. Absent → the kit default. */
@@ -754,37 +1007,42 @@ export type KubeSandboxOptions = {
   /** The Sandbox pod's PriorityClass (ADR-0060): `priorityClasses.sandbox`, or the `jr2-sandbox`
    * class `jr2 up` creates. */
   priorityClassName?: string;
+  /** The Isolation case's RuntimeClass (ADR-0085): jr2's `kata-jr2` in the Kata case, which `jr2 up`
+   * found and gives this process as `JR2_RUNTIME_CLASS`; absent in the node's-kernel case. A fact
+   * of the Instance, not of the config: a new case rolls this process. */
+  runtimeClassName?: string;
   /** The instance ships a private-CA bundle (ADR-0020): the HARNESS container trusts it. */
   caBundle?: boolean;
   /** The key Sandbox tokens are signed with — from the instance Secret (ADR-0013/0019). */
   signingKey?: Buffer;
   /** Kube namespace for Sandbox CRs. Default `default`. */
   namespace?: string;
-  /** CR `spec.idleTimeout` — the operator's abandoned-Sandbox GC backstop (ADR-0001). Default `30m`. */
-  idleTimeout?: string;
+  /** How long after the CR's write, and after each renewal, agent-sandbox deletes a Sandbox whose
+   * Lease stopped (`spec.shutdownTime`, ADR-0001). Default 30m. */
+  shutdownAfterMs?: number;
   /** How often a workspace's lease actor renews (ADR-0001/0021): the cadence at which
-   * `jr2.dev/keepalive` is re-stamped, ±20%. Must be ≪ idleTimeout, since a lapsed lease is what
-   * lets the operator reap. Default 5m. */
+   * `spec.shutdownTime` moves, ±20%. Must be ≪ shutdownAfterMs, since a lapsed lease is what lets
+   * agent-sandbox delete the Sandbox. Default 5m. */
   leaseIntervalMs?: number;
-  /** Await-Ready budget for the POD: from the pod's scheduling until the operator reports it Ready
+  /** Await-Ready budget for the POD: from the pod's scheduling until the watch judges it Ready
    * (ADR-0064) — the wait for a node is `placing`'s, with no deadline, and spends none of it.
    * Default 120s, measured against watch events. A pod that never comes up (an image that misses
    * ADR-0037's floor) is what this bounds; a pod that is up and waiting on its Repos is
    * `repoTimeoutMs`'s. */
   readyTimeoutMs?: number;
   /**
-   * Await-Ready budget for the REPOS (ADR-0051): once the operator holds a Sandbox whose pod is
+   * Await-Ready budget for the REPOS (ADR-0051): once the Repo readiness gate holds a Sandbox whose pod is
    * Ready on a Repo reason — the node's cache agent is cloning a cold node, or fetching before the
    * attach — the wait is measured against this, from the same instant as the pod's. Sized for a
    * clone, not a pod: the agent's clone budget is 20m, and this must exceed it so a clone that
    * runs out of time fails BY NAME (`RepoCloneFailed`, git's words) instead of as this port's
-   * timeout. The Lease renews from the CR's write (ADR-0064), so the idle timeout does not bound
+   * timeout. The Lease renews from the CR's write (ADR-0064), so the shutdown time does not bound
    * it. Default 25m.
    */
   repoTimeoutMs?: number;
   /**
    * The Repo-resource port (ADR-0051, repos.ts): every Repo a provision names must exist as a
-   * `Repo` resource before the CR names it, or the operator reports it missing and the Sandbox
+   * `Repo` resource before the CR names it, or the cache agent reports it missing and the Sandbox
    * never reaches Ready. So `provision` ensures each one here — a per-run url's resource is
    * created at first attach, a bound one is found as the boot stated it — and REFUSES to run
    * without the port: a Sandbox whose Repos nobody creates parks on `RepoMissing` for the whole
@@ -871,6 +1129,9 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
   const readyTimeoutMs = opts.readyTimeoutMs ?? 120_000;
   const repoTimeoutMs = opts.repoTimeoutMs ?? 25 * 60_000;
   const leaseIntervalMs = opts.leaseIntervalMs ?? 5 * 60_000;
+  const shutdownAfterMs = opts.shutdownAfterMs ?? 30 * 60_000;
+  /** The end of a Sandbox whose Lease stops now (ADR-0001). */
+  const shutdownTime = (): string => new Date(Date.now() + shutdownAfterMs).toISOString();
   // On the Fence, a slot address goes through the Custodian pod on the pod's node.
   const harnessFetch = opts.harnessFetch ?? fenceRouted(dialFetch());
   const fence = opts.fence;
@@ -911,10 +1172,10 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
   const slots = (): Promise<SlotAllocator> => {
     if (fence === undefined) throw new Error("kubeSandbox: no Fence");
     allocator ??= (async () => {
-      const list = await kube().list<SandboxObject>(SANDBOXES, ns);
+      const list = await kube().list<AgentSandbox>(SANDBOXES, ns);
       const held = list.items.flatMap((sb) => {
         const name = sb.metadata?.name;
-        const slot = slotOfAttachment(sb.spec?.network?.attachment);
+        const slot = slotOfAttachment(attachmentOf(sb));
         return name !== undefined && slot !== undefined ? [{ name, slot }] : [];
       });
       const made = slotAllocator({ sandboxes: held, secrets: [], reports: (slot) => fence.custodian.reports(slot) });
@@ -925,7 +1186,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     allocator.catch(() => (allocator = undefined));
     return allocator;
   };
-  /** The slot a Sandbox CR names, if it is on the Fence. */
+  /** The slot a Sandbox's template puts its pod on, if it is on the Fence. */
   const slotOfCr = (sandbox: SandboxObject | undefined): number | undefined =>
     slotOfAttachment(sandbox?.spec?.network?.attachment);
   /** The Harness's address of a Sandbox: its slot's address. */
@@ -946,7 +1207,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
    */
   const writeFenceObjects = async (
     name: string,
-    applied: SandboxObject,
+    applied: AgentSandbox,
     slot: number,
     manifest: HeldManifest,
     heldPod: string,
@@ -1004,8 +1265,8 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
    * holds checkouts whose `git fetch` dies — and with it the human gets the same fetch as the
    * Agent, with no credential of their own. Nothing else follows it in: `ext::` names the program
    * by absolute path, so this seat still gets no env, no command, and no probe. The repo volumes
-   * are the operator's — it defines `repo-<key>` for every key the CR names — so this seat mounts
-   * them by name. It also carries no `securityContext`, which the operator reads as the exemption — root is
+   * are the template's — `repo-<key>` for every key the Sandbox names — so this seat mounts
+   * them by name. It also carries no `securityContext`, and the composition hardens it not — root is
    * ALLOWED here, because hardening a seat whose identity is "what jr2 does not own" is an opinion,
    * and the standard managed-access shape (a root sshd that setuids sessions down) must run
    * unmodified.
@@ -1037,7 +1298,13 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     held: HeldImageScope | undefined,
     user?: string,
     effector?: Record<string, unknown>,
-  ) => sandboxSidecars(user !== undefined ? await userSidecar(refs, user, keys, split, held) : undefined, effector);
+    dockerd?: Record<string, unknown>,
+  ) =>
+    sandboxSidecars(
+      user !== undefined ? await userSidecar(refs, user, keys, split, held) : undefined,
+      effector,
+      dockerd,
+    );
 
   /**
    * The Sandbox Effector (ADR-0068), when `jr2 up` placed an Effect there: its
@@ -1095,6 +1362,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     hints: HarnessEnvVar[],
     projectContext: "worktree" | "workspace",
     userContext: string | undefined,
+    docker: boolean,
   ): HarnessEnvVar[] => {
     if (!opts.signingKey) throw new Error("kubeSandbox: a Harness needs a signingKey to check its bearer");
     return [
@@ -1103,6 +1371,9 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // The CPU hints (ADR-0060) are mechanism: they say what the Size gives, so they win over a
       // `harness.env` entry of the same name.
       ...hints,
+      // The Docker daemon's listener (ADR-0085), in a pod with Docker access: not a name of jr2's
+      // own, so the Agents' programs get it, and `docker` finds the daemon with no setting.
+      ...(docker ? [{ name: "DOCKER_HOST", value: DOCKER_HOST }] : []),
       // How far up the Harness reads an Agent's context files (ADR-0062): the `workspace()`'s
       // word, so no `harness.env` entry chooses it.
       { name: PROJECT_CONTEXT_ENV, value: projectContext },
@@ -1111,7 +1382,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       { name: USER_CONTEXT_ENV, value: userContext ?? "" },
       // Where the Harness persists its conversations (ADR-0031) — the volume below, mechanism, so
       // no `harness.env` entry chooses it.
-      { name: CONVERSATIONS_DIR_ENV, value: CONVERSATIONS_DIR },
+      { name: CONVERSATIONS_DIR_ENV, value: SANDBOX_CONVERSATIONS_DIR },
       { name: "JR2_HARNESS_TOKEN_SHA256", value: harnessTokenDigest(opts.signingKey, name) },
     ];
   };
@@ -1175,6 +1446,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       effector?: string;
       assembly?: string;
       projectContext?: "worktree" | "workspace";
+      docker?: "rootless" | "rootful";
     },
     refs: ImageRefs,
     repos: FencedRepo[],
@@ -1194,9 +1466,46 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     const seat = await seatFor(refs, req.image, held);
     const keys = repos.map((r) => r.key);
     const effector = effectorManifest ? await effectorFor(req, refs, keys, seat, effectorManifest, held) : undefined;
-    const sidecars = await sidecarsFor(refs, keys, split, held, req.user, effector?.container);
+    const docker = req.docker !== undefined;
+    // The daemon's Kit image (ADR-0085): `jr2 up` delivers it and writes it in the map when a
+    // registered Machine has Docker access. A map without it is of a converge that saw none.
+    if (docker && refs.dockerd === undefined) {
+      throw new Error(
+        `Sandbox "${req.name}" cannot be provisioned: its Workspace has Docker access, and the image map names no ` +
+          "`dockerd` image. `jr2 up` delivers the Docker daemon's Kit image when a registered Machine has Docker " +
+          "access: run `jr2 up` again (ADR-0085).",
+      );
+    }
+    const dockerd =
+      req.docker !== undefined
+        ? dockerdContainer({
+            image: refs.dockerd!,
+            keys,
+            access: req.docker,
+            ...(split.dockerd !== undefined ? { resources: split.dockerd } : {}),
+          })
+        : undefined;
+    const sidecars = await sidecarsFor(refs, keys, split, held, req.user, effector?.container, dockerd);
+    // The volumes of the containers beside the Harness: the Sandbox Effector's, and Docker's data
+    // (ADR-0085), an emptyDir that only the daemon's container mounts: a block device of the guest on
+    // jr2's RuntimeClass, where the kernel's overlay works.
+    const sidecarVolumes = [
+      ...(effector?.volumes ?? []),
+      ...(docker ? [{ name: DOCKER_DATA_VOLUME, emptyDir: {} }] : []),
+    ];
+    // The nodes that hold each cache now, off the Repo watch (ADR-0052): a soft preference, so a
+    // watch that has not listed yet costs a clone, never a placement.
+    const repoNodes = Object.fromEntries(
+      keys.map((key) => [
+        key,
+        (sandboxes().repo(key)?.status?.nodes ?? []).flatMap((n) => (n.present ? [n.node] : [])),
+      ]),
+    );
     const marked = markHarnessEnv(
-      [...seat.env, ...harnessEnv(req.name, pod, cpuHintEnv(), req.projectContext ?? "worktree", seat.userContext)],
+      [
+        ...seat.env,
+        ...harnessEnv(req.name, pod, cpuHintEnv(), req.projectContext ?? "worktree", seat.userContext, docker),
+      ],
       cfg().envFrom ?? [],
     );
     return sandboxCr({
@@ -1207,15 +1516,25 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       pod,
       split,
       sidecars,
-      ...(effector ? { effectorVolumes: effector.volumes } : {}),
+      ...(sidecarVolumes.length ? { sidecarVolumes } : {}),
+      repoNodes,
+      ...(docker ? { docker } : {}),
       env: marked.env,
       envFrom: marked.envFrom,
       harnessImage: refs.harness,
       gitCredentials,
       ...(placement ? { placement } : {}),
+      ...(opts.runtimeClassName ? { runtimeClassName: opts.runtimeClassName } : {}),
       priorityClassName: cfg().priorityClassName ?? PRIORITY_CLASS_SANDBOX,
-      idleTimeout: opts.idleTimeout ?? "30m",
+      shutdownTime: shutdownTime(),
     });
+  };
+
+  /** A Sandbox the watch has not listed yet, read from the API server and judged with what the watch
+   * holds. */
+  const viewOf = async (name: string): Promise<SandboxObject | undefined> => {
+    const cr = await kube().get<AgentSandbox>(SANDBOXES, ns, name);
+    return cr === undefined ? undefined : sandboxes().view(cr);
   };
 
   const conditionOf = (sandbox: SandboxObject | undefined, type: string): Condition | undefined =>
@@ -1239,7 +1558,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
         labels: { "jr2.dev/sandbox": name },
         ownerReferences: [
           {
-            apiVersion: "core.jr2.dev/v1alpha1",
+            apiVersion: SANDBOX_API_VERSION,
             kind: "Sandbox",
             name,
             uid,
@@ -1324,13 +1643,13 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
   };
 
   /**
-   * What the operator will hold this Sandbox's Ready on, and what an attach reads afterwards
+   * What the Repo readiness gate will hold this Sandbox's Ready on, and what an attach reads afterwards
    * (ADR-0051). `Ready` with reason `RepoCloneFailed` is terminal for the provision — the cache
    * agent could not clone onto the node the pod landed on, and the reason names it — so the wait
    * fails on it by name rather than burning the budget. `ReposFresh=False` is the other verdict:
    * the caches are there but a fetch since this CR asked failed, so the attach proceeds STALE and
    * says so. Remembered per name until the Sandbox is destroyed, because the attach is a separate
-   * call. The operator takes that verdict once per pod and keeps it, so a provision re-run on
+   * call. The cache agent sets that verdict once per pod and keeps it, so a provision re-run on
    * snapshot restore reads the same one — unless the pod was replaced, which is the lease's news.
    */
   const staleByName = new Map<string, string>();
@@ -1427,10 +1746,10 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
   };
 
   /**
-   * A wait, as watch events (ADR-0063): every change the operator publishes on this Sandbox is
+   * A wait, as watch events (ADR-0063): every change of this Sandbox, of its pod or of a Repo it mounts is
    * judged as it lands. `judge` answers a result, throws a named failure, or answers undefined to
    * keep waiting. `budget`, when given, is a timer re-read after every judgement, because the Repo
-   * budget replaces the pod's the moment the operator holds the Sandbox on its Repos; without one
+   * budget replaces the pod's the moment the gate holds the Sandbox on its Repos; without one
    * the wait has no deadline (ADR-0064's `placing`). `signal` ends it early, rejecting with its
    * reason.
    */
@@ -1475,7 +1794,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     });
 
   /**
-   * A Sandbox the operator made Lost, or one the watch saw and then lost, fails the wait at once and
+   * A Sandbox judged Lost, or one the watch saw and then lost, fails the wait at once and
    * by name (ADR-0021): it never comes back. `seen` is the caller's: a wait that began with the
    * write may hear nothing before the watch lists the new CR, and that is not a deletion.
    */
@@ -1488,13 +1807,25 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     if (lost) {
       throw new Error(
         `Sandbox "${name}" is Lost while it ${doing}: ${lost.reason}: ${lost.message} — a Sandbox has one pod ` +
-          "for its life and the operator never gives it another (ADR-0021)",
+          "for its life, and jr2's admission policy refuses another (ADR-0021)",
       );
     }
   };
 
   return {
     async place(req, { onWait, signal }) {
+      // Docker access needs a Sandbox on a kernel of its own (ADR-0085): the daemon's container is
+      // privileged, which on the node's kernel is root on the node. `jr2 up` refuses such a Machine in
+      // the node's-kernel case; this second guard refuses one that a defect lets past it, before
+      // anything is written, and never gives the Workspace less in silence.
+      if (req.docker !== undefined && !opts.runtimeClassName) {
+        throw new Error(
+          `Sandbox "${req.name}" cannot be provisioned: its Workspace has Docker access ("${req.docker}"), and this ` +
+            "Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so a Sandbox has no " +
+            "kernel of its own, and the Docker daemon's privileged container would be root on the node. Run the " +
+            'Instance on nodes with KVM, or set `docker: "none"` on the `workspace()` (ADR-0085).',
+        );
+      }
       // The credentials fence first: a refused url costs nothing — no map read, no Secret, no CR.
       const repos = fencedRepos(req.name, req.repos);
       // The Size next (ADR-0060), for the same price: the Machine's, then the Instance default, then
@@ -1502,14 +1833,14 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // same refusal at the converge; this one covers a Machine it never walked.
       let split: SizeSplit;
       try {
-        split = splitSize(resolveSize(req.resources, cfg().defaultSize), req.userResources);
+        split = splitSize(resolveSize(req.resources, cfg().defaultSize), req.userResources, req.dockerResources);
       } catch (err) {
         throw new Error(`Sandbox "${req.name}" cannot be provisioned: ${(err as Error).message}`);
       }
       if (opts.repos === undefined) {
         throw new Error(
           `Sandbox "${req.name}" cannot be provisioned: this port has no Repo-resource port (ADR-0051). The ` +
-            "operator holds a Sandbox's Ready until every Repo it names exists as a resource, and creating " +
+            "Repo readiness gate holds a Sandbox's Ready until every Repo it names exists as a resource, and creating " +
             "them is this provision's job — build the port with `repos: kubeRepos(...)`.",
         );
       }
@@ -1556,25 +1887,37 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       }
       // A slot last (ADR-0084): each refusal above costs no slot. The Sandbox keeps it for its life;
       // its CR names it, so a provision again takes the same one.
-      const slot = await (await slots()).take(req.name);
-      const composition: PodComposition = fenceComposition(manifest, {
-        sandbox: req.name,
-        slot,
-        ranges: fence.ranges,
-        ...(req.secrets?.length ? { granted: req.secrets } : {}),
-        caBundle: cfg().caBundle === true,
-      });
-      const cr = await crFor(req, refs, repos, composition, split, effectorManifest, gitCredentials);
+      const allocated = await slots();
+      // A Sandbox that is watched has a CR that names its slot: the watch gives that slot back.
+      // Otherwise this take gives a slot that no CR names until the apply below is sent, and a
+      // failure before that gives it back here. The `destroy` of the Workspace's end cannot do it
+      // when the API server cannot be reached, and nothing else would.
+      const fresh = !watched.has(req.name);
+      const slot = await allocated.take(req.name);
+      let cr: Awaited<ReturnType<typeof crFor>>;
+      try {
+        const composition: PodComposition = fenceComposition(manifest, {
+          sandbox: req.name,
+          slot,
+          ranges: fence.ranges,
+          ...(req.secrets?.length ? { granted: req.secrets } : {}),
+          caBundle: cfg().caBundle === true,
+        });
+        cr = await crFor(req, refs, repos, composition, split, effectorManifest, gitCredentials);
 
-      // The Repo resources, BEFORE the CR names them (ADR-0051): a bound one already exists from
-      // the boot and only its eviction clock moves — this run's spelling never rewrites the spec
-      // the boot stated; a per-run one is created here, at its first attach, and every later
-      // attach anywhere finds it and restates its credential, so the `git.credentials` fix
-      // `repoCloneError` names reaches the cache at the next run. After the image resolution, so
-      // a refused image still costs nothing; before the CR and its token Secret, so neither exists
-      // for a Sandbox whose Repo could not be recorded.
-      for (const { base: _base, ...repo } of repos) {
-        await opts.repos.ensure(repo).catch(noOperator(req.name, "Repo"));
+        // The Repo resources, BEFORE the CR names them (ADR-0051): a bound one already exists from
+        // the boot and only its eviction clock moves — this run's spelling never rewrites the spec
+        // the boot stated; a per-run one is created here, at its first attach, and every later
+        // attach anywhere finds it and restates its credential, so the `git.credentials` fix
+        // `repoCloneError` names reaches the cache at the next run. After the image resolution, so
+        // a refused image still costs nothing; before the CR and its token Secret, so neither exists
+        // for a Sandbox whose Repo could not be recorded.
+        for (const { base: _base, ...repo } of repos) {
+          await opts.repos.ensure(repo).catch(noOperator(req.name, "Repo"));
+        }
+      } catch (err) {
+        if (fresh) allocated.release(req.name);
+        throw err;
       }
 
       // The watch is started before the write (on first use), and it is level-based: whatever it
@@ -1582,11 +1925,13 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // Sandbox can fall between the write and the wait. Not awaited: an API server that cannot
       // be reached fails the apply below at once, rather than hanging on a list.
       sandboxes();
+      // The slot's watch, before the write too: an apply that fails can have written the CR, so
+      // its slot is given back when that CR goes, and not before.
+      watchSlot(req.name, allocated);
       const applied = await kube().apply(SANDBOXES, ns, cr).catch(noOperator(req.name, "Sandbox"));
-      watchSlot(req.name, await slots());
       // After the CR: its uid owns them, so they go when it goes. No Service: the Orchestrator
       // reaches the pod's Harness and Effector at its slot's address, through the Custodian (ADR-0084).
-      await writeFenceObjects(req.name, applied as SandboxObject, slot, manifest, pod);
+      await writeFenceObjects(req.name, applied as unknown as AgentSandbox, slot, manifest, pod);
       if (effectorManifest) await applyEffectorKey(req.name, applied);
       // A provision waits until the rules are live on each node (ADR-0084): a Harness pod that
       // starts before its rules are live is refused by the Custodian.
@@ -1597,7 +1942,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
 
       // The wait for a node, with no deadline (ADR-0064): jr2 cannot tell "full now" from "never
       // fits", so a bound is the Machine's `after`. Its reason — the scheduler's, or a quota's
-      // refusal of the pod create, which the operator keeps retrying — is said each time it changes.
+      // refusal of the pod create, which agent-sandbox keeps retrying — is said each time it changes.
       let seen = false;
       let said: PlacingWait | undefined;
       await waitFor<true>(
@@ -1606,7 +1951,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           judgeLoss(req.name, sandbox, seen, "waited for a node");
           if (sandbox === undefined) return undefined;
           seen = true;
-          // Scheduled, or an operator too old to say so that already reports Ready.
+          // Scheduled, or a pod that is Ready already.
           if (conditionOf(sandbox, "Scheduled")?.status === "True" || sandbox.status?.phase === "Ready") return true;
           const wait = placingWaitOf(sandbox);
           if (wait && (wait.on !== said?.on || wait.message !== said.message)) {
@@ -1622,8 +1967,8 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
 
     async provision(name) {
       // Two budgets from one instant — NOW, the pod scheduled (ADR-0064), so neither is spent on a
-      // wait for capacity: the pod's until the operator has seen the pod Ready, the Repos' from the
-      // first event that finds the Sandbox held on a Repo reason — which the operator reports only
+      // wait for capacity: the pod's until the watch has seen the pod Ready, the Repos' from the
+      // first event that finds the Sandbox held on a Repo reason — which the gate reports only
       // once the pod IS Ready, so the preflight has already passed and what remains is a clone or a
       // fetch on the node. Sticky: a pod that came up once is not a pod that will never come up,
       // whatever it does afterwards.
@@ -1638,19 +1983,19 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           const ready = conditionOf(sandbox, "Ready");
           if (status?.phase !== "Ready") {
             // A container the kubelet will never start (ADR-0063): no log, no termination — its
-            // waiting reason, published by the operator, is the only evidence. Named at once.
+            // waiting reason, off the pod, is the only evidence. Named at once.
             const fault = waitingFault(name, status?.waiting);
             if (fault) throw new Error(fault);
           }
           // Terminal for THIS provision: the cache agent tried to clone onto the pod's node and git
-          // refused. The operator's message carries the key, the node, and git's own words; the
+          // refused. The cache agent's message carries the key, the node, and git's own words; the
           // agent keeps retrying on its own, so `jr2 status` will show the same error until it is fixed.
           if (status?.phase !== "Ready" && ready?.reason === REPO_CLONE_FAILED) {
             throw new Error(repoCloneError(name, ready.message ?? ready.reason));
           }
           // A Harness that keeps dying before it is ever Ready (ADR-0063): the kubelet's reason and
-          // exit code, published by the operator, instead of the rest of the budget.
-          const harness = status?.harness;
+          // exit code, off the pod, instead of the rest of the budget.
+          const harness = status?.containers?.harness;
           if (status?.phase !== "Ready" && (harness?.restartCount ?? 0) >= CRASH_LOOP_RESTARTS) {
             throw new Error(crashLoopError(name, harness!));
           }
@@ -1658,10 +2003,24 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           // for a start it cannot serve — a node whose kernel cannot confine a credentialed
           // command's child, a mount it cannot read — and says so in its termination message,
           // which no retry mends. Named at once, before any Turn.
-          const effector = status?.effector?.lastTerminated;
+          const effector = status?.containers?.effector?.lastTerminated;
           if (status?.phase !== "Ready" && effector !== undefined) throw new Error(effectorStartError(name, effector));
+          // A Docker daemon that ended before the pod was ever Ready (ADR-0085): one that cannot start —
+          // a Docker that refuses its listener, a guest that refuses its namespaces — says why in its
+          // termination message, and the provision names it at once, before any Turn.
+          const dockerd = status?.containers?.[DOCKERD_CONTAINER]?.lastTerminated;
+          if (status?.phase !== "Ready" && dockerd !== undefined) throw new Error(dockerdStartError(name, dockerd));
           if (ready?.reason !== undefined && REPO_HELD.has(ready.reason)) held = true;
           if (status?.phase !== "Ready") return undefined;
+          // Rootless Docker access keeps ADR-0076's guarantee only when no other container of the pod
+          // runs as a uid of the daemon: its own, or one of its subordinate range (ADR-0085). A registry image's `USER` is not read, so each uid is
+          // the kubelet's word in the pod's status, which the Pod watch reads; a uid that it does not
+          // report is never taken for another. A rootful daemon runs as root, so the other uids change
+          // nothing there.
+          if (dockerdAccessOf(sandbox) === "rootless") {
+            const fault = dockerUidFault(name, podContainersOf(sandbox), status.containers);
+            if (fault) throw new Error(fault);
+          }
           // Only `phase: Ready` means serving (ADR-0001). The address is the slot's, which the CR
           // names (ADR-0084).
           const endpoint = endpointOf(sandbox);
@@ -1676,12 +2035,14 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
         },
         () => ({
           deadline: at + (held ? repoTimeoutMs : readyTimeoutMs),
-          // A Sandbox the operator held on its Repos ran out the Repo budget: the pod is up and the
+          // A Sandbox the gate held on its Repos ran out the Repo budget: the pod is up and the
           // preflight passed, so the hint about the image would be a lie. What is true is the
-          // operator's own verdict — which Repo, on which node — and that the agent is still at it.
+          // cache agent's own verdict — which Repo, on which node — and that it is still at it.
           expire: (last) =>
             new Error(
-              held ? repoWaitError(name, repoTimeoutMs, conditionOf(last, "Ready")) : notReadyError(name, last),
+              held
+                ? repoWaitError(name, repoTimeoutMs, conditionOf(last, "Ready"))
+                : notReadyError(name, last, readyTimeoutMs),
             ),
         }),
       );
@@ -1690,10 +2051,10 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     async attach(req, opts) {
       // The Harness's own route (ADR-0063): the same bearer as every Harness call (ADR-0058), and
       // the Repo's identity and cache key resolved HERE, so the cache the Harness clones from is
-      // the one the operator mounted, by construction (ADR-0051). The address is the Sandbox's
+      // the one the pod mounts, by construction (ADR-0051). The address is the Sandbox's
       // own, off the watch — the one provision just waited on, or a restore's first list — or the
       // API server's, for one the watch has not listed yet.
-      const sandbox = sandboxes().get(req.name) ?? (await kube().get<SandboxObject>(SANDBOXES, ns, req.name));
+      const sandbox = sandboxes().get(req.name) ?? (await viewOf(req.name));
       const endpoint = endpointOf(sandbox);
       if (!endpoint) throw new Error(`Sandbox "${req.name}" has no endpoint to attach through — is it gone?`);
       if (req.repos.length === 0) {
@@ -1715,11 +2076,13 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     leaseIntervalMs,
 
     async renew(name) {
-      // A write, and only that (ADR-0021): the stamp the operator's idle GC reads, and the hold
-      // mark, written again so a restored run's Lease marks the Sandbox `held`. What the workspace
-      // IS comes from the watch, never from this answer.
+      // A write, and only that (ADR-0021): the CR's `shutdownTime`, which agent-sandbox deletes the
+      // Sandbox at (ADR-0001), and the hold mark, written again so a restored run's Lease marks the
+      // Sandbox `held`. A change of the CR's spec, not of the pod. What the workspace IS comes from
+      // the watch, never from this answer.
       await kube().patch(SANDBOXES, ns, name, {
-        metadata: { annotations: { [ANNOTATION_KEEPALIVE]: new Date().toISOString(), [ANNOTATION_HOLD]: HOLD_HELD } },
+        metadata: { annotations: { [ANNOTATION_HOLD]: HOLD_HELD } },
+        spec: { shutdownTime: shutdownTime() },
       });
     },
 
@@ -1733,7 +2096,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // A restore ended this run without hosting it (ADR-0021): no Lease runs, so each of its
       // Sandboxes gets the mark here. The list is the cluster's, not the watch's cache, which may
       // not have listed yet at boot.
-      const list = await kube().list<SandboxObject>(SANDBOXES, ns, { labelSelector: `${LABEL_SANDBOX_RUN}=${runId}` });
+      const list = await kube().list<AgentSandbox>(SANDBOXES, ns, { labelSelector: `${LABEL_SANDBOX_RUN}=${runId}` });
       await Promise.all(
         list.items.flatMap((sb) => {
           const name = sb.metadata?.name;
@@ -1751,11 +2114,11 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     },
 
     harnessRestarts(name, listener) {
-      // The same watch (ADR-0021): the operator publishes the Harness container's restarts and
-      // its last end on the Sandbox's status. A name the watch does not hold says nothing — that is
-      // Continuity's news, or the Instance Harness, which is not a Sandbox.
+      // The same watch (ADR-0021): the Harness container's restarts and its last end, off its pod.
+      // A name the watch does not hold says nothing — that is Continuity's news, or the Instance
+      // Harness, which is not a Sandbox.
       return sandboxes().subscribe(name, (sandbox) => {
-        const harness = sandbox?.status?.harness;
+        const harness = sandbox?.status?.containers?.harness;
         if (sandbox === undefined) return;
         listener({
           restartCount: harness?.restartCount ?? 0,
@@ -1771,7 +2134,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       const judge = (sandbox: SandboxObject | undefined) => memoryFaultOf(sandbox, since);
       const now = judge(sandboxes().get(name));
       if (now !== undefined) return now;
-      // The operator's word can trail the Harness's restart; give it a moment, then call it lost.
+      // The kubelet's word can trail the Harness's restart; give it a moment, then call it lost.
       return waitFor<MemoryKill>(name, judge, () => ({
         deadline: Date.now() + MEMORY_FAULT_GRACE_MS,
         expire: () => new Error("no memory kill"),
@@ -1785,7 +2148,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       // A retry of the same invoke id takes the same name, and the pod takes it too: a new Sandbox
       // must not find the old pod on its way out, and read `Lost` (ADR-0075). So the wait is
       // for the pod as well: foreground keeps the CR until the pod is gone. Bounded: a stuck finalizer
-      // is the operator's to report, and the run does not wait on it for ever.
+      // is the cluster's to report, and the run does not wait on it for ever.
       for (let i = 0; i < 120; i++) {
         if (
           (await kube()
@@ -1806,13 +2169,13 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       if (fence === undefined) return undefined;
       const name = (await slots()).holder(slot);
       if (name === undefined) return undefined;
-      const sandbox = sandboxes().get(name) ?? (await kube().get<SandboxObject>(SANDBOXES, ns, name));
+      const sandbox = sandboxes().get(name) ?? (await viewOf(name));
       return slotOfCr(sandbox) === slot ? sandbox?.status?.node : undefined;
     },
 
     async fenceEffector(name) {
       if (fence === undefined) return undefined;
-      const sandbox = sandboxes().get(name) ?? (await kube().get<SandboxObject>(SANDBOXES, ns, name));
+      const sandbox = sandboxes().get(name) ?? (await viewOf(name));
       const slot = slotOfCr(sandbox);
       return slot === undefined
         ? undefined
@@ -1821,7 +2184,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
   };
 }
 
-/** A Sandbox as Continuity (ADR-0021): gone, or present — and Lost, when the operator says so. */
+/** A Sandbox as Continuity (ADR-0021): gone, or present — and Lost, when its pod is gone or ended. */
 function continuityOf(sandbox: SandboxObject | undefined): Continuity {
   if (!sandbox) return { present: false };
   const lost = lossOf(sandbox);
@@ -1829,36 +2192,33 @@ function continuityOf(sandbox: SandboxObject | undefined): Continuity {
 }
 
 /**
- * The operator's verdict that this Sandbox's one pod is gone or terminal (ADR-0021): phase `Lost`,
- * with the `Lost` condition's reason and the pod's own words. Terminal — the operator never gives
- * the Sandbox another pod, so nothing here waits for one.
+ * The verdict that this Sandbox's one pod is gone or terminal (ADR-0021): phase `Lost`, with the
+ * `Lost` condition's reason and the pod's own words. Terminal — jr2's admission policy refuses the
+ * Sandbox another pod, so nothing here waits for one.
  */
 export function lossOf(sandbox: SandboxObject | undefined): SandboxLoss | undefined {
   if (sandbox?.status?.phase !== "Lost") return undefined;
   const condition = sandbox.status.conditions?.find((c) => c.type === "Lost");
   return {
     reason: condition?.reason || "Lost",
-    message: condition?.message || "the operator reports its pod gone or ended",
+    message: condition?.message || "its pod is gone or ended",
   };
 }
 
 /**
- * Why a Sandbox with no node waits (ADR-0064), off the operator's `Scheduled` condition: `False`
- * with `QuotaExceeded` is a ResourceQuota refusing the pod create, any other `False` the scheduler
- * finding no node. `Unknown` (the scheduler has not looked yet) is no reason at all: most pods are
+ * Why a Sandbox with no node waits (ADR-0064), off its `Scheduled` condition: `False` with
+ * `QuotaExceeded` is a ResourceQuota refusing the pod create (agent-sandbox keeps trying), any
+ * other `False` the scheduler finding no node. `Unknown` (the scheduler has not looked yet) is no reason at all: most pods are
  * placed in milliseconds, and a wait worth a feed line is one the cluster has explained.
  */
 export function placingWaitOf(sandbox: SandboxObject | undefined): PlacingWait | undefined {
   const scheduled = sandbox?.status?.conditions?.find((c) => c.type === "Scheduled");
   if (scheduled?.status !== "False") return undefined;
   return {
-    on: scheduled.reason === QUOTA_EXCEEDED ? "quota" : "node",
+    on: scheduled.reason === REASON_QUOTA_EXCEEDED ? "quota" : "node",
     message: scheduled.message || scheduled.reason || "no reason given",
   };
 }
-
-/** The operator's `Scheduled` reason while a ResourceQuota refuses the pod create (ADR-0064). */
-const QUOTA_EXCEEDED = "QuotaExceeded";
 
 /**
  * The memory kill (ADR-0061), or undefined: the Harness container's last run ended
@@ -1869,7 +2229,7 @@ const QUOTA_EXCEEDED = "QuotaExceeded";
  * of them (ADR-0062), and `at` tells two Turns ended by one kill that it was one.
  */
 export function memoryFaultOf(sandbox: SandboxObject | undefined, since: Date): MemoryKill | undefined {
-  const last = sandbox?.status?.harness?.lastTerminated;
+  const last = sandbox?.status?.containers?.harness?.lastTerminated;
   if (last?.reason !== OOM_KILLED) return undefined;
   const finished = last.finishedAt === undefined ? NaN : Date.parse(last.finishedAt);
   if (Number.isNaN(finished) || finished < since.getTime() - MEMORY_FAULT_SKEW_MS) return undefined;
@@ -1881,8 +2241,8 @@ export function memoryFaultOf(sandbox: SandboxObject | undefined, since: Date): 
   return { reason, ...(limit ? { limit } : {}), at: last.finishedAt! };
 }
 
-/** The pod volume the operator defines for one Repo's node cache, and where it lands in the
- * primary container (ADR-0051). Two halves of one contract with the operator, spelled here so the
+/** The pod volume of one Repo's node cache, and where it lands in the Harness container
+ * (ADR-0051). Two halves of one contract with the cache agent, spelled here so the
  * User Container's mounts and the attach's clone source agree with it by construction. */
 export const repoVolumeName = (key: string): string => `repo-${key}`;
 export const repoMountPath = (key: string): string => `${REPOS_MOUNT}/${key}`;
@@ -1894,25 +2254,25 @@ export const repoMountPath = (key: string): string => `${REPOS_MOUNT}/${key}`;
  * (ADR-0051), never a pod's word. */
 type FencedRepo = { key: string; url: string; identity: string; bound: boolean; base?: string };
 
-/** The operator's Ready reason when the cache agent could not clone onto the pod's node
- * (sandbox_controller.go) — the one Ready verdict a provision cannot wait out. */
+/** The gate's reason when the cache agent could not clone onto the pod's node
+ * (`operator/internal/repogate`) — the one Ready verdict a provision cannot wait out. */
 const REPO_CLONE_FAILED = "RepoCloneFailed";
 
-/** The operator's Ready reasons that hold a Sandbox whose POD is Ready on its Repos
- * (sandbox_controller.go, `reposReadiness`): the resource not yet seen, or the node's cache
+/** The gate's reasons that hold a Sandbox whose containers are Ready on its Repos
+ * (`operator/internal/repogate`): the resource not yet seen, or the node's cache
  * agent still cloning or fetching. The wait against them is the Repo budget, not the pod's. */
 const REPO_HELD: ReadonlySet<string> = new Set(["RepoMissing", "RepoPending"]);
 
 /**
- * The Repo budget ran out with the operator still holding the Sandbox. The pod is up, so the
+ * The Repo budget ran out with the gate still holding the Sandbox. The pod is up, so the
  * preflight is not the question; the verdict names the Repo and the node, and the port adds
- * what the operator cannot say: the agent is still working, `jr2 status` shows it per node, and
+ * what the cache agent cannot say: the agent is still working, `jr2 status` shows it per node, and
  * the budget is the port's, not the clone's.
  */
 function repoWaitError(name: string, budgetMs: number, ready: Condition | undefined): string {
   const verdict = ready?.message ? `${ready.reason ?? "?"}: ${ready.message}` : "no Ready condition reported";
   return (
-    `Sandbox "${name}" waited ${Math.round(budgetMs / 60_000)}m for its Repos and the operator still holds it — ` +
+    `Sandbox "${name}" waited ${Math.round(budgetMs / 60_000)}m for its Repos and the Repo readiness gate still holds it — ` +
     `${verdict} (ADR-0051). The node's cache agent clones a cold node once and fetches before every attach; ` +
     "`jr2 status` reports each Repo per node. Start the run again once the cache is present, or raise " +
     "the port's `repoTimeoutMs` for a repository whose clone outlasts it."
@@ -1920,7 +2280,7 @@ function repoWaitError(name: string, budgetMs: number, ready: Condition | undefi
 }
 
 /**
- * The fix beside the symptom. The operator's message carries the Repo, the node, and git's own
+ * The fix beside the symptom. The cache agent's message carries the Repo, the node, and git's own
  * words; what it cannot say is that the cache agent keeps retrying, that `jr2 status` reports the
  * same line per node, or where a credential is configured (ADR-0047/0051).
  */
@@ -1934,15 +2294,15 @@ function repoCloneError(name: string, verdict: string): string {
 
 /**
  * A Harness that never came up (ADR-0063): the kubelet's reason and exit code for its last run,
- * as the operator published them, and where the rest is — the container's own log. A preflight
+ * off the pod, and where the rest is — the container's own log. A preflight
  * that passes and a Harness that still dies is a Sandbox Image the floor did not fully prove, or
  * a Harness that ran out of memory on the way up (ADR-0061).
  */
-function crashLoopError(name: string, harness: NonNullable<NonNullable<SandboxObject["status"]>["harness"]>): string {
+function crashLoopError(name: string, harness: ContainerFacts): string {
   const last = harness.lastTerminated;
   const how = last ? `${last.reason ?? "?"}, exit ${last.exitCode ?? "?"}` : "no reason reported";
   // The Harness's own last words (ADR-0063): its termination message falls back to its last log
-  // lines (`FallbackToLogsOnError`, set by the operator), so the fault quotes them rather than
+  // lines (`FallbackToLogsOnError`, in the template), so the fault quotes them rather than
   // sending the reader to a log a gone pod no longer has. Quoted, never interpreted.
   const words = last?.message?.trim();
   return (
@@ -1962,16 +2322,83 @@ function crashLoopError(name: string, harness: NonNullable<NonNullable<SandboxOb
 }
 
 /** A Sandbox Effector that could not start, in its own words (its termination message). */
-function effectorStartError(
-  name: string,
-  last: NonNullable<NonNullable<NonNullable<SandboxObject["status"]>["effector"]>["lastTerminated"]>,
-): string {
+function effectorStartError(name: string, last: Termination): string {
   const words = last.message?.trim();
   return (
     `Sandbox "${name}" cannot start: its Sandbox Effector ended before the pod was Ready ` +
     `(${last.reason ?? "?"}, exit ${last.exitCode ?? "?"})` +
     (words ? `: ${words}` : "") +
     ` — see \`kubectl logs ${name} -c effector --previous\` (ADR-0068)`
+  );
+}
+
+/** A Docker daemon that could not start, in its own words (its termination message: its last log
+ * lines, ADR-0085). */
+function dockerdStartError(name: string, last: Termination): string {
+  const words = last.message?.trim();
+  return (
+    `Sandbox "${name}" cannot start: its Docker daemon ended before the pod was Ready ` +
+    `(${last.reason ?? "?"}, exit ${last.exitCode ?? "?"})` +
+    (words
+      ? `. Its last output:\n${words
+          .split("\n")
+          .map((line) => `  ${line}`)
+          .join("\n")}\n`
+      : " — ") +
+    `see \`kubectl logs ${name} -c ${DOCKERD_CONTAINER} --previous\` (ADR-0085)`
+  );
+}
+
+/** The Docker access of the Sandbox's pod, from the Docker daemon's container in its pod template
+ * (ADR-0085): its one argument. Undefined when the pod has no such container. A container with no
+ * argument is the rootless one, which the start script runs by default. */
+export function dockerdAccessOf(sandbox: SandboxObject | undefined): "rootless" | "rootful" | undefined {
+  const dockerd = sandbox?.spec?.containers?.find((c) => c.name === DOCKERD_CONTAINER);
+  if (dockerd === undefined) return undefined;
+  return dockerd.args?.[0] === "rootful" ? "rootful" : "rootless";
+}
+
+/** The containers of the Sandbox's pod template, init containers left out: the Harness, then each
+ * container beside it in order. */
+export function podContainersOf(sandbox: SandboxObject | undefined): string[] {
+  return (sandbox?.spec?.containers ?? []).map((c) => c.name);
+}
+
+/**
+ * The provision's verdict on the uids of a pod with rootless Docker access (ADR-0085), or undefined
+ * when it may serve. `containers` are the containers of the pod template; each one but the
+ * daemon's must run as a uid that is not the daemon's ({@link isDockerdUid}: its own uid, or one of
+ * its subordinate range): root in a container of the daemon is its own uid in the guest, and holds
+ * each capability over a file of each uid of the range. `facts` are the Pod watch's facts of each
+ * container by name, its uid among them. With no uid reported for one, jr2 cannot tell, and a fact
+ * that it cannot read is never taken for a different uid.
+ */
+export function dockerUidFault(
+  name: string,
+  containers: readonly string[],
+  facts: Readonly<Record<string, { uid?: number }>> | undefined,
+): string | undefined {
+  const others = containers.filter((c) => c !== DOCKERD_CONTAINER);
+  const uidOf = (c: string): number | undefined => facts?.[c]?.uid;
+  const unread = others.filter((c) => uidOf(c) === undefined);
+  if (unread.length > 0) {
+    return (
+      `Sandbox "${name}" cannot serve its Workspace's Docker access: the pod's status gives no uid for its ` +
+      `container${unread.length === 1 ? "" : "s"} ${unread.map((c) => `"${c}"`).join(", ")} ` +
+      "(`status.containerStatuses[].user.linux.uid`), so jr2 cannot see that no container runs as a uid of the " +
+      `Docker daemon (${DOCKERD_UIDS_TEXT}). The kubelet reports it for a pod on jr2's RuntimeClass; a cluster ` +
+      "whose kubelet or container runtime reports none cannot give a Workspace Docker access (ADR-0085)."
+    );
+  }
+  const same = others.filter((c) => isDockerdUid(uidOf(c)!));
+  if (same.length === 0) return undefined;
+  const one = same.length === 1;
+  return (
+    `Sandbox "${name}" cannot serve its Workspace's Docker access: its container${one ? "" : "s"} ` +
+    `${same.map((c) => `"${c}" (uid ${uidOf(c)})`).join(", ")} run${one ? "s" : ""} as a uid of the Docker daemon ` +
+    `(${DOCKERD_UIDS_TEXT}), so root in a container of the daemon could read and change the files of ` +
+    `${one ? "that container" : "those containers"} on a volume that they share. Give ${one ? "that container's image" : "each such image"} ` +
+    "a `USER` that is not one of these uids (ADR-0085)."
   );
 }
 
@@ -2017,9 +2444,25 @@ function rootImageError(name: string, fault: string): string {
  * INSIDE the preflight, on jr2's own message; a root image never starts it. The budget starts once
  * the pod is scheduled (ADR-0064), so the scheduler is never the answer here.
  */
-function notReadyError(name: string, last: SandboxObject | undefined): string {
+function notReadyError(name: string, last: SandboxObject | undefined, timeoutMs: number): string {
   const said = (c: Condition | undefined) => (c?.message ? `${c.reason ?? "?"}: ${c.message}` : undefined);
   const ready = said(last?.status?.conditions?.find((c) => c.type === "Ready"));
+  // A pod that the kubelet never got a sandbox for (ADR-0063, ADR-0085): no container started, so
+  // the image is not the question. The pod's status cannot tell the two causes apart: the kubelet
+  // waits on a volume of the pod (`FailedMount`) before it asks the runtime, or the runtime failed to
+  // make the sandbox (`FailedCreatePodSandBox`; on jr2's Kata, a guest that did not start, which the
+  // kubelet tries again). Only the pod's events name which, so the words name both and point there.
+  const started = last?.status?.conditions?.find((c) => c.type === "ReadyToStartContainers");
+  if (started?.status === "False") {
+    return (
+      `Sandbox "${name}" never reached Ready (last phase: ${last?.status?.phase ?? "absent"}) — the kubelet ` +
+      `got no sandbox for its pod in ${Math.round(timeoutMs / 1000)} s: it waits on a volume of the pod ` +
+      `(FailedMount), or the container runtime failed to make the sandbox (FailedCreatePodSandBox; on jr2's ` +
+      `Kata, the guest that holds the pod did not start, ADR-0085); the pod's events name which: ` +
+      `\`kubectl describe pod ${name}\`` +
+      (ready ? `\n  its Ready condition says: ${ready}` : "")
+    );
+  }
   // Routine waits (the init step still running) say nothing; anything else is what the kubelet
   // was stuck on — a failing pull, a config error.
   const stuck = (last?.status?.waiting ?? [])
@@ -2033,12 +2476,12 @@ function notReadyError(name: string, last: SandboxObject | undefined): string {
     " -c preflight` (ADR-0037's floor: glibc, git, a writable HOME, a numeric non-root USER — an image " +
     "that runs as root never starts it, and `kubectl describe pod` says so)." +
     stuck +
-    (ready ? `\n  the operator's Ready condition says: ${ready}` : "")
+    (ready ? `\n  its Ready condition says: ${ready}` : "")
   );
 }
 
 /**
- * The `ReposFresh=False` message, keyed back to SLOTS for the attach's `stale`. The operator
+ * The `ReposFresh=False` message, keyed back to SLOTS for the attach's `stale`. The cache agent
  * writes one clause per stale Repo — `Repo "<key>" on node <n> is stale: <error>` — joined by
  * `; `; each slot whose key a clause names gets that clause. A message that names no key at all
  * lands on every slot: a verdict with no address is still a verdict.
@@ -2077,19 +2520,24 @@ const sleep = (ms: number, signal?: AbortSignal) =>
   });
 
 /**
- * The refusal of a provision on a cluster with no operator (ADR-0069). The data plane is always
- * wired, but the Repo and Sandbox kinds are the operator's to install: with none, the API server
- * answers 404 on the first create of either, so the first Repo write fails before the Sandbox CR
- * does. `jr2 up` deploys the operator on every converge unless `operator.manage: false`, so that
- * setting is the one way to reach this, and the fix names it. Any other error passes through.
+ * The refusal of a provision on a cluster that does not serve a kind it writes (ADR-0069). The data
+ * plane is always wired, but the Repo kind is the operator's to install and the Sandbox kind
+ * agent-sandbox's: with none, the API server answers 404 on the first create. `jr2 up` deploys the
+ * operator on every converge unless `operator.manage: false`, and installs agent-sandbox when the
+ * current Assembly composes a Sandbox (ADR-0019), so the fix names each. Any other error passes
+ * through.
  */
 function noOperator(sandbox: string, kind: "Repo" | "Sandbox"): (err: unknown) => never {
   return (err) => {
     if (!isNotFound(err)) throw err;
     throw new Error(
-      `Sandbox "${sandbox}" cannot be provisioned: no operator on this cluster — install it, or remove ` +
-        `\`operator.manage: false\` so \`jr2 up\` deploys it (the API server does not serve the ${kind} kind: ` +
-        `${(err as Error).message})`,
+      kind === "Repo"
+        ? `Sandbox "${sandbox}" cannot be provisioned: no operator on this cluster — install it, or remove ` +
+            `\`operator.manage: false\` so \`jr2 up\` deploys it (the API server does not serve the Repo kind: ` +
+            `${(err as Error).message})`
+        : `Sandbox "${sandbox}" cannot be provisioned: no agent-sandbox on this cluster — \`jr2 up\` installs it ` +
+            `when a workflow composes a Sandbox (the API server does not serve the Sandbox kind of agents.x-k8s.io: ` +
+            `${(err as Error).message})`,
     );
   };
 }

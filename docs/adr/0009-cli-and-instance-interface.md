@@ -183,7 +183,7 @@ jr2 caller token <name>            # print a named Caller token's value
 jr2 caller rotate <name>           # make a new value; the old one stops working
 jr2 hooks <name>                   # the Hook's log of deliveries
 
-# workspaces (kubectl-style, over the operator's Sandbox CRs; kube credentials only)
+# workspaces (kubectl-style, over the Sandbox CRs and their pods; kube credentials only)
 jr2 workspace ls [run]             # the Workspaces, with run, path, status and age
 jr2 workspace shell <ws> [--user] [-- <cmd>]   # a shell in the Workspace, as its Agents work (--user: the User Container)
 jr2 workspace forward <ws> <port> [--stdio]    # a local port to a port in the pod (--stdio: an ssh ProxyCommand)
@@ -206,16 +206,24 @@ ssh config below. A handle that matches more than one Workspace prints the candi
   ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It can signal and trace
   the Agents' processes, as a later `bash` call can. So the shell has the agent's own tools, worktrees and filesystem
   ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)), and it never reaches the control
-  Stand-in or any Stand-in that the Workspace does not grant. `-- <cmd>` runs one command in place of a shell. `--user`
-  is `kubectl exec -c user` into the optional User Container ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2
-  starts nothing of its own.
-- **`workspace forward`** is a port-forward to the Sandbox pod: a local port to `<port>` in the pod's network namespace,
-  which reaches a server the Agent started or the User Container's sshd. It prints `127.0.0.1:<local port>` and holds
-  the forward until Ctrl-C. With `--stdio` it carries the connection on its stdin and stdout, so it is an ssh
-  `ProxyCommand`: `Host *.jr2` with `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is
-  the CR's name with `.jr2` after it. ssh runs the command in any folder, and with `-n` the verb needs no instance
-  folder. There is no routable Service for the User Container; the forward reaches it through the kube API.
-- **`workspace rm`** deletes a Sandbox that no live run holds: an ended run's Sandbox that waits for its idle timeout,
+  Stand-in or any Stand-in that the Workspace does not grant, unless the Workspace has rootful Docker access
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). `-- <cmd>` runs one
+  command in place of a shell. `--user` is `kubectl exec -c user` into the optional User Container
+  ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2 starts nothing of its own.
+- **`workspace forward`** is a relay through `kubectl exec`: a local port to `<port>` in the pod's network namespace,
+  which reaches a server the Agent started or the User Container's sshd. For each connection to the local port it runs
+  one `kubectl exec -i` into the Harness container, where jr2's relay on the runtime volume (`effector relay`, in
+  `/opt/jr2/bin`) joins the exec's stdin and stdout to one TCP connection to `127.0.0.1:<port>`. It prints
+  `127.0.0.1:<local port>` and holds the forward until Ctrl-C, and it ends each `kubectl` child when it stops. With
+  `--stdio` it carries one connection on its stdin and stdout, so it is an ssh `ProxyCommand`: `Host *.jr2` with
+  `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is the CR's name with `.jr2` after
+  it. ssh runs the command in any folder, and with `-n` the verb needs no instance folder. There is no routable Service
+  for the User Container; the forward reaches it through the kube API. It works the same when the Sandbox runs on a
+  kernel of its own and when it runs on the node's kernel
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A kubelet
+  port-forward is not the mechanism, because it enters the pod's network namespace on the node, and a Sandbox on a
+  kernel of its own has its network namespace in its guest.
+- **`workspace rm`** deletes a Sandbox that no live run holds: an ended run's Sandbox that waits for its shutdown time,
   or one that a fault left as evidence (ADR-0021). It refuses the Sandbox of a live run and says "cancel the run first".
   It tells from the cluster alone, with no Orchestrator, by the hold mark that the Lease writes on the CR (ADR-0021):
   `jr2.dev/hold` is `held` from the Lease's first write, and the Lease sets it to `released` when it stops for the
@@ -223,10 +231,10 @@ ssh config below. A handle that matches more than one Workspace prints the candi
   the run holds the same name (a parent that invokes the same Machine again after a defect). A restore that ends a run
   `drifted` or `lost` without hosting it marks each of its CRs `released`. A park and a process shutdown write nothing,
   so the CR of a run that an Orchestrator crash left stays `held`. `rm` removes a CR that is `released`, and a CR whose
-  `jr2.dev/keepalive` is older than the CR's idle timeout, which the operator reaps then in any case. It refuses every
-  other CR, a CR with no mark included. It measures the keepalive's age on the API server's clock (the `Date` header of
-  its answer), not on the local clock, so a fast laptop clock cannot make a live Sandbox look free. There is no
-  `--force`: the run owns its Workspace's life (ADR-0012).
+  `shutdownTime` has passed, which agent-sandbox deletes then in any case. It refuses every other CR, a CR with no mark
+  included. It compares the shutdown time with the API server's clock (the `Date` header of its answer), not with the
+  local clock, so a fast laptop clock cannot make a live Sandbox look free. There is no `--force`: the run owns its
+  Workspace's life (ADR-0012).
 
 Pod logs stay `kubectl logs`. The conversations of a Workspace's Agents are `jr2 logs <run> [agent]`, which reads the
 Orchestrator's record and works after the Sandbox is gone (ADR-0023).
@@ -374,7 +382,7 @@ lockfile is what picks one ([ADR-0043](0043-the-kit-is-tested-as-installed-a-loc
   `@jr2/harness` ships inside a Kit image, never via npm
   ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)). The CLI ships as the `jr2`
   bin (`npx jr2`).
-- Workspaces are a first-class CLI resource backed by the operator's `Sandbox` CRs, label-linked to their runs and their
-  paths, and reached with kube credentials alone.
+- Workspaces are a first-class CLI resource backed by agent-sandbox's `Sandbox` CRs, label-linked to their runs and
+  their paths, and reached with kube credentials alone.
 - Code is never loaded from a third party at run time (ADR-0008, ADR-0069): discovery is over the instance's own
   Assembly, which only `jr2 up` publishes. A run may bind a Machine's Open body with a Chart, which is data (ADR-0070).

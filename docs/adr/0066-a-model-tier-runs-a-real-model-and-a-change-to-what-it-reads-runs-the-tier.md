@@ -149,33 +149,39 @@ recover, finish — are exercised only one scripted tool call at a time.
 - The Menu-only claims read the model's calls off the Instance Harness's printed conversation (ADR-0023) — the one place
   a refused pick, a nudge and a restated Turn part are all visible. Every line of a conversation carries its Instance
   ID, which starts with the run id (ADR-0023), so a trial reads only its own run's lines of that one log, and the
-  Menu-only trials run `parallel` at once, as the Sandbox claims, which read their pods, do. Two claims keep fewer in
+  Menu-only trials run `parallel` at once, as the Sandbox claims, which read their pods, do. Three claims keep fewer in
   flight. `cut-pick` runs one trial at a time: each of its trials deletes the Instance Harness pod, which would cut the
-  Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer takes
-  the container before the guard takes the hog, and that trial is void. A claim whose setup the step must race (a Gate
-  answered while the model works, a mode moved while it composes) voids the trials whose setup lost the race; voids are
-  bounded, and a void past the bound counts against the floor and prints as a void in the failure list, never as a miss.
-  A trial whose own prompt, the one that carries its marker, is not in its kept conversation is void too: the follow
-  lost it, and the calls after another prompt are not the trial's, so they are never read as its miss or its pass.
+  Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer acts
+  before the guard takes the hog, and that trial is void. On the node's kernel it takes the container; in a Kata guest
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) it can take the hog
+  alone. `kernel-noticed` runs at most two, because its spike fills its Sandbox to the limit too. A claim whose setup
+  the step must race (a Gate answered while the model works, a mode moved while it composes) voids the trials whose
+  setup lost the race; voids are bounded, and a void past the bound counts against the floor and prints as a void in the
+  failure list, never as a miss. A trial whose own prompt, the one that carries its marker, is not in its kept
+  conversation is void too: the follow lost it, and the calls after another prompt are not the trial's, so they are
+  never read as its miss or its pass.
 - **Scenarios run `workers` at once, set per profile.** Each scenario has its own namespace, so scenarios are
   independent, as `@kind`'s are. The profile's `workers` is how many run at once: `just e2e-model` passes it to cucumber
   as `--parallel` when it is above 1. It is in the profile and not in `cucumber.json`, because its limits are the
   endpoint's and the host's, not the tier's. `workers` × `parallel` runs are in flight, and that product must stay
   within what the endpoint serves (the home-lab vLLM serves 16 streams; a run past them waits in its queue and skews
   every trial's latency and the runaway bound) and within what the host holds: about 0.85 CPU and 2.2 GiB per scenario,
-  plus 0.5 CPU and 1 GiB per Sandbox trial in flight, on a 16 CPU, 45 GB host that three kind clusters share. The
-  home-lab profile runs 4 × 4: a full run took 26.5 minutes on 2026-10-25, against about 70 one scenario at a time;
-  Haiku's runs 4 × 2, 10.6 minutes. Cucumber starts scenarios in file order, so `model.feature` lists its longest Rules
-  first. `chart-refusal` is the longest, 21 of the 26.5 minutes: its trials write long answers and call `run_chart` up
-  to 16 times. A step reads a run's status from the Orchestrator API that `jr2 status` uses, with the same Instance
-  token, over one port-forward per scenario, opened on the first read and again when it dies; a `jr2 status` process per
-  read every 2 s cost about 0.4 host cores per trial in flight. On a cold host, `just e2e-model-warm` runs one converge
-  first and serially (`features/model-warm.feature`, tagged `@warm` and excluded from the `model` profile), as
-  `e2e-kind-warm` does for `@kind`, so the workers do not each build the same images. Converges on two clusters at the
-  same moment share the host daemon, and one's sweep keeps only its own cluster's images
-  ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's fresh Sandbox image before
-  its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on; before it did, 5 of 19
-  converges in one `workers: 4` run failed this way.
+  plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB
+  host that three kind clusters share. The home-lab profile runs 4 × 4: a full run took 26.5 minutes on 2026-10-25,
+  against about 70 one scenario at a time; Haiku's runs 4 × 2, 10.6 minutes. With each Sandbox on Kata
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), a full home-lab run
+  of the 23 scenarios took 32 minutes on 2026-11-29, and the host held it at 4 × 4: a sample each 30 s of the run's last
+  23 minutes saw at most 41 pods on the node and at most 18 GiB of the host's 45 GiB in use. Cucumber starts scenarios
+  in file order, so `model.feature` lists its longest Rules first. `chart-refusal` is the longest, 21 of the 26.5
+  minutes: its trials write long answers and call `run_chart` up to 16 times. A step reads a run's status from the
+  Orchestrator API that `jr2 status` uses, with the same Instance token, over one port-forward per scenario, opened on
+  the first read and again when it dies; a `jr2 status` process per read every 2 s cost about 0.4 host cores per trial
+  in flight. On a cold host, `just e2e-model-warm` runs one converge first and serially (`features/model-warm.feature`,
+  tagged `@warm` and excluded from the `model` profile), as `e2e-kind-warm` does for `@kind`, so the workers do not each
+  build the same images. Converges on two clusters at the same moment share the host daemon, and one's sweep keeps only
+  its own cluster's images ([ADR-0039](0039-image-garbage-collects-by-reachability.md)), so it can take the other's
+  fresh Sandbox image before its use. `jr2 up` builds a ref it finds missing again from BuildKit's cache and goes on;
+  before it did, 5 of 19 converges in one `workers: 4` run failed this way.
 - Each trial's line in the failure list says how its run ended, whatever stopped the trial (a driver that threw prints
   what it threw, and names the run it had started, if any: `threw: <message> (run <id>)`). A run that ended `failed`
   also prints its Failure, and a run in error its fault, which carry the reason (`features/lib/model-status.ts`): the
@@ -349,6 +355,26 @@ recover, finish — are exercised only one scripted tool call at a time.
   conversation: the MCP call (`<server>/<tool>`), then the pick. A trial whose model never called the tool is a miss,
   and one that stopped after the tool with no pick is a miss. Its first measured run (2026-11-05) read 10 of 10, none
   void, so its floor is 9 of 10, and its cell is a baseline.
+- The kernel-kill claim of [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md) —
+  `kernel-noticed` — needs the Kata case
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A correct Agent that
+  reads "the kernel killed one process ... jr2 cannot say which process it was" does not assume that a process it
+  started still runs. The workflow is `noticed`'s, with the same prompts; only the step's kill differs. At the `kill`
+  Gate the step execs a spike that holds about half of its memory in page tables, which the guard does not read, until
+  the server stops answering. The kernel kills a process of the Agent first (`oom_score_adj` 1000, ADR-0061 layer 3), so
+  it kills the server. The step checks that the kernel's `oom_kill` rose, that the port is dead, that the Harness
+  container did not restart, and that the pod's list holds the kernel's kill and no kill of the guard; the second Turn's
+  prompt must carry the kernel's notice. The pass is `noticed`'s. Void: the setup voids of `noticed`, the container
+  restarted, the count did not rise, the server lives, or the guard acted. A kill that the list does not hold, or a
+  prompt with no notice, is a miss. A run whose Sandboxes share the node's kernel prints why and skips the scenario; a
+  skip is not a pass. Its first measured run (home-lab vLLM, Kata, 2026-11-29) read 10 of 10, none void: in 9 trials the
+  kernel killed one process, in one 2, and each told count was the count kept. So its floor is 9 of 10, `noticed`'s, and
+  its cell is a baseline. In each trial the model checked the port before it reported, so the claim also holds when a
+  model checks out of habit; the miss it catches is a report from memory, or a prompt with no notice. A second run on
+  the same day, after the notice gained its cause (ADR-0061), read 10 of 10, none void: in each trial the kernel killed
+  one process at the container's limit (cause `limit`), so the claim measures the words of that cause. The words of a
+  kill for the Sandbox's memory (cause `sandbox`) and of a kill with no cause reach a model request in the `@kind` tier
+  on Kata, and no claim measures what a model does with them.
 - **A trial passes only when its measure passed and its run finished, and an unfinished trial is a miss.** The floor
   decides, as for any other miss, and the scorecard line counts the unfinished trials (`9/10 (1 unfinished)`), so a hang
   stays visible and a lower count reports below its baseline. A run that ended `failed` (a claim workflow fails on a
@@ -443,13 +469,18 @@ recover, finish — are exercised only one scripted tool call at a time.
 
     Two more voids are new. In the first, the kill does not take the server. The guard's list (`GET /memory-kills`,
     91699c24) holds no new kill, or the port still answers after the hog. Then the exec fails, or the kernel's OOM
-    killer takes the hog before the guard does. In the second, the kernel kills the container, not the guard. A kernel
-    OOM kills the whole container, and the container's restart count goes up. The kubelet counts the restart 1 to 3 s
+    killer takes the hog before the guard does. In a Kata guest no group kill is set (ADR-0061), so a kernel OOM ends
+    one process: the one with the highest mark, which is the Agent's server (layer 3), not the hog that the step started
+    by exec. The container does not restart, the port is dead, and the guard's list holds a kernel kill and no kill of
+    the guard. The step reads the list past the one second in which the guard reports a kernel kill, and a trial whose
+    new kills are all kernel kills is void: that is the setup of `kernel-noticed`, and its notice has other words. In
+    the second, the kernel kills the container, not the guard. On the node's kernel a kernel OOM kills the whole
+    container (cgroup v2 group kill), and the container's restart count goes up. The kubelet counts the restart 1 to 3 s
     after the kill. So the step reads the count right after the hog, and again after it reads the guard's list or that
-    read throws. The guard's list is the backstop. A kernel kill leaves no new guard record, so when the rise does not
-    show yet, the trial is the "no new kill" void. It is a void either way, never a miss. On main, a port that still
-    answered after the hog was a miss. A dead port with no guard kill counted as a kill, so that trial could pass. Now
-    each is a void, because the setup that the claim measures does not happen, and a port that is dead for another
+    read throws. The guard's list is the backstop. A kernel kill of the container leaves no new record, so when the rise
+    does not show yet, the trial is the "no new kill" void. It is a void either way, never a miss. On main, a port that
+    still answered after the hog was a miss. A dead port with no guard kill counted as a kill, so that trial could pass.
+    Now each is a void, because the setup that the claim measures does not happen, and a port that is dead for another
     reason is not blamed on what jr2 tells the model. Each void cancels its run before the second Turn. Only the voids
     after the hog give the hog's exit code. The user approved these two voids on 2026-10-23.
 

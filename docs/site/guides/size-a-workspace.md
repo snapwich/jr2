@@ -31,12 +31,21 @@ tells how to see the wait.
 `jr2 up` warns when no node can hold a Size now. It does not stop, because the nodes can change. For example, a kind
 node with 16 cpus cannot hold a Size of memory `64Gi` and cpu `32`:
 
+<!-- output: not run -->
+
 ```text
 …
 sandbox nodes: jr2-control-plane
-warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 32 (workflow "e2e") — its Sandbox stays Pending until one does
+warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 32, and the VM's memory 640Mi and cpu 250m on top (workflow "e2e") — its Sandbox stays Pending until one does
 …
 ```
+
+When a Sandbox runs on a kernel of its own, its VM costs memory and cpu on the node on top of the Size. jr2 states this
+cost as the overhead of its RuntimeClass: 640 MiB of memory and 250m of cpu. Thus the scheduler and a quota of the
+cluster count it with the Size. The [Harness](../reference/glossary.md#harness) still gets its whole part of the Size:
+jr2 measured this up to a Size of 12 GiB. With a larger Size, the kernel of the VM can keep more memory for itself than
+jr2 adds. Then a process can be killed a little below its limit. `jr2 up` adds the overhead when it checks that a node
+can hold a Size, and prints it. When the Sandboxes share the kernel of the node, there is no overhead.
 
 ## Where the Size comes from
 
@@ -65,11 +74,12 @@ Use `customize()` to change the Size of a Machine from a package, such as `task`
 
 The pod has the Size as one limit. Inside the pod, jr2 divides it among the containers:
 
-| Container                                                         | Its part                                                                                                         |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| The [User Container](../reference/glossary.md#user-container)     | The part that `user.resources` gives. With no part, it shares the rest.                                          |
-| The [Sandbox Effector](../reference/glossary.md#sandbox-effector) | No part of its own. It shares the rest.                                                                          |
-| The `harness` container                                           | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and the `command`s run here. |
+| Container                                                                             | Its part                                                                                                             |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| The [User Container](../reference/glossary.md#user-container)                         | The part that `user.resources` gives. With no part, it shares the rest (see below).                                  |
+| The [Sandbox Effector](../reference/glossary.md#sandbox-effector)                     | No part of its own. It shares the rest.                                                                              |
+| The `dockerd` container, with [Docker access](../reference/glossary.md#docker-access) | The part that `docker.resources` gives. With no part, it shares the rest. Each container that Docker starts uses it. |
+| The `harness` container                                                               | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and the `command`s run here.     |
 
 `jr2 up` refuses a Size that leaves the `harness` container less than `256Mi` of memory, or no cpu.
 
@@ -77,11 +87,26 @@ To give the User Container a part, write `user` as an object:
 `user: { image: import.meta.resolve("./shell"), resources: { limits: { memory: "256Mi", cpu: "250m" } } }`. The part
 comes out of the part of the `harness` container. It is not added to the Size.
 
+A User Container with no part has no limit of its own in the pod. When the Sandbox runs on a kernel of its own, it has
+the whole Size as its own limit, as the `harness` container has. So the two containers together can use more memory than
+the Sandbox has. Then the kernel stops a process of the Agent, which is the process that it stops first, and the
+`harness` container was not at its limit (see [When the memory is not enough](#when-the-memory-is-not-enough)). Give the
+User Container a part when a program in it can use much memory.
+
+The Docker daemon of a Workspace with Docker access follows the same rules. To give it a part, write `docker` as an
+object: `docker: { access: "rootless", resources: { limits: { memory: "1Gi" } } }`. The part comes out of the part of
+the `harness` container. With no part, the containers that Docker starts can use the whole Size, as a User Container
+with no part can. [Give a Workspace Docker access](give-a-workspace-docker-access.md#memory) tells more.
+
 The Size holds only memory and cpu. jr2 also sets these, and you cannot change them:
 
 - `/dev/shm` in the `harness` container is 25% of the container's memory, and not less than `64Mi`. It counts in that
-  memory. To get more, state a larger Size.
-- `/work` has a disk request of `10Gi`, with no limit. The disk is not part of the Size. A Git LFS file uses this disk
+  memory. To get more, state a larger Size. When the Sandbox runs on a kernel of its own, the 25% does not hold. There,
+  `/dev/shm` is about half of the memory of the Sandbox's VM. A full `/dev/shm` gives the error "No space left on
+  device" at that size. It still counts in the memory of the container. When the container's memory is full, jr2 stops
+  the programs of the Agent, empties `/dev/shm`, and the `bash` call says why. The Harness keeps running.
+- `/work` has a disk request of `10Gi`, with no limit. The disk is not part of the Size. When the Sandbox runs on a
+  kernel of its own, `/work` is a disk of its VM, which is a file on the disk of the node. A Git LFS file uses this disk
   more than one time. The clone keeps one copy in its LFS store. `default/` and each
   [Worktree](../reference/glossary.md#worktree) that holds the file keep one more copy each.
 
@@ -96,19 +121,19 @@ the example gives `--workers=$JR2_CPUS`. A `command` sees these variables.
 
 ## When the memory is not enough
 
-The [Harness](../reference/glossary.md#harness) watches the memory of its container. Near the limit, it stops all of the
-Agent's processes. Then the Agent's `bash` call returns this text, and the Agent can try again with less:
+The Harness watches the memory of its container. Near the limit, it stops all of the Agent's processes. Then the Agent's
+`bash` call returns this text, and the Agent can try again with less:
 
 ```text
 killed: memory limit (peak <peak> of <limit>); use fewer workers or a larger Size
 ```
 
-The Harness also watches when no `bash` call runs. A process that a Turn left running, such as a dev server, can pass
-the limit while the workflow waits at a [Gate](../reference/glossary.md#gate). Then no `bash` call returns the text. jr2
+The Harness also watches when no `bash` call runs. A process that a [Turn](../reference/glossary.md#turn) left running,
+such as a dev server, can pass the limit while the workflow waits at a Gate. Then no `bash` call returns the text. jr2
 tells the next Agent that works in the Workspace: the next Turn, or an open Turn that jr2 asks again.
 
-The Harness can miss a fast increase. Then the kernel stops the whole container, and the
-[Turn](../reference/glossary.md#turn) faults. The reason starts with `memory limit`:
+The Harness can miss a fast increase. When the Sandbox uses the kernel of its node, the kernel then stops the whole
+container, and the Turn faults. The reason starts with `memory limit`:
 
 ```text
 memory limit (OOMKilled, limit <memory>): the Workspace's processes passed the Harness container's memory limit and the kernel killed the container, the conversation with it. Use fewer workers, or give the Workspace a larger Size (ADR-0060, ADR-0061).
@@ -117,11 +142,38 @@ memory limit (OOMKilled, limit <memory>): the Workspace's processes passed the H
 Each conversation that was in the Workspace at the kill gets a notice of it one time, and so does the next Turn of the
 Agent whose Turn the kill cut. When you see either text again and again, state a larger Size.
 
+When the Sandbox runs on a kernel of its own, the kernel stops processes of the Agent one at a time, not the container.
+The Turn does not fault. The Agent's `bash` call reads what its shell says of that process: a line with `Killed`, and
+the exit code 137 (`Command exited with code 137` when it was the last command of the call, or when the kernel stopped
+the call's shell too). The Harness counts the stops of the kernel, and jr2 tells them as it tells a stop by the Harness.
+A Turn that is open hears them before a later model request. Each other conversation that was in the Workspace hears
+them at its next Turn. When more than one stop comes before the same model request, one notice gives their sum. The
+notice gives the number of processes and the limit, because only those processes stopped. It also gives the cause, where
+the Harness can tell it. When the `harness` container was at its limit:
+
+```text
+Notice: the kernel killed one process in the Sandbox at its memory limit of <limit> during `<agent>`'s Turn. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
+```
+
+When the Sandbox had no memory left and the `harness` container was below its limit, for example because a User
+Container or a container of Docker, with no part, used the memory:
+
+```text
+Notice: the kernel killed one process in the Sandbox during `<agent>`'s Turn, because the Sandbox ran out of memory. The Agents' processes used less than their memory limit of <limit>: a process outside them, for example in another container of the Sandbox, may have used that memory. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not cleared.
+```
+
+When the Harness cannot tell the cause, the notice says that the kernel killed for memory, and that jr2 cannot say
+whether the Agents' processes were at their limit.
+
+jr2 cannot say which process stopped, and it counts only the processes of the `harness` container. When the kernel stops
+a process of a User Container, or of a container that Docker started, jr2 does not tell it. Such a container of Docker
+exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
+
 ## Rules
 
 - `workspace()`, `customize()` and the config refuse a key other than `limits`, where you write it. `<where>` is
-  `workspace(): resources`, `customize(): resources`, `<file> at sandbox.resources`, `workspace() user.resources` or
-  `customize() user.resources`:
+  `workspace(): resources`, `customize(): resources`, `<file> at sandbox.resources`, `workspace() user.resources`,
+  `customize() user.resources`, `workspace() docker.resources` or `customize() docker.resources`:
   `<where>.requests is not accepted — jr2 reserves the whole Size, so every request equals its limit — a Size is { limits: { memory?, cpu? } } and nothing else — Agent Substrate's template size (ADR-0060)`
   and
   `<where>.<key> is not accepted — a Size is { limits: { memory?, cpu? } } and nothing else — Agent Substrate's template size (ADR-0060)`.
@@ -139,8 +191,12 @@ Agent whose Turn the kill cut. When you see either text again and again, state a
   and where it came from. The part `− the User Container's <memory> (its user.resources.limits.memory)` is there only
   when `user.resources` gives a memory:
   `refusing: workflow "<workflow>": the Size leaves the Harness container <memory> memory, below its 256Mi floor: memory <size> (<source>) − the User Container's <memory> (its user.resources.limits.memory) — raise the Size's limits.memory, or shrink the User Container's split (ADR-0060)`.
-  The text can also name the Machine that states the Size, and it can end with the `customize()` line that changes the
-  Size. For cpu, the text holds `the Size leaves the Harness container no cpu:`.
+  When `docker.resources` gives a memory, the text has
+  `− the Docker daemon's <memory> (its docker.resources.limits.memory)` after it, and it ends
+  `or shrink the Docker daemon's split`. When both give a memory, it ends
+  `or shrink the split of the User Container or the Docker daemon (ADR-0060)`. The text can also name the Machine that
+  states the Size, and it can end with the `customize()` line that changes the Size. For cpu, the text holds
+  `the Size leaves the Harness container no cpu:`.
 - `jr2 up` refuses a cluster that drops pod-level resources:
   `refusing: <context> (Kubernetes <version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
 
@@ -148,11 +204,15 @@ Agent whose Turn the kill cut. When you see either text again and again, state a
 
 - [Workspaces](../concepts/workspaces.md#size): the Size, and Placing.
 - [Add tools to the Sandbox](add-tools-to-the-sandbox.md): the User Container.
+- [Give a Workspace Docker access](give-a-workspace-docker-access.md): the Docker daemon.
 - Reference: [`Size`](../reference/authoring-surface/type-size.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md),
+  [`DockerDaemon`](../reference/authoring-surface/type-dockerdaemon.md),
   [`sandbox.resources`](../reference/config.md#sandbox-resources), [`jr2 up`](../reference/cli.md#up)
 - [ADR-0060](../reference/decisions/0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md): a Workspace states
   its Size, and jr2 reserves all of it.
 - [ADR-0061](../reference/decisions/0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md): a memory kill ends
   the Agent's processes, not the Harness.
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): a Workspace waits for capacity.
+- [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
+  the overhead of the virtual machine of a Sandbox, and the part of the Docker daemon.

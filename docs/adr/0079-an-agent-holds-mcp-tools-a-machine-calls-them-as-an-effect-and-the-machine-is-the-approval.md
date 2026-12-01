@@ -60,10 +60,12 @@ second approval in the Harness would be a state that the Machine cannot see.
   - A remote server whose secret Workspace code of the Sandbox where the Agent's Turns run can spend takes only `"*"`,
     and `jr2 up` refuses a list. That is the case when the `workspace()` of that Sandbox grants the secret, when a
     credentialed `command` of that Workspace names it, or when an `http` Effect of that Workspace whose body is a
-    Worktree file names it ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). Each lets a
-    file that the Agent wrote call every tool of the server, so a list would be a hint, and jr2 does not give a hint the
-    form of a guarantee. A `"none"` Agent's Turns run on the Instance Harness, where no Workspace code runs, so it keeps
-    its list.
+    Worktree file names it ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), or when that
+    Workspace has rootful Docker access, which lets Workspace code read each Stand-in of its Sandbox
+    ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Each lets a file
+    that the Agent wrote call every tool of the server, so a list would be a hint, and jr2 does not give a hint the form
+    of a guarantee. A `"none"` Agent's Turns run on the Instance Harness, where no Workspace code runs, so it keeps its
+    list.
   - A stdio server has no `tools` field. The Agent gets every tool of the server. The server's version is fixed in the
     Sandbox Image, and it runs as Workspace code (below), so a list would guard nothing.
 
@@ -97,7 +99,8 @@ second approval in the Harness would be a state that the Machine cannot see.
   `secret` of its own: the secrets that it can spend are those that its Workspace grants. The Harness never starts a
   server with pi-mcp's own spawn: that process would be outside the domain, and it would inherit the env of the Harness
   process, every Stand-in and the path to the control Stand-in with it. The Instance Harness has no domain
-  ([ADR-0077](0077-jr2-requires-landlock-on-every-sandbox-node.md)), so a Menu-only Agent gets remote servers only.
+  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), so a Menu-only Agent gets remote
+  servers only.
 - **Lifetimes.** A stdio server runs one process for each Agent conversation, from its first Turn to the end of the
   conversation or of the Harness. Two Agents never share a process. When the process stops, the call fails with jr2's
   text, and the next call starts a new process. A remote server has one connection for each Harness, which every

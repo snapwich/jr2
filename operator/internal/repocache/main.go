@@ -43,6 +43,7 @@ func Main(args []string) int {
 	fetchTimeout := fs.Duration("fetch-timeout", defaultFetchTimeout, "The budget for one interval git fetch or probe; past it the call is killed and fails.")
 	onDemandFetchTimeout := fs.Duration("on-demand-fetch-timeout", defaultOnDemandFetchTimeout, "The budget for the git fetch a Sandbox waits on before its attach; past it the Sandbox goes Ready stale.")
 	terminationLog := fs.String("termination-log", "/dev/termination-log", "Where the kubelet reads this container's termination message; empty writes none.")
+	landlock := fs.Bool("landlock", true, "Check Landlock in the node's kernel at the start (ADR-0077). False in the Kata case, where Workspace code runs on the guest's kernel and jr2 up's trial pod checks it (ADR-0085).")
 	zapOpts := zap.Options{}
 	zapOpts.BindFlags(fs)
 	if err := fs.Parse(args); err != nil {
@@ -58,11 +59,16 @@ func Main(args []string) int {
 
 	// Landlock first (ADR-0077): on a node without it no Sandbox can run, and this pod is the one
 	// that says so. It exits before it serves, so the pod is NotReady with the reason in its status.
-	abi, err := checkLandlock(*node)
-	if err != nil {
-		writeTerminationMessage(*terminationLog, err.Error())
-		log.Error(err, "This node cannot run a Sandbox")
-		return 1
+	// Only in the node's-kernel case: in the Kata case Workspace code runs on the guest's kernel,
+	// not on this one, and `jr2 up`'s trial pod on jr2's RuntimeClass checks the guest (ADR-0085).
+	abi := 0
+	if *landlock {
+		var err error
+		if abi, err = checkLandlock(*node); err != nil {
+			writeTerminationMessage(*terminationLog, err.Error())
+			log.Error(err, "This node cannot run a Sandbox")
+			return 1
+		}
 	}
 
 	scheme := runtime.NewScheme()
@@ -102,7 +108,18 @@ func Main(args []string) int {
 		return 1
 	}
 
-	log.Info("Starting cache agent", "namespace", *namespace, "node", *node, "cacheDir", *cacheDir, "landlockABI", abi)
+	// The Repo readiness gate of each Sandbox pod on this node (ADR-0051).
+	repoGate := &RepoGate{Client: mgr.GetClient(), Namespace: *namespace, Node: *node}
+	if err := repoGate.SetupWithManager(mgr); err != nil {
+		log.Error(err, "Failed to create controller", "controller", "repo-gate")
+		return 1
+	}
+
+	landlockSaid := any(abi)
+	if !*landlock {
+		landlockSaid = "not checked: the guest's kernel runs Workspace code (ADR-0085)"
+	}
+	log.Info("Starting cache agent", "namespace", *namespace, "node", *node, "cacheDir", *cacheDir, "landlockABI", landlockSaid)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		log.Error(err, "Failed to run manager")
 		return 1

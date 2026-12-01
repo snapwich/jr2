@@ -8,7 +8,7 @@ to a unit of work" concrete.
 
 ```
 placing:       create Sandbox CR → await the pod scheduled, no deadline (ADR-0064)
-provisioning:  await phase: Ready (watched, ADR-0063) → Harness /attach repos (ADR-0004)
+provisioning:  await the pod Ready (watched, ADR-0063) → Harness /attach repos (ADR-0004)
 running:       invoke body; input = parent input + { workspace: { repos } }
 teardown:      destroy the CR
 done:          final; workspace output = body output
@@ -21,9 +21,10 @@ through cleanup states — so reliable multi-step teardown must be **internal st
 transitions**. The thing that provisions must therefore also observe the body's completion, which means it wraps the
 body. The persisted `teardown` state is also **durable intent**: a crash mid-teardown restores into it and re-runs the
 idempotent destroy, which host-side lifecycle could only replicate by rebuilding the same ledger the state machine
-already is. When the guarantee still fails (`kill -9`, hard cancel), the operator's heartbeat-lease GC is the backstop
-(ADR-0001) — the reason ADR-0001 made the CR the durable desired state. Author-assembled provisioning/cleanup states
-(the obvious alternative) put the guarantee in every workflow's hands to forget, on every error path.
+already is. When the guarantee still fails (`kill -9`, hard cancel), the Sandbox's shutdown time, which the Lease moves,
+is the backstop (ADR-0001) — the reason ADR-0001 makes the CR the durable desired state. Author-assembled
+provisioning/cleanup states (the obvious alternative) put the guarantee in every workflow's hands to forget, on every
+error path.
 
 ## Boundary: the options speak workspace vocabulary only
 
@@ -89,15 +90,15 @@ delete was sent, and waits for it. A Workspace that places a name before its del
 by the host is not the Machine's and deletes nothing here: a park for a restart
 ([ADR-0025](0025-cancel-ends-a-run-stop-parks-it.md)) keeps each Sandbox for the restored run, a fault keeps them as
 evidence, and a cancel deletes them itself or, with `keep`, keeps them. We rejected a delete by the wrapper when it is
-stopped: the wrapper cannot record the delete, so a crash between the stop and the delete left the Sandbox to the idle
-GC, and for 30 minutes it held its whole Size for nobody. We also rejected a record in the run's snapshot: a restore
-reads only the live runs, so the delete of a run that had ended was not redone.
+stopped: the wrapper cannot record the delete, so a crash between the stop and the delete left the Sandbox to its
+shutdown time, and for 30 minutes it held its whole Size for nobody. We also rejected a record in the run's snapshot: a
+restore reads only the live runs, so the delete of a run that had ended was not redone.
 
 A body that needs its Sandbox kept alive — escalation, a human inspecting the worktree, a human-review gate — simply
 parks in a non-final state (typically holding a `gate`, ADR-0011). We considered and rejected an
 `onSettled → retain | destroy` policy knob: parking expresses retention with no new API, and keeps the run visibly
 "waiting" in `jr2 runs`. A parked run's Sandbox stays alive as long as the run does — each live workspace renews its own
-lease, and the operator reaps only Sandboxes whose lease has lapsed (abandonment, not parking — ADR-0001).
+lease, and agent-sandbox deletes only Sandboxes whose lease has lapsed (abandonment, not parking — ADR-0001).
 
 ## Commits leave via the workflow, never the workspace
 
@@ -129,13 +130,13 @@ the same contract as a temp directory.
   context, so a restored run names the same CR, and a parent that invokes the same Machine again from the same state
   gives the new Workspace the same name.
 - **Lost workspace: the wrapper emits, the body decides.** While the body runs, a lease actor beside it renews the
-  Sandbox's keepalive and follows the Sandbox watch for whether the workspace it attached to is still there (ADR-0021,
-  ADR-0063) — continuously, and on snapshot restore as the first tick of that same loop rather than a separate
-  restore-time path. Intact → carry on (same endpoint — deterministic per Sandbox name; in-flight turns re-attach from
-  the host ledger, ADR-0016). Lost — reaped, deleted, or a replacement pod after an eviction or node loss — → the
-  pod-local clone and any unpushed commits are gone, so silently re-provisioning would resume into an inconsistent world
-  (tickets closed, commits vanished); instead the wrapper delivers a **`workspace.lost`** event into the body — same
-  channel as `agent.fault` — and the body's policy decides (route it to escalation, fail the run, or choose to
-  re-provision and restart). The body must route it: `workspace()` refuses a body with a non-final state that has no
-  route on itself or an ancestor, and an event that no transition takes faults the run
+  Sandbox's shutdown time and follows the watch of the Sandbox and its pod for whether the workspace it attached to is
+  still there (ADR-0021, ADR-0063) — continuously, and on snapshot restore as the first tick of that same loop rather
+  than a separate restore-time path. Intact → carry on (same endpoint — deterministic per Sandbox name; in-flight turns
+  re-attach from the host ledger, ADR-0016). Lost — deleted at its shutdown time or by hand, its pod evicted or its node
+  lost — → the pod-local clone and any unpushed commits are gone, so silently re-provisioning would resume into an
+  inconsistent world (tickets closed, commits vanished); instead the wrapper delivers a **`workspace.lost`** event into
+  the body — same channel as `agent.fault` — and the body's policy decides (route it to escalation, fail the run, or
+  choose to re-provision and restart). The body must route it: `workspace()` refuses a body with a non-final state that
+  has no route on itself or an ancestor, and an event that no transition takes faults the run
   ([ADR-0074](0074-an-unrouted-mechanism-event-is-refused-at-load-and-faults-the-run.md)).

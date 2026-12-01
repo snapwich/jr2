@@ -866,14 +866,19 @@ test("a kill a wake carried is raised again when the state exits before the Harn
   // surface, so no model heard the notice. It is pending again, for the next Turn in the Workspace.
   await waitFor(() => (host.agentSurface(iid)?.allowed ?? []).length > 0);
   assert.equal(host.sendToAgent(iid, { type: "submit", summary: "v1" }).turnComplete, true);
-  let pending: unknown[] = [];
-  await waitFor(() => {
-    void store.load(runId).then((loaded) => {
-      const notices = (loaded?.snapshot as { notices?: { pending?: Array<{ notice: unknown }> } })?.notices;
-      pending = (notices?.pending ?? []).map((p) => p.notice);
-    });
-    return pending.length > 0 || host.status(runId) === undefined;
-  });
+  // Each read of the store is awaited, so the result is the stored snapshot, not a read that a
+  // late promise left behind; when the run ends first, one more read takes its last snapshot.
+  const pendingOf = async (): Promise<unknown[]> => {
+    const loaded = await store.load(runId);
+    const notices = (loaded?.snapshot as { notices?: { pending?: Array<{ notice: unknown }> } })?.notices;
+    return (notices?.pending ?? []).map((p) => p.notice);
+  };
+  let pending = await pendingOf();
+  for (let i = 0; i < 400 && pending.length === 0 && host.status(runId) !== undefined; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+    pending = await pendingOf();
+  }
+  if (pending.length === 0) pending = await pendingOf();
   assert.deepEqual(pending, [idleNotice]);
 });
 

@@ -160,11 +160,20 @@ export type FenceInstallPlan = {
 export const planAsks = (plan: FenceInstallPlan): boolean =>
   plan.multus === "install" || plan.multus === "upgrade" || plan.node === "install" || plan.guard === "install";
 
+/**
+ * What Multus writes on each node, from the init container install-multus-binary and the hostPaths of
+ * its DaemonSet. An uninstall of Multus removes none of it, and jr2 does not remove it: the files in
+ * /run stay until the node restarts, and the others stay after that.
+ */
+const MULTUS_NODE_FILES =
+  `the files multus-shim and passthru in ${CNI_BIN_DIR}, the folders /etc/cni/multus and /var/lib/cni/multus, ` +
+  "and in /run the folder multus with its socket and the folder k8s.cni.cncf.io";
+
 /** What Multus's install puts on the cluster, as the question says it. */
 const MULTUS_PARTS =
   "a cluster-wide CustomResourceDefinition and ClusterRole, and a privileged DaemonSet " +
   `${MULTUS_NAMESPACE}/${MULTUS_DAEMONSET}. Multus writes the first CNI configuration of each node, so the ` +
-  "cluster makes each new pod through Multus";
+  `cluster makes each new pod through Multus. On each node it also writes ${MULTUS_NODE_FILES}`;
 
 /**
  * What the plan installs, as the first-time question says it: a short list, one line for each part,
@@ -212,8 +221,8 @@ export function describeInstall(plan: FenceInstallPlan): string[] | undefined {
     ownMultus
       ? `  jr2 down --all removes the rule table, the bridge ${BRIDGE} that the bridge plugin makes, the DaemonSet, ` +
           "the policies with their bindings, and the Multus that jr2 installs. It keeps that Multus while the " +
-          "cluster has a NetworkAttachmentDefinition of another owner. The plugin files and the kernel module 8021q " +
-          "stay on the nodes."
+          "cluster has a NetworkAttachmentDefinition of another owner. The plugin files, the files of Multus on " +
+          "each node (those in /run until the node restarts) and the kernel module 8021q stay on the nodes."
       : `  jr2 down --all removes the rule table, the bridge ${BRIDGE} that the bridge plugin makes, the DaemonSet, ` +
           "and the policies with their bindings. The plugin files and the kernel module 8021q stay on the nodes.",
   );
@@ -1176,7 +1185,8 @@ async function warnKeptBridges(
  * the fence node's DaemonSet, the admission policies with their bindings, and the Multus that
  * carries jr2's annotation. A Multus that jr2 did not
  * install stays. The plugin files stay on the nodes: jr2 cannot tell them from files that another
- * tool put there. The kernel module `8021q` stays loaded: another user of the node can need it.
+ * tool put there. The files that jr2's Multus wrote on each node stay too ({@link MULTUS_NODE_FILES}).
+ * The kernel module `8021q` stays loaded: another user of the node can need it.
  *
  * The table and the bridge go by the DaemonSet itself: its removal form, applied with the image that
  * it runs, removes them in each pod's init container, and the DaemonSet goes when each pod is Ready.
@@ -1290,7 +1300,8 @@ export async function uninstallFence(
     return;
   }
   opts.log(
-    `uninstalling Multus (${MULTUS_NAMESPACE}), which jr2 installed, and its CustomResourceDefinition ${ATTACHMENT_CRD}`,
+    `uninstalling Multus (${MULTUS_NAMESPACE}), which jr2 installed, and its CustomResourceDefinition ${ATTACHMENT_CRD}; ` +
+      `${MULTUS_NODE_FILES} stay on each node, those in /run until the node restarts`,
   );
   await kube.deleteManifest({ manifest: await multusManifest(), ...ctx });
 }

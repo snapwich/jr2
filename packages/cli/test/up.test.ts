@@ -73,13 +73,29 @@ import type { KubeAdmin, KubeObject, PodEnd } from "../src/kube.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { Io } from "../src/output.ts";
 import { MULTUS_VERSION } from "../src/fence-install.ts";
+import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
+import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
+
+/** The version of the shipped kata-deploy manifest: the fake cluster's Kata is jr2's, of this version. */
+const KATA_VERSION = (await kataManifest()).version;
+const AGENT_SANDBOX_VERSION = (await agentSandboxManifest()).version;
 
 /** The instance List of a converge: the one that carries the Orchestrator's Deployment — not the
  * apply of the provider preflight's inputs before it, nor a check pod's own List (ADR-0019). */
-const isInstanceList = (m: string): boolean => m.includes(`"kind":"List"`) && m.includes(`"kind":"Deployment"`);
+// The instance List: the one List with a Deployment that is not agent-sandbox's install (ADR-0019).
+const isInstanceList = (m: string): boolean =>
+  m.includes(`"kind":"List"`) && m.includes(`"kind":"Deployment"`) && !m.includes(`"jr2.dev/agent-sandbox":`);
 /** The digest of each mounted object in the instance List that the world applied, by name. */
 const appliedMounts = (w: World): Record<string, string> =>
   mountedDigests((JSON.parse(w.kube.applied.find(isInstanceList)!) as { items: [] }).items);
+
+/** A node as a kubelet reports it: with its kernel version, which the trial of jr2's Kata compares with the guest's
+ * (ADR-0085). A fixture that sets none gets a kernel of the node, never the guest kernel of the scripted trial. */
+function asReported<N extends { status?: { nodeInfo?: object } }>(n: N): N {
+  const info = (n.status?.nodeInfo ?? {}) as { kernelVersion?: string };
+  if (info.kernelVersion !== undefined) return n;
+  return { ...n, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
+}
 
 /** A scriptable cluster: `objects` keyed "namespace/kind/name" ("" namespace for cluster-scoped). */
 class FakeCluster implements KubeAdmin {
@@ -111,6 +127,34 @@ class FakeCluster implements KubeAdmin {
     this.set("default", "service", "kubernetes", {
       spec: { clusterIP: "10.96.0.1", ports: [{ name: "https", port: 443 }] },
     } as Partial<KubeObject>);
+    // The lifecycle controller (ADR-0001, ADR-0019), as an earlier `jr2 up` installed it: jr2's agent-sandbox of
+    // this CLI's manifest, and jr2's policies of it (`sandboxPolicies`).
+    this.setAgentSandbox(AGENT_SANDBOX_VERSION);
+  }
+
+  /** jr2's agent-sandbox of `version` (its CRD with jr2's annotation, and its controller), or another owner's CRD
+   * (`foreign`) with the spec fields that `fields` names. */
+  setAgentSandbox(
+    version: string | "foreign",
+    fields = ["podTemplate", "service", "shutdownPolicy", "shutdownTime"],
+  ): void {
+    const properties = Object.fromEntries(fields.map((f) => [f, {}]));
+    this.set("", "customresourcedefinition", "sandboxes.agents.x-k8s.io", {
+      metadata: {
+        name: "sandboxes.agents.x-k8s.io",
+        ...(version === "foreign" ? {} : { annotations: { "jr2.dev/agent-sandbox": version } }),
+      },
+      spec: {
+        versions: [
+          { name: "v1beta1", served: true, schema: { openAPIV3Schema: { properties: { spec: { properties } } } } },
+        ],
+      },
+    } as Partial<KubeObject>);
+    if (version !== "foreign") {
+      this.set("agent-sandbox-system", "deployment", "agent-sandbox-controller", {
+        metadata: { name: "agent-sandbox-controller" },
+      });
+    }
   }
 
   set(namespace: string, kind: string, name: string, obj: Partial<KubeObject>): void {
@@ -124,6 +168,9 @@ class FakeCluster implements KubeAdmin {
     return this.ctx;
   }
   async getJson<T = KubeObject>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
+    if (opts.kind === "runtimeclass") {
+      return this.runtimeClasses.find((c) => c.metadata?.name === opts.name) as T | undefined;
+    }
     return this.objects.get(`${opts.namespace ?? ""}/${opts.kind.toLowerCase()}/${opts.name}`) as T | undefined;
   }
   /** The names of the objects applied server-side (ADR-0059's trust bundles). */
@@ -138,6 +185,14 @@ class FakeCluster implements KubeAdmin {
     if (opts.manifest.includes("name: network-attachment-definitions.k8s.cni.cncf.io")) this.attachmentCrd = true;
     // jr2's admission policies of the Fence (ADR-0084).
     if (opts.manifest.includes('"name":"jr2-fence-guard-pods"')) this.guard = true;
+    // jr2's admission policies of agent-sandbox (ADR-0021, ADR-0051), and jr2's agent-sandbox.
+    if (opts.manifest.includes('"name":"jr2-sandbox-created-once"')) this.sandboxPolicies = true;
+    if (opts.manifest.includes('"jr2.dev/agent-sandbox":')) {
+      this.agentSandboxApplies.push(opts.serverSide === true ? "server-side" : "client-side");
+      this.setAgentSandbox(AGENT_SANDBOX_VERSION);
+    }
+    // jr2's admission policy of Docker access (ADR-0085).
+    if (opts.manifest.includes('"name":"jr2-sandbox-privileged"')) this.dockerGuard = true;
     // The DaemonSet jr2-fence-node: kept, with the uid and the generation of the one there, as the API does.
     if (
       opts.manifest.startsWith("{") &&
@@ -155,6 +210,15 @@ class FakeCluster implements KubeAdmin {
       });
     }
     this.runFenceProbes(opts.manifest);
+    this.runKataPods(opts.manifest);
+    // The cache agent's DaemonSet of the instance List: kept, so that a later converge reads it (ADR-0085's view).
+    if (isInstanceList(opts.manifest)) {
+      for (const item of (JSON.parse(opts.manifest) as { items: Array<Record<string, any>> }).items) {
+        if (item.kind === "DaemonSet" && item.metadata.name === "jr2-repo-cache") {
+          this.set(item.metadata.namespace, "daemonset", item.metadata.name, item as Partial<KubeObject>);
+        }
+      }
+    }
     // A check pod's List is applied server-side too (ADR-0019); this records the named objects.
     const doc = opts.serverSide
       ? (JSON.parse(opts.manifest) as { kind: string; metadata?: { name: string } })
@@ -188,6 +252,73 @@ class FakeCluster implements KubeAdmin {
       } as Partial<KubeObject>);
     }
   }
+  /** The kernel boundary (ADR-0085): each node read and trial pod has ended when it is applied. `kvm` is what the
+   * node read finds on each node (default: KVM), and `kataTrial` what the trial pod prints (default: a guest kernel
+   * with seccomp mode 2). The cluster has jr2's Kata of this CLI's version, as an earlier `jr2 up` installed it. */
+  kvm: Record<string, "yes" | "no"> = {};
+  kataTrial: Record<string, string> = {};
+  /** The uid that the trial pod's status reports for its container (the kubelet's `user.linux.uid`); undefined for a
+   * kubelet or container runtime that reports none. */
+  trialUid: number | undefined = 1000;
+  kataReads: string[] = [];
+  kataTrials: string[] = [];
+  /** Each install of Kata, as its node list. */
+  kataInstalls: string[] = [];
+  runtimeClasses: Array<Record<string, any>> = [
+    {
+      metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: KATA_VERSION } },
+      handler: KATA_RUNTIME_CLASS,
+      overhead: { podFixed: { memory: "640Mi", cpu: "250m" } },
+    },
+  ];
+  /** The live Sandbox pods of the namespace, as `jr2 up` reads them for the Isolation case. */
+  sandboxPods: Array<{ metadata: { name: string }; spec?: { runtimeClassName?: string } }> = [];
+  private runKataPods(manifest: string): void {
+    // jr2's install of Kata (ADR-0085): its dispatcher (created, never applied) ends at once, and kata-deploy labels
+    // each node of its list.
+    if (manifest.includes(`"name":"kata-deploy-install-dispatcher"`)) {
+      assert.ok(!manifest.includes(`"kind":"List"`), "the dispatcher is created alone");
+      const nodes = /--nodes=([^"]+)"/.exec(manifest)![1]!.split(",");
+      for (const n of this.nodes.filter((n) => nodes.includes(n.metadata.name))) {
+        n.metadata.labels = { ...n.metadata.labels, [KATA_NODE_LABEL]: "true" };
+      }
+      this.set("kube-system", "job", "kata-deploy-install-dispatcher", {
+        metadata: {
+          name: "kata-deploy-install-dispatcher",
+          uid: `dispatcher-${this.kataInstalls.length + 1}`,
+          resourceVersion: "1",
+        } as KubeObject["metadata"],
+        status: { conditions: [{ type: "Complete", status: "True" }] },
+      } as Partial<KubeObject>);
+      this.kataInstalls.push(nodes.join(","));
+      return;
+    }
+    const read = manifest.includes(`"app":"jr2-node-read"`);
+    const check = manifest.includes(`"app":"jr2-kata-trial"`);
+    if (!read && !check) return;
+    for (const pod of (JSON.parse(manifest) as { items: Array<Record<string, any>> }).items) {
+      const node = pod.spec.nodeName as string;
+      const kvm = this.kvm[node] ?? "yes";
+      const message = read
+        ? `jr2.node-read ${JSON.stringify({ kvm, ...(kvm === "no" ? { kvmWhy: "the node has no /dev/kvm" } : {}), vsockOk: true })}`
+        : (this.kataTrial[node] ??
+          'jr2.kata-trial {"kernel":"6.18.56","seccomp":"2","landlock":7,"emptyDirFs":"ext4","emptyDirSource":"/dev/sda"}');
+      (read ? this.kataReads : this.kataTrials).push(node);
+      this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+        metadata: { name: pod.metadata.name },
+        spec: { nodeName: node },
+        status: {
+          phase: "Succeeded",
+          containerStatuses: [
+            {
+              state: { terminated: { message, exitCode: 0 } },
+              ...(check && this.trialUid !== undefined ? { user: { linux: { uid: this.trialUid } } } : {}),
+            },
+          ],
+        },
+      } as Partial<KubeObject>);
+    }
+  }
   /** Whether the cluster has Multus's CustomResourceDefinition (ADR-0084), and whether it carries
    * jr2's annotation (jr2's own Multus made it). */
   attachmentCrd = true;
@@ -195,6 +326,25 @@ class FakeCluster implements KubeAdmin {
   /** Whether the cluster has jr2's admission policies and their bindings (ADR-0084); when it has
    * them, the guard's server-side dry runs are denied by them. */
   guard = true;
+  /** Whether the cluster has jr2's admission policies of agent-sandbox and their bindings (ADR-0021, ADR-0051); when
+   * it has them, the proof's dry run of jr2-repo-gate is denied by it. */
+  sandboxPolicies = true;
+  /** Each apply of jr2's agent-sandbox, by its kind of apply. */
+  agentSandboxApplies: string[] = [];
+  /** Each dry run of a status write, as `<as> <namespace>/<pod> <patch>` (the proof of jr2-repo-gate). */
+  statusDryRuns: string[] = [];
+  async dryRunPatchStatus(opts: { namespace: string; name: string; patch: string; as: string }): Promise<void> {
+    this.statusDryRuns.push(`${opts.as} ${opts.namespace}/${opts.name} ${opts.patch}`);
+    if (this.sandboxPolicies) {
+      throw new Error(
+        "The pods \"x\" is invalid: : ValidatingAdmissionPolicy 'jr2-repo-gate' with binding 'jr2-repo-gate' denied request: no",
+      );
+    }
+  }
+  /** Whether the cluster has jr2's admission policy of Docker access and its binding (ADR-0085). */
+  dockerGuard = false;
+  /** A namespace whose Pod Security refuses a privileged container (ADR-0085): the first Docker dry run. */
+  privilegedRefused = false;
   /** The nodes with no Ready Multus pod; each other node has one. */
   nodesWithoutMultus = new Set<string>();
   /** What the install init container of the fence node's pod says on each node (ADR-0084): unset, it passed. */
@@ -208,6 +358,11 @@ class FakeCluster implements KubeAdmin {
   async create(opts: { manifest: string }): Promise<"created" | "exists"> {
     const { key, obj } = this.keyOf(opts.manifest);
     if (this.objects.has(key)) return "exists";
+    if (obj.kind === "Job" && obj.metadata.name === "kata-deploy-install-dispatcher") {
+      this.runKataPods(opts.manifest);
+      this.created.push(key);
+      return "created";
+    }
     this.objects.set(key, {
       ...obj,
       metadata: { ...obj.metadata, resourceVersion: "1", uid: `uid-${obj.metadata.name}` },
@@ -228,8 +383,10 @@ class FakeCluster implements KubeAdmin {
   }
   /** A delete on the claim that was read (ADR-0084): `changed` when its uid or version moved. */
   async deleteIf(opts: { apiPath: string; uid: string; resourceVersion: string }): Promise<"deleted" | "changed"> {
-    const m = /^\/apis\/coordination\.k8s\.io\/v1\/namespaces\/([^/]+)\/leases\/([^/]+)$/.exec(opts.apiPath)!;
-    const key = `${m[1]}/lease/${m[2]}`;
+    const m = /^\/apis\/(?:coordination\.k8s\.io|batch)\/v1\/namespaces\/([^/]+)\/(leases|jobs)\/([^/]+)$/.exec(
+      opts.apiPath,
+    )!;
+    const key = `${m[1]}/${m[2] === "jobs" ? "job" : "lease"}/${m[3]}`;
     const have = this.objects.get(key) as
       | (KubeObject & { metadata: { uid?: string; resourceVersion?: string } })
       | undefined;
@@ -294,6 +451,8 @@ class FakeCluster implements KubeAdmin {
     [];
   /** `true` → listing Sandboxes throws, as it does when the CRD is absent or RBAC forbids it. */
   sandboxListFails = false;
+  /** The objects of jr2's Sandbox kind of before agent-sandbox, served while the store has its CRD. */
+  oldSandboxes: Array<{ metadata: { name: string; namespace?: string }; spec?: { network?: unknown } }> = [];
   /** The sweep's roots (ADR-0039), read cluster-wide: the namespaces some instance owns, their
    * `jr2-images` maps, and every pod in them. Empty by default — a cluster holding nothing but this
    * converge, which is what every test that is not about the sweep wants. */
@@ -304,7 +463,12 @@ class FakeCluster implements KubeAdmin {
     metadata: { name: string; labels?: Record<string, string> };
     spec?: { unschedulable?: boolean; taints?: Array<{ key: string; value?: string; effect: string }> };
     status?: { nodeInfo?: { architecture?: string }; allocatable?: Record<string, string> };
-  }> = [{ metadata: { name: "kind-test-control-plane" }, status: { nodeInfo: { architecture: "amd64" } } }];
+  }> = [
+    {
+      metadata: { name: "kind-test-control-plane", labels: { [KATA_NODE_LABEL]: "true" } },
+      status: { nodeInfo: { architecture: "amd64" } },
+    },
+  ];
   imageMaps: Array<{ metadata: { name: string; namespace?: string }; data?: Record<string, string> }> = [];
   clusterPods: Array<{
     metadata: { name: string; namespace?: string };
@@ -323,15 +487,42 @@ class FakeCluster implements KubeAdmin {
     namespace?: string;
     allNamespaces?: boolean;
   }): Promise<T[]> {
+    if (opts.kind === "sandboxes.core.jr2.dev") {
+      if (!this.objects.has("/customresourcedefinition/sandboxes.core.jr2.dev")) {
+        throw new Error(`error: the server doesn't have a resource type "sandboxes"`);
+      }
+      return this.oldSandboxes as T[];
+    }
+    if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.core.jr2.dev") {
+      const crd = this.objects.get("/customresourcedefinition/sandboxes.core.jr2.dev");
+      return (crd ? [crd] : []) as T[];
+    }
     if (opts.kind.startsWith("sandboxes")) {
       if (this.sandboxListFails) throw new Error("the server doesn't have a resource type sandboxes");
+      // agent-sandbox's CR carries the Sandbox Image as the Harness container of its pod template.
+      if (opts.kind === "sandboxes.agents.x-k8s.io") {
+        return this.sandboxes.map(({ metadata, spec }) => ({
+          metadata,
+          spec: { podTemplate: { spec: { containers: [{ name: "harness", image: spec?.image }] } } },
+        })) as T[];
+      }
       return this.sandboxes as T[];
     }
     if (opts.selector?.startsWith("jr2.dev/provider-preflight")) {
       this.leftoverSelectors.push(opts.selector);
       return (this.checkLeftovers[opts.kind] ?? []) as T[];
     }
-    if (opts.kind === "node") return this.nodes as T[];
+    if (opts.kind === "node") return this.nodes.map(asReported) as T[];
+    if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
+    if (opts.kind === "pod" && opts.selector === "sandbox.jr2.dev/name") return this.sandboxPods as T[];
+    if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
+      const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
+      return (crd ? [crd] : []) as T[];
+    }
+    if (opts.kind === "deployment" && opts.fieldSelector?.startsWith("metadata.name=") && opts.namespace) {
+      const one = this.objects.get(`${opts.namespace}/deployment/${opts.fieldSelector.slice(14)}`);
+      return (one ? [one] : []) as T[];
+    }
     if (opts.kind === "customresourcedefinition") {
       const name = "network-attachment-definitions.k8s.cni.cncf.io";
       const annotations = this.attachmentCrdJr2 ? { "jr2.dev/multus": MULTUS_VERSION } : {};
@@ -342,13 +533,11 @@ class FakeCluster implements KubeAdmin {
       ) as T[];
     }
     if (opts.kind === "validatingadmissionpolicy" || opts.kind === "validatingadmissionpolicybinding") {
-      return (
-        this.guard
-          ? ["jr2-fence-guard-pods", "jr2-fence-guard-attachments"].map((name) => ({
-              metadata: { name, labels: { "jr2.dev/version": KIT_VERSION } },
-            }))
-          : []
-      ) as T[];
+      return [
+        ...(this.guard ? ["jr2-fence-guard-pods", "jr2-fence-guard-attachments"] : []),
+        ...(this.sandboxPolicies ? ["jr2-sandbox-created-once", "jr2-repo-gate"] : []),
+        ...(this.dockerGuard ? ["jr2-sandbox-privileged"] : []),
+      ].map((name) => ({ metadata: { name, labels: { "jr2.dev/version": KIT_VERSION } } })) as T[];
     }
     // One DaemonSet by name (the read of jr2-fence-node, which tells NotFound from a failure).
     if (opts.kind === "daemonset" && opts.fieldSelector?.startsWith("metadata.name=") && opts.namespace) {
@@ -502,6 +691,25 @@ class FakeCluster implements KubeAdmin {
         : pod.metadata?.name === "jr2-fence-guard-check"
           ? "jr2-fence-guard-pods"
           : undefined;
+    // The dry runs of Docker access (ADR-0085): a privileged pod on jr2's RuntimeClass, admitted unless the
+    // namespace refuses privilege; a Sandbox pod with no RuntimeClass, denied by jr2's policy while it is there.
+    if (pod.metadata?.name === "jr2-docker-check") {
+      if (pod.spec?.runtimeClassName === "kata-jr2") {
+        if (this.privilegedRefused) {
+          throw new Error(
+            'Error from server (Forbidden): pods "jr2-docker-check" is forbidden: violates PodSecurity "baseline:latest": privileged',
+          );
+        }
+        return pod;
+      }
+      if (this.dockerGuard) {
+        throw new Error(
+          "Error from server (Forbidden): ValidatingAdmissionPolicy 'jr2-sandbox-privileged' with binding " +
+            "'jr2-sandbox-privileged' denied request: no",
+        );
+      }
+      return pod;
+    }
     if (policy !== undefined) {
       if (this.guard) {
         throw new Error(
@@ -905,6 +1113,9 @@ async function mkKit(): Promise<string> {
     "deploy/orchestrator/Dockerfile": "FROM node:24-slim\n",
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
+    // The Docker daemon's Kit image (ADR-0085).
+    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind-rootless\n",
+    "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
   };
   for (const [rel, content] of Object.entries(files)) {
     await mkdir(join(kit, dirname(rel)), { recursive: true });
@@ -1045,6 +1256,17 @@ test("up refuses a cluster that drops pod-level resources, naming the version (A
   assert.match(said, /v1\.35\.0/, "the version the server reported");
   assert.match(said, /PodLevelResources/, "and the gate the owner turned off");
   assert.deepEqual(off.built, ["bundle"], "the Assembly was staged (ADR-0069); nothing was built");
+  // The refusal says that only the namespace was applied, and it is so: also for an Instance on the Fence with Docker
+  // access, whose admission policies are cluster-wide.
+  assert.match(said, /The namespace was created; nothing else was applied\./);
+  const docker = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`)));
+  docker.kube.podResourcesDropped = true;
+  assert.equal(await up(["--yes"], docker.io), 1);
+  assert.deepEqual(
+    docker.kube.applied.map((m) => (JSON.parse(m) as { kind: string }).kind),
+    ["Namespace"],
+    "the namespace alone",
+  );
   const probe = JSON.parse(off.kube.dryRuns[0]!);
   assert.equal(probe.kind, "Pod");
   assert.ok(probe.spec.resources?.limits?.memory, "the probe states pod-level limits");
@@ -1163,6 +1385,14 @@ test("jr2 up installs the Fence's prerequisites that the cluster lacks, before t
     said,
     /\n {2}- Multus v4\.3\.2 \(thick\), from the manifest that the CLI ships: a cluster-wide CustomResourceDefinition and ClusterRole, and a privileged DaemonSet kube-system\/kube-multus-ds\./,
   );
+  assert.match(
+    said,
+    / On each node it also writes the files multus-shim and passthru in \/opt\/cni\/bin, the folders \/etc\/cni\/multus and \/var\/lib\/cni\/multus, and in \/run the folder multus with its socket and the folder k8s\.cni\.cncf\.io\.\n/,
+  );
+  assert.match(
+    said,
+    / The plugin files, the files of Multus on each node \(those in \/run until the node restarts\) and the kernel module 8021q stay on the nodes\./,
+  );
   assert.doesNotMatch(said, /namespaceIsolation|global namespace/);
   assert.ok(said.indexOf("this converge installs") < said.indexOf("aborted"));
   assert.deepEqual(declined.kube.applied, []);
@@ -1225,6 +1455,10 @@ test("jr2 up installs the Fence's prerequisites that the cluster lacks, before t
   // Home already, but the cluster has no DaemonSet of the fence node: the Fence alone is asked about.
   const home = stock();
   home.kube.set("", "namespace", "myinst", { metadata: { name: "myinst", labels: { "jr2.dev/instance": "myinst" } } });
+  // Its cache agent has the read-only view already (ADR-0085), so the view is not asked about again.
+  home.kube.set("myinst", "daemonset", "jr2-repo-cache", {
+    spec: { template: { spec: { initContainers: [{ name: "view" }] } } },
+  } as Partial<KubeObject>);
   assert.equal(await up([], home.io), 1);
   assert.match(
     home.confirms[0]!,
@@ -1299,6 +1533,37 @@ test("operator: the applied version is waited for and verified, like every other
     () => up(["--yes"], drifted.io),
     /operator.*jr2-operator:ancient.*expected ghcr\.io\/snapwich\/jr2-operator:/s,
   );
+});
+
+test("operator: the converge removes jr2's Sandbox kind of before agent-sandbox once no object of it is left, and keeps it while one is (ADR-0001)", async () => {
+  const root = await mkInstance(`export default { name: "myinst" };\n`);
+  const w = mkWorld(root);
+  w.kube.set("", "customresourcedefinition", "sandboxes.core.jr2.dev", {
+    metadata: { name: "sandboxes.core.jr2.dev" },
+  });
+  w.kube.oldSandboxes = [{ metadata: { name: "sb-old", namespace: "team" } }];
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(!w.kube.deleted.some((d) => d.includes("sandboxes.core.jr2.dev")), "an object is left");
+  assert.match(
+    w.err.join("\n"),
+    /warning: 1 Sandbox of jr2's kind of before agent-sandbox is left \(team\/sb-old\), so jr2 keeps the CRD/,
+  );
+
+  const empty = mkWorld(root);
+  empty.kube.set("", "customresourcedefinition", "sandboxes.core.jr2.dev", {
+    metadata: { name: "sandboxes.core.jr2.dev" },
+  });
+  assert.equal(await up(["--yes"], empty.io), 0);
+  assert.ok(empty.kube.deleted.includes("/customresourcedefinition/sandboxes.core.jr2.dev"));
+  assert.ok(empty.kube.deleted.includes("/clusterrole/jr2-sandbox-viewer-role"));
+  // After the operator's apply, so the operator that served the kind is replaced first.
+  const said = empty.err.join("\n");
+  assert.ok(said.indexOf("removing the CRD sandboxes.core.jr2.dev") > said.indexOf("operator: applying"));
+
+  // A cluster with no such CRD hears nothing of it.
+  const fresh = mkWorld(root);
+  assert.equal(await up(["--yes"], fresh.io), 0);
+  assert.ok(!fresh.err.join("\n").includes("sandboxes.core.jr2.dev"));
 });
 
 test("a rollout that times out carries the pods' evidence, not just kubectl's verdict", async () => {
@@ -2305,7 +2570,20 @@ test("a bound Repo is narrated as the boot's to create; each token git.credentia
   assert.deepEqual(podSpec.volumes.at(-1), { name: "fence", configMap: { name: "jr2-fence" } });
   assert.deepEqual(
     podSpec.containers[0].env.map((e: { name: string }) => e.name),
-    ["JR2_NAMESPACE", "NODE_EXTRA_CA_CERTS", "JR2_STATE_VOLUME", "JR2_FENCE_RANGE"],
+    [
+      "JR2_NAMESPACE",
+      "NODE_EXTRA_CA_CERTS",
+      "JR2_STATE_VOLUME",
+      "JR2_FENCE_RANGE",
+      "JR2_ISOLATION_CASE",
+      "JR2_RUNTIME_CLASS",
+    ],
+  );
+  // The Isolation case that the converge found (ADR-0085): the Kata case, with jr2's RuntimeClass.
+  assert.equal(podSpec.containers[0].env.find((e: { name: string }) => e.name === "JR2_ISOLATION_CASE").value, "kata");
+  assert.equal(
+    podSpec.containers[0].env.find((e: { name: string }) => e.name === "JR2_RUNTIME_CLASS").value,
+    "kata-jr2",
   );
   // The space guard measures against the claim's size as this converge applied it (ADR-0065).
   assert.equal(podSpec.containers[0].env.find((e: { name: string }) => e.name === "JR2_STATE_VOLUME").value, "5Gi");
@@ -2334,7 +2612,7 @@ function findRepoCache(w: World): Record<string, Record<string, any>> {
 test("a Machine composing a Sandbox converges the cache agent: one root-seated pod per node over the node's cache directory", async () => {
   // The data plane's node half (ADR-0051, ADR-0004): a DaemonSet running the operator image as
   // `/manager repo-cache`, the one writer of `/var/lib/jr2/<namespace>/repos` on its node — the
-  // hostPath the operator mounts a leaf of, read-only, into every Sandbox there. The switch is
+  // hostPath that each Sandbox there mounts a leaf of, read-only. The switch is
   // the walk's, exactly as for the Sandbox Images: a Machine composes a Sandbox, so the cluster
   // needs somewhere to clone from.
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
@@ -2354,7 +2632,9 @@ test("a Machine composing a Sandbox converges the cache agent: one root-seated p
   assert.equal(agent.name, "agent");
   assert.equal(agent.image, imagesOf(w).operator, "the record and the pod name one operator ref");
   assert.match(agent.image, /^ghcr\.io\/snapwich\/jr2-operator:/);
-  assert.deepEqual(agent.command, ["/manager", "repo-cache"]);
+  // The Kata case (this world's): Workspace code runs on the guest's kernel, which the trial pod
+  // checks, so the agent does not probe the node's Landlock (ADR-0085, ADR-0077).
+  assert.deepEqual(agent.command, ["/manager", "repo-cache", "--landlock=false"]);
 
   // The node directory, created by the kubelet, mounted where `--cache-dir` defaults.
   const cache = podSpec.volumes.find((v: { name: string }) => v.name === "cache");
@@ -2369,24 +2649,53 @@ test("a Machine composing a Sandbox converges the cache agent: one root-seated p
   assert.ok(agent.env.some((e: { name: string; value?: string }) => e.name === "HOME" && e.value === "/home/jr2"));
   assert.ok(podSpec.volumes.some((v: { name: string; emptyDir?: unknown }) => v.name === "home" && v.emptyDir));
   assert.ok(podSpec.volumes.some((v: { name: string; emptyDir?: unknown }) => v.name === "tmp" && v.emptyDir));
+  // The read-only view of the cache (ADR-0085): one init container, the pod's only privileged part, sees the
+  // Instance's folder with Bidirectional propagation, binds `repos` read-only at `view`, and ends. The agent keeps its
+  // own rights and never mounts that folder.
+  assert.equal(podSpec.initContainers.length, 1);
+  const view = podSpec.initContainers[0];
+  assert.equal(view.name, "view");
+  assert.equal(view.image, agent.image);
+  assert.deepEqual(view.command, ["/manager", "repo-view", "--source", "/host/repos", "--view", "/host/view"]);
+  assert.deepEqual(view.securityContext, { privileged: true, runAsUser: 0, runAsGroup: 0 });
+  assert.deepEqual(view.volumeMounts, [{ name: "instance", mountPath: "/host", mountPropagation: "Bidirectional" }]);
+  assert.deepEqual(podSpec.volumes.find((v: { name: string }) => v.name === "instance").hostPath, {
+    path: "/var/lib/jr2/myinst",
+    type: "DirectoryOrCreate",
+  });
+  assert.ok(!agent.volumeMounts.some((m: { name: string }) => m.name === "instance"));
+  assert.equal(agent.securityContext.privileged, undefined);
+  // The first converge of the Instance lists the view under its question.
+  assert.match(
+    w.err.join(""),
+    /repo cache: this converge adds a privileged init container `view` to the DaemonSet myinst\/jr2-repo-cache/,
+  );
+  // Only `jr2 down` removes the view; the question says what another delete of the namespace leaves, and the fix.
+  assert.match(
+    w.err.join(""),
+    /Only `jr2 down` removes it: when the namespace is deleted in another way, the mount stays on each node until the node restarts \(to remove it by hand, as root: `umount \/var\/lib\/jr2\/myinst\/view`, then `rmdir \/var\/lib\/jr2\/myinst\/view`\)/,
+  );
   // Which node it writes for, and whose Repos it watches, come off the downward API.
   const env = Object.fromEntries(agent.env.map((e: { name: string }) => [e.name, e]));
   assert.deepEqual(env.NODE_NAME.valueFrom, { fieldRef: { fieldPath: "spec.nodeName" } });
   assert.deepEqual(env.JR2_NAMESPACE.valueFrom, { fieldRef: { fieldPath: "metadata.namespace" } });
-  // Exactly the Sandbox nodes (ADR-0052): no placement configured, so no tolerations and no
-  // selector — the agent lands where an ordinary pod lands, which is where a Sandbox lands.
+  // Exactly the Sandbox nodes (ADR-0052): no placement configured, so no tolerations, and the one
+  // label of the Kata case (ADR-0085: the world's node has jr2's Kata) — the agent lands where a
+  // Sandbox lands.
   assert.equal(podSpec.tolerations, undefined);
-  assert.equal(podSpec.nodeSelector, undefined);
+  assert.deepEqual(podSpec.nodeSelector, { "katacontainers.io/kata-runtime": "true" });
   assert.match(w.err.join("\n"), /^sandbox nodes: kind-test-control-plane$/m);
   // It is an API client (its own status entry, the Repos, the pods on its node that mount a
-  // cache, the credential Secret a Repo names) — read-mostly, and never a creator or deleter of
-  // anything.
+  // cache and their Repo readiness gate, the credential Secret a Repo names) — read-mostly, and
+  // never a creator or deleter of anything. Its write of pods/status is one that jr2-repo-gate
+  // limits (ADR-0051), with no `get` on it: the agent patches with no read.
   assert.equal(podSpec.serviceAccountName, "jr2-repo-cache");
   assert.equal(podSpec.automountServiceAccountToken, true);
   assert.deepEqual(objects.Role!.rules, [
     { apiGroups: ["core.jr2.dev"], resources: ["repos"], verbs: ["get", "list", "watch"] },
     { apiGroups: ["core.jr2.dev"], resources: ["repos/status"], verbs: ["get", "patch", "update"] },
     { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] },
+    { apiGroups: [""], resources: ["pods/status"], verbs: ["patch"] },
     { apiGroups: [""], resources: ["secrets"], verbs: ["get"] },
   ]);
   // Demand is a pod's mount, so the agent never reads a Sandbox — nor `status.node`, which is
@@ -2478,7 +2787,8 @@ test("`sandbox.nodeSelector`/`tolerations` ride the cache agent verbatim, and th
   assert.equal(await up(["--yes"], w.io), 0);
 
   const podSpec = findRepoCache(w).DaemonSet!.spec.template.spec;
-  assert.deepEqual(podSpec.nodeSelector, { pool: "agents" });
+  // The Instance's own selector, and in the Kata case the label of jr2's Kata (ADR-0085).
+  assert.deepEqual(podSpec.nodeSelector, { pool: "agents", "katacontainers.io/kata-runtime": "true" });
   assert.deepEqual(podSpec.tolerations, [{ key: "gpu", operator: "Exists", effect: "NoSchedule" }]);
   const err = w.err.join("\n");
   // The admitted pool joins the build set beside the Orchestrator's own node; the control plane,
@@ -2574,10 +2884,196 @@ test("the Orchestrator's Role reaches the Repo resources it creates", async () =
     crds.resources.includes("repos"),
     `the Orchestrator creates, labels, and lists Repos (got: ${crds.resources})`,
   );
-  // …and nothing on Pods (ADR-0063): it never reads one — the operator publishes the pod facts on
-  // the Sandbox — and the attach is the Harness's own route, so `pods/exec` is not the Orchestrator's.
+  // …and on Pods a read alone (ADR-0063): the Pod watch reads them, and the attach is the Harness's own
+  // route, so `pods/exec` is not the Orchestrator's, nor `pods/status` or `pods/log`.
   const podRules = role.rules.filter((r: { resources: string[] }) => r.resources.some((x) => x.startsWith("pods")));
-  assert.deepEqual(podRules, [], "no pods, pods/log, pods/exec or pods/portforward");
+  assert.deepEqual(podRules, [{ apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] }]);
+  // agent-sandbox's Sandbox CRs, with no right to its status, and none on jr2's own Sandbox kind.
+  assert.deepEqual(
+    role.rules.find((r: { apiGroups: string[] }) => r.apiGroups.includes("agents.x-k8s.io")),
+    {
+      apiGroups: ["agents.x-k8s.io"],
+      resources: ["sandboxes"],
+      verbs: ["create", "get", "list", "watch", "patch", "delete"],
+    },
+  );
+  assert.deepEqual(crds.resources, ["repos"]);
+});
+
+/** The agent-sandbox install, as applied: its List of objects. */
+function agentSandboxApplied(w: World): Array<Record<string, any>> | undefined {
+  const m = w.kube.applied.find((a) => a.includes('"jr2.dev/agent-sandbox":'));
+  return m ? (JSON.parse(m) as { items: Array<Record<string, any>> }).items : undefined;
+}
+
+test("a first converge with a Workspace installs agent-sandbox and its two policies under the question, and proves jr2-repo-gate before the cache agent's right (ADR-0019, ADR-0051)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.objects.delete("/customresourcedefinition/sandboxes.agents.x-k8s.io");
+  w.kube.objects.delete("agent-sandbox-system/deployment/agent-sandbox-controller");
+  w.kube.sandboxPolicies = false;
+  assert.equal(await up(["--yes"], w.io), 0);
+  const said = w.err.join("\n");
+  // The list names each part and what the controller can do; the question names the install.
+  assert.match(said, /agent-sandbox: this converge installs the lifecycle controller of each Sandbox/);
+  assert.match(said, new RegExp(`agent-sandbox ${AGENT_SANDBOX_VERSION}, from the core manifest that the CLI ships`));
+  assert.match(said, /The controller can make pods in each namespace of the cluster/);
+  assert.match(said, /jr2-sandbox-created-once and jr2-repo-gate/);
+  // The core manifest only, each object marked as jr2's, applied server-side, the controller pinned by digest
+  // with the cache scoped to agent-sandbox's own label, and waited on.
+  const items = agentSandboxApplied(w)!;
+  assert.deepEqual(items.map((i) => i.kind).sort(), [
+    "ClusterRole",
+    "ClusterRoleBinding",
+    "CustomResourceDefinition",
+    "Deployment",
+    "Namespace",
+    "Service",
+    "ServiceAccount",
+  ]);
+  assert.ok(items.every((i) => i.metadata.annotations["jr2.dev/agent-sandbox"] === AGENT_SANDBOX_VERSION));
+  assert.deepEqual(w.kube.agentSandboxApplies, ["server-side"]);
+  const controller = items.find((i) => i.kind === "Deployment")!.spec.template.spec.containers[0];
+  assert.match(
+    controller.image,
+    /^registry\.k8s\.io\/agent-sandbox\/agent-sandbox-controller:v[\d.]+@sha256:[0-9a-f]{64}$/,
+  );
+  assert.ok(controller.args.includes("--cache-label-selectors=true"));
+  assert.ok(w.kube.rollouts.includes("agent-sandbox-system/agent-sandbox-controller"));
+  // The policies, bound to the namespaces of the Instances.
+  const policies = w.kube.applied.find((a) => a.includes('"name":"jr2-sandbox-created-once"'))!;
+  const bindings = (JSON.parse(policies) as { items: Array<Record<string, any>> }).items.filter(
+    (i) => i.kind === "ValidatingAdmissionPolicyBinding",
+  );
+  assert.deepEqual(
+    bindings.map((b) => [b.metadata.name, b.spec.matchResources.namespaceSelector]),
+    [
+      ["jr2-sandbox-created-once", { matchExpressions: [{ key: "jr2.dev/instance", operator: "Exists" }] }],
+      ["jr2-repo-gate", { matchExpressions: [{ key: "jr2.dev/instance", operator: "Exists" }] }],
+    ],
+  );
+  // The proof: as jr2's own ServiceAccount, on the proof's own pod, before the instance List gives the cache agent
+  // its right. Its objects go after it.
+  assert.equal(w.kube.statusDryRuns.length, 1);
+  assert.match(
+    w.kube.statusDryRuns[0]!,
+    /^system:serviceaccount:myinst:jr2-repo-gate-check myinst\/jr2-repo-gate-check /,
+  );
+  const proofObjects = w.kube.applied.findIndex((a) => a.includes('"name":"jr2-repo-gate-check"'));
+  const instanceList = w.kube.applied.findIndex(isInstanceList);
+  const policyApply = w.kube.applied.indexOf(policies);
+  assert.ok(
+    policyApply < proofObjects && proofObjects < instanceList,
+    `policies, then the proof, then the right: ${[policyApply, proofObjects, instanceList]}`,
+  );
+  assert.ok(w.kube.deleted.includes("(manifest)"), "the proof's ServiceAccount and its Role go");
+  // The proof passed, in one line, as each layer is narrated (ADR-0019).
+  assert.match(said, /agent-sandbox: jr2-repo-gate is in force: a server-side dry run .* was denied/);
+});
+
+test("the question names the install of agent-sandbox, and of its policies, only when the converge installs it", () => {
+  const pinned = AGENT_SANDBOX_VERSION;
+  assert.equal(
+    agentSandboxQuestion({ install: "install", pinned, policies: "install" }),
+    "install agent-sandbox and its admission policies in the list above",
+  );
+  // The policies are there, and the controller is not: the list names the controller only, and so does the question.
+  assert.equal(
+    agentSandboxQuestion({ install: "install", pinned, policies: "present" }),
+    "install agent-sandbox in the list above",
+  );
+  // Beside another owner's agent-sandbox, and with jr2's current install and a policy missing: the policies only.
+  for (const install of ["foreign", "current"] as const) {
+    const q = agentSandboxQuestion({ install, pinned, policies: "install" });
+    assert.equal(q, "install jr2's admission policies of agent-sandbox in the list above");
+    assert.doesNotMatch(q, /install agent-sandbox/);
+  }
+});
+
+test("a converge that finds agent-sandbox and its policies asks nothing of them, and applies the policies again", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.doesNotMatch(w.err.join("\n"), /agent-sandbox: this converge installs/);
+  assert.equal(agentSandboxApplied(w), undefined, "jr2's install of the pinned version is not applied again");
+  assert.ok(w.kube.applied.some((a) => a.includes('"name":"jr2-repo-gate"')));
+  assert.match(w.err.join("\n"), new RegExp(`agent-sandbox: ${AGENT_SANDBOX_VERSION} in place`));
+});
+
+test("an older agent-sandbox of jr2's is upgraded with no question, and a newer one is never downgraded", async () => {
+  const older = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  older.kube.setAgentSandbox("v1.0.1");
+  assert.equal(await up(["--yes"], older.io), 0);
+  assert.doesNotMatch(older.err.join("\n"), /agent-sandbox: this converge installs/);
+  assert.match(older.err.join("\n"), new RegExp(`applying ${AGENT_SANDBOX_VERSION} .* over v1\\.0\\.1`));
+  assert.ok(agentSandboxApplied(older));
+
+  const newer = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  newer.kube.setAgentSandbox("v9.0.0");
+  assert.equal(await up(["--yes"], newer.io), 0);
+  assert.equal(agentSandboxApplied(newer), undefined);
+  assert.match(newer.err.join("\n"), /agent-sandbox: leaving v9\.0\.0 \(newer than this kit's/);
+});
+
+test("an agent-sandbox of another owner is used as it is, with its limit said, and one that lacks a field jr2 writes is refused before anything is applied (ADR-0019)", async () => {
+  const used = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  used.kube.setAgentSandbox("foreign");
+  assert.equal(await up(["--yes"], used.io), 0);
+  assert.equal(agentSandboxApplied(used), undefined, "another owner's install is never changed");
+  assert.match(used.err.join("\n"), /the cluster's agent-sandbox is another owner's, and jr2 uses it as it is/);
+  assert.match(used.err.join("\n"), new RegExp(`jr2 needs ${AGENT_SANDBOX_VERSION.replace(/\./g, "\\.")} or newer`));
+  assert.ok(
+    used.kube.applied.some((a) => a.includes('"name":"jr2-sandbox-created-once"')),
+    "the policies, in each case",
+  );
+
+  const refused = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  refused.kube.setAgentSandbox("foreign", ["podTemplate", "shutdownPolicy", "shutdownTime"]);
+  await assert.rejects(up(["--yes"], refused.io), /its v1beta1 spec has no field service[\s\S]*Nothing was applied/);
+  assert.deepEqual(refused.kube.applied, [], "refused before anything is applied");
+});
+
+test("the proof of jr2-repo-gate needs no pod of the Custodian: with no Sandbox node, the converge goes on (ADR-0052, ADR-0051)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  // No Sandbox node right now: the Custodian's DaemonSet has no pod, and a terminating one is no target either.
+  w.kube.failedPods["app=jr2-custodian"] = [];
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.deepEqual(
+    w.kube.statusDryRuns.map((d) => d.split(" ")[1]),
+    ["myinst/jr2-repo-gate-check"],
+    "the dry run writes to the proof's own pod",
+  );
+  assert.ok(!w.kube.deleted.includes("myinst/role/jr2-repo-cache"), "the cache agent keeps its Role");
+  assert.match(w.err.join("\n"), /agent-sandbox: jr2-repo-gate is in force/);
+});
+
+test("jr2-repo-gate not seen in force: the converge stops before the cache agent's right, and removes the cache agent's Role (ADR-0051)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  // A dry run that something else refuses: the proof cannot see the policy in force. (The admitted dry run, which
+  // is tried again for 30 s, is `sandbox-policies.test.ts`'s.)
+  w.kube.dryRunPatchStatus = async () => {
+    throw new Error('admission webhook "other.example.com" denied the request: no');
+  };
+  await assert.rejects(up(["--yes"], w.io), (err: Error) => {
+    assert.match(err.message, /jr2 cannot see its admission policy jr2-repo-gate in force/);
+    assert.match(err.message, /other\.example\.com/);
+    assert.match(err.message, /jr2 removed the cache agent's Role jr2-repo-cache/);
+    return true;
+  });
+  assert.ok(w.kube.deleted.includes("myinst/role/jr2-repo-cache"));
+  assert.equal(w.kube.applied.findIndex(isInstanceList), -1, "the cache agent's Role never got the right");
+});
+
+test("an Instance with no Workspace installs nothing of agent-sandbox and makes no proof", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.objects.delete("/customresourcedefinition/sandboxes.agents.x-k8s.io");
+  w.kube.sandboxPolicies = false;
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.equal(agentSandboxApplied(w), undefined);
+  assert.ok(!w.kube.applied.some((a) => a.includes('"name":"jr2-repo-gate"')));
+  assert.deepEqual(w.kube.statusDryRuns, []);
 });
 
 test("no Machine composing a Sandbox → no cache agent, and a stale one is deleted on converge", async () => {
@@ -4127,9 +4623,13 @@ test("provider preflight: before the first check, only the namespace, the Priori
   // The DaemonSet of the fence node (applied at each converge), the
   // Custodian (its attachments, its DaemonSet and the rest), then the probe of each Sandbox node.
   assert.equal(kinds[4], "DaemonSet/jr2-fence-node");
-  assert.match(kinds[5]!, /^List NetworkAttachmentDefinition\/jr2-fence-0,.*,DaemonSet\/jr2-custodian$/);
-  assert.match(kinds[6]!, /^List Pod\/jr2-fence-probe-[0-9a-f]+$/);
-  assert.deepEqual(kinds.slice(7), [
+  // The kernel boundary (ADR-0085): the node read of each Sandbox node, and the trial pod on jr2's RuntimeClass.
+  // Both are short pods in jr2-system; nothing of the Instance.
+  assert.match(kinds[5]!, /^List Pod\/jr2-node-read-[0-9a-f]+-[0-9a-f]+$/);
+  assert.match(kinds[6]!, /^List Pod\/jr2-kata-trial-[0-9a-f]+-[0-9a-f]+$/);
+  assert.match(kinds[7]!, /^List NetworkAttachmentDefinition\/jr2-fence-0,.*,DaemonSet\/jr2-custodian$/);
+  assert.match(kinds[8]!, /^List Pod\/jr2-fence-probe-[0-9a-f]+$/);
+  assert.deepEqual(kinds.slice(9), [
     `List Secret/jr2-custodian-slot-1,ConfigMap/${o}-trust,Secret/${o}-standins`,
     `List ConfigMap/${o},Secret/${o}-env,Pod/${o}`,
   ]);
@@ -5146,10 +5646,14 @@ test("a Sandbox made before the Fence keeps the two Sandbox policies until it go
   const w = mkWorld(root);
   const before = ["jr2-sandbox-ingress", "jr2-sandbox-egress", "jr2-instance-harness-ingress"];
   w.kube.policies = [...before, "jr2-custodian"].map((name) => ({ metadata: { name } }));
-  // One Sandbox of the old Orchestrator (no spec.network) and one on the Fence.
-  w.kube.sandboxes = [
-    { metadata: { name: "ws-old", namespace: "myinst" }, spec: { image: "img" } },
-    { metadata: { name: "ws-new", namespace: "myinst" }, spec: { image: "img", network: {} } },
+  // One Sandbox of jr2's own kind of before agent-sandbox, made by an Orchestrator of before the Fence (no
+  // spec.network), and one of the same kind on the Fence.
+  w.kube.set("", "customresourcedefinition", "sandboxes.core.jr2.dev", {
+    metadata: { name: "sandboxes.core.jr2.dev" },
+  });
+  w.kube.oldSandboxes = [
+    { metadata: { name: "ws-old", namespace: "myinst" }, spec: {} },
+    { metadata: { name: "ws-new", namespace: "myinst" }, spec: { network: {} } },
   ];
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(!w.kube.deleted.includes("myinst/networkpolicy/jr2-sandbox-ingress"), "kept while ws-old runs");
@@ -5158,7 +5662,7 @@ test("a Sandbox made before the Fence keeps the two Sandbox policies until it go
   assert.match(w.err.join("\n"), /1 Sandbox\(es\) made before the Fence \(ws-old\) keep their NetworkPolicies/);
 
   // ws-old is gone: the next converge deletes the two policies.
-  w.kube.sandboxes = [w.kube.sandboxes[1]!];
+  w.kube.oldSandboxes = [w.kube.oldSandboxes[1]!];
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(w.kube.deleted.includes("myinst/networkpolicy/jr2-sandbox-ingress"));
   assert.ok(w.kube.deleted.includes("myinst/networkpolicy/jr2-sandbox-egress"));
@@ -5623,7 +6127,22 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   assert.equal(await up(["--yes"], w.io), 0, "a warning, never a refusal — the node set moves");
   assert.match(
     w.err.join("\n"),
-    /warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2 \(workflow "sized"\)/,
+    // The Kata case (this world's): each Sandbox pod also holds its VM's overhead on the node (ADR-0085, ADR-0064).
+    /warning: no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2, and the VM's memory \S+ and cpu \S+ on top \(workflow "sized"\)/,
+  );
+
+  // A node that holds the Size and not the VM's overhead on top of it is no node for it.
+  const tight = mkWorld(root);
+  tight.kube.nodes = [
+    {
+      metadata: { name: "tight" },
+      status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "64Gi", cpu: "2" } },
+    },
+  ];
+  assert.equal(await up(["--yes"], tight.io), 0);
+  assert.match(
+    tight.err.join("\n"),
+    /no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2, and the VM's/,
   );
 
   const fits = mkWorld(root);
@@ -5639,6 +6158,21 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   const unknown = mkWorld(root); // the default fake node reports no allocatable
   assert.equal(await up(["--yes"], unknown.io), 0);
   assert.doesNotMatch(unknown.err.join("\n"), /has the allocatable/);
+
+  // The overhead is the live RuntimeClass's, not the shipped manifest's: a Kata of another owner states its own.
+  const theirs = mkWorld(root);
+  theirs.kube.runtimeClasses[0]!.overhead = { podFixed: { memory: "2Gi", cpu: "1" } };
+  theirs.kube.nodes = [
+    {
+      metadata: { name: "fits-ours" },
+      status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "65Gi", cpu: "3" } },
+    },
+  ];
+  assert.equal(await up(["--yes"], theirs.io), 0);
+  assert.match(
+    theirs.err.join("\n"),
+    /no Sandbox node right now has the allocatable for a Size of memory 64Gi, cpu 2, and the VM's memory 2Gi and cpu 1 on top/,
+  );
 });
 
 test("`jr2 up` creates the two PriorityClasses before the operator, and none for a key the Instance names", async () => {
@@ -6507,7 +7041,14 @@ test("jr2 up reads the Sandbox Effector's image for what each push form owes, an
   );
   // Nothing of the Instance: the Fence's admission policies, a cluster prerequisite, come with the namespace.
   assert.ok(
-    !bare.kube.applied.some((m) => m.includes(`"kind":"List"`) && !m.includes("jr2-fence-guard-pods")),
+    !bare.kube.applied.some(
+      (m) =>
+        m.includes(`"kind":"List"`) &&
+        !m.includes("jr2-fence-guard-pods") &&
+        // The node read and the check of Kata (ADR-0085): short pods in jr2-system, not of the Instance.
+        !m.includes(`"app":"jr2-node-read"`) &&
+        !m.includes(`"app":"jr2-kata-trial"`),
+    ),
     "nothing applied",
   );
   // ssh, but no passwd entry for uid 1000 (the image declares no USER): adduser is the fix.
@@ -6570,7 +7111,13 @@ test("jr2 up reads the Sandbox Effector's image for what each push form owes, an
     /over ssh needs ssh, and its Sandbox Effector runs in the stock Harness image .*, which holds git alone/,
   );
   assert.ok(
-    !stock.kube.applied.some((m) => m.includes(`"kind":"List"`) && !m.includes("jr2-fence-guard-pods")),
+    !stock.kube.applied.some(
+      (m) =>
+        m.includes(`"kind":"List"`) &&
+        !m.includes("jr2-fence-guard-pods") &&
+        !m.includes(`"app":"jr2-node-read"`) &&
+        !m.includes(`"app":"jr2-kata-trial"`),
+    ),
     "nothing applied",
   );
   // A token over https owes nothing beyond git: the image is not read.
@@ -6660,7 +7207,7 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
   );
   assert.equal(data.username, "x-access-token");
-  // The operator projects `password`, the entry's Stand-in, into the Effector. The token is in the
+  // The Orchestrator's pod template projects `password`, the entry's Stand-in, into the Effector. The token is in the
   // entry's token Secret alone, which only the Custodian reads: its Role names that Secret and
   // never the push Secret, which holds the ssh push key and the signing key (ADR-0068).
   assert.match(data.password!, /^jr2-held-password\./);
@@ -7239,7 +7786,11 @@ test("an Instance with a Harness pod claims a VLAN range and converges the Custo
   assert.equal(pod.hostNetwork, undefined, "no jr2 pod has the node's network");
   assert.equal(pod.automountServiceAccountToken, false);
   assert.equal(pod.priorityClassName, "jr2-control");
-  assert.equal(pod.nodeSelector, undefined, "the Sandbox placement: none configured");
+  assert.deepEqual(
+    pod.nodeSelector,
+    { "katacontainers.io/kata-runtime": "true" },
+    "the Sandbox placement: none configured, and the nodes of jr2's Kata (ADR-0085)",
+  );
   // The uplink: root with NET_ADMIN alone, in the pod's own network namespace.
   const [uplink] = pod.initContainers;
   assert.equal(uplink.name, "uplink");
@@ -7310,14 +7861,16 @@ test("an Instance with a Harness pod claims a VLAN range and converges the Custo
   assert.ok(rollouts.indexOf("myinst/daemonset/jr2-custodian") >= 0);
   assert.ok(rollouts.indexOf("myinst/daemonset/jr2-custodian") < rollouts.indexOf("myinst/jr2-orchestrator"));
 
-  // The Orchestrator may list and watch EndpointSlices, and still reads no Pod.
+  // The Orchestrator may list and watch EndpointSlices, and may not exec into or forward to a pod.
   const orchestratorRole = instance.find((i) => i.kind === "Role" && i.metadata.name === "jr2-orchestrator")!;
   assert.ok(
     orchestratorRole.rules.some(
       (r: any) => r.apiGroups.includes("discovery.k8s.io") && r.resources.includes("endpointslices"),
     ),
   );
-  assert.ok(!orchestratorRole.rules.some((r: any) => r.resources.some((x: string) => x.startsWith("pods"))));
+  assert.ok(
+    !orchestratorRole.rules.some((r: any) => r.resources.some((x: string) => /^pods\/(exec|portforward)$/.test(x))),
+  );
 
   // A converge again keeps its range and claims no other.
   const again = mkWorld(root);
@@ -7560,4 +8113,433 @@ test("the Custodian may read each slot Secret, the dial token, each pod's litera
     leaves: {},
   };
   assert.deepEqual(custodianValueSecrets(held), ["jr2-held-secrets-instance", "user-a"]);
+});
+
+test("the kernel boundary at jr2 up: Kata is asked for under first contact and installed on the node with KVM; a cluster with no KVM is the node's-kernel case, a warning at each converge (ADR-0085)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const stock = () => {
+    const w = mkWorld(root, { confirm: false });
+    w.kube.runtimeClasses = [];
+    w.kube.nodes[0]!.metadata.labels = {};
+    return w;
+  };
+  // Declined: the question lists the Kata install, and nothing is applied.
+  const declined = stock();
+  assert.equal(await up([], declined.io), 1);
+  assert.match(declined.confirms[0]!, /install Kata on each Sandbox node with KVM in the list above/);
+  assert.match(declined.err.join(""), /kata: this converge installs Kata Containers 4\.3\.1 with jr2's handler/);
+  assert.deepEqual(declined.kube.applied, []);
+
+  // With KVM: the node read, the install on that node, the check on jr2's RuntimeClass, and the case.
+  const kvm = stock();
+  assert.equal(await up(["--yes"], kvm.io), 0);
+  assert.deepEqual(kvm.kube.kataReads, ["kind-test-control-plane"]);
+  assert.deepEqual(kvm.kube.kataInstalls, ["kind-test-control-plane"]);
+  assert.deepEqual(kvm.kube.kataTrials, ["kind-test-control-plane"]);
+  assert.match(
+    kvm.err.join(""),
+    /\nisolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node kind-test-control-plane\n/,
+  );
+  // The pods behind the Fence that are regular containers, and the Custodian, select the nodes of jr2's Kata.
+  const kataLabel = '"katacontainers.io/kata-runtime":"true"';
+  const custodianOf = (w: ReturnType<typeof stock>) =>
+    w.kube.applied.find((m) => m.includes('"kind":"DaemonSet"') && m.includes('"name":"jr2-custodian"'))!;
+  assert.ok(custodianOf(kvm).includes(kataLabel), "the Custodian selects the nodes of jr2's Kata");
+  const cacheAgentOf = (w: ReturnType<typeof stock>) =>
+    w.kube.applied.find((m) => m.includes('"kind":"DaemonSet"') && m.includes('"name":"jr2-repo-cache"'))!;
+  assert.ok(cacheAgentOf(kvm).includes(kataLabel), "the cache agent selects the nodes of jr2's Kata");
+  assert.ok(cacheAgentOf(kvm).includes('"--landlock=false"'), "in the Kata case the agent does not probe the node");
+  // The Fence's probe pod runs on jr2's RuntimeClass in the Kata case, as a Sandbox does (ADR-0085).
+  const probeOf = (w: ReturnType<typeof stock>) => w.kube.applied.find((m) => m.includes('"app":"jr2-fence-probe"'));
+  assert.ok(probeOf(kvm)?.includes('"runtimeClassName":"kata-jr2"'), "the probe pod is a pod in a VM");
+
+  // With no KVM: no install, no check, the warning, and the Orchestrator learns the case.
+  const none = stock();
+  none.kube.kvm["kind-test-control-plane"] = "no";
+  assert.equal(await up(["--yes"], none.io), 0);
+  assert.deepEqual(none.kube.kataInstalls, []);
+  assert.deepEqual(none.kube.kataTrials, []);
+  assert.match(
+    none.err.join(""),
+    /\nwarning: isolation: the node's kernel — no Sandbox node has KVM, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds \(ADR-0085\):\n {2}kind-test-control-plane: the node has no \/dev\/kvm\n/,
+  );
+  const items = (JSON.parse(none.kube.applied.find(isInstanceList)!) as { items: Array<Record<string, any>> }).items;
+  const env = items.find((i) => i.kind === "Deployment")!.spec.template.spec.containers[0].env as Array<{
+    name: string;
+    value?: string;
+  }>;
+  assert.equal(env.find((e) => e.name === "JR2_ISOLATION_CASE")?.value, "node");
+  assert.equal(
+    env.find((e) => e.name === "JR2_RUNTIME_CLASS"),
+    undefined,
+  );
+  assert.ok(!custodianOf(none).includes(kataLabel), "with no Kata, no pod selects its label");
+  assert.ok(!cacheAgentOf(none).includes(kataLabel), "with no Kata, the cache agent selects no label of it");
+  assert.ok(!probeOf(none)?.includes("runtimeClassName"), "with no Kata, the probe pod names no RuntimeClass");
+  assert.ok(
+    cacheAgentOf(none).includes('"command":["/manager","repo-cache"]'),
+    "in the node's-kernel case the agent probes the node's Landlock (ADR-0077)",
+  );
+  // jr2 recorded the node with no KVM, so a later converge does not ask again for it.
+  const record = none.kube.applied.find((m) => m.includes('"name":"jr2-kata-nodes"'))!;
+  assert.match(record, /the node has no \/dev\/kvm/);
+});
+
+/** The Orchestrator of an earlier converge, with the Isolation case that it found. */
+function orchestratorOfKata(w: World): void {
+  w.kube.set("myinst", "deployment", "jr2-orchestrator", {
+    spec: {
+      template: {
+        spec: {
+          containers: [
+            {
+              name: "orchestrator",
+              env: [
+                { name: "JR2_ISOLATION_CASE", value: "kata" },
+                { name: "JR2_RUNTIME_CLASS", value: "kata-jr2" },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  } as Partial<KubeObject>);
+}
+
+test("a converge that does not find the Isolation case keeps the Orchestrator's case, so a held run's Sandbox keeps its kernel boundary (ADR-0085, ADR-0069)", async () => {
+  const caseOf = (w: World) =>
+    ["JR2_ISOLATION_CASE", "JR2_RUNTIME_CLASS"].flatMap((n) => {
+      const e = orchestratorEnv(w)[n];
+      return e ? [`${n}=${e.value}`] : [];
+    });
+  // No Machine has a Workspace now, and a held run of an earlier Assembly can still provision a Sandbox.
+  const noWorkspace = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  orchestratorOfKata(noWorkspace);
+  assert.equal(await up(["--yes"], noWorkspace.io), 0);
+  assert.deepEqual(caseOf(noWorkspace), ["JR2_ISOLATION_CASE=kata", "JR2_RUNTIME_CLASS=kata-jr2"]);
+  // No Sandbox node right now: the case is not found, and the Kata case of the earlier converge stays, with a line.
+  const selective = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", sandbox: { nodeSelector: { pool: "agents" } } };\n`),
+  );
+  const noNode = mkWorld(selective);
+  orchestratorOfKata(noNode);
+  assert.equal(await up(["--yes"], noNode.io), 0);
+  assert.deepEqual(caseOf(noNode), ["JR2_ISOLATION_CASE=kata", "JR2_RUNTIME_CLASS=kata-jr2"]);
+  assert.match(
+    noNode.err.join("\n"),
+    /isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps the case of an earlier converge: a kernel of its own, on jr2's RuntimeClass kata-jr2 \(ADR-0085\)/,
+  );
+  // A case that the converge finds replaces the kept one: here, the node's kernel.
+  const found = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  orchestratorOfKata(found);
+  found.kube.runtimeClasses = [];
+  found.kube.nodes[0]!.metadata.labels = {};
+  found.kube.kvm["kind-test-control-plane"] = "no";
+  assert.equal(await up(["--yes"], found.io), 0);
+  assert.deepEqual(caseOf(found), ["JR2_ISOLATION_CASE=node"]);
+  assert.doesNotMatch(found.err.join("\n"), /the Orchestrator keeps the case/);
+});
+
+test("a read of the Orchestrator Deployment that fails does not lose the kept Isolation case: jr2 reads it again as a list (ADR-0085)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  orchestratorOfKata(w);
+  // `getJson` gives undefined for a read that failed: the first read of the Deployment fails here.
+  const get = w.kube.getJson.bind(w.kube);
+  let failed = false;
+  w.kube.getJson = (async (opts: { kind: string; name: string; namespace?: string }) => {
+    if (!failed && opts.kind === "deployment" && opts.name === "jr2-orchestrator") {
+      failed = true;
+      return undefined;
+    }
+    return get(opts);
+  }) as typeof w.kube.getJson;
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(failed, "the first read failed");
+  assert.equal(orchestratorEnv(w)["JR2_ISOLATION_CASE"]?.value, "kata");
+  assert.equal(orchestratorEnv(w)["JR2_RUNTIME_CLASS"]?.value, "kata-jr2");
+});
+
+test("with no Machine composing a Sandbox, the cache agent stays while a Sandbox of the namespace is left, as the Custodian does (ADR-0051, ADR-0069)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  w.kube.sandboxes = [{ metadata: { name: "ticket-a1b2c", namespace: "myinst" } }];
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(!w.kube.deleted.some((d) => d.includes("jr2-repo-cache")), `deleted: ${w.kube.deleted.join(", ")}`);
+  assert.ok(!w.kube.applied.some((m) => m.includes('"repo-view"')), "the view stays");
+  assert.match(w.err.join("\n"), /repo cache: kept — 1 Sandbox still uses it; a later `jr2 up` deletes it/);
+});
+
+test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes with jr2's Kata, after the case (ADR-0085)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.runtimeClasses = [];
+  w.kube.nodes = [
+    { metadata: { name: "kvm-1", labels: {} }, status: { nodeInfo: { architecture: "amd64" } } },
+    { metadata: { name: "plain-1", labels: {} }, status: { nodeInfo: { architecture: "amd64" } } },
+  ];
+  w.kube.kvm["plain-1"] = "no";
+  assert.equal(await up(["--yes"], w.io), 0);
+  const err = w.err.join("");
+  assert.match(err, /^sandbox nodes: kvm-1$/m);
+  assert.ok(err.indexOf("isolation: a kernel of its own") < err.indexOf("sandbox nodes: kvm-1"), "after the case");
+  assert.match(err, /left out: plain-1 \(the node has no \/dev\/kvm\)/);
+});
+
+// --- Docker access (ADR-0085) --------------------------------------------------------------------
+
+/** A workflow whose `workspace()` has Docker access, rootless unless `docker` says otherwise. */
+async function withDocker(root: string, docker = '"rootless"', name = "dockered"): Promise<string> {
+  await writeFile(
+    join(root, "workflows", `${name}.ts`),
+    `import { jr2Setup, workspace } from ${JSON.stringify(KIT_SRC)};\n` +
+      `const body = jr2Setup({ events: [] })\n` +
+      `  .createMachine({ id: "body", initial: "done", states: { done: { type: "final" } } });\n` +
+      `export const machine = workspace(body, { repos: { app: "https://e.test/a.git" }, docker: ${docker} });\n`,
+  );
+  return root;
+}
+
+test("Docker access at jr2 up: the admission policy is asked for and applied after the namespace, checked by two dry runs, and the daemon's image is in the map (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  // Declined: the first-contact question lists the policy, and nothing is applied.
+  const declined = mkWorld(root, { confirm: false });
+  assert.equal(await up([], declined.io), 1);
+  assert.match(declined.confirms[0]!, /apply the admission policy of Docker access above/);
+  assert.match(declined.err.join(""), /ValidatingAdmissionPolicy jr2-sandbox-privileged and its binding/);
+  assert.deepEqual(declined.kube.applied, []);
+  // On a cluster with no agent-sandbox: one question, one order of the layers — agent-sandbox with its policies, then
+  // the policy of Docker access.
+  const bare = mkWorld(root, { confirm: false });
+  bare.kube.objects.delete("/customresourcedefinition/sandboxes.agents.x-k8s.io");
+  bare.kube.objects.delete("agent-sandbox-system/deployment/agent-sandbox-controller");
+  bare.kube.sandboxPolicies = false;
+  assert.equal(await up([], bare.io), 1);
+  assert.equal(bare.confirms.length, 1);
+  assert.match(
+    bare.confirms[0]!,
+    /install agent-sandbox and its admission policies in the list above; apply the admission policy of Docker access above\)\?$/,
+  );
+  const listed = bare.err.join("");
+  assert.ok(
+    listed.indexOf("agent-sandbox: this converge installs") >= 0 &&
+      listed.indexOf("agent-sandbox: this converge installs") < listed.indexOf("Docker access (ADR-0085): jr2 applies"),
+    "the list names agent-sandbox before the policy of Docker access",
+  );
+  assert.deepEqual(bare.kube.applied, []);
+
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.match(w.err.join(""), /docker: workflow "dockered": rootless Docker access \(ADR-0085\)/);
+  // The proof says one line when it passes, as each layer does (ADR-0019).
+  assert.match(
+    w.err.join(""),
+    /docker: jr2-sandbox-privileged is in force: a server-side dry run of a privileged container on kata-jr2 was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it \(ADR-0085\)/,
+  );
+  // After the namespace and the Fence's policies, before any pod of the Instance.
+  const namespace = w.kube.applied.findIndex((m) => m.includes('"kind":"Namespace"'));
+  const policy = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-sandbox-privileged"'));
+  const fenceGuard = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-fence-guard-pods"'));
+  assert.ok(namespace >= 0 && policy > namespace && (fenceGuard < 0 || policy > fenceGuard), "the policy follows");
+  const objects = JSON.parse(w.kube.applied[policy]!) as { items: Array<Record<string, any>> };
+  assert.deepEqual(
+    objects.items.map((o) => `${o.kind}/${o.metadata.name}`),
+    ["ValidatingAdmissionPolicy/jr2-sandbox-privileged", "ValidatingAdmissionPolicyBinding/jr2-sandbox-privileged"],
+  );
+  // The two dry runs: a privileged pod on jr2's RuntimeClass, and a Sandbox pod with none.
+  const runs = w.kube.dryRuns.map((m) => JSON.parse(m)).filter((p) => p.metadata?.name === "jr2-docker-check");
+  assert.deepEqual(
+    runs.map((p) => [p.spec.runtimeClassName ?? null, Object.keys(p.metadata.labels ?? {})]),
+    [
+      ["kata-jr2", []],
+      [null, ["sandbox.jr2.dev/name"]],
+    ],
+  );
+  assert.equal(typeof imagesOf(w).dockerd, "string", "the map names the daemon's Kit image");
+  assert.match(imagesOf(w).dockerd, /jr2-dockerd:/);
+  // Installed from npm, the images line names the daemon's image among what the converge pulls.
+  assert.match(
+    w.err.join(""),
+    /images: installed kit — the published v\S+ Harness, operator, Orchestrator and Docker daemon, pulled from/,
+  );
+
+  // A converge that finds the policy asks nothing more for it.
+  const again = mkWorld(root);
+  again.kube.dockerGuard = true;
+  assert.equal(await up([], again.io), 0, again.err.join(""));
+  assert.ok(!again.confirms.some((q) => /admission policy of Docker access/.test(q)));
+});
+
+test("an Instance with no Docker access applies no Docker policy and names no daemon's image (ADR-0085)", async () => {
+  const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.ok(!w.kube.applied.some((m) => m.includes("jr2-sandbox-privileged")));
+  assert.ok(!w.kube.dryRuns.some((m) => m.includes("jr2-docker-check")));
+  assert.equal(imagesOf(w).dockerd, undefined);
+  assert.match(w.err.join(""), /the published v\S+ Harness, operator and Orchestrator, pulled from/);
+});
+
+test("in the node's-kernel case jr2 up refuses each Machine with Docker access, by name (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.runtimeClasses = [];
+  w.kube.nodes[0]!.metadata.labels = {};
+  w.kube.kvm["kind-test-control-plane"] = "no";
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /refusing: workflow "dockered" has a workspace\(\) with Docker access \("rootless"\), and this Instance's Isolation case is the node's kernel: .*\(ADR-0085\)/,
+  );
+  assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
+});
+
+test("a namespace that refuses a privileged container stops a converge with Docker access, with the label to set (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.privilegedRefused = true;
+  await assert.rejects(
+    up(["--yes"], w.io),
+    /docker: the namespace myinst refuses a pod with a privileged container on the RuntimeClass kata-jr2 .*pod-security\.kubernetes\.io\/enforce=privileged/,
+  );
+});
+
+test("a built Sandbox Image whose USER is a uid of the Docker daemon is refused for a Workspace with Docker access (ADR-0085)", async () => {
+  const root = await withDocker(await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"));
+  const w = mkWorld(root, { imageUser: "2375:2000" });
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its Sandbox Image declares `USER 2375:2000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the Harness on a volume that they share\. Give the image a USER that is not one of these uids \(ADR-0085\)\./,
+  );
+  // A uid of the daemon's subordinate range is the daemon's too: root in its container holds each
+  // capability over a file of that uid.
+  for (const user of ["100000", "165535:2000"]) {
+    const ranged = mkWorld(root, { imageUser: user });
+    assert.equal(await up(["--yes"], ranged.io), 1, `USER ${user}`);
+    assert.match(
+      ranged.err.join(""),
+      new RegExp(`its Sandbox Image declares \`USER ${user}\`, a uid of the Docker daemon`),
+    );
+  }
+  // Another uid converges, and so does a USER by name, whose uid the provision reads off the pod.
+  for (const user of ["1000", "99999", "165536"]) {
+    const ok = mkWorld(root, { imageUser: user });
+    assert.equal(await up(["--yes"], ok.io), 0, ok.err.join(""));
+  }
+});
+
+test("a built User Container image or Sandbox Effector image whose USER is a uid of the Docker daemon is refused for a Workspace with rootless Docker access (ADR-0085)", async () => {
+  // The Sandbox Image is a registry ref, which the converge does not read: the refusal is the other image's.
+  const instance = async (seat: string) => {
+    const root = await mkInstance(`export default { name: "myinst" };\n`);
+    await mkdir(join(root, "workflows", "seat"), { recursive: true });
+    await writeFile(join(root, "workflows", "seat", "Dockerfile"), "FROM node:24-slim\n");
+    return withDocker(
+      root,
+      `"rootless", image: "registry.example.test/sandbox:1", ${seat}: import.meta.resolve("./seat")`,
+    );
+  };
+  const user = await instance("user");
+  const refused = mkWorld(user, { imageUser: "120000" });
+  assert.equal(await up(["--yes"], refused.io), 1);
+  assert.match(
+    refused.err.join(""),
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its User Container's image declares `USER 120000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the User Container/,
+  );
+  const userOk = mkWorld(user, { imageUser: "1000" });
+  assert.equal(await up(["--yes"], userOk.io), 0, userOk.err.join(""));
+  const effector = await instance("effector");
+  await writeFile(
+    join(effector, "workflows", "dockered.ts"),
+    (await readFile(join(effector, "workflows", "dockered.ts"), "utf8")).replace(
+      'effector: import.meta.resolve("./seat")',
+      'effector: { image: import.meta.resolve("./seat") }',
+    ),
+  );
+  const effectorRefused = mkWorld(effector, { imageUser: "2375" });
+  assert.equal(await up(["--yes"], effectorRefused.io), 1);
+  assert.match(
+    effectorRefused.err.join(""),
+    /and its Sandbox Effector's image declares `USER 2375`, a uid of the Docker daemon .*the files of the Sandbox Effector/,
+  );
+});
+
+test("rootful Docker access converges with a warning of what its Workspace code can do, and the daemon's uid is no refusal there (ADR-0085)", async () => {
+  // A User Container beside it: the warning names it.
+  const root = await withDocker(
+    await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"),
+    '"rootful", user: "registry.example.test/user:1"',
+  );
+  const w = mkWorld(root, { imageUser: "2375" });
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const err = w.err.join("");
+  assert.match(err, /docker: workflow "dockered": rootful Docker access \(ADR-0085\)/);
+  assert.match(
+    err,
+    /warning: docker: workflow "dockered" has a workspace\(\) with rootful Docker access, so the token protection is off in its Sandbox/,
+  );
+  assert.match(
+    err,
+    /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard/,
+  );
+  assert.match(err, /send entries to the record of each Agent's conversation that the Orchestrator keeps/);
+  // The converge's placements have a Held plan for each Workspace, also one that holds nothing.
+  assert.match(err, /spend the Stand-in of no Held secret: the Sandbox holds none/);
+  assert.match(err, /reach the files and processes of the User Container/);
+  assert.ok(
+    w.kube.applied.some((m) => m.includes('"name":"jr2-sandbox-privileged"')),
+    "the policy is applied",
+  );
+  assert.equal(typeof imagesOf(w).dockerd, "string", "one Kit image for both values");
+});
+
+test("rootless Docker access gives no warning of the token protection (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.doesNotMatch(w.err.join(""), /token protection/);
+});
+
+test("a trial pod whose status reports no uid stops a converge with rootless Docker access, by name; rootful and no Docker converge (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  w.kube.trialUid = undefined;
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and the trial pod on the RuntimeClass kata-jr2 on kind-test-control-plane reported no uid for its container .*\(ADR-0085\)/,
+  );
+  assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
+  // Rootful Docker access reads no uid at its provision, and an Instance with no Docker access reads none.
+  const rootful = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"'));
+  rootful.kube.trialUid = undefined;
+  assert.equal(await up(["--yes"], rootful.io), 0, rootful.err.join(""));
+  const plain = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  plain.kube.trialUid = undefined;
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
+});
+
+test("in the node's-kernel case jr2 up refuses rootful Docker access with its value (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"');
+  const w = mkWorld(root);
+  w.kube.runtimeClasses = [];
+  w.kube.nodes[0]!.metadata.labels = {};
+  w.kube.kvm["kind-test-control-plane"] = "no";
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /workflow "dockered" has a workspace\(\) with Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
+  );
+});
+
+test("a Docker daemon's share that leaves the Harness below its floor is refused at jr2 up, by name (ADR-0085, ADR-0060)", async () => {
+  const root = await withDocker(
+    await mkInstance(`export default { name: "myinst" };\n`),
+    '{ access: "rootless", resources: { limits: { memory: "1920Mi" } } }',
+  );
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join(""),
+    /refusing: workflow "dockered": the Size leaves the Harness container 128Mi memory, below its 256Mi floor: .*the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\)/,
+  );
 });

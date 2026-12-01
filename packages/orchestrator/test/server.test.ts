@@ -13,6 +13,7 @@ import { serverMain } from "../src/server.ts";
 import { repoIdentity } from "../src/repo-identity.ts";
 import { kubeClient } from "../src/kube-client.ts";
 import { fakeKube, type FakeCall, type FakeKube } from "./_fake-kube.ts";
+import { playRepo } from "./_sandbox-play.ts";
 import { packAssembly } from "../src/assembly-tar.ts";
 import { KIT_VERSION } from "../src/config.ts";
 import { assemblyHash } from "../src/content-hash.ts";
@@ -220,8 +221,24 @@ test("the fetch route takes an LFS ask: it checks the lfs part, keeps the scope,
   const app = repoIdentity("https://example.test/app.git");
   api.seed("sandboxes", {
     // The Orchestrator's own record of the Binding's base, written when it made the CR (ADR-0051).
-    metadata: { name: "sb-1", labels: { "jr2.dev/run": "r" }, annotations: { [`jr2.dev/base-${app.key}`]: "main" } },
-    spec: { repos: [{ key: app.key }] },
+    metadata: {
+      name: "sb-1",
+      uid: "cr-sb-1",
+      labels: { "jr2.dev/run": "r" },
+      annotations: { [`jr2.dev/base-${app.key}`]: "main", "jr2.dev/pod-uid": "u1" },
+    },
+    spec: { podTemplate: { spec: { volumes: [{ name: `repo-${app.key}`, hostPath: { path: "/view" } }] } } },
+  } as never);
+  // Its pod, on node n1: the answer is the cache agent's entry for that node (ADR-0053).
+  api.seed("pods", {
+    metadata: {
+      name: "sb-1",
+      uid: "u1",
+      labels: { "sandbox.jr2.dev/name": "sb-1" },
+      ownerReferences: [{ uid: "cr-sb-1", controller: true }],
+    },
+    spec: { nodeName: "n1" },
+    status: { phase: "Running" },
   } as never);
   const { inst, dir } = await bootPublished(src, kube);
   const token = sandboxToken(Buffer.from(KEY_B64, "base64"), "sb-1");
@@ -261,12 +278,13 @@ test("the fetch route takes an LFS ask: it checks the lfs part, keeps the scope,
     // A good ask reaches the port: one LFS mark, and the landing is its answer.
     const answered = ask(good);
     const patch = await until(api, (c) => c.method === "PATCH" && c.target === "sandboxes/sb-1");
-    const annotations = (patch.body as { metadata: { annotations: Record<string, string> } }).metadata.annotations;
+    const annotations = (patch.body as { spec: { podTemplate: { metadata: { annotations: Record<string, string> } } } })
+      .spec.podTemplate.metadata.annotations;
     assert.deepEqual(Object.keys(annotations), [`jr2.dev/lfs-${app.key}`]);
     const mark = JSON.parse(annotations[`jr2.dev/lfs-${app.key}`]!) as { at: string; base: string; objects: string[] };
     assert.equal(mark.base, "main");
     assert.deepEqual(mark.objects, [`${oid} 3`]);
-    api.setStatus("sandboxes", "sb-1", { repos: [{ key: app.key, lfs: { asked: mark.at, answered: mark.at } }] });
+    playRepo(api, { key: app.key, lfs: [{ asked: mark.at }] }, "n1", "sb-1");
     const res = await answered;
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { lfs: { answered: mark.at } });
@@ -389,7 +407,7 @@ test("the same Machine with NO namespace → no port, and a workspace() run faul
 test("deployed, the data plane is wired even when no registered Machine composes a Sandbox (ADR-0069)", async () => {
   // A publish can bring the first `workspace()`, so the boot no longer decides from the walk.
   // Wiring a client is free: nothing is dialed for Sandboxes until a port first asks, and the
-  // Sandbox watch stays unstarted on a cluster that may have no operator.
+  // Sandbox watch stays unstarted on a cluster that may have no agent-sandbox.
   const { api, kube } = fakeCluster();
   const dir = await scratchInstance("server");
   const inst = await boot(dir, { JR2_NAMESPACE: "echo" }, { kube });
@@ -515,10 +533,11 @@ test("Repo passes run in series: a publish's pass never finishes before the boot
   }
 });
 
-test("a provision on a cluster with no operator fails naming the fix, at the first Repo write (ADR-0069)", async () => {
-  // The data plane is always wired, but the operator serves the Repo and Sandbox kinds. With no
-  // operator, the API server answers 404 on the first create of either, and a Workspace that names
-  // a Repo reaches the Repo create first. The real Repo port is used, so this is that write.
+test("a provision on a cluster that does not serve a kind fails naming the fix, at its first write (ADR-0069)", async () => {
+  // The data plane is always wired, but the operator serves the Repo kind and agent-sandbox the
+  // Sandbox kind. With neither, the API server answers 404 on the first create of each, and a
+  // Workspace that names a Repo reaches the Repo create first. The real Repo port is used, so this
+  // is that write.
   const { api, kube } = fakeCluster();
   const missing = () => api.status(404, "NotFound", "the server could not find the requested resource");
   api.refuse((c) =>
@@ -576,10 +595,10 @@ test("a provision on a cluster with no operator fails naming the fix, at the fir
         return true;
       },
     );
-    // A Workspace with no Repo reaches the Sandbox create, and says the same.
+    // A Workspace with no Repo reaches the Sandbox create, and names agent-sandbox.
     await assert.rejects(port.place(req([]), { onWait: () => {} }), (err: Error) => {
-      assert.match(err.message, pointed);
-      assert.match(err.message, /the Sandbox kind/);
+      assert.match(err.message, /no agent-sandbox on this cluster — `jr2 up` installs it/);
+      assert.match(err.message, /the Sandbox kind of agents\.x-k8s\.io/);
       return true;
     });
   } finally {
@@ -780,7 +799,9 @@ test("with no current Assembly, a held run waits, the read routes answer and `/a
 
     await putAssembly(inst.url, open);
     assert.deepEqual(await agents(), [404, 404, 404], "restored: an iid no run holds is over");
-    assert.equal(inst.host.status(runId)?.assembly, a, "R is under A");
+    // Read through to the store: R provisions at once and faults at the image map, and a run that
+    // ended is no longer live, so `status` alone races the fault on a loaded host.
+    assert.equal((await inst.host.read(runId))?.assembly, a, "R is under A");
     const fault = await faultOfRun(inst.url, runId);
     assert.doesNotMatch(fault, /refuses the per-run repo/);
     assert.doesNotMatch(fault, /no current Assembly/);

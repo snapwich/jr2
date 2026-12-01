@@ -28,12 +28,12 @@ import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import { describeMissing, largeFilesMissing } from "./cut.ts";
 import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
 
-/** Where the attach reads and writes, as the operator composes the pod (ADR-0004, ADR-0037,
+/** Where the attach reads and writes, as the Orchestrator composes the pod (ADR-0004, ADR-0037,
  * ADR-0051): the work volume, the node caches' mount, and the runtime volume. `gitLfs` and `jr2Lfs`
  * are the two LFS programs (ADR-0053); each is under `<runtime>/bin` when it is not given. */
 export type AttachPaths = { workRoot: string; reposMount: string; runtime: string; gitLfs?: string; jr2Lfs?: string };
 
-/** The pod's paths. Seams for the tests only; the operator mounts exactly these. */
+/** The pod's paths. Seams for the tests only; the Orchestrator's pod template mounts exactly these. */
 export const POD_PATHS: AttachPaths = { workRoot: "/work", reposMount: "/repos", runtime: "/opt/jr2" };
 
 /** A step of the attach failed. `slot` names the Repo Slot it failed for, when it was one. */

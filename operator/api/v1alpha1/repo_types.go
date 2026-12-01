@@ -59,8 +59,9 @@ const (
 )
 
 // RepoNodeStatus is one node's report on its cache of the Repo, written only
-// by that node's cache agent. The operator reads it to place Sandboxes and to
-// gate their Ready; nothing else writes it.
+// by that node's cache agent. The Orchestrator reads it to place Sandboxes, and
+// the cache agent judges the Repo readiness gate of each pod on its node from
+// it; nothing else writes it.
 type RepoNodeStatus struct {
 	// Node is the node this entry describes.
 	// +required

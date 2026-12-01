@@ -50,6 +50,16 @@ test("the map is nested, so a user image named `harness` cannot collide with the
   assert.equal((await resolveSandboxImage(map)).ref, "jr2-sandbox-inst-default:d00", "`default` is the user's leg");
 });
 
+test("readImageRefs: the Docker daemon's ref is read when the map names one, and absent otherwise (ADR-0085)", async () => {
+  const named = await readImageRefs(await mkMap(JSON.stringify({ ...refs(), dockerd: "jr2-dockerd:k00" })));
+  assert.equal(named.dockerd, "jr2-dockerd:k00");
+  assert.equal("dockerd" in (await readImageRefs(await mkMap(JSON.stringify(refs()))))!, false);
+  await assert.rejects(
+    async () => readImageRefs(await mkMap(JSON.stringify({ ...refs(), dockerd: "" }))),
+    /`dockerd` is not a ref/,
+  );
+});
+
 test("readImageRefs: an absent map names the path and `jr2 up`, and never falls back to a tag", async () => {
   await assert.rejects(
     () => readImageRefs("/nope/jr2/images.json"),

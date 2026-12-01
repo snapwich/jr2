@@ -151,6 +151,8 @@ test("the bounds of the memory-kill list are the same on the two sides (ADR-0062
   assert.equal(client.MAX_KILL_STAMP, harness.MAX_KILL_STAMP);
   assert.equal(client.MAX_KILL_NAME, harness.MAX_KILL_NAME);
   assert.equal(client.MAX_KILLS_BODY, harness.MAX_KILLS_BODY);
+  assert.equal(client.MAX_KILLED_PROCESSES, harness.MAX_KILLED_PROCESSES);
+  assert.deepEqual(client.KILL_CAUSES, harness.KILL_CAUSES);
 });
 
 test("the Handoff's content type and bounds are the same on the two sides (ADR-0080)", () => {

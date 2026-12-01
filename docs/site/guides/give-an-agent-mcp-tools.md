@@ -100,14 +100,16 @@ An Agent can name a server only one time. A Menu-only Agent can name remote serv
 ## When the allowlist is a guarantee
 
 The allowlist guards the token of the server. For a remote server, it is a guarantee: the Harness gives the model only
-those tools, and it runs only those tools. The Harness holds the Stand-in of the token in a file that no Workspace code
-can read. Thus only a call of the Harness gets the token from the Custodian.
+those tools, and it runs only those tools. The Harness holds the Stand-in of the token in a file that Workspace code
+cannot read, except in the last case below. Thus only a call of the Harness gets the token from the Custodian.
 
-Workspace code in the Agent's Sandbox can spend the token in three cases. In each case, jr2 takes only `tools: "*"`:
+Workspace code in the Agent's Sandbox can spend the token in four cases. In each case, jr2 takes only `tools: "*"`:
 
 - The [`workspace()`](../reference/authoring-surface/workspace.md) of the Sandbox lists the secret under `secrets`.
 - A `command` Effect of that Workspace names the secret in its `env`.
 - An `http` Effect of that Workspace sends a file of a Worktree with the secret.
+- That Workspace has rootful [Docker access](../reference/glossary.md#docker-access). Then Workspace code can read each
+  Stand-in of the Sandbox. See [Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker).
 
 In these cases, a file that the Agent wrote can call each tool of the server with the token. Thus a list would not be a
 limit, and `jr2 up` refuses it. A Menu-only Agent keeps its list, because its Turns run on the Instance Harness.
@@ -256,8 +258,9 @@ the entry in the `secrets` list:
   `lists the tool "<tool>" of MCP server "<server>" twice — a model provider refuses a tools block that has one name two times: list each tool once (ADR-0079)`
 - a server that the list names two times: `names the MCP server "<server>" twice — one entry for each server (ADR-0079)`
 - a list where Workspace code in the Sandbox can spend the secret. `<how>` is one of
-  `its workspace() lists it under secrets`, `the command Effect "<effect>" names it` and
-  `the http Effect "<effect>" sends a Worktree file with it`:
+  `its workspace() lists it under secrets`, `the command Effect "<effect>" names it`,
+  `the http Effect "<effect>" sends a Worktree file with it` and
+  `its workspace() has rootful Docker access, so Workspace code can read each Stand-in of its Sandbox`:
   `gives a tools list for MCP server "<server>", and Workspace code in its Sandbox can spend that server's secret, <NAME>: <how>. A list would be a hint, not a limit — write { server: "<server>", tools: "*" }, or keep <NAME> out of that Workspace (ADR-0079, ADR-0028)`
 
 For a child Machine, `(on the Machine composed as "<slot>")` comes after the Agent's slot. The publish door of the

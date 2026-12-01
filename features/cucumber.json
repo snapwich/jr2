@@ -5,10 +5,24 @@
     "tags": "not @kind and not @console and not @dist and not @model"
   },
   "kind": {
-    "//": "Parallel by default (ADR-0010 has the measurements: ~1m35 at degree 4 against ~5m serial). Two bounds had to fall first — no Sandbox Image build shares a mutable image name any more (ADR-0040 made the retired wrap's `-base` intermediate per-converge scratch; ADR-0037 deleted the intermediate outright, so a build goes straight to its content tag), and ADR-0042 stopped a just-Ready Sandbox Service losing the run's first turn to one unretried admission. `parallel` lives HERE rather than in the package script so a human running `npx cucumber-js --profile kind` from `features/` gets it too; add `--parallel 1` to bisect a suspected isolation bug.",
+    "//": "Parallel by default (ADR-0010 has the measurements: ~1m35 at degree 4 against ~5m serial). Two bounds had to fall first — no Sandbox Image build shares a mutable image name any more (ADR-0040 made the retired wrap's `-base` intermediate per-converge scratch; ADR-0037 deleted the intermediate outright, so a build goes straight to its content tag), and ADR-0042 stopped a just-Ready Sandbox Service losing the run's first turn to one unretried admission. `parallel` lives HERE rather than in the package script so a human running `npx cucumber-js --profile kind` from `features/` gets it too; add `--parallel 1` to bisect a suspected isolation bug. The Kata case's own Rules are tagged `@kvm` and the node's-kernel case's `@nokvm` (ADR-0085): this profile leaves `@nokvm` out, and runs on the tier's cluster, whose node has KVM. It also leaves `@docker` out: those scenarios converge a second Instance (`features/docker-instance`), and each converge sweeps the node's images that no live root names, so a converge of one Instance takes the images that the other loaded and has not yet put in its image map (ADR-0039). The `kind-docker` profile runs them after this one ends: `just e2e-kind` runs both.",
     "paths": ["*.feature"],
     "import": ["steps/**/*.ts"],
-    "tags": "@kind",
+    "tags": "@kind and not @nokvm and not @docker",
+    "parallel": 4
+  },
+  "kind-docker": {
+    "//": "The `@docker` scenarios of the @kind tier (ADR-0085), which converge the Instance with Docker access. `just e2e-kind` runs this profile after the `kind` profile ends, never at the same time, because the two Instances' converges sweep each other's images (ADR-0039). Parallel as the `kind` profile.",
+    "paths": ["*.feature"],
+    "import": ["steps/**/*.ts"],
+    "tags": "@kind and @docker and not @nokvm",
+    "parallel": 4
+  },
+  "kind-nokvm": {
+    "//": "The @kind tier on the no-KVM cluster (`just e2e-kind-nokvm`, ADR-0085): each Sandbox shares the node's kernel, so the Kata case's `@kvm` Rules are left out and the `@nokvm` ones run. Parallel as the `kind` profile.",
+    "paths": ["*.feature"],
+    "import": ["steps/**/*.ts"],
+    "tags": "@kind and not @kvm",
     "parallel": 4
   },
   "console": {
@@ -17,7 +31,7 @@
     "tags": "@console"
   },
   "model": {
-    "//": "No `parallel` key: the endpoint profile sets it (ADR-0066). `just e2e-model` reads the profile's `workers` and passes `--parallel <workers>` when it is above 1, because how many scenarios may run at once is a property of the endpoint and the host, not of the tier. Inside a scenario, a claim's trials run `parallel` at once (the profile's `parallel`): a Menu-only trial reads only its own run's lines of the Instance Harness log, by the Instance ID on each line (ADR-0023). So `workers` × `parallel` runs are in flight, and that product must stay within what the endpoint serves (the home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.5 CPU and 1 GiB per Sandbox trial in flight, on a 16 CPU, 45 GB host that three kind clusters share). `cut-pick` runs one trial at a time, because each trial deletes the Instance Harness pod, which would cut every other trial in flight there; `noticed` runs at most two, because under host load the kernel kills the container before the guard kills the hog, which voids the trial. Excluded from `kind` by tag, so `just e2e-kind` stays green on a box with no endpoint, and `@warm` is excluded here: it is `model-warm`'s.",
+    "//": "No `parallel` key: the endpoint profile sets it (ADR-0066). `just e2e-model` reads the profile's `workers` and passes `--parallel <workers>` when it is above 1, because how many scenarios may run at once is a property of the endpoint and the host, not of the tier. Inside a scenario, a claim's trials run `parallel` at once (the profile's `parallel`): a Menu-only trial reads only its own run's lines of the Instance Harness log, by the Instance ID on each line (ADR-0023). So `workers` × `parallel` runs are in flight, and that product must stay within what the endpoint serves (the home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters share). `cut-pick` runs one trial at a time, because each trial deletes the Instance Harness pod, which would cut every other trial in flight there; `noticed` runs at most two, because under host load the kernel kills the container before the guard kills the hog, which voids the trial. Excluded from `kind` by tag, so `just e2e-kind` stays green on a box with no endpoint, and `@warm` is excluded here: it is `model-warm`'s.",
     "paths": ["*.feature"],
     "import": ["steps/**/*.ts"],
     "tags": "@model and not @warm"

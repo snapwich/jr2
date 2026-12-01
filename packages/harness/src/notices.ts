@@ -2,7 +2,7 @@
 // boundary. A kind it does not know is a newer Orchestrator's — skew (ADR-0027) — and a notice
 // missing its facts cannot be said truly; both are dropped rather than rendered as half a sentence.
 
-import type { Notice, PickAnswer, SteeringMessage } from "./wire.ts";
+import { KILL_CAUSES, MAX_KILLED_PROCESSES, type Notice, type PickAnswer, type SteeringMessage } from "./wire.ts";
 
 /** The notices in `value` that this Harness can word. Garbage in the slot is none. */
 export function noticesOf(value: unknown): { notices?: Notice[] } {
@@ -15,14 +15,22 @@ export function noticesOf(value: unknown): { notices?: Notice[] } {
 export function isNotice(n: unknown): n is Notice {
   const str = (v: unknown) => typeof v === "string";
   if (typeof n !== "object" || n === null) return false;
-  const { kind, scope, agent, peak, limit, reason } = n as Record<string, unknown>;
+  const { kind, scope, agent, peak, limit, reason, processes, cause } = n as Record<string, unknown>;
   if (kind === "memory-limit") {
-    // No `agent`: every kill read from the pod's list names no Turn.
+    // No `agent`: every kill read from the pod's list names no Turn. `processes`: the count of a
+    // kernel kill (ADR-0061), which the words say as it is, so only a count jr2 can give.
     return (
       scope === "workspace" &&
       (agent === undefined || str(agent)) &&
       (limit === undefined ? peak === undefined : str(limit)) &&
-      (peak === undefined || str(peak))
+      (peak === undefined || str(peak)) &&
+      (processes === undefined ||
+        (typeof processes === "number" &&
+          Number.isInteger(processes) &&
+          processes >= 1 &&
+          processes <= MAX_KILLED_PROCESSES)) &&
+      // `cause`: why the kernel killed, only with a count, and only a cause this Harness can word.
+      (cause === undefined || (processes !== undefined && (KILL_CAUSES as readonly unknown[]).includes(cause)))
     );
   }
   if (kind === "pick-answer") {

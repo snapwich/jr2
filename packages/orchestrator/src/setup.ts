@@ -89,7 +89,7 @@ export type MechanismEvent = FaultTelemetry | WorkspaceLost;
 export type WorkspaceLost = {
   type: "workspace.lost";
   /** Why the Sandbox is gone, for a person or a log: the pod's reason (`Evicted`, `NodeShutdown`),
-   * the operator's (`PodDeleted`, `NodeLost`), or `Deleted`. A body can act without it. */
+   * jr2's verdict when the pod left no reason (`PodDeleted`, `NodeLost`), or `Deleted`. A body can act without it. */
   reason?: string;
   /** More text about the loss, when jr2 has it. */
   message?: string;

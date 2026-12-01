@@ -93,9 +93,11 @@ the value. `secret("<name>").path` gives the path of a file that holds the value
 list of `jr2.config.ts`, as for `hook-token`.
 
 A `command` with an Effect secret in `env` does not run beside the Agent. It runs in the
-[Sandbox Effector](../reference/glossary.md#sandbox-effector), a container that the Agent cannot reach. Its `worktree`
-must be a branch Worktree that a cut made in this Sandbox, because a path alone does not name the target of a
-credential. It runs against one commit of that branch, not against the live Worktree:
+[Sandbox Effector](../reference/glossary.md#sandbox-effector), a container that the Agent cannot reach, except in a
+Sandbox with rootful Docker access (see
+[Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker)). Its `worktree` must be a branch
+Worktree that a cut made in this Sandbox, because a path alone does not name the target of a credential. It runs against
+one commit of that branch, not against the live Worktree:
 
 - By default, the commit is the tip of the branch when the Effect starts. When the Worktree holds changes that the
   program did not see, its output has `dirty: true`.
@@ -136,10 +138,12 @@ relative to that Worktree. In a Workspace with no Repo Slot, the input has no `w
 An `http` Effect runs in the [Instance Effector](../reference/glossary.md#instance-effector). The
 [Effector](../reference/glossary.md#effector) puts the value of each Effect secret into the call. The Agent never reads
 the value. You can invoke an `http` Effect in a Machine with no Workspace. An `http` Effect with a file body runs in the
-Sandbox Effector, so invoke it in the body of a `workspace()`. Its call goes out through the
-[Custodian](../reference/glossary.md#custodian), so the [Egress list](../reference/glossary.md#egress-list) of the
-Workspace must permit the host of its `url`. For a `url` with no secret, `jr2 up` refuses to converge while the list has
-no entry for its host, and it prints the entry to add. See
+Sandbox Effector, so invoke it in the body of a `workspace()`. In a Sandbox with rootful Docker access,
+[Workspace code](../reference/glossary.md#workspace-code) can read what the Sandbox Effector holds, and thus spend each
+Effect secret of the call (see [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker)). Its call goes out
+through the [Custodian](../reference/glossary.md#custodian), so the [Egress list](../reference/glossary.md#egress-list)
+of the Workspace must permit the host of its `url`. For a `url` with no secret, `jr2 up` refuses to converge while the
+list has no entry for its host, and it prints the entry to add. See
 [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
 
 Each outcome is output for `onDone`. Route on `outcome`

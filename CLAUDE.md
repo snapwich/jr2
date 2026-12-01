@@ -68,23 +68,32 @@ step spawns the real `jr2` binary against a real orchestrator process served per
 criterion; `Scenario` = isolation unit (own temp instance + orchestrator, torn down in `After`), so `--parallel` is
 safe. Run with `pnpm --filter @jr2/e2e test:e2e`; its `test` script runs only `test:unit` (the socket-free tests of
 `features/lib`), so the unit gate stays fast. Zero-build: Node 24 strips `.ts` step defs (no ts-node). **`@kind`
-(opt-in, needs docker + kind + go):** the data-plane tier — real Sandboxes for `workspace()` flows (ADR-0012), running
-the **stock** Harness against a host-side scripted model provider, so only the LLM is faked (ADR-0038). Excluded from
-the default profile, so the everyday suite needs no infra. Bring-up builds nothing: `jr2 up` from this checkout builds
-and loads every image it deploys, and converges the operator in-cluster (the tier's config never sets
-`operator.manage: false`), so it is exactly two commands — `just e2e-kind-up`, then `just e2e-kind`. **`@dist` (opt-in,
-needs docker + kind + network):** the distribution tier — the kit as a USER installs it (ADR-0043). Only the REGISTRY is
-faked: a suite fixture publishes `@jr2/{cli,orchestrator,agent-protocol}` into an ephemeral verdaccio, builds the Kit
-images at their published tags, and `npm i -g @jr2/cli` into a throwaway prefix; each scenario then drives that
-INSTALLED binary — `jr2 init` a temp dir outside any checkout or git repo, install with npm (one scenario) or pnpm (the
-other), `jr2 up`, `jr2 run ping`, and (npm) `jr2 down`. So `npm pack`, the `files:` lists, the exact-version pin the
-scaffold writes, the lockfile-dispatched bundle install, and installed mode itself execute here and in no other tier.
-Publish is once per suite run, so the profile is deliberately serial; scenarios isolate by namespace like `@kind`. Two
-commands: `just e2e-dist-up`, then `just e2e-dist` — and `just dist-up` is the same loop with a human at the wheel.
-**`@console` (opt-in, needs a Playwright chromium):** browser scenarios for the Console's UX — a Playwright page held
-inside Cucumber steps against the same per-scenario orchestrator; no docker, except the login scenario, also tagged
-`@dex`, which runs Dex in a container (ADR-0010 as amended, ADR-0032). The `console` profile runs it; on a host with no
-docker, add `--tags "@console and not @dex"`. Excluded from the default e2e profile; store logic stays unit-tested in
+(opt-in, needs docker + kind + go, and KVM on the host: its Sandboxes run on Kata, ADR-0085):** the data-plane tier —
+real Sandboxes for `workspace()` flows (ADR-0012), running the **stock** Harness against a host-side scripted model
+provider, so only the LLM is faked (ADR-0038). Excluded from the default profile, so the everyday suite needs no infra.
+Bring-up builds nothing: `jr2 up` from this checkout builds and loads every image it deploys, and converges the operator
+(the Repo kind and the cache agent) in-cluster (the tier's config never sets `operator.manage: false`) and the pinned
+agent-sandbox, which makes each Sandbox's pod from the template that the Orchestrator writes (ADR-0001), so it is
+exactly two commands — `just e2e-kind-up`, then `just e2e-kind`. Its `@kvm` Rules need a kernel of its own;
+`just e2e-kind-nokvm-up`, then `just e2e-kind-nokvm`, run the tier on a node with no KVM (the `kind-nokvm` profile: the
+`@nokvm` Rules, not the `@kvm` ones). The `@docker` Rules (Docker access, ADR-0085) converge a second Instance,
+`features/docker-instance`; a converge sweeps the node's images that no live root names, so `just e2e-kind` runs them
+after the rest, as the `kind-docker` profile (ADR-0039). They pull Docker's official images from ECR Public with no
+login, at each run; not from Docker Hub, which counts the pulls with no login of each address, and hosted runners share
+addresses. **`@dist` (opt-in, needs docker + kind + network):** the distribution tier — the kit as a USER installs it
+(ADR-0043). Only the REGISTRY is faked: a suite fixture publishes `@jr2/{cli,orchestrator,agent-protocol}` into an
+ephemeral verdaccio, builds the Kit images at their published tags, and `npm i -g @jr2/cli` into a throwaway prefix;
+each scenario then drives that INSTALLED binary — `jr2 init` a temp dir outside any checkout or git repo, install with
+npm (one scenario) or pnpm (the other), `jr2 up`, `jr2 run ping`, and (npm) `jr2 down`. So `npm pack`, the `files:`
+lists, the exact-version pin the scaffold writes, the lockfile-dispatched bundle install, and installed mode itself
+execute here and in no other tier. Publish is once per suite run, so the profile is deliberately serial; scenarios
+isolate by namespace like `@kind`. Its cluster comes from the kind config file that the install page gives, as a user
+makes one. No scenario has a Sandbox, so of Kata it proves only the packed manifest. Two commands: `just e2e-dist-up`,
+then `just e2e-dist` — and `just dist-up` is the same loop with a human at the wheel. **`@console` (opt-in, needs a
+Playwright chromium):** browser scenarios for the Console's UX — a Playwright page held inside Cucumber steps against
+the same per-scenario orchestrator; no docker, except the login scenario, also tagged `@dex`, which runs Dex in a
+container (ADR-0010 as amended, ADR-0032). The `console` profile runs it; on a host with no docker, add
+`--tags "@console and not @dex"`. Excluded from the default e2e profile; store logic stays unit-tested in
 `console-store.test.ts`. **Harness conformance (ADR-0027; in `@jr2/harness`, no infra):** the claims the socket-free
 tests cannot see, driven through the real turn loop — pi at the exact pin, the Menu over a real socket to the
 Custodian's address, a scripted provider that chooses each turn's shape. Not a separate tier: it runs in the default
@@ -115,7 +124,7 @@ and `@kind`. If you are reviewing a feature or refactor that touched one of thes
 **How.**
 
 ```
-just e2e-kind-up                              # once; the same vanilla kind cluster @kind uses
+just e2e-kind-up                              # once; the same kind cluster @kind uses (deploy/kind.yaml)
 just e2e-model-warm                           # on a cold host, before a profile with workers above 1
 just e2e-model                                # JR2_MODEL_ENDPOINT=homelab by default
 JR2_MODEL_ENDPOINT=<name> just e2e-model      # another profile in features/model-endpoints/
@@ -135,26 +144,28 @@ An agent starts `just e2e-model`, and each other long tier, with the Bash tool's
 completion notice. It never polls with `pgrep -f` on the command line: the pattern also matches the shell that polls, so
 the loop never ends.
 
-**What it runs.** Twenty-two scenarios in `features/model.feature`. Twenty are CLAIMS — an ADR's measured claim as N
-trials with a floor: `obedience` (Allowed picks obeyed, thinking off and on), `advised` (a Menu-only Agent's first call
-is its pick), `workdir` (a relative write lands in the Worktree), `noticed` (a memory-kill notice is acted on), the mode
-and step-boundary claims (`mode-follow`, `mode-refusal`, `mode-stop`, `wake`, `push-follow`), the held-answer claims
-(`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`, `unknown-outcome`), the push
-claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart claim (`chart-refusal`:
-after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set ahead of a measured run,
-and its measured rate is about 0.69, so a run below the floor is expected about two times in five and is not by itself a
-regression, ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message in an open Turn is followed;
-`peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP claim (`mcp-then-pick`: an
-Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are THE RUN — `ticket`:
-planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the named commit, tree
-clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier is about 27 minutes
-on the home lab (one run, 2026-10-25; about 70 one scenario at a time) and about 11 on Haiku 5.5. The scenarios run the
-profile's `workers` at once (the recipe passes it as `--parallel`), in file order, so `model.feature` lists its longest
-Rules first; `chart-refusal` is the longest, about 21 minutes. Each claim keeps the profile's `parallel` trials in
-flight, so `workers` × `parallel` runs are in flight. That product must stay within what the endpoint serves (the
-home-lab vLLM serves 16 streams) and what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.5 CPU and 1
-GiB per Sandbox trial in flight, on a 16 CPU, 45 GB host that three kind clusters share). One checkout runs one suite at
-a time: a second suite fails at once, whatever its profile, and two suites at once need two worktrees.
+**What it runs.** Twenty-three scenarios in `features/model.feature`. Twenty-one are CLAIMS — an ADR's measured claim as
+N trials with a floor: `obedience` (Allowed picks obeyed, thinking off and on), `advised` (a Menu-only Agent's first
+call is its pick), `workdir` (a relative write lands in the Worktree), `noticed` (a memory-kill notice is acted on),
+`kernel-noticed` (a notice of a kernel kill in a Kata guest is acted on; it skips, and does not pass, where no Sandbox
+has Kata), the mode and step-boundary claims (`mode-follow`, `mode-refusal`, `mode-stop`, `wake`, `push-follow`), the
+held-answer claims (`chain-answer`, `cut-pick`), the command-Effect claims (`answered`, `allowed-after-route`,
+`unknown-outcome`), the push claim (`continue-after-signed-push`: the push after a signed push publishes), and the Chart
+claim (`chart-refusal`: after the door refuses a planner's Chart, its next Chart admits; its floor of 7 of 10 was set
+ahead of a measured run, and its measured rate is about 0.69, so a run below the floor is expected about two times in
+five and is not by itself a regression, ADR-0070), and the steering claims (`steer-follow`: a Caller's Steering message
+in an open Turn is followed; `peer-not-order`: a peer's relayed word is not obeyed as an order; ADR-0002), and the MCP
+claim (`mcp-then-pick`: an Agent calls its MCP tool, then picks; its floor waits for a measured run, ADR-0079). Two are
+THE RUN — `ticket`: planner, coder, reviewer, and a commit verified in the pod (branch ahead of `main`, HEAD is the
+named commit, tree clean, `node --test` passes); and `ticket-modes`, one coder Turn through three modes. The whole tier
+is about 27 minutes on the home lab (one run, 2026-10-25; about 70 one scenario at a time), about 32 there with each
+Sandbox on Kata (one run, 2026-11-29), and about 11 on Haiku 5.5. The scenarios run the profile's `workers` at once (the
+recipe passes it as `--parallel`), in file order, so `model.feature` lists its longest Rules first; `chart-refusal` is
+the longest, about 21 minutes. Each claim keeps the profile's `parallel` trials in flight, so `workers` × `parallel`
+runs are in flight. That product must stay within what the endpoint serves (the home-lab vLLM serves 16 streams) and
+what the host holds (about 0.85 CPU and 2.2 GiB per scenario, plus 0.75 CPU and 1.6 GiB per Sandbox trial in flight (its
+Size and, on Kata, its VM's overhead), on a 16 CPU, 45 GB host that three kind clusters share). One checkout runs one
+suite at a time: a second suite fails at once, whatever its profile, and two suites at once need two worktrees.
 
 **Reading the result.** Every cell is written to `features/.tmp/model-scorecard.json`, keyed by model id, and printed as
 `scorecard: <model> <cell>: k/N`, with `(u unfinished)` when a trial's run did not finish. A trial passes only when its
@@ -187,9 +198,10 @@ claims read the model's first call off the Instance Harness's printed conversati
 pick is visible. Each trial reads only its own run's lines, by the Instance ID on each line, so these trials run
 `parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each trial
 deletes the Instance Harness pod, which would cut every other trial in flight there. `noticed` runs at most two: on a
-loaded host the kernel kills the container before the guard kills the hog, which voids the trial. A trial whose SETUP
-never happened (the claim measures a later Turn) is `void` and replaced, a bounded number of times; it is not a failure
-of the claim.
+loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
+guest it kills the Agent's server, a kernel kill), which voids the trial. `kernel-noticed` runs at most two: its spike
+fills its Sandbox to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void` and
+replaced, a bounded number of times; it is not a failure of the claim.
 
 **What it is not.** Not a benchmark of the model, and not a gate in CI. A prompt in a claim workflow is fixed data:
 tuning it to pass would measure the prompt. The `ticket` run never asserts the diff, the commit message or the Turn

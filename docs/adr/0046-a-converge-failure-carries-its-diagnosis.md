@@ -12,7 +12,8 @@ equally blind.
 
 - **On rollout failure, the error carries the evidence**: for the deployment's pods — phase, container waiting reasons,
   the last events, and a container log tail — gathered after the timeout and rethrown in front of kubectl's verdict. One
-  `rolloutFailure()` beside `oneShotFailure()`, used by all three rollout waits, so every layer gets the same eyes.
+  `rolloutFailure()` beside `oneShotFailure()`, used by every rollout wait, agent-sandbox's controller included, so
+  every layer gets the same eyes.
 - **Named diagnoses annotate the evidence, never replace it.** A small pattern table layered on top names the cause and
   the way back when it matches: `exec format error` → "image platform X, node platform Y" plus `platforms`/`--force`
   (belt-and-braces under ADR-0045, and the only trace left for pre-0045 images and registry-ref Sandbox Images jr2 never

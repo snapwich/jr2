@@ -29,26 +29,36 @@ export const INSTANCE_HARNESS_PODS_SERVICE = `${INSTANCE_HARNESS_SERVICE}-pods`;
 export const INSTANCE_EFFECTOR = "jr2-instance-effector";
 export const EFFECTOR_PORT = 8082;
 
-/** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031): one
- * fixed path in both placements — the Instance Harness's PersistentVolumeClaim (deploy.ts) and a
- * Sandbox's emptyDir (sandbox-kube.ts), each mounted into the Harness container alone. It is under
+/** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031). The
+ * Instance Harness's PersistentVolumeClaim is mounted here (deploy.ts); a Sandbox keeps them in its
+ * Harness folder (`SANDBOX_CONVERSATIONS_DIR`). Each is in the Harness container alone, and under
  * `/run/jr2`, as each path that the Harness holds alone is, so no process that the Harness confines
  * can read an Agent's history or write into it (ADR-0076). */
 export const CONVERSATIONS_DIR = "/run/jr2/conversations";
 export const CONVERSATIONS_DIR_ENV = "JR2_CONVERSATIONS_DIR";
 export const CONVERSATIONS_VOLUME = "conversations";
 
+/**
+ * The Harness folder of a Sandbox (ADR-0005, ADR-0085): one emptyDir mounted into the Harness
+ * container alone, under `/run/jr2`, with a folder for each thing that the Harness holds alone —
+ * its conversations, the socket of a person's shell, and the whole output of a long `bash` call.
+ * One volume, not one for each folder: in the Kata case each emptyDir on disk is a block device of
+ * the guest, and each costs ext4 metadata on the node's disk in proportion to that disk. The
+ * Harness makes the folders at its start; no container mounts a folder of it with `subPath`, which
+ * on jr2's RuntimeClass would be a folder of the node, not of the guest's block device.
+ */
+export const HARNESS_DIR = "/run/jr2/harness";
+export const HARNESS_VOLUME = "harness";
+/** A Sandbox's conversations, in its Harness folder. */
+export const SANDBOX_CONVERSATIONS_DIR = `${HARNESS_DIR}/conversations`;
 /** Where the Harness of a Sandbox listens for a person's shell (`jr2 workspace shell`, ADR-0076):
- * a folder under `/run/jr2`, an emptyDir mounted into the Harness container alone. No process that
- * the Harness confines can make a file there, so none can listen in the Harness's place. */
-export const SHELL_DIR = "/run/jr2/shell";
-export const SHELL_VOLUME = "shell";
-/** The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder under
- * `/run/jr2`, an emptyDir mounted into the Harness container alone. The Harness's TMPDIR is this
- * folder. Its confined processes read a file there, by the path that the model is given, and make,
- * change, move and remove nothing there. */
-export const OUTPUT_DIR = "/run/jr2/output";
-export const OUTPUT_VOLUME = "output";
+ * a folder of the Harness folder. No process that the Harness confines can make a file there, so
+ * none can listen in the Harness's place. */
+export const SHELL_DIR = `${HARNESS_DIR}/shell`;
+/** The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder of the
+ * Harness folder. The Harness's TMPDIR is this folder. Its confined processes read a file there, by
+ * the path that the model is given, and make, change, move and remove nothing there. */
+export const OUTPUT_DIR = `${HARNESS_DIR}/output`;
 
 /** The env var that tells the Harness of a Sandbox how far up it reads an Agent's context files
  * (ADR-0062): `worktree` or `workspace`, the `workspace()`'s `projectContext`. */
@@ -220,6 +230,23 @@ export const REPO_CACHE = "jr2-repo-cache";
 export const REPO_CACHE_HOSTPATH = "/var/lib/jr2";
 /** Where a Sandbox sees the node's caches: `/repos/<key>`, one mount per Repo the CR names. */
 export const REPOS_MOUNT = "/repos";
+/** The Repo readiness gate (ADR-0051): the pod condition that the cache agent on the pod's node sets, and the
+ * readiness gate that a Sandbox pod which mounts a Repo declares. */
+export const REPO_GATE_CONDITION = "jr2.dev/repos";
+/** The label on an agent-sandbox Sandbox's pod template after its first pod (ADR-0021): a later pod of that Sandbox
+ * carries it, and jr2's admission policy `jr2-sandbox-created-once` refuses that pod. */
+export const LABEL_POD_CREATED = "jr2.dev/pod-created";
+/** jr2's record on a Sandbox CR (ADR-0021), written by the Orchestrator: the UID of the Sandbox's one
+ * pod, when it first sees the pod and before any attach; and the verdict once that pod is gone or
+ * ended, the JSON `{reason, message}`. `jr2 status` and the `jr2 workspace` verbs read both from the
+ * cluster with no Orchestrator. */
+export const ANNOTATION_POD_UID = "jr2.dev/pod-uid";
+export const ANNOTATION_LOST = "jr2.dev/lost";
+/** The label of each Sandbox pod, from the template (ADR-0001): the Sandbox's name. The Pod watch
+ * selects by it (ADR-0063). */
+export const LABEL_SANDBOX_NAME = "sandbox.jr2.dev/name";
+/** `app.kubernetes.io/managed-by` on each Sandbox pod: the Orchestrator composes it. */
+export const SANDBOX_POD_MANAGER = "jr2-orchestrator";
 
 /** Metadata the Orchestrator writes on a `Repo` resource (ADR-0051). `bound` is set when a
  * registered Machine binds the Repo, so `jr2 gc` never evicts it; the identity is what every
@@ -231,15 +258,13 @@ export const ANNOTATION_REPO_LAST_ATTACHED = "jr2.dev/last-attached";
 
 /** What a Workspace writes on its Sandbox CR (ADR-0012, ADR-0021). The labels carry its run, its
  * Workflow and a selector form of its path; the annotation carries the exact path, which the
- * `jr2 workspace` verbs compare a handle with (ADR-0009). The keepalive is the Lease's stamp, and
- * the hold mark says whether a run still holds the Sandbox: `held` from the Lease's first write,
+ * `jr2 workspace` verbs compare a handle with (ADR-0009). The hold mark says whether a run still holds the Sandbox: `held` from the Lease's first write,
  * `released` when the Lease stops for the body's final state, a fault, a cancel or a parent that
  * leaves the Workspace's state. */
 export const LABEL_SANDBOX_RUN = "jr2.dev/run";
 export const LABEL_SANDBOX_WORKFLOW = "jr2.dev/workflow";
 export const LABEL_SANDBOX_WORKSPACE = "jr2.dev/workspace";
 export const ANNOTATION_WORKSPACE_PATH = "jr2.dev/workspace-path";
-export const ANNOTATION_KEEPALIVE = "jr2.dev/keepalive";
 export const ANNOTATION_HOLD = "jr2.dev/hold";
 export const HOLD_HELD = "held";
 export const HOLD_RELEASED = "released";
@@ -257,16 +282,15 @@ export function workspaceLabel(path: string): string {
   return `${form.slice(0, 62 - hash.length).replace(/[^A-Za-z0-9]+$/, "")}-${hash}`;
 }
 
-/** The mark one ask leaves on a Sandbox CR, per Repo key (ADR-0053): a timestamp the Orchestrator
- * writes when something inside the pod asks for a fetch. The operator copies it onto the pod, and
- * the node's cache agent takes `asked` as the later of the pod's creation and this — so a fetch
- * that started before the ask does not satisfy it. The Lease's shape: an annotation, written by
- * the Orchestrator, read by the operator. */
+/** The mark one ask leaves on a Sandbox's pod template, per Repo key (ADR-0053): a timestamp the
+ * Orchestrator writes when something inside the pod asks for a fetch. agent-sandbox copies it onto
+ * the live pod, and the node's cache agent takes `asked` as the later of the pod's creation and
+ * this — so a fetch that started before the ask does not satisfy it. */
 export const askedAnnotation = (key: string): string => `jr2.dev/asked-${key}`;
 
-/** The mark an LFS ask leaves on a Sandbox CR, per Repo key (ADR-0053): the JSON
+/** The mark an LFS ask leaves on a Sandbox's pod template, per Repo key (ADR-0053): the JSON
  * `{at, base, objects: ["<oid> <size>", ...]}`, where `objects` is the union of the open asks and
- * `at` increases strictly for each Sandbox and key. The operator copies it onto the pod, and the
+ * `at` increases strictly for each Sandbox and key. agent-sandbox copies it onto the pod, and the
  * node's cache agent gets the objects it names. It is separate from {@link askedAnnotation}, so an
  * LFS ask causes no git fetch. */
 export const lfsAnnotation = (key: string): string => `jr2.dev/lfs-${key}`;
@@ -274,7 +298,7 @@ export const lfsAnnotation = (key: string): string => `jr2.dev/lfs-${key}`;
 /** The Binding's base of one Repo of a Sandbox, per Repo key (ADR-0051), written by the
  * Orchestrator when it makes the CR; absent for the Repo's default branch. An LFS ask names this
  * base, never one that the pod sends, so an Agent cannot choose the `.lfsconfig` that picks the LFS
- * server. Only the Orchestrator reads it; its prefix is not `lfs-`, so the operator copies nothing. */
+ * server. Only the Orchestrator reads it: it is on the CR, not on the pod template, so no pod has it. */
 export const baseAnnotation = (key: string): string => `jr2.dev/base-${key}`;
 
 /** The two PriorityClasses `jr2 up` creates, cluster-scoped, beside the CRDs (ADR-0060) — unless

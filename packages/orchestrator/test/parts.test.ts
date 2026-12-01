@@ -281,7 +281,15 @@ test("a workspace() inside a jr2Setup() inside a pool() — every part, at every
     openEffects: [],
     // The Workspace states no Size, and is still reported: the converge resolves it against the
     // Instance default and the kit's, and splits it (ADR-0060).
-    sizes: [{ path: ["feature"], route: ["feature"] }],
+    sizes: [
+      {
+        path: ["feature"],
+        route: ["feature"],
+        image: "file:///srv/pkg/tools",
+        userContainer: true,
+        userImage: "file:///srv/pkg/sshd",
+      },
+    ],
     composesSandbox: true,
     // No Open body; every bound model is preflighted, and the `"none"` Agent's converges the
     // Instance Harness (ADR-0031).
@@ -557,11 +565,41 @@ test("the walk reports every workspace()'s Size and User Container split, locate
       route: ["review"],
       resources: { limits: { memory: "3Gi" } },
       user: { limits: { memory: "256Mi" } },
+      userContainer: true,
+      userImage: "ghcr.io/acme/sshd:1",
     },
     { path: [], route: [] },
   ]);
   // The object form's image is still a part the walk collects — a `file:` context would be built.
   assert.equal(partsOf([carrier("plain", "coder", "p/m")]).sizes.length, 0, "no workspace(), no Size");
+});
+
+test("one workspace() Machine under two Actor slots is two pods: the walk reports its Size and its Docker access at each route (ADR-0060, ADR-0085)", () => {
+  const ws = workspace(carrier("inner", "coder", "p/m"), {
+    repos: { app: "https://example.test/app.git" },
+    docker: "rootful",
+  });
+  const top = setup({ actors: { first: ws, second: ws } }).createMachine({
+    id: "top",
+    initial: "a",
+    states: { a: { invoke: { src: "first" }, on: { next: "b" } }, b: { invoke: { src: "second" } } },
+  });
+  const parts = partsOf([top]);
+  assert.deepEqual(
+    parts.sizes.map((s) => [s.path, s.route, s.docker]),
+    [
+      [["first"], ["first"], "rootful"],
+      [["second"], ["second"], "rootful"],
+    ],
+  );
+  // The same pods as the placement walk lists.
+  assert.deepEqual(
+    workspacePodsOf(top).map((p) => p.route),
+    parts.sizes.map((s) => s.route),
+  );
+  // The parts that the Machine carries are still one: its Agent, and its Repo.
+  assert.equal(parts.agents.length, 1);
+  assert.equal(parts.repos.length, 1);
 });
 
 // --- the Effects (ADR-0067) ---------------------------------------------------------------------
