@@ -2489,8 +2489,10 @@ async function sandboxesOffTheFence(kube: KubeAdmin, namespace: string, ctx: { c
  * (ADR-0038). Provision is create-if-absent, so a running Sandbox keeps the image its CR was
  * created with; replacing the pod would take the worktrees and unpushed commits with it, which is
  * precisely the Continuity break ADR-0021 exists to report rather than cause. Informational, so a
- * failed look (no CRD installed, no RBAC) degrades to a warning: this must never fail a converge
- * that already succeeded.
+ * failed look (no RBAC) degrades to a warning: this must never fail a converge that already
+ * succeeded. A Sandbox kind that the cluster does not know counts as no Sandbox, with no line: jr2
+ * installs agent-sandbox only for an Instance with a Workspace (ADR-0001), so each converge of an
+ * Instance with none meets that cluster.
  */
 async function reportOlderWorkspaces(
   io: Io,
@@ -2520,6 +2522,7 @@ async function reportOlderWorkspaces(
     }
     activity(io, `  new workspaces use the refs this converge resolved`);
   } catch (err) {
+    if (isMissingResourceType(err)) return;
     activity(io, `workspaces: could not be listed (${err instanceof Error ? err.message : err}) — not re-imaged`);
   }
 }

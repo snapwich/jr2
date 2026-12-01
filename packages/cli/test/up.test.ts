@@ -449,8 +449,8 @@ class FakeCluster implements KubeAdmin {
   /** Live Sandbox CRs, as `jr2 up`'s closing report reads them (ADR-0038: report, never re-image). */
   sandboxes: Array<{ metadata: { name: string; namespace?: string }; spec?: { image?: string; network?: unknown } }> =
     [];
-  /** `true` → listing Sandboxes throws, as it does when the CRD is absent or RBAC forbids it. */
-  sandboxListFails = false;
+  /** A text → listing Sandboxes throws it, as kubectl does when the CRD is absent or RBAC forbids the read. */
+  sandboxListFails: string | undefined = undefined;
   /** The objects of jr2's Sandbox kind of before agent-sandbox, served while the store has its CRD. */
   oldSandboxes: Array<{ metadata: { name: string; namespace?: string }; spec?: { network?: unknown } }> = [];
   /** The sweep's roots (ADR-0039), read cluster-wide: the namespaces some instance owns, their
@@ -498,7 +498,7 @@ class FakeCluster implements KubeAdmin {
       return (crd ? [crd] : []) as T[];
     }
     if (opts.kind.startsWith("sandboxes")) {
-      if (this.sandboxListFails) throw new Error("the server doesn't have a resource type sandboxes");
+      if (this.sandboxListFails !== undefined) throw new Error(this.sandboxListFails);
       // agent-sandbox's CR carries the Sandbox Image as the Harness container of its pod template.
       if (opts.kind === "sandboxes.agents.x-k8s.io") {
         return this.sandboxes.map(({ metadata, spec }) => ({
@@ -3122,11 +3122,22 @@ test("live workspaces on an older image are reported, and nothing re-images them
   assert.match(w.err.join("\n"), /delete those runs to re-image/);
   assert.ok(!w.kube.deleted.some((d) => d.includes("ws-")), "a running Workspace is never touched (ADR-0021)");
 
-  // The CRD may not be installed at all: informational, so a failed look degrades to a warning.
+  // A cluster with no agent-sandbox has no Sandbox, and jr2 up prints no line for it: jr2 installs agent-sandbox only
+  // for an Instance with a Workspace (ADR-0001), so each converge of an Instance with none meets that cluster.
   const noCrd = mkWorld(root);
-  noCrd.kube.sandboxListFails = true;
+  noCrd.kube.sandboxListFails =
+    'Command failed: kubectl --namespace myinst get sandboxes.agents.x-k8s.io -o json\nerror: the server doesn\'t have a resource type "sandboxes"\n';
   assert.equal(await up(["--yes"], noCrd.io), 0);
-  assert.match(noCrd.err.join("\n"), /workspaces: could not be listed/);
+  assert.doesNotMatch(noCrd.err.join("\n"), /workspaces: could not be listed/);
+
+  // Each other failure of the read is informational: it gives a line, and the converge still succeeds.
+  const forbidden = mkWorld(root);
+  forbidden.kube.sandboxListFails = "sandboxes.agents.x-k8s.io is forbidden";
+  assert.equal(await up(["--yes"], forbidden.io), 0);
+  assert.match(
+    forbidden.err.join("\n"),
+    /workspaces: could not be listed \(sandboxes\.agents\.x-k8s\.io is forbidden\) — not re-imaged/,
+  );
 });
 
 // --- the Assembly (ADR-0069): staged early, published last ----------------------------------------
