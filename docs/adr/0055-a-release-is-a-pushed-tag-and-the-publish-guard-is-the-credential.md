@@ -61,9 +61,11 @@ version, images, gate, trigger.
   250m overhead), and two at once with the system pods' 1,060m ask more than the 4 cpu of the runner, so each shard runs
   one worker, and the shards are twice as many as two workers needed. A Sandbox of the tier's Size keeps 1.4 GiB of
   guest memory in `/dev/shm`, and the largest Sandbox of the tier (2 GiB, 1 cpu) keeps about 2.4 GiB and asks 1.25 cpu
-  with the overhead. One worker runs at most two Sandboxes at once, so the runner's 7.9 GiB holds them. The `@dist` tier
-  has no scenario with a Sandbox, so its job proves the packed Kata manifest and not an install of Kata
-  ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
+  with the overhead. One worker runs at most two Sandboxes of the tier's Size at once. A scenario of the tier's nested
+  Workflows holds up to four: those Workflows state a Size of 200m cpu, so four ask 1.8 cpu with the overhead and fit
+  the runner's cpu beside the control pods, and their 1 GiB each keeps 5.6 GiB in `/dev/shm`. So the runner's 7.9 GiB
+  holds each scenario. The `@dist` tier has no scenario with a Sandbox, so its job proves the packed Kata manifest and
+  not an install of Kata ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)).
 - **The job stages; the maintainer approves.** Each trusted publisher is configured for `npm stage publish` only, so the
   tag produces one staged tarball per public package and one 2FA approval per package (`npm stage approve`, dependencies
   first) makes them live. This is the one human act a release keeps, and it is kept on purpose: the job's identity is

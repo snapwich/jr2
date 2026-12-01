@@ -148,7 +148,10 @@ e2e-kind-nokvm-down:
 # for a runner. On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks
 # 1.7 cpu and two at once ask 3.4: with the system pods' 1,060m, more than the 4 cpu of a 4-vCPU runner. So the release
 # job, which runs each Sandbox on Kata, passes 1: one scenario asks 1.7 cpu, or 2.45 with two Sandboxes at once, and
-# fits beside the system pods.
+# fits beside the system pods. A scenario of the nested Workflows holds three or four Sandboxes at once: at the tier's
+# Size, four ask 3 cpu, and the scenario 3.95 (v0.9.0's run: `Insufficient cpu` in two shards). So those Workflows state
+# a Size of 200m cpu (features/kind-instance/workflows/_nested.ts): four ask 1.8 cpu, and the scenario 2.75. Measured on
+# three kind nodes capped at 4 allocatable cpu, one worker each, with CI set: each scenario of the tier passes.
 #
 # `shard` (`<i>/<n>`, from 1) runs every n-th scenario of the tier, starting at the i-th: cucumber's
 # own `--shard`. The release job runs the tier as eight shards on eight runners, each with its own

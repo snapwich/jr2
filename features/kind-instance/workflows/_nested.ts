@@ -63,7 +63,14 @@ const childBody = jr2Setup({
   output: ({ context }) => ({ round: context.round, tail: context.tail }),
 });
 
-const child = workspace(childBody, { input: childDoor });
+// A Size below the tier's (jr2.config.ts): the two scenarios of these Workflows hold three and four
+// Sandboxes at once, and no step here needs more than a shell. On a 4-cpu runner, beside the system
+// pods (1,060m) and a scenario's control pods (950m), 1,990m is left: four Sandboxes of 200m, each
+// with the 250m overhead of the Kata RuntimeClass, ask 1,800m, and four of the tier's 500m ask 3,000m
+// (the recipe `e2e-kind` has the arithmetic; ADR-0060, ADR-0085).
+const SMALL = { limits: { memory: "1Gi", cpu: "200m" } };
+
+const child = workspace(childBody, { input: childDoor, resources: SMALL });
 
 // --- the parent --------------------------------------------------------------------------------
 
@@ -118,4 +125,4 @@ const parentBody = jr2Setup({
   output: ({ context }) => ({ tails: context.tails, ...(context.error !== undefined ? { error: context.error } : {}) }),
 });
 
-export const parent = workspace(parentBody, { input: parentDoor });
+export const parent = workspace(parentBody, { input: parentDoor, resources: SMALL });
