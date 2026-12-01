@@ -165,6 +165,10 @@ test("the pinned Envoy validates the Custodian pod's bootstrap with the LDS and 
 const docker = (...args: string[]) => exec("docker", args, { maxBuffer: 1 << 24 }).then((r) => r.stdout.trim());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// A small image with an HTTP client, for a dial from inside a network of the rig. From ECR Public,
+// which needs no login, as the `@kind` tier's steps pull it.
+const PROBE_IMAGE = "public.ecr.aws/docker/library/busybox:1.37";
+
 /** The address of a container on each of its networks. */
 async function addresses(container: string): Promise<Record<string, string>> {
   const nets = JSON.parse(await docker("inspect", "-f", "{{json .NetworkSettings.Networks}}", container)) as Record<
@@ -660,9 +664,25 @@ test("the pinned Envoy runs a slot's rules: the dial guard judges each address o
     await sleep(200);
   }
   // The target is reachable on each guarded address, so a miss below is the guard's, not the rig's.
-  for (const address of [seg1, seg2, seg3, segOnly, metadata]) {
+  for (const address of [seg1, seg2, seg3, segOnly]) {
     assert.match(await get(address!, 80, "x"), /^HTTP\/1\.1 200[\s\S]*port=80 /, `the target answers on ${address}`);
   }
+  // The metadata address is dialed from a container on its network, as the Custodian dials it, not
+  // from this host: on a cloud VM, the host's route to that address is the cloud's own metadata
+  // service, which answers in the place of the target.
+  const fromMetadataNet = await docker(
+    "run",
+    "--rm",
+    "--network",
+    guardedNets.at(-1)!.net,
+    PROBE_IMAGE,
+    "wget",
+    "-q",
+    "-O",
+    "-",
+    `http://${metadata}/`,
+  );
+  assert.match(fromMetadataNet, /port=80 /, `the target answers on ${metadata}`);
   const status = (answer: string) => answer.split("\r\n")[0];
   const fromTarget = /port=(80|443|6379) /;
 
