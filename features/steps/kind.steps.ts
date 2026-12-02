@@ -261,11 +261,14 @@ async function waitSettled(world: E2EWorld): Promise<WsStatus> {
 
 // --- given ---------------------------------------------------------------------------------------
 
-// 10 min: the FIRST converge of a session builds the Kit images (docker) and every converge stages
-// and publishes the Assembly (pnpm deploy, then `PUT /assembly`, ADR-0069); later scenarios hit the
-// content-hash skip and the docker cache for the images, and each fresh namespace takes its own
-// publish.
-Given("the kind instance is serving", { timeout: 600_000 }, async function (this: E2EWorld): Promise<void> {
+// 20 min: the FIRST converge of a session builds the Kit images (docker) and installs Kata on the
+// node (ADR-0085), and every converge stages and publishes the Assembly (pnpm deploy, then
+// `PUT /assembly`, ADR-0069); later scenarios hit the content-hash skip and the docker cache for the
+// images, and each fresh namespace takes its own publish. Measured on hosted 4-cpu runners
+// (2026-12-02): the warm scenario, which is this converge and one short run, took 6 to 9 minutes on
+// 15 cold runners, and on one more this converge alone passed a bound of 10 minutes, which failed
+// the shard.
+Given("the kind instance is serving", { timeout: 1_200_000 }, async function (this: E2EWorld): Promise<void> {
   // The Repo the workflows bind must be reachable from the cluster before the Orchestrator boots
   // and the cache agent clones it (ADR-0051) — served in-cluster, once per suite (seed.ts).
   await ensureSeed();

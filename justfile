@@ -193,9 +193,9 @@ e2e-kind-require-kata:
 # A COLD host builds every image the tier deploys four times over: the tier runs four workers, and
 # the first scenario of each converges its own namespace from nothing — Harness, operator,
 # Orchestrator, Sandbox Image — with no cross-process lock on a build, so four identical cold builds
-# contend for the same cores and the first step of all four scenarios can pass its 10 minute bound
-# (measured on a 4-core hosted runner: every worker's first scenario timed out, everything after
-# passed on the warm cache). A maintainer's box is warm from the last run; a runner never is. So
+# contend for the same cores and the first step of all four scenarios can pass its bound (measured
+# on a 4-core hosted runner, at a bound of 10 minutes: every worker's first scenario timed out,
+# everything after passed on the warm cache). A maintainer's box is warm from the last run; a runner never is. So
 # ONE scenario first, serially: it spends every build once (ADR-0041 — a build the host holds is
 # not spent again), and the parallel tier that follows finds them. Any scenario that converges
 # and provisions a Sandbox would do; the first Rule's is the one that changes least.
