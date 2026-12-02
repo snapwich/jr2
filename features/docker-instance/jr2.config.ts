@@ -6,9 +6,12 @@
 //
 // The Egress list names each registry host that a scenario pulls from: a registry is a Tunneled
 // host (ADR-0085), and jr2 adds no entry for Docker. The scenarios pull Docker's official images
-// from ECR Public (`public.ecr.aws`), whose blobs come from a CloudFront host (measured: a layer of
-// each of the three images redirected to `d5l0dvt14r5h8.cloudfront.net`). Not from Docker Hub: it counts
-// the pulls with no login of each address, and the release job's hosted runners share addresses.
+// from ECR Public (`public.ecr.aws`), whose blobs come from a CloudFront host that changes with the
+// place of the caller (measured: `d5l0dvt14r5h8.cloudfront.net` from one host,
+// `d2glxqk2uabbnd.cloudfront.net` from a hosted runner). So the list has `*.cloudfront.net`, and each
+// converge of this Instance gives the warning of a `*.` entry: a test Instance accepts that channel,
+// because no one host name is correct on each runner. Not from Docker Hub: it counts the pulls with
+// no login of each address, and the release job's hosted runners share addresses.
 // `example.com` is the name on the list that a container resolves. A name that is not on the list
 // is refused inside a container that Docker starts, as it is in the Agent's own programs.
 
@@ -20,7 +23,7 @@ export default defineConfig({
   // A Sandbox with Docker access needs more than the kind tier's 1Gi: the daemon and its images use
   // the Size of the Sandbox.
   sandbox: { resources: { limits: { memory: "2Gi", cpu: "1" } } },
-  egress: ["public.ecr.aws", "d5l0dvt14r5h8.cloudfront.net", "example.com"],
+  egress: ["public.ecr.aws", "*.cloudfront.net", "example.com"],
   harness: {
     provider: {
       id: "fake",
