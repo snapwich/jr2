@@ -43,6 +43,7 @@ import {
   RANGES,
   rawVia,
   startCustodianPod,
+  refusedPort,
   startHttpTarget,
   startTcpTarget,
   startUpstream,
@@ -310,9 +311,7 @@ before(async () => {
     startUpstream("old.test", "1.0"),
   ]);
   closer = await startCloser();
-  const shut = await startTcpTarget();
-  shutPort = shut.port;
-  await shut.close();
+  shutPort = await refusedPort();
   gitRoot = await mkdtemp(join(tmpdir(), "jr2-custodian-git-"));
   await gitIn(gitRoot, "init", "-q", "--bare", "app.git");
   const pushPair = `Basic ${Buffer.from(`x-access-token:${VALUES.push_git}`).toString("base64")}`;
@@ -325,9 +324,7 @@ before(async () => {
     startHttpTarget("127.0.0.1"),
   ]);
   [echo, ssh] = await Promise.all([startTcpTarget(), startTcpTarget("SSH-2.0-suite\r\n")]);
-  const closed = await startHttpTarget("127.0.0.1");
-  closedPort = closed.port;
-  await closed.close();
+  closedPort = await refusedPort("127.0.0.1");
   slots = [slot0, slot3(), slot4()];
   pod = await startCustodianPod({
     slots,

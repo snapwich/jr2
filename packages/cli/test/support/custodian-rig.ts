@@ -28,7 +28,7 @@
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import {
   createServer as createHttpServer,
   request as httpRequest,
@@ -223,6 +223,36 @@ export async function startTcpTarget(banner?: string): Promise<{ port: number; c
         server.close(() => resolve());
       }),
   };
+}
+
+const refusedPorts = new Set<number>();
+
+/** Whether a connect to `host:port` is refused: nothing listens there now. */
+function refuses(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port });
+    s.setTimeout(2000, () => (s.destroy(), resolve(false)));
+    s.on("connect", () => (s.destroy(), resolve(false)));
+    s.on("error", (err: NodeJS.ErrnoException) => resolve(err.code === "ECONNREFUSED"));
+  });
+}
+
+/**
+ * A port of `host` where nothing listens, and where nothing starts to listen while the suite runs.
+ * It is above the range from which the kernel gives a port to a bind of port 0 and to an outgoing
+ * connection (`ip_local_port_range`), and a connect to it was refused. A port that a server got from
+ * the kernel and then closed is not such a port: the kernel can give it to the next program that
+ * asks, and on a hosted runner one did. Each call gives a different port.
+ */
+export async function refusedPort(host = lanAddress()): Promise<number> {
+  const range = await readFile("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
+  const top = Number(range.trim().split(/\s+/)[1]);
+  for (let port = 65_535; port > top; port--) {
+    if (refusedPorts.has(port) || !(await refuses(host, port))) continue;
+    refusedPorts.add(port);
+    return port;
+  }
+  throw new Error(`no port above ${top} of ${host} refuses a connect — the Custodian suite needs one`);
 }
 
 // ---- the pod ------------------------------------------------------------------------------------
