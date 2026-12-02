@@ -378,13 +378,20 @@ test("the digests file is read again when it changes, so a rotation needs no res
 test("the digests watcher reports the content it loaded, as `jr2 up` digests what it applied, and keeps it through a bad write (ADR-0078)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jr2-callers-"));
   const path = join(dir, "digests.json");
+  const absent = watchCallerDigests(join(dir, "absent.json"), { intervalMs: 60_000 });
+  assert.equal(absent.loaded(), undefined, "no file read: nothing loaded");
+  absent.stop();
+  // The file is there before the watch starts. A watch that starts on an absent file calls its
+  // listener one time when its first stat ends, and that call can read a file written since.
+  const first = JSON.stringify({ ci: callerTokenDigest(mintCallerToken()) });
+  await writeFile(path, first);
   const watched = watchCallerDigests(path, { intervalMs: 60_000 });
   try {
-    assert.equal(watched.loaded(), undefined, "no file read: nothing loaded");
+    assert.equal(watched.loaded(), configMapDigest({ "digests.json": first }));
     const text = JSON.stringify({ ci: callerTokenDigest(mintCallerToken()) });
     await writeFile(path, text);
     // Not read yet: the report is what the authenticator holds, not what the file holds.
-    assert.equal(watched.loaded(), undefined);
+    assert.equal(watched.loaded(), configMapDigest({ "digests.json": first }));
     watched.reload();
     // The same form as a Secret's `stringData`, keyed by the file's name.
     assert.equal(watched.loaded(), configMapDigest({ "digests.json": text }));
