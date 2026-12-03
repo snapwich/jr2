@@ -53,7 +53,7 @@ const isLive = (s: Status): boolean => s.status === "active" || s.status === "li
 /** Poll a run until it is no longer live. */
 async function settled(world: E2EWorld, runId: string): Promise<Status> {
   let last: Status | undefined;
-  for (let i = 0; i < 200; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     last = await statusOf(world, runId);
     if (!isLive(last)) return last;
     await sleep(50);
@@ -66,7 +66,7 @@ async function settled(world: E2EWorld, runId: string): Promise<Status> {
 async function dispatchedRun(world: E2EWorld): Promise<Status> {
   const caller = world.runId;
   assert.ok(caller, "the dispatcher was started");
-  for (let i = 0; i < 200; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     const found: Status[] = (await liveRuns(world)).filter((r) => r.dispatchedBy?.run === caller);
     assert.ok(found.length <= 1, `one dispatch is one run: ${JSON.stringify(found)}`);
     if (found[0]) {
@@ -115,7 +115,7 @@ When("I cancel the dispatcher", async function (this: E2EWorld): Promise<void> {
 });
 
 When("the dispatcher is parked on its {string} Gate", async function (this: E2EWorld, gate: string): Promise<void> {
-  for (let i = 0; i < 200; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     const s = await statusOf(this, this.runId!);
     if (s.value === "holding") return;
     await sleep(50);

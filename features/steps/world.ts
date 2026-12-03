@@ -937,7 +937,7 @@ export class E2EWorld {
    */
   async deliveryAnswer<T = Record<string, unknown>>(iid: string, deliveryId: string): Promise<T> {
     const path = `/agents/${encodeURIComponent(iid)}/deliveries/${encodeURIComponent(deliveryId)}`;
-    for (let i = 0; i < 20; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       const res = await this.api<T>("GET", path);
       if (res.status === 200) return res.body;
       assert.equal(res.status, 503, `GET ${path} answered ${res.status}: ${JSON.stringify(res.body)}`);

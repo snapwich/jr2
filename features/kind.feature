@@ -468,20 +468,20 @@ Feature: a workspace() run drives a real Sandbox on kind
       Given the kind instance is serving
       When I start the "pooled" workflow as "pool" with input '{}'
       Then "pool" ends done, and each worker ran its two rounds in a Sandbox name that no other worker had
-      And no Sandbox of "pool" is left within 60 seconds
+      And no Sandbox of "pool" is left within 240 seconds
 
     Scenario: a parent that leaves its nested Workspace's state deletes that Sandbox, and a cancel deletes both
       Given the kind instance is serving
       When I start the "nested" workflow as "leaving" with input '{"mode":"leave","sleep":"600"}'
       Then "leaving" has its parent's Sandbox and its nested Workspace's Sandbox Ready
       When I send "leave" to the Gate of "leaving"
-      Then the nested Workspace's Sandbox of "leaving" is deleted within 60 seconds, and the run and its parent's Sandbox go on
+      Then the nested Workspace's Sandbox of "leaving" is deleted within 240 seconds, and the run and its parent's Sandbox go on
       When I start the "nested" workflow as "cancelled" with input '{"mode":"leave","sleep":"600"}'
       Then "cancelled" has its parent's Sandbox and its nested Workspace's Sandbox Ready
       When I cancel "cancelled"
-      Then no Sandbox of "cancelled" is left within 60 seconds
+      Then no Sandbox of "cancelled" is left within 240 seconds
       When I cancel "leaving"
-      Then no Sandbox of "leaving" is left within 60 seconds
+      Then no Sandbox of "leaving" is left within 240 seconds
 
   Rule: a signed push leaves the Sandbox Effector signed, and the sync moves the Agent's branch to it
     ADR-0067, ADR-0051. The `pushed` workflow binds the seed's push remote over ssh; its

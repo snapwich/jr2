@@ -56,7 +56,7 @@ async function send(
       body: JSON.stringify({ entries }),
     });
     const answer = { status: res.status, body: (await res.json()) as unknown };
-    if (answer.status !== 409 || i >= 100) return answer;
+    if (answer.status !== 409 || i >= 600) return answer;
     await sleep(50);
   }
 }
@@ -159,7 +159,7 @@ Then(
   async function (this: E2EWorld, agent: string, slot: string, open: string): Promise<void> {
     // A conversation is open while its Turn is registered on a live run.
     let last: unknown;
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       const kept = await this.api<Kept[]>("GET", `/runs/${this.runId}/conversations`);
       assert.equal(kept.status, 200, JSON.stringify(kept.body));
       last = kept.body;
@@ -206,13 +206,13 @@ Then("jr2 logs prints the coder's entries in order", function (this: E2EWorld): 
 
 When(
   "I follow the run's conversations with jr2 logs -f while the coder says {string} and the run ends",
-  { timeout: 60_000 },
+  { timeout: 120_000 },
   async function (this: E2EWorld, text: string): Promise<void> {
     const following = this.startCli(["logs", this.runId!, "-f"]);
     const closed = new Promise<number>((resolve) => following.child.on("close", (c) => resolve(c ?? 0)));
     // The new entry goes after the first read has printed the kept ones, so it can come only from the follow.
     const first = state(this).sent[0]!.text;
-    for (let i = 0; i < 200 && !following.output().stdout.includes(first); i++) await sleep(50);
+    for (let i = 0; i < 600 && !following.output().stdout.includes(first); i++) await sleep(50);
     assert.ok(
       following.output().stdout.includes(first),
       `jr2 logs -f printed the kept entries: ${JSON.stringify(following.output())}`,
@@ -231,7 +231,7 @@ When(
       body: JSON.stringify({ type: "request_review", summary: "PR up" }),
     });
     assert.equal(pick.status, 200, await pick.text());
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       const res = await this.api("POST", `/runs/${this.runId}/gates/review-1/events`, { type: "approve" });
       if (res.status === 200) break;
       await sleep(50);

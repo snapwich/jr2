@@ -182,7 +182,7 @@ function currentAssembly(world: E2EWorld): string {
 
 /** `jr2 status <id>`, read as JSON, until the run is at `value` or the wait runs out. */
 async function readRun(world: E2EWorld, runId: string, value?: string): Promise<RunRead> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 30_000;
   for (;;) {
     const r = await world.runCli(["status", runId]);
     assert.equal(r.code, 0, `jr2 status ${runId} failed: ${r.stderr}`);

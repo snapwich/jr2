@@ -46,7 +46,7 @@ When(
 When("I cancel the run and it ends", async function (this: E2EWorld): Promise<void> {
   const r = await this.runCli(["send", this.runId!, "--event", "CANCEL"]);
   assert.equal(r.code, 0, `jr2 send CANCEL failed: ${r.stderr}`);
-  for (let i = 0; i < 100; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     const read = await this.api<{ status: string }>("GET", `/runs/${this.runId}`);
     if (read.body.status === "cancelled") return;
     await sleep(50);

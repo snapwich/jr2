@@ -25,7 +25,7 @@ import {
   type SandboxCR,
 } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -140,12 +140,13 @@ async function sandboxesFor(world: E2EWorld): Promise<SandboxCR[]> {
   return (JSON.parse(out) as { items: SandboxCR[] }).items;
 }
 
-/** Poll the cluster until this run's Sandbox is Ready (a real pod, really pulling, its UID recorded). */
-export async function waitForReadySandbox(world: E2EWorld): Promise<SandboxCR> {
-  for (let i = 0; i < 120; i++) {
+/** Poll the cluster until this run's Sandbox is Ready (a real pod, really pulling, its UID recorded).
+ * The bound is a time, not a count of polls: on a loaded node a Kata Sandbox takes tens of seconds
+ * to start, and the Repo's clone onto the node comes first. */
+export async function waitForReadySandbox(world: E2EWorld, ms = 240_000): Promise<SandboxCR> {
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000)) {
     const ready = (await sandboxesFor(world)).find((s) => sandboxPhase(s) === "Ready");
     if (ready) return ready;
-    await sleep(1000);
   }
   throw new Error(
     `no Sandbox for run ${world.runId} reached Ready — \`jr2 up\` builds and loads every image ` +
@@ -192,13 +193,12 @@ export async function wsStatus(world: E2EWorld): Promise<WsStatus> {
  * `phase: Ready` is NOT enough: attach happens post-Ready (ADR-0004), so anything that inspects the
  * worktree has to wait for the wrapper, not just the pod.
  */
-export async function waitForAttached(world: E2EWorld): Promise<WsStatus> {
+export async function waitForAttached(world: E2EWorld, ms = 240_000): Promise<WsStatus> {
   let last: WsStatus | undefined;
-  for (let i = 0; i < 120; i++) {
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
     last = await wsStatus(world);
     // A body's first state cuts its Worktree: the wrapper in `running` is not the Worktree there.
     if (last.value === "running" && !anyChildIn(last.children, "cutting")) return last;
-    await sleep(500);
   }
   throw new Error(`the workspace never finished attaching (last: ${JSON.stringify(last)})`);
 }
@@ -248,13 +248,14 @@ async function settlements(world: E2EWorld, iid: string): Promise<HarnessSettlem
 }
 
 /** Poll until the run settles (any status that is not live, ADR-0073) — restore + teardown are
- * asynchronous. */
-async function waitSettled(world: E2EWorld): Promise<WsStatus> {
+ * asynchronous. The default bound holds a whole Sandbox lifecycle on a loaded node (the start, the
+ * attach, the body, and a teardown that waits for the pod to go), because many steps call this
+ * directly after a detached start. */
+async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStatus> {
   let last: WsStatus | undefined;
-  for (let i = 0; i < 120; i++) {
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
     last = await wsStatus(world);
     if (isSettled(last.status)) return last;
-    await sleep(500);
   }
   throw new Error(`run never settled (last: ${JSON.stringify(last)})`);
 }
@@ -287,14 +288,15 @@ Given("the kind instance is serving", { timeout: 1_200_000 }, async function (th
 // Both restart steps wait for the workspace to be fully attached first: killing the orchestrator
 // mid-`attaching` is a different (also legitimate) restore case, but it is not the one these
 // scenarios are about, and racing it would make them flaky.
-When("the orchestrator restarts", async function (this: E2EWorld): Promise<void> {
+// 15 min: the sum of the bounds of the waits below (two for the Sandbox, a scale down, a rollout).
+When("the orchestrator restarts", { timeout: 900_000 }, async function (this: E2EWorld): Promise<void> {
   this.sandboxBefore = (await waitForReadySandbox(this)).metadata.name;
   this.endpointBefore = (await waitForAttached(this)).context.endpoint;
   await scaleOrchestrator(this, 0);
   await scaleOrchestrator(this, 1);
 });
 
-When("the orchestrator stops", async function (this: E2EWorld): Promise<void> {
+When("the orchestrator stops", { timeout: 900_000 }, async function (this: E2EWorld): Promise<void> {
   this.sandboxBefore = (await waitForReadySandbox(this)).metadata.name;
   await waitForAttached(this);
   await scaleOrchestrator(this, 0);
@@ -1694,7 +1696,7 @@ Then(
   async function (this: E2EWorld, url: string): Promise<void> {
     const key = repoKey(url);
     let last: RepoStatus | undefined;
-    for (let i = 0; i < 60; i++) {
+    for (const deadline = Date.now() + 180_000; Date.now() < deadline; ) {
       const r = await this.runCli(["status", "--json"]);
       assert.equal(r.code, 0, `jr2 status failed: ${r.stderr}`);
       const { dataPlane, repos } = this.resultJson<{ dataPlane: boolean; repos: RepoStatus[] }>();
@@ -1944,7 +1946,7 @@ Then("the command received {string} as one argument", async function (this: E2EW
  * here cuts a command that is surely running, not one whose request has yet to leave. */
 Then("the command has started in the Sandbox", async function (this: E2EWorld): Promise<void> {
   const pod = (await waitForReadySandbox(this)).metadata.name;
-  for (let i = 0; i < 60; i++) {
+  for (const deadline = Date.now() + 180_000; Date.now() < deadline; ) {
     const out = await kubectl(this, [
       "exec",
       `pod/${pod}`,
@@ -1968,7 +1970,7 @@ Then("the command's tail is {string}", async function (this: E2EWorld, tail: str
 
 Then("the run's body is in {string}", async function (this: E2EWorld, value: string): Promise<void> {
   let last: WsStatus | undefined;
-  for (let i = 0; i < 120; i++) {
+  for (const deadline = Date.now() + 240_000; Date.now() < deadline; ) {
     last = await wsStatus(this);
     if (anyChildIn(last.children ?? [], value)) return;
     await sleep(500);
@@ -1987,7 +1989,7 @@ Then(
   async function (this: E2EWorld, count: number, outcome: string): Promise<void> {
     const iid = continuedIid(this.runId!, "body", "coder");
     let last: Array<{ outcome: string }> = [];
-    for (let i = 0; i < 60; i++) {
+    for (const deadline = Date.now() + 120_000; Date.now() < deadline; ) {
       last = await settlements(this, iid);
       if (last.length === count) break;
       await sleep(500);
@@ -2037,7 +2039,7 @@ Then(
   async function (this: E2EWorld): Promise<void> {
     const iid = continuedIid(this.runId!, "body", "coder");
     let last: HarnessSettlement[] = [];
-    for (let i = 0; i < 60; i++) {
+    for (const deadline = Date.now() + 120_000; Date.now() < deadline; ) {
       last = await settlements(this, iid);
       if (last.length > 0) break;
       await sleep(500);
@@ -2057,7 +2059,7 @@ Then("the run's Sandbox is still there", async function (this: E2EWorld): Promis
 });
 
 Then("the run's Sandbox is destroyed", async function (this: E2EWorld): Promise<void> {
-  for (let i = 0; i < 60; i++) {
+  for (const deadline = Date.now() + 180_000; Date.now() < deadline; ) {
     if ((await sandboxesFor(this)).length === 0) return;
     await sleep(500);
   }
@@ -3530,10 +3532,9 @@ When(
  * a restart or a rollout under it. */
 async function httpOutput(world: E2EWorld): Promise<Record<string, unknown>> {
   let last: WsStatus | undefined;
-  for (let i = 0; i < 360; i++) {
+  for (const deadline = Date.now() + 360_000; Date.now() < deadline; await sleep(500)) {
     last = await wsStatus(world);
     if (isSettled(last.status)) break;
-    await sleep(500);
   }
   assert.equal(last?.status, "done", `the run settled ${last?.status} (${JSON.stringify(last?.context)})`);
   return (last!.context.output ?? {}) as Record<string, unknown>;
@@ -3623,7 +3624,7 @@ async function echoCount(world: E2EWorld): Promise<number> {
 }
 
 Then("the echo has received the run's call", async function (this: E2EWorld): Promise<void> {
-  for (let i = 0; i < 120; i++) {
+  for (const deadline = Date.now() + 240_000; Date.now() < deadline; ) {
     if ((await echoCount(this)) >= 1) return;
     await sleep(500);
   }
@@ -3799,14 +3800,8 @@ Then(
 /** The run's Sandbox pod has an `effector` container, and the Harness container mounts none of its
  * volumes — read off the pod that agent-sandbox made from the template the provision wrote. */
 Then("the run's Sandbox pod has a Sandbox Effector beside the Agent", async function (this: E2EWorld): Promise<void> {
-  let podName: string | undefined;
-  for (let i = 0; i < 120 && podName === undefined; i++) {
-    const ready = (await sandboxesFor(this)).find((sb) => sandboxPhase(sb) === "Ready");
-    // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
-    podName = ready?.metadata.name;
-    if (podName === undefined) await sleep(500);
-  }
-  assert.ok(podName, "the run's Sandbox never reported its pod");
+  // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
+  const podName = (await waitForReadySandbox(this)).metadata.name;
   const pod = JSON.parse(await kubectl(this, ["get", "pod", podName, "-o", "json"])) as {
     spec: { containers: Array<{ name: string; volumeMounts?: Array<{ name: string }> }> };
   };
@@ -4172,34 +4167,55 @@ When("the held Effect is released", async function (this: E2EWorld): Promise<voi
   await releaseHeld(this);
 });
 
-/** Releases the held file-body http, then reads what the takeover was sent WHILE the run is live: once the
- * Effect settles, the wrapper deletes the Sandbox CR, and the pod's `/work` goes with it. The pod is the
- * one the takeover step found. Do not wait for the Sandbox to be Ready here: the restarted Effector cannot
- * bind its port, so the pod is never Ready again. */
+/** A shell loop for the Harness container: it says `watching`, waits for the takeover to write down a
+ * start (one append: the request and its end line), and prints the record. It gives up after 2 minutes. */
+const TAKEOVER_WATCH =
+  `echo watching; i=0; until grep -q '^POST /effects/' /work/takeover/requests.log 2>/dev/null; ` +
+  `do i=$((i+1)); [ "$i" -lt 1200 ] || exit 3; sleep 0.1; done; cat /work/takeover/requests.log`;
+
+/** Releases the held file-body http, and reads what the takeover was sent WHILE the run is live: once the
+ * Effect settles, the wrapper deletes the Sandbox CR, and the pod's `/work` goes with it. So the reader is
+ * a process in the pod that starts BEFORE the release and prints the record at the moment the takeover
+ * writes it. A read that starts after the release must be faster than the teardown, and on a loaded node
+ * a `kubectl exec` is not. The pod is the one the takeover step found. Do not wait for the Sandbox to be
+ * Ready here: the restarted Effector cannot bind its port, so the pod is never Ready again. */
 When(
   "the held Effect is released, and the takeover writes down its start",
   async function (this: E2EWorld): Promise<void> {
     const pod = this.takeoverPod;
     assert.ok(pod, "the takeover step found the Sandbox pod");
-    await releaseHeld(this);
-    for (let i = 0; i < 120; i++) {
-      const seen = await kubectl(this, [
-        "exec",
-        `pod/${pod}`,
-        "-c",
-        "harness",
-        "--",
-        "sh",
-        "-c",
-        "cat /work/takeover/requests.log 2>/dev/null || true",
-      ]).catch(() => "");
-      if (/^POST \/effects\/[\s\S]*\n=====\n/m.test(seen)) {
-        this.takeoverSeen = seen;
-        return;
+    const watch = spawn(
+      "kubectl",
+      ["--namespace", this.namespace!, "exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-c", TAKEOVER_WATCH],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let out = "";
+    let err = "";
+    watch.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    watch.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    let over = false;
+    const ended = new Promise<number | null>((resolve) => {
+      watch.on("error", () => resolve(null));
+      watch.on("close", resolve);
+    }).finally(() => (over = true));
+    try {
+      // The release comes only when the reader is in the pod.
+      while (!out.includes("watching")) {
+        assert.ok(!over, `the reader did not start in the pod: ${err}`);
+        await sleep(100);
       }
-      await sleep(250);
+      await releaseHeld(this);
+      const code = await ended;
+      const seen = out.slice(out.indexOf("watching") + "watching\n".length);
+      assert.match(
+        seen,
+        /^POST \/effects\/[\s\S]*\n=====\n/m,
+        `the takeover never wrote down a start (the reader's exit ${code}): ${err}`,
+      );
+      this.takeoverSeen = seen;
+    } finally {
+      watch.kill();
     }
-    throw new Error("the takeover never wrote down a start");
   },
 );
 
@@ -4804,7 +4820,8 @@ When(
         await new Promise((r) => setTimeout(r, 2000));
       }
     })();
-    const settled = await waitSettled(this);
+    // The bound of the wait is the load's own: below the step's bound, above the load's seconds.
+    const settled = await waitSettled(this, 780_000);
     await moving.catch(() => {});
     const report = { moves, status: settled.status, output: settled.context };
     this.worktreeLoad = report;

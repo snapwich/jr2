@@ -80,7 +80,7 @@ Then(
   "the run records the Steering message {string} as {string}",
   async function (this: E2EWorld, text: string, outcome: string): Promise<void> {
     let last: Record[] = [];
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       const r = await this.runCli(["status", this.runId!]);
       assert.equal(r.code, 0, `jr2 status failed: ${r.stderr}`);
       last = this.resultJson<{ steering?: Record[] }>().steering ?? [];

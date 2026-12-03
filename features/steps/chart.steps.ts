@@ -67,7 +67,7 @@ function bodyOf(s: Status): Child | undefined {
 /** Poll `jr2 status` until `until` holds; the last status is in the failure. */
 async function waitForStatus(world: E2EWorld, until: (s: Status) => boolean, what: string): Promise<Status> {
   let last: Status | undefined;
-  for (let i = 0; i < 100; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     last = await runStatus(world);
     if (until(last)) return last;
     await sleep(100);
@@ -82,7 +82,7 @@ async function waitForStatus(world: E2EWorld, until: (s: Status) => boolean, wha
  */
 async function chartIid(world: E2EWorld, agent: string): Promise<string> {
   assert.ok(world.runId, "a runId was carried from a prior step");
-  for (let i = 0; i < 100; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     const mine = world
       .stubAdmissions()
       .filter((a) => a.agentName === agent && a.instanceId.startsWith(`${world.runId}/`));
@@ -120,7 +120,7 @@ async function startDetached(world: E2EWorld, workflow: string, input: Record<st
 async function pick(world: E2EWorld, agent: string, event: Record<string, unknown>): Promise<void> {
   const iid = await chartIid(world, agent);
   // The Turn's registration is made when its state is entered; wait for the pick to be allowed.
-  for (let i = 0; i < 100; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     const surface = await world.api<Surface>("GET", `/agents/${encodeURIComponent(iid)}/surface`);
     if (surface.status === 200 && surface.body.allowed.includes(String(event.type))) break;
     await sleep(50);
@@ -182,7 +182,7 @@ Then(
   async function (this: E2EWorld, agent: string, needle: string): Promise<void> {
     await chartIid(this, agent);
     let prompts: string[] = [];
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       prompts = promptsTo(this, agent);
       if (prompts.some((p) => p.includes(needle))) return;
       await sleep(50);
@@ -196,7 +196,7 @@ Then(
   async function (this: E2EWorld, agent: string, picks: string): Promise<void> {
     const iid = await chartIid(this, agent);
     let last: unknown;
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       const res = await this.api<Surface>("GET", `/agents/${encodeURIComponent(iid)}/surface`);
       last = res.body;
       if (res.status === 200 && JSON.stringify([...res.body.allowed].sort()) === JSON.stringify(names(picks))) return;

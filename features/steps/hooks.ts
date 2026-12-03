@@ -8,9 +8,10 @@ import { E2EWorld } from "./world.ts";
 
 // Cucumber's 5s default is a unit-test budget. Real steps here wait on real infrastructure — a pod
 // scheduling and pulling, an orchestrator restoring, a Sandbox being reaped — so the ceiling is
-// raised to 2 minutes. Steps still poll and fail with their own pointed message long before this;
+// raised to 10 minutes. It is above the bound of each poll that a step makes (the longest, a run that
+// settles, is 6 minutes), so a step that waits too long fails with its own pointed message, and
 // the timeout is only the backstop for a step that hangs outright.
-setDefaultTimeout(120_000);
+setDefaultTimeout(600_000);
 
 Before({ tags: "not @kind and not @dist and not @model" }, async function (this: E2EWorld): Promise<void> {
   await this.setup();

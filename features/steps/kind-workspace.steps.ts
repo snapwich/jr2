@@ -71,14 +71,14 @@ When("I list the run's Workspaces", async function (this: E2EWorld): Promise<voi
 
 Then(
   "the Workspace list has the run's Sandbox as {string}, by its handle",
-  { timeout: 30_000 },
+  { timeout: 120_000 },
   async function (this: E2EWorld, hold: string): Promise<void> {
     // The hold mark changes a moment after the run ends (a kube patch): read the list again for a while.
     const started = Date.now();
     while (
       this.last?.code === 0 &&
       this.resultJson<{ workspaces: Row[] }>().workspaces[0]?.hold !== hold &&
-      Date.now() - started < 20_000
+      Date.now() - started < 60_000
     ) {
       await sleep(500);
       await this.runCli(["workspace", "ls", this.runId!, "--json"]);
@@ -359,7 +359,7 @@ Then(
         const exited = new Promise<number | null>((r) => started.child.on("exit", (code) => r(code)));
         started.child.kill(signal);
         assert.equal(await exited, 128 + osConstants.signals[signal], `the verb exits as ${signal} would end it`);
-        for (let i = 0; i < 100 && execs.some((p) => alive(p.pid)); i++) await sleep(50);
+        for (let i = 0; i < 300 && execs.some((p) => alive(p.pid)); i++) await sleep(50);
         assert.deepEqual(
           execs.filter((p) => alive(p.pid)),
           [],

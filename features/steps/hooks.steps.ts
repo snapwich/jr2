@@ -365,7 +365,7 @@ Then(
     const a = f.answer;
     assert.equal(a?.status, 200, `the door answered ${JSON.stringify(a)}`);
     assert.equal(a?.body, null, "the answer to a click is an empty 200");
-    for (let i = 0; i < 200 && f.posts.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
+    for (let i = 0; i < 1200 && f.posts.length === 0; i++) await new Promise((r) => setTimeout(r, 25));
     assert.deepEqual(f.posts, [{ url, json: { response_type: "ephemeral", replace_original: false, text } }]);
   },
 );

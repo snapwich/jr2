@@ -11,7 +11,7 @@ import { After, Given } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -35,16 +35,30 @@ export function dexIssuer(world: E2EWorld): string {
   return dex.issuer;
 }
 
-/** A free TCP port on the loopback address. */
+/**
+ * A TCP port of the loopback address that stays free until the Dex container binds it. It is above
+ * the range from which the kernel gives a port to a bind of port 0 and to an outgoing connection
+ * (`ip_local_port_range`), and a connect to it was refused. A port that a server got from the kernel
+ * and then closed is not such a port: the kernel can give it to the next program that asks.
+ */
 async function freePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => resolve(port));
+  const range = await readFile("/proc/sys/net/ipv4/ip_local_port_range", "utf8").catch(() => "");
+  const top = Number(range.trim().split(/\s+/)[1] ?? 60_999);
+  const refuses = (port: number) =>
+    new Promise<boolean>((resolve) => {
+      const s = connect({ host: "127.0.0.1", port });
+      s.on("connect", () => (s.destroy(), resolve(false)));
+      s.on("error", (err: NodeJS.ErrnoException) => resolve(err.code === "ECONNREFUSED"));
     });
-  });
+  // A random start: two scenarios at the same time do not take the same port.
+  const span = 65_535 - top;
+  assert.ok(span > 0, `no port above the kernel's range (${range.trim()})`);
+  const start = Math.floor(Math.random() * span);
+  for (let i = 0; i < span; i++) {
+    const port = top + 1 + ((start + i) % span);
+    if (await refuses(port)) return port;
+  }
+  throw new Error(`no port above ${top} of the loopback address refuses a connect`);
 }
 
 Given("a Dex issuer is running", { timeout: 180_000 }, async function (this: E2EWorld): Promise<void> {

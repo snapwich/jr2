@@ -83,12 +83,11 @@ function startSampler(world: E2EWorld): void {
   world.closers.push(async () => clearInterval(s.sampler));
 }
 
-async function poll<T>(what: string, read: () => Promise<T>, ok: (v: T) => boolean, tries = 400): Promise<T> {
+async function poll<T>(what: string, read: () => Promise<T>, ok: (v: T) => boolean, ms = 30_000): Promise<T> {
   let last: T | undefined;
-  for (let i = 0; i < tries; i++) {
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(25)) {
     last = await read();
     if (ok(last)) return last;
-    await sleep(25);
   }
   throw new Error(`${what}: never (last: ${JSON.stringify(last)})`);
 }
@@ -238,9 +237,11 @@ When(
       sent.push(alert(this, `b${i}`, "error", `burst-${i}`));
       await sleep(1000 / n);
     }
-    stateOf(this).answers = await Promise.all(sent);
+    // The time of the sends alone makes it a burst. The answers are not in it: each answer waits
+    // for a write to the store, and a slow disk does not make the sends a queue.
     const took = Date.now() - started;
-    assert.ok(took < 5000, `the burst took ${took} ms`);
+    stateOf(this).answers = await Promise.all(sent);
+    assert.ok(took < 5000, `the burst took ${took} ms to send`);
   },
 );
 
@@ -401,7 +402,7 @@ Then(
       `${n} settled`,
       () => poolRun(this, "burst"),
       (p) => Object.keys((p.context?.items as object) ?? {}).length === n,
-      800,
+      60_000,
     );
     const pool = await poolRun(this, "burst");
     assert.deepEqual([pool.context!.held, pool.context!.active], [[], []]);

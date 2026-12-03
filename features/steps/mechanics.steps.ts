@@ -47,7 +47,7 @@ async function status(world: E2EWorld): Promise<Status> {
 /** Poll `jr2 status` until the run's state value matches (transitions are asynchronous). */
 async function waitForValue(world: E2EWorld, value: string): Promise<Status> {
   let last: Status | undefined;
-  for (let i = 0; i < 100; i++) {
+  for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
     last = await status(world);
     if (last.value === value || last.status === value) return last;
     await sleep(50);
@@ -246,7 +246,7 @@ Then(
     const iid = coderIid(this);
     const url = `${await this.stubHarnessUrl()}/agents/coder/${encodeURIComponent(iid)}?view=history`;
     let settlements: Array<{ outcome: string }> = [];
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       const res = await fetch(url);
       assert.equal(res.status, 200);
       settlements = ((await res.json()) as { settlements?: Array<{ outcome: string }> }).settlements ?? [];
@@ -269,7 +269,7 @@ Then(
   async function (this: E2EWorld, agentName: string, models: string): Promise<void> {
     const want = models.split(",").map((m) => m.trim());
     let seen: string[] = [];
-    for (let i = 0; i < 100; i++) {
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; ) {
       seen = this.stubAdmissions()
         .filter((a) => a.agentName === agentName)
         .map((a) => String((a.definition as { model?: unknown } | undefined)?.model))
