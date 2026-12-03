@@ -1599,12 +1599,24 @@ test("placing: a Workspace nested under a parent reports its path; the parent's 
   const sandbox = new FakeSandbox();
   sandbox.holdPlacing = true;
   const host = new RunHost({ store: await mkStore(), sandbox });
-  // The body's bound is the Machine's own `after` (ADR-0064): jr2 sets none.
-  const bounded = setup({ actors: { feature: wrapped } }).createMachine({
+  // The body's bound is the Machine's own `after` (ADR-0064): jr2 sets none. The bound starts when
+  // the Gate `arm` is answered, after the test read the wait: a bound that starts with the run can
+  // end the run before a slow host reads the wait.
+  const bounded = jr2Setup({ actors: { feature: wrapped }, events: [approveDef] }).createMachine({
     id: "bounded",
     initial: "working",
     states: {
-      working: { invoke: { id: "F-1", src: "feature" }, after: { 80: "gaveUp" } },
+      working: {
+        invoke: { id: "F-1", src: "feature" },
+        initial: "unbounded",
+        states: {
+          unbounded: {
+            invoke: { src: "gate", input: { gate: "arm", accepts: ["approve"] } },
+            on: { approve: "bounded" },
+          },
+          bounded: { after: { 80: "#bounded.gaveUp" } },
+        },
+      },
       gaveUp: { type: "final" },
     },
   });
@@ -1615,6 +1627,7 @@ test("placing: a Workspace nested under a parent reports its path; the parent's 
   await waitFor(() => host.status(runId)?.waiting.length === 1);
   assert.equal(host.status(runId)!.waiting[0]!.child, "F-1");
 
+  host.sendToGate(runId, "arm", { type: "approve" });
   await waitFor(() => host.status(runId) === undefined);
   assert.equal((await host.read(runId))?.status, "done");
   // Stopped with no node: nothing on it to inspect, and left alone it could take a node for nobody.
@@ -2236,6 +2249,8 @@ test("a parent that catches a Failure and invokes the same Machine again keeps t
   const settled = renews(sandbox);
   await new Promise((r) => setTimeout(r, sandbox.leaseIntervalMs * 6));
   assert.deepEqual(destroyed(sandbox), [], "the retry holds the name: the host does not delete it");
+  // A poll, not the sleep above: on a slow host a renewal can come after the sleep.
+  await waitFor(() => renews(sandbox) > settled);
   assert.ok(renews(sandbox) > settled, "the retry's lease is renewed");
   assert.equal(host.status(runId)?.status, "active", "the run goes on with the retry's Sandbox");
 
@@ -2518,6 +2533,8 @@ test("a nested Workspace's Sandbox name is its actor path's: two Pool workers' n
   await second.restore();
   const before = sandbox.calls.length;
   await new Promise((r) => setTimeout(r, sandbox.leaseIntervalMs * 6));
+  // A poll after the sleep: on a slow host the first renewal can come after the sleep.
+  await waitFor(() => sandbox.calls.length > before);
   const named = new Set(sandbox.calls.slice(before).map((c) => c.slice(c.indexOf(":") + 1)));
   assert.ok(named.size > 0, "the restored Leases renew");
   for (const name of named) assert.ok(placed.includes(name), `the restored run names ${name}, which it did not place`);

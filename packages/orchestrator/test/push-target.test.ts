@@ -330,7 +330,7 @@ test("a restored pinned push: it goes again with only its commit, to the row's b
   for (let tries = 0; ; tries++) {
     const saved = (await store.load(runId))?.snapshot as { effects?: object } | undefined;
     if (saved?.effects !== undefined) break;
-    assert.ok(tries < 100, "the push's row was saved");
+    assert.ok(tries < 2_000, "the push's row was saved");
     await new Promise((r) => setTimeout(r, 5));
   }
   await host.stop(runId);

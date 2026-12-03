@@ -2012,7 +2012,8 @@ async function storedStatus(store: SnapshotStore, runId: string): Promise<string
 }
 
 async function untilStored(store: SnapshotStore, runId: string, pred: (blob: Record<string, unknown>) => boolean) {
-  for (let i = 0; i < 100; i++) {
+  // At most 10 s: a bound that a slow host cannot reach.
+  for (let i = 0; i < 1_000; i++) {
     if (pred(await blobOf(store, runId))) return;
     await tick();
   }

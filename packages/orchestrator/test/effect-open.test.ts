@@ -574,8 +574,9 @@ async function saved(store: SnapshotStore, runId: string) {
   return blob && { value: blob.snapshot?.value, effects: blob.effects };
 }
 
-/** Wait for an async condition (a store read), polling. */
-async function until(check: () => Promise<boolean>, ms = 5_000): Promise<void> {
+/** Wait for an async condition (a store read), polling, for at most 10 s: a bound that a slow host
+ * cannot reach. */
+async function until(check: () => Promise<boolean>, ms = 10_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await check())) {
     if (Date.now() > end) throw new Error("the condition never held");

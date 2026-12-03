@@ -490,8 +490,10 @@ test("a Sandbox whose apply failed but was written gives its slot back when its 
   assert.equal(await slotCount(p, "ws-m"), "1 of the 125 Sandbox slots are held, 0 wait");
   // agent-sandbox deletes the CR at its shutdown time; the watch gives the slot back.
   await k.client.delete(SANDBOXES, "default", "ws-l");
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(await slotCount(p, "ws-n"), "0 of the 125 Sandbox slots are held, 1 wait");
+  // The watch hears the delete later, and a loaded computer can be slow: poll, for about 10 s.
+  const freed = "0 of the 125 Sandbox slots are held, 1 wait";
+  for (let i = 0; i < 1_000 && (await slotCount(p, "ws-n")) !== freed; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await slotCount(p, "ws-n"), freed);
 });
 
 test("a place again that fails before the apply keeps the slot that the Sandbox's CR names", async () => {

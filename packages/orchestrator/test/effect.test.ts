@@ -604,7 +604,8 @@ test("D1: a kill lost to a transport fault is sent again until the Harness keeps
   const rig = await started(flaky);
   await waitFor(() => fake.starts.length === 1);
   rig.host.sendToGate(rig.runId, "ctl", { type: "leave" });
-  for (let i = 0; i < 40 && fake.kills.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
+  // The kill's backoff waits up to 750 ms in all; the bound of 10 s gives a slow host room.
+  for (let i = 0; i < 200 && fake.kills.length === 0; i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(attempts, 3, "sent again after each fault");
   assert.deepEqual(fake.kills, [fake.starts[0]!.id], "and kept once");
   assert.equal(valueOf(rig), "left");

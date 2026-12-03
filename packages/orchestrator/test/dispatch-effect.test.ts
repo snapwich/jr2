@@ -154,10 +154,21 @@ async function rowOf(store: SnapshotStore, runId: string): Promise<[string, Effe
   return rows[0]!;
 }
 
+/** The caller's one row once it is `aborted`. The abort is written after the state exits, and a
+ * loaded computer can be slow: so it is polled, with a generous bound. */
+async function abortedRow(store: SnapshotStore, runId: string): Promise<EffectRow> {
+  for (let i = 0; i < 2_000; i++) {
+    const rows = Object.values(await ledger(store, runId));
+    if (rows[0]?.state === "aborted") break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  return (await rowOf(store, runId))[1];
+}
+
 /** The run the caller's intent row names, once the start's answer wrote it. */
 async function startedRun(store: SnapshotStore, runId: string): Promise<string> {
   let run: string | undefined;
-  for (let i = 0; i < 200 && run === undefined; i++) {
+  for (let i = 0; i < 2_000 && run === undefined; i++) {
     const rows = Object.values(await ledger(store, runId));
     const row = rows[0] as { state?: string; run?: string; output?: { run?: string } } | undefined;
     run = row?.run ?? row?.output?.run;
@@ -322,10 +333,10 @@ test("in-process D1: leaving the state stops the wait, records the abort, and th
   const callee = await startedRun(r.store, r.runId);
   r.host.sendToGate(r.runId, "ctl", { type: "leave" });
   await waitFor(() => r.host.status(r.runId)?.value === "left");
-  await new Promise((res) => setTimeout(res, 20));
-  const [, row] = await rowOf(r.store, r.runId);
+  const row = await abortedRow(r.store, r.runId);
   assert.equal(row.state, "aborted");
   assert.equal((row as { run?: string }).run, callee, "the caller's row still names the run it started");
+  await waitFor(() => r.feed.some((e) => e.kind === "effect" && e.stage === "aborted"));
   const aborted = r.feed.find((e) => e.kind === "effect" && e.stage === "aborted") as { text: string };
   assert.match(aborted.text, new RegExp(`run ${callee} runs on; outcome unknown`));
   assert.equal(r.host.status(callee)?.status, "active", "the callee is not the caller's to end");
@@ -457,7 +468,8 @@ test("a restore whose row names the run, for a slot with no wait, settles `start
 });
 
 test('in-process wait: the slot\'s timeout ends the wait with `status: "live"`, never the run', async () => {
-  const r = await rig(dispatch("intake", { input: intakeDoor, wait: true, timeout: "0.1s" }));
+  // The bound holds the start too: it is long enough that the start answers in it on a slow computer.
+  const r = await rig(dispatch("intake", { input: intakeDoor, wait: true, timeout: "1s" }));
   const callee = await startedRun(r.store, r.runId);
   await waitFor(() => resultOf(r.host, r.runId) !== undefined);
   assert.deepEqual(resultOf(r.host, r.runId), { outcome: "settled", run: callee, status: "live" });
@@ -888,8 +900,7 @@ test("foreign D1: leaving the state stops the polling and records the abort", as
   await waitFor(() => fake.starts.length === 1);
   r.host.sendToGate(r.runId, "ctl", { type: "leave" });
   await waitFor(() => r.host.status(r.runId)?.value === "left");
-  await new Promise((res) => setTimeout(res, 20));
-  const [, row] = await rowOf(r.store, r.runId);
+  const row = await abortedRow(r.store, r.runId);
   assert.equal(row.state, "aborted");
   // The Effector's own poll of the door is stopped too: one DELETE (ADR-0071).
   await waitFor(() => fake.stopped.length === 1);
@@ -911,7 +922,8 @@ test("foreign: the slot's bound holds when no Effector replica answers — `unre
 
 test("foreign: a start a replica took whose outcome never comes is `unknown` past the slot's bound", async () => {
   const fake = new FakeEffector();
-  const r = await foreignRig(fake, { timeout: "0.2s" });
+  // Long enough that a replica takes the start in the bound on a slow computer.
+  const r = await foreignRig(fake, { timeout: "0.5s" });
   await waitFor(() => resultOf(r.host, r.runId) !== undefined);
   const out = resultOf(r.host, r.runId) as { outcome: string; reason: string };
   assert.equal(out.outcome, "unknown");

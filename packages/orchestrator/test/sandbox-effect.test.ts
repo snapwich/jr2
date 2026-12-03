@@ -47,8 +47,9 @@ const go = defineEvent({ name: "go", input: z.object({}) });
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyEffect = EffectLogic<any, unknown>;
 
-/** Wait for an async condition (a ledger read), polling. */
-async function until(check: () => Promise<boolean>, ms = 5_000): Promise<void> {
+/** Wait for an async condition (a ledger read), polling. The bound is generous, because a loaded
+ * computer can be slow; a condition that holds returns at once. */
+async function until(check: () => Promise<boolean>, ms = 10_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await check())) {
     if (Date.now() > end) throw new Error("the condition never held");

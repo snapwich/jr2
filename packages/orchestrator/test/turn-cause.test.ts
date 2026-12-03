@@ -392,8 +392,9 @@ test("two Agents' picks in parallel regions: each sweep's cause is its own pick'
     const a = r.host.sendToAgent(r.iid("coderA"), { type: "pick_a" });
     const b = r.host.sendToAgent(r.iid("coderB"), { type: "pick_b" });
     const polled = Promise.all([
-      r.host.awaitDelivery(r.iid("coderA"), a.deliveryId, 2_000),
-      r.host.awaitDelivery(r.iid("coderB"), b.deliveryId, 2_000),
+      // A generous bound: each wait ends when its answer comes, at once after the release.
+      r.host.awaitDelivery(r.iid("coderA"), a.deliveryId, 10_000),
+      r.host.awaitDelivery(r.iid("coderB"), b.deliveryId, 10_000),
     ]);
     release();
     const [answerA, answerB] = await polled;

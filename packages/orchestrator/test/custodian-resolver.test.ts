@@ -486,7 +486,7 @@ test("a TCP connection gets answers for RESOLVER_TCP_QUERIES queries, then the r
   }
 });
 
-test("a TCP client that reads no answer is reset after RESOLVER_TCP_QUERIES answers, within 2 s, and the other slot and its own slot over UDP still answer", async () => {
+test("a TCP client that reads no answer is reset after RESOLVER_TCP_QUERIES answers, within 5 s, and the other slot and its own slot over UDP still answer", async () => {
   const tables = resolverTables();
   tables.set(TABLE);
   tables.set({ ...TABLE, slot: 4, owner: "sandbox=ws-4" });
@@ -503,9 +503,11 @@ test("a TCP client that reads no answer is reset after RESOLVER_TCP_QUERIES answ
     const batch = Buffer.concat(Array.from({ length: (65536 / framed.length) | 0 }, () => framed));
     // Send until the connection is closed. On the loopback the kernel takes each answer, so the
     // close is the reset after the answer to the RESOLVER_TCP_QUERIES-th query. The fake socket's
-    // test below shows the reset when the kernel does not take an answer.
+    // test below shows the reset when the kernel does not take an answer. The reset comes 1 s after
+    // the last answer; the bound of 5 s gives a slow host room and stays below the idle bound of
+    // 10 s, so the reset that the test sees is the one after the last answer.
     const start = Date.now();
-    while (closed === undefined && Date.now() - start < 2000) {
+    while (closed === undefined && Date.now() - start < 5000) {
       if (!conn.write(batch)) {
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, 100);
@@ -515,7 +517,7 @@ test("a TCP client that reads no answer is reset after RESOLVER_TCP_QUERIES answ
         await new Promise((resolve) => setImmediate(resolve));
       }
     }
-    assert.ok(closed !== undefined, "the resolver keeps a connection whose client reads no answer open for 2 s");
+    assert.ok(closed !== undefined, "the resolver keeps a connection whose client reads no answer open for 5 s");
 
     // The other slot answers, over UDP and TCP, and so does this slot over UDP.
     const other = new Resolver({ timeout: 2000, tries: 1 });

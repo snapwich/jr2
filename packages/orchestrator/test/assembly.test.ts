@@ -429,7 +429,7 @@ test("one publish at a time: a second PUT while one is in flight → 409", async
     const first = put(inst, { tar: slow, hash: a.hash });
     // Wait until the first has reached staging.
     const staged = async () => existsSync(assembliesDir(dir)) && (await stagingLeft(dir)).length > 0;
-    for (let i = 0; i < 400 && !(await staged()); i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 2_000 && !(await staged()); i++) await new Promise((r) => setTimeout(r, 5));
     const second = await put(inst, b);
     assert.equal(second.status, 409);
     assert.deepEqual(await second.json(), { error: "a publish is in flight" });

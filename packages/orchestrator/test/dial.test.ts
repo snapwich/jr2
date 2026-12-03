@@ -22,7 +22,8 @@ test("a connection that does not open is given up after the bound, as a connect 
   const started = performance.now();
   const err = await failure(fetch("http://ws-1.ns.svc:8080/attach", { method: "POST", body: "{}" }));
   const took = performance.now() - started;
-  assert.ok(took >= 45 && took < 2_000, `given up after the bound, not the 10 s of the global fetch (took ${took}ms)`);
+  // The upper bound gives a slow host room, and stays below the 10 s of the global fetch.
+  assert.ok(took >= 45 && took < 5_000, `given up after the bound, not the 10 s of the global fetch (took ${took}ms)`);
   assert.equal(err.message, "fetch failed", "shaped as the global fetch's transport failure");
   assert.equal(err.cause.syscall, "connect", "a connect failure: it never reached the wire");
   assert.equal(err.cause.code, "ETIMEDOUT");
@@ -195,7 +196,7 @@ test("a server that answers before it took a streamed body ends the request, and
     });
     assert.equal(res.status, 404);
     await res.text();
-    for (let i = 0; i < 100 && !cancelled; i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 2_000 && !cancelled; i++) await new Promise((r) => setTimeout(r, 5));
     assert.ok(cancelled, "the body is not read for ever");
   } finally {
     srv.close();

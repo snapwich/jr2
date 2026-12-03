@@ -620,7 +620,8 @@ test("a restore that ends the held Turn and starts another at the same address b
   const second = new RunHost({ store });
   second.register(def());
   assert.deepEqual((await second.restore()).reattached, [runId]);
-  const answer = await second.awaitDelivery(iid, going.deliveryId, 1_000);
+  // A generous bound: the poll ends as soon as the answer lands, and a slow host must not reach it.
+  const answer = await second.awaitDelivery(iid, going.deliveryId, 10_000);
   assert.equal(answer?.answered, true, "answered, not held by a Turn that is not the pick's");
   assert.equal(answer?.turnComplete, true, "the restored Turn ended; the Turn at the same address is another");
   assert.deepEqual(answer?.allowed, []);

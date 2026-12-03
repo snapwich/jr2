@@ -795,7 +795,7 @@ test("GET /runs/:id serves a dispatched run's dispatchedBy and, once settled, it
   const { runId } = (await res.json()) as { runId: string };
   await waitFor(() => host.status(runId) === undefined);
   let status = (await (await app.request(`/runs/${runId}`)).json()) as Record<string, unknown>;
-  for (let i = 0; i < 50 && status.status !== "done"; i++) {
+  for (let i = 0; i < 2_000 && status.status !== "done"; i++) {
     await new Promise((r) => setTimeout(r, 5));
     status = (await (await app.request(`/runs/${runId}`)).json()) as Record<string, unknown>;
   }

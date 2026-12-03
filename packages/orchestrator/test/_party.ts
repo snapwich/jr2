@@ -52,7 +52,8 @@ export async function partyHost(build: Build, slots: string[] = ["coder"], store
     const context = async (): Promise<Ran> => (await host.read(runId))?.context as Ran;
     const until = async (expected: unknown): Promise<void> => {
       const want = JSON.stringify(expected);
-      for (let i = 0; i < 200; i++) {
+      // A generous bound (10 s), so that a slow host cannot reach it; the poll returns at once.
+      for (let i = 0; i < 2_000; i++) {
         if ((await value()) === want) return;
         await new Promise((r) => setTimeout(r, 5));
       }

@@ -315,7 +315,8 @@ test("an `answer` written below no Agent's state shapes the outstanding pick", a
     on: { "agent.fault": {} },
     id: "rooted",
     invoke: { src: "ws" },
-    after: { 150: { actions: answer(() => "from root") } },
+    // Long enough that the pick is outstanding when it fires, also on a slow computer.
+    after: { 1_000: { actions: answer(() => "from root") } },
     initial: "working",
     states: {
       working: {
@@ -337,7 +338,8 @@ test("an `answer` written below no Agent's state shapes the outstanding pick", a
   const picked = host.sendToAgent(iid, { type: "build" });
   assert.equal(picked.outstanding, true);
   await waitFor(() => fake.starts.length === 1);
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  // Not shorter than the root's timer, which was armed first: so it fires first.
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
   fake.settle({ outcome: "exited", code: 0, tail: "built" });
   const answered = await host.awaitDelivery(iid, picked.deliveryId);
   assert.deepEqual(answered?.answer, { kind: "answer", value: "from root" });

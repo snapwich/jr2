@@ -61,9 +61,14 @@ function alertsPool(item: z.ZodType<{ sha: string }> = z.object({ sha: z.string(
 }
 
 /** A pull Source that gives each of `api.items` first, then throws while `api.fail` is above 0:
- * the Pool's run ends `error`. With `api.waitMs`, it waits that long before it throws, so an item
- * that it gave can start its run first. With `refuse`, the callee's door refuses each item. */
-function failingPool(api: { fail: number; calls: number; items?: string[]; waitMs?: number }, cap = 1, refuse = false) {
+ * the Pool's run ends `error`. With `api.waitMs`, it waits that long before it throws. With
+ * `api.ready`, it waits until `ready` holds before it throws, so an item that it gave can start its
+ * run first, also on a slow computer. With `refuse`, the callee's door refuses each item. */
+function failingPool(
+  api: { fail: number; calls: number; items?: string[]; waitMs?: number; ready?: () => Promise<boolean> },
+  cap = 1,
+  refuse = false,
+) {
   return pool(dispatch("triage", { wait: true }), {
     id: "flaky",
     standing: true,
@@ -75,6 +80,7 @@ function failingPool(api: { fail: number; calls: number; items?: string[]; waitM
         if (api.fail > 0) {
           api.fail--;
           if (api.waitMs) await new Promise((r) => setTimeout(r, api.waitMs));
+          if (api.ready) await until(api.ready, "the item that it gave started its run");
           throw new Error("the tracker is down");
         }
         return null;
@@ -108,7 +114,8 @@ function hostWith(store: SnapshotStore, defs: WorkflowDef[], standing?: Standing
   return host;
 }
 
-async function until(pred: () => boolean | Promise<boolean>, what: string, tries = 400): Promise<void> {
+/** About 10 s at the least: a loaded computer can be slow, and a condition that holds returns at once. */
+async function until(pred: () => boolean | Promise<boolean>, what: string, tries = 2_000): Promise<void> {
   for (let i = 0; i < tries; i++) {
     if (await pred()) return;
     await new Promise((r) => setTimeout(r, 5));
@@ -360,7 +367,7 @@ test("after `error` jr2 hands over after a back-off, and after 3 hand-overs from
   api.fail = 4;
   await host.cancel(second); // a cancel pauses: resume it so `next` runs again
   await host.resumeStanding("flaky", { via: "token", name: "ann" });
-  await until(async () => store.standingHeads()[0]?.paused === "errors", "paused after 4 errors", 800);
+  await until(async () => store.standingHeads()[0]?.paused === "errors", "paused after 4 errors");
   assert.equal(liveOf(host, "flaky").length, 0);
   assert.deepEqual(waits, [1, 1, 2, 3], "3 hand-overs, each after its back-off");
   assert.equal(store.standingHeads()[0]?.streak, 4);
@@ -369,7 +376,17 @@ test("after `error` jr2 hands over after a back-off, and after 3 hand-overs from
 test("a run in which an item that it took started a run, and that ended `error`, is not counted: 3 more hand-overs come before the pause", async () => {
   const store = await mkStore();
   // The first run takes t1, whose run starts; then its `next` throws: it ends `error`.
-  const api = { fail: 5, calls: 0, items: ["t1"], waitMs: 30 };
+  let took: string | undefined;
+  const api = {
+    fail: 5,
+    calls: 0,
+    items: ["t1"],
+    // The first run's ledger names the run that t1 started.
+    ready: async () => {
+      took ??= store.standingHeads()[0]?.run;
+      return took !== undefined && ((await host.read(took))?.dispatched?.length ?? 0) > 0;
+    },
+  };
   const waits: number[] = [];
   const host = hostWith(store, [def("flaky", failingPool(api, 2)), def("triage", triage)], {
     backoffMs: (n) => {
@@ -382,7 +399,7 @@ test("a run in which an item that it took started a run, and that ended `error`,
   await until(async () => (await host.read(first))?.status === "error", "the first run ends error");
   assert.equal(liveOf(host, "triage").length, 1, "t1 started its run");
   assert.equal(store.standingHeads()[0]?.streak, 0, "the count starts again");
-  await until(async () => store.standingHeads()[0]?.paused === "errors", "paused after 4 more errors", 800);
+  await until(async () => store.standingHeads()[0]?.paused === "errors", "paused after 4 more errors");
   assert.deepEqual(waits, [1, 1, 2, 3], "a hand-over from the run that took t1, then 3 with nothing taken");
   assert.equal(store.standingHeads()[0]?.streak, 4);
   assert.equal(api.fail, 0, "each failure was one run");
@@ -403,7 +420,7 @@ test("a run that took only refused items and ended `error` counts in the streak"
   const first = store.standingHeads()[0]!.run;
   await until(async () => (await host.read(first))?.status === "error", "the first run ends error");
   assert.equal(store.standingHeads()[0]?.streak, 1, "it took r1, and r1 started no run");
-  await until(async () => store.standingHeads()[0]?.paused === "errors", "paused after 4 errors", 800);
+  await until(async () => store.standingHeads()[0]?.paused === "errors", "paused after 4 errors");
   assert.deepEqual(waits, [1, 2, 3]);
   assert.equal(liveOf(host, "triage").length, 0);
 });
@@ -430,7 +447,7 @@ test("carried keys whose runs live do not reset the streak: a refused backlog at
     },
   });
   await host.keepStanding("publish");
-  await until(() => store.standingHeads()[0]?.paused === "bound", "paused at the bound", 800);
+  await until(() => store.standingHeads()[0]?.paused === "bound", "paused at the bound");
   // The first run took g1, which started its run: it handed over at once. Each later run carried
   // m-g1, whose run lives, and took only refused items.
   assert.deepEqual(waits, [1, 2, 3]);
@@ -479,7 +496,7 @@ for (const form of ["read", "pull"] as const) {
     const tick = setInterval(() => ticks++, 5);
     try {
       await host.keepStanding("publish");
-      await until(() => store.standingHeads()[0]?.paused === "bound", "paused at the bound", 800);
+      await until(() => store.standingHeads()[0]?.paused === "bound", "paused at the bound");
     } finally {
       clearInterval(tick);
     }

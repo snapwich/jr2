@@ -367,7 +367,7 @@ test("the digests file is read again when it changes, so a rotation needs no res
     const next = mintCallerToken();
     await writeFile(join(dir, "next.json"), JSON.stringify({ ci: callerTokenDigest(next) }));
     await rename(join(dir, "next.json"), path);
-    for (let i = 0; i < 200 && (await auth(next)) === undefined; i++) await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 1_000 && (await auth(next)) === undefined; i++) await new Promise((r) => setTimeout(r, 10));
     assert.equal((await auth(next))?.kind, "caller", "the poll read the new digest");
     assert.equal(await auth(old), undefined, "and the old value stopped working");
   } finally {

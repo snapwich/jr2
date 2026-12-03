@@ -104,6 +104,16 @@ const baseInput: AgentRunInput = {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+/** Wait for a condition, polling. The bound is generous, because a loaded computer is slow; a
+ * condition that holds returns at once. */
+async function until(check: () => boolean, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("the condition never held");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
 test("admits the run over a port built from input.endpoint and ledgers the admission", async () => {
   const mock = new MockFlueClient();
   const { ledger, endpoints } = harness(mock, baseInput);
@@ -1698,7 +1708,7 @@ test("the read of the pod's kills has a limit: past it, the Turn is admitted wit
       opts?.signal?.addEventListener("abort", () => reject(opts.signal!.reason), { once: true }),
     );
   harness(mock, { ...baseInput, sandbox: "ws-7" }, { memoryKillsReadMs: 10 });
-  await new Promise((r) => setTimeout(r, 60));
+  await until(() => mock.admits.length > 0);
   assert.equal(mock.admits.length, 1);
 });
 
@@ -1814,13 +1824,21 @@ test("a kill after the wait stopped and before the abort landed reaches the next
   // abort is held on its way, so the guard can fire in the window.
   let release: () => void = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
+  // Each request the client makes, and whether the abort reached the Harness: the steps below wait
+  // for these, because a loaded computer can be slow at each step.
+  const asked: string[] = [];
+  let abortLanded = false;
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-    if (String(input).endsWith("/abort")) await held;
-    return await new Promise<Response>((resolve, reject) => {
+    asked.push(`${init?.method ?? "GET"} ${String(input)}`);
+    const abort = String(input).endsWith("/abort");
+    if (abort) await held;
+    const res = await new Promise<Response>((resolve, reject) => {
       if (init?.signal?.aborted) return reject(init.signal.reason);
       init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
       void Promise.resolve(app.request(String(input), init)).then(resolve, reject);
     });
+    if (abort) abortLanded = true;
+    return res;
   }) as typeof fetch;
   const port = harnessAgentRunPort(
     createHarnessClient({ baseUrl: "http://h.test", fetch: fetchImpl, backoffInitialMs: 1, backoffMaxMs: 2 }),
@@ -1830,11 +1848,12 @@ test("a kill after the wait stopped and before the abort landed reaches the next
   // The coder's continued conversation was there before; its next Turn is the one that hears.
   earlier(notices, "ws-7", "run-1/root/coder");
   const first = harness(port, { ...baseInput, sandbox: "ws-7" }, undefined, undefined, binding);
-  await wait();
+  // Admitted, and the wait reads the stream.
+  await until(() => asked.some((a) => a.startsWith("GET http://h.test/agents/coder/inst-42?")));
   // The Agent's state exits: the actor stops its wait and sends the abort, which has not landed
   // when the guard fires — so the event goes on a stream that no one reads now.
   first.actor.send({ type: "CANCEL_RUN" });
-  await wait();
+  await until(() => asked.some((a) => a.endsWith("/agents/coder/inst-42/abort")));
   fire!({ peak: "1.9Gi", limit: "2Gi" });
   const events = (await (await app.request("/agents/coder/inst-42?offset=0")).json()) as Array<{ type: string }>;
   assert.ok(
@@ -1842,7 +1861,7 @@ test("a kill after the wait stopped and before the abort landed reaches the next
     "on the stream, which no wait reads",
   );
   release();
-  await wait();
+  await until(() => abortLanded);
 
   const sent: unknown[] = [];
   const next: AgentRunPort = {
@@ -1856,7 +1875,7 @@ test("a kill after the wait stopped and before the abort landed reaches the next
     undefined,
     binding,
   );
-  await wait();
+  await until(() => sent.length > 0);
   // No Agent named: the notice came from the list, not from the stopped actor's stream.
   assert.deepEqual(sent, [[listed()]]);
   second.actor.send({ type: "CANCEL_RUN" });

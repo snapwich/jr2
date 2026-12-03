@@ -67,8 +67,9 @@ async function bootPublished(
   return { inst, dir };
 }
 
+/** Wait until `pred` holds, for at most 10 s: a bound that a slow host cannot reach. */
 async function waitFor(pred: () => boolean | Promise<boolean>): Promise<void> {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 2_000; i++) {
     if (await pred()) return;
     await new Promise((r) => setTimeout(r, 5));
   }

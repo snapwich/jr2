@@ -307,7 +307,7 @@ async function rig(opts: { secret?: true } = {}) {
 
 /** Wait for the ledger row of an admission. */
 async function placed(host: RunHost, iid: string): Promise<void> {
-  for (let i = 0; i < 100 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
+  for (let i = 0; i < 2_000 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -323,7 +323,7 @@ test("only the control token of the ledger's pod, for the ledger's slot, writes 
   const { app, iid, runId, conversations, host } = await rig();
   const path = `/agents/${encodeURIComponent(iid)}/conversation`;
   // Wait for the ledger row of the admission.
-  for (let i = 0; i < 100 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
+  for (let i = 0; i < 2_000 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
     await new Promise((r) => setTimeout(r, 5));
   }
   const place = await host.conversationPlace(iid);
@@ -361,7 +361,7 @@ test("only the control token of the ledger's pod, for the ledger's slot, writes 
 
 test("`read` lists and reads a run's conversations; another Workflow's reader is refused", async () => {
   const { app, iid, runId, host } = await rig();
-  for (let i = 0; i < 100 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
+  for (let i = 0; i < 2_000 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
     await new Promise((r) => setTimeout(r, 5));
   }
   await app.request(
@@ -396,7 +396,7 @@ test("`read` lists and reads a run's conversations; another Workflow's reader is
 
 test("the events route follows a conversation and ends when it is not open", async () => {
   const { app, iid, runId, host } = await rig();
-  for (let i = 0; i < 100 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
+  for (let i = 0; i < 2_000 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
     await new Promise((r) => setTimeout(r, 5));
   }
   const write = (entries: SentEntry[]) =>
@@ -425,7 +425,7 @@ test("the events route follows a conversation and ends when it is not open", asy
 
 test("a run whose conversations the guard swept says so in its status and in the list", async () => {
   const { app, iid, runId, conversations, host } = await rig();
-  for (let i = 0; i < 100 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
+  for (let i = 0; i < 2_000 && (await host.conversationPlace(iid))?.agent === undefined; i++) {
     await new Promise((r) => setTimeout(r, 5));
   }
   await app.request(`/agents/${encodeURIComponent(iid)}/conversation`, batch([entry(0)], controlToken(KEY, "ws-1")));
@@ -513,8 +513,9 @@ test("a follow of an open conversation ends when the host closes, so the server 
       text += decoder.decode(value);
     }
   })();
-  // Well inside the 1 s tick: the close itself ends the stream.
-  const out = await Promise.race([ended, new Promise<string>((r) => setTimeout(() => r("open"), 500))]);
+  // The close ends the stream. The bound is generous, so that a slow host cannot reach it: it
+  // only ends a run whose stream stays open. Its timer is unref'd, so it does not hold the process.
+  const out = await Promise.race([ended, new Promise<string>((r) => setTimeout(() => r("open"), 10_000).unref())]);
   assert.notEqual(out, "open", "the stream ended");
   assert.match(out, /event: end/);
 });

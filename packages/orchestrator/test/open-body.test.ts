@@ -436,6 +436,8 @@ test("the wrapper's route for a Chart's agent.fault stops the body's other child
   await waitFor(() => host.status(runId) === undefined);
   const final = (await host.read(runId))!;
   assert.equal(final.value, "faulted");
+  // Poll for the stop: a fixed wait can end first on a slow host.
+  await waitFor(() => ports.minted.aborts.length > 0);
   await tick();
   await tick();
   assert.equal(ports.minted.aborts.length, 1, "the sibling Turn was stopped");
@@ -1867,7 +1869,7 @@ test("restore: a parked Chart's wall clock is armed again in a new host, and sti
   const second = newHost({ store });
   second.register(def());
   assert.deepEqual((await second.restore()).reattached, [runId]);
-  for (let i = 0; i < 60 && second.status(runId) !== undefined; i++) await new Promise((r) => setTimeout(r, 50));
+  for (let i = 0; i < 200 && second.status(runId) !== undefined; i++) await new Promise((r) => setTimeout(r, 50));
   const result = await ceilingOf(second, runId);
   assert.equal(result.outcome, "ceiling");
   assert.equal(result.ceiling, "wallClock");

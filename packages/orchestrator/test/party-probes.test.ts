@@ -24,7 +24,7 @@ test("an Orchestrator restart mid-exchange: the persisted timer holds the sender
   // The reviewer's submit parks a copy of its own event, sender and all, as a 300 ms timer.
   h.host.sendToGate(r.runId, "review-1", { type: "submit" });
   let stored = "";
-  for (let i = 0; i < 100 && !stored.includes('"timers":[{'); i++) {
+  for (let i = 0; i < 2_000 && !stored.includes('"timers":[{'); i++) {
     stored = JSON.stringify(await h.store.load(r.runId));
     await new Promise((res) => setTimeout(res, 5));
   }

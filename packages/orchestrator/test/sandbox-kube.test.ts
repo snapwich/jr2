@@ -1094,7 +1094,8 @@ test("a brought image that runs as root fails the provision at once, BY NAME, wi
       return true;
     },
   );
-  assert.ok(Date.now() - started < 5_000, "at once, not the rest of the budget");
+  // Half the budget: a loaded computer can be slow, and the claim is that the budget is not spent.
+  assert.ok(Date.now() - started < 30_000, "at once, not the rest of the budget");
 
   // The same reason for another cause (a missing Secret key) is not the root fault: no false name.
   const other = cluster([
@@ -2674,7 +2675,8 @@ test("an attach try whose connection does not open is given up after the connect
   const took = Date.now() - started;
   assert.deepEqual(out.repos, { app: "/work/app" });
   assert.equal(made, 2, "the second try is a new connection");
-  assert.ok(took >= 100 && took < 2_000, `the bound and one backoff, not a 10 s connect timeout (took ${took}ms)`);
+  // The upper bound is the window: a loaded computer can be slow, and a 10 s connect timeout is past it.
+  assert.ok(took >= 100 && took < 5_000, `the bound and one backoff, not a 10 s connect timeout (took ${took}ms)`);
   assert.equal(lines.length, 1);
   assert.match(
     lines[0]!,

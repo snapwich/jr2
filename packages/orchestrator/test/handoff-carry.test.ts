@@ -688,7 +688,7 @@ test("over real HTTP: a source that is not there is tried again and then `unknow
       outcome: "refused",
       reason: `the Handoff of /work/app/coder at ${H}: the bundle file is not a regular file`,
     });
-    for (let i = 0; i < 100 && childSaw === undefined; i++) await new Promise((res) => setTimeout(res, 5));
+    for (let i = 0; i < 2_000 && childSaw === undefined; i++) await new Promise((res) => setTimeout(res, 5));
     assert.equal(childSaw, "aborted", "the child's request broke before its end");
   } finally {
     net.close();
@@ -724,6 +724,7 @@ test("over real HTTP: a source whose stream breaks mid-part is `unknown`, and th
 
 test("over real HTTP: a stop of the cut mid-carry ends the source's request, which kills its step, and the child's", async () => {
   const closed: string[] = [];
+  let childReached = false;
   const net = servers({
     "ws-parent.invalid": (req, res) => {
       req.resume();
@@ -734,6 +735,7 @@ test("over real HTTP: a stop of the cut mid-carry ends the source's request, whi
       });
     },
     "ws-child.invalid": (req) => {
+      childReached = true;
       req.on("data", () => {});
       req.on("close", () => closed.push("child"));
     },
@@ -744,12 +746,13 @@ test("over real HTTP: a stop of the cut mid-carry ends the source's request, whi
       () => assert.fail("a stopped carry answered"),
       (err: unknown) => err as Error,
     );
-    for (let i = 0; i < 200 && closed.length === 0; i++) {
-      await new Promise((res) => setTimeout(res, 5));
-      if (i === 10) ctl.abort(new Error("the state exited"));
-    }
+    // Stop mid-carry: when both requests are open, not after a fixed wait that a slow host can
+    // make too short.
+    for (let i = 0; i < 2_000 && !childReached; i++) await new Promise((res) => setTimeout(res, 5));
+    assert.deepEqual(closed, [], "nothing closed before the stop");
+    ctl.abort(new Error("the state exited"));
     assert.equal((await carrying).message, "the state exited", "the stop's reason: drive settles nothing on a stop");
-    for (let i = 0; i < 100 && closed.length < 2; i++) await new Promise((res) => setTimeout(res, 5));
+    for (let i = 0; i < 2_000 && closed.length < 2; i++) await new Promise((res) => setTimeout(res, 5));
     assert.deepEqual(closed.sort(), ["child", "source"]);
   } finally {
     net.close();

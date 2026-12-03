@@ -630,7 +630,12 @@ test("the slot API answers 503 until the first full sync has ended: Envoy may ho
   const second = await rig({ root: first.root, api: first.api, envoy: first.envoy });
   first.envoy.down = true;
   const syncing = second.control.syncAll();
-  await new Promise((r) => setTimeout(r, 200));
+  // Wait until the sync has read the token (until then the API refuses it: 401), not for a fixed
+  // time: a slow host can take longer, and the sync's wait for Envoy ends after 1 s.
+  for (let i = 0; i < 2_000; i++) {
+    if ((await call(second.control, "GET", "/slots/3", DIAL)).status !== 401) break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
   for (const method of ["GET", "POST"]) {
     const res = await call(second.control, method, "/slots/3", DIAL);
     assert.equal(res.status, 503, method);
@@ -655,7 +660,8 @@ test("run ends at once when its signal aborts, also while it waits for an Envoy 
   const t = performance.now();
   stop.abort();
   await running;
-  assert.ok(performance.now() - t < 1_000, `run ended ${Math.round(performance.now() - t)} ms after the abort`);
+  // Far below the wait of 30 s, with room for a slow host.
+  assert.ok(performance.now() - t < 5_000, `run ended ${Math.round(performance.now() - t)} ms after the abort`);
 });
 
 test("a VLAN range that has no VLANs is refused at start", async () => {

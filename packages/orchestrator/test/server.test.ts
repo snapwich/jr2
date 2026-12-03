@@ -145,9 +145,10 @@ function fakeCluster(): { api: FakeKube; kube: ReturnType<typeof kubeClient> } {
   return { api, kube: kubeClient({ baseUrl: "https://kube.test", fetch: api.fetch, token: async () => api.token }) };
 }
 
-/** The first recorded call matching `want` — the boot's Repo pass runs after serving, unawaited. */
+/** The first recorded call matching `want` — the boot's Repo pass runs after serving, unawaited.
+ * The bound is about 10 s, because a loaded computer can be slow. */
 async function until(api: FakeKube, want: (call: FakeCall) => boolean): Promise<FakeCall> {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 1_000; i++) {
     const hit = api.calls.find(want);
     if (hit) return hit;
     await new Promise((r) => setTimeout(r, 10));
@@ -169,9 +170,10 @@ async function bootPublished(
   return { inst, dir };
 }
 
-/** The announce lines after the first — the Repo lines arrive after serving. */
+/** The announce lines after the first — the Repo lines arrive after serving. The bound is about
+ * 10 s, because a loaded computer can be slow. */
 async function announcedRepos(lines: string[], count: number): Promise<Array<Record<string, unknown>>> {
-  for (let i = 0; i < 200 && lines.length < 1 + count; i++) await new Promise((r) => setTimeout(r, 10));
+  for (let i = 0; i < 1_000 && lines.length < 1 + count; i++) await new Promise((r) => setTimeout(r, 10));
   return lines.slice(1).map((l) => JSON.parse(l) as Record<string, unknown>);
 }
 
@@ -390,7 +392,7 @@ test("the same Machine with NO namespace → no port, and a workspace() run faul
       })
     ).json()) as { runId: string };
     let final: { status: string; fault?: string } | undefined;
-    for (let i = 0; i < 200 && final?.status !== "error"; i++) {
+    for (let i = 0; i < 1_000 && final?.status !== "error"; i++) {
       await new Promise((r) => setTimeout(r, 10));
       final = (await (await fetch(`${inst.url}/runs/${started.runId}`, authed)).json()) as typeof final;
     }
@@ -649,10 +651,10 @@ async function faultOf(url: string): Promise<string> {
   return faultOfRun(url, started.runId);
 }
 
-/** Wait for run `runId`'s fault. */
+/** Wait for run `runId`'s fault, for about 10 s: a loaded computer can be slow. */
 async function faultOfRun(url: string, runId: string): Promise<string> {
   let final: { status: string; fault?: string } | undefined;
-  for (let i = 0; i < 400 && final?.status !== "error"; i++) {
+  for (let i = 0; i < 1_000 && final?.status !== "error"; i++) {
     await new Promise((r) => setTimeout(r, 10));
     final = (await (await fetch(`${url}/runs/${runId}`, authed)).json()) as typeof final;
   }
@@ -695,7 +697,7 @@ async function parkedUnder(
       db.close();
     }
   };
-  for (let i = 0; i < 200 && !saved(); i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 2_000 && !saved(); i++) await new Promise((r) => setTimeout(r, 5));
   await then?.(first.url);
   // A process exit stops no actors; in one test process the restart is simulated by `stop`.
   await first.host.stop(runId);

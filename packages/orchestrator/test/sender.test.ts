@@ -138,7 +138,7 @@ test("the sender is in the persisted state and survives a restore: a re-armed ti
   // The reviewer's `park` holds a copy of its own event, sender and all, as a 300 ms timer.
   h.host.sendToGate(r.runId, "board", { type: "park" });
   let stored = "";
-  for (let i = 0; i < 100 && !stored.includes('"timers":[{'); i++) {
+  for (let i = 0; i < 2_000 && !stored.includes('"timers":[{'); i++) {
     stored = JSON.stringify(await h.store.load(r.runId));
     await new Promise((res) => setTimeout(res, 5));
   }
@@ -220,7 +220,7 @@ test("the Caller on a Sender survives a restore in a re-armed timer, and the run
   await r.until("review");
   assert.equal((await postAs(h, `/runs/${r.runId}/gates/board/events`, { type: "park" }, "bob")).status, 200);
   let stored = "";
-  for (let i = 0; i < 100 && !stored.includes('"timers":[{'); i++) {
+  for (let i = 0; i < 2_000 && !stored.includes('"timers":[{'); i++) {
     stored = JSON.stringify(await h.store.load(r.runId));
     await new Promise((res) => setTimeout(res, 5));
   }

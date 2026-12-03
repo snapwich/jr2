@@ -67,7 +67,8 @@ test("2a an `after` the pick armed, re-armed by an outside event's re-entry, the
     } as never),
   );
   r.host.sendToAgent(r.iid("coder"), { type: "go" });
-  await tick(20);
+  // No wait between the two events: a wait that a slow host makes longer than the timer's 80 ms
+  // lets the first arming fire before the second event, which is another shape.
   poke({ type: "bump" });
   await waitFor(() => r.of("coder").aborts.length === 1);
   assert.deepEqual(r.causes("coder"), ["none"]);
@@ -92,8 +93,9 @@ test("2a-r an `after` an outside event armed, re-armed by the pick's re-entry, t
       },
     } as never),
   );
+  // No wait between the two events: a wait that a slow host makes longer than the timer's 80 ms
+  // lets the first arming fire before the second event, which is another shape.
   poke({ type: "bump" });
-  await tick(20);
   let receipt: any;
   try {
     receipt = r.host.sendToAgent(r.iid("coder"), { type: "go" });
@@ -128,13 +130,13 @@ for (const order of ["pick-then-outside", "outside-then-pick"] as const) {
         },
       } as never),
     );
+    // No wait between the two events: a wait that a slow host makes longer than the timer's 80 ms
+    // lets the first arming fire before the second event, which is another shape.
     if (order === "pick-then-outside") {
       r.host.sendToAgent(r.iid("coder"), { type: "go" });
-      await tick(20);
       poke({ type: "bump" });
     } else {
       poke({ type: "bump" });
-      await tick(20);
       r.host.sendToAgent(r.iid("coder"), { type: "go" });
     }
     await waitFor(() => r.of("coder").aborts.length === 1);
@@ -637,6 +639,16 @@ test("2e the caller's pick dispatches a run below its state (wait); the callee's
 });
 
 // --- item 2f + 3: a restored run -----------------------------------------------------------------
+/** Wait until the stored row of the run holds `pred`. The poll yields to no timer while the row
+ * is already saved, so a timer of the run cannot fire before the test stops the host. */
+async function saved(store: Awaited<ReturnType<typeof mkStore>>, runId: string, pred: (row: string) => boolean) {
+  for (let i = 0; i < 2_000; i++) {
+    if (pred(JSON.stringify(await store.load(runId)))) return;
+    await tick(5);
+  }
+  assert.fail(`the run ${runId} was never saved as the test expects`);
+}
+
 async function restoreRig(machineOf: (agents: any) => any) {
   const store = await mkStore();
   const clients: any[] = [];
@@ -676,7 +688,9 @@ test("2f a timer the pick armed, then the Orchestrator restarts; the re-armed ti
     } as never),
   );
   r.host1.sendToAgent(r.clients[0].admits[0].instanceId, { type: "go" });
-  await tick(30);
+  // Stop when the pick is saved, not after a fixed wait: a wait that a slow host makes longer than
+  // the timer's 300 ms lets the timer fire on the first host.
+  await saved(r.store, r.runId, (row) => row.includes('"value":{"w":"working"}'));
   await r.host1.stop(r.runId);
   await r.host1.close();
   const host2 = new RunHost({ store: r.store });
@@ -715,7 +729,7 @@ test("2f-b a pick outstanding on a Gate below, then the Orchestrator restarts; t
   );
   const outer = r.host1.sendToAgent(r.clients[0].admits[0].instanceId, { type: "review" });
   assert.equal(outer.outstanding, true);
-  await tick(30);
+  await saved(r.store, r.runId, (row) => row.includes('"value":{"w":"asking"}'));
   await r.host1.stop(r.runId);
   await r.host1.close();
   const host2 = new RunHost({ store: r.store });
@@ -748,7 +762,7 @@ test("3c a Turn rerolled after a runaway, then the Orchestrator restarts; the re
   first.faultSettled("runaway", "repeated an identical tool call 3 times");
   await waitFor(() => first.admits.length === 2);
   const rerolled = first.admits[1]!.instanceId;
-  await tick(20);
+  await saved(r.store, r.runId, (row) => row.includes('"sub-2"'));
   await r.host1.stop(r.runId);
   await r.host1.close();
   const host2 = new RunHost({ store: r.store });
@@ -771,8 +785,12 @@ test("3c a Turn rerolled after a runaway, then the Orchestrator restarts; the re
 
 for (const throws of [true, false]) {
   test(`E1 a root helper callback arms its own timer at start; the pick's route pokes it${throws ? ", and its receive throws (caught above)" : ""}; its own timer then sends leave: none`, async () => {
+    // The helper's own timer, armed at start, sends leave only after the pick: on a slow host the
+    // pick can come later than 80 ms, so the timer arms itself again until then.
+    let picked = false;
     const helper = fromCallback(({ sendBack, receive }: any) => {
-      setTimeout(() => sendBack({ type: "leave" }), 80);
+      const fire = () => (picked ? sendBack({ type: "leave" }) : setTimeout(fire, 10));
+      setTimeout(fire, 80);
       receive((e: any) => {
         if (throws && e.type === "poke") throw new Error("boom");
       });
@@ -793,6 +811,7 @@ for (const throws of [true, false]) {
       } as never),
     );
     r.host.sendToAgent(r.iid("coder"), { type: "go" });
+    picked = true;
     await tick(100);
     await waitFor(() => r.of("coder").aborts.length === 1);
     assert.deepEqual(r.causes("coder"), ["none"], "the helper's own later timer is no pick's");
@@ -805,8 +824,12 @@ test("E4 an outside event makes the root helper throw; the pick's route then pok
   const out = fromCallback(({ sendBack }: any) => {
     pokeOutside = sendBack;
   });
+  // The helper's own timer, armed at start, sends leave only after the pick: on a slow host the
+  // pick can come later than 80 ms, so the timer arms itself again until then.
+  let picked = false;
   const helper = fromCallback(({ sendBack, receive }: any) => {
-    setTimeout(() => sendBack({ type: "leave" }), 80);
+    const fire = () => (picked ? sendBack({ type: "leave" }) : setTimeout(fire, 10));
+    setTimeout(fire, 80);
     receive((e: any) => {
       if (e.type === "boom") throw new Error("boom");
     });
@@ -829,6 +852,7 @@ test("E4 an outside event makes the root helper throw; the pick's route then pok
   pokeOutside({ type: "bump" });
   await tick(5);
   r.host.sendToAgent(r.iid("coder"), { type: "go" });
+  picked = true;
   await tick(100);
   await waitFor(() => r.of("coder").aborts.length === 1);
   assert.deepEqual(r.causes("coder"), ["none"]);

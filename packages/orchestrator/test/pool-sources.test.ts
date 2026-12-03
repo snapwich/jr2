@@ -101,8 +101,9 @@ function hostWith(store: SnapshotStore, defs: WorkflowDef[]): RunHost {
   return host;
 }
 
+/** Wait until `pred` holds, for at most 10 s: a bound that a slow host cannot reach. */
 async function until(pred: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 2_000; i++) {
     if (pred()) return;
     await new Promise((r) => setTimeout(r, 5));
   }

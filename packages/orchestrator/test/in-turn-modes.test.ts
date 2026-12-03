@@ -874,7 +874,9 @@ test("a kill a wake carried is raised again when the state exits before the Harn
     return (notices?.pending ?? []).map((p) => p.notice);
   };
   let pending = await pendingOf();
-  for (let i = 0; i < 400 && pending.length === 0 && host.status(runId) !== undefined; i++) {
+  // A generous bound (10 s): the poll ends as soon as the notice is stored, and a slow host must not
+  // reach it.
+  for (let i = 0; i < 2_000 && pending.length === 0 && host.status(runId) !== undefined; i++) {
     await new Promise((r) => setTimeout(r, 5));
     pending = await pendingOf();
   }

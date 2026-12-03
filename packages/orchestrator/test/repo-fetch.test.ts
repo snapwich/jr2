@@ -577,14 +577,16 @@ test("past the cap on LFS lines, an ask waits for a free line, then marks and is
 });
 
 test("an LFS ask that never got a line says so when its budget runs out", async (t) => {
-  // A holds the one line from 0 ms, and B joins it at 100 ms, so the line stays open until 300 ms.
-  // C asks at 20 ms for another line and waits for it until its budget ends at 220 ms.
+  // A holds the one line from 0 ms, and B joins it at about 100 ms, so the line stays open until
+  // about 1100 ms. C asks for another line after A's mark, and waits for it until its budget ends at
+  // about 1000 ms. B must ask before A's budget ends: the budget is long, so that a slow computer
+  // still does.
   const c = cluster(t, [APP.key, OTHER.key]);
-  const port = c.port({ maxLfsLines: 1, lfsBudgetMs: 200 });
+  const port = c.port({ maxLfsLines: 1, lfsBudgetMs: 1_000 });
   const a = port.fetchLfs("sb-1", APP.identity, objs(1));
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => c.marks().length === 1);
   const waiting = port.fetchLfs("sb-1", OTHER.identity, objs(1));
-  await new Promise((r) => setTimeout(r, 80));
+  await new Promise((r) => setTimeout(r, 100));
   const b = port.fetchLfs("sb-1", APP.identity, objs(1));
   assert.deepEqual(await waiting, { lfs: { error: "the orchestrator is holding too many LFS asks at once" } });
   assert.deepEqual(await a, { lfs: { error: "timed out waiting for the node cache" } });

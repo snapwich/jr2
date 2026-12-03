@@ -124,8 +124,9 @@ async function run(machine: AnyStateMachine) {
   return { host, store, runId };
 }
 
-/** Wait for an async condition (a ledger read), polling. */
-async function until(check: () => Promise<boolean>, ms = 5_000): Promise<void> {
+/** Wait for an async condition (a ledger read), polling. The bound is generous, because a loaded
+ * computer can be slow; a condition that holds returns at once. */
+async function until(check: () => Promise<boolean>, ms = 10_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await check())) {
     if (Date.now() > end) throw new Error("the condition never held");
@@ -515,12 +516,14 @@ test("D1 for the Sandbox kinds: its state exits while it runs — polling stops,
   await until(async () => (await pushRows(rig.store, rig.runId)).some((r) => "pinned" in r));
   rig.host.sendToGate(rig.runId, "ctl", { type: "leave" });
   await waitFor(() => rig.host.status(rig.runId)?.value === "left");
-  await new Promise((r) => setTimeout(r, 20));
+  // The save is written after the state exits: a loaded computer can be slow to write it.
+  await until(async () => (await pushRows(rig.store, rig.runId)).every((r) => r.state === "aborted"));
   assert.deepEqual(
     (await pushRows(rig.store, rig.runId)).map((r) => r.state),
     ["aborted"],
     "the abort is saved with the transition that exited the state",
   );
+  await waitFor(() => feed.some((e) => e.kind === "effect" && e.stage === "aborted"));
   const aborted = feed.find((e) => e.kind === "effect" && e.stage === "aborted") as { text: string } | undefined;
   assert.match(aborted?.text ?? "", /the Sandbox Effector may still run it; outcome unknown/);
   const calls = fake.calls.length;
