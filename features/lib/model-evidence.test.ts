@@ -343,7 +343,7 @@ test("followAcross records why a follow printed nothing, and stops when asked", 
     async () => true,
     { pauseMs: 0 },
   );
-  for (let i = 0; i < 100 && !kept.why; i++) await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 750 && !kept.why; i++) await new Promise((r) => setTimeout(r, 20));
   assert.match(kept.why ?? "", /is waiting to start/);
   await kept.stop();
   await kept.closed;

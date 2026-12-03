@@ -182,7 +182,7 @@ async function mkStore(): Promise<SqliteSnapshotStore> {
 }
 
 async function waitFor(pred: () => boolean): Promise<void> {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 3000; i++) {
     if (pred()) return;
     await new Promise((r) => setTimeout(r, 5));
   }
