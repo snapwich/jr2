@@ -177,7 +177,12 @@ test("the control process makes each slot's rules live in the pinned Envoy, take
     assert.equal(refused.live, false);
     assert.match(refused.error ?? "", /Envoy refused/);
     assert.equal(await active(3), false, "the old rules of the slot are not left active");
-    assert.match(await logs(), /jr2\.custodian refuse secret=GH_TOKEN reason=value-not-printable-ascii/);
+    // Envoy's line goes through docker's log apart from its admin, so it can come after the refusal
+    // that the admin showed: it is waited for, with a generous bound.
+    const refusedLine = /jr2\.custodian refuse secret=GH_TOKEN reason=value-not-printable-ascii/;
+    const deadline = Date.now() + 20_000;
+    while (!refusedLine.test(await logs()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
+    assert.match(await logs(), refusedLine);
     assert.ok(
       lines.some((l) => /^jr2\.custodian refuse slot=3 sandbox=ticket-a1b2c version=\w+ reason=envoy$/.test(l)),
     );

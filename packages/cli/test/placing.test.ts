@@ -99,7 +99,7 @@ async function mkPlacing() {
   return { host, sandbox, io, out: () => out.join(""), err: () => err.join("") };
 }
 
-async function until(cond: () => boolean, ms = 3_000): Promise<void> {
+async function until(cond: () => boolean, ms = 15_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error("timed out");

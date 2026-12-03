@@ -204,13 +204,34 @@ async function answering(text: string): Promise<{ port: number; close: () => voi
   return { port: (server.address() as net.AddressInfo).port, close: () => server.close() };
 }
 
-/** A port on the loopback that nothing listens on. */
+const closedPorts = new Set<number>();
+
+/** Whether a connect to `port` on the loopback is refused: nothing listens there now. */
+function refuses(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = net.connect({ host: "127.0.0.1", port });
+    s.setTimeout(2000, () => (s.destroy(), resolve(false)));
+    s.on("connect", () => (s.destroy(), resolve(false)));
+    s.on("error", (err: NodeJS.ErrnoException) => resolve(err.code === "ECONNREFUSED"));
+  });
+}
+
+/**
+ * A port on the loopback that nothing listens on, and that nothing starts to listen on while the file
+ * runs. It is above the range from which the kernel gives a port to a bind of port 0 and to an outgoing
+ * connection (`ip_local_port_range`), and a connect to it was refused. A port that a server got from
+ * the kernel and then closed is not such a port: the kernel can give it to the next program that asks.
+ * Each call gives a different port.
+ */
 async function closedPort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const port = (server.address() as net.AddressInfo).port;
-  await new Promise<void>((r) => server.close(() => r()));
-  return port;
+  const range = await readFile("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
+  const top = Number(range.trim().split(/\s+/)[1]);
+  for (let port = 65_535; port > top; port--) {
+    if (closedPorts.has(port) || !(await refuses(port))) continue;
+    closedPorts.add(port);
+    return port;
+  }
+  throw new Error(`no port above ${top} of the loopback refuses a connect — the Fence probe tests need one`);
 }
 
 /** A TCP server on the loopback that takes each connection and never answers. */

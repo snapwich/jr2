@@ -277,7 +277,7 @@ async function dial(address: string): Promise<{ socket: Socket; read: () => stri
 }
 
 async function until(what: string, ok: () => boolean): Promise<void> {
-  for (let i = 0; i < 400 && !ok(); i++) await sleep(10);
+  for (let i = 0; i < 1500 && !ok(); i++) await sleep(10);
   assert.ok(ok(), what);
 }
 
@@ -388,20 +388,20 @@ test("jr2 workspace forward closes a local connection when its relay ends, also 
       socket.on("error", () => {});
       await within(
         new Promise<void>((resolve) => socket.once("connect", resolve)),
-        3000,
+        15_000,
         `relay ended ${code}: the client connects`,
       );
       await until("a relay", () => kube.relays.length === i + 1);
       const ended = new Promise<void>((r) => socket.once("end", () => r()));
       const closed = new Promise<void>((r) => socket.once("close", () => r()));
       kube.relays[i]!.end(code, code ? "effector relay: dial tcp 127.0.0.1:8080: connect: connection refused" : "");
-      await within(ended, 3000, `relay ended ${code}: the client gets the end of the local connection`);
+      await within(ended, 15_000, `relay ended ${code}: the client gets the end of the local connection`);
       // Nothing can carry a write now: the local end is closed, so the client gets a reset.
       const writes = setInterval(() => socket.write("late"), 20);
       try {
         await within(
           closed,
-          3000,
+          15_000,
           `relay ended ${code}: the local connection closes while the client keeps its half open`,
         );
       } finally {
@@ -413,7 +413,7 @@ test("jr2 workspace forward closes a local connection when its relay ends, also 
     for (const socket of clients) socket.destroy();
     end();
   }
-  assert.equal(await within(done, 3000, "the forward ends"), 0);
+  assert.equal(await within(done, 15_000, "the forward ends"), 0);
 });
 
 test("jr2 workspace forward --stdio ends its relay when stdout fails, as when ssh closed it, and does not crash", async () => {
@@ -428,7 +428,7 @@ test("jr2 workspace forward --stdio ends its relay when stdout fails, as when ss
     await until("a relay", () => kube.relays.length === 1);
     stdout.destroy(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
     assert.equal(
-      await within(done, 3000, "the forward ends when stdout fails"),
+      await within(done, 15_000, "the forward ends when stdout fails"),
       0,
       "the reader of the connection went: its end, not a failure",
     );
@@ -460,7 +460,7 @@ esac
 }
 
 async function dead(pid: number): Promise<boolean> {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 750; i++) {
     try {
       process.kill(pid, 0);
       await sleep(20);

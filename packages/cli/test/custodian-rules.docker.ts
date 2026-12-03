@@ -165,6 +165,14 @@ test("the pinned Envoy validates the Custodian pod's bootstrap with the LDS and 
 const docker = (...args: string[]) => exec("docker", args, { maxBuffer: 1 << 24 }).then((r) => r.stdout.trim());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Wait until `text()` matches `pattern`. Envoy flushes its access log on an interval, and docker
+ * pipes it on; the bound is generous, because a slow host makes both late. */
+async function logged(text: () => string, pattern: RegExp): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  while (!pattern.test(text()) && Date.now() < deadline) await sleep(200);
+  assert.match(text(), pattern);
+}
+
 // A small image with an HTTP client, for a dial from inside a network of the rig. From ECR Public,
 // which needs no login, as the `@kind` tier's steps pull it.
 const PROBE_IMAGE = "public.ecr.aws/docker/library/busybox:1.37";
@@ -195,20 +203,27 @@ const get = (host: string, port: number, authority: string, target = "/", extra 
   rawHttp(host, port, `GET ${target} HTTP/1.1\r\nHost: ${authority}\r\n${extra}Connection: close\r\n\r\n`);
 
 /** What a TLS client that sends `servername` (none when undefined) gets back for its hello: the
- * first bytes the Custodian sends, a TLS alert (0x15) or a server hello (0x16), or nothing. */
+ * first bytes the Custodian sends, a TLS alert (0x15) or a server hello (0x16), or nothing. An alert
+ * and nothing end with the close of the connection; a server hello holds it open, so its first byte
+ * ends the wait. The bound is generous: on a slow host the answer comes late. */
 async function helloReply(host: string, port: number, servername?: string): Promise<Buffer> {
   const [inner, outer] = duplexPair();
   const s = connect(port, host);
   const chunks: Buffer[] = [];
   outer.on("data", (d: Buffer) => s.write(d));
-  s.on("data", (d: Buffer) => chunks.push(d));
   s.on("error", () => {});
   const client = tlsConnect({ socket: inner, host: "127.0.0.1", servername, rejectUnauthorized: false });
   client.on("error", () => {});
+  let timer: NodeJS.Timeout | undefined;
   await new Promise<void>((resolve) => {
+    s.on("data", (d: Buffer) => {
+      chunks.push(d);
+      if (chunks[0]![0] === 0x16) resolve();
+    });
     s.on("close", () => resolve());
-    setTimeout(resolve, 3_000);
+    timer = setTimeout(resolve, 10_000);
   });
+  clearTimeout(timer);
   s.destroy();
   client.destroy();
   return Buffer.concat(chunks);
@@ -468,16 +483,14 @@ test("the pinned Envoy runs a slot's rules: a wildcard dials the port of its rul
   const nameless = await helloReply(any, 443, undefined);
   assert.notEqual(nameless[0], 0x16, "no server hello");
   const line = /jr2\.custodian slot=3 sandbox=probe action=refuse target=-:443 reason=name /;
-  for (let i = 0; i < 30 && !line.test(output); i++) await sleep(200);
-  assert.match(output, line);
+  await logged(() => output, line);
   assert.doesNotMatch(output, /owner=/);
   // A name that does not resolve is the one `unreachable` line; a tunnel that its client closed is
   // no refusal.
   await helloReply(any, 443, "nothing.invalid");
   const unreachable =
     /jr2\.custodian slot=3 sandbox=probe action=refuse target=nothing\.invalid:443 reason=unreachable /;
-  for (let i = 0; i < 30 && !unreachable.test(output); i++) await sleep(200);
-  assert.match(output, unreachable);
+  await logged(() => output, unreachable);
   assert.doesNotMatch(output, /target=other\.test:443 reason=/);
 
   // Finding 4: a target gets no forwarding header, on a tunnel and through an interception.
@@ -737,8 +750,7 @@ test("the pinned Envoy runs a slot's rules: the dial guard judges each address o
     /jr2\.custodian slot=3 sandbox=probe action=refuse target=seg\.test:443 reason=guard /,
     /jr2\.custodian slot=3 sandbox=probe action=refuse target=localhost reason=guard /,
   ]) {
-    for (let i = 0; i < 30 && !line.test(output); i++) await sleep(200);
-    assert.match(output, line);
+    await logged(() => output, line);
   }
 });
 
@@ -866,10 +878,7 @@ test("the pinned Envoy runs two slots' rules: when one Sandbox fills the Custodi
   const { s3, s4, output: log } = await twoSlots(t, "cnames", { nameCache: { hosts: 8, pending: 2 } });
   const status = (answer: string) => answer.split("\r\n")[0];
   const refusal = /^HTTP\/1\.1 503 [\s\S]*\r\n\r\njr2 custodian: refused: the Custodian's cache of names is full/;
-  const line = async (pattern: RegExp) => {
-    for (let i = 0; i < 30 && !pattern.test(log()); i++) await sleep(200);
-    assert.match(log(), pattern);
-  };
+  const line = (pattern: RegExp) => logged(log, pattern);
 
   // More lookups in flight than the bound: the ones over it get jr2's refusal.
   const burst = await Promise.all(Array.from({ length: 20 }, (_, i) => get(s3, 80, `c${i}.fill.test`)));
@@ -944,8 +953,11 @@ test("the pinned Envoy runs two slots' rules: the Orchestrator's dial listener h
   // A peer opens as many idle connections to the dial listener as the slots' global limit. The dial
   // listener keeps its own bound of them and closes the rest; a slot still serves.
   for (let i = 0; i < 10; i++) held.push(await hold(s3, 18080));
-  await sleep(500);
-  assert.equal(held.filter((h) => !h.closed()).length, 4, "the dial listener holds 4 connections, its bound");
+  // Envoy closes the connections over the bound after it accepts them: on a slow host, late.
+  const open = () => held.filter((h) => !h.closed()).length;
+  const closing = Date.now() + 20_000;
+  while (open() > 4 && Date.now() < closing) await sleep(100);
+  assert.equal(open(), 4, "the dial listener holds 4 connections, its bound");
   assert.equal(await get(s3, 18080, "x"), "", "a connection over the dial listener's bound: closed with no byte");
   assert.match(await get(s4, 80, "early.test"), /^HTTP\/1\.1 200[\s\S]*port=80 /, "a slot serves");
   assert.match(await get(s3, 80, "early.test"), /^HTTP\/1\.1 200[\s\S]*port=80 /, "the other slot serves");
@@ -961,7 +973,14 @@ test("the pinned Envoy runs two slots' rules: the Orchestrator's dial listener h
   assert.equal(await get(s4, 80, "early.test"), "", "a slot connection over the global limit: closed with no byte");
   assert.match(await get(s3, 18080, "x"), dialRefused, "the dial listener answers at the slots' global limit");
   await release();
-  assert.match(await get(s4, 80, "early.test"), /^HTTP\/1\.1 200[\s\S]*port=80 /, "a slot serves again");
+  // Envoy counts a connection out when it sees the close, which a slow host delays.
+  const deadline = Date.now() + 20_000;
+  let again = await get(s4, 80, "early.test");
+  while (again === "" && Date.now() < deadline) {
+    await sleep(200);
+    again = await get(s4, 80, "early.test");
+  }
+  assert.match(again, /^HTTP\/1\.1 200[\s\S]*port=80 /, "a slot serves again");
 });
 
 /** One Sandbox slot whose wildcard and one exact name each get an address of the Custodian: the

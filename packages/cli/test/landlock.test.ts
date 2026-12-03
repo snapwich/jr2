@@ -82,7 +82,9 @@ test("a rollout that completes converges, and its wait is not held up by the pol
   const kube = kubeWith(() => []);
   const started = Date.now();
   await awaitCacheAgent(kube, target, async () => {}, { pollMs: 60_000 });
-  assert.ok(Date.now() - started < 1000, "the poll's sleep is cancelled when the rollout settles");
+  // Half of the poll's interval: a slow computer cannot make the wait that long, a sleep that is not
+  // cancelled makes it longer.
+  assert.ok(Date.now() - started < 30_000, "the poll's sleep is cancelled when the rollout settles");
 });
 
 test("a failed rollout is read once more: a Landlock refusal wins, else the rollout's own error stands", async () => {

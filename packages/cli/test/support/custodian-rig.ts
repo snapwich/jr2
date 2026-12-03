@@ -225,7 +225,15 @@ export async function startTcpTarget(banner?: string): Promise<{ port: number; c
   };
 }
 
-const refusedPorts = new Set<number>();
+/** Each port above the kernel's range that the rig gave out: no two callers get the same one. */
+const chosenPorts = new Set<number>();
+
+/** The top of the range from which the kernel gives a port to a bind of port 0 and to an outgoing
+ * connection (`ip_local_port_range`). The kernel gives no port above it. */
+async function topOfKernelRange(): Promise<number> {
+  const range = await readFile("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
+  return Number(range.trim().split(/\s+/)[1]);
+}
 
 /** Whether a connect to `host:port` is refused: nothing listens there now. */
 function refuses(host: string, port: number): Promise<boolean> {
@@ -245,11 +253,10 @@ function refuses(host: string, port: number): Promise<boolean> {
  * asks, and on a hosted runner one did. Each call gives a different port.
  */
 export async function refusedPort(host = lanAddress()): Promise<number> {
-  const range = await readFile("/proc/sys/net/ipv4/ip_local_port_range", "utf8");
-  const top = Number(range.trim().split(/\s+/)[1]);
+  const top = await topOfKernelRange();
   for (let port = 65_535; port > top; port--) {
-    if (refusedPorts.has(port) || !(await refuses(host, port))) continue;
-    refusedPorts.add(port);
+    if (chosenPorts.has(port) || !(await refuses(host, port))) continue;
+    chosenPorts.add(port);
     return port;
   }
   throw new Error(`no port above ${top} of ${host} refuses a connect — the Custodian suite needs one`);
@@ -392,21 +399,30 @@ async function clustersAt(get: (path: string) => Promise<string>, version: strin
   }
 }
 
-/** Free ports of the host, all held until each is chosen, so that no two are the same. */
+/** Whether a bind of `0.0.0.0:port` succeeds: no program listens on the port, on any address. */
+function bindable(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = createNetServer();
+    s.once("error", () => resolve(false));
+    s.listen(port, "0.0.0.0", () => s.close(() => resolve(true)));
+  });
+}
+
+/**
+ * Free ports of the host for Envoy to bind, each different. Each is above the range from which the
+ * kernel gives ports (`ip_local_port_range`), and a bind of it succeeded. A port that the kernel gave
+ * to a bind of port 0 is not such a port: after its close, the kernel can give it to the next program
+ * that asks, before Envoy binds it.
+ */
 async function freePorts(count: number): Promise<number[]> {
-  const servers = await Promise.all(
-    Array.from(
-      { length: count },
-      () =>
-        new Promise<Server>((resolve, reject) => {
-          const s = createNetServer();
-          s.once("error", reject);
-          s.listen(0, "0.0.0.0", () => resolve(s));
-        }),
-    ),
-  );
-  const ports = servers.map((s) => (s.address() as AddressInfo).port);
-  await Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
+  const top = await topOfKernelRange();
+  const ports: number[] = [];
+  for (let port = top + 1; port <= 65_535 && ports.length < count; port++) {
+    if (chosenPorts.has(port) || !(await bindable(port))) continue;
+    chosenPorts.add(port);
+    ports.push(port);
+  }
+  if (ports.length < count) throw new Error(`no ${count} free ports above ${top} — the Custodian suite needs them`);
   return ports;
 }
 
@@ -643,7 +659,8 @@ export async function startCustodianPod(opts: {
     return ms;
   };
 
-  const deadline = Date.now() + 20_000;
+  // A generous bound: on a loaded host, docker can take many seconds to start the container.
+  const deadline = Date.now() + 60_000;
   for (;;) {
     const ready = await fetch(`http://127.0.0.1:${health}/healthz`).then(
       (r) => r.status === 200,
@@ -899,13 +916,18 @@ export function httpVia(
   });
 }
 
-/** Raw bytes to `at`: what came back before the connection closed, or before `ms` passed. */
-export function rawVia(at: Dialed, bytes: string | undefined, ms = 3_000): Promise<Buffer> {
+/** Raw bytes to `at`: what came back before the connection closed, before `ms` passed, or when
+ * `enough` bytes came. A caller that expects an answer gives a generous `ms` (a slow host delays the
+ * answer); a caller that expects no answer gives the short time that it waits for none. */
+export function rawVia(at: Dialed, bytes: string | undefined, ms = 20_000, enough = Infinity): Promise<Buffer> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     const s = net.connect(at.port, at.host);
     s.on("error", () => {});
-    s.on("data", (d: Buffer) => chunks.push(d));
+    s.on("data", (d: Buffer) => {
+      chunks.push(d);
+      if (Buffer.concat(chunks).length >= enough) s.destroy();
+    });
     const timer = setTimeout(() => s.destroy(), ms);
     s.on("close", () => {
       clearTimeout(timer);
@@ -916,21 +938,28 @@ export function rawVia(at: Dialed, bytes: string | undefined, ms = 3_000): Promi
 }
 
 /** The first bytes that a TLS client with `servername` (none when undefined) gets back: a TLS alert
- * (0x15), a server hello (0x16), or nothing. */
+ * (0x15), a server hello (0x16), or nothing. An alert and nothing end with the close of the
+ * connection; a server hello holds it open, so its first byte ends the wait. The bound is generous:
+ * on a slow host the answer comes late. */
 export async function helloReply(at: Dialed, servername?: string): Promise<Buffer> {
   const { duplexPair } = await import("node:stream");
   const [inner, outer] = duplexPair();
   const s = net.connect(at.port, at.host);
   const chunks: Buffer[] = [];
   outer.on("data", (d: Buffer) => s.write(d));
-  s.on("data", (d: Buffer) => chunks.push(d));
   s.on("error", () => {});
   const client = tlsConnect({ socket: inner, host: "127.0.0.1", servername, rejectUnauthorized: false });
   client.on("error", () => {});
+  let timer: NodeJS.Timeout | undefined;
   await new Promise<void>((resolve) => {
+    s.on("data", (d: Buffer) => {
+      chunks.push(d);
+      if (chunks[0]![0] === 0x16) resolve();
+    });
     s.on("close", () => resolve());
-    setTimeout(resolve, 3_000);
+    timer = setTimeout(resolve, 10_000);
   });
+  clearTimeout(timer);
   s.destroy();
   client.destroy();
   return Buffer.concat(chunks);
