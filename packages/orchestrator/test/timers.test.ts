@@ -8,15 +8,25 @@
 //   - The REAL run host: RunHost.start → persist to a sqlite store → stop() → a second RunHost on
 //     the same store → restore(). `stop()` keeps the row `live`, as a crash does (ADR-0024).
 //
-// Each case waits DELAY, restarts about RESTART_AT in, and times the transition after restore:
-// about DELAY - RESTART_AT → the remaining time was kept; about DELAY → the full delay started
-// again; never → the timer was lost.
+// No case compares a measured time with a nominal one: on a loaded computer a sleep, a save and a
+// restore take any time. A run-host case arms a timer of LONG, which no test waits for, and stops
+// the first host at once. The second host reads `later`, a clock that is ahead by all of LONG but
+// LEFT: the Orchestrator was down for most of the delay. Then one of three things shows:
+//   - the timer fires within the poll's bound, and not more than EARLY before its saved deadline on
+//     `later` → the remaining time was kept;
+//   - it fires at once, about LEFT before its deadline → the deadline was lost;
+//   - it does not fire within the poll's bound → the timer was lost, or its full delay started
+//     again.
+// Each check is a lower bound on a time, or a bound far above what a slow computer needs, so load
+// cannot fail a correct host. A case whose claim is a FRESH delay arms a real one and checks that
+// the transition does not come before it.
 //
-// The hosts read deadlines on `clock`, which never steps. A wall clock can step (a WSL2 host steps
-// back about 3 s every 30 s), and a step between the save and the restore moves every deadline: the
-// clamp then gives the full delay, which is ADR-0007's rule and not what these tests measure.
+// The hosts read deadlines on `clock` and `later`, which never step. A wall clock can step (a WSL2
+// host steps back about 3 s every 30 s), and a step between the save and the restore moves every
+// deadline: the clamp then gives the full delay, which is ADR-0007's rule and not what these tests
+// measure.
 
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -42,31 +52,48 @@ import { pendingTimers, startAndRearm, watchTimers, type PendingTimer } from "..
 import { coderDefinition, mkStore, MockFlueClient } from "./_fixtures.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 
+/** A real delay: the raw xstate cases, and a case that waits for a fresh delay in full. */
 const DELAY = 400;
+/** How far into DELAY the raw case of a re-entered child restarts, on the clock that it gives. */
 const RESTART_AT = 150;
-const LIMIT = 1500;
-/** The slack on a measured time: wide enough for a loaded test machine, narrow enough that "the
- * remaining time" (≈250) cannot be mistaken for "the full delay" (≈400) or "at once" (≈0). */
-const SLACK = 80;
+/** A delay that no test waits for: a timer that starts it again does not fire in a test. */
+const LONG = 60_000;
+/** What is left of LONG when the second host starts, less the time that the restart took. */
+const LEFT = 300;
+/** How long before its deadline a timer can be seen to fire. A timeout counts from the event loop's
+ * time, which is behind the clock by as long as the current callback ran, so it can end that much
+ * early. A timer that fires at once is about LEFT early. */
+const EARLY = 100;
+/** The bound of a poll for something that happens: far above what a slow computer needs, and far
+ * below LONG. */
+const FOUND = 10_000;
+/** The bound of a wait for something that must not happen: well past LEFT. */
+const NEVER = 1500;
+/** How long a case waits for a second copy of a timer that fired: a copy has the same deadline. */
+const SETTLE = 200;
 
-/** ms from now until `pred` holds, or "never" within `limit`. */
-async function timeTo(pred: () => boolean, limit = LIMIT): Promise<number | "never"> {
+/** A wall clock for the hosts that does not step: see the header. */
+const clock = () => performance.timeOrigin + performance.now();
+/** The second host's clock: the Orchestrator was down for all of LONG but LEFT. */
+const later = () => clock() + LONG - LEFT;
+
+/** The time on `now` at which `pred` is first seen to hold, or "never" within `limit` ms. */
+async function when(pred: () => boolean, now: () => number = clock, limit = FOUND): Promise<number | "never"> {
   const t0 = performance.now();
   while (performance.now() - t0 < limit) {
-    if (pred()) return Math.round(performance.now() - t0);
+    if (pred()) return now();
     await sleep(5);
   }
   return "never";
 }
 
-function assertAbout(t: number | "never", expected: number, label: string): void {
-  assert.ok(typeof t === "number" && Math.abs(t - expected) <= SLACK, `${label}: ${t} ms, expected about ${expected}`);
+/** A re-armed timer kept its saved deadline `due`: it was seen to fire at `at`, within the poll's
+ * bound (its full delay did not start again) and not more than EARLY before `due` (it did not fire
+ * at once). `at` and `due` are times on one clock. */
+function assertKept(at: number | "never", due: number, label: string): void {
+  assert.ok(typeof at === "number", `${label}: no timer fired in ${FOUND} ms: lost, or its full delay started again`);
+  assert.ok(at >= due - EARLY, `${label}: fired ${Math.round(due - at)} ms before its saved deadline`);
 }
-
-const remaining = DELAY - RESTART_AT;
-
-/** A wall clock for the hosts that does not step: see the header. */
-const clock = () => performance.timeOrigin + performance.now();
 
 // ---- Raw xstate: the canary -----------------------------------------------------------------
 
@@ -78,7 +105,6 @@ const waiting = createMachine({
 
 test("raw xstate: a restore loses a pending `after` (the canary — this is why src/timers.ts exists)", async () => {
   const first = createActor(waiting).start();
-  await sleep(RESTART_AT);
   const persisted = JSON.parse(JSON.stringify(first.getPersistedSnapshot()));
   const scheduled = Object.values(first.system.getSnapshot()._scheduledEvents);
   first.stop();
@@ -88,14 +114,13 @@ test("raw xstate: a restore loses a pending `after` (the canary — this is why 
   assert.equal(scheduled.length, 1, "the system did hold the timer at persist time");
 
   const restored = createActor(waiting, { snapshot: persisted }).start();
-  const t = await timeTo(() => restored.getSnapshot().value === "done");
+  const t = await when(() => restored.getSnapshot().value === "done", clock, NEVER);
   restored.stop();
   assert.equal(t, "never");
 });
 
 test("raw xstate: the system's `snapshot.scheduler` seam is not wired — passing it changes nothing", async () => {
   const first = createActor(waiting).start();
-  await sleep(RESTART_AT);
   const scheduler = first.system.getSnapshot()._scheduledEvents;
   const persisted = { ...JSON.parse(JSON.stringify(first.getPersistedSnapshot())), scheduler };
   first.stop();
@@ -103,7 +128,7 @@ test("raw xstate: the system's `snapshot.scheduler` seam is not wired — passin
   // createSystem reads `options.snapshot.scheduler`, but the Actor constructor calls createSystem
   // with { clock, logger } only.
   const restored = createActor(waiting, { snapshot: persisted as never }).start();
-  const t = await timeTo(() => restored.getSnapshot().value === "done");
+  const t = await when(() => restored.getSnapshot().value === "done", clock, NEVER);
   restored.stop();
   assert.equal(t, "never");
 });
@@ -161,9 +186,14 @@ test("raw xstate + startAndRearm: a backwards wall clock cannot push a timer pas
     ],
     now,
   );
-  const t = await timeTo(() => restored.getSnapshot().value === "done");
+  // The delay that the scheduler got, not a time that this test measures.
+  const armed = Object.values(restored.system.getSnapshot()._scheduledEvents);
   restored.stop();
-  assertAbout(t, DELAY, "clamped to the delay");
+  assert.deepEqual(
+    armed.map((t) => t.delay),
+    [DELAY],
+    "clamped to the delay",
+  );
 });
 
 test("raw xstate + watchTimers: a fired timer is told from an event sent at once", async () => {
@@ -212,42 +242,70 @@ test("raw xstate + watchTimers: a re-armed timer is a timer too", async () => {
     },
   });
   startAndRearm(restored, timers);
-  await timeTo(() => restored.getSnapshot().value === "done");
+  await when(() => restored.getSnapshot().value === "done");
   restored.stop();
   assert.deepEqual(seen, [[`xstate.after.${DELAY}.m.waiting`, true]]);
 });
 
 // ---- The run host, driven like a restart ----------------------------------------------------
 
+/** Each host that a case made. A case that fails does not stop its run, and the run's timer of LONG
+ * would hold the process: `close()` leaves the run as it is, and no timer of it holds the process. */
+const hosts: RunHost[] = [];
+function hostOn(store: SnapshotStore, now: () => number): RunHost {
+  const host = new RunHost({ store, now });
+  hosts.push(host);
+  return host;
+}
+afterEach(async () => {
+  for (const host of hosts.splice(0)) await host.close();
+});
+
 /** Wait until the store holds this run as `live` with the snapshot `value` given. */
 async function persistedAt(store: SnapshotStore, runId: string, value: unknown): Promise<void> {
-  for (let i = 0; i < 200; i++) {
+  for (const t0 = performance.now(); performance.now() - t0 < FOUND; await sleep(2)) {
     const row = await store.load(runId);
     const blob = row?.snapshot as { snapshot?: { value?: unknown } } | undefined;
     if (row?.status === "live" && JSON.stringify(blob?.snapshot?.value) === JSON.stringify(value)) return;
-    await sleep(2);
   }
   throw new Error(`run ${runId} never persisted at ${JSON.stringify(value)}`);
 }
 
-/** Start `def`, let it persist at `value`, run `ms` more, and stop the host's actor. The row stays
- * `live`, as after a crash. */
-async function runThenStop(def: WorkflowDef, value: unknown, ms: number) {
+/** Start `def` on a first host, let it persist at `value`, and stop the host's actor at once. The
+ * row stays `live`, as after a crash. */
+async function runThenStop(def: WorkflowDef, value: unknown) {
   const store = await mkStore();
-  const a = new RunHost({ store, now: clock });
+  const a = hostOn(store, clock);
   a.register(def);
   const { runId } = await a.start(def.name);
   await persistedAt(store, runId, value);
-  await sleep(ms);
   await a.stop(runId);
   return { store, runId };
 }
 
-async function restoreOn(store: SnapshotStore, def: WorkflowDef, runId: string): Promise<RunHost> {
-  const host = new RunHost({ store, now: clock });
+/** Restore the run on a second host, which reads `now`: `later` unless the case gives a clock. */
+async function restoreOn(
+  store: SnapshotStore,
+  def: WorkflowDef,
+  runId: string,
+  now: () => number = later,
+): Promise<RunHost> {
+  const host = hostOn(store, now);
   host.register(def);
   assert.deepEqual((await host.restore()).reattached, [runId]);
   return host;
+}
+
+/** The run's saved timers. */
+async function savedTimers(store: SnapshotStore, runId: string): Promise<PendingTimer[]> {
+  return ((await store.load(runId))!.snapshot as { timers: PendingTimer[] }).timers;
+}
+
+/** The deadline of the run's one saved timer, on the first host's clock. */
+async function dueOf(store: SnapshotStore, runId: string): Promise<number> {
+  const timers = await savedTimers(store, runId);
+  assert.equal(timers.length, 1, "the host records the pending timer beside the snapshot");
+  return timers[0]!.deadline;
 }
 
 function workflow(name: string, machine: WorkflowDef["machine"]): WorkflowDef {
@@ -257,7 +315,7 @@ function workflow(name: string, machine: WorkflowDef["machine"]): WorkflowDef {
 type Count = { fired: number };
 const firedOf = (host: RunHost, runId: string) => (host.status(runId)?.context as Count).fired;
 
-/** `waiting` leaves for `done` after DELAY, counting each time it fires. */
+/** `waiting` leaves for `done` after LONG, counting each time it fires. */
 const counting = workflow(
   "counting",
   setup({
@@ -267,33 +325,35 @@ const counting = workflow(
     id: "m",
     context: { fired: 0 },
     initial: "waiting",
-    states: { waiting: { after: { [DELAY]: { target: "done", actions: "count" } } }, done: {} },
+    states: { waiting: { after: { [LONG]: { target: "done", actions: "count" } } }, done: {} },
   }),
 );
 
 test("run host, with the timers dropped from the blob: the restore loses the `after`", async () => {
-  const { store, runId } = await runThenStop(counting, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(counting, "waiting");
   const row = (await store.load(runId))!;
   const { timers, ...blob } = row.snapshot as { timers?: unknown[] };
   assert.equal(timers?.length, 1, "the host records the pending timer beside the snapshot");
   await store.save(runId, blob, "live"); // the blob of a host that does not record timers
 
+  // On `later` a timer that was armed again would fire within LEFT.
   const b = await restoreOn(store, counting, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
+  const t = await when(() => b.status(runId)?.value === "done", later, NEVER);
   await b.stop(runId);
   assert.equal(t, "never");
 });
 
 test("an `after` fires exactly once after a restore, after the REMAINING time", async () => {
-  const { store, runId } = await runThenStop(counting, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(counting, "waiting");
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, counting, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, remaining, "after restore");
-  await sleep(DELAY * 2);
+  const at = await when(() => b.status(runId)?.value === "done", later);
+  assertKept(at, due, "after restore");
+  await sleep(SETTLE);
   assert.equal(firedOf(b, runId), 1, "once, not twice");
+  await persistedAt(store, runId, "done");
   await b.stop(runId);
-  const blob = (await store.load(runId))!.snapshot as { timers?: unknown[] };
-  assert.deepEqual(blob.timers, [], "a timer that fired is not saved again");
+  assert.deepEqual(await savedTimers(store, runId), [], "a timer that fired is not saved again");
 });
 
 test("re-arming comes after start(): a self-re-entering timer fires once per period after a restore", async () => {
@@ -312,24 +372,28 @@ test("re-arming comes after start(): a self-re-entering timer fires once per per
       states: {
         waiting: {
           initial: "tick",
-          states: { tick: { after: { [DELAY]: { target: "tick", reenter: true, actions: "count" } } } },
+          states: { tick: { after: { [LONG]: { target: "tick", reenter: true, actions: "count" } } } },
         },
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, { waiting: "tick" }, RESTART_AT);
+  const { store, runId } = await runThenStop(def, { waiting: "tick" });
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, def, runId);
-  await sleep(remaining + DELAY / 2); // one deadline passed, the next half a period out
+  const at = await when(() => firedOf(b, runId) >= 1, later);
+  assertKept(at, due, "the first tick");
+  await sleep(SETTLE); // a second copy has the same deadline; the next period is LONG away
   assert.equal(firedOf(b, runId), 1);
   await b.stop(runId);
 });
 
 test("a deadline that passed while the Orchestrator was down fires promptly", async () => {
-  const { store, runId } = await runThenStop(counting, "waiting", RESTART_AT);
-  await sleep(DELAY); // down past the deadline
-  const b = await restoreOn(store, counting, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assert.ok(typeof t === "number" && t < SLACK, `prompt: ${t}`);
+  const { store, runId } = await runThenStop(counting, "waiting");
+  // Down past the deadline: the second host's clock is ahead by more than the whole delay. A timer
+  // that fires within the poll's bound did not wait for a part of LONG.
+  const b = await restoreOn(store, counting, runId, () => clock() + 2 * LONG);
+  const at = await when(() => b.status(runId)?.value === "done");
+  assert.ok(typeof at === "number", "an overdue timer fires at the restore");
   assert.equal(firedOf(b, runId), 1);
   await b.stop(runId);
 });
@@ -344,7 +408,7 @@ test("a timer that a state exit cancelled before the restart does not fire after
       states: {
         waiting: {
           initial: "inner",
-          states: { inner: { after: { [DELAY]: "#m.late" } } },
+          states: { inner: { after: { [LONG]: "#m.late" } } },
           after: { 100: "left" },
         },
         left: {},
@@ -352,93 +416,117 @@ test("a timer that a state exit cancelled before the restart does not fire after
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, "left", 50);
-  assert.deepEqual(((await store.load(runId))!.snapshot as { timers?: unknown[] }).timers, []);
-  const b = await restoreOn(store, def, runId);
-  await sleep(DELAY * 2);
+  const { store, runId } = await runThenStop(def, "left");
+  assert.deepEqual(await savedTimers(store, runId), []);
+  // Overdue on this clock: a cancelled timer that the host armed again would fire at once.
+  const b = await restoreOn(store, def, runId, () => clock() + 2 * LONG);
+  await sleep(SETTLE);
   assert.equal(b.status(runId)?.value, "left", "the cancelled timer stayed cancelled");
   await b.stop(runId);
 });
 
 test("two restores in a row keep the one deadline", async () => {
-  const { store, runId } = await runThenStop(counting, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(counting, "waiting");
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, counting, runId);
-  await sleep(100);
+  await sleep(LEFT / 3);
   await b.stop(runId);
   const c = await restoreOn(store, counting, runId);
-  const t = await timeTo(() => c.status(runId)?.value === "done");
-  assertAbout(t, remaining - 100, "second restore");
+  const at = await when(() => c.status(runId)?.value === "done", later);
+  assertKept(at, due, "second restore");
   assert.equal(firedOf(c, runId), 1);
   await c.stop(runId);
 });
 
 test("the host writes and reads deadlines on its own clock (`now`), not on Date.now", async () => {
-  // Both hosts run 10 s ahead of Date.now. A host that read either side on Date.now would see a
-  // deadline 10 s off: the full delay (clamped), or at once.
+  // The first host runs 10 s ahead of Date.now, and the second host is `later` than it. A host that
+  // read either side on Date.now would see a deadline 10 s off: at once, or not within the poll.
   const ahead = () => clock() + 10_000;
+  const laterAhead = () => ahead() + LONG - LEFT;
   const store = await mkStore();
-  const a = new RunHost({ store, now: ahead });
+  const a = hostOn(store, ahead);
   a.register(counting);
+  const before = ahead();
   const { runId } = await a.start(counting.name);
   await persistedAt(store, runId, "waiting");
-  const [saved] = ((await store.load(runId))!.snapshot as { timers: PendingTimer[] }).timers;
-  assert.ok(Math.abs(saved!.deadline - (ahead() + DELAY)) < SLACK, "the deadline is a time on `now`");
-  await sleep(RESTART_AT);
+  const after = ahead();
+  const due = await dueOf(store, runId);
+  // The timer was armed between the two reads, so its deadline is LONG after a time between them.
+  assert.ok(
+    due >= before + LONG - EARLY && due <= after + LONG + EARLY,
+    `the deadline is a time on \`now\`: ${due}, armed between ${before} and ${after}`,
+  );
   await a.stop(runId);
-  const b = new RunHost({ store, now: ahead });
-  b.register(counting);
-  await b.restore();
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, remaining, "on the host's clock");
+  const b = await restoreOn(store, counting, runId, laterAhead);
+  const at = await when(() => b.status(runId)?.value === "done", laterAhead);
+  assertKept(at, due, "on the host's clock");
   await b.stop(runId);
 });
 
 test("a state exit after the restore cancels a re-armed timer", async () => {
-  // Restart 150 ms in: `leave` is re-armed at 50 ms, the `after` at 250. `leave` exits `waiting`,
-  // which must cancel the re-armed `after`; `other` enters `waiting` again 100 ms later, with a fresh
-  // DELAY. A re-armed timer the exit missed would fire at 250 into the fresh `waiting`.
+  // At the restore, `leave` has LEFT left and the `after` has twice that. `leave` exits `waiting`,
+  // which must cancel the re-armed `after`; `other` enters `waiting` again 100 ms later, with a
+  // fresh delay that no test waits for. A re-armed timer that the exit missed would fire at its
+  // saved deadline into the fresh `waiting`.
+  type Rounds = Count & { entered: number };
   const def = workflow(
     "exit-after",
     setup({
-      types: {} as { context: Count; events: { type: "leave" } },
-      actions: { count: assign({ fired: ({ context }) => context.fired + 1 }) },
+      types: {} as { context: Rounds; events: { type: "leave" } },
+      actions: {
+        count: assign({ fired: ({ context }) => context.fired + 1 }),
+        enter: assign({ entered: ({ context }) => context.entered + 1 }),
+      },
     }).createMachine({
       id: "m",
-      context: { fired: 0 },
-      entry: raise({ type: "leave" }, { delay: 200 }),
+      context: { fired: 0, entered: 0 },
+      entry: raise({ type: "leave" }, { delay: LONG }),
       initial: "waiting",
       states: {
-        waiting: { after: { [DELAY]: { target: "done", actions: "count" } }, on: { leave: "other" } },
+        waiting: {
+          entry: "enter",
+          after: { [LONG + LEFT]: { target: "done", actions: "count" } },
+          on: { leave: "other" },
+        },
         other: { after: { 100: "waiting" } },
         done: {},
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "waiting");
+  const due = Math.max(...(await savedTimers(store, runId)).map((t) => t.deadline));
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, 200 - RESTART_AT + 100 + DELAY, "the fresh `after`, not the re-armed one");
-  assert.equal(firedOf(b, runId), 1);
+  const entered = () => (b.status(runId)?.context as Rounds).entered;
+  assert.notEqual(await when(() => entered() === 2), "never", "`leave` fired, and `waiting` was entered again");
+  while (later() < due + SETTLE) await sleep(20); // past the deadline of the re-armed `after`
+  assert.equal(b.status(runId)?.value, "waiting", "the fresh `after` holds, not the re-armed one");
+  assert.equal(firedOf(b, runId), 0);
   await b.stop(runId);
 });
 
 test("a state exit during start() on restore cancels the saved timer", async () => {
   // `start()` drains the mailbox: the restored `cb` sends `leave` while it starts, before anything is
   // re-armed. That exit must still cancel the saved `after`: `other` enters `waiting` again 100 ms
-  // later, with a fresh DELAY, and the saved row (250 ms left) must not fire into it.
+  // later, with a fresh delay that no test waits for, and the saved row (LEFT left) must not fire
+  // into it.
+  type Rounds = Count & { entered: number };
   let sendOnStart = false;
   const machine = setup({
-    types: {} as { context: Count; events: { type: "leave" } },
-    actions: { count: assign({ fired: ({ context }) => context.fired + 1 }) },
+    types: {} as { context: Rounds; events: { type: "leave" } },
+    actions: {
+      count: assign({ fired: ({ context }) => context.fired + 1 }),
+      enter: assign({ entered: ({ context }) => context.entered + 1 }),
+    },
     actors: { cb: fromCallback(() => {}) },
   }).createMachine({
     id: "m",
-    context: { fired: 0 },
+    context: { fired: 0, entered: 0 },
     initial: "waiting",
     states: {
       waiting: {
+        entry: "enter",
         invoke: { src: "cb" },
-        after: { [DELAY]: { target: "done", actions: "count" } },
+        after: { [LONG]: { target: "done", actions: "count" } },
         on: { leave: "other" },
       },
       other: { after: { 100: "waiting" } },
@@ -458,13 +546,16 @@ test("a state exit during start() on restore cancels the saved timer", async () 
       },
     }),
   };
-  const { store, runId } = await runThenStop(def, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "waiting");
+  const due = await dueOf(store, runId);
   sendOnStart = true;
   const b = await restoreOn(store, def, runId);
-  assert.equal(b.status(runId)?.value, "other", "the exit happened inside start()");
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, 100 + DELAY, "the fresh `after`, not the saved one");
-  assert.equal(firedOf(b, runId), 1);
+  // Only the restored `cb` sends `leave`, and only while it starts.
+  const entered = () => (b.status(runId)?.context as Rounds).entered;
+  assert.notEqual(await when(() => entered() === 2), "never", "the exit happened inside start()");
+  while (later() < due + SETTLE) await sleep(20); // past the deadline of the saved row
+  assert.equal(b.status(runId)?.value, "waiting", "the fresh `after` holds, not the saved one");
+  assert.equal(firedOf(b, runId), 0);
   await b.stop(runId);
 });
 
@@ -472,13 +563,15 @@ test("a child Machine stopped during start() on restore takes its saved timer wi
   // xstate stops a child with `scheduler.cancelAll`, not `cancel`, and on restore that walks an
   // empty table: no cancel is seen. The restored `cb` sends `again` while it starts, so `running` is
   // exited and entered again inside start(), and a NEW `kid` (same id, so the same path) arms a
-  // fresh DELAY. The saved row (250 ms left) belongs to the stopped `kid` and must not fire into the
-  // new one, nor overwrite its timeout.
+  // fresh delay. The saved row (LEFT left) belongs to the stopped `kid` and must not fire into the
+  // new one, nor overwrite its timeout. This case waits for the fresh delay in full, so the delay
+  // is a real one, long enough that the first host stops well before it ends.
+  const FRESH = 1500;
   let sendOnStart = false;
   const kid = setup({}).createMachine({
     id: "kid",
     initial: "waiting",
-    states: { waiting: { after: { [DELAY]: "over" } }, over: { type: "final" } },
+    states: { waiting: { after: { [FRESH]: "over" } }, over: { type: "final" } },
   });
   const machine = setup({
     types: {} as { events: { type: "again" } },
@@ -507,11 +600,19 @@ test("a child Machine stopped during start() on restore takes its saved timer wi
       },
     }),
   };
-  const { store, runId } = await runThenStop(def, "running", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "running");
   sendOnStart = true;
-  const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, DELAY, "the new child's fresh `after`, not the stopped child's saved one");
+  // The new `kid` arms its delay after this read, so `done` is not before FRESH from it.
+  const t0 = performance.now();
+  const b = await restoreOn(store, def, runId, () => clock() + FRESH - LEFT);
+  const t = await when(
+    () => b.status(runId)?.value === "done",
+    () => performance.now() - t0,
+  );
+  assert.ok(
+    typeof t === "number" && t >= FRESH - EARLY,
+    `done after ${t} ms: the new child's fresh \`after\` is ${FRESH} ms, the stopped child's saved one about ${LEFT}`,
+  );
   await b.stop(runId);
 });
 
@@ -550,9 +651,9 @@ test("raw xstate + startAndRearm: a re-entered child's own timer is not doubled 
     },
   });
   const a = createActor(parent).start();
-  await sleep(RESTART_AT);
+  const saved = Date.now();
   const snapshot = JSON.parse(JSON.stringify(a.getPersistedSnapshot()));
-  const timers: PendingTimer[] = JSON.parse(JSON.stringify(pendingTimers(a)));
+  const timers: PendingTimer[] = JSON.parse(JSON.stringify(pendingTimers(a, saved)));
   a.stop();
   assert.deepEqual(
     timers.map((t) => t.source),
@@ -562,17 +663,26 @@ test("raw xstate + startAndRearm: a re-entered child's own timer is not doubled 
 
   sendOnStart = true;
   const b = createActor(parent, { snapshot });
-  startAndRearm(b, timers);
-  await sleep(DELAY * 3 + DELAY / 2);
-  const fired = (b.getSnapshot().context as Count).fired;
+  // The restart is RESTART_AT after the save, on the clock that this case gives: the stale row
+  // falls due inside the new child's first period. The new child arms its timer after `t0`, and
+  // each tick arms the next one, so the third tick is not before three periods from `t0`.
+  const t0 = performance.now();
+  startAndRearm(b, timers, saved + RESTART_AT);
+  const third = await when(
+    () => (b.getSnapshot().context as Count).fired >= 3,
+    () => performance.now() - t0,
+  );
   b.stop();
-  assert.equal(fired, 3, "one tick per DELAY from the re-entry, as in an uninterrupted run");
+  assert.ok(
+    typeof third === "number" && third >= 3 * DELAY - EARLY,
+    `the third tick came after ${third} ms: one tick per DELAY from the re-entry is ${3 * DELAY} ms or more`,
+  );
 });
 
 test("timers that fell due while the Orchestrator was down fire in deadline order", async () => {
-  // The outer `after` is scheduled first and falls due last. Uninterrupted, the inner one fires at
-  // 100 and its exit cancels the outer: the run ends `inner`. Restored after both deadlines, it must
-  // end the same way, not `timeout`.
+  // The outer `after` is scheduled first and falls due last. Uninterrupted, the inner one fires
+  // first and its exit cancels the outer: the run ends `inner`. Restored after both deadlines, it
+  // must end the same way, not `timeout`.
   const def = workflow(
     "overdue-order",
     createMachine({
@@ -580,26 +690,25 @@ test("timers that fell due while the Orchestrator was down fire in deadline orde
       initial: "outer",
       states: {
         outer: {
-          after: { 300: "timeout" },
+          after: { [LONG + LEFT]: "timeout" },
           initial: "a",
-          states: { a: { after: { 100: "#m.inner" } } },
+          states: { a: { after: { [LONG]: "#m.inner" } } },
         },
         inner: {},
         timeout: {},
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, { outer: "a" }, 50);
-  const saved = ((await store.load(runId))!.snapshot as { timers: PendingTimer[] }).timers;
+  const { store, runId } = await runThenStop(def, { outer: "a" });
   assert.deepEqual(
-    saved.map((t) => t.delay),
-    [300, 100],
+    (await savedTimers(store, runId)).map((t) => t.delay),
+    [LONG + LEFT, LONG],
     "saved in the order xstate scheduled them",
   );
-  await sleep(400); // down past both deadlines
-  const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => typeof b.status(runId)?.value === "string");
-  assert.ok(typeof t === "number" && t < SLACK, `prompt: ${t}`);
+  // Down past both deadlines: the second host's clock is ahead by more than both delays.
+  const b = await restoreOn(store, def, runId, () => clock() + 2 * LONG);
+  const at = await when(() => typeof b.status(runId)?.value === "string");
+  assert.ok(typeof at === "number", "the overdue timers fire at the restore");
   assert.equal(b.status(runId)?.value, "inner");
   await b.stop(runId);
 });
@@ -610,7 +719,7 @@ test("a named delay is re-armed with the remaining time", async () => {
     setup({
       types: {} as { context: Count },
       actions: { count: assign({ fired: ({ context }) => context.fired + 1 }) },
-      delays: { patience: DELAY },
+      delays: { patience: LONG },
     }).createMachine({
       id: "m",
       context: { fired: 0 },
@@ -618,11 +727,12 @@ test("a named delay is re-armed with the remaining time", async () => {
       states: { waiting: { after: { patience: { target: "done", actions: "count" } } }, done: {} },
     }),
   );
-  const { store, runId } = await runThenStop(def, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "waiting");
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, remaining, "named delay");
-  await sleep(DELAY);
+  const at = await when(() => b.status(runId)?.value === "done", later);
+  assertKept(at, due, "named delay");
+  await sleep(SETTLE);
   assert.equal(firedOf(b, runId), 1);
   await b.stop(runId);
 });
@@ -639,16 +749,17 @@ test("a delayed `raise` is re-armed and fires once", async () => {
       context: { fired: 0 },
       initial: "waiting",
       states: {
-        waiting: { entry: raise({ type: "go" }, { delay: DELAY }), on: { go: { target: "done", actions: "count" } } },
+        waiting: { entry: raise({ type: "go" }, { delay: LONG }), on: { go: { target: "done", actions: "count" } } },
         done: { on: { go: { actions: "count" } } },
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, "waiting", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "waiting");
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, remaining, "delayed raise");
-  await sleep(DELAY);
+  const at = await when(() => b.status(runId)?.value === "done", later);
+  assertKept(at, due, "delayed raise");
+  await sleep(SETTLE);
   assert.equal(firedOf(b, runId), 1);
   await b.stop(runId);
 });
@@ -676,7 +787,7 @@ test("a delayed `sendTo` a child Machine is re-armed and delivered once", async 
           initial: "waiting",
           states: {
             waiting: {
-              entry: sendTo("kid", { type: "poke" }, { delay: DELAY }),
+              entry: sendTo("kid", { type: "poke" }, { delay: LONG }),
               on: { poked: { target: "done", actions: "count" } },
             },
             done: { on: { poked: { actions: "count" } } },
@@ -685,22 +796,23 @@ test("a delayed `sendTo` a child Machine is re-armed and delivered once", async 
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, { running: "waiting" }, RESTART_AT);
-  const timers = ((await store.load(runId))!.snapshot as { timers: PendingTimer[] }).timers;
+  const { store, runId } = await runThenStop(def, { running: "waiting" });
+  const timers = await savedTimers(store, runId);
   assert.deepEqual(
     timers.map((t) => [t.source, t.target]),
     [[[], ["kid"]]],
   );
+  const due = timers[0]!.deadline;
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => JSON.stringify(b.status(runId)?.value) === JSON.stringify({ running: "done" }));
-  assertAbout(t, remaining, "delayed sendTo a child");
-  await sleep(DELAY);
+  const at = await when(() => JSON.stringify(b.status(runId)?.value) === JSON.stringify({ running: "done" }), later);
+  assertKept(at, due, "delayed sendTo a child");
+  await sleep(SETTLE);
   assert.equal(firedOf(b, runId), 1);
   await b.stop(runId);
 });
 
 test("a delayed `sendParent` from a child Machine is re-armed and delivered once", async () => {
-  const kid = setup({}).createMachine({ id: "kid", entry: sendParent({ type: "poked" }, { delay: DELAY }) });
+  const kid = setup({}).createMachine({ id: "kid", entry: sendParent({ type: "poked" }, { delay: LONG }) });
   const def = workflow(
     "send-parent",
     setup({
@@ -717,11 +829,12 @@ test("a delayed `sendParent` from a child Machine is re-armed and delivered once
       },
     }),
   );
-  const { store, runId } = await runThenStop(def, "running", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "running");
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, remaining, "delayed sendParent");
-  await sleep(DELAY);
+  const at = await when(() => b.status(runId)?.value === "done", later);
+  assertKept(at, due, "delayed sendParent");
+  await sleep(SETTLE);
   assert.equal(firedOf(b, runId), 1);
   await b.stop(runId);
 });
@@ -730,7 +843,7 @@ test("an `after` in a child Machine is re-armed with the remaining time", async 
   const kid = setup({}).createMachine({
     id: "kid",
     initial: "waiting",
-    states: { waiting: { after: { [DELAY]: "over" } }, over: { type: "final" } },
+    states: { waiting: { after: { [LONG]: "over" } }, over: { type: "final" } },
   });
   const def = workflow(
     "child",
@@ -740,10 +853,11 @@ test("an `after` in a child Machine is re-armed with the remaining time", async 
       states: { running: { invoke: { id: "kid", src: "kid", onDone: "done" } }, done: {} },
     }),
   );
-  const { store, runId } = await runThenStop(def, "running", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "running");
+  const due = await dueOf(store, runId);
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => b.status(runId)?.value === "done");
-  assertAbout(t, remaining, "child Machine");
+  const at = await when(() => b.status(runId)?.value === "done", later);
+  assertKept(at, due, "child Machine");
   await b.stop(runId);
 });
 
@@ -768,7 +882,7 @@ test("an `after` below a state that invokes an Agent is re-armed; the Turn is re
         on: { done: "#m.done" },
         initial: "running",
         states: {
-          running: { after: { [DELAY]: "review" } },
+          running: { after: { [LONG]: "review" } },
           review: { on: { request_review: "#m.done" } },
         },
       },
@@ -786,24 +900,27 @@ test("an `after` below a state that invokes an Agent is re-armed; the Turn is re
     },
   };
   const store = await mkStore();
-  const a = new RunHost({ store, now: clock });
+  const a = hostOn(store, clock);
   a.register(def);
   const { runId } = await a.start(def.name);
   // Persisted with the admission ledgered, so the restore re-attaches the Turn.
-  for (let i = 0; i < 200; i++) {
+  for (const t0 = performance.now(); performance.now() - t0 < FOUND; await sleep(2)) {
     const blob = (await store.load(runId))?.snapshot as { agents?: object } | undefined;
     if (blob?.agents && Object.keys(blob.agents).length) break;
-    await sleep(2);
   }
-  await sleep(RESTART_AT);
   await a.stop(runId);
+  const due = await dueOf(store, runId);
 
   const iid = clients[0]!.admits[0]!.instanceId;
 
   const b = await restoreOn(store, def, runId);
-  assert.deepEqual(b.agentSurface(iid)?.allowed, [], "restored in the mode the timer has not left: it holds Rest");
-  const t = await timeTo(() => JSON.stringify(b.status(runId)?.value) === JSON.stringify({ active: "review" }));
-  assertAbout(t, remaining, "below an Agent's state");
+  // The timer is a timeout of what was left, so before its deadline on `later`, less EARLY, it has
+  // not fired. The clock read and the read of the picks have no wait between them.
+  if (later() < due - EARLY) {
+    assert.deepEqual(b.agentSurface(iid)?.allowed, [], "restored in the mode the timer has not left: it holds Rest");
+  }
+  const at = await when(() => JSON.stringify(b.status(runId)?.value) === JSON.stringify({ active: "review" }), later);
+  assertKept(at, due, "below an Agent's state");
   assert.deepEqual(b.agentSurface(iid)?.allowed, ["done", "request_review"], "the re-armed timer moved the mode");
   const second = clients.at(-1)!;
   assert.equal(second.admits.length, 0, "the Turn was re-attached, not admitted again");
@@ -838,7 +955,7 @@ function pollingPool(items: Item[], claims: string[][]) {
         if (item) items.splice(items.indexOf(item), 1);
         return { item, open: 0 };
       }),
-      pollEvery: DELAY,
+      pollEvery: LONG,
     }),
     itemId: (i) => i.id,
     cap: 4,
@@ -850,20 +967,28 @@ test("Pool's `pollEvery` keeps polling after a restore, after the remaining time
   const items: Item[] = [{ id: "F-1" }];
   const claims: string[][] = [];
   const def = workflow("run", pollingPool(items, claims));
-  const { store, runId } = await runThenStop(def, "parked", RESTART_AT);
+  const { store, runId } = await runThenStop(def, "parked");
+  const due = await dueOf(store, runId);
   const before = claims.length;
 
   // The set changes while the Orchestrator is down; only the poll can see it.
   items.push({ id: "F-2" });
   const b = await restoreOn(store, def, runId);
-  const t = await timeTo(() => claims.length > before);
-  assertAbout(t, remaining, "Pool poll");
+  const at = await when(() => claims.length > before, later);
+  assertKept(at, due, "Pool poll");
   // …and it claimed the new item, beside the parked worker F-1.
-  await timeTo(() => (b.status(runId)?.context as { active: string[] }).active.length === 2);
+  await when(() => (b.status(runId)?.context as { active: string[] }).active.length === 2);
   assert.deepEqual((b.status(runId)?.context as { active: string[] }).active, ["F-1", "F-2"]);
-  // …and keeps polling: the next period is armed again.
-  const after = claims.length;
-  const next = await timeTo(() => claims.length > after);
-  assertAbout(next, DELAY, "the next poll");
+  // …and keeps polling: the next period is armed again, a full period after the poll. No test waits
+  // for LONG, so the saved deadline of the next poll is the measure: the timer was armed not before
+  // the poll and not after this read.
+  let next: number | undefined;
+  for (const t0 = performance.now(); performance.now() - t0 < FOUND && next === undefined; await sleep(5)) {
+    next = (await savedTimers(store, runId)).find((t) => t.deadline > due + LONG / 2)?.deadline;
+  }
+  assert.ok(
+    next !== undefined && next >= due - EARLY + LONG && next <= later() + LONG + EARLY,
+    `the next poll is due ${next === undefined ? "never" : Math.round(next - due)} ms after the first, and a period is ${LONG}`,
+  );
   await b.stop(runId);
 });
