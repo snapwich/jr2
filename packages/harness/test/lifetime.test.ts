@@ -525,7 +525,9 @@ test("SIGTERM's stop: drains, closes the port, exits 0", async () => {
 test("over the wire, a drain closes the 503's socket and severs a parked long-poll once it is over", async () => {
   // Hours of long-poll must not hold the pod past its grace, and a kept-alive socket must not carry
   // the re-sent admission back here: both are claims about sockets, which `app.request` never opens.
-  const harness = harnessOver(undefined, { longPollMs: 3_000 });
+  // The long-poll is much longer than the bound on stop() below, so a loaded host cannot make the
+  // parked read answer by itself, or make a stop that is correct look like one that waited.
+  const harness = harnessOver(undefined, { longPollMs: 60_000 });
   const exits: number[] = [];
   const served = serveHarness(harness, {
     port: 0,
@@ -576,7 +578,7 @@ test("over the wire, a drain closes the 503's socket and severs a parked long-po
   const at = Date.now();
   harness.runs[1]!.resolve();
   await stopped;
-  assert.ok(Date.now() - at < 1_000, "stop() did not wait out the long-poll");
+  assert.ok(Date.now() - at < 15_000, "stop() did not wait out the long-poll");
   assert.equal(await parked, "severed");
   assert.deepEqual(exits, [0]);
 });
@@ -596,7 +598,7 @@ test("a port another container took is ONE line naming the port and the cause, t
       say: (line) => lines.push(line),
       exit: (code) => exits.push(code),
     });
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 15_000;
     while (exits.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(exits, [1]);
     assert.deepEqual(lines, [

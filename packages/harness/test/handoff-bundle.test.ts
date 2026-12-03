@@ -176,9 +176,10 @@ function noReader(path: string): boolean {
   }
 }
 
-/** Wait up to 5 s until no process holds `path` open for reading: the step's group is gone. */
+/** Wait up to 15 s until no process holds `path` open for reading: the step's group is gone. A
+ * loaded host can be slow to remove a killed process. */
 async function readerGone(path: string): Promise<boolean> {
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 150; i++) {
     if (noReader(path)) return true;
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -620,12 +621,13 @@ test("the deadline counts the step's own time: a reader that holds the step paus
   const stream = bundleHandoff(
     children,
     { path: "/work/app/coder", head: COMMIT },
-    { entry, highWaterMark: 64 << 10, maxBytes: size, deadlineMs: 1_500 },
+    { entry, highWaterMark: 64 << 10, maxBytes: size, deadlineMs: 3_000 },
   );
-  // The reader takes the first chunk, then waits longer than the deadline: the step is paused.
+  // The reader takes the first chunk, then waits longer than the deadline: the step is paused. The
+  // deadline also holds the step's start, which a loaded host can make slow.
   const reader = stream.getReader();
   const first = await reader.read();
-  await new Promise((r) => setTimeout(r, 2_500));
+  await new Promise((r) => setTimeout(r, 3_500));
   const rest = new ReadableStream<Uint8Array>({
     start(c) {
       if (!first.done) c.enqueue(first.value);
@@ -672,6 +674,12 @@ const within = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
     new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what}: not within ${ms} ms`)), ms).unref()),
   ]);
 
+/** Wait up to 15 s until `ok` holds: a loaded host can be slow to start the step and fill its pipe. */
+async function eventually(ok: () => boolean): Promise<boolean> {
+  for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+  return ok();
+}
+
 test("a reader behind the step pauses it, and the stream still carries each byte", async (t) => {
   // Without the pause, the Harness queues the whole output of the step (up to the bound) in memory.
   const size = 3 << 20;
@@ -687,8 +695,7 @@ test("a reader behind the step pauses it, and the stream still carries each byte
   );
   const reader = stream.getReader();
   const first = await reader.read();
-  await new Promise((r) => setTimeout(r, 1_500));
-  assert.ok(spawned[0]!.pauses > 0, "the step was paused while the reader was behind");
+  assert.ok(await eventually(() => spawned[0]!.pauses > 0), "the step was paused while the reader was behind");
   const got = await collect(
     new ReadableStream<Uint8Array>({
       start(c) {
@@ -726,11 +733,10 @@ test("a reader that cancels kills the step, and a step that the reader holds pau
     const reader = stream.getReader();
     await reader.read();
     if (paused) {
-      await new Promise((r) => setTimeout(r, 1_000));
-      assert.ok(spawned[0]!.pauses > 0, "paused before the cancel");
+      assert.ok(await eventually(() => spawned[0]!.pauses > 0), "paused before the cancel");
     }
     await reader.cancel();
-    const exit = await within(spawned[0]!.proc.exited, 5_000, `the step's exit (paused: ${paused})`);
+    const exit = await within(spawned[0]!.proc.exited, 15_000, `the step's exit (paused: ${paused})`);
     assert.equal(exit.signal, "SIGKILL");
   }
 });

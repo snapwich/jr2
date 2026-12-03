@@ -63,7 +63,7 @@ test("a later bash call finds a server that an earlier call started, reads its e
     `p=$(cat ${pidFile}); tr '\\0' '\\n' < /proc/$p/environ | grep '^SERVER_MARK='; readlink /proc/$p/cwd; kill $p && echo killed`,
   );
   assert.equal(seen, `SERVER_MARK=here\n${dir}\nkilled\n`);
-  for (let i = 0; i < 50 && alive(pid); i++) await sleep(20);
+  for (let i = 0; i < 500 && alive(pid); i++) await sleep(20);
   assert.ok(!alive(pid), "the later call ended it");
 });
 
@@ -75,8 +75,16 @@ test("a spawner that ends is started again: an open call fails with a clear erro
   assert.equal(r.code, 0, r.stderr);
   const bg = Number(readFileSync(pidFile, "utf8").trim());
   const first = domain.spawner.pid!;
+  // The kill must come after the call's `started` frame: keep that promise of the call to wait for it.
+  let started: Promise<number> | undefined;
+  const spawn = domain.spawner.spawn.bind(domain.spawner);
+  domain.spawner.spawn = (...args) => {
+    const proc = spawn(...args);
+    started = proc.started;
+    return proc;
+  };
   const open = runIn(domain, ["sleep", "30"], { cwd: dir });
-  await sleep(100);
+  await started;
   process.kill(first, "SIGKILL");
   const failed = await open;
   assert.ok(failed.error instanceof SpawnerGoneError, String(failed.error));
@@ -146,7 +154,7 @@ for (const [name, reply] of [
     );
     // A new call starts a new spawner, which breaks again: still no throw out of the Harness.
     await assert.rejects(spawner.stat("/"), SpawnerGoneError);
-    for (let i = 0; i < 100 && starts() < 2; i++) await sleep(10);
+    for (let i = 0; i < 1000 && starts() < 2; i++) await sleep(10);
     assert.ok(starts() >= 2, `the spawner was started again (${starts()})`);
     spawner.close();
   });

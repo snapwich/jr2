@@ -102,7 +102,8 @@ test("between: every failure is silence — 404 (Turn over), 503, the Custodian'
   );
   const started = Date.now();
   assert.equal(await readStep(options, "i", undefined, 50), undefined);
-  assert.ok(Date.now() - started < 1_000);
+  // The default bound is 2 s: an end before it is the given bound's, also on a slow computer.
+  assert.ok(Date.now() - started < 1_900);
   assert.equal(told.differs(["x"]), false, "and nothing was recorded as read");
 });
 

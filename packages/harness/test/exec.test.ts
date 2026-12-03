@@ -194,7 +194,15 @@ test("its top process exits: the group ends with it, a grandchild included", asy
   const { read } = await settled(execs, "e5b");
   assert.deepEqual(read.output, { outcome: "exited", code: 0, tail: "" });
   const pid = Number(readFileSync(pidFile, "utf8"));
-  await sleep(50);
+  // The kernel removes a killed process when its new parent reaps it, which a loaded host can delay.
+  for (let i = 0; i < 600; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      break;
+    }
+    await sleep(50);
+  }
   assert.throws(() => process.kill(pid, 0), /ESRCH/, "the grandchild did not outlive the exec");
 });
 

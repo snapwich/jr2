@@ -60,7 +60,7 @@ test("a batch that fails is sent again with the same entries, later, and then it
   keeper.add("[text] done");
   await keeper.flush();
   // The failure scheduled the next try; wait for it.
-  for (let i = 0; i < 100 && keeper.pending > 0; i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 2000 && keeper.pending > 0; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(keeper.pending, 0);
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[0]!.entries, sent[1]!.entries, "the same entries, the same seqs");
@@ -117,7 +117,7 @@ test("written locally first: a restart sends what the Orchestrator did not take,
     const second = scripted([]);
     const rebuilt = new ConversationKeeper({ instanceId: "r/root/coder", dir, send: second.send, intervalMs: 5 });
     assert.equal(rebuilt.slot, "root/coder");
-    for (let i = 0; i < 100 && rebuilt.pending > 0; i++) await new Promise((r) => setTimeout(r, 5));
+    for (let i = 0; i < 2000 && rebuilt.pending > 0; i++) await new Promise((r) => setTimeout(r, 5));
     assert.deepEqual(
       second.sent.flatMap((s) => s.entries.map((e) => [e.seq, e.text])),
       [[1001, "half"]],
@@ -248,7 +248,7 @@ test("a Turn never waits on the sender: a send that never answers, and the Turn 
       { message: "go", cwd: "/w", slot: "root/coder", definition: { model: "fake/m", instructions: "be brief" } },
       new AbortController().signal,
     ).then(() => "settled"),
-    new Promise((r) => setTimeout(() => r("blocked"), 2_000)),
+    new Promise((r) => setTimeout(() => r("blocked"), 15_000).unref()),
   ]);
   assert.equal(settled, "settled");
   assert.ok(sends >= 1, "a send started, and never answered");
@@ -264,7 +264,7 @@ test("a closed keeper sends every batch that is left, and stops only after a few
   // About 2.5 MiB: five batches, more than the three tries a closed keeper had for all of them.
   for (let n = 0; n < 40; n++) keeper.add(`[text] ${"x".repeat(64 * 1024)}`);
   keeper.close();
-  for (let i = 0; i < 200 && keeper.pending > 0; i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 2000 && keeper.pending > 0; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(keeper.pending, 0);
   assert.ok(sent.length >= 5, `${sent.length} batches`);
   assert.ok(keeper.done);
@@ -274,7 +274,7 @@ test("a closed keeper sends every batch that is left, and stops only after a few
   stuck.slot = "root/coder";
   stuck.add("[text] lost");
   stuck.close();
-  for (let i = 0; i < 200 && !stuck.done; i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 2000 && !stuck.done; i++) await new Promise((r) => setTimeout(r, 5));
   assert.ok(stuck.done, "it stops");
   assert.equal(failing.sent.length, 3, "three failed tries after the close");
 });
@@ -311,7 +311,8 @@ test("a drain sends the last batches, also one in backoff, and its wait is bound
   keeper.kick();
   await keeper.flush();
   assert.equal(keeper.pending, 1, "in backoff");
-  await sendLastBatches([keeper], 2_000);
+  // A bound that a loaded host cannot pass before the send of 20 ms ends.
+  await sendLastBatches([keeper], 15_000);
   assert.equal(keeper.pending, 0, "sent before the drain returns");
   assert.equal(sent.length, 2);
 
@@ -320,7 +321,8 @@ test("a drain sends the last batches, also one in backoff, and its wait is bound
   never.add("[text] never");
   const started = Date.now();
   await sendLastBatches([never], 50);
-  assert.ok(Date.now() - started < 1_000, "the wait is bounded");
+  // The send never answers: an unbounded wait never returns. A loaded host can be slow to end it.
+  assert.ok(Date.now() - started < 10_000, "the wait is bounded");
 });
 
 test("after the Orchestrator cuts the conversation, the keeper sends nothing more", async () => {

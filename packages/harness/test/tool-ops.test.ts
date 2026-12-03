@@ -292,10 +292,8 @@ test("the wrapper leaves the command's shell as it was: no jr2 variables leak, s
 test("a timeout, an abort, an invalid timeout and a missing working directory read in pi's words", async () => {
   const t = toolsIn(cwd).bash!;
   assert.equal(await failure(t, bash("sleep 10", 0.3)), "Command timed out after 0.3 seconds");
-  assert.match(
-    await failure(t, bash("echo before; sleep 5", 0.3)),
-    /^before\n\n\nCommand timed out after 0.3 seconds$/,
-  );
+  // The bound lets a slow computer start the shell and echo before the timeout ends it.
+  assert.match(await failure(t, bash("echo before; sleep 10", 2)), /^before\n\n\nCommand timed out after 2 seconds$/);
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 200);
   assert.equal(await failure(t, bash("sleep 10"), controller.signal), "Command aborted");
@@ -309,8 +307,9 @@ test("a timeout, an abort, an invalid timeout and a missing working directory re
 
 test("a background process that keeps the pipes open does not hold the call", async () => {
   const started = Date.now();
-  assert.equal(await text(toolsIn(cwd).bash!, bash("(sleep 5 &) ; echo done")), "done\n");
-  assert.ok(Date.now() - started < 3000, "the call returned before the background process ended");
+  assert.equal(await text(toolsIn(cwd).bash!, bash("(sleep 15 &) ; echo done")), "done\n");
+  // A call that the background process held would take 15 s or more.
+  assert.ok(Date.now() - started < 10_000, "the call returned before the background process ended");
 });
 
 // ADR-0076: pi passes this process's env to the shell; jr2's shell has the domain's env alone. It
@@ -371,7 +370,7 @@ test("a command cannot replace the whole output's file, which the Harness opens 
   const command = [
     `before=$(ls ${output} | grep '^pi-bash-')`,
     `head -c 60000 /dev/zero | tr '\\0' 'a'; echo`,
-    `for i in $(seq 1 50); do f=$(ls ${output} | grep '^pi-bash-' | grep -vxF "$before" | head -1); [ -n "$f" ] && break; sleep 0.1; done`,
+    `for i in $(seq 1 200); do f=$(ls ${output} | grep '^pi-bash-' | grep -vxF "$before" | head -1); [ -n "$f" ] && break; sleep 0.1; done`,
     `f="${output}/$f"`,
     `rm -f "$f" 2>/dev/null && echo removed`,
     `ln -sf ${join(conversationsDir, "record.json")} "$f" 2>/dev/null && echo linked`,

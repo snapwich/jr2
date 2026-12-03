@@ -2707,7 +2707,9 @@ test("a stopping Harness cuts at once a Turn that waits only on its pick's answe
 
   const started = performance.now();
   await before.drain();
-  assert.ok(performance.now() - started < 2_000, "cut at once: no grace period for a pick's answer");
+  // The poll never answers, so a drain that waits for the answer never ends. A generous bound
+  // separates the two and lets a loaded host be slow.
+  assert.ok(performance.now() - started < 10_000, "cut at once: no grace period for a pick's answer");
   const settlement = await settled(iid, admission, DECISIONER, before.app);
   assert.deepEqual(
     { outcome: settlement.outcome, type: settlement.error?.type },
@@ -2796,10 +2798,12 @@ test("a stopping Harness keeps the graceful wait for a Turn that is running a to
   // cut.
   {
     const iid = "conf/drain-tool-and-pick";
+    // The tool marks its end, so the test reads that the drain waited for it, not a time.
+    const ended = join(await mkdtemp(join(tmpdir(), "conf-drain-tool-")), "ended");
     provider.reset([
       {
         toolCalls: [
-          { id: "b2", name: "bash", args: JSON.stringify({ command: "sleep 0.6" }) },
+          { id: "b2", name: "bash", args: JSON.stringify({ command: `sleep 0.6 && touch ${ended}` }) },
           { id: "p1", name: "mcp__jr2__run_audit", args: '{"verdict":"go"}' },
         ],
       },
@@ -2810,9 +2814,9 @@ test("a stopping Harness keeps the graceful wait for a Turn that is running a to
     const server = serverOver(await mkdtemp(join(tmpdir(), "jr2-conversations-")));
     const admission = await admit(iid, "Sleep and audit.", undefined, AGENT, server.app);
     await until(() => provider.calls.length === 1, "the two calls to be made");
-    const started = performance.now();
     await server.drain();
-    assert.ok(performance.now() - started >= 300, "the drain waited for the running tool");
+    const { existsSync } = await import("node:fs");
+    assert.equal(existsSync(ended), true, "the drain waited for the running tool");
     // The cut comes as the pick starts to poll: its first poll may not leave.
     assert.deepEqual(
       sandbox.delivered.map((e) => e.type),

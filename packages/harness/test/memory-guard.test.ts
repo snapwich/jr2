@@ -100,13 +100,17 @@ test("the guard polls from the Harness's start, with or without a bash call — 
     { killAgentProcesses: () => 0, clearShm: () => {}, log: () => {} },
   );
   assert.equal(guard.start(), true);
-  await new Promise((r) => setTimeout(r, 80));
+  // A slow computer runs the interval late: wait for the reads, with a generous bound.
+  const until = async (done: () => boolean, what: string) => {
+    for (const end = Date.now() + 10_000; !done(); await new Promise((r) => setTimeout(r, 5))) {
+      if (Date.now() > end) assert.fail(what);
+    }
+  };
+  await until(() => reads >= 2, "the guard polls two times with no call");
   const polled = reads;
-  assert.ok(polled >= 2, `polled ${polled} times in 80ms with no call`);
   const watch = guard.watch();
   watch.end();
-  await new Promise((r) => setTimeout(r, 50));
-  assert.ok(reads > polled, "the last call ended, the poll goes on");
+  await until(() => reads > polled, "the last call ended, the poll goes on");
   guard.stop();
   const stopped = reads;
   await new Promise((r) => setTimeout(r, 50));

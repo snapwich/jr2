@@ -396,11 +396,12 @@ test("the Submission's signal ends a read in flight at once (ADR-0024 hot path)"
   const controller = new AbortController();
   const started = Date.now();
   setTimeout(() => controller.abort(new Error("swept")), 20);
+  // The first backoff is at least 30 s: an end before 20 s is the signal's, also on a slow computer.
   await assert.rejects(
-    () => readMenu({ ...opts(fetch), retryInitialMs: 10_000, retryMaxMs: 10_000 }, "run-1/reviewer", controller.signal),
+    () => readMenu({ ...opts(fetch), retryInitialMs: 60_000, retryMaxMs: 60_000 }, "run-1/reviewer", controller.signal),
     /swept/,
   );
-  assert.ok(Date.now() - started < 2000);
+  assert.ok(Date.now() - started < 20_000);
 });
 
 test("over a real socket: the Menu reads and delivers through whatever answers at the Custodian's address", async () => {

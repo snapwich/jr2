@@ -844,7 +844,7 @@ test("no hook and no smudge filter runs; a background hook holds no lock", async
   mkdirSync(hooks, { recursive: true });
   const seen = join(w.dir, "ran");
   for (const hook of ["post-checkout", "reference-transaction", "post-index-change"]) {
-    writeFileSync(join(hooks, hook), `#!/bin/sh\necho ${hook} >> ${seen}\n(sleep 6) &\nexit 0\n`);
+    writeFileSync(join(hooks, hook), `#!/bin/sh\necho ${hook} >> ${seen}\n(sleep 60) &\nexit 0\n`);
     chmodSync(join(hooks, hook), 0o755);
   }
   run(w.clone, "config", "filter.evil.smudge", `sh -c 'echo smudge >> ${seen}; cat'`);
@@ -856,7 +856,9 @@ test("no hook and no smudge filter runs; a background hook holds no lock", async
   const at = Date.now();
   ready(await w.go({ path: w.path("h1"), branch: "h1" }));
   ready(await w.go({ path: w.path("h2"), branch: "h2" }));
-  assert.ok(Date.now() - at < 4000, "a hook held nothing");
+  // A hook that held a lock or a pipe would hold each cut for its 60 s. Two cuts on a loaded host
+  // take some seconds, so the bound is generous.
+  assert.ok(Date.now() - at < 30_000, "a hook held nothing");
   assert.ok(!existsSync(seen), `ran: ${existsSync(seen) ? readFileSync(seen, "utf8") : ""}`);
 });
 
@@ -1031,7 +1033,9 @@ test("N cuts on a dead remote ask once in the window, and a remote that came bac
   await Promise.all(Array.from({ length: 6 }, (_, i) => w.go({ path: w.path(`k${i}`), branch: `k${i}` })));
   const took = Date.now() - at;
   assert.equal(remote.asks(), 2, "one fetch and one more, under the lock, for all six");
-  assert.ok(took < 5000, `${took} ms`);
+  // Each ask waits 1 s: six asks in a row would take 6 s. Six cuts on a loaded host take some
+  // seconds of their own, so the bound is generous; the count of asks above is the claim.
+  assert.ok(took < 15_000, `${took} ms`);
   const short = { ...w.paths, staleWindowMs: 0 };
   remote.up();
   const a = ready(await cut({ id: "after", path: w.path("after"), branch: "after", base: "main" }, short));

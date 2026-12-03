@@ -146,7 +146,10 @@ test("no sweep within the wait: the Submission settles aborted, and says that no
   const { conversation, runs, admit } = scripted(20);
   const { submissionId } = admit("one");
   runs[0]!.resolve(TURN_OVER);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  // A slow computer runs the wait's timer late: wait for the Settlement, with a generous bound.
+  for (const end = Date.now() + 10_000; conversation.historyView().settlements.length === 0 && Date.now() < end; ) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
   assert.deepEqual(conversation.historyView().settlements, [
     { submissionId, outcome: "aborted", error: { type: SUBMISSION_ABORTED, message: NO_SWEEP_MESSAGE } },
   ]);

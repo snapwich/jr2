@@ -291,7 +291,7 @@ test("a link retargeted onto the denied path gives a restarted spawner nothing (
   // The domain retargets what the link names, then ends its spawner. The call itself ends with it.
   await sh(`rmdir ${t}/w/target && ln -s ${t}/run/jr2 ${t}/w/target && kill -9 $PPID`).catch(() => undefined);
   let after: Awaited<ReturnType<typeof sh>> | undefined;
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 150; i++) {
     await new Promise((r) => setTimeout(r, 100));
     try {
       after = await sh(read);

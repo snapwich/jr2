@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -668,6 +668,28 @@ test("an outstanding pick whose poll the Turn's abort cuts reads that it reached
   assert.equal(await heldRead!.menu[0]!.pick({}, ending.signal), unreadAnswerResult("mcp__jr2__run_tests"));
 });
 
+/** Whether a connect to the loopback's `port` is refused: nothing listens there now. */
+function refuses(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = connect({ host: "127.0.0.1", port });
+    s.setTimeout(2000, () => (s.destroy(), resolve(false)));
+    s.on("connect", () => (s.destroy(), resolve(false)));
+    s.on("error", (err: NodeJS.ErrnoException) => resolve(err.code === "ECONNREFUSED"));
+  });
+}
+
+/**
+ * A port of the loopback where nothing listens, and where nothing starts to listen while the test
+ * runs: above the range from which the kernel gives a port to a bind of port 0
+ * (`ip_local_port_range`), and a connect to it was refused. A port that a server got from the kernel
+ * and then closed is not such a port: the kernel can give it to the next program that asks.
+ */
+async function refusedPort(): Promise<number> {
+  const top = Number(readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/)[1]);
+  for (let port = 65_535; port > top; port--) if (await refuses(port)) return port;
+  throw new Error(`no port above ${top} of the loopback refuses a connect`);
+}
+
 test("over a real socket: a refused connection never reached the Orchestrator; a socket closed after the request is not known; a 200 whose body the abort cuts reached the workflow (ADR-0002)", async () => {
   const { createServer } = await import("node:http");
   const { once } = await import("node:events");
@@ -713,6 +735,9 @@ test("over a real socket: a refused connection never reached the Orchestrator; a
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
-  // Nothing listens on the port now: the connection is refused, so no byte of the request left.
-  await assert.rejects(pickTo(live), /^Error: the pick never reached the Orchestrator \(connect ECONNREFUSED /);
+  // Nothing listens on the port: the connection is refused, so no byte of the request left.
+  await assert.rejects(
+    pickTo(`http://127.0.0.1:${await refusedPort()}`),
+    /^Error: the pick never reached the Orchestrator \(connect ECONNREFUSED /,
+  );
 });

@@ -176,12 +176,12 @@ test("a client that goes away hangs up the shell", async () => {
       stdout,
       stderr: new PassThrough(),
     });
-    for (let i = 0; i < 200 && !/\d+\n/.test(out); i++) await sleep(10);
+    for (let i = 0; i < 1000 && !/\d+\n/.test(out); i++) await sleep(10);
     const pid = Number(out.trim());
     assert.ok(pid > 1, out);
     client.close();
     let alive = true;
-    for (let i = 0; i < 200 && alive; i++) {
+    for (let i = 0; i < 1000 && alive; i++) {
       try {
         process.kill(pid, 0);
         await sleep(10);

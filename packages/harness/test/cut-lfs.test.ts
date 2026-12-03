@@ -324,9 +324,12 @@ test(
     const w = await world(t);
     await w.attach();
     w.c.hang();
-    // Half a second for the ask: the rest of the timeout is the cut's margin.
+    // Three seconds for the ask: the rest of the timeout is the cut's margin. The ask's budget is what
+    // is left after the cut's git steps before it, and a loaded host can make those take some seconds.
     const started = Date.now();
-    const reason = refusal(await w.go({ path: w.path("feat"), branch: "feature", timeoutMs: CUT_LFS_MARGIN_MS + 500 }));
+    const reason = refusal(
+      await w.go({ path: w.path("feat"), branch: "feature", timeoutMs: CUT_LFS_MARGIN_MS + 3_000 }),
+    );
     assert.ok(Date.now() - started < 20_000, "the ask ended with its budget");
     assert.match(reason, /more\.bin/);
     assert.match(reason, /within the budget of/);

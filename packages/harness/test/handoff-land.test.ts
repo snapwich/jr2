@@ -282,10 +282,12 @@ test(
     const part = `${w.folder}.part`;
     // The Orchestrator's node is gone: the body neither comes nor breaks.
     const b = held(t, body({ bundle: 10 }, '{"data":10}\nabcde'));
-    const landing = w.land(b.stream, { timeMs: 1000 });
+    // The time also holds the start of the land process, which a loaded host can make slow: the part
+    // must be written inside it.
+    const landing = w.land(b.stream, { timeMs: 3000 });
     await until(() => existsSync(join(part, "bundle")), "the part is written");
     const answer = await landing;
-    assert.ok("fault" in answer && /the land passed its time of 1 s/.test(answer.fault), JSON.stringify(answer));
+    assert.ok("fault" in answer && /the land passed its time of 3 s/.test(answer.fault), JSON.stringify(answer));
     assert.deepEqual(w.left(), []);
   },
 );
@@ -468,7 +470,7 @@ test("a land for an id whose exec started in this Harness lands nothing and answ
   const whole = () => streamOf(body({ bundle: 3 }, Buffer.from("one"), { end: true }));
   // The cut of the id ran and settled; the Orchestrator restarted and carries its files again.
   execs.start(ID, { argv: ["true"], cwd: w.work, timeoutMs: 10_000, tail: 100 });
-  for (let i = 0; i < 100 && (await execs.read(ID))?.state !== "settled"; i++) {
+  for (let i = 0; i < 300 && (await execs.read(ID))?.state !== "settled"; i++) {
     await new Promise((r) => setTimeout(r, 50));
   }
   assert.deepEqual(await land(ID, whole()), { started: true });
@@ -501,7 +503,9 @@ test(
     }
     const answer = await landing;
     assert.ok("fault" in answer && /its exec settled/.test(answer.fault), JSON.stringify(answer));
-    await new Promise((r) => setTimeout(r, 1200));
+    // The kill's removal comes after the land ends, and a loaded host can make its slow `rm` later
+    // still. A land that renamed its part into place after the removal looked leaves a folder for ever.
+    await until(() => w.left().length === 0, "no landed folder is kept");
     assert.deepEqual(w.left(), [], "no landed folder is kept");
   },
 );

@@ -15,7 +15,14 @@ import type { AddressInfo } from "node:net";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { MODEL_KEYS } from "@jr2/orchestrator/internal";
 import { preflightLine, type PreflightVerdict } from "../src/preflight-line.ts";
-import { FORCED_TOOL, modelsFor, checkModel, PROVIDER_RETRIES, resolveModel } from "../src/provider.ts";
+import {
+  CHECK_MAX_RETRY_DELAY_MS,
+  FORCED_TOOL,
+  modelsFor,
+  checkModel,
+  PROVIDER_RETRIES,
+  resolveModel,
+} from "../src/provider.ts";
 import { startAnthropicGateway, type GatewayAnswer } from "./support/anthropic-gateway.ts";
 import { startFakeProvider } from "./support/rig.ts";
 
@@ -226,7 +233,11 @@ test("checkModel: busy is a named limit after the Turn's retries, and a 503 alon
   });
   assert.equal(later.verdict.kind, "busy");
   assert.match(reason(later.verdict), /429/);
-  assert.ok(Date.now() - started < 5000, "no wait of 600 s: pi gives up past CHECK_MAX_RETRY_DELAY_MS");
+  // A wait of CHECK_MAX_RETRY_DELAY_MS or more is a retry that waited; less is a slow computer.
+  assert.ok(
+    Date.now() - started < CHECK_MAX_RETRY_DELAY_MS,
+    "no wait of 600 s: pi gives up past CHECK_MAX_RETRY_DELAY_MS",
+  );
   const unavailable = await checkAt({
     status: 503,
     headers: { "retry-after": "0" },
@@ -238,7 +249,8 @@ test("checkModel: busy is a named limit after the Turn's retries, and a 503 alon
 test("checkModel: each call has its own bound — a first call that never answers says so; a forced call that runs out keeps the first verdict", async () => {
   const silent = await checkAt("hang", { firstEventMs: 300 });
   assert.deepEqual(silent.verdict, { kind: "fault", reason: "no answer in 0.3 s" });
-  const late = await checkAt(["text", "hang"], { firstEventMs: 300, mayForce: true });
+  // The bound is also the bound of the first call, whose text must arrive in it on a slow computer.
+  const late = await checkAt(["text", "hang"], { firstEventMs: 1500, mayForce: true });
   assert.equal(late.verdict.kind, "warn");
   assert.match(reason(late.verdict), /no tool call when the tool was forced either/);
 });
@@ -290,7 +302,7 @@ test("checkModel: the custom provider is called as a Turn calls it — no forced
 
 test("checkModel: a slow first answer passes — the bounds are the first event and the gap, not the total", async () => {
   // An endpoint that waits before its first byte, as an Ollama load does, then streams.
-  const slow = await checkAt({ delayMs: 400, then: "tool" }, { firstEventMs: 2000 });
+  const slow = await checkAt({ delayMs: 400, then: "tool" }, { firstEventMs: 10_000 });
   assert.deepEqual(slow.verdict, { kind: "ok" });
   const slower = await checkAt({ delayMs: 400, then: "tool" }, { firstEventMs: 100 });
   assert.deepEqual(slower.verdict, { kind: "fault", reason: "no answer in 0.1 s" });
@@ -398,9 +410,10 @@ test("checkModel: a 429 on a try and then no answer is busy — the fetch sees e
     headers: { "retry-after": "0" },
     body: { type: "error", error: { type: "rate_limit_error", message: "rate limited" } },
   };
-  const { verdict, seen } = await checkAt([limited, "hang"], { firstEventMs: 500 });
+  // The bound holds the 429 and the retry: on a slow computer the 429 must arrive in it.
+  const { verdict, seen } = await checkAt([limited, "hang"], { firstEventMs: 1500 });
   assert.equal(verdict.kind, "busy", JSON.stringify(verdict));
-  assert.match(reason(verdict), /HTTP 429, then no answer in 0\.5 s/);
+  assert.match(reason(verdict), /HTTP 429, then no answer in 1\.5 s/);
   assert.equal(seen.length, 2, "the 429, then the retry that never answered");
 });
 
