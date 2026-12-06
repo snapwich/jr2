@@ -107,8 +107,8 @@ test("every row names its decisions, and each one is an ADR that exists", async 
 const SANDBOX = "ws-1";
 
 /** A concrete address for a row: each `:param{regex}` becomes a value it admits, and each plain
- * `:param` the token's own Sandbox name. So a per-Sandbox scope check (`mayAskForSandbox`) lets the
- * token through, and a 403 can come only from the band. */
+ * `:param` the token's own Sandbox name. So a per-Sandbox scope check lets the token through, and a
+ * 403 can come only from the band. */
 function addressOf(row: HttpRoute): string {
   return row.path.replace(/:(\w+)(\{[^}]*\})?/g, (_, _name: string, pattern?: string) =>
     pattern ? "main.ts" : SANDBOX,

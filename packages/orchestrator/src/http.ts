@@ -7,8 +7,7 @@
 // its pod, which holds the Sandbox token. What is left here are two thin adapters over the same
 // registration table: the Gate resource of ADR-0011, for a human, a webhook or CI
 // (`GET /runs/:id`, `POST /runs/:id/gates/:gate/events`), and the Agent's surface, for the Agent's
-// Harness through its Custodian and nothing else (`/agents/:iid/*`). `/sandboxes/:name/fetch` also
-// serves the Harness's pod, but it is not an adapter over the registration table.
+// Harness through its Custodian and nothing else (`/agents/:iid/*`).
 //
 // Every route, with its band, is a row of `HTTP_ROUTES` below. That table is data: the HTTP API
 // Reference is generated from it (ADR-0072), and http-routes.test.ts holds it to the routes
@@ -69,7 +68,6 @@ import {
 import type { RepoStatus } from "./repos.ts";
 import { parseRunListQuery } from "./run-list.ts";
 import { CONVERSATION_SWEPT, type ConversationEntry, type ConversationStore } from "./conversations.ts";
-import { parseLfsAsk, UnmountedRepoError, type FetchAnswer, type LfsAnswer, type LfsAsk } from "./repo-fetch.ts";
 import {
   callerHasScope,
   callerMay,
@@ -77,7 +75,6 @@ import {
   callerMayAny,
   instanceCaller,
   isInstancePrincipal,
-  mayAskForSandbox,
   mayDeliverToAgent,
   ON_BEHALF_OF_HEADER,
   ON_BEHALF_OF_MAX,
@@ -594,18 +591,6 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     stream: false,
     adrs: ["0023", "0076"],
   },
-  {
-    method: "POST",
-    path: "/sandboxes/:name/fetch",
-    band: "authenticated",
-    summary:
-      "Ask the node cache to fetch one Repo that this Sandbox mounts. With `lfs`, ask it for 1 to 256 Git LFS objects of that Repo, by oid and size, and do no git fetch. The LFS server is the one that `.lfsconfig` names at the Binding's base, which the Orchestrator knows. When the Orchestrator holds too many asks, a fetch gets `stale` at once, and an LFS ask waits for its turn inside its time limit. A fetch token asks only for its own Sandbox.",
-    body: "{ identity, lfs?: { objects } }",
-    response:
-      "FetchAnswer. With lfs: { lfs: { answered, error? } } when the node cache did the ask (error: git-lfs's words when an object is still missing), or { lfs: { error } } when the time limit ran out or the Sandbox has 256 LFS asks open. 400 when the lfs part is not valid.",
-    stream: false,
-    adrs: ["0053"],
-  },
 ];
 
 /** A `POST /runs/:id/events` body: the down-channel event. CANCEL is all that is left of it
@@ -1025,14 +1010,6 @@ export type CreateAppOptions = {
    * straight over a host: both answer no Repos.
    */
   repos?: () => Promise<RepoStatus[]>;
-  /**
-   * The ask a pod makes when something inside it fetches (ADR-0053), off the port the caller
-   * built: mark the Sandbox CR for one Repo key, wait for the landing on its status, answer. With
-   * `lfs`, the LFS ask: its own mark, the same wait, the `{ lfs }` answer.
-   * Absent for an instance without a data plane and for the in-process tests: no Sandbox, so no
-   * ask, and the route says so rather than waiting on a cluster that is not there.
-   */
-  fetchRepo?: (sandbox: string, identity: string, lfs?: LfsAsk) => Promise<FetchAnswer | LfsAnswer>;
   /** How long one poll of an outstanding pick waits for its answer before it answers `outstanding`
    * (ADR-0013, ADR-0024). Default 25 s: every request stays far below undici's 300 s and the
    * Custodian's idle limit. Tests shorten it. */
@@ -2327,46 +2304,6 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return receipt
       ? c.json(receipt)
       : c.json({ error: `no delivery "${deliveryId}" for instance "${instanceId}"` }, 404);
-  });
-
-  // The pod's one route out (ADR-0053). A `git fetch` inside a Sandbox runs a program on the
-  // runtime volume, which asks the Custodian on localhost, which forwards to this. What lands here
-  // is one identity; what goes back is the landing, or the cache as it stands with git's own words
-  // — freshness degrades, absence does not, so this answers 200 either way and the program prints
-  // the warning. The caller waits on the ask the way an attach waits on Ready: same status, same
-  // per-key entry, one wait.
-  //
-  // Scoped by the token to ITS OWN pod, and then by the CR to the Repos that pod mounts. Neither
-  // is decoration: without the first, one feature's Sandbox could spend the cluster's credential
-  // on another's; without the second, on any Repo in the namespace.
-  app.post("/sandboxes/:name/fetch", authenticated, async (c) => {
-    const name = c.req.param("name");
-    if (!mayAskForSandbox(principalOf(c), name)) {
-      return c.json({ error: `this token cannot ask for Sandbox "${name}"` }, 403);
-    }
-    if (!opts.fetchRepo) {
-      return c.json({ error: "this instance runs no Workspace, so it holds no Repo cache to ask" }, 404);
-    }
-    const body = await readJson(c.req.text());
-    const identity = body.identity;
-    if (typeof identity !== "string" || identity === "") {
-      return c.json({ error: "a fetch names the Repo's identity: { identity }" }, 400);
-    }
-    // An LFS ask (ADR-0053): the objects a smudge, a cut or an attach needs. Checked here, so a
-    // bad part is refused before anything is marked.
-    let lfs: LfsAsk | undefined;
-    if (body.lfs !== undefined) {
-      const parsed = parseLfsAsk(body.lfs);
-      if (typeof parsed === "string") return c.json({ error: parsed }, 400);
-      lfs = parsed;
-    }
-    try {
-      return c.json(await (lfs ? opts.fetchRepo(name, identity, lfs) : opts.fetchRepo(name, identity)));
-    } catch (err) {
-      // The scope refusal, and the only one: a Repo this Sandbox does not mount.
-      if (err instanceof UnmountedRepoError) return c.json({ error: errMessage(err) }, 404);
-      throw err;
-    }
   });
 
   return app;

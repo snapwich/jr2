@@ -75,20 +75,22 @@ export * from "./custodian-resolver.ts";
 export * from "./pki.ts";
 export * from "./placeholders.ts";
 export * from "./harness-env.ts";
-export * from "./sandbox-kube.ts";
+export * from "./workspace-kube.ts";
+export * from "./workspace-object.ts";
+export * from "./command-object.ts";
+export * from "./command-kube.ts";
+export * from "./workspace-watch.ts";
 export * from "./sandbox-fence.ts";
 export * from "./fence-slots.ts";
 export {
   effectorManifestKey,
   LABEL_EFFECTOR_POD,
   readSandboxEffectorManifest,
-  sandboxEffectorKeySecret,
   sandboxEffectorObjectsOf,
   type ProjectedSecret,
   type SandboxEffectorManifest,
 } from "./sandbox-effector.ts";
 export * from "./repos.ts";
-export * from "./repo-fetch.ts";
 // Type-only: what a workflow event delivery looks like (the registration TABLE stays internal
 // even here — ADR-0011).
 export type {

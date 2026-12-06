@@ -9,7 +9,8 @@ import { getEventListeners } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { REPOS, SANDBOXES, SECRETS, KubeError, inClusterBaseUrl, kubeClient } from "../src/kube-client.ts";
-import { watchSandboxes, type SandboxObject } from "../src/sandbox-watch.ts";
+import { watchWorkspaces } from "../src/workspace-watch.ts";
+import type { WorkspaceView } from "../src/workspace-object.ts";
 import { fakeKube } from "./_fake-kube.ts";
 import { waitFor } from "./_fixtures.ts";
 
@@ -18,6 +19,14 @@ const BASE = "https://kube.test";
 
 const clientOf = (api: ReturnType<typeof fakeKube>, extra: { maxWrites?: number } = {}) =>
   kubeClient({ baseUrl: BASE, fetch: api.fetch, token: async () => api.token, ...extra });
+
+/** A Workspace object of this Instance, as the watch lists it. */
+const workspace = (name: string, phase = "Pending") => ({
+  apiVersion: "jr2.dev/v1alpha1",
+  kind: "Workspace",
+  metadata: { name, namespace: NS, labels: { "jr2.dev/run": "r" } },
+  status: { phase },
+});
 
 const sandbox = (name: string, labels: Record<string, string> = { "jr2.dev/run": "r" }) => ({
   apiVersion: "agents.x-k8s.io/v1beta1",
@@ -146,22 +155,22 @@ test("writes are capped: 40 at once never put more than the cap in flight", asyn
 // --- the watch ------------------------------------------------------------------------------
 
 /** Everything a subscriber heard, per name: the object's rv, or "gone". */
-function recorder(watch: ReturnType<typeof watchSandboxes>, name: string) {
+function recorder(watch: ReturnType<typeof watchWorkspaces>, name: string) {
   const heard: string[] = [];
-  watch.subscribe(name, (o?: SandboxObject) => heard.push(o ? `rv${o.metadata?.resourceVersion}` : "gone"));
+  watch.subscribe(name, (o?: WorkspaceView) => heard.push(o ? `present ${o.phase}` : "gone"));
   return heard;
 }
 
 test("the first list is the reconcile: every waiting subscriber hears it, present or not", async (t) => {
   const api = fakeKube();
-  api.seed("sandboxes", sandbox("here"));
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
+  api.seed("workspaces", workspace("here"));
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   const here = recorder(watch, "here");
   const gone = recorder(watch, "gone-before-restart");
   await watch.synced();
   await waitFor(() => here.length === 1 && gone.length === 1);
-  assert.match(here[0]!, /^rv\d+$/);
+  assert.equal(here[0], "present Pending");
   assert.deepEqual(gone, ["gone"], "absent from the list is an answer: gone");
   // A subscriber after the sync hears what the cache holds, at once.
   const late: string[] = [];
@@ -172,15 +181,15 @@ test("the first list is the reconcile: every waiting subscriber hears it, presen
 
 test("events reach the subscriber, judged: MODIFIED, then DELETED as gone", async (t) => {
   const api = fakeKube();
-  api.seed("sandboxes", sandbox("a"));
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
+  api.seed("workspaces", workspace("a"));
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
   const heard: Array<string | undefined> = [];
-  watch.subscribe("a", (o) => heard.push(o?.status?.phase ?? (o ? "none" : "gone")));
-  await waitFor(() => api.openWatches === 3);
-  api.lose("a", "PodDeleted", "pod a was deleted");
-  api.remove("sandboxes", "a");
+  watch.subscribe("a", (o) => heard.push(o?.phase ?? (o ? "none" : "gone")));
+  await waitFor(() => api.openWatches === 1);
+  api.setStatus("workspaces", "a", { phase: "Lost", lost: { reason: "PodDeleted", message: "pod a was deleted" } });
+  api.remove("workspaces", "a");
   await waitFor(() => heard.length === 3);
   assert.deepEqual(heard, ["Pending", "Lost", "gone"]);
   assert.equal(watch.get("a"), undefined);
@@ -188,57 +197,57 @@ test("events reach the subscriber, judged: MODIFIED, then DELETED as gone", asyn
 
 test("a closed watch resumes from the LAST BOOKMARK's resourceVersion, not the list's", async (t) => {
   const api = fakeKube();
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 3);
-  const sandboxWatches = () => api.watchCalls().filter((c) => c.target === "sandboxes");
-  const first = sandboxWatches()[0]!;
+  await waitFor(() => api.openWatches === 1);
+  const kindWatches = () => api.watchCalls().filter((c) => c.target === "workspaces");
+  const first = kindWatches()[0]!;
   assert.equal(first.query.allowWatchBookmarks, "true");
   assert.equal(first.query.timeoutSeconds, "240");
-  assert.equal(first.query.labelSelector, "jr2.dev/run", "this Instance's Sandboxes only");
+  assert.equal(first.query.labelSelector, "jr2.dev/run", "this Instance's Workspace objects only");
 
-  const marked = api.bookmark("sandboxes");
+  const marked = api.bookmark("workspaces");
   await new Promise((r) => setTimeout(r, 5));
   api.closeWatches(); // the server's timeoutSeconds
-  await waitFor(() => sandboxWatches().length === 2);
-  assert.equal(sandboxWatches()[1]!.query.resourceVersion, marked, "resumed from the bookmark");
-  assert.equal(api.listCalls("sandboxes").length, 1, "a resume is not a re-list");
+  await waitFor(() => kindWatches().length === 2);
+  assert.equal(kindWatches()[1]!.query.resourceVersion, marked, "resumed from the bookmark");
+  assert.equal(api.listCalls("workspaces").length, 1, "a resume is not a re-list");
 });
 
 test("fetch's body timeout (UND_ERR_BODY_TIMEOUT) is a resume, not a failure", async (t) => {
   const api = fakeKube();
   const lines: string[] = [];
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, log: (l) => lines.push(l), backoffMs: 60_000 });
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, log: (l) => lines.push(l), backoffMs: 60_000 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 3);
-  const sandboxWatches = () => api.watchCalls().filter((c) => c.target === "sandboxes");
-  const rv = sandboxWatches()[0]!.query.resourceVersion;
+  await waitFor(() => api.openWatches === 1);
+  const kindWatches = () => api.watchCalls().filter((c) => c.target === "workspaces");
+  const rv = kindWatches()[0]!.query.resourceVersion;
   api.stallWatches();
   // backoffMs is a minute: resuming at once proves it was not treated as a failure.
-  await waitFor(() => sandboxWatches().length === 2);
-  assert.equal(sandboxWatches()[1]!.query.resourceVersion, rv);
-  assert.equal(api.listCalls("sandboxes").length, 1);
+  await waitFor(() => kindWatches().length === 2);
+  assert.equal(kindWatches()[1]!.query.resourceVersion, rv);
+  assert.equal(api.listCalls("workspaces").length, 1);
   assert.deepEqual(lines, [], "nothing to report");
 });
 
 test("an ERROR event with code 410 inside an HTTP 200 → re-list, and the cache is the new list", async (t) => {
   const api = fakeKube();
-  api.seed("sandboxes", sandbox("a"));
-  api.seed("sandboxes", sandbox("b"));
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
+  api.seed("workspaces", workspace("a"));
+  api.seed("workspaces", workspace("b"));
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 3);
+  await waitFor(() => api.openWatches === 1);
   const b = recorder(watch, "b");
   await waitFor(() => b.length === 1);
 
   // While the watch was away, b went. The resume is too old: the server says so with ERROR 410.
   api.closeWatches();
-  api.remove("sandboxes", "b");
+  api.remove("workspaces", "b");
   api.compact();
-  await waitFor(() => api.listCalls("sandboxes").length === 2);
+  await waitFor(() => api.listCalls("workspaces").length === 2);
   await waitFor(() => b.length === 2);
   assert.equal(b[1], "gone", "the re-list is authoritative: gone is gone");
   assert.ok(watch.get("a"), "unchanged names stay");
@@ -246,21 +255,21 @@ test("an ERROR event with code 410 inside an HTTP 200 → re-list, and the cache
 
 test("ANY error event re-lists, not only 410", async (t) => {
   const api = fakeKube();
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 5 });
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, backoffMs: 5 });
   t.after(() => watch.stop());
   await watch.synced();
-  await waitFor(() => api.openWatches === 3);
+  await waitFor(() => api.openWatches === 1);
   api.errorWatches(500);
-  await waitFor(() => api.listCalls("sandboxes").length === 2);
+  await waitFor(() => api.listCalls("workspaces").length === 2);
 });
 
 test("a dropped watch tells a subscriber NOTHING — unknown is never loss", async (t) => {
   const api = fakeKube();
-  api.seed("sandboxes", sandbox("a"));
+  api.seed("workspaces", workspace("a"));
   let down = false;
   api.refuse(() => (down ? new Response("connection refused", { status: 503 }) : undefined));
   const lines: string[] = [];
-  const watch = watchSandboxes(clientOf(api), { namespace: NS, backoffMs: 1, log: (l) => lines.push(l) });
+  const watch = watchWorkspaces(clientOf(api), { namespace: NS, backoffMs: 1, log: (l) => lines.push(l) });
   t.after(() => watch.stop());
   await watch.synced();
   const a = recorder(watch, "a");
@@ -268,10 +277,10 @@ test("a dropped watch tells a subscriber NOTHING — unknown is never loss", asy
   down = true;
   api.closeWatches();
   await waitFor(() => lines.length >= 3);
-  assert.deepEqual(a.length, 1, "the API server is away; nothing was said about the Sandbox");
+  assert.deepEqual(a.length, 1, "the API server is away; nothing was said about the Workspace");
   assert.ok(watch.get("a"), "the cache keeps the last word");
   down = false;
-  await waitFor(() => api.openWatches === 3);
+  await waitFor(() => api.openWatches === 1);
 });
 
 test("a back-off leaves no listener behind on the loop's signal", async (t) => {
@@ -286,8 +295,8 @@ test("a back-off leaves no listener behind on the loop's signal", async (t) => {
       watches++;
       return (async function* () {})();
     },
-  } as unknown as Parameters<typeof watchSandboxes>[0];
-  const watch = watchSandboxes(client, { namespace: NS, backoffMs: 1 });
+  } as unknown as Parameters<typeof watchWorkspaces>[0];
+  const watch = watchWorkspaces(client, { namespace: NS, backoffMs: 1 });
   t.after(() => watch.stop());
   await waitFor(() => watches >= 30);
   assert.ok(getEventListeners(signal!, "abort").length <= 1, "one sleep's listener at most, never one per back-off");

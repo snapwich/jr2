@@ -9,7 +9,7 @@
 //   - a caller with no token drives nothing;
 //   - a control token, with the slot the Harness states, may deliver to ITS OWN pod's agent
 //     surface for that slot, and to no other (ADR-0076);
-//   - a fetch token opens the fetch route alone, and a control token never opens it;
+//   - a fetch token opens no route (ADR-0053: a fetch goes through `proxy` to the cache);
 //   - neither may deliver to a gate — an Agent cannot approve its own review;
 //   - the Instance token (the human's, on the host) may do both.
 //
@@ -27,7 +27,6 @@ import {
   createAuthenticator,
   harnessToken,
   instanceCaller,
-  mayAskForSandbox,
   mayDeliverToAgent,
   mintInstanceToken,
   sandboxToken,
@@ -114,11 +113,6 @@ test("each token opens its own routes alone (ADR-0076)", async () => {
   assert.equal((await app.request(await agentPath(run, "surface"), get(fetch, slot))).status, 403);
   assert.equal((await app.request(await agentPath(run, "events"), post({ type: "done" }, fetch, slot))).status, 403);
   assert.equal((await app.request(await agentPath(run, "notices"), post({ heard: [] }, fetch, slot))).status, 403);
-  // The control token on the fetch route: refused there.
-  assert.equal(
-    (await app.request("/sandboxes/ws-1/fetch", post({ identity: "example.test/app" }, control, slot))).status,
-    403,
-  );
   // A control token that states no slot is no principal at all.
   assert.equal((await app.request(await agentPath(run, "surface"), get(control))).status, 401);
   assert.equal(host.status(run.runId)?.status, "active", "nothing moved");
@@ -346,14 +340,13 @@ test("the Stand-in the Harness holds opens nothing: every route refuses it, and 
     await app.request(await agentPath(run, "surface"), get(held)),
     await app.request(await agentPath(run, "events"), post({ type: "request_review", summary: "self" }, held)),
     await app.request(await agentPath(run, "deliveries/d-1"), get(held)),
-    await app.request("/sandboxes/ws-1/fetch", post({ identity: "example.test/app" }, held)),
     await app.request(`/runs/${gated.runId}/gates/F-1/events`, post({ type: "approve" }, held)),
     await app.request("/runs", get(held)),
     await app.request("/workflows/coding/runs", post({}, held)),
   ];
   assert.deepEqual(
     refused.map((r) => r.status),
-    [401, 401, 401, 401, 401, 401, 401],
+    [401, 401, 401, 401, 401, 401],
   );
   assert.equal(host.status(run.runId)?.status, "active", "the Agent's own run did not move");
   assert.equal(host.status(gated.runId)?.value, "review", "and no gate moved");
@@ -367,7 +360,6 @@ test("the publish token resolves to the publisher, which delivers to nothing (AD
   // Without one configured, no bearer is the publisher.
   assert.equal(await createAuthenticator({ instanceToken: INSTANCE_TOKEN, signingKey: KEY })(publishToken), undefined);
   assert.equal(mayDeliverToAgent({ kind: "publisher" }, { sandbox: "ws-1", slot: "root/coder" }), false);
-  assert.equal(mayAskForSandbox({ kind: "publisher" }, "ws-1"), false);
 
   // On the routes: the agent surface and a Gate refuse it as they refuse an Instance-only route.
   const host = new RunHost({ store: await mkStore() });

@@ -16,8 +16,9 @@
 // For each push it matches the slot's url to a `git.credentials` entry and names that entry's push
 // Secret in the Sandbox's pod template (git-push.ts, ADR-0051), projected at `@git/<name>/` in the
 // same mount — a directory no secret's file can take, since `@` is no character of a secret's name
-// (SECRET_NAME). The per-pod key is derived from the Sandbox's name at provision (`effectorKey`),
-// as the Sandbox token is, and written into a Secret the Sandbox CR owns.
+// (SECRET_NAME). The Effector's own key is not here: the Effector of a Sandbox's Custodian makes
+// its key pair at its first start, and the Orchestrator reads its public key from the status of the
+// Workspace object (ADR-0058, ADR-0068).
 
 import { readFile } from "node:fs/promises";
 import type { SandboxEffectorPlan } from "./secret-placement.ts";
@@ -26,8 +27,6 @@ import type { SandboxEffectorPlan } from "./secret-placement.ts";
 export const sandboxEffectorSecret = (workspacePod: string): string => `jr2-effector-${workspacePod}`;
 /** The `jr2-held` key of one Workspace's Sandbox Effector manifest. */
 export const effectorManifestKey = (workspacePod: string): string => `effector-${workspacePod}.json`;
-/** The Secret the provision writes per Sandbox with its Effector's key, owned by the CR. */
-export const sandboxEffectorKeySecret = (sandbox: string): string => `${sandbox}-effector`;
 /** The label every `jr2-effector-<pod>` Secret carries: its pod key, so a stale one is found. */
 export const LABEL_EFFECTOR_POD = "jr2.dev/effector-pod";
 

@@ -68,6 +68,7 @@ import {
   nodeEffectorTransport,
   type EffectorPort,
   type EffectorService,
+  type EffectorTransport,
   type EffectState,
   type HttpMethod,
   type HttpOutput,
@@ -1044,8 +1045,29 @@ export function startRequestOf(parts: HttpParts, run: HttpRequestParts): HttpSta
  * Workspace's Sandbox (ADR-0067). */
 export type EffectorPlacement = "instance" | { sandbox: string };
 
-/** Where a placement's Effector is, as the host knows it (ADR-0068): its Service and its key. */
-export type EffectorTarget = { placement: "instance" | "sandbox"; service: EffectorService; key: Buffer | string };
+/**
+ * Where a placement's Effector is, as the host knows it (ADR-0068). The Instance Effector: its
+ * Service and the key its wire is signed with. The Effector of a Sandbox's Custodian: `transport`,
+ * the mutual TLS to the Custodian's address with the key that the status of the Workspace object
+ * gives (ADR-0058), and no signing key. `missing`: the host knows the placement, and the status
+ * gives no address or no Effector key for it now, so nothing can be sent: the Effect faults, with
+ * no retry (ADR-0067: "no Effector to send to"). `unknown`: the host has not read the status yet,
+ * so nothing is missing: the Effect asks again, under a bound (ADR-0021).
+ */
+export type EffectorTarget = {
+  placement: "instance" | "sandbox";
+  service: EffectorService;
+  key?: Buffer | string;
+  transport?: EffectorTransport;
+  missing?: string;
+  unknown?: string;
+};
+/** The client of a target: over its own transport when it has one, else signed to its Service. */
+export const effectorClientOf = (target: EffectorTarget): EffectorPort =>
+  createEffectorClient({
+    ...(target.key !== undefined ? { key: target.key } : {}),
+    transport: target.transport ?? nodeEffectorTransport(target.service),
+  });
 export type EffectorPortFactory = (target: EffectorTarget) => EffectorPort;
 
 type Settle = { type: "jr2.effect.settle"; output: unknown };
@@ -1517,8 +1539,5 @@ export function http<S extends z.ZodType | undefined = undefined>(
   // The Orchestrator signs the start, and the Effector builds the request: the definition's parts,
   // and `request`'s from the input (ADR-0068).
   if (def.body !== undefined) return httpFileWith(sandboxEffectorPort, def);
-  return httpWith(
-    (target) => createEffectorClient({ key: target.key, transport: nodeEffectorTransport(target.service) }),
-    def,
-  );
+  return httpWith(effectorClientOf, def);
 }
