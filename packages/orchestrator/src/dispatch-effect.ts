@@ -53,7 +53,6 @@ import {
   EffectorNotSent,
   EffectorRefused,
   MAX_START_BYTES,
-  nodeEffectorTransport,
   ORIGIN,
   WORKFLOW_NAME,
   type DispatchStartRequest,

@@ -74,14 +74,7 @@ import { RunHost } from "./run-host.ts";
 import type { RunRecord, WorkflowDef } from "./run-host.ts";
 import { SqliteSnapshotStore } from "./snapshot-store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
-import {
-  createAuthenticator,
-  effectorKey,
-  harnessToken,
-  loadSigningKey,
-  mintInstanceToken,
-  namedTokens,
-} from "./tokens.ts";
+import { createAuthenticator, harnessToken, loadSigningKey, mintInstanceToken, namedTokens } from "./tokens.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { jwtAuthenticator } from "./callers.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
@@ -89,8 +82,9 @@ import {
   WORKFLOW_NAME,
   createMacClient,
   EFFECTOR_TLS_PORT,
-  nodeEffectorTransport,
+  instanceEffectorTransport,
   pinnedEffectorTransport,
+  type EffectorTransport,
   type HookMac,
 } from "./effector-wire.ts";
 import type { CommandPods } from "./command-kube.ts";
@@ -166,9 +160,14 @@ export type InstanceOptions = {
    * dispatch's `dispatchedBy.instance`. The entrypoint passes the pod's namespace; absent, a foreign
    * dispatch names an unnamed caller. */
   orchestratorName?: string;
-  /** The Instance Effector's headless Service, `host:port` (ADR-0068) — where an http Effect is sent.
-   * The entrypoint derives it from the pod's namespace; absent, an http Effect faults pointedly. */
+  /** The Instance Effector's address, `host:port` (ADR-0068): the Instance Custodian's Service on
+   * 8444, where an Effect placed at the Instance and a Hook's `mac` check are sent. The entrypoint
+   * derives it from the pod's namespace; absent, such an Effect faults pointedly. */
   instanceEffector?: string;
+  /** The Instance Effector's public key, raw 32 bytes in base64, which `jr2 up` gives (ADR-0058):
+   * the one key that its mutual TLS accepts. The Orchestrator proves `placementKey(signingKey,
+   * "instance")`. Absent with `instanceEffector`: an Effect placed there faults, naming the key. */
+  instanceEffectorKey?: string;
   /**
    * The public key of each placement's Harness in a Custodian (ADR-0058): a seam, read for each
    * connection. Later it reads the status of the Workspace object, and the Instance's config for
@@ -212,13 +211,13 @@ export type InstanceOptions = {
    * `token` Hook refuses each delivery. */
   hookDigests?: () => Readonly<Record<string, string>>;
   /** The `mac` check of a Hook's delivery (ADR-0068, ADR-0078). Default: over the Instance
-   * Effector's signed wire when `instanceEffector` is set, else none, so a `mac` Hook answers 503.
-   * A test injects its own. */
+   * Effector's mutual TLS when `instanceEffector` and `instanceEffectorKey` are set, else none, so a
+   * `mac` Hook answers 503. A test injects its own. */
   hookMac?: HookMac;
   /** The follow-up post of a Hook kind's answer, such as the reply to a Slack click (ADR-0011,
-   * ADR-0068). Default: one `http` call over the Instance Effector's signed wire when
-   * `instanceEffector` is set, else none, so a follow-up fails and the hook log says so. A test
-   * injects its own. */
+   * ADR-0068). Default: one `http` call over the Instance Effector's mutual TLS when
+   * `instanceEffector` and `instanceEffectorKey` are set, else none, so a follow-up fails and the hook
+   * log says so. A test injects its own. */
   hookPost?: HookPost;
 };
 
@@ -400,10 +399,10 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
           },
         }
       : {}),
-    // The Effectors (ADR-0068): the Instance Effector's Service and the key its wire is signed with,
-    // `effectorKey(signingKey, "instance")`, derived so that nothing is stored; the Effector of a
+    // The Effectors (ADR-0068), each on the mutual TLS with the placement's derived key (ADR-0058):
+    // the Instance Effector in the Instance Custodian, with the key that `jr2 up` gives; the Effector of a
     // Sandbox's Custodian at the address and with the key that the status of its Workspace object
-    // gives, on the mutual TLS with the placement's derived key (ADR-0058).
+    // gives.
     ...(opts.instanceEffector || opts.sandboxCustodians
       ? { effector: (placement: EffectorPlacement) => effectorTarget(placement, opts, signingKey) }
       : {}),
@@ -714,23 +713,10 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
   // The Hook's door (ADR-0011, ADR-0078): the Hooks of the current config, read per delivery, so a
   // publish changes them; none while no Assembly is current. A `mac` Hook is checked by the
   // Instance Effector, which holds its secret (ADR-0068).
-  const hookMac =
-    opts.hookMac ??
-    (opts.instanceEffector
-      ? createMacClient({
-          key: effectorKey(signingKey, "instance"),
-          transport: nodeEffectorTransport(opts.instanceEffector),
-        })
-      : undefined);
+  const instanceWire = instanceEffectorOf(opts, signingKey);
+  const hookMac = opts.hookMac ?? (instanceWire ? createMacClient({ transport: instanceWire }) : undefined);
   // The follow-up of an answer that a person reads goes out through the same Effector (ADR-0068).
-  const hookPost =
-    opts.hookPost ??
-    (opts.instanceEffector
-      ? createHookPost({
-          key: effectorKey(signingKey, "instance"),
-          transport: nodeEffectorTransport(opts.instanceEffector),
-        })
-      : undefined);
+  const hookPost = opts.hookPost ?? (instanceWire ? createHookPost({ transport: instanceWire }) : undefined);
   const hooks = hookDoor({
     host,
     store,
@@ -847,23 +833,45 @@ export type SandboxCustodians = {
   known?(): boolean;
 };
 
+/** The mutual TLS to the Instance Effector (ADR-0058, ADR-0068), at the Instance Custodian's
+ * Service, with the Instance's placement key and the Effector's key that `jr2 up` gives; undefined
+ * without both. */
+function instanceEffectorOf(
+  opts: Pick<InstanceOptions, "instanceEffector" | "instanceEffectorKey" | "effectorConnect">,
+  signingKey: Buffer,
+): EffectorTransport | undefined {
+  if (opts.instanceEffector === undefined || opts.instanceEffectorKey === undefined) return undefined;
+  return instanceEffectorTransport({
+    own: placementKey(signingKey, INSTANCE_PLACEMENT),
+    effectorKey: opts.instanceEffectorKey,
+    address: opts.instanceEffector,
+    ...(opts.effectorConnect ? { connect: opts.effectorConnect } : {}),
+  });
+}
+
 /**
- * Where an Effector placement is, and how it is reached (ADR-0068): the Instance Effector's Service
- * and `effectorKey(signingKey, "instance")`, its signed wire; the Effector of a Sandbox's Custodian
- * at the Custodian's address, port 8444, on the mutual TLS with the placement's key
- * (`placementKey(signingKey, <Workspace object>)`) and the Effector's key of the status (ADR-0058).
- * A Sandbox placement whose status gives no address or no Effector key now is `missing`: nothing
- * can be sent. Undefined where the entrypoint named no such placement.
+ * Where an Effector placement is, and how it is reached (ADR-0068), each on the mutual TLS of
+ * ADR-0058: the Instance Effector at the Instance Custodian's Service, with
+ * `placementKey(signingKey, "instance")` and the Effector's key that `jr2 up` gives; the Effector of a Sandbox's Custodian at the Custodian's
+ * address, port 8444, with `placementKey(signingKey, <Workspace object>)` and the Effector's key of
+ * the status. A placement with no key, or a Sandbox placement whose status gives no address now, is
+ * `missing`: nothing can be sent. Undefined where the entrypoint named no such placement.
  */
 export function effectorTarget(
   placement: EffectorPlacement,
-  opts: Pick<InstanceOptions, "instanceEffector" | "sandboxCustodians" | "effectorConnect">,
+  opts: Pick<InstanceOptions, "instanceEffector" | "instanceEffectorKey" | "sandboxCustodians" | "effectorConnect">,
   signingKey: Buffer,
 ): EffectorTarget | undefined {
   if (placement === "instance") {
-    return opts.instanceEffector
-      ? { placement, service: opts.instanceEffector, key: effectorKey(signingKey, placement) }
-      : undefined;
+    if (opts.instanceEffector === undefined) return undefined;
+    const transport = instanceEffectorOf(opts, signingKey);
+    return transport
+      ? { placement, service: opts.instanceEffector, transport }
+      : {
+          placement,
+          service: opts.instanceEffector,
+          missing: "the Orchestrator has no key of the Instance Effector (JR2_INSTANCE_EFFECTOR_KEY, ADR-0058)",
+        };
   }
   const custodians = opts.sandboxCustodians;
   if (custodians === undefined) return undefined;

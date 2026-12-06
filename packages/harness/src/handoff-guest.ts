@@ -30,7 +30,8 @@
 
 import { join } from "node:path";
 import type { ChildPolicy } from "./children.ts";
-import { CLEAN } from "./cut.ts";
+import { CLEAN, stepProbe } from "./cut.ts";
+import { findImageGit, type ImageGit } from "./repo-network.ts";
 import { LandFault, LandParser } from "./handoff-form.ts";
 import { HANDOFF_LAND_DIR, landedFolder } from "./handoff-land-main.ts";
 import { pointersOfRange, rangeOf, type GitBytes } from "./lfs-pointer.ts";
@@ -61,6 +62,9 @@ export type BundleGuestOptions = {
   maxObjects: number;
   deadlineMs: number;
   highWaterMark?: number;
+  /** The image's git and the PATH of the step's git: a seam of the tests (a git that fails, hangs
+   * or plants a file). Default: `findImageGit` in the Sandbox (ADR-0037). */
+  git?: ImageGit;
 };
 
 const line = (f: HandoffFrame): Uint8Array => Buffer.from(`${JSON.stringify(f)}\n`);
@@ -196,8 +200,11 @@ export function bundleGuest(
   };
 
   const bundleIn = async (io: StepIO, dir: string, clone: string): Promise<HandoffFrame> => {
+    // The image's git by its absolute path, and a PATH that jr2 fixes: no folder that an Agent can
+    // write chooses the program of the bundle (ADR-0037, ADR-0053).
+    const image = opts.git ?? (await findImageGit(stepProbe(io)));
     const env = {
-      PATH: children.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+      PATH: image.path,
       HOME: dir,
       LC_ALL: "C",
       GIT_CONFIG_NOSYSTEM: "1",
@@ -208,7 +215,7 @@ export function bundleGuest(
     };
     const git = async (args: readonly string[], stdin?: string): Promise<GitBytes> => {
       const r = await io.run({
-        argv: ["git", ...CLEAN, ...args],
+        argv: [image.git, ...CLEAN, ...args],
         cwd: "/",
         env,
         stdin: stdin ?? "",

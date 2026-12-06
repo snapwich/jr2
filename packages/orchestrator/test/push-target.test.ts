@@ -12,7 +12,7 @@ import { jr2Setup } from "../src/setup.ts";
 import { dropSavedTails, lastPushOf, publishedInRun, pushPairsOf, type EffectRow } from "../src/effect.ts";
 import { worktreeWith } from "../src/worktree.ts";
 import { FakeHarnessExec, fakeWorkspace, handles } from "./_effects.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { createEffectorClient } from "../src/effector-wire.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import type { AmbientHandles } from "../src/ambient.ts";
@@ -38,8 +38,8 @@ const hosts: RunHost[] = [];
 afterEach(async () => {
   for (const host of hosts.splice(0)) for (const run of host.list()) await host.stop(run.runId);
 });
-const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082", key: EFFECTOR_KEY }) };
-const port = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082" }) };
+const port = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
 
 /** Cut `cutInput`, then run `effect` with `input`. */
 function rig(cutInput: unknown, effect: unknown, input: unknown, cutOptions: Parameters<typeof worktreeWith>[1] = {}) {

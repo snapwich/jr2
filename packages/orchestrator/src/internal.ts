@@ -116,4 +116,5 @@ export * from "./server.ts";
 export * from "./names.ts";
 export * from "./harness-listener.ts";
 export * from "./placement-key.ts";
-export { KEY_REFUSED, PEER_KEY, isKeyRefusal } from "./pinned-tls.ts";
+export { KEY_REFUSED, PEER_KEY, isKeyRefusal, peerProved, pinnedServerOptions } from "./pinned-tls.ts";
+export { makeKeyCert, type KeyCert } from "./key-cert.ts";

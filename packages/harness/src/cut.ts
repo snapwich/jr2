@@ -65,7 +65,18 @@ import type { GitCall } from "./lfs-pointer.ts";
 import type { StepIO } from "./step-io.ts";
 import { localStepIO } from "./step-io-local.ts";
 import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
-import { askLfs, hasGitLfs, httpsUrlOf, prefetchBlobs, STOCK_LFS_FILTER, type NetGit } from "./repo-network.ts";
+import {
+  askLfs,
+  findImageGit,
+  GUEST_GIT_LFS,
+  httpsUrlOf,
+  lfsFilter,
+  prefetchBlobs,
+  type ImageGit,
+  type NetGit,
+  type NetLfs,
+  type ProbeRun,
+} from "./repo-network.ts";
 
 /** The input of one cut. `id` is the Effect's id. `base` is where a new branch starts with no `from`:
  * the Binding's own ref, which no run can name, so the branch rule does not hold it. `timeoutMs` is the
@@ -115,18 +126,22 @@ export type CutPaths = {
   tmp?: string;
   /** The cut of a Harness in a Custodian (ADR-0053, ADR-0075): `origin` is the Repo's https url,
    * which `proxy` sends to the Instance's cache, and `fetches` reads what the cache said of each
-   * fetch (`proxy`'s loopback route). git and git-lfs are the image's, on its PATH: `gitLfs` and
-   * `jr2Lfs` are not read, and no program of jr2's runs in the Sandbox. */
+   * fetch (`proxy`'s loopback route). git is the image's, on its PATH; git-lfs is jr2's static one
+   * at `gitLfs`, by its absolute path (ADR-0037, ADR-0053). `jr2Lfs` is not read. */
   egress?: CutEgress;
+  /** The image's git by its absolute path and the PATH that jr2 fixes (`findImageGit`). The cut
+   * sets it from its probe when `egress` is set; a caller does not. */
+  image?: ImageGit;
 };
 
 /** The reach of a cut in a Custodian: `proxy`'s record of the fetches of the Repos. */
 export type CutEgress = { fetches: FetchesReader };
 
 /** The cut of a Harness in a Custodian: the Sandbox's `/work`, over the network (`egress`). Its
- * `lock` is the Harness's (in memory), and the two LFS paths name no program: none is run. */
-export function custodianCutPaths(fetches: FetchesReader, workRoot = "/work"): CutPaths {
-  return { workRoot, lock: [], gitLfs: "git-lfs", jr2Lfs: "", egress: { fetches } };
+ * `lock` is the Harness's (in memory). git-lfs is jr2's static one beside the guest agent, by its
+ * absolute path (ADR-0053); `gitLfs` is a seam of the tests. No jr2-lfs is run. */
+export function custodianCutPaths(fetches: FetchesReader, workRoot = "/work", gitLfs = GUEST_GIT_LFS): CutPaths {
+  return { workRoot, lock: [], gitLfs, jr2Lfs: "", egress: { fetches } };
 }
 
 export const POD_CUT_PATHS: CutPaths = {
@@ -217,12 +232,11 @@ const PINNED_LFS_URL = "https://jr2-cut.invalid/lfs";
  * git-lfs reads them from the stores, so the agent refuses each object that it is asked for, and
  * the cut's refusal names the file (`smudgeFault`). `lfs.storage` is the clone's LFS store, where
  * git-lfs keeps what it gets: `fill`'s git folder is the cut's, and goes. */
-function lfsPins(paths: CutPaths, clone: string, stockLfs?: boolean): string[] {
+function lfsPins(paths: CutPaths, clone: string): string[] {
   if (paths.egress !== undefined) {
-    // The image's git-lfs by name, or no filter when the image has none: a commit with a Git LFS
-    // file was refused before (`askLfs`). The LFS url names no server, so the checkout asks none.
-    if (!stockLfs) return [];
-    return [...STOCK_LFS_FILTER, ["lfs.url", PINNED_LFS_URL], ["lfs.storage", `${clone}/.git/lfs`]].flatMap(
+    // jr2's git-lfs by its absolute path, never by the PATH, which an Agent can write a folder of
+    // (ADR-0053). The LFS url names no server, so the checkout asks none.
+    return [...lfsFilter(paths.gitLfs), ["lfs.url", PINNED_LFS_URL], ["lfs.storage", `${clone}/.git/lfs`]].flatMap(
       ([k, v]) => ["-c", `${k}=${v}`],
     );
   }
@@ -266,7 +280,10 @@ export function cutEnv(
     }
   }
   return {
-    PATH: from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    // In a Custodian: the PATH that jr2 fixes, the image git's folder and then the system folders,
+    // so that no folder an Agent can write chooses a program of the cut, or the `git` that
+    // git-lfs runs (ADR-0037, ADR-0053).
+    PATH: paths.image?.path ?? from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: home,
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -295,7 +312,7 @@ function runner(
   const env = { ...cutEnv(paths, home, io.env), ...extra };
   return async (cwd, args, maxBuffer = 16 << 20) => {
     const r = await io.run({
-      argv: ["git", "-C", cwd, ...CLEAN, ...pins, ...args],
+      argv: [paths.image?.git ?? "git", "-C", cwd, ...CLEAN, ...pins, ...args],
       cwd: "/",
       env,
       maxOut: maxOut(io, maxBuffer),
@@ -310,7 +327,7 @@ function bytesRunner(io: StepIO, paths: CutPaths, home: string): GitCall {
   const env = cutEnv(paths, home, io.env);
   return async (args, stdin) => {
     const r = await io.run({
-      argv: ["git", ...CLEAN, ...args],
+      argv: [paths.image?.git ?? "git", ...CLEAN, ...args],
       cwd: "/",
       env,
       stdin: stdin ?? "",
@@ -370,8 +387,6 @@ type Clone = {
   io: StepIO;
   /** Ask for the large files of a commit: the words of a refusal, or undefined when each is held. */
   largeFiles: (commit: string) => Promise<string | undefined>;
-  /** The Sandbox Image has git-lfs on its PATH: asked once for each cut (`egress` alone). */
-  stockLfs: () => Promise<boolean>;
 };
 
 /** The most bytes of a record, of a memo and of an admin folder's `gitdir` that a cut reads, and the
@@ -674,13 +689,29 @@ async function originIdentity(c: Clone): Promise<string | undefined> {
   }
 }
 
-/** git in `cwd` with the cleared environment and CLEAN, as a {@link NetGit}: the stock-LFS ask and
- * the blobs of a filtered clone. `extra` is added to the environment. */
+/** git-lfs by its absolute path (`paths.gitLfs`) in the clone `cwd`, with the cleared environment
+ * and `extra`, as a {@link NetLfs}: the ask for a commit's large files (ADR-0053). */
+function netLfsOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra: Record<string, string> = {}): NetLfs {
+  const env = { ...cutEnv(paths, home, io.env), ...extra };
+  return async (args, opts = {}) => {
+    const r = await io.run({
+      argv: [paths.gitLfs, ...args],
+      cwd,
+      env,
+      ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      maxOut: maxOut(io, 16 << 20),
+    });
+    return { code: r.code, out: r.out, err: [r.err, r.code !== 0 ? (r.fault ?? "") : ""].filter(Boolean).join("\n") };
+  };
+}
+
+/** git in `cwd` with the cleared environment and CLEAN, as a {@link NetGit}: the LFS ask and the
+ * blobs of a filtered clone. `extra` is added to the environment. */
 function netGitOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra: Record<string, string> = {}): NetGit {
   const env = { ...cutEnv(paths, home, io.env), ...extra };
   return async (args, opts = {}) => {
     const r = await io.run({
-      argv: ["git", "-C", cwd, ...CLEAN, ...args],
+      argv: [paths.image?.git ?? "git", "-C", cwd, ...CLEAN, ...args],
       cwd: "/",
       env,
       ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
@@ -772,15 +803,14 @@ async function askLargeFiles(
   clone: string,
   commit: string,
   budgetMs: number | undefined,
-  stockLfs?: () => Promise<boolean>,
 ): Promise<string | undefined> {
   if (paths.egress !== undefined) {
-    // Stock git-lfs, through `proxy`, to the cache (ADR-0053): `git lfs fetch origin <commit>`
+    // jr2's git-lfs, through `proxy`, to the cache (ADR-0053): `<git-lfs> fetch origin <commit>`
     // within the budget, then each file whose object the clone's store still lacks is named.
     try {
       return await askLfs({
         git: netGitOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
-        lfs: stockLfs ? await stockLfs() : false,
+        lfs: netLfsOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
         commit,
         store: `${clone}/.git/lfs`,
         size: (path) => io.fileSize(path),
@@ -857,10 +887,18 @@ function requestFault(req: CutRequest): string | undefined {
   return undefined;
 }
 
-async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<CutAnswer> {
+async function cutOnce(req: CutRequest, given: CutPaths, io: StepIO): Promise<CutAnswer> {
   const started = Date.now();
   const typed = requestFault(req);
   if (typed !== undefined) return refused(typed);
+  let paths = given;
+  if (paths.egress !== undefined) {
+    try {
+      paths = { ...paths, image: await findImageGit(stepProbe(io)) };
+    } catch (err) {
+      return refused((err as Error).message);
+    }
+  }
   const bad = pathFault(req.path, paths.workRoot);
   if (bad !== undefined) return refused(bad);
   if ((req.branch === undefined) === (req.detach === undefined)) return refused("a cut names a branch or a commit");
@@ -894,10 +932,8 @@ async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<Cu
     try {
       // The ask's budget is what is left of the Effect's timeout, counted from the start, less the margin.
       const ends = typeof req.timeoutMs === "number" ? started + req.timeoutMs - CUT_LFS_MARGIN_MS : undefined;
-      let lfs: Promise<boolean> | undefined;
-      const stockLfs = (): Promise<boolean> => (lfs ??= hasGitLfs(netGitOf(io, paths, home, clone)).catch(() => false));
       const largeFiles = (commit: string) =>
-        askLargeFiles(io, paths, home, clone, commit, ends === undefined ? undefined : ends - Date.now(), stockLfs);
+        askLargeFiles(io, paths, home, clone, commit, ends === undefined ? undefined : ends - Date.now());
       const c: Clone = {
         clone,
         records: `${clone}/.git/jr2-cuts`,
@@ -906,7 +942,6 @@ async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<Cu
         home,
         io,
         largeFiles,
-        stockLfs,
       };
       await recover(c);
       return await cutLocked(req, slot, c, paths);
@@ -914,6 +949,14 @@ async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<Cu
       await io.remove(home);
     }
   });
+}
+
+/** The probe of `findImageGit` through a step's io: from `/`, with the probe's env alone. */
+export function stepProbe(io: StepIO): ProbeRun {
+  return async (argv, env) => {
+    const r = await io.run({ argv, cwd: "/", env, maxOut: 4096 });
+    return { code: r.code, out: r.out.toString("utf8") };
+  };
 }
 
 /** The name of a cut's own folder in TMPDIR starts with this, one for each clone: so the sweep of one
@@ -1138,8 +1181,7 @@ async function fill(
     const fault = await prefetchBlobs(netGitOf(c.io, c.paths, c.home, c.clone), sha);
     if (fault !== undefined) return fault;
   }
-  const stock = c.paths.egress !== undefined ? await c.stockLfs() : undefined;
-  const git = runner(c.io, c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone, stock));
+  const git = runner(c.io, c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone));
   if (opts.again !== undefined) {
     const seed = await git(path, ["read-tree", opts.again]);
     if (seed.code !== 0) return seed.err;

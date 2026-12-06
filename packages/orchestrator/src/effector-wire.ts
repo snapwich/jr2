@@ -7,23 +7,19 @@
 // request fixture's shape and decode each answer; the Go tests do the reverse. An answer that does
 // not decode strictly is a jr2 defect, never an outcome.
 //
-// No bearer. The Effector of a Sandbox's Custodian is reached by the mutual TLS of ADR-0058
-// (`pinnedEffectorTransport`): the placement's key proves this side, and only the key that the
-// status of the Workspace object gives is accepted, so the transport proves both sides and no
-// request is signed. The Instance Effector keeps the signed wire until its key is in the Instance's
-// config: every request is signed with the placement's key (`effectorKey`), and every answer must
-// carry the Effector's signature over its status, the request's method, path and nonce, and its
-// body — an answer bound to this request. An unsigned or mis-signed answer is not the Effector's,
-// and neither is a peer that does not prove the pinned key (ADR-0068).
+// No bearer and no signature. Every Effector is reached by the mutual TLS of ADR-0058: the
+// placement's derived key proves this side, and only the Effector's own public key is accepted —
+// for the Effector of a Sandbox's Custodian the key that the status of its Workspace object gives
+// (`pinnedEffectorTransport`), for the Instance Effector the key that `jr2 up` gives the
+// Orchestrator (`instanceEffectorTransport`). So the transport proves both sides, and a peer that
+// does not prove the pinned key is not the Effector: nothing it sends is an outcome (ADR-0068).
 
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { lookup } from "node:dns/promises";
+import { createHash, createHmac } from "node:crypto";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { z } from "zod";
-import { routedFetch } from "./custodian-client.ts";
 import type { LaterOutcome } from "./effect.ts";
-import type { KeyCert } from "./key-cert.ts";
+import { parseRawKey, type KeyCert } from "./key-cert.ts";
 import { isKeyRefusal, pinnedFetch } from "./pinned-tls.ts";
 
 // --- The request (POST /effects/<id>) ------------------------------------------------------------
@@ -621,16 +617,12 @@ export type HookMac = (req: {
 }) => Promise<boolean>;
 
 /**
- * The `mac` check over the Instance Effector's signed wire (ADR-0068): one replica, any one, since
- * each holds the same secrets. A replica that was never reached is passed over for the next. An
- * answer is trusted only with the Effector's signature, as an Effect's is.
+ * The `mac` check over the Instance Effector's mutual TLS (ADR-0068, ADR-0058): one replica, any
+ * one, since each holds the same secrets. A replica that was never reached is passed over for the
+ * next. A peer that does not prove the Effector's key gives no verdict.
  */
-export function createMacClient(opts: {
-  key: Buffer | string;
-  transport: EffectorTransport;
-  now?: () => number;
-}): HookMac {
-  const now = opts.now ?? Date.now;
+export function createMacClient(opts: { transport: EffectorTransport }): HookMac {
+  const transport = provenTransport(opts.transport);
   return async ({ secret, alg, bytes, signature }) => {
     const body = JSON.stringify({
       secret,
@@ -638,33 +630,25 @@ export function createMacClient(opts: {
       bytes: Buffer.from(bytes).toString("base64"),
       signature: Buffer.from(signature).toString("base64"),
     } satisfies MacRequest);
-    const addresses = shuffle(await opts.transport.replicas().catch(notSent));
+    const addresses = shuffle(await transport.replicas().catch(notSent));
     if (addresses.length === 0) throw new EffectorNotSent("no Effector replica is serving");
     let last: unknown;
     for (const address of addresses) {
-      const time = String(now());
-      const nonce = randomBytes(16).toString("hex");
-      const headers = {
-        "content-type": "application/json",
-        [HEADER_TIME]: time,
-        [HEADER_NONCE]: nonce,
-        [HEADER_SIGNATURE]: requestMac(opts.key, "POST", address, MAC_PATH, time, nonce, body),
-      };
       let answer: RawAnswer;
       try {
-        answer = await opts.transport.send(address, "POST", MAC_PATH, headers, body);
+        answer = await transport.send(address, "POST", MAC_PATH, { "content-type": "application/json" }, body);
       } catch (err) {
+        if (isKeyRefusal(err)) {
+          throw new EffectorForged(
+            `the peer at ${address} did not prove the Effector's key, or refused the placement's key, on POST ${MAC_PATH}`,
+            { cause: err },
+          );
+        }
         if (neverReached(err)) {
           last = err;
           continue;
         }
         throw err;
-      }
-      const want = responseMac(opts.key, answer.status, "POST", MAC_PATH, nonce, answer.body);
-      if (!sameString(answer.headers[HEADER_SIGNATURE] ?? "", want)) {
-        throw new EffectorForged(
-          `the answer to POST ${MAC_PATH} from ${address} does not carry the Effector's signature`,
-        );
       }
       if (answer.status === 503) {
         last = new EffectorNotSent(`the Effector replica at ${address} is stopping`);
@@ -687,6 +671,10 @@ export function createMacClient(opts: {
 }
 
 // --- Signatures ----------------------------------------------------------------------------------
+//
+// The signatures of the old signed wire (ADR-0068 before the mutual TLS). No client here signs: each
+// transport proves both keys. They stay only for the golden fixtures that the Go side still holds
+// (`signature.*.json`, `effector/internal/sign`); they go when those do.
 
 export const HEADER_TIME = "x-jr2-time";
 export const HEADER_NONCE = "x-jr2-nonce";
@@ -729,13 +717,14 @@ export type RawAnswer = { status: number; headers: Record<string, string>; body:
 
 /**
  * How the client reaches a placement's replicas — the seam the unit tests inject (ADR-0010): the
- * real one dials the headless Service's addresses; a test's answers in-process.
+ * real ones dial each replica over mutual TLS; a test's answers in-process.
  */
 export interface EffectorTransport {
-  /** True when the transport itself proves both keys: the mutual TLS of ADR-0058. The client then
-   * signs no request and reads no signature; a peer that does not prove the pinned key is a
-   * `KeyRefusal` of the transport, which the client reads as an answer that is not the Effector's. */
-  readonly proven?: boolean;
+  /** The transport itself proves both keys: the mutual TLS of ADR-0058. Every transport of an
+   * Effector must; the client refuses one that does not. A peer that does not prove the pinned key
+   * is a `KeyRefusal` of the transport, which the client reads as an answer that is not the
+   * Effector's. */
+  readonly proven: true;
   /** Every replica's address now (`host:port`). */
   replicas(signal?: AbortSignal): Promise<string[]>;
   /** One request to one replica. Rejects on a transport failure; a status is an answer. */
@@ -757,12 +746,13 @@ export class EffectorNotSent extends Error {}
 /** The Effector refused the request as malformed (400): a jr2 or config defect, never retried. */
 export class EffectorRefused extends Error {}
 
-/** An answer that is not the Effector's: unsigned, or signed with another key. No retry changes the
- * key it is checked with, so the Effect that gets one settles `unknown` (ADR-0068). */
+/** An answer that is not the Effector's: a peer that did not prove the Effector's key, or refused
+ * the placement's. No retry changes the key it is checked with, so the Effect that gets one settles
+ * `unknown` (ADR-0068). */
 export class EffectorForged extends Error {}
 
-/** An answer the placement's key verifies that is not the wire's shape: a jr2 defect, never an
- * outcome, never retried. */
+/** An answer of a peer that proved the Effector's key that is not the wire's shape: a jr2 defect,
+ * never an outcome, never retried. */
 export class EffectorMalformed extends Error {}
 
 /** The Effector's wire, as an Effect drives it. */
@@ -777,23 +767,21 @@ export interface EffectorPort {
   find(id: string, signal: AbortSignal): Promise<EffectState | undefined>;
   /** DELETE: stop a credentialed command whose state exited (ADR-0067), on the replica that holds
    * it — its state once stopped, or undefined when no replica holds it. Sent once to each replica,
-   * signed like every request. A push and an http Effect have no stop. */
+   * on the mutual TLS like every request. A push and an http Effect have no stop. */
   stop(id: string, signal: AbortSignal): Promise<EffectState | undefined>;
 }
 
-/** The client over a transport: signed with the placement's key (`effectorKey`), or over a
- * transport that proves both keys itself (`proven`), which needs no key here. */
-export function createEffectorClient(opts: {
-  key?: Buffer | string;
-  transport: EffectorTransport;
-  now?: () => number;
-}): EffectorPort {
-  const { transport } = opts;
-  const now = opts.now ?? Date.now;
-  if (!transport.proven && opts.key === undefined) {
-    throw new Error("an Effector client over a transport that proves no key needs the placement's key (ADR-0068)");
+/** A transport that proves both keys, or a refusal: no Effector is reached by any other (ADR-0058). */
+function provenTransport(transport: EffectorTransport): EffectorTransport {
+  if ((transport as { proven?: unknown }).proven !== true) {
+    throw new Error("an Effector is reached only over a transport that proves both keys (ADR-0058, ADR-0068)");
   }
-  const key = opts.key ?? "";
+  return transport;
+}
+
+/** The client over a transport that proves both keys itself: the mutual TLS of ADR-0058. */
+export function createEffectorClient(opts: { transport: EffectorTransport }): EffectorPort {
+  const transport = provenTransport(opts.transport);
 
   const exchange = async (
     address: string,
@@ -803,40 +791,19 @@ export function createEffectorClient(opts: {
     signal: AbortSignal,
   ): Promise<RawAnswer> => {
     const path = `/effects/${encodeURIComponent(id)}`;
-    if (transport.proven) {
-      try {
-        return await transport.send(address, method, path, { "content-type": "application/json" }, body, signal);
-      } catch (err) {
-        // A peer that proves another key, or that refuses this side's key, is not the Effector:
-        // nothing it sends is an outcome, and no retry changes the key it is checked with (ADR-0068).
-        if (isKeyRefusal(err)) {
-          throw new EffectorForged(
-            `the peer at ${address} did not prove the Effector's key, or refused the placement's key, on ${method} ${path}: ${(err as Error).message}`,
-            { cause: err },
-          );
-        }
-        throw err;
+    try {
+      return await transport.send(address, method, path, { "content-type": "application/json" }, body, signal);
+    } catch (err) {
+      // A peer that proves another key, or that refuses this side's key, is not the Effector:
+      // nothing it sends is an outcome, and no retry changes the key it is checked with (ADR-0068).
+      if (isKeyRefusal(err)) {
+        throw new EffectorForged(
+          `the peer at ${address} did not prove the Effector's key, or refused the placement's key, on ${method} ${path}: ${(err as Error).message}`,
+          { cause: err },
+        );
       }
+      throw err;
     }
-    const time = String(now());
-    const nonce = randomBytes(16).toString("hex");
-    const headers = {
-      "content-type": "application/json",
-      [HEADER_TIME]: time,
-      [HEADER_NONCE]: nonce,
-      // Signed for the replica it is sent to: another replica, or this one after a restart, refuses
-      // it sent again (ADR-0068).
-      [HEADER_SIGNATURE]: requestMac(key, method, address, path, time, nonce, body),
-    };
-    const answer = await transport.send(address, method, path, headers, body, signal);
-    const signature = answer.headers[HEADER_SIGNATURE] ?? "";
-    const want = responseMac(key, answer.status, method, path, nonce, answer.body);
-    if (!sameString(signature, want)) {
-      throw new EffectorForged(
-        `the answer to ${method} ${path} from ${address} (${answer.status}) does not carry the Effector's signature`,
-      );
-    }
-    return answer;
   };
   const state = (answer: RawAnswer, what: string): EffectState => {
     const parsed = EffectStateShape.safeParse(parseJson(answer.body));
@@ -941,12 +908,6 @@ function parseJson(body: string): unknown {
   }
 }
 
-function sameString(a: string, b: string): boolean {
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  return left.length === right.length && timingSafeEqual(left, right);
-}
-
 function shuffle<T>(items: T[]): T[] {
   const out = [...items];
   for (let i = out.length - 1; i > 0; i--) {
@@ -956,56 +917,10 @@ function shuffle<T>(items: T[]): T[] {
   return out;
 }
 
-/**
- * The real transport: the placement's headless Service, `host:port`. Its replicas are the
- * addresses its name resolves to — every pod, a stopping one included, because the Service
- * publishes addresses that are not ready (a stopping replica still answers for the Effects
- * it finishes). A request goes to one pod's address over plain HTTP: the signature, not TLS, is
- * what an answer is trusted by. This is the Instance Effector's transport; the Effector of a
- * Sandbox's Custodian is reached by `pinnedEffectorTransport`. `service` may also be a function
- * that answers each replica's address (a seam).
- */
-export function nodeEffectorTransport(
-  service: EffectorService,
-  fetchImpl: typeof fetch = routedFetch,
-): EffectorTransport {
-  if (typeof service === "function") return { replicas: service, send: sendTo(fetchImpl) };
-  const cut = service.lastIndexOf(":");
-  const host = service.slice(0, cut);
-  const port = service.slice(cut + 1);
-  return {
-    // `lookup` (getaddrinfo), not `resolve4`: it reads the pod's resolv.conf search list, so the
-    // namespace-relative name resolves as every other in-cluster address the Orchestrator dials.
-    replicas: async () => (await lookup(host, { all: true, family: 4 })).map((a) => `${a.address}:${port}`),
-    send: sendTo(fetchImpl),
-  };
-}
+// --- The mutual TLS to an Effector (ADR-0058, ADR-0068) --------------------------------------------
 
-/** Where a placement's replicas are: a Service's `host:port`, or a function that answers each
- * replica's `host:port`. */
-export type EffectorService = string | (() => Promise<string[]>);
-
-/** One request to one replica, over plain HTTP. */
-function sendTo(fetchImpl: typeof fetch): EffectorTransport["send"] {
-  return async (address, method, path, headers, body, signal) => {
-    const res = await fetchImpl(`http://${address}${path}`, {
-      method,
-      headers,
-      ...(method === "POST" ? { body } : {}),
-      ...(signal ? { signal } : {}),
-    });
-    const text = await res.text();
-    const out: Record<string, string> = {};
-    res.headers.forEach((value, name) => {
-      out[name.toLowerCase()] = value;
-    });
-    return { status: res.status, headers: out, body: text };
-  };
-}
-
-// --- The mutual TLS to the Effector of a Sandbox's Custodian (ADR-0058, ADR-0068) ----------------
-
-/** The port of the Effector in a Custodian where the Orchestrator dials it, with mutual TLS. */
+/** The port of an Effector where the Orchestrator dials it, with mutual TLS: the Effector of a
+ * Custodian, and the Instance Effector in the Instance Custodian. */
 export const EFFECTOR_TLS_PORT = 8444;
 
 /** The most bytes of one answer of an Effector that are read. An outcome is bounded by the
@@ -1088,4 +1003,71 @@ async function boundedText(res: Response, max: number): Promise<string> {
     chunks.push(value);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+export type InstanceEffectorOptions = {
+  /** The Instance's placement key pair (`placementKey(signingKey, "instance")`): the client
+   * certificate. `jr2 up` gives its public key to the Instance Custodian's `effector` container as
+   * its JR2_ORCHESTRATOR_KEY. */
+  own: KeyCert;
+  /** The Instance Effector's public key (raw 32 bytes, base64), which `jr2 up` gives the
+   * Orchestrator (JR2_INSTANCE_EFFECTOR_KEY). A value that is not such a key is refused here. */
+  effectorKey: string;
+  /** The Instance Custodian's Service, `host:port` (default `jr2-custodian-instance.<ns>.svc:8444`):
+   * the one address of the Instance Effector. */
+  address: string;
+  /** Makes the TCP connection. Injectable for socket-free tests. */
+  connect?: (host: string, port: number) => Duplex;
+  /** The `fetch` of each request. Injectable for tests. Default: `pinnedFetch` with the two keys. */
+  fetch?: typeof globalThis.fetch;
+};
+
+/**
+ * The transport to the Instance Effector (ADR-0068, ADR-0058): the `effector` container of the
+ * Instance Custodian, which is one pod of one replica, at the Custodian's Service on
+ * `EFFECTOR_TLS_PORT`, over the mutual TLS of the Instance's placement. So it has one address. A
+ * request goes only to that address: the `replica` of an answer is the Effector's word, and an
+ * address that a peer named is not dialed — that request certainly never left
+ * (`syscall: "connect"`). During a rollout of the Custodian a start waits for the new Effector,
+ * within the Effect's timeout (ADR-0068).
+ */
+export function instanceEffectorTransport(opts: InstanceEffectorOptions): EffectorTransport {
+  const cut = opts.address.lastIndexOf(":");
+  const host = cut > 0 ? opts.address.slice(0, cut) : "";
+  const port = cut > 0 ? opts.address.slice(cut + 1) : "";
+  if (host === "" || !/^[0-9]{1,5}$/.test(port)) {
+    throw new Error(`the Instance Effector's address ${JSON.stringify(opts.address)} is not host:port`);
+  }
+  if (parseRawKey(opts.effectorKey) === undefined) {
+    throw new Error(
+      "the Instance Effector's key (JR2_INSTANCE_EFFECTOR_KEY) is not the base64 of a raw Ed25519 public key (ADR-0058)",
+    );
+  }
+  const address = `${host}:${port}`;
+  const fetchImpl =
+    opts.fetch ??
+    pinnedFetch({ own: opts.own, peerKey: opts.effectorKey, ...(opts.connect ? { connect: opts.connect } : {}) });
+  return {
+    proven: true,
+    replicas: async () => [address],
+    send: async (to, method, path, headers, body, signal) => {
+      if (to !== address) {
+        throw Object.assign(new Error(`${to} is not the Instance Effector's address ${address}`), {
+          syscall: "connect",
+        });
+      }
+      const res = await fetchImpl(`https://${address}${path}`, {
+        method,
+        headers,
+        ...(method === "POST" ? { body } : {}),
+        ...(signal ? { signal } : {}),
+      });
+      const text = await boundedText(res, MAX_EFFECTOR_ANSWER_BYTES);
+      const out: Record<string, string> = {};
+      res.headers.forEach((value, name) => {
+        out[name.toLowerCase()] = value;
+      });
+      return { status: res.status, headers: out, body: text };
+    },
+  };
 }

@@ -481,12 +481,12 @@ export function cutText(text: string, max: number | undefined): string {
 const FOLLOW_UP_MS = 10_000;
 
 /**
- * The follow-up post through the Instance Effector's signed wire: one `http` call, with no secret,
+ * The follow-up post through the Instance Effector's mutual TLS: one `http` call, with no secret,
  * sent once. It has no slot, no ledger row and no run, so its id is new for each post. The
  * Effector's fence takes it only to a host that a Hook's kind declares in `posts` (`jr2 up` writes
  * them, ADR-0068). It rejects with the reason of an outcome that is not a 2xx response.
  */
-export function createHookPost(opts: { key: Buffer | string; transport: EffectorTransport }): HookPost {
+export function createHookPost(opts: { transport: EffectorTransport }): HookPost {
   const client = createEffectorClient(opts);
   return async ({ url, json }) => {
     const id = `hook-follow-up-${randomBytes(12).toString("hex")}`;

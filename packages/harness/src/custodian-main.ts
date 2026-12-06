@@ -32,7 +32,6 @@ import {
   guestChildPolicy,
   makeOutputDir,
   RESERVED_ENV,
-  runIn,
   useOutputDir,
   type ChildPolicy,
 } from "./children.ts";
@@ -43,13 +42,6 @@ import { sandboxSeatFacts, standingBriefing } from "./briefing.ts";
 import { admissionFault, modelsFor } from "./provider.ts";
 import { McpHost } from "./mcp.ts";
 import { loadHarnessSpec, mcpAdmissionFault } from "./spec.ts";
-import {
-  DEFAULT_IDENTITY_TEXT,
-  defaultGitIdentity,
-  imageSystemGitConfigBy,
-  oldGitWarningBy,
-  WORK_GITCONFIG,
-} from "./startup.ts";
 import { runSubmissionFor } from "./turn.ts";
 import { contextScopeOf } from "./project-context.ts";
 import { OutputFolder } from "./output-folder.ts";
@@ -179,47 +171,9 @@ if (!menuOnly) {
   }
 }
 
-// git's default identity for the Agents (startup.ts): the Sandbox's git says which system file it
-// reads. No gitconfig of jr2's is in the Sandbox's `/opt/jr2` (ADR-0037): when the identity is
-// needed, the Harness writes its file in `/work/.jr2/` through the guest agent. Its answer sets
-// only the Agents' env.
-if (children) {
-  const domain = children;
-  const domainGit = async (args: string[]) => {
-    const r = await runIn(domain, ["git", ...args], { cwd: "/", timeoutMs: 10_000 });
-    return { code: r.code, stdout: r.stdout };
-  };
-  const systemFile = await imageSystemGitConfigBy(domainGit);
-  const env: Record<string, string | undefined> = { ...domain.env };
-  const identityFile = `/work/${WORK_GITCONFIG}`;
-  const wrote = async (): Promise<boolean> => {
-    try {
-      await domain.spawner.mkdir("/work", WORK_GITCONFIG.split("/")[0]!);
-      await domain.spawner.remove("/work", `${WORK_GITCONFIG}.tmp`).catch(() => {});
-      await domain.spawner.writeFile("/work", `${WORK_GITCONFIG}.tmp`, DEFAULT_IDENTITY_TEXT, { mode: 0o644 });
-      await domain.spawner.rename("/work", `${WORK_GITCONFIG}.tmp`, WORK_GITCONFIG);
-      return true;
-    } catch (err) {
-      console.error(`jr2 harness: no default git identity: ${identityFile}: ${(err as Error).message}`);
-      return false;
-    }
-  };
-  const needed =
-    env.GIT_CONFIG_SYSTEM === undefined && env.GIT_CONFIG_NOSYSTEM === undefined && systemFile !== undefined;
-  const configThere = needed ? await wrote() : false;
-  defaultGitIdentity(
-    env,
-    identityFile,
-    () => systemFile,
-    () => configThere,
-  );
-  const gitConfigSystem = env.GIT_CONFIG_SYSTEM;
-  if (gitConfigSystem !== undefined && domain.env.GIT_CONFIG_SYSTEM === undefined) {
-    children = { ...domain, env: { ...domain.env, GIT_CONFIG_SYSTEM: gitConfigSystem } };
-  }
-  const oldGit = await oldGitWarningBy(domainGit);
-  if (oldGit !== undefined) console.error(`jr2 harness: warning: ${oldGit}`);
-}
+// git's default identity for the Agents is not the Harness's to set (ADR-0037): the guest agent
+// sets `GIT_CONFIG_SYSTEM` to `/opt/jr2/etc/gitconfig` for each program that it starts, by its own
+// rules, so the Harness writes no gitconfig and adds no variable for it.
 
 // The guest agent's guard is the one guard (ADR-0061); the Instance Harness has none.
 const guard = children?.memoryKills;
@@ -262,7 +216,11 @@ const harnessWire = harnessServer({
   ...(guard ? { memoryKills: (listener) => guard.onKill(listener), memoryTold: (teller) => guard.onTold(teller) } : {}),
   ...(children && landing
     ? {
-        attach: attacher({ children, paths: CUSTODIAN_ATTACH_PATHS, log: (line) => console.error(line) }),
+        attach: attacher({
+          children,
+          paths: { ...CUSTODIAN_ATTACH_PATHS, fetches: fetchesReaderOf(loopback) },
+          log: (line) => console.error(line),
+        }),
         sync: syncer({ children }),
         handoff: (req) => bundleHandoff(children!, req),
         land: (id, body) => landing.land(id, body),

@@ -252,7 +252,13 @@ test("in the parent, a FIFO or a link in place of the bundle that git wrote is r
         bundleHandoff(
           wrapped.children,
           { path: `${wrapped.work}/app/coder`, head: tip },
-          { workRoot: wrapped.work, deadlineMs: 20_000 },
+          // The wrapper is the step's git by a seam: jr2 takes the image's git from the system
+          // folders, never from the Agents' PATH (ADR-0037).
+          {
+            workRoot: wrapped.work,
+            deadlineMs: 20_000,
+            git: { git: join(dir, "git"), path: wrapped.children.env.PATH! },
+          },
         ),
       );
       assert.deepEqual(got.frames, [{ refused: "the bundle is not a regular file" }], plant);
@@ -390,7 +396,8 @@ test("a reader that cancels kills the step's git (its process group, SIGKILL), a
     const stream = bundleHandoff(
       hung.a.children,
       { path: hung.tree, head: hung.tip },
-      { workRoot: hung.a.work, deadlineMs: 60_000 },
+      // The hanging git by a seam, as above.
+      { workRoot: hung.a.work, deadlineMs: 60_000, git: { git: join(dir, "git"), path: hung.a.children.env.PATH! } },
     );
     const reader = stream.getReader();
     const first = reader.read();

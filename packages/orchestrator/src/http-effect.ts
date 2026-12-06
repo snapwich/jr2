@@ -65,9 +65,7 @@ import {
   HTTP_METHODS,
   isEffectHeader,
   MAX_START_BYTES,
-  nodeEffectorTransport,
   type EffectorPort,
-  type EffectorService,
   type EffectorTransport,
   type EffectState,
   type HttpMethod,
@@ -1056,17 +1054,26 @@ export type EffectorPlacement = "instance" | { sandbox: string };
  */
 export type EffectorTarget = {
   placement: "instance" | "sandbox";
-  service: EffectorService;
-  key?: Buffer | string;
+  /** Where the placement is, for the messages: a Service's `host:port`, or a Custodian's. */
+  service: string;
+  /** The mutual TLS to its replicas (ADR-0058). Absent only with `missing` or `unknown`. */
   transport?: EffectorTransport;
   missing?: string;
   unknown?: string;
 };
-/** The client of a target: over its own transport when it has one, else signed to its Service. */
+/** The client of a target, over its mutual TLS. A target with no transport can send nothing: each
+ * call rejects, before any connection, with why. */
 export const effectorClientOf = (target: EffectorTarget): EffectorPort =>
   createEffectorClient({
-    ...(target.key !== undefined ? { key: target.key } : {}),
-    transport: target.transport ?? nodeEffectorTransport(target.service),
+    transport: target.transport ?? {
+      proven: true,
+      replicas: async () => {
+        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+      },
+      send: async () => {
+        throw new EffectorNotSent(target.missing ?? target.unknown ?? `the Effector at ${target.service} has no wire`);
+      },
+    },
   });
 export type EffectorPortFactory = (target: EffectorTarget) => EffectorPort;
 

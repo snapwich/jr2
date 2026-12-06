@@ -353,6 +353,20 @@ export function noticeText(notice: Notice, toolName: (name: string) => string = 
         "/dev/shm was cleared. Anything that was running in the Sandbox at that time is gone."
       );
     }
+    case "sandbox-restart": {
+      // A restart of the Sandbox's container (ADR-0061, layer 5). The Harness is in the Custodian
+      // and lived; each process in the Sandbox did not. The cause is said only when the container
+      // ended `OOMKilled`: on Kata a kill of the guest agent ends `Error`, and jr2 cannot say why.
+      const why =
+        notice.cause === "memory"
+          ? `: its processes passed its memory limit${notice.limit === undefined ? "" : ` of ${notice.limit}`}, and the kernel killed the container. `
+          : ", and jr2 cannot say why. ";
+      return (
+        `Notice: the Sandbox's container restarted${why}` +
+        "Each process that ran in the Sandbox ended. Each file outside /work and the Sandbox's other volumes is " +
+        "as the image has it, so a package that was installed there is gone."
+      );
+    }
     case "conversation-new":
       return `Notice: This conversation is new; earlier context is gone (${notice.reason}).`;
     case "pick-answer": {

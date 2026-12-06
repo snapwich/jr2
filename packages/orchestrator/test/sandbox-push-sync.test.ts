@@ -17,7 +17,7 @@ import type { SyncAnswer, SyncRequest } from "../src/wire.ts";
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { worktreeWith } from "../src/worktree.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, handles, readyCuts } from "./_effects.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
@@ -32,8 +32,8 @@ const A = "a".repeat(40);
 const B = "b".repeat(40);
 const C = "c".repeat(40);
 
-const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082", key: EFFECTOR_KEY }) };
-const port = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+const target = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082" }) };
+const port = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
 
 /** The Workspace's Harness sync, in-process: each call, and the answers in turn. */
 class FakeSync {

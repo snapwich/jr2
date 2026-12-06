@@ -126,6 +126,21 @@ export type MemoryLimitNotice = {
   cause?: KillCause;
 };
 
+/** The Sandbox's container ended and the kubelet started it again (ADR-0061, layer 5): each
+ * process in it ended, and each file outside `/work` and the Sandbox's other volumes is as the image
+ * has it. The Harness is in the Custodian and lived, so this is a notice and no fault. `cause`
+ * `"memory"` only when the container's last end was `OOMKilled`, with the container's `limit` when
+ * it is known; absent, jr2 cannot say why (on Kata, a kill of the guest agent ends `Error`, exit
+ * 137). Workspace scope: the open Turn at its next step boundary, and the next Turn of any Agent in
+ * that Workspace. */
+export type SandboxRestartNotice = {
+  kind: "sandbox-restart";
+  scope: "workspace";
+  cause?: "memory";
+  /** Only with `cause`. */
+  limit?: string;
+};
+
 /** This conversation is new; earlier context is gone. Conversation scope: that Agent's next
  * continued Turn. `reason` says why — the fault that burned the last one, or that the Harness no
  * longer holds it. */
@@ -162,7 +177,7 @@ export type PickAnswerNotice = {
   stopped?: true;
 };
 
-export type Notice = MemoryLimitNotice | ConversationNewNotice | PickAnswerNotice;
+export type Notice = MemoryLimitNotice | SandboxRestartNotice | ConversationNewNotice | PickAnswerNotice;
 
 // ---- Steering messages (ADR-0002, ADR-0062) ----------------------------------------------------
 // Free text to one Agent slot, with its author. Not a notice: a notice is a fact with no author,
@@ -321,9 +336,14 @@ export type AttachSlot = { slot: string; url: string; identity: string; key: str
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness is the cache agent's verdict on the pod, which the Orchestrator
- * reads itself — never the Harness's to report. */
-export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
+ * `default/` holds. `stale` names each slot whose clone the Instance's cache served without a
+ * remote fetch that passed, with ADR-0053's warning, which the Harness read at `proxy` (ADR-0051:
+ * freshness degrades, absence does not). Absent when none is. */
+export type AttachResponse = {
+  repos: Record<string, string>;
+  bases: Record<string, string>;
+  stale?: Record<string, string>;
+};
 
 /** What a failed attach answers: 400 for a body that is not an `AttachRequest`, 500 when a step
  * failed — `slot` names the Repo Slot, and `error` carries the step and git's own stderr. */

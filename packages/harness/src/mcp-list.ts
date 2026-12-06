@@ -1,13 +1,15 @@
 // The tool list of one remote MCP server, for the provider preflight's check (ADR-0019, ADR-0079):
 // `provider-preflight.ts` runs this in the check pod, with the Stand-in of the server's secret as
-// the bearer. The pod's proxy sends the request through its Custodian, which swaps the Stand-in for
-// the value toward the bound host, as it does for a Turn. So the check takes the path that a Turn
-// takes, and the value never reaches this process.
+// the bearer, at the place that `mcpListTarget` gives: `proxy`'s loopback at the server's target,
+// as a Turn's call goes (ADR-0059). `proxy` swaps the Stand-in for the value toward the bound host.
+// So the check takes the path that a Turn takes, and the value never reaches this process.
 //
 // The client is the least of MCP that `tools/list` needs, over Streamable HTTP at protocol
 // 2025-11-25: `initialize`, `notifications/initialized`, then `tools/list` page by page. An answer is
 // JSON or an event stream; both are read. No redirect is followed. The fetch is injected, so a test
 // serves a fake server in-process.
+
+import { heldStandIns, mcpTargetOf, PROXY_LOOPBACK_ENV, proxyLoopbackOf, targetUrl } from "./proxy-reach.ts";
 
 /** A `fetch`, injected for a test. */
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -166,4 +168,30 @@ async function answerTo(res: Response, id: number): Promise<Record<string, unkno
   );
   if (answer === undefined) throw new NotMcp("the answer holds no reply to the request");
   return answer;
+}
+
+/**
+ * Where the check lists the remote MCP server `name`, and the bearer it sends (ADR-0079, ADR-0059):
+ * as a Turn calls it. In a check pod made as a Custodian is made (`JR2_PROXY_LOOPBACK` set), that is
+ * `proxy`'s loopback at the server's target (`mcp-<name>`), and the bearer is the Stand-in of its
+ * secret, of the names in `JR2_HELD_SECRETS`: `proxy` swaps it for the value toward the server's
+ * host. Else the server's url, and the Stand-in that the env holds under the secret's name. A string
+ * is why no listing can go: a jr2 defect.
+ */
+export function mcpListTarget(
+  name: string,
+  server: { url: string; secret?: string },
+  env: Readonly<Record<string, string | undefined>>,
+): { url: string; bearer?: string } | string {
+  const loopback = env[PROXY_LOOPBACK_ENV] ? proxyLoopbackOf(env) : undefined;
+  const secret = server.secret;
+  const bearer =
+    secret === undefined
+      ? undefined
+      : ((loopback !== undefined ? heldStandIns(env).get(secret) : undefined) ?? env[secret]);
+  if (secret !== undefined && !bearer) return `the check pod holds no Stand-in of ${secret} — a jr2 defect`;
+  return {
+    url: loopback !== undefined ? targetUrl(loopback, mcpTargetOf(name)) : server.url,
+    ...(bearer !== undefined ? { bearer } : {}),
+  };
 }

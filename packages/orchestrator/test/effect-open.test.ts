@@ -33,14 +33,13 @@ import { fingerprintOf } from "../src/fingerprint.ts";
 import { machineBodies, serializeMachine } from "../src/machine-doc.ts";
 import { workspace } from "../src/workspace.ts";
 import { dispatch } from "../src/dispatch-effect.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, FakeHarnessExec } from "./_effects.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 import { agentActorWith } from "../src/actor.ts";
 
 const fake = new FakeEffector();
-const ports = (target: { key?: string | Buffer }) =>
-  createEffectorClient({ key: target.key, transport: fake.transport });
+const ports = () => createEffectorClient({ transport: fake.transport });
 const execs = new FakeHarnessExec();
 
 /** The http Effect a package ships: the host is the Instance's, so the url is Open. */
@@ -543,7 +542,7 @@ for (const { what, kind, slot, part, effect } of unbound) {
         faulted: {},
       },
     });
-    const effector = () => ({ placement: "instance" as const, service: "svc:8082", key: EFFECTOR_KEY });
+    const effector = () => ({ placement: "instance" as const, service: "svc:8082" });
     const store = await mkStore();
     const host = new RunHost({ store, effector });
     host.register({ name: "unbound", machine, provide: () => ({}) });

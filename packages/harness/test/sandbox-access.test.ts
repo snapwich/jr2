@@ -23,15 +23,12 @@ const ALLOWED: Readonly<Record<string, string>> = {
   "transcript.ts": "the Harness's own files: the conversations' transcripts, under JR2_CONVERSATIONS_DIR",
   "pod-kills.ts": "the Harness's own files: memory-kills.jsonl beside the conversations",
   "module-paths-guard.ts": "the Harness's own files: /dev/termination-log of its own container",
-  "pod-main.ts": "the Harness's own files: /dev/termination-log of its own container",
   "custodian-main.ts":
     "the Harness's own files: /dev/termination-log and its output folder in its own container (a Custodian, ADR-0076)",
   "custodian-wire.ts":
     "the Harness's own files: its key pair in JR2_KEY_DIR, a memory volume of its container (ADR-0058)",
   "output-folder.ts":
     "the Harness's own files: its output folder, where pi writes a long output before it is copied into the Sandbox",
-  "startup.ts":
-    "the Harness's own files: its own process's gitconfig check, and the git of the Instance Harness, which has no Sandbox",
   // The confined-child path, which goes with the old design.
   "spawner.ts": "waits for step 2b: the confined child (`effector confine … -- effector spawner`), a local process",
   "children.ts":
@@ -74,8 +71,11 @@ test("each module that reaches a filesystem or starts a process itself is named,
   }
 });
 
-/** The one program of jr2's in a Sandbox of a Custodian (ADR-0037). */
+/** The programs of jr2's in a Sandbox of a Custodian that the Harness names (ADR-0037, ADR-0053):
+ * the guest agent, and the static git-lfs beside it, which the attach and the cut call by its
+ * absolute path. */
 const GUEST = "/opt/jr2/bin/jr2-guest";
+const GIT_LFS = "/opt/jr2/bin/git-lfs";
 
 /** The code of a module, without its comments. */
 const codeOf = (name: string): string =>
@@ -83,10 +83,12 @@ const codeOf = (name: string): string =>
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-test("no code path of a guest transport names a path under /opt/jr2 but the guest agent (ADR-0037, ADR-0053)", () => {
+test("no code path of a guest transport names a path under /opt/jr2 but the guest agent and git-lfs (ADR-0037, ADR-0053)", () => {
   // The Custodian's composition, and the modules that only it and the guest's steps use.
   for (const name of ["custodian-main.ts", "repo-network.ts", "proxy-reach.ts", "step-io.ts", "cut-step.ts"]) {
-    const named = [...codeOf(name).matchAll(/\/opt\/jr2[^\s"'`),;]*/g)].map((m) => m[0]).filter((p) => p !== GUEST);
+    const named = [...codeOf(name).matchAll(/\/opt\/jr2[^\s"'`),;]*/g)]
+      .map((m) => m[0])
+      .filter((p) => p !== GUEST && p !== GIT_LFS);
     assert.deepEqual(named, [], `${name} names a path of jr2's runtime volume`);
   }
   // It takes none of the old composition's paths: the node cache, jr2's LFS and fetch programs,
@@ -95,9 +97,12 @@ test("no code path of a guest transport names a path under /opt/jr2 but the gues
   for (const old of ["POD_PATHS", "POD_CUT_PATHS", "RUNTIME_GITCONFIG", "RUNTIME_BIN", "CONFINER", "readStandIns"]) {
     assert.doesNotMatch(main, new RegExp(`\\b${old}\\b`), `custodian-main.ts uses ${old}`);
   }
-  // The attach and the cut of a Custodian name no program: git and git-lfs are the image's.
+  // The attach and the cut of a Custodian name git-lfs alone, by its absolute path: no program of
+  // the old design (jr2-lfs, jr2-upload-pack, the cut's lock).
   assert.doesNotMatch(JSON.stringify(CUSTODIAN_ATTACH_PATHS), /\/opt\/jr2/);
-  assert.doesNotMatch(JSON.stringify(custodianCutPaths(async () => [])), /\/opt\/jr2|jr2-lfs|jr2-upload-pack/);
+  const cutPaths = custodianCutPaths(async () => []);
+  assert.equal(cutPaths.gitLfs, GIT_LFS);
+  assert.doesNotMatch(JSON.stringify({ ...cutPaths, gitLfs: "" }), /\/opt\/jr2|jr2-lfs|jr2-upload-pack/);
   // Each process that the attach and the cut start in an apart Sandbox is checked too
-  // (egress-apart.test.ts): none names a path under /opt/jr2 but the guest agent.
+  // (egress-apart.test.ts): git-lfs runs by its path, and a git-lfs on the PATH is never run.
 });

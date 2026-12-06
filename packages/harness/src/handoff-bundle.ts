@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { HARNESS_HOME, type ChildPolicy } from "./children.ts";
 import { pathFault } from "./cut.ts";
 import { bundleGuest } from "./handoff-guest.ts";
+import type { ImageGit } from "./repo-network.ts";
 import { SpawnerGoneError, SpawnError, type Spawned } from "./spawner.ts";
 import {
   HANDOFF_DEADLINE_MS,
@@ -78,6 +79,8 @@ export type BundleOptions = {
   entry?: string;
   /** The bytes the stream holds before it pauses the step. */
   highWaterMark?: number;
+  /** With a guest agent: the image's git, a seam of the tests (`BundleGuestOptions.git`). */
+  git?: ImageGit;
 };
 
 const line = (f: HandoffFrame): Uint8Array => Buffer.from(`${JSON.stringify(f)}\n`);
@@ -106,6 +109,7 @@ export function bundleHandoff(
       maxObjects,
       deadlineMs,
       ...(opts.highWaterMark !== undefined ? { highWaterMark: opts.highWaterMark } : {}),
+      ...(opts.git !== undefined ? { git: opts.git } : {}),
     });
   }
   const input = {

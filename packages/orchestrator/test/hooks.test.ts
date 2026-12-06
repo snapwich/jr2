@@ -21,15 +21,8 @@ import { RunHost, type RunFeedEvent } from "../src/run-host.ts";
 import { hookDoor, HOOK_BODY_MAX, HOOK_WINDOW_S, type HookDoorOptions, type HookOutcome } from "../src/hooks.ts";
 import { createApp, limitedBody } from "../src/http.ts";
 import { createAuthenticator, mintInstanceToken } from "../src/tokens.ts";
-import {
-  createMacClient,
-  HEADER_NONCE,
-  HEADER_SIGNATURE,
-  MAC_PATH,
-  responseMac,
-  EffectorForged,
-  type HookMac,
-} from "../src/effector-wire.ts";
+import { createMacClient, MAC_PATH, EffectorForged, type HookMac } from "../src/effector-wire.ts";
+import { KeyRefusal, PEER_KEY } from "../src/pinned-tls.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
@@ -560,30 +553,31 @@ test("the routes: POST takes no bearer and answers the door; GET is the Instance
   await host.close();
 });
 
-test("the mac client speaks the Instance Effector's signed wire, and refuses an answer it did not sign", async () => {
-  const key = "effector-key";
-  const sent: Array<{ path: string; body: string }> = [];
-  const transport = (signWith: string) => ({
-    replicas: async () => ["10.0.0.1:9000"],
+test("the mac client speaks the Instance Effector's mutual TLS, and refuses a peer that does not prove its key", async () => {
+  const sent: Array<{ path: string; body: string; headers: Record<string, string> }> = [];
+  const transport = (proves: boolean) => ({
+    proven: true as const,
+    replicas: async () => ["10.0.0.1:8444"],
     send: async (_address: string, _method: string, path: string, headers: Record<string, string>, b: string) => {
-      sent.push({ path, body: b });
+      if (!proves) {
+        throw new TypeError("fetch failed", {
+          cause: new KeyRefusal(PEER_KEY, "the peer did not prove the pinned key"),
+        });
+      }
+      sent.push({ path, body: b, headers });
       const reqBody = JSON.parse(b) as { bytes: string; signature: string };
       const want = createHmac("sha256", "s").update(Buffer.from(reqBody.bytes, "base64")).digest("base64");
-      const answer = JSON.stringify({ match: want === reqBody.signature });
-      return {
-        status: 200,
-        headers: { [HEADER_SIGNATURE]: responseMac(signWith, 200, "POST", path, headers[HEADER_NONCE]!, answer) },
-        body: answer,
-      };
+      return { status: 200, headers: {}, body: JSON.stringify({ match: want === reqBody.signature }) };
     },
   });
-  const mac = createMacClient({ key, transport: transport(key) });
+  const mac = createMacClient({ transport: transport(true) });
   const bytes = new TextEncoder().encode("signed");
   const good = createHmac("sha256", "s").update(bytes).digest();
   assert.equal(await mac({ secret: "S", alg: "sha256", bytes, signature: good }), true);
   assert.equal(await mac({ secret: "S", alg: "sha256", bytes, signature: new Uint8Array(32) }), false);
   assert.equal(sent[0]!.path, MAC_PATH);
+  assert.deepEqual(sent[0]!.headers, { "content-type": "application/json" }, "no signature and no bearer");
   assert.deepEqual(Object.keys(JSON.parse(sent[0]!.body) as object), ["secret", "alg", "bytes", "signature"]);
-  const forged = createMacClient({ key, transport: transport("another-key") });
+  const forged = createMacClient({ transport: transport(false) });
   await assert.rejects(forged({ secret: "S", alg: "sha256", bytes, signature: good }), EffectorForged);
 });

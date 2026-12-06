@@ -47,7 +47,7 @@ import { COMMAND_TIMING, sandboxEffectorPort } from "../src/sandbox-effect.ts";
 import { jr2Setup } from "../src/setup.ts";
 import { worktreeWith } from "../src/worktree.ts";
 import { FakeCommandPods } from "./_commands.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, FakeHarnessExec, handles } from "./_effects.ts";
 import { fakeKube } from "./_fake-kube.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
@@ -309,15 +309,15 @@ test("the status's key and address are read for each request: a status that lose
 // --- The Command object's status, in the Settlement ----------------------------------------------
 
 const NOT_RUN = { outcome: "unknown", reason: "its state exited before the command started; it did not run" };
-const signedPort = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
-const signedTarget = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8444", key: EFFECTOR_KEY }) };
+const fakePort = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
+const fakeTarget = { effector: () => ({ placement: "sandbox" as const, service: "ws-1:8444" }) };
 
 test("a Command pod that is never Ready: past the command's timeout the Effect is stopped and settles exited 127 with the scheduler's words, and the object goes", async () => {
   const fake = new FakeEffector(["custodian"]);
   // A real Effector settles a stop of a command whose pod never connected `unknown`: it did not run.
   fake.stopOutcome = NOT_RUN;
   const pods = new FakeCommandPods();
-  const r = await run(credentialed(signedPort(fake), "1s"), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake), "1s"), { ...fakeTarget, commandPods: pods });
   await waitFor(() => fake.starts.length === 1);
   pods.setStatus({
     phase: "Pending",
@@ -348,7 +348,7 @@ test("a Refused Command object settles the Effect exited 127 with the operator's
   // A real Effector settles a stop of a command whose pod never connected `unknown`: it did not run.
   fake.stopOutcome = NOT_RUN;
   const pods = new FakeCommandPods();
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => fake.starts.length === 1);
   pods.setStatus({ phase: "Refused", message: "the converged ConfigMap holds no command at slot deploy" });
   await waitFor(() => r.host.status(r.runId)?.value === "done");
@@ -363,7 +363,7 @@ test("an image that does not pull is a pod that could not start", async () => {
   // A real Effector settles a stop of a command whose pod never connected `unknown`: it did not run.
   fake.stopOutcome = NOT_RUN;
   const pods = new FakeCommandPods();
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => fake.starts.length === 1);
   pods.setStatus({
     phase: "Pending",
@@ -390,7 +390,7 @@ test("an image that does not pull is a pod that could not start", async () => {
 test("a Command pod Lost while its command ran: the Effector's word is the outcome when it comes in the grace, else unknown", async (t) => {
   const fake = new FakeEffector(["custodian"]);
   const pods = new FakeCommandPods();
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => fake.starts.length === 1);
   pods.setStatus({
     phase: "Running",
@@ -412,7 +412,7 @@ test("a Command pod Lost while its command ran: the Effector's word is the outco
   // It no longer holds the Effect (it restarted): its stop answers 404, with no outcome.
   silent.stopsMissing = true;
   const pods2 = new FakeCommandPods();
-  const r2 = await run(credentialed(signedPort(silent)), { ...signedTarget, commandPods: pods2 });
+  const r2 = await run(credentialed(fakePort(silent)), { ...fakeTarget, commandPods: pods2 });
   await waitFor(() => silent.starts.length === 1);
   pods2.setStatus({
     phase: "Failed",
@@ -432,7 +432,7 @@ test("a Command pod Lost while its command ran: the Effector's word is the outco
 test("a state that exits stops the command, then deletes its Command object", async () => {
   const fake = new FakeEffector(["custodian"]);
   const pods = new FakeCommandPods();
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => fake.calls.some((c) => c.method === "GET"));
   assert.equal(pods.live().length, 1);
   r.host.sendToGate(r.runId, "exit", { type: "leave" });
@@ -453,7 +453,7 @@ test("a state that exits while the Command object's create is in flight: the obj
     await landed;
     return create(ask);
   };
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => asked);
   r.host.sendToGate(r.runId, "exit", { type: "leave" });
   await waitFor(() => r.host.status(r.runId)?.value === "left");
@@ -479,7 +479,7 @@ test("a fault deletes the Command object: an answer of the Effector that is not 
   const fake = new FakeEffector(["custodian"]);
   fake.malformed = true;
   const pods = new FakeCommandPods();
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => r.host.status(r.runId)?.value === "faulted");
   assert.match(r.ctx().fault ?? "", /not the wire's shape/);
   await waitFor(() => pods.created.length === 1 && pods.live().length === 0);
@@ -489,7 +489,7 @@ test("a Command object that cannot be written settles exited 127, with nothing s
   const fake = new FakeEffector(["custodian"]);
   const pods = new FakeCommandPods();
   pods.refuseCreate = new Error("commands.jr2.dev is forbidden");
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget, commandPods: pods });
   await waitFor(() => r.host.status(r.runId)?.value === "done");
   assert.match(
     String(r.ctx().result?.tail),
@@ -500,7 +500,7 @@ test("a Command object that cannot be written settles exited 127, with nothing s
 
 test("with no Command pods the Orchestrator faults a credentialed command by name", async () => {
   const fake = new FakeEffector(["custodian"]);
-  const r = await run(credentialed(signedPort(fake)), { ...signedTarget });
+  const r = await run(credentialed(fakePort(fake)), { ...fakeTarget });
   await waitFor(() => r.host.status(r.runId)?.value === "faulted");
   assert.match(r.ctx().fault ?? "", /runs in a Command pod, and this Orchestrator writes no Command object/);
   assert.equal(fake.starts.length, 0);
@@ -510,8 +510,8 @@ test("a start sent again after a restore writes a new Command object, with a new
   const fake = new FakeEffector(["custodian"]);
   const pods = new FakeCommandPods();
   const store = await mkStore();
-  const host = new RunHost({ store, ...signedTarget, commandPods: pods });
-  const effect = () => credentialed(signedPort(fake));
+  const host = new RunHost({ store, ...fakeTarget, commandPods: pods });
+  const effect = () => credentialed(fakePort(fake));
   host.register({ name: "fx", machine: machineOf(effect()), provide: () => ({}) });
   const { runId } = await host.start("fx");
   host.sendToGate(runId, "start", { type: "go" });
@@ -520,7 +520,7 @@ test("a start sent again after a restore writes a new Command object, with a new
   await host.stop(runId);
   assert.deepEqual(pods.live(), [first.name], "a host that stops keeps the object: the restore follows it");
   fake.restart("custodian");
-  const again = new RunHost({ store, ...signedTarget, commandPods: pods });
+  const again = new RunHost({ store, ...fakeTarget, commandPods: pods });
   again.register({ name: "fx", machine: machineOf(effect()), provide: () => ({}) });
   await again.restore();
   await waitFor(() => fake.starts.length === 2);

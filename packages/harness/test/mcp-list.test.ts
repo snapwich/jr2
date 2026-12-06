@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listMcpTools, MCP_PROTOCOL_VERSION } from "../src/mcp-list.ts";
+import { listMcpTools, MCP_PROTOCOL_VERSION, mcpListTarget } from "../src/mcp-list.ts";
 import { mcpPreflightLine, mcpPreflightStart } from "../src/preflight-line.ts";
 import { fakeMcpServer } from "./support/fake-mcp.ts";
 
@@ -65,4 +65,25 @@ test("the MCP lines: a list is JSON on one line, a reason one line", () => {
     mcpPreflightLine("slack", { kind: "warn", reason: "no\nanswer" }),
     "jr2.preflight mcp=slack warn=no answer",
   );
+});
+
+test("mcpListTarget: in a check pod made as a Custodian, the listing goes to proxy's loopback at the server's target, with the held Stand-in (ADR-0059, ADR-0079)", () => {
+  const server = { url: URL_, secret: "SLACK_TOKEN" };
+  const env = { JR2_PROXY_LOOPBACK: "http://127.0.0.1:9080", JR2_HELD_SECRETS: "ANTHROPIC_API_KEY,SLACK_TOKEN" };
+  assert.deepEqual(mcpListTarget("slack", server, env), {
+    url: "http://127.0.0.1:9080/mcp-slack",
+    bearer: "jr2-held-SLACK_TOKEN",
+  });
+  // The same path as a Turn's call (mcp.ts): the server's url is proxy's to know, not the Harness's.
+  assert.deepEqual(mcpListTarget("open", { url: URL_ }, env), { url: "http://127.0.0.1:9080/mcp-open" });
+  assert.match(
+    mcpListTarget("slack", server, { JR2_PROXY_LOOPBACK: "http://127.0.0.1:9080" }) as string,
+    /holds no Stand-in of SLACK_TOKEN/,
+  );
+  assert.throws(
+    () => mcpListTarget("slack", server, { ...env, JR2_PROXY_LOOPBACK: "http://10.0.0.1:9080" }),
+    /loopback/,
+  );
+  // With no loopback: the server's url, and the Stand-in in env under the secret's name.
+  assert.deepEqual(mcpListTarget("slack", server, { SLACK_TOKEN: STAND_IN }), { url: URL_, bearer: STAND_IN });
 });
