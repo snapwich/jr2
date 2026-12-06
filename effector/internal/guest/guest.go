@@ -44,7 +44,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -130,13 +129,16 @@ func pair(getenv func(string) string, addrName, keyName, who string) (string, ed
 	return addr, ed25519.PublicKey(key), nil
 }
 
-// errNotHarness is the refusal of a peer whose key is not the pinned one: the Harness's, or the
+// errNotPinned is the refusal of a peer whose key is not the pinned one: the Harness's, or the
 // Effector's on the second connection.
-var errNotHarness = errors.New("the peer's certificate does not carry the pinned Ed25519 key (ADR-0058)")
+func errNotPinned(who string) error {
+	return fmt.Errorf("the peer's certificate does not carry %s Ed25519 key (ADR-0058)", who)
+}
 
 // tlsConfig accepts only a peer whose leaf certificate carries key, by TLS 1.3, with no
 // certificate of its own.
-func tlsConfig(key ed25519.PublicKey) *tls.Config {
+func tlsConfig(key ed25519.PublicKey, who string) *tls.Config {
+	errNotHarness := errNotPinned(who)
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		MaxVersion: tls.VersionTLS13,
@@ -170,20 +172,20 @@ func Hello(value string) []byte {
 
 // Run dials the Harness, serves and dials again until ctx ends. It returns only then.
 func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
-	loop(ctx, cfg, opts, stderr)
+	loop(ctx, cfg, "the Harness's", opts, stderr)
 }
 
 // RunEffector dials the Effector, serves and dials again until ctx ends, as Run does for the
 // Harness: its own loop, its own backoff, its own key (ADR-0068). opts should carry no Attach: the
 // memory kills go to the Harness alone.
 func RunEffector(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
-	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, Value: cfg.Value}, opts, stderr)
+	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, Value: cfg.Value}, "the Effector's", opts, stderr)
 }
 
-func loop(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
+func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer) {
 	backoff := MinBackoff
 	for ctx.Err() == nil {
-		lived, err := Once(ctx, cfg, opts, stderr)
+		lived, err := once(ctx, cfg, who, opts, stderr)
 		if lived >= Healthy {
 			backoff = MinBackoff
 		}
@@ -207,9 +209,13 @@ func loop(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Write
 // Once makes one connection and serves it until it ends. It gives how long the connection lived
 // after the handshake (zero when there was none), and why there was none.
 func Once(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) (time.Duration, error) {
+	return once(ctx, cfg, "the Harness's", opts, stderr)
+}
+
+func once(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer) (time.Duration, error) {
 	d := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: DialTimeout, KeepAlive: 15 * time.Second},
-		Config:    tlsConfig(cfg.Key),
+		Config:    tlsConfig(cfg.Key, who),
 	}
 	conn, err := d.DialContext(ctx, "tcp", cfg.Harness)
 	if err != nil {

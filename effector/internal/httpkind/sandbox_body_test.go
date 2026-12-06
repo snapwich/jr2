@@ -138,10 +138,12 @@ func TestAFileBodyWhoseStreamLiesIsNotSentWhole(t *testing.T) {
 		req.TimeoutMs = 3000
 		req.Body = &wire.Body{File: &wire.FileRef{Worktree: "app", Path: "f"}}
 		out := r.Run(context.Background(), req)
-		if out.Outcome == wire.OutcomeResponse {
+		if lie == "short" && out.Outcome == wire.OutcomeResponse {
 			t.Fatalf("%s: a lying stream was sent as a body: %+v", lie, out)
 		}
-		if out.Outcome != wire.OutcomeUnknown {
+		// A file that grows is cut at the size it said: the transport sends that many bytes, and
+		// may end before it reads past them, so the request may also be answered.
+		if out.Outcome != wire.OutcomeUnknown && (lie == "short" || out.Outcome != wire.OutcomeResponse) {
 			t.Fatalf("%s: got %+v", lie, out)
 		}
 		conn.Close()
