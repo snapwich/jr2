@@ -28,7 +28,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { lastLine, pointersOfRange, rangeOf, type GitCall } from "./lfs-pointer.ts";
-import type { StepIO } from "./step-io.ts";
+import { writeInto, type StepIO } from "./step-io.ts";
 
 export type Take = {
   /** The folder of the landed files: `bundle` and `lfs/<oid>`. */
@@ -226,7 +226,7 @@ async function landObject(io: StepIO, clone: string, from: string, oid: string, 
         hash.update(piece);
         at += piece.length;
         if (at > size) break;
-        if (!dst.body.write(piece)) await new Promise<void>((r) => dst.body.once("drain", r));
+        await writeInto(dst, piece);
       }
       dst.body.end();
       await dst.done;

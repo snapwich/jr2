@@ -87,6 +87,28 @@ export interface StepIO {
   lock<T>(clone: string, work: () => Promise<T>): Promise<T>;
 }
 
+/**
+ * Write `piece` on a step's write `w`, and wait while its window is full: until the write has room
+ * again, or the write ended. A write that fails (the guest agent's error frame, such as ENOSPC on a
+ * full disk, its time, or the end of the connection) is destroyed and never emits "drain", so a
+ * wait for "drain" alone never ends, and the step that holds a clone's lock never settles. Throws
+ * the write's error when it ended (ADR-0076).
+ */
+export async function writeInto(w: StepWrite, piece: Buffer): Promise<void> {
+  if (!w.body.destroyed && !w.body.write(piece) && !w.body.destroyed) {
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        w.body.off("drain", done);
+        w.body.off("close", done);
+        resolve();
+      };
+      w.body.once("drain", done);
+      w.body.once("close", done);
+    });
+  }
+  if (w.body.destroyed) throw w.body.errored ?? new Error("the write of the step ended before its end");
+}
+
 /** The most bytes of a program's stderr that a step keeps: git's words, and the Sandbox's. */
 const MAX_ERR = 256 * 1024;
 
