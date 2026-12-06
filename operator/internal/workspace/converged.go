@@ -147,8 +147,8 @@ type Isolation struct {
 	// Sandbox's pod and a Command pod) names, and no other pod: `kata-jr2` in the VM case,
 	// `gvisor` in the gVisor case, and absent in the node's-kernel case (ADR-0085). Each other
 	// value is refused. The operator also refuses a Workspace object, or a Command object, while
-	// the cluster has no RuntimeClass of that name, or (in the VM case) one whose handler is not
-	// `kata-jr2`.
+	// the cluster has no RuntimeClass of that name, or one whose handler is not the case's:
+	// `kata-jr2` in the VM case, one of HandlersGVisor in the gVisor case.
 	// +optional
 	RuntimeClass string `json:"runtimeClass,omitempty"`
 }
@@ -163,6 +163,24 @@ const (
 	// HandlerVM is the handler of jr2's Kata: a custom runtime of kata-deploy (ADR-0085).
 	HandlerVM = "kata-jr2"
 )
+
+// HandlersGVisor are the handlers that run gVisor's kernel: `runsc` is the name that gVisor's
+// own containerd shim documents, and `gvisor` is the name that GKE Sandbox gives it. A
+// RuntimeClass `gvisor` with any other handler (`runc`, `crun`, none) can run its pods on the
+// node's kernel, so the operator refuses it (ADR-0085). A handler name is only a key of the
+// node's runtime config, so this check cannot see what a node maps it to: `jr2 up`'s trial pod
+// is the first guard, and this is the second.
+var HandlersGVisor = []string{"runsc", "gvisor"}
+
+// IsGVisorHandler says whether h is one of HandlersGVisor.
+func IsGVisorHandler(h string) bool {
+	for _, k := range HandlersGVisor {
+		if h == k {
+			return true
+		}
+	}
+	return false
+}
 
 // RuntimeClassOf is the RuntimeClass of an Isolation case: "" for the node's-kernel case. An
 // unknown case is an error, never the node's kernel.
