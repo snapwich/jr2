@@ -18,7 +18,8 @@ package pushkind
 //     stays in the call's scratch, and is removed with it: only `<pin>:refs/heads/<branch>` is
 //     pushed.
 //   - An LFS object: the safe stream read beneath the Agent's git dir (`lfs/objects/..`), bounded
-//     to the pointer's size, and checked against its oid.
+//     to the pointer's size, and checked against its oid. The sizes that the pointers state are
+//     summed first, and a push whose objects are past MaxPack, one or all together, reads none.
 //
 // The Instance's Repo cache is not asked: the Binding's base is fetched from the remote with the
 // push credential into the call's repository, so a new branch's pack holds only the commits that
@@ -238,6 +239,30 @@ func lastLineOf(err error) string {
 		return lines[len(lines)-1]
 	}
 	return err.Error()
+}
+
+// lfsPastBound says why the LFS objects that a push must read from the Sandbox are past the bound
+// of what one push reads from it (MaxPack, the bound of a Handoff, ADR-0080), or "". It sums the
+// sizes that the pointers state, which the Sandbox wrote, so it holds before any read: each read is
+// then bounded to its pointer's size.
+func (c *call) lfsPastBound(need []lfsObject) string {
+	most := c.r.MaxPack
+	if most <= 0 {
+		most = DefaultMaxPack
+	}
+	var sum int64
+	for _, o := range need {
+		if o.size > most-sum {
+			if o.size > most {
+				return fmt.Sprintf("the LFS object of %s is %d bytes, more than the %d bytes that a push reads "+
+					"from the Sandbox (ADR-0080)", o.name(), o.size, most)
+			}
+			return fmt.Sprintf("the LFS objects that the server lacks are more than the %d bytes that a push reads "+
+				"from the Sandbox (ADR-0080), at %s", most, o.name())
+		}
+		sum += o.size
+	}
+	return ""
 }
 
 // stageLFSFromSandbox copies one object that the server lacks into the call's own store, from the

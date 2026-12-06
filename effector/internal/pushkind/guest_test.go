@@ -6,8 +6,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -323,4 +325,176 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 			t.Fatal("the guest agent's process was not killed")
 		}
 	})
+}
+
+// sandboxRequest is a push of the Agent's branch from the Sandbox, with the pin read from its
+// guest agent; set changes the spec first.
+func (f *fixture) sandboxRequest(t *testing.T, set func(*wire.PushSpec)) *wire.StartRequest {
+	t.Helper()
+	spec := &wire.PushSpec{
+		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		URL:  f.pod.Remote, Branch: f.pod.Branch, Credential: "*",
+	}
+	if set != nil {
+		set(spec)
+	}
+	req := &wire.StartRequest{Kind: wire.KindPush, Push: spec, TimeoutMs: 60_000}
+	if err := req.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if msg := f.runner.Check(req); msg != "" {
+		t.Fatal(msg)
+	}
+	pin, err := f.runner.PinFromSandbox(context.Background(), spec.Repo, spec.Branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Pin = pin
+	return req
+}
+
+// sandboxLFSFixture is an LFS push fixture (a real git-lfs; it skips without one) whose runner
+// reads the Agent's repository only from a real guest agent.
+func sandboxLFSFixture(t *testing.T, sign string) (*fixture, *lfsServer) {
+	t.Helper()
+	f := lfsFixture(t, sign)
+	f.runner.SandboxRoot = f.pod.Work
+	f.runner.WorkRoot = filepath.Join(t.TempDir(), "no-such-mount")
+	f.runner.ReposRoot = filepath.Join(t.TempDir(), "no-such-mount")
+	f.runner.Sandbox = realSandbox(t)
+	lfs := newLFSServer(t, f)
+	srv := httptest.NewServer(lfs)
+	t.Cleanup(srv.Close)
+	// The base's .lfsconfig names the server: the Effector reads it at the base that it fetched.
+	lfsConfigAtBase(t, f, srv.URL+"/lfs")
+	return f, lfs
+}
+
+func withBase(spec *wire.PushSpec) { spec.Base = "main" }
+
+// ADR-0067: an LFS object that the server lacks is read from the Sandbox's guest agent, checked
+// against its oid, and uploaded before the branch moves.
+func TestAnLFSObjectIsReadFromTheSandboxAndUploaded(t *testing.T) {
+	f, lfs := sandboxLFSFixture(t, "")
+	content := "a large file's bytes, in the Sandbox\n"
+	sha, oid := largeFile(t, f, "assets/big.bin", content, true)
+	out := f.runner.Run(t.Context(), f.sandboxRequest(t, withBase))
+	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if string(lfs.held(oid)) != content || remoteRef(f) != sha {
+		t.Fatalf("the server holds %q; the remote holds %q", lfs.held(oid), remoteRef(f))
+	}
+}
+
+// ADR-0067, ADR-0080: what the Sandbox's file holds is its word. A file of another size than its
+// pointer's, or of bytes that do not hash to the oid, is rejected, and the branch does not move;
+// a pointer whose size (one, or all together) is past the bound reads nothing.
+func TestAnLFSObjectThatTheSandboxLiesAboutIsRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		set  func(t *testing.T, f *fixture)
+		want string
+	}{
+		{"larger file", func(t *testing.T, f *fixture) {
+			_, oid := largeFile(t, f, "big.bin", "the real bytes\n", false)
+			putObject(t, f.pod.GitDir, oid, []byte("the real bytes, and more\n"))
+		}, "holds more than the 15 bytes the pointer says"},
+		{"smaller file", func(t *testing.T, f *fixture) {
+			_, oid := largeFile(t, f, "big.bin", "the real bytes\n", false)
+			putObject(t, f.pod.GitDir, oid, []byte("short\n"))
+		}, "its file holds 6 bytes, and the pointer says 15"},
+		{"other bytes", func(t *testing.T, f *fixture) {
+			_, oid := largeFile(t, f, "big.bin", "the real bytes\n", false)
+			putObject(t, f.pod.GitDir, oid, []byte("THE REAL BYTES\n"))
+		}, "does not match its oid"},
+		{"one past the bound", func(t *testing.T, f *fixture) {
+			// No file at all: a read would say that it is not there.
+			f.pod.Commit("huge", map[string]string{"big.bin": fmt.Sprintf(
+				"version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", sum256("x"), int64(100)<<30)})
+		}, "is 107374182400 bytes, more than the 65536 bytes"},
+		{"all past the bound", func(t *testing.T, f *fixture) {
+			for i, name := range []string{"one.bin", "two.bin"} {
+				f.pod.Commit(name, map[string]string{name: fmt.Sprintf(
+					"version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n", sum256(name), 40000+i)})
+			}
+		}, "the LFS objects that the server lacks are more than the 65536 bytes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, lfs := sandboxLFSFixture(t, "")
+			f.runner.MaxPack = 64 << 10
+			before := remoteRef(f)
+			tc.set(t, f)
+			out := f.runner.Run(t.Context(), f.sandboxRequest(t, withBase))
+			if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || !strings.Contains(out.Reason, tc.want) {
+				t.Fatalf("got %+v %+v", out, out.Push)
+			}
+			if remoteRef(f) != before || len(puts(lfs.requests())) != 0 {
+				t.Fatal("the branch moved, or an object went up")
+			}
+		})
+	}
+}
+
+// ADR-0067: a signed push and a squashed push through the Sandbox's guest agent publish new
+// commits on the base that the Effector fetched, with the Agent's tree, and upload the same LFS
+// object.
+func TestASignedAndASquashedPushThroughTheSandbox(t *testing.T) {
+	for _, mode := range []string{"sign", "squash"} {
+		t.Run(mode, func(t *testing.T) {
+			f, lfs := sandboxLFSFixture(t, "ssh")
+			content := "signed and large\n"
+			_, oid := largeFile(t, f, "big.bin", content, true)
+			sha := f.pod.Commit("more", map[string]string{"n.txt": "n\n"})
+			f.pod.Plant()
+			out := f.runner.Run(t.Context(), f.sandboxRequest(t, func(spec *wire.PushSpec) {
+				spec.Base = "main"
+				spec.Sign = mode == "sign"
+				if mode == "squash" {
+					msg := "one squashed commit"
+					spec.Squash = &msg
+				}
+			}))
+			if out.Outcome != wire.OutcomePushed || out.Push.Source != sha || out.Push.Published == sha {
+				t.Fatalf("got %+v %+v", out, out.Push)
+			}
+			pub := remoteRef(f)
+			if pub != out.Push.Published {
+				t.Fatalf("the remote holds %q, the output says %q", pub, out.Push.Published)
+			}
+			want := "2"
+			if mode == "squash" {
+				want = "1"
+			}
+			if n := remoteGit(t, f, "rev-list", "--count", pub, "--not", "main"); n != want {
+				t.Fatalf("%s commits published on the base, want %s", n, want)
+			}
+			if mode == "sign" {
+				for c := range strings.FieldsSeq(remoteGit(t, f, "rev-list", pub, "--not", "main")) {
+					verify(t, f, c)
+				}
+			}
+			if remoteGit(t, f, "rev-parse", pub+"^{tree}") != gittest.Git(t, f.pod.Tree, "rev-parse", sha+"^{tree}") {
+				t.Fatal("the published tree is not the Agent's")
+			}
+			if string(lfs.held(oid)) != content {
+				t.Fatalf("the server holds %q", lfs.held(oid))
+			}
+			if ran := f.pod.Ran(); len(ran) != 0 {
+				t.Fatalf("planted programs ran: %v", ran)
+			}
+		})
+	}
+}
+
+// ADR-0067: a base that the remote does not hold is no error of the push: the pack is larger, and
+// the push goes on.
+func TestAPushWhoseBaseTheRemoteLacksStillPublishes(t *testing.T) {
+	f := sandboxFixture(t, func(*fixture) Sandbox { return realSandbox(t) })
+	sha := f.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	out := f.runner.Run(t.Context(), f.sandboxRequest(t, func(spec *wire.PushSpec) { spec.Base = "no-such-branch" }))
+	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || remoteRef(f) != sha {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
 }
