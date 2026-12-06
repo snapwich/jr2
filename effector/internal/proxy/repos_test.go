@@ -534,6 +534,56 @@ func TestAPushIsRefusedInEachSpelling(t *testing.T) {
 	}
 }
 
+// A per-run Repo whose path holds a bound Repo's path, or is under it, is refused and logged: it
+// would take the bound Repo's requests (ADR-0053). The bound Repo's fetch still goes to the cache,
+// and its push is still refused.
+func TestAPerRunRepoCannotTakeTheRoutesOfAnother(t *testing.T) {
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) {
+		cfg["repos"] = []map[string]any{{"slot": "app", "url": "https://git.test/acme/app.git"}}
+		cfg["_runRepos"] = []map[string]any{
+			{"slot": "grp", "url": "https://git.test/acme", "identity": "git.test/acme"},
+			{"slot": "sub", "url": "https://git.test/ACME/App/x", "identity": "git.test/ACME/App/x"},
+			{"slot": "same", "url": "https://git.test/Acme/App", "identity": "git.test/Acme/App"},
+		}
+	})
+	r.logHas(t, "action=refuse", "repo=grp", "reason=repo-url", "overlaps")
+	r.logHas(t, "action=refuse", "repo=sub", "reason=repo-url")
+	r.logHas(t, "action=refuse", "repo=same", "reason=repo-url")
+	r.cache.bare(t, "/acme/app")
+	c := r.client(false)
+	auth := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("x:jr2-held-GIT_TOKEN"))}
+	if code, body, _ := r.do(c, "POST", "https://git.test/acme/app.git/git-receive-pack", auth); code != 403 {
+		t.Fatalf("the push: %d %s", code, body)
+	}
+	code, _, _ := r.do(c, "GET", "https://git.test/acme/app.git/info/refs?service=git-upload-pack",
+		map[string]string{"Git-Protocol": "version=2"})
+	if code != 200 || len(r.up.got()) != 0 || len(r.cache.got()) != 1 {
+		t.Fatalf("the fetch: %d, remote %d, cache %d", code, len(r.up.got()), len(r.cache.got()))
+	}
+}
+
+// matchRepo picks the Repo of the longest path, whatever the order of the Repos.
+func TestTheLongestRepoPathWins(t *testing.T) {
+	for _, order := range [][]string{{"https://h.test/acme", "https://h.test/acme/app"}, {"https://h.test/acme/app", "https://h.test/acme"}} {
+		r := &Rules{entries: map[int]*portRules{}, repos: map[hostPort][]*repo{}, intercept: map[hostPort]bool{},
+			interceptN: map[string]bool{}, portAddr: map[int]string{}}
+		for i, u := range order {
+			rp, err := parseRepo(u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rp.slot = fmt.Sprint(i)
+			if err := r.addRepo("x", rp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rp, rt, rest := r.matchRepo(hostPort{"h.test", 443}, "/acme/app.git/info/refs", "service=git-upload-pack")
+		if rp == nil || rp.path != "/acme/app" || rt != routeInfoRefs || rest != "/info/refs" {
+			t.Fatalf("%v: %+v %v %q", order, rp, rt, rest)
+		}
+	}
+}
+
 // The Sandbox's own Jr2-Repo-Url is removed: the cache gets the Repo of the path.
 func TestASandboxCannotNameAnotherRepo(t *testing.T) {
 	r := newRepoRig(t, nil)

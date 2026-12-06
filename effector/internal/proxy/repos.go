@@ -259,6 +259,9 @@ func (r *Rules) AddRunRepos(data []byte, logLine func(kv ...string)) error {
 			err = errors.New("its identity is not the one that proxy derives from its url")
 		}
 		if err == nil {
+			err = r.overlaps(rp)
+		}
+		if err == nil {
 			rp.slot = e.Slot
 			err = r.addRepo(where, rp)
 		}
@@ -267,6 +270,28 @@ func (r *Rules) AddRunRepos(data []byte, logLine func(kv ...string)) error {
 				logLine("action", "refuse", "repo", e.Slot, "reason", "repo-url", "detail", err.Error())
 			}
 			continue
+		}
+	}
+	return nil
+}
+
+// overlaps refuses a per-run Repo whose path, on the same host and port, is under another Repo's
+// path or holds it, in any case. Such a Repo would take requests that are the other Repo's: the
+// Workspace object is Machine data, so it may not move the routes of a bound Repo (ADR-0053).
+// matchRepo picks the longest path too, so the order of the Repos never decides a match. A Repo of
+// the same identity is not an overlap: addRepo keeps the first.
+func (r *Rules) overlaps(rp *repo) error {
+	under := func(a, b string) bool {
+		return a == b || strings.HasPrefix(b, a+"/") || strings.HasPrefix(b, a+".git/") || b == a+".git"
+	}
+	mine := strings.ToLower(rp.path)
+	for _, have := range r.repos[rp.hp] {
+		if have.identity == rp.identity {
+			continue
+		}
+		theirs := strings.ToLower(have.path)
+		if under(mine, theirs) || under(theirs, mine) {
+			return fmt.Errorf("its path overlaps the path of Repo %s (%s)", have.slot, have.identity)
 		}
 	}
 	return nil
