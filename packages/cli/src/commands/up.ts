@@ -121,7 +121,7 @@ import {
   CA_CONFIGMAP,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
-import { checkFence } from "../fence-check.ts";
+import { checkFence, fenceRefusal } from "../fence-check.ts";
 import {
   EFFECTOR_KEY_FILE,
   HARNESS_KEY_FILE,
@@ -1327,8 +1327,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   await kube.apply({ manifest: namespacePolicies({ name, namespace }), ...ctx });
   // The check of the Fence (ADR-0084): a short pod of the role `sandbox`, where a Sandbox runs, dials each target that
   // the ADR lists, and one answer refuses the converge, naming the CNI. After the trial pod of the Isolation case
-  // (ADR-0085), so the pod runs on jr2's RuntimeClass in the VM case. It has no Custodian beside it yet (fence-check.ts
-  // says what that leaves unchecked).
+  // (ADR-0085), so the pod runs on jr2's RuntimeClass in the VM case. Its program is `jr2-probe fence`, of the Harness
+  // image. It has no Custodian beside it yet (fence-check.ts says what that leaves unchecked).
   if (carried.composesSandbox) {
     const caseNow = isolation ?? keptIsolation;
     const fence = await checkFence(kube, {
@@ -1343,16 +1343,11 @@ export async function up(args: string[], io: Io): Promise<number> {
       activity(
         io,
         `fence: holds — a pod of the role sandbox reached none of ${fence.seen.length} targets ` +
-          "(the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP) (ADR-0084)",
+          "(the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP), from its first " +
+          "instant and for 5 s (ADR-0084)",
       );
     } else if (fence.holds === false) {
-      activity(
-        io,
-        `refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default ` +
-          `deny, reached ${fence.answered.map((a) => `${a.name} (${a.how})`).join(", ")}. The cluster's CNI ` +
-          `(${fence.cni}) does not enforce the namespace's NetworkPolicies, so a Sandbox would reach the network ` +
-          "(ADR-0084). Run jr2 on a cluster whose CNI enforces NetworkPolicy.",
-      );
+      activity(io, fenceRefusal(fence));
       return 1;
     } else {
       activity(

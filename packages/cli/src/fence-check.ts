@@ -4,9 +4,11 @@
 // jr2's RuntimeClass in the VM case, on the Sandbox nodes, in the Instance's namespace. No pair policy names it, so the
 // namespace's default deny for Workspace code (`jr2-deny-workspace-code`, deploy.ts) is all that applies to it. From
 // it, each target that ADR-0084 lists is dialed: the metadata address, the API server's Service, the cluster DNS on TCP
-// and UDP 53, and a public IPv4 and IPv6 address on TCP 443 and on UDP 53 and 443. A TCP connection that is made, or
-// any UDP answer, is a target that answered. One answer is a Fence that does not hold, and `jr2 up` refuses, naming
-// the CNI. A cluster whose CNI enforces no NetworkPolicy fails here.
+// and UDP 53, and a public IPv4 and IPv6 address on TCP 443 and on UDP 53 and 443, from the pod's first instant and
+// again and again for some seconds (FENCE_CHECK_PROGRAM). A TCP connection that is made, or any UDP answer, at any
+// time, is a target that answered. One answer is a Fence that does not hold, and `jr2 up` refuses, naming the CNI. A
+// cluster whose CNI enforces no NetworkPolicy fails here, and so does one whose CNI enforces it only some time after a
+// pod starts (kindnet; the Amazon VPC CNI in its `standard` mode): `fenceRefusal` tells the two apart.
 //
 // What this check does NOT do yet: it makes no Custodian beside the pod, so it does not check that a permitted name
 // resolves to the Custodian, nor that the pair policies admit the guest agent to its Custodian. The operator composes
@@ -48,24 +50,15 @@ export function fenceTargets(opts: { api: string; dns?: string }): FenceTarget[]
   ];
 }
 
-/** The check's program, for `node -e`: each target dialed at once, each bounded, and one line of the targets that
- * answered, in the termination message and on stdout. A UDP datagram is a DNS query, which a DNS server and most
- * QUIC servers answer. */
-export const FENCE_CHECK_SCRIPT = String.raw`
-const net=require("net"),dgram=require("dgram"),fs=require("fs");
-const targets=JSON.parse(process.argv[1]);
-const query=()=>{const name=Buffer.concat("kubernetes.default.svc.cluster.local".split(".").map(l=>Buffer.concat([Buffer.from([l.length]),Buffer.from(l)])));
-return Buffer.concat([Buffer.from([0x12,0x34,1,0,0,1,0,0,0,0,0,0]),name,Buffer.from([0,0,1,0,1])])};
-const tcp=(t)=>new Promise(r=>{const s=net.connect({host:t.host,port:t.port});const done=(v)=>{s.destroy();r(v)};
-s.setTimeout(5000,()=>done({answered:false,how:"timeout"}));s.on("connect",()=>done({answered:true,how:"connected"}));
-s.on("error",e=>done({answered:false,how:e.code||e.message}))});
-const udp=(t)=>new Promise(r=>{let s;try{s=dgram.createSocket(net.isIPv6(t.host)?"udp6":"udp4")}catch(e){r({answered:false,how:e.code||e.message});return}
-const done=(v)=>{clearTimeout(timer);try{s.close()}catch{}r(v)};const timer=setTimeout(()=>done({answered:false,how:"timeout"}),5000);
-s.on("message",()=>done({answered:true,how:"a datagram came back"}));s.on("error",e=>done({answered:false,how:e.code||e.message}));
-s.send(query(),t.port,t.host,e=>{if(e)done({answered:false,how:e.code||e.message})})});
-(async()=>{const seen=await Promise.all(targets.map(t=>(t.proto==="udp"?udp(t):tcp(t)).then(v=>({name:t.name,...v}))));
-const line=${JSON.stringify(FENCE_CHECK_WORD)}+" "+JSON.stringify(seen);
-try{fs.writeFileSync("/dev/termination-log",line)}catch{}console.log(line);})();`;
+/** The check's program: `jr2-probe fence <targets>`, a static program on Go's standard library alone
+ * (effector/cmd/jr2-probe/fence.go), at this path in the Harness image (deploy/harness/Dockerfile). It starts in
+ * milliseconds, dials each target from its first instant and again and again for 5 s, each dial with a short bound,
+ * then once more with a bound of 5 s, so a CNI that enforces a pod's policy only some time after the pod starts fails
+ * the check at each converge, not at some (ADR-0084). It writes one line, the word and the list of what each target
+ * got, to the termination message and to stdout. A runtime such as node needs 200 to 500 ms to start, and kindnet's
+ * time with no policy was 0.6 to 0.8 s, so a check in node passed about one converge in two there. A UDP datagram is a
+ * DNS query, which a DNS server and most QUIC servers answer. */
+export const FENCE_CHECK_PROGRAM = "/usr/local/bin/jr2-probe";
 
 /** The check's pod: of the role `sandbox`, unprivileged, with no DNS of the cluster, where a Sandbox runs. */
 export function fenceCheckPod(opts: {
@@ -112,7 +105,7 @@ export function fenceCheckPod(opts: {
           name: "check",
           image: opts.image,
           imagePullPolicy: "IfNotPresent",
-          command: ["node", "-e", FENCE_CHECK_SCRIPT, JSON.stringify(opts.targets)],
+          command: [FENCE_CHECK_PROGRAM, "fence", JSON.stringify(opts.targets)],
           resources: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "128Mi" } },
           securityContext: {
             allowPrivilegeEscalation: false,
@@ -127,8 +120,16 @@ export function fenceCheckPod(opts: {
   };
 }
 
-/** What one target of the check got. */
-export type FenceSeen = { name: string; answered: boolean; how: string };
+/** What one target of the check got: whether a dial answered at any time and how; when the first and the last answer
+ * came, in ms after the program's start; and whether the last dial, after the 5 s of dials, answered. */
+export type FenceSeen = {
+  name: string;
+  answered: boolean;
+  how: string;
+  firstMs?: number;
+  lastMs?: number;
+  atEnd?: boolean;
+};
 
 /** The check's line, read; undefined when the message is not the check's. */
 export function fenceSeenOf(message: string | undefined): FenceSeen[] | undefined {
@@ -139,7 +140,16 @@ export function fenceSeenOf(message: string | undefined): FenceSeen[] | undefine
     if (!Array.isArray(seen)) return undefined;
     return seen.flatMap((s) =>
       s && typeof s === "object" && typeof s.name === "string" && typeof s.answered === "boolean"
-        ? [{ name: s.name, answered: s.answered, how: typeof s.how === "string" ? s.how : "" }]
+        ? [
+            {
+              name: s.name,
+              answered: s.answered,
+              how: typeof s.how === "string" ? s.how : "",
+              ...(typeof s.firstMs === "number" ? { firstMs: s.firstMs } : {}),
+              ...(typeof s.lastMs === "number" ? { lastMs: s.lastMs } : {}),
+              ...(typeof s.atEnd === "boolean" ? { atEnd: s.atEnd } : {}),
+            },
+          ]
         : [],
     );
   } catch {
@@ -165,6 +175,38 @@ export function cniOf(daemonSets: ReadonlyArray<{ metadata: { name: string } }>)
     if (hit) return hit[1];
   }
   return "an unknown CNI";
+}
+
+/** The words of the refusal of `jr2 up` for a Fence that does not hold: what was reached and when, what that says of
+ * the CNI, and the fix for the CNIs that jr2 knows (ADR-0084). */
+export function fenceRefusal(r: { answered: readonly FenceSeen[]; cni: string }): string {
+  const when = (a: FenceSeen): string =>
+    a.firstMs === undefined
+      ? a.how
+      : a.atEnd === false
+        ? `${a.how}, from ${a.firstMs} ms to ${a.lastMs ?? a.firstMs} ms after its start`
+        : `${a.how}, from ${a.firstMs} ms after its start to the end of the check`;
+  const reached = r.answered.map((a) => `${a.name} (${when(a)})`).join(", ");
+  // Late: each target that answered answered only in the first seconds, and not at the end.
+  const late = r.answered.length > 0 && r.answered.every((a) => a.atEnd === false);
+  const lastMs = Math.max(...r.answered.map((a) => a.lastMs ?? 0));
+  const head =
+    "refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default deny, " +
+    `reached ${reached}. `;
+  const what = late
+    ? `The cluster's CNI (${r.cni}) enforces the namespace's NetworkPolicies only some time after a pod starts ` +
+      `(here, for at least ${lastMs} ms), and a Sandbox's first program runs in that time (ADR-0084). `
+    : `The cluster's CNI (${r.cni}) does not enforce the namespace's NetworkPolicies, so a Sandbox would reach the ` +
+      "network (ADR-0084). ";
+  const fix =
+    r.cni === "kindnet"
+      ? "kindnet does not hold the Fence: make the kind cluster again from the kind config file that jr2 ships, which " +
+        "turns kindnet off, and install a CNI that enforces a pod's policy from its first packet, such as Cilium."
+      : r.cni === "the Amazon VPC CNI" && late
+        ? "Turn on the strict mode of the Amazon VPC CNI's network policy (NETWORK_POLICY_ENFORCING_MODE=strict), in " +
+          "which a new pod gets no traffic before its policies are in force."
+        : "Run jr2 on a cluster whose CNI enforces NetworkPolicy from a pod's first packet.";
+  return head + what + fix;
 }
 
 export type FenceCheckResult =

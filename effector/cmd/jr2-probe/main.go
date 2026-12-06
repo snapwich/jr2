@@ -15,6 +15,10 @@
 //	                                 agent on its abstract socket, and believes only pid 1 of the
 //	                                 container, with the probe's own uid (package guestprobe), so
 //	                                 Workspace code, which runs as the same uid, cannot answer for it.
+//	jr2-probe fence <targets>        the program of the Fence check of `jr2 up` (ADR-0084), not a probe:
+//	                                 it dials each target of the JSON list from its first instant and
+//	                                 again for some seconds, and writes one line of what each got to the
+//	                                 termination message and to stdout (fence.go). 0 when it wrote it.
 //
 // Exit codes: 0 ready, 1 not ready (one line on stderr says why), 2 a wrong call.
 package main
@@ -37,7 +41,7 @@ import (
 // and a probe that outlives it counts as a failure there anyway.
 const timeout = time.Second
 
-const usage = "usage: jr2-probe http <url> | unix <socket> <path> | tcp <host:port> | guest"
+const usage = "usage: jr2-probe http <url> | unix <socket> <path> | tcp <host:port> | guest | fence <targets>"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stderr))
@@ -47,6 +51,9 @@ func run(args []string, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
+	}
+	if args[0] == "fence" && len(args) == 2 {
+		return runFence(args[1], os.Stdout, stderr, fenceTermination, defaultFenceTimes)
 	}
 	var err error
 	switch {

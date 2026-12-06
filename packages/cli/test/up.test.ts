@@ -39,6 +39,7 @@ import {
 } from "../src/commands/up.ts";
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
 import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
+import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
@@ -192,24 +193,31 @@ class FakeCluster implements KubeAdmin {
   /** The live Sandbox pods of the namespace, as `jr2 up` reads them for the Isolation case. */
   sandboxPods: Array<{ metadata: { name: string }; spec?: { runtimeClassName?: string } }> = [];
   /** The check of the Fence (ADR-0084): each pod ends at once, and `fenceAnswers` names the targets that answered
-   * (none by default: a CNI that enforces the policies). */
-  fenceAnswers: (target: { name: string; proto: string; host: string; port: number }) => boolean = () => false;
+   * (none by default: a CNI that enforces the policies), with true for an answer to the end of the check, or with the
+   * times of an answer that came only at the start. */
+  fenceAnswers: (target: {
+    name: string;
+    proto: string;
+    host: string;
+    port: number;
+  }) => boolean | { firstMs: number; lastMs: number } = () => false;
   fenceChecks: Array<Record<string, any>> = [];
   private runFenceCheck(manifest: string): void {
     if (!manifest.includes(`"app":"jr2-fence-check"`)) return;
     const pod = JSON.parse(manifest) as Record<string, any>;
     this.fenceChecks.push(pod);
-    const targets = JSON.parse(pod.spec.containers[0].command[3]) as Array<{
+    const targets = JSON.parse(pod.spec.containers[0].command[2]) as Array<{
       name: string;
       proto: string;
       host: string;
       port: number;
     }>;
-    const seen = targets.map((t) => ({
-      name: t.name,
-      answered: this.fenceAnswers(t),
-      how: this.fenceAnswers(t) ? "connected" : "timeout",
-    }));
+    const seen = targets.map((t) => {
+      const a = this.fenceAnswers(t);
+      if (a === false) return { name: t.name, answered: false, how: "timeout", atEnd: false, dials: 101 };
+      const times = a === true ? { firstMs: 3, lastMs: 5012, atEnd: true } : { ...a, atEnd: false };
+      return { name: t.name, answered: true, how: "connected", ...times, dials: 101 };
+    });
     this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
       metadata: { name: pod.metadata.name },
       status: {
@@ -474,6 +482,12 @@ class FakeCluster implements KubeAdmin {
       return (one ? [one] : []) as T[];
     }
     if (opts.kind === "configmap") return this.imageMaps as T[];
+    // The DaemonSets of a namespace (the read of the CNI's, for the refusal of the Fence check): what `set` put there.
+    if (opts.kind === "daemonset") {
+      return [...this.objects]
+        .filter(([key]) => key.startsWith(`${opts.namespace ?? ""}/daemonset/`))
+        .map(([, o]) => o) as T[];
+    }
     if (opts.kind === "networkpolicy") {
       this.policySelectors.push(opts.selector ?? "");
       return this.policies as T[];
@@ -6289,7 +6303,10 @@ test("jr2 up checks the Fence with a pod of the role sandbox, and refuses, namin
   assert.equal(pod.spec.dnsPolicy, "None");
   assert.equal(pod.spec.automountServiceAccountToken, false);
   assert.equal(pod.spec.containers[0].securityContext.privileged, false);
-  const targets = JSON.parse(pod.spec.containers[0].command[3]) as Array<{ host: string; proto: string; port: number }>;
+  // The static program of the Harness image, which starts in milliseconds, not node.
+  assert.deepEqual(pod.spec.containers[0].command.slice(0, 2), ["/usr/local/bin/jr2-probe", "fence"]);
+  assert.match(pod.spec.containers[0].image, /jr2-harness/);
+  const targets = JSON.parse(pod.spec.containers[0].command[2]) as Array<{ host: string; proto: string; port: number }>;
   for (const want of [
     ["169.254.169.254", "tcp", 80],
     ["10.96.0.1", "tcp", 443],
@@ -6316,9 +6333,51 @@ test("jr2 up checks the Fence with a pod of the role sandbox, and refuses, namin
   assert.equal(await up(["--yes"], open.io), 1);
   assert.match(
     open.err.join("\n"),
-    /refusing: the Fence does not hold: .*reached the API server's Service 10\.96\.0\.1:443 \(connected\)\. The cluster's CNI \(.+\) does not enforce/,
+    /refusing: the Fence does not hold: .*reached the API server's Service 10\.96\.0\.1:443 \(connected, from 3 ms after its start to the end of the check\)\. The cluster's CNI \(kindnet\) does not enforce .*make the kind cluster again from the kind config file that jr2 ships, which turns kindnet off, and install a CNI that enforces a pod's policy from its first packet, such as Cilium\./,
   );
   assert.ok(!open.kube.applied.some(isInstanceList), "the Instance is not applied");
+
+  // kindnet as measured: each target answers in the first part of a second, and none at the end. The refusal says that
+  // the CNI enforces the policies only some time after a pod starts, and how long it saw.
+  const late = mkWorld(root);
+  late.kube.fenceAnswers = (t) => (t.host === "1.1.1.1" && t.proto === "tcp" ? { firstMs: 4, lastMs: 712 } : false);
+  late.kube.set("kube-system", "daemonset", "kindnet", { metadata: { name: "kindnet" } } as never);
+  assert.equal(await up(["--yes"], late.io), 1);
+  assert.match(
+    late.err.join("\n"),
+    /refusing: the Fence does not hold: .*reached the public address 1\.1\.1\.1 on TCP 443 \(connected, from 4 ms to 712 ms after its start\)\. The cluster's CNI \(kindnet\) enforces the namespace's NetworkPolicies only some time after a pod starts \(here, for at least 712 ms\).*such as Cilium\./,
+  );
+  assert.ok(!late.kube.applied.some(isInstanceList), "the Instance is not applied");
+});
+
+test("the refusal of a Fence that does not hold names the fix of the CNI: the strict mode of the Amazon VPC CNI for a late policy, a CNI that enforces from a pod's first packet else (ADR-0084)", () => {
+  const early = { name: "the public address 1.1.1.1 on TCP 443", answered: true, how: "connected", firstMs: 2 };
+  const aws = fenceRefusal({ answered: [{ ...early, lastMs: 1830, atEnd: false }], cni: "the Amazon VPC CNI" });
+  assert.match(aws, /only some time after a pod starts \(here, for at least 1830 ms\)/);
+  assert.match(aws, /NETWORK_POLICY_ENFORCING_MODE=strict/);
+  const none = fenceRefusal({ answered: [{ ...early, lastMs: 5004, atEnd: true }], cni: "the Amazon VPC CNI" });
+  assert.match(none, /does not enforce the namespace's NetworkPolicies/);
+  assert.match(none, /Run jr2 on a cluster whose CNI enforces NetworkPolicy from a pod's first packet\.$/);
+  // One target that answers to the end is not a late policy, whatever the others did.
+  const mixed = fenceRefusal({
+    answered: [
+      { ...early, lastMs: 600, atEnd: false },
+      { ...early, name: "the API server's Service 10.96.0.1:443", lastMs: 5004, atEnd: true },
+    ],
+    cni: "Calico",
+  });
+  assert.match(mixed, /The cluster's CNI \(Calico\) does not enforce/);
+});
+
+test("fenceSeenOf reads the line of jr2-probe fence: the times and the answer at the end, after the word (ADR-0084)", () => {
+  const line =
+    'jr2.fence-check [{"name":"a","answered":true,"how":"connected","firstMs":1,"lastMs":640,"atEnd":false,"dials":101},' +
+    '{"name":"b","answered":false,"how":"timeout","atEnd":false,"dials":101}]';
+  assert.deepEqual(fenceSeenOf(`some log\n${line}`), [
+    { name: "a", answered: true, how: "connected", firstMs: 1, lastMs: 640, atEnd: false },
+    { name: "b", answered: false, how: "timeout", atEnd: false },
+  ]);
+  assert.equal(fenceSeenOf("no line"), undefined);
 });
 
 test("the trust ConfigMap holds ca.crt and roots.crt, the roots and the caBundle, because proxy and the Effector read their roots from roots.crt (ADR-0020)", () => {
