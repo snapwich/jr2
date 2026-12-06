@@ -38,6 +38,15 @@ export const RUNTIME_BIN = "/opt/jr2/bin";
 /** jr2's default git identity on the runtime volume: git's system level, at the lowest rung (ADR-0037). */
 export const RUNTIME_GITCONFIG = "/opt/jr2/etc/gitconfig";
 
+/** jr2's default identity in a Sandbox of a Custodian (ADR-0037): a file of `/work/.jr2/`, which
+ * the Harness writes through the guest agent, because no gitconfig of jr2's is in `/opt/jr2` there.
+ * Its text is the one of the runtime volume's file (deploy/harness/gitconfig): the identity first,
+ * then the image's `/etc/gitconfig`, so the image's system values win. */
+export const WORK_GITCONFIG = ".jr2/gitconfig";
+export const DEFAULT_IDENTITY_TEXT =
+  "# jr2's default git identity (ADR-0037): the lowest rung; the image's /etc/gitconfig, read after it, wins.\n" +
+  "[user]\n\tname = jr2 Agent\n\temail = agent@jr2.invalid\n[include]\n\tpath = /etc/gitconfig\n";
+
 /** The home that the Orchestrator's pod template gives an image that declares no `USER` (ADR-0037). */
 export const FALLBACK_HOME = "/home/jr2";
 

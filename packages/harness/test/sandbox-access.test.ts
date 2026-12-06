@@ -11,6 +11,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CUSTODIAN_ATTACH_PATHS } from "../src/attach.ts";
+import { custodianCutPaths } from "../src/cut.ts";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
@@ -70,4 +72,32 @@ test("each module that reaches a filesystem or starts a process itself is named,
   for (const [name, why] of Object.entries(ALLOWED)) {
     assert.match(why, /^(the Harness's own files: |waits for step 2b: )/, name);
   }
+});
+
+/** The one program of jr2's in a Sandbox of a Custodian (ADR-0037). */
+const GUEST = "/opt/jr2/bin/jr2-guest";
+
+/** The code of a module, without its comments. */
+const codeOf = (name: string): string =>
+  readFileSync(join(SRC, name), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+
+test("no code path of a guest transport names a path under /opt/jr2 but the guest agent (ADR-0037, ADR-0053)", () => {
+  // The Custodian's composition, and the modules that only it and the guest's steps use.
+  for (const name of ["custodian-main.ts", "repo-network.ts", "proxy-reach.ts", "step-io.ts", "cut-step.ts"]) {
+    const named = [...codeOf(name).matchAll(/\/opt\/jr2[^\s"'`),;]*/g)].map((m) => m[0]).filter((p) => p !== GUEST);
+    assert.deepEqual(named, [], `${name} names a path of jr2's runtime volume`);
+  }
+  // It takes none of the old composition's paths: the node cache, jr2's LFS and fetch programs,
+  // the cut's lock program, jr2's gitconfig on the runtime volume.
+  const main = codeOf("custodian-main.ts");
+  for (const old of ["POD_PATHS", "POD_CUT_PATHS", "RUNTIME_GITCONFIG", "RUNTIME_BIN", "CONFINER", "readStandIns"]) {
+    assert.doesNotMatch(main, new RegExp(`\\b${old}\\b`), `custodian-main.ts uses ${old}`);
+  }
+  // The attach and the cut of a Custodian name no program: git and git-lfs are the image's.
+  assert.doesNotMatch(JSON.stringify(CUSTODIAN_ATTACH_PATHS), /\/opt\/jr2/);
+  assert.doesNotMatch(JSON.stringify(custodianCutPaths(async () => [])), /\/opt\/jr2|jr2-lfs|jr2-upload-pack/);
+  // Each process that the attach and the cut start in an apart Sandbox is checked too
+  // (egress-apart.test.ts): none names a path under /opt/jr2 but the guest agent.
 });

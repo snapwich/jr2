@@ -26,6 +26,7 @@ import {
   type PreflightVerdict,
 } from "./preflight-line.ts";
 import { modelsFor, checkModel } from "./provider.ts";
+import { PROXY_LOOPBACK_ENV, proxyLoopbackOf } from "./proxy-reach.ts";
 import { loadHarnessSpec, type HarnessSpec } from "./spec.ts";
 
 /** Each model's whole budget (`PREFLIGHT_MODEL_BUDGET_SECONDS`): past it the model is a fault, and
@@ -46,7 +47,13 @@ let models: ReturnType<typeof modelsFor> | undefined;
 let refused: string | undefined;
 try {
   spec = loadHarnessSpec(process.env);
-  models = modelsFor(spec, process.env);
+  // A check pod made as a Custodian is made names `proxy`'s loopback: each model is then called
+  // there, at its provider's target, as a Harness in a Custodian calls it (ADR-0059).
+  models = modelsFor(
+    spec,
+    process.env,
+    process.env[PROXY_LOOPBACK_ENV] ? { loopback: proxyLoopbackOf(process.env) } : {},
+  );
 } catch (err) {
   refused = `the Harness cannot run this config: ${said(err)}`;
 }
