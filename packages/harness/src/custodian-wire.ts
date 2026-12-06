@@ -103,6 +103,30 @@ export function custodianEnvOf(env: Readonly<Record<string, string | undefined>>
   };
 }
 
+/** The ports of a Harness in a Custodian. */
+export type CustodianPorts = { keys: number; health: number; orchestrator: number; guest: number };
+
+/**
+ * The ports where a Harness in a Custodian listens: the names that every part of jr2 shares, unless
+ * `JR2_TEST_PORTS` gives four others as `keys,health,orchestrator,guest` (0 is a port that the
+ * kernel gives). Only a test sets it, so that a test of the composition does not take the ports of
+ * another process on its host; the operator never writes it. Throws one line for a value that is
+ * not four ports.
+ */
+export function custodianPortsOf(env: Readonly<Record<string, string | undefined>>): CustodianPorts {
+  const given = env.JR2_TEST_PORTS;
+  if (given === undefined || given === "") {
+    return { keys: KEYS_PORT, health: HEALTH_PORT, orchestrator: ORCHESTRATOR_PORT, guest: GUEST_PORT };
+  }
+  const parts = given.length <= 64 ? given.split(",") : [];
+  const ports = parts.map((p) => (/^[0-9]{1,5}$/.test(p) ? Number(p) : NaN));
+  if (ports.length !== 4 || ports.some((p) => !(p >= 0 && p <= 65535))) {
+    throw new Error("JR2_TEST_PORTS is not four ports as keys,health,orchestrator,guest");
+  }
+  const [keys, health, orchestrator, guest] = ports as [number, number, number, number];
+  return { keys, health, orchestrator, guest };
+}
+
 /**
  * The Harness's key pair, kept in `dir` (ADR-0058). With `make`, a first start makes it and writes
  * it with mode 0600, by a new file and a rename, so a start that dies in the write leaves no half

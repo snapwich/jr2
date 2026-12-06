@@ -52,7 +52,7 @@ import { thereIn } from "./spawner.ts";
 import { GuestListener, GuestTransport } from "./guest-listener.ts";
 import {
   custodianEnvOf,
-  GUEST_PORT,
+  custodianPortsOf,
   INSTANCE_PLACEMENT,
   keptKey,
   orchestratorReach,
@@ -60,6 +60,7 @@ import {
   serveKeys,
   serveOrchestrator,
   type CustodianEnv,
+  type CustodianPorts,
 } from "./custodian-wire.ts";
 import type { KeyCert } from "./key-cert.ts";
 
@@ -78,8 +79,10 @@ function refuse(line: string): never {
 }
 
 let cenv: CustodianEnv;
+let ports: CustodianPorts;
 try {
   cenv = custodianEnvOf(process.env)!;
+  ports = custodianPortsOf(process.env);
 } catch (err) {
   refuse(err instanceof Error ? err.message : String(err));
 }
@@ -95,12 +98,14 @@ try {
 console.error(`jr2 harness: placement ${cenv.placement}, key ${own.publicKey} (ADR-0058)`);
 
 let ready = false;
-await serveKeys(own.publicKey).catch((err: unknown) =>
-  refuse(`cannot serve the public key on :8080: ${err instanceof Error ? err.message : String(err)}`),
+const keysServed = await serveKeys(own.publicKey, { port: ports.keys }).catch((err: unknown) =>
+  refuse(`cannot serve the public key on :${ports.keys}: ${err instanceof Error ? err.message : String(err)}`),
 );
-await serveHealth(() => ready).catch((err: unknown) =>
+console.error(`jr2 harness: GET /keys on :${keysServed.address.port}`);
+const healthServed = await serveHealth(() => ready, { port: ports.health }).catch((err: unknown) =>
   refuse(`cannot serve /healthz on loopback: ${err instanceof Error ? err.message : String(err)}`),
 );
+console.error(`jr2 harness: /healthz on 127.0.0.1:${healthServed.address.port}`);
 
 const harness = loadHarnessSpec(process.env);
 // Every held secret's Stand-in (ADR-0059): a file each, read once. The engine gets a model key's in
@@ -127,13 +132,13 @@ if (!menuOnly) {
     certPem: own.certPem,
     value: cenv.guestValue!,
     host: "0.0.0.0",
-    port: GUEST_PORT,
+    port: ports.guest,
     log: (line) => console.error(line),
   });
-  await listener.listening.catch((err: unknown) =>
-    refuse(`cannot listen for the guest agent on :${GUEST_PORT}: ${err instanceof Error ? err.message : String(err)}`),
+  const guestAt = await listener.listening.catch((err: unknown) =>
+    refuse(`cannot listen for the guest agent on :${ports.guest}: ${err instanceof Error ? err.message : String(err)}`),
   );
-  console.error(`jr2 harness: waiting for the guest agent on :${GUEST_PORT} (ADR-0084)`);
+  console.error(`jr2 harness: waiting for the guest agent on :${guestAt.port} (ADR-0084)`);
   try {
     children = await guestChildPolicy({
       transport: new GuestTransport(listener),
@@ -240,9 +245,12 @@ const harnessWire = harnessServer({
 const served = await serveOrchestrator({
   own,
   orchestratorKey: cenv.orchestratorKey,
+  port: ports.orchestrator,
   fetch: (request) => harnessWire.app.fetch(request),
 }).catch((err: unknown) =>
-  refuse(`cannot serve the Orchestrator on :8443: ${err instanceof Error ? err.message : String(err)}`),
+  refuse(
+    `cannot serve the Orchestrator on :${ports.orchestrator}: ${err instanceof Error ? err.message : String(err)}`,
+  ),
 );
 ready = true;
 console.log(`jr2 harness serving the Orchestrator on :${served.address.port} (mutual TLS, ADR-0058)`);

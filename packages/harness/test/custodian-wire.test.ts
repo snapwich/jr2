@@ -16,6 +16,7 @@ import { harnessListener, placementKey, placementSeed } from "@jr2/orchestrator/
 import { harnessApp } from "../src/app.ts";
 import {
   custodianEnvOf,
+  custodianPortsOf,
   KEY_FILE,
   keptKey,
   orchestratorListener,
@@ -425,5 +426,26 @@ test("an Orchestrator restart derives the same placement key, so a Harness's pin
     assert.equal(res.status, 200);
   } finally {
     await served.close();
+  }
+});
+
+test("the ports are the shared names, unless a test gives four others; a value that is not four ports is refused", () => {
+  assert.deepEqual(custodianPortsOf({}), { keys: 8080, health: 8079, orchestrator: 8443, guest: 7443 });
+  assert.deepEqual(custodianPortsOf({ JR2_TEST_PORTS: "0,1,2,65535" }), {
+    keys: 0,
+    health: 1,
+    orchestrator: 2,
+    guest: 65535,
+  });
+  for (const bad of [
+    "0,0,0",
+    "0,0,0,0,0",
+    "0,0,0,65536",
+    "a,0,0,0",
+    "-1,0,0,0",
+    " 0,0,0,0",
+    `${"0".repeat(70)},0,0,0`,
+  ]) {
+    assert.throws(() => custodianPortsOf({ JR2_TEST_PORTS: bad }), /JR2_TEST_PORTS/, bad);
   }
 });
