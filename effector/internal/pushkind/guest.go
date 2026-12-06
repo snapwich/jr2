@@ -61,17 +61,25 @@ const maxPinAnswer = 256
 // PinFromSandbox reads the commit of refs/heads/<branch> of the Agent's git dir, from the Sandbox's
 // guest agent: one full commit id, or an error that says why there is none.
 func (r *Runner) PinFromSandbox(ctx context.Context, repo wire.RepoRef, branch string) (string, error) {
+	return ReadPin(ctx, r.Sandbox, r.SandboxRoot, repo, branch)
+}
+
+// ReadPin reads the commit of refs/heads/<branch> of the Agent's git dir by the guest agent of the
+// Sandbox (root is its work root; "" is /work), bounded by PinTimeout: one full commit id, or an
+// error that says why there is none. A push and a credentialed command read their commit so
+// (ADR-0068).
+func ReadPin(ctx context.Context, sandbox Sandbox, root string, repo wire.RepoRef, branch string) (string, error) {
 	if !gitclean.ValidBranch(branch) {
 		return "", &gitclean.ErrImport{Reason: fmt.Sprintf("%q is not a branch name jr2 reads", branch)}
 	}
 	ctx, cancel := context.WithTimeout(ctx, PinTimeout)
 	defer cancel()
-	conn, err := r.Sandbox(ctx)
+	conn, err := sandbox(ctx)
 	if err != nil {
 		return "", err
 	}
 	var out bytes.Buffer
-	exit, err := conn.RunGit(ctx, guestwire.Git{GitDir: guestwire.In(r.SandboxRoot, repo.GitDir),
+	exit, err := conn.RunGit(ctx, guestwire.Git{GitDir: guestwire.In(root, repo.GitDir),
 		Args:   []string{"rev-parse", "--verify", "--quiet", "refs/heads/" + branch + "^{commit}"},
 		Stdout: &out, MaxStdout: maxPinAnswer})
 	if err != nil {

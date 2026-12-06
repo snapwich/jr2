@@ -33,10 +33,13 @@ var clean = []string{
 
 // Git is one git of the Sandbox, against its git dir (absolute, beneath WorkRoot), with a cleared
 // environment: the PATH of the pod's start env, and nothing of a user's or a system's config.
+// With no GitDir, git finds its repository from Dir (`init`, `clone`, a Worktree's `status`).
 type Git struct {
 	GitDir string
-	Args   []string
-	Stdin  []byte
+	// Dir is the cwd of the git, absolute: "" is /.
+	Dir   string
+	Args  []string
+	Stdin []byte
 	// Stdout takes at most MaxStdout bytes of the output.
 	Stdout    io.Writer
 	MaxStdout int64
@@ -53,14 +56,17 @@ func In(root, rel string) string {
 
 // RunGit runs g in the guest agent's pod.
 func (c *Conn) RunGit(ctx context.Context, g Git) (Exit, error) {
-	pathEnv := defaultPath
-	if env, err := c.Env(ctx); err == nil {
-		if p := env["PATH"]; p != "" && len(p) <= 4096 && !strings.ContainsRune(p, 0) {
-			pathEnv = p
-		}
+	pathEnv := c.Path(ctx)
+	argv := []string{"git"}
+	if g.GitDir != "" {
+		argv = append(argv, "--git-dir="+g.GitDir)
 	}
-	argv := append([]string{"git", "--git-dir=" + g.GitDir}, clean...)
+	argv = append(argv, clean...)
 	argv = append(argv, g.Args...)
+	cwd := g.Dir
+	if cwd == "" {
+		cwd = "/"
+	}
 	return c.Run(ctx, Spawn{
 		Argv: argv,
 		Env: map[string]string{
@@ -68,11 +74,22 @@ func (c *Conn) RunGit(ctx context.Context, g Git) (Exit, error) {
 			"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
 			"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0",
 		},
-		Cwd:       "/",
+		Cwd:       cwd,
 		Stdin:     g.Stdin,
 		Stdout:    g.Stdout,
 		MaxStdout: g.MaxStdout,
 	})
+}
+
+// Path is the PATH of the pod's start env (its image's own), or a default when it names none or
+// one that is not a PATH: at most 4096 bytes, no NUL. It is the pod's word, used only in that pod.
+func (c *Conn) Path(ctx context.Context) string {
+	if env, err := c.Env(ctx); err == nil {
+		if p := env["PATH"]; p != "" && len(p) <= 4096 && !strings.ContainsRune(p, 0) {
+			return p
+		}
+	}
+	return defaultPath
 }
 
 // LastLine is the last line of a git's stderr, as words fit for an outcome.

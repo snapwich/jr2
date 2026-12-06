@@ -77,6 +77,7 @@ type frame struct {
 	Links   int64             `json:"links"`
 	Bytes   int64             `json:"bytes"`
 	Env     map[string]string `json:"env"`
+	More    bool              `json:"more"`
 }
 
 // Conn is a client of the spawner's frames on one guest agent's connection.
@@ -105,6 +106,9 @@ func NewConn(c net.Conn) *Conn { return newConn(c, bufio.NewReaderSize(c, MaxFra
 
 // Done is closed when the connection ended.
 func (c *Conn) Done() <-chan struct{} { return c.done }
+
+// IsDone says whether the connection ended.
+func (c *Conn) IsDone() bool { return c.isDone() }
 
 func (c *Conn) isDone() bool {
 	select {
@@ -215,7 +219,10 @@ func errorOf(f *frame) error {
 type Spawn struct {
 	Argv []string
 	Env  map[string]string
-	Cwd  string
+	// SecretEnv names variables whose values the guest agent of a Command pod reads from the pod's
+	// secret files (the spawner's `secretEnv`, ADR-0068): never a value on the wire.
+	SecretEnv map[string]SecretRef
+	Cwd       string
 	// Stdin is written to the process's stdin, which then ends. Nil: no stdin.
 	Stdin []byte
 	// Stdout takes the output, at most MaxStdout bytes: more ends the process (ErrTooLarge).
@@ -317,11 +324,7 @@ func (c *Conn) Run(ctx context.Context, s Spawn) (Exit, error) {
 	})
 	defer closeOp()
 	kill := func() { _ = c.send(map[string]any{"op": "signal", "id": id, "signal": "SIGKILL"}) }
-	spawn := map[string]any{"op": "spawn", "id": id, "argv": s.Argv, "env": s.Env, "cwd": s.Cwd,
-		"stdin": s.Stdin != nil, "tied": true}
-	if s.Env == nil {
-		spawn["env"] = map[string]string{}
-	}
+	spawn := spawnFrame(id, s)
 	if err := c.send(spawn); err != nil {
 		return Exit{}, err
 	}
