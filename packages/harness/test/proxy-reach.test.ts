@@ -11,6 +11,7 @@ import {
   proxyLoopbackOf,
   repoOf,
   staleOf,
+  staleWarning,
   standInOf,
   targetUrl,
   type RepoFetches,
@@ -100,6 +101,15 @@ test("a fetch is stale when one of its results is stale, or when none came (ADR-
   assert.match(staleOf(0, undefined)!, /proxy keeps no fetch of this Repo/);
   const line = staleOf(0, entry(1, [result(1, "stale", "a\nb\u0007c")]))!;
   assert.doesNotMatch(line, /[\n\u0007]/, "no control character of the remote's words reaches the answer");
+});
+
+test("a fetch with more asks than proxy keeps results of, or with a count that went down, is stale (ADR-0053)", () => {
+  const seq = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => result(from + i, "fresh" as const));
+  assert.match(staleOf(5, entry(30, seq(15, 30)))!, /the cache's word on 9 asks of this fetch is not known/);
+  assert.equal(staleOf(14, entry(30, seq(15, 30))), undefined, "each ask of the fetch has its result");
+  assert.match(staleOf(7, entry(3, seq(1, 3)))!, /count of asks went down/);
+  assert.match(staleWarning("x"), /^jr2: remote fetch failed \(x\); serving the cache as of no remote fetch/);
 });
 
 test("proxy's record of the fetches is checked for its shape and bounded", () => {

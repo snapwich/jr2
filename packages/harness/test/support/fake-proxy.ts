@@ -41,6 +41,9 @@ export type FakeProxy = {
   requests: string[];
   /** The answer of `/_jr2/fetches`, when a test replaces it. */
   fetchesBody?: string;
+  /** The answers of the next reads of `/_jr2/fetches`, one each, in order; `undefined` is the
+   * record's own answer. */
+  fetchesBodies?: Array<string | undefined>;
   close(): Promise<void>;
 };
 
@@ -84,8 +87,10 @@ export async function fakeProxy(root: string, repos: readonly FakeRepo[]): Promi
     state.requests.push(`${req.method} ${u.pathname}${u.search}`);
     if (u.pathname === "/_jr2/fetches") {
       res.setHeader("content-type", "application/json");
+      const once = state.fetchesBodies?.shift();
       res.end(
-        state.fetchesBody ??
+        once ??
+          state.fetchesBody ??
           JSON.stringify({
             repos: repos.map((r) => ({
               slot: r.slot,

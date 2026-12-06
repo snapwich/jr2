@@ -217,22 +217,32 @@ export function repoOf(list: readonly RepoFetches[], slot: string, identity?: st
 
 /**
  * ADR-0053's rule for one fetch: `before` is the Repo's count of asks before the fetch, `after` its
- * entry after it. Undefined when each result of the fetch's asks is `fresh`; else the warning, which
- * names git's error and the time of the cache's last remote fetch. No result at all (the cache gave
- * no word, or `proxy` knows no such Repo) is stale too: nothing confirmed what the clone holds.
+ * entry after it. Undefined when each ask of the fetch has a result and each is `fresh`; else the
+ * warning, which names git's error and the time of the cache's last remote fetch. An ask with no
+ * result is stale too: no result at all (the cache gave no word, or `proxy` knows no such Repo),
+ * more asks than `proxy` keeps results of (one that it dropped may be the `stale` one), or a count
+ * that went down (`proxy` started again, so its results are not this fetch's). Nothing confirmed
+ * what the clone holds. A caller that has no count from before the fetch has no rule to apply: the
+ * fetch is stale, by {@link staleWarning}.
  */
-export function staleOf(before: number | undefined, after: RepoFetches | undefined): string | undefined {
+export function staleOf(before: number, after: RepoFetches | undefined): string | undefined {
   if (after === undefined) return warning("proxy keeps no fetch of this Repo", undefined);
-  const mine = after.results.filter((r) => before === undefined || r.seq > before);
   const last = [...after.results].reverse().find((r) => r.lastFetched !== undefined)?.lastFetched;
-  if (mine.length === 0) {
-    // The count moved but each result went from the list: more asks than it keeps landed. They
-    // were asks, and no word of them is known.
-    return warning("the cache gave no word on this fetch", last);
-  }
+  if (after.count < before) return warning("proxy's count of asks went down during this fetch", last);
+  const mine = after.results.filter((r) => r.seq > before);
   const stale = mine.find((r) => r.freshness === "stale");
   if (stale !== undefined) return warning(stale.reason || "the remote did not answer", stale.lastFetched ?? last);
+  if (mine.length === 0) return warning("the cache gave no word on this fetch", last);
+  if (after.count - before > mine.length) {
+    // More asks landed than `proxy` keeps: the word on the dropped ones is not known.
+    return warning(`the cache's word on ${after.count - before - mine.length} asks of this fetch is not known`, last);
+  }
   return undefined;
+}
+
+/** ADR-0053's warning for a fetch whose cache's word cannot be known: `reason` says why. */
+export function staleWarning(reason: string): string {
+  return warning(reason, undefined);
 }
 
 /** ADR-0053's warning, with no control character, at most 1 KiB. */

@@ -64,7 +64,7 @@ import { takeHandoff } from "./handoff-take.ts";
 import type { GitCall } from "./lfs-pointer.ts";
 import type { StepIO } from "./step-io.ts";
 import { localStepIO } from "./step-io-local.ts";
-import { repoOf, staleOf, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
+import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
 import { askLfs, hasGitLfs, httpsUrlOf, prefetchBlobs, STOCK_LFS_FILTER, type NetGit } from "./repo-network.ts";
 
 /** The input of one cut. `id` is the Effect's id. `base` is where a new branch starts with no `from`:
@@ -639,10 +639,14 @@ async function fetchedEgress(
       return (line || "the fetch failed").slice(0, 400);
     }
     const after = await entry();
+    // With no count from before the fetch, no result is known to be this fetch's own: an old
+    // fresh result must not answer for a fetch that made no ask (ADR-0053).
     const stale =
-      typeof after === "string"
-        ? staleOf(undefined, undefined)!.replace("proxy keeps no fetch of this Repo", after)
-        : staleOf(typeof first === "string" ? undefined : first.count, after);
+      typeof first === "string"
+        ? staleWarning(`no count of asks before the fetch: ${first}`)
+        : typeof after === "string"
+          ? staleWarning(after)
+          : staleOf(first.count, after);
     if (stale === undefined) {
       await c.io.remove(memo);
       return undefined;

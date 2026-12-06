@@ -259,6 +259,23 @@ test("a cut whose record of fetches cannot be read at proxy is stale", async () 
   }
 });
 
+test("a cut whose first read of the record fails is stale, though older results are fresh (ADR-0053)", async () => {
+  // The fetch makes no ask (the cache's word is "none"), and the read before it fails each time:
+  // the fresh results of earlier cuts must not answer for it.
+  hostGit(seed, "switch", "-qc", "third", "main");
+  hostGit(seed, "push", "-q", join(remotes, "app.git"), "third");
+  fake.mode = "none";
+  fake.fetchesBodies = ["not json", undefined, "not json", undefined];
+  try {
+    const r = await cutHere({ path: join(a.work, "app", "third"), branch: "third" });
+    assert.equal(r.outcome, "ready", JSON.stringify(r));
+    assert.match(r.outcome === "ready" ? (r.stale ?? "") : "", /no count of asks before the fetch/);
+  } finally {
+    fake.mode = "fresh";
+    delete fake.fetchesBodies;
+  }
+});
+
 test("a cut gets its commit's large files by the image's git-lfs through the cache, or is refused naming the file", async () => {
   const lfsSeed = join(remotes, "media-seed");
   const data = Buffer.from("a second large file\n".repeat(40));
