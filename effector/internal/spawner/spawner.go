@@ -32,6 +32,19 @@
 //	{"op":"unlink","id":ID,"path":ABS}             removes one name; never a folder, never what a link names
 //	{"op":"env","id":ID}                           the serving process's own start env (below)
 //
+// The safe file ops (below, and safefile.go), each beneath a ROOT, an absolute folder, with REL a
+// path relative to it:
+//
+//	{"op":"stream-read","id":ID,"root":ROOT,"path":REL,"max":N,"window":N}  one file, in parts
+//	{"op":"credit","id":ID,"bytes":N}              N more bytes that the stream read ID may send
+//	{"op":"stream-write","id":ID,"root":ROOT,"path":REL,"mode":N}  a NEW file; mode 0 to 0777, default 0666
+//	{"op":"chunk","id":ID,"data":B64}              the next bytes of the stream write ID, at most 1 MiB
+//	{"op":"close","id":ID}                         the stream write ID has no more bytes
+//	{"op":"cancel","id":ID}                        end the stream read or write ID now
+//	{"op":"mkdir","id":ID,"root":ROOT,"path":REL}  the folder and each missing folder above it
+//	{"op":"rename","id":ID,"root":ROOT,"from":REL,"to":REL,"noReplace":BOOL}
+//	{"op":"remove","id":ID,"root":ROOT,"path":REL}  a file, a link, or a folder with all it holds
+//
 // To the Harness:
 //
 //	{"id":ID,"op":"started","pid":N}
@@ -45,6 +58,13 @@
 //	{"id":ID,"op":"ok","kind":"link","size":N,"mtimeMs":N,"target":TEXT}  lstat of a link
 //	{"id":ID,"op":"ok","env":{NAME:VALUE}}                         env
 //	{"id":ID,"op":"error","code":"ENOENT","message":TEXT}
+//	{"id":ID,"op":"opened","size":N,"links":N}                     stream-read: the first answer
+//	{"id":ID,"op":"data","data":B64}                               stream-read: the next part, at most 64 KiB
+//	{"id":ID,"op":"end","bytes":N}                                 stream-read: the last frame, N bytes in all
+//	{"id":ID,"op":"opened"}                                        stream-write: the file is made
+//	{"id":ID,"op":"wrote","bytes":N}                               stream-write: N bytes written in all
+//	{"id":ID,"op":"ok","bytes":N}                                  stream-write: the last frame, after close
+//	{"id":ID,"op":"ok"}                                            mkdir, rename, remove
 //
 // And one frame that answers no call, an event, with no ID. Only the guest agent sends it
 // (package guest, ADR-0061), so the confined spawner's channel never carries one:
@@ -62,6 +82,39 @@
 // `read` with `max` reads at most `max` bytes: a file that is longer answers `error` with the code
 // ETOOLARGE, which is no errno, and nothing more of the file is read or sent. `lstat` answers a link
 // as the kind `link`, with its own size and mtime, and the text that it holds as `target`.
+//
+// The safe file ops (ADR-0076) open each path with openat2(2) beneath ROOT, with RESOLVE_BENEATH,
+// RESOLVE_NO_SYMLINKS, RESOLVE_NO_MAGICLINKS and RESOLVE_NO_XDEV: a link at any part of REL, a magic
+// link of /proc, and another mount on the way are refused. ROOT itself is opened with no link in any
+// of its parts either (it may cross mounts: /work is one). REL is refused, in words, when it is
+// empty, absolute, longer than 4096 bytes, or has an empty part, a `.` or a `..`. A kernel with no
+// openat2 answers each of them `error` with the code ENOSYS: there is no safe open there, so the op
+// is not done.
+//
+// `stream-read` opens REL first as O_PATH, whose fstat gives the kind without an open of a device or
+// of a FIFO, and reads only a regular file: a folder answers EISDIR, and a FIFO, a socket or a device
+// the code ENOTREG, which is no errno. Then it opens the same file for reading, non-blocking (so no
+// open waits), and both opens must give the same file. A file whose size is more than `max` answers
+// ETOOLARGE before `opened`, and one that grows past `max` answers ETOOLARGE in place of the part
+// that would pass it. `opened` says the size and the count of links (a hard link is the caller's to
+// judge). The flow is a CREDIT WINDOW: `window` (default 0) and each `credit` give bytes, and the
+// guest agent sends `data` frames of at most 64 KiB and never more bytes in all than the credit
+// given. It reads one byte ahead while it has no credit, so `end` comes as soon as the file ends.
+// `cancel` ends the stream with `error` ECANCELED. After `end` or `error` the ID is free.
+//
+// `stream-write` makes REL as a new file (O_CREAT|O_EXCL: a name that is there, a link among them,
+// is refused with EEXIST) in a folder that is there; `opened` says it is made. Each `chunk` is
+// written whole, in order, and answered with `wrote` and the count of bytes written in all, so the
+// caller sends only a window ahead of the counts. More than 64 chunks that wait is a caller out of
+// step: the stream ends with `error` EINVAL. `close` closes the file and answers `ok` with the
+// count. A stream write that ends in any other way (`cancel`, an error, the end of the channel)
+// removes the file that it made, when that name is still that file.
+//
+// `mkdir` makes each missing folder of REL, and each part that is there must be a folder. `rename`
+// moves the last part of `from` to `to` (renameat2; with `noReplace` a name at `to` answers EEXIST),
+// and follows neither last part: a link moves as a link. `remove` unlinks the last part of REL; a
+// folder is removed with all that it holds, depth first, with no link followed and no mount crossed,
+// to a depth of 256.
 //
 // An ID is a non-empty string. A spawn's ID names that spawn until its exit frame; a file op's ID
 // is answered once. A spawn either answers `error` (it did not start) or `started`, then any `out`,
@@ -168,8 +221,21 @@ type inFrame struct {
 	Cols   int               `json:"cols"`
 	// OomScoreAdj is a spawn's oom_score_adj, or nil: the child keeps the value that it inherits.
 	OomScoreAdj *int `json:"oomScoreAdj"`
-	// Max is the most bytes that a `read` reads, or nil: no bound.
+	// Max is the most bytes that a `read` or a `stream-read` reads, or nil: no bound (`read` alone).
 	Max *int64 `json:"max"`
+	// Root is the folder beneath which a safe file op works (safefile.go).
+	Root string `json:"root"`
+	// From and To are the two paths of a `rename`, beneath Root.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// NoReplace refuses a `rename` onto a name that is there.
+	NoReplace bool `json:"noReplace"`
+	// Window is the first credit of a `stream-read`, in bytes.
+	Window *int64 `json:"window"`
+	// Bytes is the credit that a `credit` frame adds.
+	Bytes *int64 `json:"bytes"`
+	// Mode is the mode of the file that a `stream-write` makes, 0 to 0777, before the umask.
+	Mode *int64 `json:"mode"`
 }
 
 // ttySize is the size of a spawn's pseudo-terminal, in characters.
@@ -260,6 +326,10 @@ type spawner struct {
 
 	mu    sync.Mutex
 	procs map[string]*proc
+	// streams are the stream reads and writes that are open, by id (safefile.go). Under mu.
+	streams map[string]stream
+	// streamsRun counts the goroutines of the streams, which the end of the channel waits for.
+	streamsRun sync.WaitGroup
 }
 
 // proc is one spawned process.
@@ -287,7 +357,10 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 	if opts.Env == nil {
 		opts.Env = os.Environ()
 	}
-	s := &spawner{opts: opts, out: bufio.NewWriter(out), procs: map[string]*proc{}}
+	s := &spawner{opts: opts, out: bufio.NewWriter(out), procs: map[string]*proc{}, streams: map[string]stream{}}
+	// A stream that is open when the channel ends stops: a read sends no more, and a write removes
+	// the file that it made.
+	defer s.stopStreams()
 	if opts.Attach != nil {
 		detach := opts.Attach(s.send)
 		defer detach()
@@ -458,7 +531,9 @@ func (s *spawner) handle(f *inFrame) {
 		}
 		go s.fileOp(id, f.Op, f.Path, data, maxBytes)
 	default:
-		s.fail(id, "EINVAL", fmt.Sprintf("%q is no op", f.Op))
+		if !s.handleSafe(id, f) {
+			s.fail(id, "EINVAL", fmt.Sprintf("%q is no op", f.Op))
+		}
 	}
 }
 
@@ -509,7 +584,8 @@ func (s *spawner) spawn(id string, f *inFrame) {
 		return
 	}
 	s.mu.Lock()
-	if _, ok := s.procs[id]; ok {
+	_, isStream := s.streams[id]
+	if _, ok := s.procs[id]; ok || isStream {
 		s.mu.Unlock()
 		s.fail(id, "EINVAL", fmt.Sprintf("spawn: the id %q is in use", id))
 		return
