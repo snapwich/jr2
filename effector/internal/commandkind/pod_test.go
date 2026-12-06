@@ -81,7 +81,9 @@ func newPodRig(t *testing.T, sandboxPath string) *podRig {
 
 	// The Sandbox: its guest agent dials the Effector with the Sandbox's value. Its PATH is the
 	// Sandbox's word, which a hostile Sandbox chooses.
-	l.Expect(sandboxValue)
+	if err := l.Expect(sandboxValue); err != nil {
+		t.Fatal(err)
+	}
 	if sandboxPath == "" {
 		sandboxPath = hostPath
 	}
@@ -244,6 +246,63 @@ func TestACommandWhosePodNeverConnectsCouldNotStart(t *testing.T) {
 	}
 	if took := time.Since(started); took > 10*time.Second {
 		t.Fatalf("the wait took %s, past the command's timeout", took)
+	}
+}
+
+// ADR-0068: one value names one pod. A command whose value is the Sandbox's own could not start,
+// with nothing done in the Sandbox, and the Sandbox's guest agent stays connected: the command's
+// end does not forget the Sandbox's value.
+func TestACommandWithTheSandboxsValueCouldNotStart(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	out := r.run(r.start(sandboxValue, 20*time.Second, "sh", "-c", "touch ran"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
+		!strings.Contains(out.Command.Tail, "expects already") || !strings.Contains(out.Command.Tail, "it did not run") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	for _, p := range []string{filepath.Join(r.podDir, "checkout"), filepath.Join(r.pod.Tree, "ran")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s was made: %v", p, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := r.runner.Sandbox(ctx); err != nil {
+		t.Fatalf("the Sandbox's guest agent was cut off: %v", err)
+	}
+}
+
+// ADR-0068: a second command with the value of a command in flight could not start, and the first
+// one runs to its end in its own pod.
+func TestTwoCommandsWithOneValue(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	first := r.start(value, time.Minute, "sh", "-c", "sleep 3; echo first-done")
+	if r.runner.Pin(first) == "" {
+		t.Fatal("no pin")
+	}
+	done := make(chan wire.Output, 1)
+	go func() { done <- r.runner.Run(context.Background(), first) }()
+	// The first command holds its pod: its checkout is there.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "a.txt")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first command did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	second := r.run(r.start(value, 10*time.Second, "sh", "-c", "echo second"))
+	if second.Outcome != wire.OutcomeExited || code(second) != 127 || !strings.Contains(second.Command.Tail, "expects already") {
+		t.Fatalf("second: %+v %+v", second, second.Command)
+	}
+	out := <-done
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(out.Command.Tail, "first-done") {
+		t.Fatalf("first: %+v %+v", out, out.Command)
 	}
 }
 

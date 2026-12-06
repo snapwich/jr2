@@ -49,7 +49,9 @@ func newRig(t *testing.T, values ...string) *rig {
 	log := &lines{}
 	l := NewListener(custodian.GuestTLS(cert), log.add)
 	for _, v := range values {
-		l.Expect(v)
+		if err := l.Expect(v); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -130,6 +132,26 @@ func TestAGuestAgentWithAWrongValueIsRefused(t *testing.T) {
 	r.startGuest(t, r.pub, "sandbox-value")
 	if _, err := r.l.Peer(short(t, 1500*time.Millisecond), "sandbox-value"); err == nil {
 		t.Fatal("a forgotten value became the peer")
+	}
+}
+
+// ADR-0068: one value names one pod. A second Expect of a value that is expected is refused, and
+// the live connection of the first stays.
+func TestAValueThatIsExpectedAlreadyIsRefused(t *testing.T) {
+	r := newRig(t, "sandbox-value")
+	r.startGuest(t, r.pub, "sandbox-value")
+	conn, err := r.l.Peer(short(t, 10*time.Second), "sandbox-value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.l.Expect("sandbox-value"); !errors.Is(err, ErrValueInUse) {
+		t.Fatalf("got %v", err)
+	}
+	if conn.IsDone() {
+		t.Fatal("the refused Expect closed the live connection")
+	}
+	if err := r.l.Expect("command-value"); err != nil {
+		t.Fatal(err)
 	}
 }
 

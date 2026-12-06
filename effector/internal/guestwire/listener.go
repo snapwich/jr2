@@ -74,15 +74,27 @@ func NewListener(conf *tls.Config, log func(string)) *Listener {
 
 func digest(value string) [32]byte { return sha256.Sum256([]byte(value)) }
 
+// ErrValueInUse is the error of Expect for a value that the listener expects already.
+var ErrValueInUse = errors.New("the value is one that the Effector expects already: the Sandbox's, or a command's in flight")
+
 // Expect makes value one that a hello may give: the Sandbox's value at the start, and a Command
-// pod's while its command runs (ADR-0068).
-func (l *Listener) Expect(value string) {
+// pod's while its command runs (ADR-0068). A value that is expected already is refused with
+// ErrValueInUse, and nothing changes: one value names one pod, so a command whose value is the
+// Sandbox's or another command's could otherwise take that pod as its own, and its Forget would
+// cut that pod off. So each Forget removes only the value that its own Expect added.
+func (l *Listener) Expect(value string) error {
+	d := digest(value)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.values[digest(value)] = true
+	if l.values[d] {
+		return ErrValueInUse
+	}
+	l.values[d] = true
+	return nil
 }
 
-// Forget makes value one that no hello may give again, and closes its live connection.
+// Forget makes value one that no hello may give again, and closes its live connection. Call it
+// only for a value whose Expect gave nil.
 func (l *Listener) Forget(value string) {
 	d := digest(value)
 	l.mu.Lock()

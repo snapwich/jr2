@@ -205,7 +205,12 @@ func (r *PodRunner) run(outer, run context.Context, spec *wire.CommandSpec) wire
 	}
 	// The value is good on the listener only while this command lives: a pod that dials after it
 	// ended is refused, and its live connection is closed.
-	r.Guests.Expect(spec.Value)
+	// A value that the listener expects already (the Sandbox's, or a command's in flight) is
+	// refused before anything is done: it names a pod that is not this command's.
+	if err := r.Guests.Expect(spec.Value); err != nil {
+		return couldNotStart(outer, "the command's value (command.value) is one that the Effector expects already: "+
+			"the Sandbox's, or another command's in flight")
+	}
 	defer r.Guests.Forget(spec.Value)
 
 	sandbox, err := r.Sandbox(run)

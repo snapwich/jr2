@@ -130,7 +130,9 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		runner.Mac = &mackind.Checker{Secrets: held}
 	} else {
 		guests = guestwire.NewListener(custodian.GuestTLS(cert), func(line string) { logger.Print(line) })
-		guests.Expect(c.GuestValue)
+		if err := guests.Expect(c.GuestValue); err != nil {
+			return err
+		}
 		sandbox := func(ctx context.Context) (*guestwire.Conn, error) { return guests.Peer(ctx, c.GuestValue) }
 		runner.HTTP.Sandbox = sandbox
 		runner.HTTP.SandboxRoot = sandboxRoot
