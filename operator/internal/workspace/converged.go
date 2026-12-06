@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -173,14 +174,7 @@ const (
 var HandlersGVisor = []string{"runsc", "gvisor"}
 
 // IsGVisorHandler says whether h is one of HandlersGVisor.
-func IsGVisorHandler(h string) bool {
-	for _, k := range HandlersGVisor {
-		if h == k {
-			return true
-		}
-	}
-	return false
-}
+func IsGVisorHandler(h string) bool { return slices.Contains(HandlersGVisor, h) }
 
 // RuntimeClassOf is the RuntimeClass of an Isolation case: "" for the node's-kernel case. An
 // unknown case is an error, never the node's kernel.
