@@ -181,11 +181,9 @@ import {
   ANNOTATION_IMAGES,
   compareVersions,
   deployedIsolation,
-  instanceEffectorObjects,
   effectorDigest,
   storedValueDigest,
   effectorGraceSeconds,
-  INSTANCE_EFFECTOR,
   instanceObjects,
   KIT_POD_SIZES,
   KIT_VERSION,
@@ -1216,7 +1214,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
   // The cluster's ranges (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them.
-  if (carried.composesSandbox || carried.instanceHarness !== undefined) {
+  // The Instance Custodian is needed for a Menu-only Agent's Harness, and for an Effect placed in the Instance Effector or
+  // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031, ADR-0068).
+  const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
+  if (carried.composesSandbox || instanceCustodian) {
     try {
       const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
       const nodes = allNodes.length > 0 ? allNodes : await kube.listJson<NodeObject>({ kind: "node", ...ctx });
@@ -1422,7 +1423,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // The Instance Custodian's keys (ADR-0058): made at its first converge and kept, so a converge that changes nothing
   // of it rolls nothing. The Orchestrator pins the Harness's public key.
   let custodianKeys: { harness: string; effector: string } | undefined;
-  if (carried.instanceHarness !== undefined) {
+  if (instanceCustodian) {
     const read = async (secret: string, key: string): Promise<string | undefined> => {
       const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
         kind: "secret",
@@ -1458,11 +1459,22 @@ export async function up(args: string[], io: Io): Promise<number> {
         : []),
       ...(custodianKeys !== undefined ? ["instance"] : []),
     ]),
-    ...(custodianKeys !== undefined
+    // The Instance Custodian's Harness, only when a Menu-only Agent's Turn runs there: an https URL, as the
+    // Orchestrator's Harness client takes it (ADR-0058).
+    ...(custodianKeys !== undefined && carried.instanceHarness !== undefined
       ? {
           instanceHarness: {
-            address: `${instanceCustodianHost(namespace)}:8443`,
+            address: `https://${instanceCustodianHost(namespace)}:8443`,
             key: rawPublicKeyOf(custodianKeys.harness),
+          },
+        }
+      : {}),
+    // Its Effector, only when an Effect is placed there or a Hook needs it (ADR-0068).
+    ...(custodianKeys !== undefined && placements.instance !== undefined
+      ? {
+          instanceEffector: {
+            address: `${instanceCustodianHost(namespace)}:8444`,
+            key: rawPublicKeyOf(custodianKeys.effector),
           },
         }
       : {}),
@@ -1680,10 +1692,11 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
   }
 
-  // --- the Instance Custodian (ADR-0031, ADR-0058, ADR-0059) -------------------------------------------------------
+  // --- the Instance Custodian (ADR-0031, ADR-0058, ADR-0059, ADR-0068) ----------------------------------------------
   // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried definition
   // declares `workspace: "none"`, or a Chart wrapper's Open body allows it (ADR-0070). Its `proxy` holds the model and
-  // MCP keys of those Agents alone.
+  // MCP keys of those Agents alone. Its `effector` container is the Instance Effector: an `http` Effect with no Worktree
+  // file, an `mcp` Effect, a `mac` Hook's check and a Hook kind's follow-up run there, with the secrets they name.
   if (custodianKeys !== undefined) {
     const menuOnly = [...new Set(agents.filter((a) => a.definition.workspace === "none").map((a) => a.name))];
     // A Chart wrapper whose Open body allows "none" needs it too: a Chart's own Agent may be Menu-only (ADR-0070).
@@ -1700,6 +1713,18 @@ export async function up(args: string[], io: Io): Promise<number> {
           ]
         : []),
     ];
+    const effectorPlan = placements.instance;
+    if (effectorPlan !== undefined) {
+      const names = effectorPlan.secrets.map((s) => `\`${s.name}\``).join(", ") || "none";
+      const serves = [...effectorPlan.effects, ...effectorPlan.hooks.map((h) => `hook ${h}`)].join(", ");
+      why.push(`the Instance Effector serves ${serves}`);
+      activity(
+        io,
+        `instance effector: converging (${serves}; secrets ${names}; grace ${effectorGraceSeconds(effectorPlan)}s)`,
+      );
+    } else {
+      activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
+    }
     activity(io, `instance custodian: needed (${why.join("; ")})`);
     const part = heldPartOf(
       { config, placements, heldManifest: held.manifest, heldValues: held.values },
@@ -1728,7 +1753,13 @@ export async function up(args: string[], io: Io): Promise<number> {
       keys: custodianKeys,
       proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
       harnessJson,
-      ...(placements.instance !== undefined ? { effector: placements.instance } : {}),
+      ...(effectorPlan !== undefined
+        ? {
+            effector: effectorPlan,
+            graceSeconds: effectorGraceSeconds(effectorPlan),
+            effectorDigest: effectorDigest(signing, effectorPlan, rawPublicKeyOf(custodianKeys.effector), valueDigest),
+          }
+        : {}),
       clusterCidrs: convergedClusterCidrs,
       trust: caPem !== undefined,
       priorityClass: priorityClassNames(config.priorityClasses).control,
@@ -1768,6 +1799,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     });
     await kube.waitRollout({ kind: "statefulset", name: INSTANCE_CUSTODIAN, namespace, timeoutSeconds: 300, ...ctx });
   } else {
+    activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
     for (const [kind, n] of [
       ["statefulset", INSTANCE_CUSTODIAN],
       ["service", INSTANCE_CUSTODIAN],
@@ -1776,59 +1808,6 @@ export async function up(args: string[], io: Io): Promise<number> {
       ["secret", INSTANCE_CUSTODIAN_EFFECTOR_SECRET],
     ] as const) {
       await kube.deleteObject({ kind, name: n, namespace, ...ctx });
-    }
-  }
-
-  // --- Instance Effector (ADR-0068): converged when an Effect is placed there or a Hook needs it,
-  // absent otherwise ---
-  // The placement is read off the Machines and the Hooks: an `http` Effect runs there, a `mac`
-  // Hook's check and a Hook kind's follow-up too. Its objects carry only the secrets those name,
-  // and the placement's key, derived from the kept signing key — the key the Orchestrator derives
-  // again to sign every call and verify every answer.
-  const effectorPlan = placements.instance;
-  if (effectorPlan) {
-    const names = effectorPlan.secrets.map((s) => `\`${s.name}\``).join(", ") || "none";
-    const serves = [...effectorPlan.effects, ...effectorPlan.hooks.map((h) => `hook ${h}`)].join(", ");
-    activity(
-      io,
-      `instance effector: converging (${serves}; secrets ${names}; grace ${effectorGraceSeconds(effectorPlan)}s)`,
-    );
-    const signing = Buffer.from(signingKey, "base64");
-    const key = effectorKey(signing, "instance");
-    await kube.apply({
-      manifest: instanceEffectorObjects({
-        name,
-        namespace,
-        harnessImage: refs.harness,
-        plan: effectorPlan,
-        key,
-        digest: effectorDigest(signing, effectorPlan, key, valueDigest),
-        caBundle: caPem !== undefined,
-        ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-      }),
-      warn: (line) => activity(io, line),
-      ...ctx,
-    });
-    await awaitRollout(kube, {
-      name: INSTANCE_EFFECTOR,
-      namespace,
-      selector: `app=${INSTANCE_EFFECTOR}`,
-      // A rollout waits out the old replica's drain: the longest Effect, and its read.
-      timeoutSeconds: effectorGraceSeconds(effectorPlan) + 180,
-      ...ctx,
-    });
-    await verifyRunningImage(io, kube, {
-      layer: "instance effector",
-      namespace,
-      selector: `app=${INSTANCE_EFFECTOR}`,
-      image: refs.harness,
-      container: "effector",
-      ...ctx,
-    });
-  } else {
-    activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
-    for (const kind of ["deployment", "service", "networkpolicy", "secret"]) {
-      await kube.deleteObject({ kind, name: INSTANCE_EFFECTOR, namespace, ...ctx });
     }
   }
 

@@ -25,7 +25,7 @@ import type { HeldFact, ProxyTarget } from "./converged.ts";
 export const INSTANCE_CUSTODIAN = "jr2-instance-custodian";
 /** The Secret of the Harness's key, and the Secret of the Effector's key and its literal Effect secrets. */
 export const INSTANCE_CUSTODIAN_HARNESS_SECRET = "jr2-instance-custodian-harness";
-export const INSTANCE_CUSTODIAN_EFFECTOR_SECRET = "jr2-instance-custodian-effector";
+export const INSTANCE_CUSTODIAN_EFFECTOR_SECRET = "jr2-effector-instance";
 /** The file names of the keys in the key folder (packages/harness custodian-wire.ts, effector custodian). */
 export const HARNESS_KEY_FILE = "harness.key";
 export const EFFECTOR_KEY_FILE = "effector.key";
@@ -72,6 +72,10 @@ export type InstanceCustodianInput = {
   harnessJson: string;
   /** The Effects placed in the Instance Effector, when there are any (`placements.instance`). */
   effector?: EffectorPlan;
+  /** With `effector`: the pod's grace, the longest Effect timeout plus the read margin (ADR-0068). */
+  graceSeconds?: number;
+  /** With `effector`: an HMAC over every secret input of the Effector (`effectorDigest`), so an edit rolls the pod. */
+  effectorDigest?: string;
   clusterCidrs: readonly string[];
   /** The trust ConfigMap `jr2-ca` is there (ADR-0020). */
   trust: boolean;
@@ -203,6 +207,10 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       { name: "JR2_EFFECTOR_SCRATCH", value: EFFECTOR_SCRATCH },
       { name: "HOME", value: EFFECTOR_SCRATCH },
       { name: "POD_IP", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } },
+      // The drain ends 5 seconds before the kubelet's kill, so an Effect in flight ends on its own (ADR-0068).
+      ...(input.graceSeconds !== undefined
+        ? [{ name: "JR2_EFFECTOR_DRAIN_SECONDS", value: String(Math.max(input.graceSeconds - 5, 1)) }]
+        : []),
       ...(input.trust ? [{ name: "JR2_CA_FILE", value: `${TRUST_DIR}/ca.crt` }] : []),
     ],
     ports: [tcp("orch-effector", 8444), tcp("effector-keys", 8082)],
@@ -329,8 +337,15 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
         selector: { matchLabels: { app: INSTANCE_CUSTODIAN } },
         persistentVolumeClaimRetentionPolicy: { whenDeleted: "Delete", whenScaled: "Retain" },
         template: {
-          metadata: { labels: podLabels, annotations: { "jr2.dev/inputs": input.digest } },
+          metadata: {
+            labels: podLabels,
+            annotations: {
+              "jr2.dev/inputs": input.digest,
+              ...(input.effectorDigest !== undefined ? { "jr2.dev/effector-digest": input.effectorDigest } : {}),
+            },
+          },
           spec: {
+            ...(input.graceSeconds !== undefined ? { terminationGracePeriodSeconds: input.graceSeconds } : {}),
             containers: [harness, proxy, effector],
             volumes,
             automountServiceAccountToken: false,

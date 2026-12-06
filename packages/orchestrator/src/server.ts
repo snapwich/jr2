@@ -27,6 +27,8 @@
 //                      own, which speaks the same signed wire (the e2e tier's `mac` Hook check).
 //   JR2_STATE_VOLUME    the size of the state volume claim that `jr2 up` applied (ADR-0065): the
 //                      space guard measures against it. Absent: `runs.volume`, or `5Gi`.
+//   JR2_INSTANCE_HARNESS  the Instance Custodian's Harness, an https URL (ADR-0031, ADR-0058). Set by `jr2 up`
+//                       with JR2_INSTANCE_HARNESS_KEY when a Menu-only Agent's Turn runs there.
 //   JR2_INSTANCE_HARNESS_KEY  the Instance Harness's public key (ADR-0058), when `jr2 up` runs it in
 //                      an Instance Custodian: the base64 of its raw Ed25519 key. Then its wire is the
 //                      mutual TLS. Absent: the Instance Harness keeps the bearer.
@@ -278,9 +280,12 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // node. `jr2 up` converges the StatefulSet whenever any definition declares `workspace: "none"`,
     // and gives the Instance a range whenever it has a Harness pod, so deployed, the address exists
     // exactly when it is needed.
-    instanceHarness: fence
-      ? `http://${fenceSlotAddress(fence.ranges, fence.range, INSTANCE_HARNESS_SLOT)}:${INSTANCE_HARNESS_PORT}`
-      : undefined,
+    // `JR2_INSTANCE_HARNESS` first: the Instance Custodian's Harness, which `jr2 up` names with its key (ADR-0058).
+    instanceHarness:
+      env.JR2_INSTANCE_HARNESS ??
+      (fence
+        ? `http://${fenceSlotAddress(fence.ranges, fence.range, INSTANCE_HARNESS_SLOT)}:${INSTANCE_HARNESS_PORT}`
+        : undefined),
     // What a foreign dispatch names this Orchestrator by at the callee's door (ADR-0071): its
     // namespace, which is stable and not secret — never a run's Instance ID.
     ...(namespace ? { orchestratorName: namespace } : {}),

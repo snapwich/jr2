@@ -37,6 +37,7 @@ import {
   tlsCauses,
   up,
 } from "../src/commands/up.ts";
+import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
 import { instanceObjects, stateVolumePlan, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
@@ -4241,7 +4242,40 @@ const HOOK_KIND = (kind: string): string =>
     join(dirname(fileURLToPath(import.meta.url)), "..", "..", "orchestrator", "src", "hook-kinds", `${kind}.ts`),
   ).href;
 
-test("a mac Hook alone converges the Instance Effector: its secret placed there, its kind's posts in the fence, the Hook reported (ADR-0068)", async () => {
+/** The Instance Custodian as one converge applied it (ADR-0031, ADR-0068): its pod template, its `effector`
+ * container, its Effector's Secret (the key and the literal Effect secrets, decoded) and its `effector.json`. */
+function instanceCustodianOf(w: World) {
+  const list = w.kube.applied.find(
+    (m) => m.includes(`"kind":"StatefulSet"`) && m.includes(`"name":"jr2-instance-custodian"`),
+  );
+  if (list === undefined) return undefined;
+  const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
+  const template = items.find((i) => i.kind === "StatefulSet")!.spec.template;
+  const secret = items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-effector-instance")!;
+  const data = Object.fromEntries(
+    Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
+  );
+  const cm = items.find((i) => i.kind === "ConfigMap")!;
+  return {
+    list,
+    items,
+    template,
+    pod: template.spec,
+    effector: (template.spec.containers as Array<Record<string, any>>).find((c) => c.name === "effector")!,
+    secret: data,
+    effectorJson: JSON.parse(cm.data["effector.json"]),
+  };
+}
+
+/** The env of the Orchestrator's container, by name. */
+function orchestratorEnv(w: World): Record<string, string | undefined> {
+  const orch = appliedObjects(w).get("Deployment/jr2-orchestrator") as unknown as {
+    spec: { template: { spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> } } };
+  };
+  return Object.fromEntries(orch.spec.template.spec.containers[0]!.env.map((e) => [e.name, e.value]));
+}
+
+test("a mac Hook alone converges the Instance Custodian, whose effector container is the Instance Effector: its secret placed there, its kind's posts in the fence, the Hook reported (ADR-0031, ADR-0068)", async () => {
   const root = await mkInstance(
     `import { secret } from ${JSON.stringify(KIT_SRC)};\n` +
       `import { github } from ${JSON.stringify(HOOK_KIND("github"))};\n` +
@@ -4258,14 +4292,21 @@ test("a mac Hook alone converges the Instance Effector: its secret placed there,
     out,
     /instance effector: converging \(hook forge, hook chat; secrets `GH_HOOK`, `SLACK_SIGNING`; grace 30s\)/,
   );
-  const list = w.kube.applied.find(
-    (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-  )!;
-  const [secret] = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
-  assert.equal(secret!.stringData["secret.GH_HOOK"], "gh-hook-value-0123");
-  assert.deepEqual(JSON.parse(secret!.stringData["effector.json"]).targets, [
+  assert.match(out, /instance custodian: needed \(the Instance Effector serves hook forge, hook chat\)/);
+  const custodian = instanceCustodianOf(w)!;
+  assert.ok(custodian, "the Instance Custodian is applied");
+  assert.equal(custodian.secret["effect.GH_HOOK"], "gh-hook-value-0123");
+  assert.deepEqual(custodian.effectorJson.targets, [
     { scheme: "https", host: "hooks.slack.com", port: 443, secrets: [] },
   ]);
+  // No pod of its own: the Instance Effector is a container of the Instance Custodian (ADR-0031).
+  assert.ok(!w.kube.applied.some((m) => m.includes(`"name":"jr2-instance-effector"`)), "no Deployment of its own");
+  // The Orchestrator is told where the Effector is and the key that it proves (ADR-0058); no Menu-only Agent, so no
+  // Harness address.
+  const env = orchestratorEnv(w);
+  assert.equal(env.JR2_INSTANCE_EFFECTOR, "jr2-instance-custodian-0.jr2-instance-custodian.myinst.svc:8444");
+  assert.equal(env.JR2_INSTANCE_EFFECTOR_KEY, rawPublicKeyOf(custodian.secret["effector.key"]!));
+  assert.equal(env.JR2_INSTANCE_HARNESS, undefined);
 });
 
 test("a token Hook's secret: jr2 up writes its sha-256 into jr2-hook-digests, which the Orchestrator mounts; the value reaches no pod (ADR-0078)", async () => {
@@ -4333,22 +4374,15 @@ test("an mcp Effect places its server's secret in the Instance Effector, and eff
   const out = w.err.join("\n");
   assert.match(out, /post: mcp call slack-acme\/post_message — the server's timeout, in the Instance Effector/);
   assert.match(out, /secret SLACK_TOKEN: an Effect secret in the Instance Effector \(notify\/post\)/);
-  const list = w.kube.applied.find(
-    (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-  )!;
-  const [secret, deployment] = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
-  assert.equal(secret!.stringData["secret.SLACK_TOKEN"], "xoxb-token-value-0123");
-  assert.deepEqual(JSON.parse(secret!.stringData["effector.json"]), {
+  const custodian = instanceCustodianOf(w)!;
+  assert.equal(custodian.secret["effect.SLACK_TOKEN"], "xoxb-token-value-0123");
+  assert.deepEqual(custodian.effectorJson, {
     version: 1,
     placement: "instance",
     targets: [{ scheme: "https", host: "mcp.slack.example", port: 443, secrets: ["SLACK_TOKEN"] }],
     mcp: { "slack-acme": { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeoutMs: 90_000 } },
   });
-  assert.equal(
-    deployment!.spec.template.spec.terminationGracePeriodSeconds,
-    120,
-    "the server's timeout, plus the read margin",
-  );
+  assert.equal(custodian.pod.terminationGracePeriodSeconds, 120, "the server's timeout, plus the read margin");
 });
 
 test("jr2 up refuses an mcp Effect whose server the mcp block does not declare (ADR-0079)", async () => {
@@ -4369,7 +4403,7 @@ test("jr2 up refuses an mcp Effect whose server the mcp block does not declare (
   assert.equal(w.kube.applied.length, 0, "nothing is applied");
 });
 
-test("an http Effect places its secret in the Instance Effector: the four objects, the key, the report (ADR-0068)", async () => {
+test("an http Effect places its secret in the Instance Effector, a container of the Instance Custodian: its Secret, its key, the report (ADR-0031, ADR-0068)", async () => {
   const root = await withHttpEffect(
     await mkInstance(
       `export default { name: "myinst", secrets: [{ name: "jira", value: "jira-token-value-0123" }, ` +
@@ -4384,58 +4418,57 @@ test("an http Effect places its secret in the Instance Effector: the four object
   assert.match(out, /warning: secrets\[1\] \(orphan\) is named by nothing; goes nowhere/);
   assert.match(out, /instance effector: converging \(notify\/comment; secrets `jira`; grace 150s\)/);
 
-  const list = w.kube.applied.find(
-    (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-  )!;
-  const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
+  const custodian = instanceCustodianOf(w)!;
   assert.deepEqual(
-    items.map((i) => i.kind),
-    ["Secret", "Deployment", "Service", "NetworkPolicy"],
+    custodian.items.map((i) => `${i.kind}/${i.metadata.name}`),
+    [
+      "Secret/jr2-instance-custodian-harness",
+      "Secret/jr2-effector-instance",
+      "ConfigMap/jr2-instance-custodian",
+      "Service/jr2-instance-custodian",
+      "StatefulSet/jr2-instance-custodian",
+    ],
   );
-  const [secret, deployment, service, policy] = items;
-  assert.equal(secret!.stringData["secret.jira"], "jira-token-value-0123");
-  assert.equal(secret!.stringData.orphan, undefined, "a secret nothing names goes nowhere");
-  const instanceList = w.kube.applied.find((m) => isInstanceList(m) && m.includes(`"jr2-instance"`))!;
-  const instanceSecret = (JSON.parse(instanceList) as { items: Array<Record<string, any>> }).items.find(
-    (i) => i.kind === "Secret" && i.metadata.name === "jr2-instance",
-  )!;
-  const signing = Buffer.from(instanceSecret.stringData.JR2_SIGNING_KEY, "base64");
-  assert.equal(secret!.stringData.key, effectorKey(signing, "instance"), "the placement's key, derived");
-  assert.deepEqual(JSON.parse(secret!.stringData["effector.json"]), {
+  assert.equal(custodian.secret["effect.jira"], "jira-token-value-0123");
+  assert.equal(custodian.secret["effect.orphan"], undefined, "a secret nothing names goes nowhere");
+  // Its key is jr2 up's, kept in its Secret; the Orchestrator pins the public key (ADR-0058).
+  assert.match(custodian.secret["effector.key"]!, /BEGIN PRIVATE KEY/);
+  assert.equal(orchestratorEnv(w).JR2_INSTANCE_EFFECTOR_KEY, rawPublicKeyOf(custodian.secret["effector.key"]!));
+  assert.deepEqual(custodian.effectorJson, {
     version: 1,
     placement: "instance",
     targets: [{ scheme: "https", host: "jira.example.com", port: 443, secrets: ["jira"] }],
   });
-  const pod = deployment!.spec.template.spec;
-  assert.equal(deployment!.spec.strategy.rollingUpdate.maxSurge, 1);
+  const { pod, effector } = custodian;
   assert.equal(pod.terminationGracePeriodSeconds, 150, "the longest Effect timeout, plus the read margin");
-  assert.deepEqual(pod.containers[0].command, ["/opt/jr2/bin/effector"]);
-  assert.match(pod.containers[0].image, /jr2-harness/);
-  assert.equal(pod.containers[0].securityContext.readOnlyRootFilesystem, true);
-  assert.equal(pod.containers[0].securityContext.runAsNonRoot, true);
+  assert.equal(
+    effector.env.find((e: { name: string }) => e.name === "JR2_EFFECTOR_DRAIN_SECONDS").value,
+    "145",
+    "the drain ends 5 s before the grace",
+  );
+  assert.equal(effector.env.find((e: { name: string }) => e.name === "JR2_PLACEMENT").value, "instance");
+  assert.match(effector.image, /jr2-effector/);
+  assert.equal(effector.securityContext.readOnlyRootFilesystem, true);
+  assert.equal(effector.securityContext.runAsNonRoot, true);
   assert.equal(pod.automountServiceAccountToken, false);
-  assert.ok(deployment!.spec.template.metadata.annotations["jr2.dev/effector-digest"]);
-  assert.deepEqual(pod.volumes.find((v: { name: string }) => v.name === "secrets").projected.sources, [
-    { secret: { name: "jr2-instance-effector", items: [{ key: "secret.jira", path: "jira" }] } },
+  assert.ok(custodian.template.metadata.annotations["jr2.dev/effector-digest"]);
+  assert.deepEqual(pod.volumes.find((v: { name: string }) => v.name === "effect-secrets").projected.sources, [
+    { secret: { name: "jr2-effector-instance", items: [{ key: "effect.jira", path: "jira" }] } },
   ]);
-  assert.equal(service!.spec.clusterIP, "None");
-  assert.equal(service!.spec.publishNotReadyAddresses, true);
-  // The policy guards the Effector's own pods: its selector is exactly theirs, and every label it
-  // asks for is on the pod template — a selector that matches no pod would guard nothing (ADR-0068).
-  assert.deepEqual(policy!.spec.podSelector, { matchLabels: { app: "jr2-instance-effector" } });
-  const podLabels = deployment!.spec.template.metadata.labels as Record<string, string>;
-  for (const [k, v] of Object.entries(policy!.spec.podSelector.matchLabels as Record<string, string>)) {
-    assert.equal(podLabels[k], v, `the Effector's pods carry ${k}=${v}, so the policy selects them`);
-  }
-  assert.deepEqual(policy!.spec.policyTypes, ["Ingress"]);
-  assert.deepEqual(policy!.spec.ingress, [
-    { from: [{ podSelector: { matchLabels: { app: "jr2-orchestrator", "jr2.dev/instance": "myinst" } } }] },
-  ]);
+  const service = custodian.items.find((i) => i.kind === "Service")!;
+  assert.equal(service.spec.clusterIP, "None");
+  assert.equal(service.spec.publishNotReadyAddresses, true);
+  // The namespace's policies admit this Instance's Orchestrator alone to a pod of the role custodian (ADR-0084).
+  assert.equal(custodian.template.metadata.labels["jr2.dev/role"], "custodian");
   assert.ok(
-    !JSON.stringify(w.kube.applied.filter((m) => !m.includes("jr2-instance-effector"))).includes(
-      "jira-token-value-0123",
+    !JSON.stringify(w.kube.applied.filter((m) => m !== custodian.list)).includes("jira-token-value-0123"),
+    "the value lands in the Instance Custodian's objects alone",
+  );
+  assert.ok(
+    !JSON.stringify(custodian.items.filter((i) => i.metadata.name !== "jr2-effector-instance")).includes(
+      Buffer.from("jira-token-value-0123").toString("base64"),
     ),
-    "the value lands in the Effector's Secret alone",
+    "…and in its Effector's Secret alone",
   );
 });
 
@@ -4445,33 +4478,30 @@ test("the Instance Effector trusts the instance's caBundle: the jr2-ca ConfigMap
     if (pem) await writeFile(join(root, "ca.crt"), pem);
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0);
-    const list = w.kube.applied.find(
-      (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-    )!;
-    const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
-    return { pod: items.find((i) => i.kind === "Deployment")!.spec.template.spec, w };
+    const custodian = instanceCustodianOf(w)!;
+    return { pod: custodian.pod, effector: custodian.effector, w };
   };
   const secrets = `secrets: [{ name: "jira", value: "jira-token-value-0123" }]`;
   const pem = "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----\n";
-  const { pod, w } = await effectorPod(
-    `export default { name: "myinst", harness: { caBundle: "ca.crt" }, ${secrets} };\n`,
-    pem,
-  );
-  const [container] = pod.containers;
+  const {
+    pod,
+    effector: container,
+    w,
+  } = await effectorPod(`export default { name: "myinst", harness: { caBundle: "ca.crt" }, ${secrets} };\n`, pem);
   const caFile = container.env.find((e: { name: string }) => e.name === "JR2_CA_FILE");
-  const caMount = container.volumeMounts.find((m: { name: string }) => m.name === "ca");
+  const caMount = container.volumeMounts.find((m: { name: string }) => m.name === "trust");
   assert.deepEqual(
-    pod.volumes.find((v: { name: string }) => v.name === "ca"),
-    { name: "ca", configMap: { name: "jr2-ca" } },
+    pod.volumes.find((v: { name: string }) => v.name === "trust"),
+    { name: "trust", configMap: { name: "jr2-ca" } },
   );
   assert.equal(caMount.readOnly, true);
   assert.equal(caFile.value, `${caMount.mountPath}/ca.crt`, "the env names the mounted file");
   const cm = JSON.parse(w.kube.applied.find((m) => m.includes(`"name":"jr2-ca"`))!);
   assert.equal(cm.data["ca.crt"], pem, "…and the ConfigMap holds the bundle under that key");
 
-  const none = (await effectorPod(`export default { name: "myinst", ${secrets} };\n`)).pod;
-  assert.ok(!none.volumes.some((v: { name: string }) => v.name === "ca"), "no caBundle, no mount");
-  assert.ok(!none.containers[0].env.some((e: { name: string }) => e.name === "JR2_CA_FILE"));
+  const none = await effectorPod(`export default { name: "myinst", ${secrets} };\n`);
+  assert.ok(!none.pod.volumes.some((v: { name: string }) => v.name === "trust"), "no caBundle, no mount");
+  assert.ok(!none.effector.env.some((e: { name: string }) => e.name === "JR2_CA_FILE"));
 });
 
 test("the Instance Effector's digest is a function of its secret inputs: the same inputs keep it, an edit rolls it (ADR-0068)", async () => {
@@ -4488,13 +4518,12 @@ test("the Instance Effector's digest is a function of its secret inputs: the sam
     w.kube.set("myinst", "secret", "team", {
       data: { jira: b64("team-jira-value-0123"), other: b64("team-other-value-4567") },
     } as never);
+    // The kept key of the Instance Custodian's Effector: a key is a secret input too, and jr2 up keeps it.
+    w.kube.set("myinst", "secret", "jr2-effector-instance", { data: { "effector.key": b64(effectorPem) } } as never);
     assert.equal(await up(["--yes"], w.io), 0);
-    const list = w.kube.applied.find(
-      (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-    )!;
-    const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
-    return items.find((i) => i.kind === "Deployment")!.spec.template.metadata.annotations["jr2.dev/effector-digest"];
+    return instanceCustodianOf(w)!.template.metadata.annotations["jr2.dev/effector-digest"];
   };
+  const effectorPem = newCustodianKey();
   const literal = await digestOf(`[{ name: "jira", value: "jira-token-value-0123" }]`);
   assert.equal(
     await digestOf(`[{ name: "jira", value: "jira-token-value-0123" }]`),
@@ -4544,13 +4573,23 @@ test("every text that says what jr2 up keeps of a valueFrom value names the dige
   assert.match(flat, /so an edit rolls it at the next `jr2 up`/);
 });
 
-test("no Effect placed there: no Instance Effector, and a stale one is deleted (ADR-0068)", async () => {
+test("no Effect placed there and no Menu-only Agent: no Instance Custodian, and a stale one is deleted (ADR-0031, ADR-0068)", async () => {
   const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
   assert.equal(await up(["--yes"], w.io), 0);
   assert.match(w.err.join("\n"), /instance effector: none \(no Effect is placed there, and no Hook needs it\)/);
-  for (const kind of ["deployment", "service", "networkpolicy", "secret"]) {
-    assert.ok(w.kube.deleted.includes(`myinst/${kind}/jr2-instance-effector`), kind);
+  assert.equal(instanceCustodianOf(w), undefined);
+  for (const key of [
+    "statefulset/jr2-instance-custodian",
+    "service/jr2-instance-custodian",
+    "configmap/jr2-instance-custodian",
+    "secret/jr2-instance-custodian-harness",
+    "secret/jr2-effector-instance",
+  ]) {
+    assert.ok(w.kube.deleted.includes(`myinst/${key}`), key);
   }
+  const env = orchestratorEnv(w);
+  assert.equal(env.JR2_INSTANCE_EFFECTOR, undefined);
+  assert.equal(env.JR2_INSTANCE_EFFECTOR_KEY, undefined);
 });
 
 test("an Effect secret shorter than 8 characters is refused before anything is built or applied (ADR-0068)", async () => {
@@ -4583,7 +4622,7 @@ test("a valueFrom Effect secret shorter than 8 characters in the user's Secret i
       return true;
     },
   );
-  assert.ok(!w.kube.applied.some((m) => m.includes(`"name":"jr2-instance-effector"`)), "no Effector is applied");
+  assert.ok(!w.kube.applied.some((m) => m.includes(`"name":"jr2-instance-custodian"`)), "no Effector is applied");
   // Long enough, the same reference converges.
   const ok = mkWorld(root);
   ok.kube.set("myinst", "secret", "team", {
@@ -5159,7 +5198,8 @@ test("a Chart wrapper is narrated with what it lends, its allowed models and its
     spec: { template: { spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> } } };
   };
   const env = Object.fromEntries(orch.spec.template.spec.containers[0]!.env.map((e) => [e.name, e.value]));
-  assert.equal(env.JR2_INSTANCE_HARNESS, "jr2-instance-custodian-0.jr2-instance-custodian.myinst.svc:8443");
+  // An https URL: the Orchestrator's Harness client parses the address as a URL (ADR-0058).
+  assert.equal(env.JR2_INSTANCE_HARNESS, "https://jr2-instance-custodian-0.jr2-instance-custodian.myinst.svc:8443");
   assert.match(env.JR2_INSTANCE_HARNESS_KEY ?? "", /^[A-Za-z0-9+/]{43}=$/);
 });
 
@@ -5297,11 +5337,7 @@ test("a foreign dispatch is placed in the Instance Effector and preflighted from
   // The route is open band: the token stays with the Effector, and never leaves this host.
   assert.deepEqual(asked[0], { url: "https://ops.example.com/workflows/intake", auth: undefined, redirect: "manual" });
   assert.ok(!out.includes("ops-instance-token-0123"), "the token is never printed");
-  const list = strips.kube.applied.find(
-    (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-  )!;
-  const secretObj = (JSON.parse(list) as { items: Array<Record<string, any>> }).items[0]!;
-  assert.deepEqual(JSON.parse(secretObj.stringData["effector.json"]).targets, [
+  assert.deepEqual(instanceCustodianOf(strips)!.effectorJson.targets, [
     { scheme: "https", host: "ops.example.com", port: 443, secrets: ["ops"] },
   ]);
 
@@ -5905,14 +5941,14 @@ test("a value edited in the user's Secret behind a valueFrom rolls the Instance 
   w.kube.set("myinst", "secret", "jr2-instance", {
     data: { JR2_INSTANCE_TOKEN: b64("tok"), JR2_SIGNING_KEY: b64(randomBytes(32).toString("base64")) },
   } as never);
+  // The kept key of the Instance Custodian's Effector, as a converge after the first finds it.
+  w.kube.set("myinst", "secret", "jr2-effector-instance", {
+    data: { "effector.key": b64(newCustodianKey()) },
+  } as never);
   const digest = async (): Promise<string> => {
     w.kube.applied.length = 0;
     assert.equal(await up(["--yes"], w.io), 0);
-    const list = w.kube.applied.find(
-      (m) => m.includes(`"name":"jr2-instance-effector"`) && m.includes(`"kind":"Deployment"`),
-    )!;
-    const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
-    return items.find((i) => i.kind === "Deployment")!.spec.template.metadata.annotations["jr2.dev/effector-digest"];
+    return instanceCustodianOf(w)!.template.metadata.annotations["jr2.dev/effector-digest"];
   };
   w.kube.set("myinst", "secret", "team", { data: { jira: b64("team-jira-value-0123") } } as never);
   const first = await digest();
@@ -5980,13 +6016,9 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
   for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-    // The Instance Effector's own policy (ADR-0068) is a part of the instance List, not of the Fence.
     const policies = appliedItems(w).filter(
       // The Repo cache's own policy is the operator's for its Shape (repo-cache.test.ts).
-      ({ item }) =>
-        item.kind === "NetworkPolicy" &&
-        item.metadata.name !== "jr2-instance-effector" &&
-        item.metadata.name !== "jr2-repo-cache",
+      ({ item }) => item.kind === "NetworkPolicy" && item.metadata.name !== "jr2-repo-cache",
     );
     const meta = (name: string) => ({
       name,
@@ -6147,6 +6179,49 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
       assert.equal(read.spec.volumes[0].hostPath.path, "/dev");
       assert.equal(read.spec.containers[0].volumeMounts[0].readOnly, true);
       assert.equal(read.spec.securityContext.runAsNonRoot, true);
+    }
+  }
+});
+
+/** The names that `jr2 up` sets on the Orchestrator for a reader that the orch track has not written yet. Each one is
+ * named in the track's report. The test below fails when one gets a reader, so that the name leaves this list. */
+const ORCHESTRATOR_ENV_AWAITING_READER = new Set([
+  // The Instance Effector's key: the Orchestrator still dials the Instance Effector on the old signed wire
+  // (instance.ts `effectorTarget`, `createMacClient`), not the mutual TLS of ADR-0058.
+  "JR2_INSTANCE_EFFECTOR_KEY",
+]);
+
+test("every env name that jr2 up sets on the Orchestrator's container has a reader in the Orchestrator's source (ADR-0058)", async () => {
+  const list = JSON.parse(
+    instanceObjects({
+      name: "myinst",
+      namespace: "myinst",
+      image: "jr2-orchestrator:o",
+      secretData: {},
+      harnessEnvData: {},
+      held: { pods: [], leaves: {} },
+      imageRefs: {},
+      instanceHarness: { address: "https://h:8443", key: "k" },
+      instanceEffector: { address: "h:8444", key: "k" },
+    }),
+  ) as { items: Array<Record<string, any>> };
+  const deployment = list.items.find((i) => i.kind === "Deployment" && i.metadata.name === "jr2-orchestrator")!;
+  const names = (deployment.spec.template.spec.containers[0].env as Array<{ name: string }>).map((e) => e.name);
+  assert.ok(names.includes("JR2_INSTANCE_HARNESS") && names.includes("JR2_INSTANCE_EFFECTOR"));
+  const dir = join(REPO_ROOT, "packages/orchestrator/src");
+  let source = "";
+  for (const file of await readdir(dir, { recursive: true })) {
+    if (file.endsWith(".ts")) source += await readFile(join(dir, file), "utf8");
+  }
+  // Read by Node itself, not by jr2's code.
+  const node = new Set(["NODE_EXTRA_CA_CERTS"]);
+  for (const name of names) {
+    if (node.has(name)) continue;
+    const read = new RegExp(`env\\.${name}\\b|env\\[["']${name}["']\\]`).test(source);
+    if (ORCHESTRATOR_ENV_AWAITING_READER.has(name)) {
+      assert.equal(read, false, `${name} has a reader now: take it out of ORCHESTRATOR_ENV_AWAITING_READER`);
+    } else {
+      assert.ok(read, `the Orchestrator's source reads no ${name}, which jr2 up sets`);
     }
   }
 });
