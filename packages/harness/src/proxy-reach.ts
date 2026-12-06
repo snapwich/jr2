@@ -26,6 +26,8 @@ export const PROXY_LOOPBACK_ENV = "JR2_PROXY_LOOPBACK";
 
 /** The env that names the Held secrets whose Stand-ins this Harness holds: names, comma-separated. */
 export const HELD_SECRETS_ENV = "JR2_HELD_SECRETS";
+/** The names of the Held secrets that the `workspace()` grants to its Sandbox (ADR-0059). */
+export const GRANTED_SECRETS_ENV = "JR2_GRANTED_SECRETS";
 
 /** The route of `proxy`'s loopback listener that gives each Repo's fetches. */
 export const FETCHES_ROUTE = "/_jr2/fetches";
@@ -93,6 +95,27 @@ export function heldStandIns(env: Readonly<Record<string, string | undefined>>):
     if (name === "") continue;
     if (!HELD_NAME.test(name)) {
       throw new Error(`${HELD_SECRETS_ENV} names ${JSON.stringify(name.slice(0, 64))}, which is no Held secret's name`);
+    }
+    out.set(name, standInOf(name));
+  }
+  return out;
+}
+
+/**
+ * The Stand-ins that this Harness gives to the processes of its Sandbox: one for each Held secret that the
+ * `workspace()` grants (`JR2_GRANTED_SECRETS`, ADR-0059), beside those of {@link heldStandIns}. The Harness's own
+ * env holds none of these: its loopback swaps only the model keys and the MCP servers' secrets, and the granted
+ * names are not in `JR2_HELD_SECRETS`. Throws for a name that is not a C identifier.
+ */
+export function sandboxStandIns(env: Readonly<Record<string, string | undefined>>): Map<string, string> {
+  const out = heldStandIns(env);
+  for (const part of (env[GRANTED_SECRETS_ENV] ?? "").split(",")) {
+    const name = part.trim();
+    if (name === "") continue;
+    if (!HELD_NAME.test(name)) {
+      throw new Error(
+        `${GRANTED_SECRETS_ENV} names ${JSON.stringify(name.slice(0, 64))}, which is no Held secret's name`,
+      );
     }
     out.set(name, standInOf(name));
   }

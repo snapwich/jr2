@@ -24,7 +24,7 @@ import { writeFileSync } from "node:fs";
 import { harnessServer } from "./app.ts";
 import { attacher, CUSTODIAN_ATTACH_PATHS } from "./attach.ts";
 import { custodianCutPaths } from "./cut.ts";
-import { fetchesReaderOf, heldStandIns, proxyLoopbackOf } from "./proxy-reach.ts";
+import { fetchesReaderOf, GRANTED_SECRETS_ENV, heldStandIns, proxyLoopbackOf, sandboxStandIns } from "./proxy-reach.ts";
 import {
   CONVERSATIONS_DIR,
   frameExistsIn,
@@ -152,9 +152,9 @@ if (!menuOnly) {
   try {
     children = await guestChildPolicy({
       transport: new GuestTransport(listener),
-      standIns,
+      standIns: sandboxStandIns(process.env),
       control: undefined,
-      granted: grantedOf(process.env.JR2_GRANTED_SECRETS),
+      granted: grantedOf(process.env[GRANTED_SECRETS_ENV]),
       log: (line) => console.error(line),
     });
   } catch (err) {
