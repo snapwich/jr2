@@ -37,6 +37,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -605,6 +606,103 @@ var _ = Describe("Workspace Controller", func() {
 		w2.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "https://github.com/acme/app"}}
 		Expect(k8sClient.Update(ctx, w2)).NotTo(Succeed(), "repos cannot be added after create")
 	})
+
+	// lossy is a reconciler whose client loses the record of a create: just after it makes an
+	// object that made says yes to, the Orchestrator renews the Lease (a write of the spec), and
+	// the next status write fails when fail is set. ADR-0021: each pod of a pair is made one time,
+	// so a later pass that does not find the object must judge the pair Lost, and make nothing.
+	lossy := func(name string, made func(client.Object) bool, fail bool) *WorkspaceReconciler {
+		wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		armed := false
+		status := func() error {
+			if armed && fail {
+				armed = false
+				return errors.New("the status write is lost")
+			}
+			return nil
+		}
+		c := interceptor.NewClient(wc, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if err := c.Create(ctx, obj, opts...); err != nil {
+					return err
+				}
+				if made(obj) {
+					armed = true
+					w := get(name)
+					w.Spec.ShutdownTime = metav1.NewTime(w.Spec.ShutdownTime.Add(time.Minute))
+					Expect(k8sClient.Update(ctx, w)).To(Succeed())
+				}
+				return nil
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if err := status(); err != nil {
+					return err
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if err := status(); err != nil {
+					return err
+				}
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		return &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys, Operator: r.Operator, Now: r.Now}
+	}
+	// passUntil reconciles with rr until there is the object; a pass may fail.
+	passUntil := func(rr *WorkspaceReconciler, name string, there func() bool) {
+		for i := 0; ; i++ {
+			Expect(i).To(BeNumerically("<", 20), "the object is not made")
+			_, _ = rr.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			if there() {
+				return
+			}
+		}
+	}
+	isCustodian := func(o client.Object) bool {
+		_, ok := o.(*corev1.Pod)
+		return ok && o.GetLabels()[ws.LabelRole] == ws.RoleCustodian
+	}
+	isSandbox := func(o client.Object) bool {
+		return o.GetObjectKind().GroupVersionKind().Kind == ws.SandboxGVK.Kind
+	}
+
+	for _, fail := range []bool{false, true} {
+		what := "a Lease renewal"
+		if fail {
+			what = "a failed status write"
+		}
+		It("makes no second Custodian pod after "+what+" loses the record of the first", func() {
+			name := "ws-lossy-cust"
+			if fail {
+				name += "-fail"
+			}
+			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+			passUntil(lossy(name, isCustodian, fail), name, func() bool { return pod(ws.CustodianPodName(name)) != nil })
+			first := pod(ws.CustodianPodName(name))
+			Expect(k8sClient.Delete(ctx, first, client.GracePeriodSeconds(0))).To(Succeed())
+			w := settle(name)
+			Expect(pod(ws.CustodianPodName(name))).To(BeNil(), "a second Custodian pod is made")
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+			Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
+		})
+		It("makes no second Sandbox CR after "+what+" loses the record of the first", func() {
+			name := "ws-lossy-sbx"
+			if fail {
+				name += "-fail"
+			}
+			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+			settle(name)
+			setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+			passUntil(lossy(name, isSandbox, fail), name, func() bool { return sandboxCR(name) != nil })
+			Expect(k8sClient.Delete(ctx, sandboxCR(name))).To(Succeed())
+			w := settle(name)
+			Expect(sandboxCR(name)).To(BeNil(), "a second Sandbox CR is made")
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+			Expect(w.Status.Lost.Reason).To(Equal("SandboxGone"))
+		})
+	}
 
 	It("refuses a status pair id that it did not write", func() {
 		const name = "ws-forged-pair"

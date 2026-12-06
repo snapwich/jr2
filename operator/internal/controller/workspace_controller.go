@@ -153,15 +153,13 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		}
 	}
 	before := obj.Status.DeepCopy()
-	res, err := r.compose(ctx, &obj)
-	obj.Status.ObservedGeneration = obj.Generation
-	if !equality.Semantic.DeepEqual(before, &obj.Status) {
-		if uerr := r.Status().Update(ctx, &obj); uerr != nil {
-			if apierrors.IsConflict(uerr) {
-				return ctrl.Result{Requeue: true}, nil
-			}
-			return ctrl.Result{}, uerr
-		}
+	save := func() error {
+		obj.Status.ObservedGeneration = obj.Generation
+		return r.writeStatus(ctx, &obj, &before)
+	}
+	res, err := r.compose(ctx, &obj, save)
+	if serr := save(); serr != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(serr)
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -194,6 +192,35 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return res, nil
 }
 
+// writeStatus writes what changed in obj's status since *before, with a JSON merge patch of the
+// status alone. A merge patch has no optimistic lock, so a renewal of the Lease (a write of the
+// spec) between the read and this write does not drop the record of a pod that the pass made
+// (ADR-0021). Only the operator writes the status. *before becomes the status that was written.
+func (r *WorkspaceReconciler) writeStatus(ctx context.Context, obj *jr2v1alpha1.Workspace, before **jr2v1alpha1.WorkspaceStatus) error {
+	if equality.Semantic.DeepEqual(*before, &obj.Status) {
+		return nil
+	}
+	data, err := client.MergeFrom(&jr2v1alpha1.Workspace{Status: **before}).Data(&jr2v1alpha1.Workspace{Status: obj.Status})
+	if err != nil {
+		return err
+	}
+	want := obj.Status.DeepCopy()
+	if err := r.Status().Patch(ctx, obj, client.RawPatch(types.MergePatchType, data)); err != nil {
+		obj.Status = *want
+		return err
+	}
+	*before = obj.Status.DeepCopy()
+	return nil
+}
+
+// notMade is true for an answer to a create that says the API server made nothing. Any other
+// error (a timeout, a lost connection, an internal error) can follow a create that was made.
+func notMade(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsAlreadyExists(err) ||
+		apierrors.IsBadRequest(err) || apierrors.IsUnauthorized(err) || apierrors.IsNotFound(err) ||
+		apierrors.IsConflict(err) || apierrors.IsTooManyRequests(err) || apierrors.IsMethodNotSupported(err)
+}
+
 // refuse sets the phase Refused with its reason. The object gets nothing.
 func refuse(obj *jr2v1alpha1.Workspace, format string, args ...any) {
 	obj.Status.Phase = jr2v1alpha1.PhaseRefused
@@ -213,8 +240,9 @@ func lose(obj *jr2v1alpha1.Workspace, lost *jr2v1alpha1.LostState) {
 }
 
 // compose runs the three steps of ADR-0001 as far as they can go now, and writes the status into
-// obj. The caller writes the status.
-func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Workspace) (ctrl.Result, error) {
+// obj. The caller writes the status; save writes it now, which the operator does before each
+// create of a pod or of the Sandbox CR (ADR-0021).
+func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Workspace, save func() error) (ctrl.Result, error) {
 	switch obj.Status.Phase {
 	case jr2v1alpha1.PhaseRefused:
 		return ctrl.Result{}, nil
@@ -294,7 +322,7 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	if err := r.ensure(ctx, obj, cm, &corev1.ConfigMap{}); err != nil {
 		return ctrl.Result{}, err
 	}
-	pod, res, err := r.custodian(ctx, obj, in)
+	pod, res, err := r.custodian(ctx, obj, in, save)
 	if pod == nil || err != nil || obj.Status.Phase == jr2v1alpha1.PhaseLost {
 		return res, err
 	}
@@ -323,7 +351,7 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	}
 
 	// Step 3: the Sandbox CR, one time.
-	return r.sandbox(ctx, obj, in)
+	return r.sandbox(ctx, obj, in, save)
 }
 
 // waitError is a converged ConfigMap that is not there yet: a wait, not a refusal.
@@ -416,7 +444,12 @@ func (r *WorkspaceReconciler) getPod(ctx context.Context, namespace, name string
 
 // custodian makes the Custodian pod one time and judges it. It returns the pod while it is the
 // recorded pod and lives.
-func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input) (*corev1.Pod, ctrl.Result, error) {
+//
+// Each pod of a pair is made one time (ADR-0021). So the operator first writes its intent, the
+// pod's name with no UID, into the status, and makes the pod only after that write lands. A later
+// pass that finds the intent and no pod judges the pair Lost: the pod was made and is gone, or its
+// create had no answer. In neither case can a second create be safe.
+func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error) (*corev1.Pod, ctrl.Result, error) {
 	cs := obj.Status.Custodian
 	name := ws.CustodianPodName(obj.Name)
 	pod, err := r.getPod(ctx, obj.Namespace, name)
@@ -429,11 +462,17 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 				refuse(obj, "a pod %s is there and not owned by this Workspace object", name)
 				return nil, ctrl.Result{}, nil
 			}
-			// The operator made it, and its status write did not land: record it now. It is the
-			// first pod: a pod is recorded before its keys are read.
+			// The operator made it, and the status write after the create did not land: record it
+			// now. It is the first pod: a pod is recorded before its keys are read.
 			cs.Pod = ws.CopyPod(pod)
 			pending(obj, "the Custodian pod %s is made", name)
 			return nil, ctrl.Result{Requeue: true}, nil
+		}
+		if cs.Pod != nil {
+			lost := ws.Judge(ws.RoleCustodian, name, "", nil, nil, r.now())
+			lost.Message = "the custodian pod " + name + " is not there after its create: it is gone, or its create had no answer"
+			lose(obj, lost)
+			return nil, ctrl.Result{}, nil
 		}
 		want, err := ws.CustodianPod(in)
 		if err != nil {
@@ -443,7 +482,16 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 		if err := controllerutil.SetControllerReference(obj, want, r.Scheme); err != nil {
 			return nil, ctrl.Result{}, err
 		}
+		cs.Pod = &jr2v1alpha1.PodState{Name: name}
+		pending(obj, "making the Custodian pod %s", name)
+		if err := save(); err != nil {
+			return nil, ctrl.Result{}, err
+		}
 		if err := r.Create(ctx, want); err != nil {
+			if !notMade(err) {
+				return nil, ctrl.Result{}, err
+			}
+			cs.Pod = nil
 			if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
 				// A quota's refusal is a wait with the API server's words (ADR-0064); so is a
 				// refusal of a policy, which a person can fix.
@@ -484,25 +532,31 @@ func (r *WorkspaceReconciler) getSandbox(ctx context.Context, obj *jr2v1alpha1.W
 
 // sandbox makes the Sandbox CR one time, keeps its shutdown time, records its pod's UID, and
 // judges the pod.
-func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input) (ctrl.Result, error) {
+//
+// The Sandbox CR is made one time as the Custodian pod is: its intent, the status's `sandbox`
+// with no UID, lands before the create, and a later pass that finds the intent and no CR judges
+// the pair Lost (ADR-0021).
+func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error) (ctrl.Result, error) {
 	cs := obj.Status.Custodian
-	if obj.Status.Sandbox == nil {
-		obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name}
-	}
-	ss := obj.Status.Sandbox
 	cr, err := r.getSandbox(ctx, obj)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if ss.UID == "" {
+	if obj.Status.Sandbox == nil || obj.Status.Sandbox.UID == "" {
 		if cr != nil {
 			if !metav1.IsControlledBy(cr, obj) {
 				refuse(obj, "a Sandbox CR %s is there and not owned by this Workspace object", obj.Name)
 				return ctrl.Result{}, nil
 			}
-			ss.UID = string(cr.GetUID())
+			// The status write after the create did not land: record it now.
+			obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name, UID: string(cr.GetUID())}
 			pending(obj, "the Sandbox CR %s is made", obj.Name)
 			return ctrl.Result{Requeue: true}, nil
+		}
+		if obj.Status.Sandbox != nil {
+			lose(obj, &jr2v1alpha1.LostState{Pod: ws.RoleSandbox, Name: obj.Name, Reason: "SandboxGone",
+				Message: "the Sandbox CR " + obj.Name + " is not there after its create: it is gone, or its create had no answer", At: r.now()})
+			return ctrl.Result{}, nil
 		}
 		want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: cs.Address, Harness: cs.Keys.Harness, CA: cs.CA})
 		if err != nil {
@@ -512,13 +566,22 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 		if err := controllerutil.SetControllerReference(obj, want, r.Scheme); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.Create(ctx, want); err != nil {
+		obj.Status.Sandbox = &jr2v1alpha1.SandboxState{Name: obj.Name}
+		pending(obj, "making the Sandbox CR %s", obj.Name)
+		if err := save(); err != nil {
 			return ctrl.Result{}, err
 		}
-		ss.UID = string(want.GetUID())
+		if err := r.Create(ctx, want); err != nil {
+			if notMade(err) {
+				obj.Status.Sandbox = nil
+			}
+			return ctrl.Result{}, err
+		}
+		obj.Status.Sandbox.UID = string(want.GetUID())
 		pending(obj, "the Sandbox CR %s is made", obj.Name)
 		return ctrl.Result{Requeue: true}, nil
 	}
+	ss := obj.Status.Sandbox
 	if cr == nil || string(cr.GetUID()) != ss.UID {
 		lose(obj, &jr2v1alpha1.LostState{Pod: ws.RoleSandbox, Name: obj.Name, UID: podUID(ss), Reason: "SandboxGone",
 			Message: "the Sandbox CR " + obj.Name + " is gone", At: r.now()})
