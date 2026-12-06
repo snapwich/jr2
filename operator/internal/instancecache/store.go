@@ -141,6 +141,8 @@ func (s *Server) writeState(st State) error {
 // holds the Repo's lock, or accepts that a field written at the same moment
 // by another process is lost (LastServed).
 func (s *Server) updateState(r Repo, change func(*State)) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	st, ok := s.readState(r.Key)
 	if !ok {
 		st = State{Repo: r}

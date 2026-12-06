@@ -27,6 +27,7 @@ import (
 
 	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
 	"github.com/snapwich/jr2/operator/internal/controller"
+	"github.com/snapwich/jr2/operator/internal/instancecache"
 	"github.com/snapwich/jr2/operator/internal/nodefacts"
 	"github.com/snapwich/jr2/operator/internal/repocache"
 	"github.com/snapwich/jr2/operator/internal/repoview"
@@ -58,6 +59,11 @@ func main() {
 	// runs one node's agent instead of the manager, with its own flags.
 	if len(os.Args) > 1 && os.Args[1] == "repo-cache" {
 		os.Exit(repocache.Main(os.Args[2:]))
+	}
+	// The Instance's cache, one pod that serves git's fetch and Git LFS to the Custodians (ADR-0051, ADR-0053):
+	// `/manager instance-cache serve|probe|status|gc`.
+	if len(os.Args) > 1 && os.Args[1] == "instance-cache" {
+		os.Exit(instancecache.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	// The cache agent's init container makes the read-only view of the Repo cache on its node (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "repo-view" {
