@@ -330,11 +330,12 @@ export async function dropLandedOf(children: ChildPolicy, id: string, workRoot =
 export function landingOf(
   children: ChildPolicy,
   workRoot = "/work",
+  cutPaths?: CutPaths,
 ): {
   execs: Execs;
   land: (id: string, body: ReadableStream<Uint8Array> | null, opts?: LandOptions) => Promise<Landing>;
 } {
-  const execs = landingExecs(children, workRoot);
+  const execs = landingExecs(children, workRoot, cutPaths);
   const land = (id: string, body: ReadableStream<Uint8Array> | null, opts: LandOptions = {}) =>
     landHandoff(children, id, body, { workRoot, ...opts, started: (id) => execs.knows(id) });
   return { execs, land };

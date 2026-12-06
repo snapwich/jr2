@@ -40,6 +40,9 @@ export type StepRun = {
   /** The most bytes of stdout that the step takes. Past it the program is killed, and the result
    * is a failure that says so. */
   maxOut: number;
+  /** The longest time that the program runs. Past it the program is killed, and the result is a
+   * failure that says so. */
+  timeoutMs?: number;
 };
 
 /** A file that a step opened for a read: its size, its count of links, and its bytes. */
@@ -60,6 +63,9 @@ export interface StepIO {
   exists(path: string): Promise<boolean>;
   /** The real path of `path`, or undefined when it is not there. */
   realpath(path: string): Promise<string | undefined>;
+  /** The size of the regular file at `path` (a link is followed), or undefined when no regular file
+   * is there. */
+  fileSize(path: string): Promise<number | undefined>;
   /** The text of the regular file `path`, at most `max` bytes, or undefined: not there, not a
    * regular file (a link, a FIFO, a folder), or longer than `max`. */
   readText(path: string, max: number): Promise<string | undefined>;
@@ -189,6 +195,16 @@ export function guestStepIO(children: ChildPolicy, opts: { signal?: AbortSignal 
         return true;
       } catch (err) {
         if (err instanceof FileOpError) return false;
+        throw err;
+      }
+    },
+    fileSize: async (path) => {
+      live();
+      try {
+        const st = await spawner.stat(path);
+        return st.kind === "file" ? st.size : undefined;
+      } catch (err) {
+        if (err instanceof FileOpError) return undefined;
         throw err;
       }
     },
@@ -332,6 +348,17 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
     );
     const onAbort = () => proc.signal("SIGKILL");
     signal?.addEventListener("abort", onAbort, { once: true });
+    let late = false;
+    const timer =
+      r.timeoutMs !== undefined
+        ? setTimeout(
+            () => {
+              late = true;
+              proc.signal("SIGKILL");
+            },
+            Math.max(1, r.timeoutMs),
+          )
+        : undefined;
     if (r.stdin !== undefined) {
       proc.write(r.stdin);
       proc.end();
@@ -339,9 +366,18 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
     proc.exited.then(
       (exit) => {
         signal?.removeEventListener("abort", onAbort);
+        if (timer !== undefined) clearTimeout(timer);
         // Nothing that it started outlives it.
         proc.signal("SIGKILL");
         if (signal?.aborted) return reject(new StepStopped());
+        if (late) {
+          return resolve({
+            code: 1,
+            out: Buffer.concat(out, outLen),
+            err: err.trim(),
+            fault: `${r.argv[0]} did not end within ${r.timeoutMs} ms, and was killed`,
+          });
+        }
         if (over) {
           return resolve({
             code: 1,

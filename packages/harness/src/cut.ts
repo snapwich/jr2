@@ -64,6 +64,8 @@ import { takeHandoff } from "./handoff-take.ts";
 import type { GitCall } from "./lfs-pointer.ts";
 import type { StepIO } from "./step-io.ts";
 import { localStepIO } from "./step-io-local.ts";
+import { repoOf, staleOf, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
+import { askLfs, hasGitLfs, httpsUrlOf, prefetchBlobs, STOCK_LFS_FILTER, type NetGit } from "./repo-network.ts";
 
 /** The input of one cut. `id` is the Effect's id. `base` is where a new branch starts with no `from`:
  * the Binding's own ref, which no run can name, so the branch rule does not hold it. `timeoutMs` is the
@@ -111,7 +113,21 @@ export type CutPaths = {
   env?: NodeJS.ProcessEnv;
   staleWindowMs?: number;
   tmp?: string;
+  /** The cut of a Harness in a Custodian (ADR-0053, ADR-0075): `origin` is the Repo's https url,
+   * which `proxy` sends to the Instance's cache, and `fetches` reads what the cache said of each
+   * fetch (`proxy`'s loopback route). git and git-lfs are the image's, on its PATH: `gitLfs` and
+   * `jr2Lfs` are not read, and no program of jr2's runs in the Sandbox. */
+  egress?: CutEgress;
 };
+
+/** The reach of a cut in a Custodian: `proxy`'s record of the fetches of the Repos. */
+export type CutEgress = { fetches: FetchesReader };
+
+/** The cut of a Harness in a Custodian: the Sandbox's `/work`, over the network (`egress`). Its
+ * `lock` is the Harness's (in memory), and the two LFS paths name no program: none is run. */
+export function custodianCutPaths(fetches: FetchesReader, workRoot = "/work"): CutPaths {
+  return { workRoot, lock: [], gitLfs: "git-lfs", jr2Lfs: "", egress: { fetches } };
+}
 
 export const POD_CUT_PATHS: CutPaths = {
   workRoot: "/work",
@@ -201,7 +217,15 @@ const PINNED_LFS_URL = "https://jr2-cut.invalid/lfs";
  * git-lfs reads them from the stores, so the agent refuses each object that it is asked for, and
  * the cut's refusal names the file (`smudgeFault`). `lfs.storage` is the clone's LFS store, where
  * git-lfs keeps what it gets: `fill`'s git folder is the cut's, and goes. */
-function lfsPins(paths: CutPaths, clone: string): string[] {
+function lfsPins(paths: CutPaths, clone: string, stockLfs?: boolean): string[] {
+  if (paths.egress !== undefined) {
+    // The image's git-lfs by name, or no filter when the image has none: a commit with a Git LFS
+    // file was refused before (`askLfs`). The LFS url names no server, so the checkout asks none.
+    if (!stockLfs) return [];
+    return [...STOCK_LFS_FILTER, ["lfs.url", PINNED_LFS_URL], ["lfs.storage", `${clone}/.git/lfs`]].flatMap(
+      ([k, v]) => ["-c", `${k}=${v}`],
+    );
+  }
   return [
     ["lfs.url", PINNED_LFS_URL],
     [`lfs.${PINNED_LFS_URL}.standalonetransferagent`, "jr2"],
@@ -231,7 +255,16 @@ export function cutEnv(
   from: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string | undefined> {
   const custodian = from.JR2_CUSTODIAN_URL;
-  const trust = custodian?.startsWith("https:") && from.SSL_CERT_FILE ? { SSL_CERT_FILE: from.SSL_CERT_FILE } : {};
+  const trust: Record<string, string> =
+    custodian?.startsWith("https:") && from.SSL_CERT_FILE ? { SSL_CERT_FILE: from.SSL_CERT_FILE } : {};
+  if (paths.egress !== undefined) {
+    // `origin` is https to `proxy`, whose leaf is of the Sandbox's CA: the Sandbox's own trust
+    // bundle, which wins over a `http.sslCAInfo` that an Agent changed (ADR-0059).
+    for (const name of ["GIT_SSL_CAINFO", "SSL_CERT_FILE"] as const) {
+      const v = from[name];
+      if (v !== undefined && v.startsWith("/")) trust[name] = v;
+    }
+  }
   return {
     PATH: from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: home,
@@ -337,6 +370,8 @@ type Clone = {
   io: StepIO;
   /** Ask for the large files of a commit: the words of a refusal, or undefined when each is held. */
   largeFiles: (commit: string) => Promise<string | undefined>;
+  /** The Sandbox Image has git-lfs on its PATH: asked once for each cut (`egress` alone). */
+  stockLfs: () => Promise<boolean>;
 };
 
 /** The most bytes of a record, of a memo and of an admin folder's `gitdir` that a cut reads, and the
@@ -521,6 +556,7 @@ async function fetched(c: Clone, paths: CutPaths): Promise<string | undefined> {
     await writeWhole(c.io, file, JSON.stringify({ at: Date.now(), stale } satisfies Memo));
     return stale;
   };
+  if (paths.egress !== undefined) return fetchedEgress(c, paths.egress, file, say);
   let asks = 1;
   for (let tries = 1; ; tries++) {
     const r = await c.git(c.clone, [
@@ -553,6 +589,102 @@ async function fetched(c: Clone, paths: CutPaths): Promise<string | undefined> {
     const line = r.err.split("\n").find((l) => /^(fatal|error):/.test(l)) ?? r.err.split("\n")[0];
     return (line || "the fetch failed").slice(0, 400);
   }
+}
+
+/** The git command of a cut's fetch: `origin`, its refs pruned, no submodule and no FETCH_HEAD. */
+const FETCH_ARGS = [
+  "fetch",
+  "--prune",
+  "--no-recurse-submodules",
+  "--no-write-fetch-head",
+  "--no-auto-maintenance",
+  "origin",
+] as const;
+
+/**
+ * The fetch of a cut in a Custodian (ADR-0053, ADR-0075): a plain `git fetch origin` through the
+ * guest agent, which the Sandbox's resolver and `proxy` send to the Instance's cache. `stale` is
+ * the cache's own word, never git's output: the cut reads the Repo's count of asks at `proxy`
+ * before its fetch and the results after it, and one `stale`, or none at all, makes it `stale`. A
+ * stale answer asks once more, as the program's fetch does, and the memo then answers for the next
+ * cuts in the window. A record that cannot be read is stale too: nothing confirmed the refs.
+ */
+async function fetchedEgress(
+  c: Clone,
+  egress: CutEgress,
+  memo: string,
+  say: (stale: string) => Promise<string>,
+): Promise<string | undefined> {
+  const slot = dirname(c.clone).split("/").pop()!;
+  const identity = await originIdentity(c);
+  const entry = async (): Promise<RepoFetches | string> => {
+    try {
+      return repoOf(await egress.fetches(), slot, identity) ?? "proxy keeps no fetch of this Repo";
+    } catch (err) {
+      return `the record of the fetches cannot be read at proxy: ${(err as Error).message.slice(0, 200)}`;
+    }
+  };
+  let asks = 1;
+  for (let tries = 1; ; tries++) {
+    const first = await entry();
+    const r = await c.git(c.clone, [...FETCH_ARGS]);
+    if (r.code !== 0 && LOCK_RACE.test(r.err) && tries < 6) {
+      // An Agent's fetch moved a ref under this one: the remote is fine, and a second fetch lands.
+      await sleep(40 * tries + Math.random() * 80);
+      continue;
+    }
+    if (r.code !== 0) {
+      // Not a memo: a broken transport says it at once. git's words name it.
+      const line = r.err.split("\n").find((l) => /^(fatal|error):/.test(l)) ?? r.err.split("\n")[0];
+      return (line || "the fetch failed").slice(0, 400);
+    }
+    const after = await entry();
+    const stale =
+      typeof after === "string"
+        ? staleOf(undefined, undefined)!.replace("proxy keeps no fetch of this Repo", after)
+        : staleOf(typeof first === "string" ? undefined : first.count, after);
+    if (stale === undefined) {
+      await c.io.remove(memo);
+      return undefined;
+    }
+    // One ask more: a cache that was slow lands before a second budget ends (ADR-0075).
+    if (asks < 2) {
+      asks++;
+      continue;
+    }
+    return say(stale);
+  }
+}
+
+/** The Repo's identity at `proxy` (`host[:port]/path`), from the https url of the clone's `origin`;
+ * undefined when it has none of that form. An Agent can change `origin`: the slot then decides. */
+async function originIdentity(c: Clone): Promise<string | undefined> {
+  const r = await c.git(c.clone, ["config", "--local", "--get", "remote.origin.url"]);
+  if (r.code !== 0 || !r.out.startsWith("https://")) return undefined;
+  try {
+    return httpsUrlOf(r.out)
+      .replace(/^https:\/\//, "")
+      .replace(/\.git$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+/** git in `cwd` with the cleared environment and CLEAN, as a {@link NetGit}: the stock-LFS ask and
+ * the blobs of a filtered clone. `extra` is added to the environment. */
+function netGitOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra: Record<string, string> = {}): NetGit {
+  const env = { ...cutEnv(paths, home, io.env), ...extra };
+  return async (args, opts = {}) => {
+    const r = await io.run({
+      argv: ["git", "-C", cwd, ...CLEAN, ...args],
+      cwd: "/",
+      env,
+      ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
+      ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+      maxOut: maxOut(io, 64 << 20),
+    });
+    return { code: r.code, out: r.out, err: [r.err, r.code !== 0 ? (r.fault ?? "") : ""].filter(Boolean).join("\n") };
+  };
 }
 
 // --- The large files ------------------------------------------------------------------------------------
@@ -636,7 +768,24 @@ async function askLargeFiles(
   clone: string,
   commit: string,
   budgetMs: number | undefined,
+  stockLfs?: () => Promise<boolean>,
 ): Promise<string | undefined> {
+  if (paths.egress !== undefined) {
+    // Stock git-lfs, through `proxy`, to the cache (ADR-0053): `git lfs fetch origin <commit>`
+    // within the budget, then each file whose object the clone's store still lacks is named.
+    try {
+      return await askLfs({
+        git: netGitOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
+        lfs: stockLfs ? await stockLfs() : false,
+        commit,
+        store: `${clone}/.git/lfs`,
+        size: (path) => io.fileSize(path),
+        ...(budgetMs !== undefined ? { budgetMs } : {}),
+      });
+    } catch (err) {
+      return `cannot ask for the large files of ${commit}: ${(err as Error).message.slice(0, 400)}`;
+    }
+  }
   const env = { ...cutEnv(paths, home, io.env), ...configEnv(LARGE_FILES_PINS) };
   const args = [
     "fetch",
@@ -741,8 +890,10 @@ async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<Cu
     try {
       // The ask's budget is what is left of the Effect's timeout, counted from the start, less the margin.
       const ends = typeof req.timeoutMs === "number" ? started + req.timeoutMs - CUT_LFS_MARGIN_MS : undefined;
+      let lfs: Promise<boolean> | undefined;
+      const stockLfs = (): Promise<boolean> => (lfs ??= hasGitLfs(netGitOf(io, paths, home, clone)).catch(() => false));
       const largeFiles = (commit: string) =>
-        askLargeFiles(io, paths, home, clone, commit, ends === undefined ? undefined : ends - Date.now());
+        askLargeFiles(io, paths, home, clone, commit, ends === undefined ? undefined : ends - Date.now(), stockLfs);
       const c: Clone = {
         clone,
         records: `${clone}/.git/jr2-cuts`,
@@ -751,6 +902,7 @@ async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<Cu
         home,
         io,
         largeFiles,
+        stockLfs,
       };
       await recover(c);
       return await cutLocked(req, slot, c, paths);
@@ -976,7 +1128,14 @@ async function fill(
       ? "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n"
       : "[core]\n\trepositoryformatversion = 0\n",
   );
-  const git = runner(c.io, c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone));
+  if (c.paths.egress !== undefined) {
+    // A filtered clone holds no blob above 1 MiB that no checkout needed (ADR-0051), and the cut's
+    // own git folder has no `origin` to ask: the clone gets them first, in one fetch.
+    const fault = await prefetchBlobs(netGitOf(c.io, c.paths, c.home, c.clone), sha);
+    if (fault !== undefined) return fault;
+  }
+  const stock = c.paths.egress !== undefined ? await c.stockLfs() : undefined;
+  const git = runner(c.io, c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone, stock));
   if (opts.again !== undefined) {
     const seed = await git(path, ["read-tree", opts.again]);
     if (seed.code !== 0) return seed.err;
