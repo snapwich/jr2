@@ -52,8 +52,11 @@ import (
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
-// DefaultGitLFS is jr2's own git-lfs, on the runtime volume (ADR-0053).
-const DefaultGitLFS = "/opt/jr2/bin/git-lfs"
+// DefaultGitLFS is jr2's own git-lfs in the Effector's image (deploy/effector/Dockerfile copies it
+// there), in a folder of gitclean.Path. The Effector runs only in a Custodian (ADR-0068), whose
+// `effector` container mounts no /opt/jr2: that volume is the Sandbox's and the Command pod's
+// (ADR-0037). jr2's code calls git-lfs by its absolute path, never by PATH (ADR-0053).
+const DefaultGitLFS = "/usr/local/bin/git-lfs"
 
 // lfsPointerMax is the largest blob that git-lfs reads as a pointer.
 const lfsPointerMax = 1024

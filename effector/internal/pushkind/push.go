@@ -68,7 +68,7 @@ type Runner struct {
 	// Helper is this binary's path: git's credential helper for a token.
 	Helper string
 	// GitLFS is jr2's own git-lfs, which uploads a push's LFS objects (ADR-0067). Default
-	// DefaultGitLFS, on the runtime volume.
+	// DefaultGitLFS, in the Effector's image.
 	GitLFS string
 	// CAFile is the instance's caBundle (ADR-0020), when one is mounted.
 	CAFile   string
