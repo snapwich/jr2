@@ -26,6 +26,10 @@
 // connection that the guest agent of a Sandbox opened to the Harness (`guest-listener.ts`,
 // ADR-0058, ADR-0084). The frames and every check of them are the same on both. On the guest
 // agent's connection a "restart" is to wait for its next connection.
+//
+// On the guest agent's connection the transport also bounds what the Sandbox can make the Harness
+// hold (`maxFrame`, and the queue of `guest-listener.ts`): the Harness's container is small, and
+// every byte that the guest agent sends is data of the Sandbox.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
@@ -65,6 +69,21 @@ export class FileOpError extends Error {
   }
 }
 
+/**
+ * Whether `path` is there for the domain (ADR-0084): a `stat` there, which follows links as
+ * `existsSync` does. A failed stat is "not there"; a spawner that ended before it answered is thrown,
+ * because it says nothing about the path.
+ */
+export async function thereIn(files: Pick<FileOps, "stat">, path: string): Promise<boolean> {
+  try {
+    await files.stat(path);
+    return true;
+  } catch (err) {
+    if (err instanceof FileOpError) return false;
+    throw err;
+  }
+}
+
 /** The spawner ended while a call was open: the call has no answer. A process that it started
  * may still run. */
 export class SpawnerGoneError extends Error {
@@ -98,6 +117,10 @@ export type SpawnRequest = {
   cwd: string;
   /** A pipe for its stdin; else /dev/null. */
   stdin?: boolean;
+  /** The child's `oom_score_adj`, which the spawner writes itself after the start (ADR-0061): 1000
+   * makes it the kernel's first choice at the memory limit. The Harness never writes a
+   * `/proc/<pid>` path for a pid that a frame gave it (ADR-0084). -1000 to 1000. */
+  oomScoreAdj?: number;
   /** A pseudo-terminal of this size, in characters, as its stdin, stdout and stderr and its
    * controlling terminal, in a session of its own: a person's shell (`workspace-shell.ts`). Its
    * output comes to `onStdout`, and `write` types on it. */
@@ -162,10 +185,17 @@ export interface SpawnerTransport {
    * confined child). False on the guest agent's connection: its pids are of the Sandbox, and they
    * are data of the Sandbox, so the Harness never signals one itself (ADR-0084). */
   readonly localPids: boolean;
+  /** True when the spawner sees this process's files (the confined child): a path that this process
+   * writes is one that the domain reads. False on the guest agent's connection: the Sandbox's files
+   * are not the Harness's, so the Harness reaches them through the spawner alone (ADR-0084). */
+  readonly ownFiles: boolean;
   /** What comes after a channel ended, for the log: "a new spawner starts in 200 ms (ADR-0076)". */
   restartWords(pauseMs: number): string;
   /** Free what the transport holds, at the client's close. */
   close?(): void;
+  /** The longest frame that the client reads on this transport. Default: the longest string that
+   * V8 holds. A longer frame ends the channel. */
+  readonly maxFrame?: number;
 }
 
 export type SpawnerOptions = (
@@ -207,7 +237,7 @@ type SpawnCall = {
   proc: SpawnedProcess;
 };
 type FileCall = {
-  kind: "read" | "write" | "stat" | "readdir" | "unlink";
+  kind: "read" | "write" | "stat" | "readdir" | "unlink" | "env";
   path: string;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -330,6 +360,15 @@ export class Spawner implements FileOps {
     this.#ensure();
   }
 
+  get #maxFrame(): number {
+    return this.#transport.maxFrame ?? MAX_FRAME;
+  }
+
+  /** Whether the spawner sees this process's files (`SpawnerTransport`). */
+  get ownFiles(): boolean {
+    return this.#transport.ownFiles;
+  }
+
   /** Whether a pid that the spawner gives is of this process's pid namespace (`SpawnerTransport`). */
   get localPids(): boolean {
     return this.#transport.localPids;
@@ -354,6 +393,11 @@ export class Spawner implements FileOps {
       proc.fail(new SpawnError(file, "EINVAL", `${req.tty.rows}x${req.tty.cols} is no terminal size`));
       return proc;
     }
+    const adj = req.oomScoreAdj;
+    if (adj !== undefined && !(Number.isInteger(adj) && adj >= -1000 && adj <= 1000)) {
+      proc.fail(new SpawnError(file, "EINVAL", `oomScoreAdj ${adj} is not from -1000 to 1000`));
+      return proc;
+    }
     live.calls.set(id, { kind: "spawn", file, state: "starting", handlers, proc });
     this.#hold(live);
     this.sendOn(live, {
@@ -363,6 +407,7 @@ export class Spawner implements FileOps {
       env: { ...req.env },
       cwd: req.cwd,
       stdin: req.stdin === true,
+      ...(req.oomScoreAdj !== undefined ? { oomScoreAdj: req.oomScoreAdj } : {}),
       ...(req.tty ? { tty: { rows: req.tty.rows, cols: req.tty.cols } } : {}),
     });
     return proc;
@@ -387,6 +432,15 @@ export class Spawner implements FileOps {
 
   unlink(path: string): Promise<void> {
     return this.#fileOp("unlink", path) as Promise<void>;
+  }
+
+  /**
+   * The env that the serving process started with, as data (ADR-0084): on the guest agent's
+   * connection, the Sandbox container's start env, without the guest agent's own `JR2_GUEST_*`.
+   * Each name and value is checked and bounded (`isStartEnv`): a wrong answer ends the channel.
+   */
+  env(): Promise<Record<string, string>> {
+    return this.#fileOp("env", "") as Promise<Record<string, string>>;
   }
 
   /** End the channel: the spawner exits, and none starts again. Its processes run on. */
@@ -419,7 +473,7 @@ export class Spawner implements FileOps {
     return new Promise((resolve, reject) => {
       live.calls.set(id, { kind, path, resolve, reject });
       this.#hold(live);
-      this.sendOn(live, { op: kind, id, path, ...(data !== undefined ? { data } : {}) });
+      this.sendOn(live, { op: kind, id, ...(kind === "env" ? {} : { path }), ...(data !== undefined ? { data } : {}) });
     });
   }
 
@@ -507,7 +561,7 @@ export class Spawner implements FileOps {
       if (nl < 0) {
         live.chunks.push(rest);
         live.length += rest.length;
-        if (live.length > MAX_FRAME) this.#broken(live, "a frame longer than the Harness reads");
+        if (live.length > this.#maxFrame) this.#broken(live, "a frame longer than the Harness reads");
         return;
       }
       const head = rest.subarray(0, nl);
@@ -515,7 +569,7 @@ export class Spawner implements FileOps {
       const line = live.chunks.length === 0 ? head : Buffer.concat([...live.chunks, head]);
       live.chunks = [];
       live.length = 0;
-      if (line.length > MAX_FRAME) return this.#broken(live, "a frame longer than the Harness reads");
+      if (line.length > this.#maxFrame) return this.#broken(live, "a frame longer than the Harness reads");
       this.#onFrame(live, line);
     }
   }
@@ -560,6 +614,14 @@ export class Spawner implements FileOps {
     if (call.kind === "write" || call.kind === "unlink") {
       this.#settle(live, f.id);
       call.resolve(undefined);
+      return;
+    }
+    if (call.kind === "env") {
+      const env = f.env;
+      if (!isStartEnv(env)) return this.#broken(live, "an env answer with wrong names or values, or too many");
+      this.#settle(live, f.id);
+      // Own data properties alone: a name such as `__proto__` stays a name.
+      call.resolve(Object.fromEntries(Object.entries(env)));
       return;
     }
     if (call.kind === "readdir") {
@@ -644,6 +706,7 @@ export class Spawner implements FileOps {
 class ConfinedChildTransport implements SpawnerTransport {
   readonly backoff = true;
   readonly localPids = true;
+  readonly ownFiles = true;
   restartWords(pauseMs: number): string {
     return `a new spawner starts${pauseMs > 0 ? ` in ${pauseMs} ms` : ""} (ADR-0076)`;
   }
@@ -722,6 +785,26 @@ class ChildChannel implements SpawnerChannel {
 /** A terminal's rows or columns: what the spawner takes (1 to 65535). */
 function isTermSize(n: number): boolean {
   return Number.isInteger(n) && n >= 1 && n <= 0xffff;
+}
+
+/** The bounds on a start env that a spawner answers (ADR-0084): the kernel's own for one string
+ * of an env (`MAX_ARG_STRLEN`, 128 KiB), and a whole env that a program can start with. */
+export const START_ENV_BOUNDS = { entries: 4096, name: 1024, value: 128 * 1024, total: 2 * 1024 * 1024 } as const;
+
+/** An env as data: an object of strings, each name non-empty with no `=` and no NUL, each value
+ * with no NUL, all within `START_ENV_BOUNDS`. */
+function isStartEnv(v: unknown): v is Record<string, string> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+  const entries = Object.entries(v);
+  if (entries.length > START_ENV_BOUNDS.entries) return false;
+  let total = 0;
+  for (const [name, value] of entries) {
+    if (name === "" || name.length > START_ENV_BOUNDS.name || name.includes("=") || name.includes("\0")) return false;
+    if (typeof value !== "string" || value.length > START_ENV_BOUNDS.value || value.includes("\0")) return false;
+    total += name.length + value.length + 2;
+    if (total > START_ENV_BOUNDS.total) return false;
+  }
+  return true;
 }
 
 function isEntryName(v: unknown): v is string {

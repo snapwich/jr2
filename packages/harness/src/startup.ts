@@ -128,6 +128,8 @@ export const NO_SYSTEM_FILE = (): undefined => undefined;
  *     (a `safe.directory`, a credential helper, an identity) would be lost. jr2 does not write a
  *     file that includes the other path: the volume is read-only, and the image's directories are
  *     the image's.
+ * `configThere` looks for jr2's file: in this process's files by default, and in the Sandbox's for
+ * the domain's env, which `main.ts` asks the domain's spawner first (ADR-0084).
  * Only `GIT_CONFIG_SYSTEM` changes; every git the process and its children run inherits it. jr2's
  * own git calls that must not read the image's config set `GIT_CONFIG_NOSYSTEM` themselves
  * (sync.ts).
@@ -136,9 +138,10 @@ export function defaultGitIdentity(
   env: NodeJS.ProcessEnv,
   config: string = RUNTIME_GITCONFIG,
   systemFile: (env: NodeJS.ProcessEnv) => string | undefined = imageSystemGitConfig,
+  configThere: (path: string) => boolean = existsSync,
 ): void {
   if (env.GIT_CONFIG_SYSTEM !== undefined || env.GIT_CONFIG_NOSYSTEM !== undefined) return;
-  if (!existsSync(config)) return;
+  if (!configThere(config)) return;
   if (systemFile(env) !== IMAGE_GITCONFIG) return;
   env.GIT_CONFIG_SYSTEM = config;
 }

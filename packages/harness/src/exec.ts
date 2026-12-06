@@ -26,10 +26,9 @@
 // What it does NOT keep: anything across a Harness restart. A restarted Harness knows no exec, and
 // the Orchestrator settles one it cannot find `unknown` — it never runs it again.
 
-import { existsSync, writeFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import type { ChildPolicy } from "./children.ts";
-import type { Spawned } from "./spawner.ts";
+import { thereIn, type Spawned } from "./spawner.ts";
 import type { ExecOutcome, ExecRead, ExecRequest } from "./wire.ts";
 
 /** Characters of stream an exec keeps for a reader behind it: past this the oldest are dropped. */
@@ -82,43 +81,52 @@ export class Execs {
     if (this.execs.has(id)) return "exists";
     const exec: Exec = { stream: "", base: 0, tailMax: Math.max(0, req.tail), tail: "", waiters: new Set() };
     this.execs.set(id, exec);
+    void this.launch(id, exec, req);
+    return "started";
+  }
+
+  /** The checks of `req`'s folder, in the domain (ADR-0084: the folder is the Sandbox's, not this
+   * process's), then the spawn. A kill that comes during the checks keeps it from running. */
+  private async launch(id: string, exec: Exec, req: ExecRequest): Promise<void> {
     // A folder that is not there is a word an Agent or a Chart can say: the form a command that could
     // not start has, with the reason in the tail (ADR-0067). `root`: its `worktree` must be one.
-    const missing =
-      req.cwd === undefined || existsSync(req.cwd)
-        ? req.root && !existsSync(`${req.cwd}/.git`)
-          ? `${req.cwd} is a folder, and no Worktree root`
-          : undefined
-        : `no folder ${req.cwd}: cut the Worktree first`;
+    let missing: string | undefined;
+    try {
+      if (req.cwd !== undefined) {
+        if (!(await thereIn(this.children.spawner, req.cwd))) missing = `no folder ${req.cwd}: cut the Worktree first`;
+        else if (req.root && !(await thereIn(this.children.spawner, `${req.cwd}/.git`)))
+          missing = `${req.cwd} is a folder, and no Worktree root`;
+      }
+    } catch (e) {
+      // The spawner ended before it answered: nothing ran, as for a start that failed.
+      missing = `could not check ${req.cwd}: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    if (exec.output !== undefined) return;
+    if (exec.ended === "killed") {
+      this.append(exec, "jr2: killed before it started; nothing ran\n");
+      this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
+      return;
+    }
     if (missing !== undefined) {
       this.append(exec, `jr2: ${missing}; nothing ran\n`);
       this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
-      return "started";
+      return;
     }
     const out = new StringDecoder("utf8");
     const err = new StringDecoder("utf8");
-    // No `cwd`: the spawner's own folder, which is the Harness's, as a child of the Harness had.
+    // No `cwd`: the root of the Sandbox, a folder that is always there. The Harness's own folder is
+    // not the Sandbox's (ADR-0084).
+    // The Agent's processes are the kernel's first choice at the memory limit, never the Harness
+    // (ADR-0061) — the same mark the `bash` wrapper gives each command. The spawner writes it after
+    // the start: a child that forks before that leaves its early children at the default.
     const child = this.children.spawner.spawn(
-      { argv: req.argv, env: { ...this.children.env }, cwd: req.cwd ?? "" },
+      { argv: req.argv, env: { ...this.children.env }, cwd: req.cwd ?? "/", oomScoreAdj: 1000 },
       {
         onStdout: (bytes) => this.append(exec, out.write(bytes)),
         onStderr: (bytes) => this.append(exec, err.write(bytes)),
       },
     );
     exec.child = child;
-    // The Agent's processes are the kernel's first choice at the memory limit, never the Harness
-    // (ADR-0061) — the same mark the `bash` wrapper gives each command. Best effort: a child that
-    // forks before this write leaves its early children at the default.
-    void child.started.then(
-      (pid) => {
-        try {
-          writeFileSync(`/proc/${pid}/oom_score_adj`, "1000");
-        } catch {
-          // Not Linux, or no /proc, or it has ended: nothing to mark.
-        }
-      },
-      () => {},
-    );
     exec.timer = setTimeout(() => {
       exec.ended ??= "timeout";
       child.signal("SIGKILL");
@@ -145,7 +153,6 @@ export class Execs {
         else this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
       },
     );
-    return "started";
   }
 
   /**
@@ -194,9 +201,10 @@ export class Execs {
       this.settle(id, killed, { outcome: "killed", signal: "SIGKILL", tail: "" });
       return true;
     }
-    if (exec.output !== undefined || exec.child === undefined) return false;
+    if (exec.output !== undefined) return false;
     exec.ended ??= "killed";
-    exec.child.signal("SIGKILL");
+    // Still in its checks (`launch`): it settles `killed`, and nothing runs.
+    exec.child?.signal("SIGKILL");
     return true;
   }
 

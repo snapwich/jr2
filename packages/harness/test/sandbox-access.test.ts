@@ -1,0 +1,66 @@
+// The debt of the move of the Harness out of the Sandbox, kept in sight (ADR-0084): a module of the
+// Harness that imports `node:fs`, `node:fs/promises` or `node:child_process` touches a filesystem or
+// starts a process ITSELF, in the Harness's container. That is right for the Harness's own files,
+// and wrong for each file and process of the Sandbox, which the Harness reaches through the guest
+// agent's spawner alone (`spawner.ts`). Each module that imports one of them is named below, with one
+// line: the Harness's own files, or what waits for step 2b. A new import fails this test until it
+// is named here, with its reason.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+
+const ALLOWED: Readonly<Record<string, string>> = {
+  // The Harness's own files.
+  "keep.ts": "the Harness's own files: the conversations' entries, under JR2_CONVERSATIONS_DIR",
+  "record.ts": "the Harness's own files: the conversations and their records, under JR2_CONVERSATIONS_DIR",
+  "transcript.ts": "the Harness's own files: the conversations' transcripts, under JR2_CONVERSATIONS_DIR",
+  "pod-kills.ts": "the Harness's own files: memory-kills.jsonl beside the conversations",
+  "module-paths-guard.ts": "the Harness's own files: /dev/termination-log of its own container",
+  "main.ts": "the Harness's own files: /dev/termination-log of its own container",
+  "output-folder.ts":
+    "the Harness's own files: its output folder, where pi writes a long output before it is copied into the Sandbox",
+  "startup.ts":
+    "the Harness's own files: its own process's gitconfig check, and the git of the Instance Harness, which has no Sandbox",
+  // The confined-child path, which goes with the old design.
+  "spawner.ts": "waits for step 2b: the confined child (`effector confine … -- effector spawner`), a local process",
+  "children.ts":
+    "waits for step 2b: the confined child's rules and probe (`harnessRules`, `probeLandlock`, `ownReal`); the rest is the Harness's own files (Stand-ins, output folder, the Instance Harness's Frame check)",
+  // What must move into the guest agent, or to the Harness's side.
+  "memory-guard.ts":
+    "waits for step 2b: the guard reads the Sandbox's cgroup and kills its pids, and empties its /dev/shm: into the guest agent",
+  "project-context.ts":
+    "waits for step 2b: the user-context mount checks (stat, mountinfo, lstat): into the guest agent, with the loader",
+  "project-context-main.ts": "waits for step 2b: a Node child in the Sandbox that walks AGENTS.md and skills",
+  "cut.ts": "waits for step 2b: the cut, a Node program that runs in the Sandbox (git, flock, fs)",
+  "handoff-bundle-main.ts": "waits for step 2b: a Node child in the Sandbox that makes a Handoff bundle",
+  "handoff-land-main.ts": "waits for step 2b: a Node child in the Sandbox that lands a Handoff's files",
+  "handoff-take.ts": "waits for step 2b: part of the cut, in the Sandbox",
+  "workspace-shell.ts":
+    "waits for step 2b: a person's shell socket in the Harness folder, which the CLI reaches by `kubectl exec` into the Sandbox pod",
+  "briefing.ts":
+    "waits for step 2b: the Sandbox's Size from its cgroup's memory.max: move the data to the Harness's side",
+};
+
+/** A module specifier of one of the three, in an import, an export, a require or a dynamic import. */
+const SPECIFIER = /["'](?:node:)?(?:fs|fs\/promises|child_process)["']/;
+
+test("each module that reaches a filesystem or starts a process itself is named, with its reason (ADR-0084)", () => {
+  const modules = readdirSync(SRC).filter((n) => n.endsWith(".ts"));
+  const touching = modules.filter((n) => SPECIFIER.test(readFileSync(join(SRC, n), "utf8")));
+  const unnamed = touching.filter((n) => !(n in ALLOWED));
+  assert.deepEqual(
+    unnamed,
+    [],
+    "these modules import node:fs, node:fs/promises or node:child_process: reach the Sandbox through the spawner, or name the module here with its reason",
+  );
+  const stale = Object.keys(ALLOWED).filter((n) => !touching.includes(n));
+  assert.deepEqual(stale, [], "these modules no longer import any of the three: take them off the list");
+  for (const [name, why] of Object.entries(ALLOWED)) {
+    assert.match(why, /^(the Harness's own files: |waits for step 2b: )/, name);
+  }
+});

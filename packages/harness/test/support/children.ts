@@ -7,7 +7,15 @@
 // With `JR2_TEST_GUEST=1`, the spawner of each `testChildren` is the guest agent instead (ADR-0084):
 // `jr2-guest`, built from this checkout, started here as a local process that dials a guest
 // listener on 127.0.0.1 over TLS. There is no Landlock domain then: a test that asserts a denied
-// path skips in that mode (`GUEST_MODE`), and says why.
+// path skips in that mode (`GUEST_MODE`), and says why. In that mode the guest agent shares this
+// process's files, so a place where the Harness touches a Sandbox path itself still works.
+//
+// The apart rig (`apartChildren`) does not share them (ADR-0084): it starts `jr2-guest` under
+// `unshare` in user, mount and pid namespaces of its own, with a tmpfs mounted over a folder (the
+// apart root). The files under it exist in the guest agent's view alone; on this process's side the
+// same path is an empty folder, and the guest agent's pids are not this process's. The Agents' HOME,
+// TMPDIR and work folder are under the apart root. A host that refuses `unshare` fails each apart
+// test, with the reason.
 
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -15,7 +23,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { childPolicy, type ChildPolicy } from "../../src/children.ts";
+import { childPolicy, guestChildPolicy, type ChildPolicy } from "../../src/children.ts";
 import { GuestListener, GuestTransport } from "../../src/guest-listener.ts";
 import { makeKeyCert } from "../../src/key-cert.ts";
 
@@ -70,6 +78,15 @@ process.on("exit", () => {
  * and when this test process exits.
  */
 export function testGuestTransport(): GuestTransport {
+  return startGuest((bin) => ({ file: bin, args: [] }), {}).transport;
+}
+
+/** A guest agent started by `command`, with `env` and its config, and its transport. `exited`
+ * settles with what the started program said when it ends. */
+function startGuest(
+  command: (bin: string) => { file: string; args: string[] },
+  env: Record<string, string>,
+): { transport: GuestTransport; exited: Promise<string> } {
   const keyCert = makeKeyCert();
   const value = randomBytes(24).toString("base64url");
   const listener = new GuestListener({ keyPem: keyCert.keyPem, certPem: keyCert.certPem, value });
@@ -77,6 +94,8 @@ export function testGuestTransport(): GuestTransport {
   const bin = testGuestBinary();
   let guest: ReturnType<typeof spawn> | undefined;
   let closed = false;
+  let resolveExited!: (said: string) => void;
+  const exited = new Promise<string>((resolve) => (resolveExited = resolve));
   const kill = () => {
     if (guest === undefined) return;
     guests.delete(guest);
@@ -84,10 +103,24 @@ export function testGuestTransport(): GuestTransport {
   };
   void listener.listening.then(({ port }) => {
     if (closed) return;
-    guest = spawn(bin, [], {
-      env: { JR2_GUEST_HARNESS: `127.0.0.1:${port}`, JR2_GUEST_HARNESS_KEY: keyCert.publicKey, JR2_GUEST_VALUE: value },
-      stdio: ["ignore", "ignore", process.env.JR2_TEST_GUEST_LOG === "1" ? "inherit" : "ignore"],
+    const { file, args } = command(bin);
+    guest = spawn(file, args, {
+      env: {
+        ...env,
+        JR2_GUEST_HARNESS: `127.0.0.1:${port}`,
+        JR2_GUEST_HARNESS_KEY: keyCert.publicKey,
+        JR2_GUEST_VALUE: value,
+      },
+      stdio: ["ignore", "ignore", "pipe"],
     });
+    let said = "";
+    guest.stderr?.setEncoding("utf8").on("data", (text: string) => {
+      said = (said + text).slice(-4096);
+      if (process.env.JR2_TEST_GUEST_LOG === "1") process.stderr.write(text);
+    });
+    (guest.stderr as { unref?: () => void } | null)?.unref?.();
+    guest.on("error", (err) => resolveExited(err.message));
+    guest.on("exit", (code, signal) => resolveExited(`${said.trim()} (exit ${signal ?? code})`));
     guest.unref();
     guests.add(guest);
   });
@@ -97,7 +130,82 @@ export function testGuestTransport(): GuestTransport {
     close();
     kill();
   };
-  return transport;
+  return { transport, exited };
+}
+
+/** A domain whose files the Harness does not share (ADR-0084): see the comment at the top. */
+export type Apart = {
+  /** The apart root: a tmpfs in the guest agent's view, an empty folder in this process's. */
+  root: string;
+  home: string;
+  tmp: string;
+  work: string;
+  children: ChildPolicy;
+  close(): void;
+};
+
+/**
+ * Start a guest agent apart (ADR-0084): under `unshare -Urmpf --mount-proc --kill-child`, a tmpfs
+ * mounted over a new empty folder, the folders `home`, `tmp` and `work` made in it, then `jr2-guest`
+ * as the first process of its pid namespace. The domain's env comes from the guest agent's start env
+ * (`guestChildPolicy`): `PATH`, `HOME` and `TMPDIR` under the apart root, and `env`. A host that
+ * refuses the namespaces throws, with what `unshare` said.
+ */
+export async function apartChildren(
+  opts: {
+    env?: Record<string, string>;
+    standIns?: ReadonlyMap<string, string>;
+    granted?: readonly string[];
+    control?: string;
+  } = {},
+): Promise<Apart> {
+  const root = mkdtempSync(join(tmpdir(), "jr2-apart-"));
+  const home = join(root, "home");
+  const tmp = join(root, "tmp");
+  const work = join(root, "work");
+  const script = 'mount -t tmpfs -o mode=0755 jr2-apart "$1" && mkdir -p "$1/home" "$1/tmp" "$1/work" && exec "$2"';
+  const { transport, exited } = startGuest(
+    (bin) => ({
+      file: "unshare",
+      args: ["-Urmpf", "--mount-proc", "--kill-child", "sh", "-c", script, "sh", root, bin],
+    }),
+    { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: tmp, ...opts.env },
+  );
+  const refused = exited.then((said) => {
+    throw new Error(
+      `the apart tests need unprivileged user, mount and pid namespaces (\`unshare -Urmpf\`), and this host ` +
+        `refused them, or the guest agent ended: ${said || "no word"}`,
+    );
+  });
+  let children: ChildPolicy;
+  try {
+    children = await Promise.race([
+      guestChildPolicy({
+        transport,
+        standIns: opts.standIns ?? new Map(),
+        control: opts.control,
+        granted: opts.granted ?? [],
+        log: () => {},
+      }),
+      refused,
+    ]);
+  } catch (err) {
+    transport.close();
+    throw err;
+  }
+  refused.catch(() => {});
+  return {
+    root,
+    home,
+    tmp,
+    work,
+    children,
+    close: () => {
+      // The spawner's close closes the transport, which kills `unshare`, and `--kill-child` the guest.
+      children.spawner.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
 }
 
 let deniedRoot: string | undefined;

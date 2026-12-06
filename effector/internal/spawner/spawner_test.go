@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -823,5 +824,86 @@ wait:
 	h.send(spawnFrame("after", "echo", "ok"))
 	if r := h.collect("after"); r.stdout != "ok\n" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A spawn with oomScoreAdj is marked by the spawner itself, before its `started` frame, and its
+// children inherit the mark (ADR-0061). A value out of the kernel's range is refused.
+func TestOomScoreAdjMarksTheChild(t *testing.T) {
+	if _, err := os.Stat("/proc/self/oom_score_adj"); err != nil {
+		t.Skip("no /proc/self/oom_score_adj on this host")
+	}
+	h := start(t, nil)
+	frame := spawnFrame("1", "sh", "-c", "sleep 0.2; cat /proc/self/oom_score_adj; sh -c 'cat /proc/$$/oom_score_adj'")
+	frame["oomScoreAdj"] = 1000
+	h.send(frame)
+	if r := h.collect("1"); r.stdout != "1000\n1000\n" {
+		t.Fatalf("stdout %q stderr %q", r.stdout, r.stderr)
+	}
+	h.send(spawnFrame("2", "sh", "-c", "cat /proc/self/oom_score_adj"))
+	if r := h.collect("2"); r.stdout == "1000\n" {
+		t.Fatalf("a spawn with no oomScoreAdj was marked: %q", r.stdout)
+	}
+	bad := spawnFrame("3", "true")
+	bad["oomScoreAdj"] = 1001
+	h.send(bad)
+	if f := h.next("3"); f["op"] != "error" || f["code"] != "EINVAL" {
+		t.Fatalf("got %v", f)
+	}
+}
+
+// `env` answers the serving process's start env as data, less the guest agent's own config.
+func TestEnvAnswersTheStartEnvWithoutTheGuestConfig(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan int, 1)
+	go func() {
+		done <- ServeWith(inR, outW, io.Discard, Options{Env: []string{
+			"PATH=/usr/bin", "A=b=c", "EMPTY=", "JR2_GUEST_VALUE=secret-ish", "JR2_GUEST_HARNESS=h:1", "NOEQUALS", "=x",
+		}})
+		_ = outW.Close()
+	}()
+	go func() { _, _ = inW.Write([]byte(`{"op":"env","id":"e"}` + "\n")) }()
+	line, err := bufio.NewReader(outR).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		ID  string            `json:"id"`
+		Op  string            `json:"op"`
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(line, &f); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"PATH": "/usr/bin", "A": "b=c", "EMPTY": ""}
+	if f.ID != "e" || f.Op != "ok" || fmt.Sprint(f.Env) != fmt.Sprint(want) {
+		t.Fatalf("got %s", line)
+	}
+	_ = inW.Close()
+	if code := <-done; code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+}
+
+// A program is found on the child's PATH, and never by an empty or relative entry: the current
+// folder is the Agent's. (The Harness asks the spawner to find a shell, ADR-0084.)
+func TestAProgramIsFoundOnPathNeverByARelativeEntry(t *testing.T) {
+	h := start(t, nil)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\necho found\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]any{"op": "spawn", "id": "1", "argv": []string{"tool"},
+		"env": map[string]string{"PATH": ".:" + dir}, "cwd": "/"}
+	h.send(found)
+	if r := h.collect("1"); r.stdout != "found\n" {
+		t.Fatalf("stdout %q stderr %q", r.stdout, r.stderr)
+	}
+	relative := map[string]any{"op": "spawn", "id": "2", "argv": []string{"tool"},
+		"env": map[string]string{"PATH": ":."}, "cwd": dir}
+	h.send(relative)
+	if f := h.next("2"); f["op"] != "error" || f["code"] != "ENOENT" {
+		t.Fatalf("got %v", f)
 	}
 }

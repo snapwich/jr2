@@ -17,6 +17,7 @@
 //
 //	{"op":"spawn","id":ID,"argv":[...],"env":{NAME:VALUE},"cwd":PATH,"stdin":BOOL}
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
+//	{"op":"spawn",...,"oomScoreAdj":N}             -1000 to 1000: the child's oom_score_adj (below)
 //	{"op":"stdin","id":ID,"data":B64}
 //	{"op":"stdin-end","id":ID}
 //	{"op":"signal","id":ID,"signal":"SIGTERM"}     to the process group of spawn ID
@@ -27,6 +28,7 @@
 //	{"op":"stat","id":ID,"path":ABS}               follows links
 //	{"op":"readdir","id":ID,"path":ABS}            the names in a folder
 //	{"op":"unlink","id":ID,"path":ABS}             removes one name; never a folder, never what a link names
+//	{"op":"env","id":ID}                           the serving process's own start env (below)
 //
 // To the Harness:
 //
@@ -37,6 +39,7 @@
 //	{"id":ID,"op":"ok","data":B64}                                 read
 //	{"id":ID,"op":"ok","names":[NAME,...]}                         readdir, sorted
 //	{"id":ID,"op":"ok","kind":"file"|"directory"|"other","size":N,"mtimeMs":N,"realpath":ABS}  stat
+//	{"id":ID,"op":"ok","env":{NAME:VALUE}}                         env
 //	{"id":ID,"op":"error","code":"ENOENT","message":TEXT}
 //
 // An ID is a non-empty string. A spawn's ID names that spawn until its exit frame; a file op's ID
@@ -51,6 +54,17 @@
 // Its output comes as `out` frames on `stdout`, and `stdin` frames go to the terminal; `stdin-end`
 // closes nothing that the process reads. The terminal ends with the spawn: when the spawner sends
 // `exit`, it closes the terminal, and the kernel hangs up the session.
+//
+// `oomScoreAdj` is written to the child's `/proc/<pid>/oom_score_adj` by the serving process, after
+// the start and before the `started` frame (ADR-0061): 1000 makes the child the kernel's first choice
+// at the memory limit. It is best effort: a process that the child starts before the write keeps the
+// value that it had. The Harness never writes a `/proc/<pid>` path for a pid that a frame gave it:
+// on the guest agent's connection that pid is of the Sandbox (ADR-0084).
+//
+// `env` answers the env that the serving process started with, as data, less each name that starts
+// with `JR2_GUEST_` (the guest agent's own config). On the guest agent's connection it is the Sandbox
+// container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env;
+// the confined spawner starts with an empty env, and answers `{}`.
 //
 // `pause` stops the reads of a spawn's output until `resume`. Its pipes or its terminal fill, and then
 // its writes block, as a process's writes to a slow terminal do. The Harness pauses a person's shell
@@ -81,6 +95,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -109,7 +124,11 @@ const (
 	opStat    = "stat"
 	opReaddir = "readdir"
 	opUnlink  = "unlink"
+	opEnv     = "env"
 )
+
+// guestEnvPrefix starts each name of the guest agent's own config, which `env` never answers.
+const guestEnvPrefix = "JR2_GUEST_"
 
 // inFrame is every field a frame from the Harness can carry.
 type inFrame struct {
@@ -125,6 +144,8 @@ type inFrame struct {
 	Tty    *ttySize          `json:"tty"`
 	Rows   int               `json:"rows"`
 	Cols   int               `json:"cols"`
+	// OomScoreAdj is a spawn's oom_score_adj, or nil: the child keeps the value that it inherits.
+	OomScoreAdj *int `json:"oomScoreAdj"`
 }
 
 // ttySize is the size of a spawn's pseudo-terminal, in characters.
@@ -197,6 +218,9 @@ type Options struct {
 	Start func(cmd *exec.Cmd) error
 	// Wait takes the exit status of a child that Start started. Nil: p.Wait.
 	Wait func(p *os.Process) (*os.ProcessState, error)
+	// Env is the env that `env` answers, as os.Environ gives it. Nil: os.Environ() when the channel
+	// starts.
+	Env []string
 }
 
 // spawner is the state of one channel.
@@ -232,6 +256,9 @@ func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
 
 // ServeWith is Serve with the seams of opts.
 func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int {
+	if opts.Env == nil {
+		opts.Env = os.Environ()
+	}
 	s := &spawner{opts: opts, out: bufio.NewWriter(out), procs: map[string]*proc{}}
 	r := bufio.NewReaderSize(in, 64<<10)
 	for {
@@ -373,6 +400,8 @@ func (s *spawner) handle(f *inFrame) {
 			// ESRCH: the group has ended. Nothing to do, as a kill of an ended process.
 			_ = syscall.Kill(-p.pgid, sig)
 		}
+	case opEnv:
+		s.send(map[string]any{"id": id, "op": "ok", "env": startEnv(s.opts.Env)})
 	case opRead, opWrite, opStat, opReaddir, opUnlink:
 		if !filepath.IsAbs(f.Path) {
 			s.fail(id, "EINVAL", fmt.Sprintf("%s: the path %q is not absolute", f.Op, f.Path))
@@ -390,6 +419,20 @@ func (s *spawner) handle(f *inFrame) {
 	default:
 		s.fail(id, "EINVAL", fmt.Sprintf("%q is no op", f.Op))
 	}
+}
+
+// startEnv is env as a map, less each name of the guest agent's own config. An entry with no `=`,
+// or an empty name, is not an env entry, and is left out.
+func startEnv(env []string) map[string]string {
+	out := make(map[string]string, len(env))
+	for _, e := range env {
+		name, value, ok := strings.Cut(e, "=")
+		if !ok || name == "" || strings.HasPrefix(name, guestEnvPrefix) {
+			continue
+		}
+		out[name] = value
+	}
+	return out
 }
 
 func decode(data *string) ([]byte, bool) {
@@ -418,6 +461,10 @@ func (s *spawner) spawn(id string, f *inFrame) {
 	}
 	if f.Tty != nil && (f.Tty.Rows <= 0 || f.Tty.Cols <= 0 || f.Tty.Rows > 0xffff || f.Tty.Cols > 0xffff) {
 		s.fail(id, "EINVAL", fmt.Sprintf("spawn: %dx%d is no terminal size", f.Tty.Rows, f.Tty.Cols))
+		return
+	}
+	if f.OomScoreAdj != nil && (*f.OomScoreAdj < -1000 || *f.OomScoreAdj > 1000) {
+		s.fail(id, "EINVAL", fmt.Sprintf("spawn: oomScoreAdj %d is not from -1000 to 1000", *f.OomScoreAdj))
 		return
 	}
 	s.mu.Lock()
@@ -483,6 +530,7 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 	// every process that holds it has ended or closed it.
 	closeAll(outW, errW)
 	pid := cmd.Process.Pid
+	markOom(pid, f.OomScoreAdj)
 	s.mu.Lock()
 	p.pgid = pid
 	if inW != nil {
@@ -525,6 +573,7 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	// Only the child holds the terminal's slave side now: the master reads EIO when it closes it.
 	_ = slave.Close()
 	pid := cmd.Process.Pid
+	markOom(pid, f.OomScoreAdj)
 	s.mu.Lock()
 	p.pgid = pid
 	p.tty = mfd
@@ -533,6 +582,15 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	s.send(map[string]any{"id": id, "op": "started", "pid": pid})
 	go s.relay(id, p, cmd, master, nil)
 	return nil
+}
+
+// markOom writes a child's oom_score_adj, when the spawn names one (ADR-0061). Best effort: a
+// child that has ended, or a kernel with no /proc, leaves nothing to mark.
+func markOom(pid int, adj *int) {
+	if adj == nil {
+		return
+	}
+	_ = os.WriteFile("/proc/"+strconv.Itoa(pid)+"/oom_score_adj", []byte(strconv.Itoa(*adj)), 0)
 }
 
 // startCmd starts cmd by the Start seam.

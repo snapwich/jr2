@@ -40,12 +40,12 @@
 // in the memory of the Harness, which also serves the Agents' Turns.
 
 import { createHash, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { constants } from "node:os";
 import { dirname } from "node:path";
-import { lookPath, type ChildPolicy } from "./children.ts";
-import { SpawnError, type Spawned } from "./spawner.ts";
+import type { ChildPolicy } from "./children.ts";
+import { SpawnError, thereIn, type Spawned } from "./spawner.ts";
 
 /** Where the attach puts the Workspace's checkouts (ADR-0063): the shell's folder when it exists. */
 export const WORK_ROOT = "/work";
@@ -131,6 +131,8 @@ export async function serveShells(opts: ShellServerOptions): Promise<{ server: S
     let started = false;
     let hangUp: (() => void) | undefined;
     let ended = false;
+    /** The frames that come while the shell starts: they go to it once it has. */
+    let waiting: Record<string, unknown>[] | undefined;
     sock.on("close", () => {
       if (!ended) hangUp?.();
     });
@@ -147,10 +149,26 @@ export async function serveShells(opts: ShellServerOptions): Promise<{ server: S
           sock.end();
           return;
         }
-        const proc = start(opts, f, sock, () => (ended = true));
-        if (proc) hangUp = () => proc.signal("SIGHUP");
+        waiting = [];
+        void start(opts, f, sock, () => (ended = true)).then((proc) => {
+          const held = waiting ?? [];
+          waiting = undefined;
+          if (!proc) return;
+          hangUp = () => proc.signal("SIGHUP");
+          if (sock.destroyed) proc.signal("SIGHUP");
+          for (const frame of held) toShell(frame);
+        });
         return;
       }
+      if (waiting !== undefined) {
+        // Bounded as the socket's reads are: a client that sends more before its shell starts is cut.
+        if (waiting.length >= 1024) sock.destroy();
+        else waiting.push(f);
+        return;
+      }
+      toShell(f);
+    });
+    const toShell = (f: Record<string, unknown>) => {
       if (hangUp === undefined) return;
       // The frames after the start go to the shell. One that is wrong is dropped.
       const proc = current.get(sock);
@@ -161,16 +179,17 @@ export async function serveShells(opts: ShellServerOptions): Promise<{ server: S
       else if (f.op === "signal" && typeof f.signal === "string" && SIGNALS.includes(f.signal)) {
         proc.signal(f.signal as NodeJS.Signals);
       }
-    });
+    };
   });
 
-  /** Start the shell for one client; undefined when it is refused. */
-  function start(
+  /** Start the shell for one client; undefined when it is refused. Each look at a path is the
+   * spawner's, in the Sandbox's files (ADR-0084). */
+  async function start(
     o: ShellServerOptions,
     f: Record<string, unknown>,
     sock: Socket,
     markEnded: () => void,
-  ): Spawned | undefined {
+  ): Promise<Spawned | undefined> {
     const fail = (message: string) => {
       markEnded();
       send(sock, { op: "error", message });
@@ -179,12 +198,7 @@ export async function serveShells(opts: ShellServerOptions): Promise<{ server: S
     };
     const children = o.children();
     const env = children.env;
-    let argv = Array.isArray(f.argv) && f.argv.every((a) => typeof a === "string") ? [...(f.argv as string[])] : [];
-    if (argv.length === 0) {
-      const shell = ["bash", "sh"].find((s) => lookPath(s, env.PATH) !== undefined);
-      if (shell === undefined) return fail("the Sandbox Image has no bash and no sh on its PATH");
-      argv = [shell];
-    }
+    const asked = Array.isArray(f.argv) && f.argv.every((a) => typeof a === "string") ? [...(f.argv as string[])] : [];
     let tty: { rows: number; cols: number } | undefined;
     if (f.tty !== undefined && f.tty !== null) {
       const t = f.tty as { rows?: unknown; cols?: unknown };
@@ -193,28 +207,55 @@ export async function serveShells(opts: ShellServerOptions): Promise<{ server: S
       tty = { rows: t.rows, cols: t.cols };
     }
     const work = o.work ?? WORK_ROOT;
-    const cwd = existsSync(work) ? work : (env.HOME ?? "/");
+    let cwd: string;
+    try {
+      cwd = (await thereIn(children.spawner, work)) ? work : (env.HOME ?? "/");
+    } catch (err) {
+      return fail(`the shell did not start: ${err instanceof Error ? err.message : String(err)}`);
+    }
     let paused = false;
+    let proc: Spawned | undefined;
     const out = (stream: "stdout" | "stderr", b: Buffer) => {
       if (send(sock, { op: "out", stream, data: b.toString("base64") }) || paused) return;
       paused = true;
-      proc.pause();
+      proc?.pause();
       sock.once("drain", () => {
         paused = false;
-        proc.resume();
+        proc?.resume();
       });
     };
-    const proc = children.spawner.spawn(
-      { argv, env, cwd, stdin: true, ...(tty ? { tty } : {}) },
-      { onStdout: (b) => out("stdout", b), onStderr: (b) => out("stderr", b) },
-    );
+    const shellFor = (argv: string[]) =>
+      children.spawner.spawn(
+        { argv, env, cwd, stdin: true, ...(tty ? { tty } : {}) },
+        { onStdout: (b) => out("stdout", b), onStderr: (b) => out("stderr", b) },
+      );
+    // No argv: `bash`, else `sh`, each found by the spawner on the domain's PATH. A `bash` that it
+    // does not find never started, so `sh` starts in its place.
+    let argv = asked.length > 0 ? asked : ["bash"];
+    proc = shellFor(argv);
+    if (asked.length === 0) {
+      const noBash = await proc.started.then(
+        () => false,
+        (err: unknown) => err instanceof SpawnError && err.code === "ENOENT",
+      );
+      if (noBash) {
+        argv = ["sh"];
+        proc = shellFor(argv);
+        const noSh = await proc.started.then(
+          () => false,
+          (err: unknown) => err instanceof SpawnError && err.code === "ENOENT",
+        );
+        if (noSh) return fail("the Sandbox Image has no bash and no sh on its PATH");
+      }
+    }
+    const shell = proc;
     // A socket that closes while the spawn is paused never drains: resume it, so that the shell
     // reads its hang-up and its output is read to the end (and dropped).
     sock.once("close", () => {
-      if (paused) proc.resume();
+      if (paused) shell.resume();
     });
-    current.set(sock, proc);
-    proc.exited.then(
+    current.set(sock, shell);
+    shell.exited.then(
       (exit) => {
         markEnded();
         send(sock, { op: "exit", code: exit.code, signal: exit.signal });
@@ -230,7 +271,7 @@ export async function serveShells(opts: ShellServerOptions): Promise<{ server: S
         sock.end();
       },
     );
-    return proc;
+    return shell;
   }
 
   await new Promise<void>((resolve, reject) => {

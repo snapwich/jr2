@@ -117,8 +117,9 @@ export type HarnessAppDeps = {
    * what wire tests want. The structural half of the check (`definitionFault`) needs no registry
    * and always runs. */
   checkAdmission?: (resolved: ResolvedDefinition) => string | undefined;
-  /** Does this folder exist? The pod's filesystem, in `main.ts`. Absent in a test with no `/work`. */
-  frameExists?: (path: string) => boolean;
+  /** Does this folder exist? The Sandbox's filesystem, asked through the domain's spawner in
+   * `main.ts` (ADR-0084). Absent in a test with no `/work`. */
+  frameExists?: (path: string) => boolean | Promise<boolean>;
   /** How long one `POST /attach` waits for the attach before it answers 202 "still attaching".
    * Default {@link ATTACH_POLL_MS}; short in tests. */
   attachPollMs?: number;
@@ -408,7 +409,11 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     // A Chart's word can name a folder no cut made: the Orchestrator turns this answer into
     // `agent.fault`, which the Machine routes (ADR-0067), and no Turn starts in the wrong place. Only
     // Working tools use a `cwd`, so a `workspace: "none"` Agent has no wrong place to start in.
-    if (resolved.workspace !== "none" && typeof sent?.cwd === "string" && deps.frameExists?.(sent.cwd) === false) {
+    if (
+      resolved.workspace !== "none" &&
+      typeof sent?.cwd === "string" &&
+      (await deps.frameExists?.(sent.cwd)) === false
+    ) {
       return c.json(
         {
           error: `agent "${agentName}": the Turn's \`cwd\` ${sent.cwd} does not exist: cut the Worktree first (ADR-0057)`,

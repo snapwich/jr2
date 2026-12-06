@@ -13,12 +13,13 @@
 // First, before any other module of the Harness runs: node must look for modules in jr2's folders
 // alone (ADR-0076, `module-paths.ts`).
 import "./module-paths-guard.ts";
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { harnessServer } from "./app.ts";
 import { attacher } from "./attach.ts";
 import {
   childPolicy,
+  frameExistsIn,
   CONFINER,
   runIn,
   CONTROL_STANDIN_FILE,
@@ -62,6 +63,7 @@ import { OutputFolder } from "./output-folder.ts";
 import { controlReachOf, type ControlReach } from "./control-fetch.ts";
 import { keepSendOver } from "./keep.ts";
 import { serveShells } from "./workspace-shell.ts";
+import { thereIn } from "./spawner.ts";
 
 // The env the container STARTED with, before this process changes its own (ADR-0076): the domain's
 // env is made from it, so nothing that this process adds later — a held secret's Stand-in, a model
@@ -233,7 +235,14 @@ if (children) {
   };
   const systemFile = await imageSystemGitConfigBy(domainGit);
   const env: Record<string, string | undefined> = { ...domain.env };
-  defaultGitIdentity(env, RUNTIME_GITCONFIG, () => systemFile);
+  // jr2's file is looked for in the Sandbox's files, where the domain's git reads it (ADR-0084).
+  const configThere = await thereIn(domain.spawner, RUNTIME_GITCONFIG).catch(() => false);
+  defaultGitIdentity(
+    env,
+    RUNTIME_GITCONFIG,
+    () => systemFile,
+    () => configThere,
+  );
   const gitConfigSystem = env.GIT_CONFIG_SYSTEM;
   if (gitConfigSystem !== undefined && domain.env.GIT_CONFIG_SYSTEM === undefined) {
     children = { ...domain, env: { ...domain.env, GIT_CONFIG_SYSTEM: gitConfigSystem } };
@@ -333,7 +342,9 @@ const harnessWire = harnessServer({
     : {}),
   checkAdmission: (resolved) =>
     admissionFault(models, resolved) ?? mcpAdmissionFault(resolved, harness, children !== undefined),
-  frameExists: (path) => existsSync(path),
+  // In the Sandbox's files, by the domain's spawner (ADR-0084). The Instance Harness has no domain:
+  // it looks in its own files, as before, and admits no Agent that has Working tools.
+  frameExists: frameExistsIn(children),
   // Set on the Instance Harness StatefulSet alone (deploy.ts, ADR-0031): this placement admits
   // Menu-only Agents and refuses every other definition — the gate that keeps "no code
   // execution in this pod" a property, not a comment.

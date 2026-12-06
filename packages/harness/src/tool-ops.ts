@@ -6,9 +6,10 @@
 // text that the model reads is the text that pi's own `fs` calls would give.
 //
 // pi's tools also look at a path in this process: `read` tries the variants of a name with
-// `access`, and `write` and `edit` key their queue by `realpath`. Each of these tells only whether
-// a name is there and where a link points, which a `stat` in the domain tells too. No content is
-// read in this process.
+// `access`, and `write` and `edit` key their queue by `realpath`. No content is read in this
+// process, and no choice is left to it: `working-tools.ts` chooses the variant and keys the queue in
+// the domain, and pins the variant here (`ReadPin`), because the Sandbox's files are not this
+// process's (ADR-0084).
 
 import { constants as osConstants } from "node:os";
 import { getSystemErrorMessage } from "node:util";
@@ -78,22 +79,29 @@ export class ImageOmitted extends Error {
   }
 }
 
+/** The name that one `read` call reads: each variant of the name that pi may choose in this process
+ * is `path`, the one that the domain has (ADR-0084). */
+export type ReadPin = { variants: ReadonlySet<string>; path: string };
+
 /**
  * `read`'s operations. The image sniff reads the file once, in the domain, and the read that comes
  * next for the same path takes those bytes: one read of the file for each call. A PNG, a JPEG, a
  * GIF or a WebP goes to the model as its bytes, with no decode in this process (`read` is made with
  * `autoResizeImages: false`). A BMP is omitted (`ImageOmitted`).
  */
-export function readOps(files: FileOps): ReadOperations {
+export function readOps(files: FileOps, pin?: ReadPin): ReadOperations {
   let sniffed: { path: string; data: Buffer } | undefined;
+  const at = (path: string) => (pin !== undefined && pin.variants.has(path) ? pin.path : path);
   return {
-    readFile: async (path) => {
+    readFile: async (asked) => {
+      const path = at(asked);
       const kept = sniffed?.path === path ? sniffed.data : undefined;
       sniffed = undefined;
       return kept ?? readContent(files, path);
     },
-    access: (path) => access(files, path),
-    detectImageMimeType: async (path) => {
+    access: (path) => access(files, at(path)),
+    detectImageMimeType: async (asked) => {
+      const path = at(asked);
       const data = await readContent(files, path);
       const mimeType = detectSupportedImageMimeType(data.subarray(0, IMAGE_SNIFF_BYTES));
       if (mimeType === "image/bmp") throw new ImageOmitted(mimeType);
@@ -125,7 +133,9 @@ export function editOps(files: FileOps): EditOperations {
  * process's own, so it is never used: the shell has the domain's env (ADR-0076). pi writes a long
  * command's whole output to a new file in this process's `os.tmpdir()`, and opens it by its path
  * again to read it: that is the Harness's output folder (`OUTPUT_DIR`), where the domain reads and
- * writes nothing, so no command can put a link or a FIFO in the file's place.
+ * writes nothing, so no command can put a link or a FIFO in the file's place. On the guest agent's
+ * connection the Sandbox does not see that folder, and `working-tools.ts` copies the file into the
+ * Sandbox (ADR-0084).
  */
 export function bashOps(children: ChildPolicy): BashOperations {
   return {

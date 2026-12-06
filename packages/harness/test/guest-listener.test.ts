@@ -12,7 +12,13 @@ import { spawn } from "node:child_process";
 import { connect as tcpConnect, type Socket } from "node:net";
 import { connect, type TLSSocket } from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
-import { GuestListener, GuestTransport, type GuestConnection } from "../src/guest-listener.ts";
+import {
+  GuestListener,
+  GuestTransport,
+  MAX_GUEST_FRAME,
+  MAX_GUEST_QUEUE,
+  type GuestConnection,
+} from "../src/guest-listener.ts";
 import { makeKeyCert } from "../src/key-cert.ts";
 import { Spawner, SpawnerGoneError } from "../src/spawner.ts";
 import { testGuestBinary } from "./support/children.ts";
@@ -293,4 +299,114 @@ test("the real guest agent with a config that is wrong exits 1 with one line", a
   const [code] = (await once(guest, "exit")) as [number];
   assert.equal(code, 1);
   assert.match(said, /^jr2-guest: JR2_GUEST_HARNESS_KEY is not base64 of a 32-byte Ed25519 public key\n$/);
+});
+
+// ─── the bounds on a guest agent's connection (ADR-0084) ──────────────────────
+
+test("the bounds of a guest agent's connection are 64 MiB: the frame that it sends, and the bytes that wait for it", () => {
+  assert.equal(MAX_GUEST_FRAME, 64 * 1024 * 1024);
+  assert.equal(MAX_GUEST_QUEUE, 64 * 1024 * 1024);
+});
+
+test("a frame longer than 64 MiB from a guest agent ends that connection and its open calls; the next connection serves", async () => {
+  const { spawner, port, logs } = await spawnerOnGuest();
+  const failed = assert.rejects(
+    spawner.read("/big"),
+    (err: Error) => err instanceof SpawnerGoneError && /longer than the Harness reads/.test(err.message),
+  );
+  const g = await fakeGuest(port, () => undefined);
+  // An answer that never ends: no newline in 65 MiB.
+  const chunk = Buffer.alloc(1 << 20, 0x41);
+  const head = Buffer.from(`{"id":"c1","op":"ok","data":"`);
+  g.write(head);
+  try {
+    for (let i = 0; i < 65 && !g.destroyed; i++) {
+      if (!g.write(chunk)) await Promise.race([once(g, "drain"), once(g, "close")]);
+    }
+  } catch {
+    // The Harness ended the connection while the rest was written.
+  }
+  await failed;
+  await closed(g);
+  assert.ok(logs.some((x) => /a frame longer than the Harness reads/.test(x)));
+  const again = await fakeGuest(port, statOk);
+  assert.equal((await spawner.stat("/")).kind, "directory");
+  again.destroy();
+  spawner.close();
+});
+
+test("more than 64 MiB that wait to be written to a guest agent that does not read end that connection", async () => {
+  const { spawner, port, logs } = await spawnerOnGuest();
+  const g = await tlsTo(port);
+  g.write(hello());
+  // The guest agent reads nothing from here on.
+  g.pause();
+  const failed = [assert.rejects(spawner.stat("/"), SpawnerGoneError)];
+  await sleep(100);
+  // Writes of 8 MiB each: the queue passes 64 MiB at the ninth or before, and then the connection ends.
+  const data = Buffer.alloc(8 << 20, 0x62);
+  for (let i = 0; i < 12; i++) failed.push(assert.rejects(spawner.write(`/f${i}`, data), SpawnerGoneError));
+  await Promise.all(failed);
+  // A paused socket sees the close when it reads again.
+  g.resume();
+  await closed(g);
+  assert.ok(
+    logs.some((x) => /bytes waited to be written to a guest agent that does not read/.test(x)),
+    logs.join("\n"),
+  );
+  spawner.close();
+});
+
+test("a queue of more than 64 MiB that waits for a guest agent that has not connected ends that channel", async () => {
+  const kc = makeKeyCert();
+  const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE });
+  const logs: string[] = [];
+  const spawner = new Spawner({ transport: new GuestTransport(l, { maxQueue: 1 << 20 }), log: (x) => logs.push(x) });
+  const big = spawner.write("/big", Buffer.alloc(1 << 20));
+  await assert.rejects(big, SpawnerGoneError);
+  assert.ok(
+    logs.some((x) => /waited for the guest agent's connection/.test(x)),
+    logs.join("\n"),
+  );
+  spawner.close();
+});
+
+// ─── the `env` op (ADR-0084) ──────────────────────────────────────────────────
+
+test("env answers the Sandbox's start env as data; a wrong or oversized answer ends the connection", async () => {
+  const { spawner, port } = await spawnerOnGuest();
+  const g = await fakeGuest(
+    port,
+    (f) => `{"id":${JSON.stringify(f.id)},"op":"ok","env":{"PATH":"/usr/bin","__proto__":"a name","EMPTY":""}}\n`,
+  );
+  const env = await spawner.env();
+  assert.equal(env.PATH, "/usr/bin");
+  assert.equal(env.EMPTY, "");
+  assert.equal(Object.getOwnPropertyDescriptor(env, "__proto__")?.value, "a name", "a name stays a name");
+  assert.equal(Object.getPrototypeOf(env), Object.prototype);
+  g.destroy();
+  spawner.close();
+  const wrong: Array<[string, unknown]> = [
+    ["an array", []],
+    ["a value that is no string", { A: 1 }],
+    ["a name with =", { "A=B": "x" }],
+    ["a NUL in a value", { A: "x\u0000y" }],
+    ["a value over 128 KiB", { A: "x".repeat(128 * 1024 + 1) }],
+    ["too many names", Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`N${i}`, ""]))],
+    [
+      "more than 2 MiB in all",
+      Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`N${i}`, "x".repeat(120_000)])),
+    ],
+  ];
+  for (const [what, bad] of wrong) {
+    const { spawner, port } = await spawnerOnGuest();
+    const conn = await fakeGuest(port, (f) => `${JSON.stringify({ id: f.id, op: "ok", env: bad })}\n`);
+    await assert.rejects(
+      spawner.env(),
+      (err: Error) => err instanceof SpawnerGoneError && /an env answer with wrong/.test(err.message),
+      what,
+    );
+    await closed(conn);
+    spawner.close();
+  }
 });

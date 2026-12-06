@@ -22,7 +22,6 @@ import {
   childPolicy,
   grantedOf,
   HARNESS_HOME,
-  lookPath,
   probeLandlock,
   readControlStandIn,
   readStandIns,
@@ -188,14 +187,6 @@ test("makeOutputDir: the output folder is made in the Harness folder, once, and 
     () => makeOutputDir(join(root, "none", "output")),
     /cannot make its output folder .*mount a folder of the Harness container's own at .*none/,
   );
-});
-
-test("lookPath: the program by PATH — never by a relative PATH entry", () => {
-  const dir = mkdtempSync(join(tmpdir(), "jr2-lookpath-"));
-  writeFileSync(join(dir, "tool"), "#!/bin/sh\n");
-  chmodSync(join(dir, "tool"), 0o755);
-  assert.equal(lookPath("tool", `.:${dir}`), join(dir, "tool"));
-  assert.equal(lookPath("tool", ":."), undefined, "the current folder is the Agent's, and never searched");
 });
 
 test("probeLandlock: the confiner's refusal is the Harness's, with the node and the fix (ADR-0077)", () => {

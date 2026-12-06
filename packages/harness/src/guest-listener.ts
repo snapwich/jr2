@@ -14,6 +14,10 @@
 //   - nothing that it sends throws out of the listener, and the listener keeps no more than a
 //     hello's bytes of a connection: after the hello, the reads are the spawner client's, which
 //     checks each frame and bounds it.
+// After the hello, two bounds keep a guest agent from filling the Harness's memory: a frame longer
+// than `MAX_GUEST_FRAME` ends the connection (the spawner client reads `maxFrame`), and so does a
+// queue of more than `MAX_GUEST_QUEUE` bytes that wait to be written to a guest agent that does not
+// read. Then the open calls fail, as when a spawner ends, and the guest agent dials again.
 // One connection is live at a time: a new good connection replaces the live one, whose socket is
 // destroyed. Its open calls then fail, as when a spawner ends.
 
@@ -28,6 +32,11 @@ export const MAX_HELLO = 256;
 export const HELLO_MS = 5_000;
 /** How many connections may be in the handshake or the hello at one time. */
 export const MAX_PENDING = 4;
+/** The longest frame that the Harness reads from a guest agent: 64 MiB. A longer one ends the
+ * connection. A read of a file larger than about 48 MiB is such a frame (base64). */
+export const MAX_GUEST_FRAME = 64 * 1024 * 1024;
+/** The most bytes that may wait to be written to a guest agent: 64 MiB. More ends the connection. */
+export const MAX_GUEST_QUEUE = 64 * 1024 * 1024;
 
 /** A connection whose hello was good: its socket, paused, and the bytes that came after the hello. */
 export type GuestConnection = {
@@ -214,12 +223,18 @@ function digest(b: Buffer): Buffer {
 export class GuestTransport implements SpawnerTransport {
   readonly backoff = false;
   readonly localPids = false;
+  readonly ownFiles = false;
+  readonly maxFrame: number;
+  readonly #maxQueue: number;
   readonly #listener: GuestListener;
   #spare: GuestConnection | undefined;
   #waiting: GuestChannel | undefined;
   #closed = false;
 
-  constructor(listener: GuestListener) {
+  /** `bounds` are seams for tests: default `MAX_GUEST_FRAME` and `MAX_GUEST_QUEUE`. */
+  constructor(listener: GuestListener, bounds: { maxFrame?: number; maxQueue?: number } = {}) {
+    this.maxFrame = bounds.maxFrame ?? MAX_GUEST_FRAME;
+    this.#maxQueue = bounds.maxQueue ?? MAX_GUEST_QUEUE;
     this.#listener = listener;
     listener.onGuest((conn) => this.#offer(conn));
   }
@@ -229,7 +244,7 @@ export class GuestTransport implements SpawnerTransport {
   }
 
   open(sink: ChannelSink): SpawnerChannel {
-    const channel = new GuestChannel(sink, this.#listener, () => {
+    const channel = new GuestChannel(sink, this.#listener, this.#maxQueue, () => {
       if (this.#waiting === channel) this.#waiting = undefined;
     });
     const spare = this.#spare;
@@ -274,12 +289,17 @@ class GuestChannel implements SpawnerChannel {
   readonly #sink: ChannelSink;
   readonly #listener: GuestListener;
   readonly #unwait: () => void;
+  readonly #maxQueue: number;
   #conn: GuestConnection | undefined;
   #queued: string[] = [];
+  #queuedBytes = 0;
+  /** Why this side ended the connection, when it did, for the client's log line. */
+  #why: string | undefined;
   #held = false;
   #ended = false;
 
-  constructor(sink: ChannelSink, listener: GuestListener, unwait: () => void) {
+  constructor(sink: ChannelSink, listener: GuestListener, maxQueue: number, unwait: () => void) {
+    this.#maxQueue = maxQueue;
     this.#sink = sink;
     this.#listener = listener;
     this.#unwait = unwait;
@@ -293,11 +313,12 @@ class GuestChannel implements SpawnerChannel {
     this.#conn = conn;
     const { socket } = conn;
     socket.on("error", () => {});
-    socket.once("close", () => this.#end("the guest agent's connection ended"));
+    socket.once("close", () => this.#end(this.#why ?? "the guest agent's connection ended"));
     if (this.#held) this.#listener.keepAlive(false);
     this.hold(this.#held);
     for (const text of this.#queued) socket.write(text);
     this.#queued = [];
+    this.#queuedBytes = 0;
     // Not now: the client has no channel in hand until `open` returns, and a frame can end it.
     process.nextTick(() => {
       if (this.#ended) return;
@@ -309,12 +330,26 @@ class GuestChannel implements SpawnerChannel {
 
   write(text: string): boolean {
     if (this.#ended) return false;
-    const socket = this.#conn?.socket;
-    if (socket === undefined) {
+    const conn = this.#conn;
+    const bytes = Buffer.byteLength(text);
+    if (conn === undefined) {
+      if (this.#queuedBytes + bytes > this.#maxQueue) {
+        this.#end(`more than ${this.#maxQueue} bytes waited for the guest agent's connection`);
+        return false;
+      }
       this.#queued.push(text);
+      this.#queuedBytes += bytes;
       return true;
     }
+    const { socket, raw } = conn;
     if (socket.destroyed || !socket.writable) return false;
+    // What waits in the TLS socket and under it in the TCP socket: a guest agent that does not read
+    // leaves it there.
+    if (socket.writableLength + raw.writableLength + bytes > this.#maxQueue) {
+      this.#why = `more than ${this.#maxQueue} bytes waited to be written to a guest agent that does not read`;
+      this.kill();
+      return false;
+    }
     socket.write(text);
     return true;
   }
@@ -351,6 +386,7 @@ class GuestChannel implements SpawnerChannel {
     if (this.#ended) return;
     this.#ended = true;
     this.#queued = [];
+    this.#queuedBytes = 0;
     this.#unwait();
     if (this.#conn === undefined && this.#held) this.#listener.keepAlive(false);
     this.#held = false;

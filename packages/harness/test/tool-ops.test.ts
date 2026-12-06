@@ -382,7 +382,10 @@ test("more than 2000 lines: the tail, and the whole output in the Harness's outp
   assert.ok(match, message.slice(-200));
   assert.ok(message.startsWith("501\n502\n"), "the kept text is the last 2000 lines");
   const full = match[1]!;
-  assert.ok(full.startsWith(`${output}/`), full);
+  // On the guest agent's connection the Sandbox does not share the Harness's files, so the whole
+  // output is copied into a folder of the Agents' TMPDIR (ADR-0084).
+  const folder = GUEST_MODE ? join(children.env.TMPDIR!, "jr2-output") : output;
+  assert.ok(full.startsWith(`${folder}/`), full);
   assert.equal(await text(read!, { path: full, offset: 2499 }), "2499\n2500\n");
   assert.match(await text(t!, bash(`tail -n 1 ${full}`)), /^2500$/m);
 });

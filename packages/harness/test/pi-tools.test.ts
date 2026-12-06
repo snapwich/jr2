@@ -22,6 +22,7 @@ test("the private files of pi's Working tools are where this pin has them, with 
     edit: ["createEditToolDefinition"],
     bash: ["createBashToolDefinition"],
     find: ["createFindToolDefinition"],
+    paths: ["resolveToCwd"],
     mime: ["detectSupportedImageMimeType"],
   };
   for (const [file, wanted] of Object.entries(names)) {

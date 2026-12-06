@@ -33,21 +33,22 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   accessSync,
   constants,
+  existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   SpawnError,
   Spawner,
   SpawnerGoneError,
+  thereIn,
   type SpawnerTransport,
   type SpawnExit,
   type Spawned,
@@ -225,23 +226,6 @@ export type ChildPolicy = {
   readonly confiner: string;
 };
 
-/** A program on `path`, or undefined. The Harness's check before it names a shell: the spawner
- * finds the program itself. An empty or relative entry is the Agent's folder, and never searched. */
-export function lookPath(file: string, path: string | undefined, cwd?: string): string | undefined {
-  if (file.includes("/")) return isAbsolute(file) ? file : resolve(cwd ?? process.cwd(), file);
-  for (const dir of (path ?? "").split(delimiter)) {
-    if (!isAbsolute(dir)) continue;
-    const candidate = join(dir, file);
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      // Not here.
-    }
-  }
-  return undefined;
-}
-
 /** The Stand-ins in `dir`, by the held secret's name: each file's value, one trailing newline off. */
 export function readStandIns(dir: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -375,8 +359,9 @@ export function childEnv(
   return out;
 }
 
-/** The real path of `p`, or `p` when it does not exist. */
-function real(p: string): string {
+/** The real path of `p` in this process's filesystem, or `p` when it does not exist: the confined
+ * child's paths alone, which are this process's too. */
+function ownReal(p: string): string {
   try {
     return realpathSync(p);
   } catch {
@@ -437,9 +422,12 @@ export type PolicyInputs = {
   transport?: SpawnerTransport;
 };
 
-/** The domain of this Harness (ADR-0076): its rules from the confiner, its env, its one spawner. */
+/** The domain of this Harness (ADR-0076): its rules from the confiner, its env, its one spawner.
+ * With a `transport`, the paths are the Sandbox's: this process does not resolve them in its own
+ * filesystem (ADR-0084). */
 export function childPolicy(inputs: PolicyInputs): ChildPolicy {
   const confiner = inputs.confiner ?? CONFINER;
+  const real = inputs.transport === undefined ? ownReal : (p: string) => p;
   const home = real(inputs.env.HOME ?? "/home/jr2");
   const tmp = real(inputs.env.TMPDIR ?? tmpdir());
   const deny = (inputs.deny ?? [RUNTIME_SECRETS]).map(real);
@@ -475,6 +463,60 @@ export function childPolicy(inputs: PolicyInputs): ChildPolicy {
     ...log,
   });
   return { env, spawner, confiner };
+}
+
+/**
+ * Whether a Turn's folder is there (`frameExists`, app.ts): in the Sandbox's files, by the domain's
+ * spawner (ADR-0084). The Instance Harness has no domain: it looks in its own files, and admits no
+ * Agent that has Working tools.
+ */
+export function frameExistsIn(domain: ChildPolicy | undefined): (path: string) => boolean | Promise<boolean> {
+  if (domain === undefined) return (path) => existsSync(path);
+  return (path) => thereIn(domain.spawner, path);
+}
+
+/** What the domain of a guest agent is made from (ADR-0084): the Harness's side alone. */
+export type GuestPolicyInputs = {
+  /** The guest agent's connection. */
+  transport: SpawnerTransport;
+  standIns: ReadonlyMap<string, string>;
+  control: string | undefined;
+  /** The held secrets that the `workspace()` grants (`JR2_GRANTED_SECRETS`, the Harness's env). */
+  granted: readonly string[];
+  /** What the Harness adds to the Sandbox's start env before the domain's env is made from it:
+   * PATH and HOME (`conditionPathAndHome`, startup.ts). */
+  shape?: (env: Record<string, string | undefined>) => void;
+  log?: (line: string) => void;
+};
+
+/**
+ * The domain of a guest agent (ADR-0084): its env is made from the Sandbox container's start env,
+ * which the guest agent answers (`env`), because the Harness's container is not the Sandbox Image.
+ * That env is data of the Sandbox: the spawner client checks its shape and bounds it. Every path in
+ * it is the Sandbox's, and this process resolves none. No Landlock rule is made: the Sandbox is the
+ * boundary. The Harness's own `JR2_*` names never reach it; the Sandbox's own `JR2_*` names are
+ * dropped as the start env's are (`childEnv`).
+ */
+export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<ChildPolicy> {
+  const log = inputs.log ? { log: inputs.log } : {};
+  const spawner = new Spawner({ transport: inputs.transport, ...log });
+  let start: Record<string, string | undefined>;
+  try {
+    start = await spawner.env();
+  } catch (err) {
+    spawner.close();
+    throw err;
+  }
+  inputs.shape?.(start);
+  const env = childEnv(
+    start,
+    inputs.standIns,
+    inputs.granted,
+    inputs.control,
+    { home: start.HOME ?? "/home/jr2", tmp: start.TMPDIR ?? "/tmp" },
+    inputs.log,
+  );
+  return { env, spawner, confiner: CONFINER };
 }
 
 /**
@@ -528,8 +570,9 @@ export function runIn(
     timeoutMs?: number;
     maxBuffer?: number;
     encoding?: BufferEncoding;
-    /** The process's `oom_score_adj`, written when it has started (ADR-0061): 1000 makes it the
-     * kernel's first choice at the memory limit, never the Harness. Best effort, as for `exec`. */
+    /** The process's `oom_score_adj`, which the spawner writes when it has started (ADR-0061): 1000
+     * makes it the kernel's first choice at the memory limit, never the Harness. Best effort, as for
+     * `exec`. */
     oomScoreAdj?: number;
   },
 ): Promise<RunResult> {
@@ -569,7 +612,13 @@ export function runIn(
       return len + chunk.length;
     };
     proc = children.spawner.spawn(
-      { argv, env, cwd: opts.cwd, stdin: opts.input !== undefined },
+      {
+        argv,
+        env,
+        cwd: opts.cwd,
+        stdin: opts.input !== undefined,
+        ...(opts.oomScoreAdj !== undefined ? { oomScoreAdj: opts.oomScoreAdj } : {}),
+      },
       {
         onStdout: (c) => void (outLen = keep(out, outLen, c, "stdout")),
         onStderr: (c) => void (errLen = keep(err, errLen, c, "stderr")),
@@ -578,19 +627,6 @@ export function runIn(
     if (opts.input !== undefined) {
       proc.write(opts.input);
       proc.end();
-    }
-    const adj = opts.oomScoreAdj;
-    if (adj !== undefined) {
-      proc.started.then(
-        (pid) => {
-          try {
-            writeFileSync(`/proc/${pid}/oom_score_adj`, String(adj));
-          } catch {
-            // Not Linux, or no /proc, or it has ended: nothing to mark.
-          }
-        },
-        () => {},
-      );
     }
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     if (opts.timeoutMs !== undefined) {

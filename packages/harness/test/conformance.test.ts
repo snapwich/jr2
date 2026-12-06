@@ -33,7 +33,7 @@ import { runSubmissionFor } from "../src/turn.ts";
 import { MemoryGuard } from "../src/memory-guard.ts";
 import type { HistoryView, MemoryKillsResponse, Notice, Settlement, StreamEvent } from "../src/wire.ts";
 import { startAnthropicGateway, type AnthropicGateway } from "./support/anthropic-gateway.ts";
-import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, apartChildren, deniedDir, testChildren, type Apart } from "./support/children.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import {
   CONTROL_STAND_IN,
@@ -166,6 +166,9 @@ const printed = new Map<string, string>();
 const rejections: unknown[] = [];
 let stderrText = "";
 let restoreStderr: () => void;
+/** A Harness whose domain is a guest agent on files of its own (ADR-0084): `apartChildren`. */
+let apart: Apart;
+let apartApp: Hono;
 const onRejection = (reason: unknown) => rejections.push(reason);
 
 before(async () => {
@@ -279,6 +282,8 @@ before(async () => {
   anthropicGateway = await startAnthropicGateway();
   const gatewayModels = modelsFor({ ...harness, catalog: { anthropic: { baseUrl: anthropicGateway.url } } }, {});
   gatewayApp = serverWith(undefined, undefined, gatewayModels).app;
+  apart = await apartChildren();
+  apartApp = appWith({ children: apart.children });
   process.on("unhandledRejection", onRejection);
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: string | Uint8Array, ...rest: never[]) => {
@@ -291,6 +296,7 @@ before(async () => {
 });
 
 after(async () => {
+  apart?.close();
   process.off("unhandledRejection", onRejection);
   restoreStderr();
   // Client sockets first: the fake's close would otherwise wait out a keep-alive on sockets
@@ -2843,6 +2849,39 @@ test("a stopping Harness keeps the graceful wait for a Turn that is running a to
 // ─── pi 1.x: what the Harness owns now ───────────────────────────────────────
 
 /** The text of the tool result for `toolCallId` in a request. */
+test("a Turn whose tool calls act on the Sandbox's files alone: the guest agent on files that the Harness does not share (ADR-0084)", async () => {
+  // The real turn loop, with a domain whose files only its guest agent sees (`apartChildren`): each
+  // Working tool reaches them through the spawner, and the Harness's own files hold none of them.
+  provider.reset([
+    {
+      toolCalls: [
+        { id: "w", name: "write", args: JSON.stringify({ path: "notes/plan.txt", content: "step one\n" }) },
+        {
+          id: "e",
+          name: "edit",
+          args: JSON.stringify({ path: "notes/plan.txt", edits: [{ oldText: "one", newText: "two" }] }),
+        },
+        { id: "r", name: "read", args: JSON.stringify({ path: "notes/plan.txt" }) },
+        { id: "b", name: "bash", args: JSON.stringify({ command: "cat notes/plan.txt; pwd" }) },
+        { id: "f", name: "find", args: JSON.stringify({ pattern: "*.txt" }) },
+      ],
+    },
+    { text: "Planned." },
+  ]);
+  sandbox.reset(surfaceWith("review_verdict"));
+  const iid = "conf/apart";
+  const admission = await admit(iid, "Write the plan.", undefined, AGENT, apartApp, { cwd: apart.work });
+  assert.equal((await settled(iid, admission, AGENT, apartApp)).outcome, "completed");
+  const after = provider.calls[1];
+  assert.equal(toolResultText(after, "w"), "Successfully wrote to notes/plan.txt");
+  assert.match(toolResultText(after, "e"), /^Successfully replaced 1 block\(s\) in notes\/plan\.txt\./);
+  assert.equal(toolResultText(after, "r"), "step two\n");
+  assert.equal(toolResultText(after, "b"), `step two\n${apart.work}\n`);
+  assert.equal(toolResultText(after, "f"), "notes/plan.txt");
+  assert.equal((await apart.children.spawner.read(join(apart.work, "notes", "plan.txt"))).toString(), "step two\n");
+  assert.deepEqual(await readdir(apart.root), [], "the Harness's own side of the apart root holds nothing");
+});
+
 function toolResultText(call: { messages: Array<Record<string, unknown>> } | undefined, toolCallId: string): string {
   const result = (call?.messages ?? []).find((m) => m.role === "tool" && m.tool_call_id === toolCallId);
   const content = result?.content;

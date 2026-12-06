@@ -13,24 +13,35 @@
 // Every process a tool starts, and every file op, runs in the domain, started by the spawner with
 // the domain's env (`children.ts`, `spawner.ts`, ADR-0076): the kernel applies the domain's rules to
 // each.
+//
+// pi's tools also look at a path in this process: `read` tries the variants of a name with
+// `access`, and `write` and `edit` key their queue by `realpath`. On the guest agent's connection the
+// Sandbox's files are not this process's (ADR-0084), so jr2 makes each of these choices itself, in
+// the domain: `read` takes the variant that the spawner finds, whatever pi finds here, and `write` and
+// `edit` wait in jr2's own queue, keyed by the real path in the Sandbox. And a long `bash` output's
+// whole file, which pi writes in this process's output folder, is copied into the Sandbox
+// (`copyOutputToSandbox`), so the path that the model is given is one that `read` and `bash` reach.
 
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { TextContent } from "@earendil-works/pi-ai";
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import type { EngineTool, EngineToolResult } from "./engine.ts";
 import type { GuardOwner, MemoryGuard } from "./memory-guard.ts";
-import type { OutputFolder } from "./output-folder.ts";
+import { copyOutputToSandbox, OutputFolder } from "./output-folder.ts";
 import {
   createBashToolDefinition,
   createEditToolDefinition,
   createFindToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
+  resolveToCwd,
   type PiToolDefinition,
 } from "./pi-tools.ts";
 import type { AgentDefinition } from "./spec.ts";
-import { bashOps, editOps, findOps, ImageOmitted, readOps, writeOps } from "./tool-ops.ts";
+import { thereIn, type FileOps, type Spawner } from "./spawner.ts";
+import { bashOps, editOps, findOps, ImageOmitted, readOps, writeOps, type ReadPin } from "./tool-ops.ts";
 
 /** A Working tool, in the shape the engine runs (`engine.ts`). */
 export type WorkingTool = EngineTool;
@@ -72,21 +83,32 @@ export function workingToolsFor(
   const files = children.spawner;
   const home = children.env.HOME ?? "/";
   // No resize: pi's resize decodes the whole image in this process (ADR-0061).
-  const read = omitting(
-    engineTool(createReadToolDefinition(cwd, { operations: readOps(files), autoResizeImages: false }), home),
+  const readIn = (pin?: ReadPin) =>
+    createReadToolDefinition(cwd, { operations: readOps(files, pin), autoResizeImages: false });
+  const read = omitting(pinnedRead(readIn, files, cwd, home));
+  const write = queued(
+    engineTool(createWriteToolDefinition(cwd, { operations: writeOps(files) }), home),
+    files,
+    cwd,
+    home,
   );
-  const write = engineTool(createWriteToolDefinition(cwd, { operations: writeOps(files) }), home);
-  const edit = engineTool(createEditToolDefinition(cwd, { operations: editOps(files) }), home);
+  const edit = queued(
+    engineTool(createEditToolDefinition(cwd, { operations: editOps(files) }), home),
+    files,
+    cwd,
+    home,
+  );
+  const piBash = engineTool(
+    createBashToolDefinition(cwd, { operations: bashOps(children), exposeSessionEnvironment: false }),
+    home,
+  );
+  // On the guest agent's connection the Sandbox does not see this process's output folder: each
+  // whole output is copied into a folder of the Agents' TMPDIR, which is pruned as this one is.
+  const own = files.ownFiles;
+  const sandboxOutput = own ? undefined : sandboxOutputOf(files, children.env.TMPDIR ?? "/tmp");
   const bash = pruning(
-    guarded(
-      engineTool(
-        createBashToolDefinition(cwd, { operations: bashOps(children), exposeSessionEnvironment: false }),
-        home,
-      ),
-      opts.guard,
-      opts.owner,
-    ),
-    opts.output,
+    pruning(guarded(own ? piBash : copying(piBash, files, sandboxOutput!.dir), opts.guard, opts.owner), opts.output),
+    sandboxOutput?.folder,
   );
   const find = engineTool(createFindToolDefinition(cwd, { operations: findOps(children) }), home);
   const grep = grepTool(cwd, children);
@@ -131,6 +153,122 @@ function engineTool(definition: PiToolDefinition, home: string): EngineTool {
       const content = result.content as EngineToolResult["content"];
       if (result.isError) throw new Error(textOf(content));
       return { content };
+    },
+  };
+}
+
+/** pi's variants of a name that `read` tries, in pi's order (`path-utils.js`, at the pin): the name,
+ * with a narrow no-break space before AM/PM, in NFD, with a curly quote, and NFD with a curly quote. */
+export function readPathVariants(resolved: string): string[] {
+  const nfd = resolved.normalize("NFD");
+  const curly = (p: string) => p.replace(/'/g, "\u2019");
+  const all = [resolved, resolved.replace(/ (AM|PM)\./gi, "\u202F$1."), nfd, curly(resolved), curly(nfd)];
+  return [...new Set(all)];
+}
+
+/**
+ * `read` whose name variant is chosen in the domain (ADR-0084): the first variant that the spawner
+ * finds, in pi's order, else the name as pi resolves it. pi still looks in this process's files, so
+ * the operations of the call are pinned: each variant of the name is the chosen one.
+ */
+function pinnedRead(
+  readIn: (pin?: ReadPin) => PiToolDefinition,
+  files: FileOps,
+  cwd: string,
+  home: string,
+): EngineTool {
+  const shape = engineTool(readIn(), home);
+  return {
+    ...shape,
+    async execute(toolCallId, params, signal) {
+      const args = params as Record<string, unknown>;
+      if (typeof args.path !== "string") return shape.execute(toolCallId, params, signal);
+      const variants = readPathVariants(resolveToCwd(homePath(args.path, home), cwd));
+      let chosen = variants[0]!;
+      for (const v of variants) {
+        if (await thereIn(files, v)) {
+          chosen = v;
+          break;
+        }
+      }
+      return engineTool(readIn({ variants: new Set(variants), path: chosen }), home).execute(
+        toolCallId,
+        params,
+        signal,
+      );
+    },
+  };
+}
+
+/** The calls of `write` and `edit` that wait, by the real path of their file in the Sandbox. */
+const mutationQueues = new WeakMap<FileOps, Map<string, Promise<unknown>>>();
+
+/**
+ * `write` or `edit` in jr2's queue (ADR-0084): two calls for one file, by any name, run one after the
+ * other. The key is the real path in the Sandbox, which the spawner's `stat` gives; a file that is
+ * not there yet is keyed by its name. pi's own queue keys by `realpath` in this process's files.
+ */
+function queued(tool: EngineTool, files: FileOps, cwd: string, home: string): EngineTool {
+  return {
+    ...tool,
+    async execute(toolCallId, params, signal) {
+      const args = params as Record<string, unknown>;
+      if (typeof args.path !== "string") return tool.execute(toolCallId, params, signal);
+      const resolved = resolveToCwd(homePath(args.path, home), cwd);
+      const key = await files.stat(resolved).then(
+        (s) => s.realpath,
+        () => resolved,
+      );
+      let queues = mutationQueues.get(files);
+      if (queues === undefined) mutationQueues.set(files, (queues = new Map()));
+      const before = queues.get(key) ?? Promise.resolve();
+      const run = before.then(() => tool.execute(toolCallId, params, signal));
+      const settled = run.then(
+        () => {},
+        () => {},
+      );
+      queues.set(key, settled);
+      void settled.then(() => {
+        if (queues.get(key) === settled) queues.delete(key);
+      });
+      return run;
+    },
+  };
+}
+
+/** The Sandbox's folder for the whole outputs of one domain, and its bound (ADR-0084). */
+const sandboxOutputs = new WeakMap<Spawner, { dir: string; folder: OutputFolder }>();
+
+function sandboxOutputOf(spawner: Spawner, tmp: string): { dir: string; folder: OutputFolder } {
+  let out = sandboxOutputs.get(spawner);
+  if (out === undefined) {
+    const dir = join(tmp, "jr2-output");
+    out = { dir, folder: new OutputFolder(dir, undefined, spawner) };
+    sandboxOutputs.set(spawner, out);
+  }
+  return out;
+}
+
+/** `bash` whose whole output, which pi writes in this process's output folder (its TMPDIR), is
+ * copied into the Sandbox's folder `dir`, and named there in the answer (ADR-0084). */
+function copying(bash: EngineTool, files: FileOps, dir: string): EngineTool {
+  return {
+    ...bash,
+    async execute(toolCallId, params, signal) {
+      const local = tmpdir();
+      let result: EngineToolResult;
+      try {
+        result = await bash.execute(toolCallId, params, signal);
+      } catch (err) {
+        if (!(err instanceof Error)) throw err;
+        throw new Error(await copyOutputToSandbox(err.message, local, dir, files));
+      }
+      const content = await Promise.all(
+        result.content.map(async (c) =>
+          c.type === "text" ? { ...c, text: await copyOutputToSandbox(c.text, local, dir, files) } : c,
+        ),
+      );
+      return { ...result, content };
     },
   };
 }
