@@ -809,8 +809,18 @@ async function drive<I, O>(
     try {
       made = await pods.create({ workspace: ambient!.sandbox, slot, run: binding?.runId ?? "", effect: id });
     } catch (err) {
-      if (signal.aborted) return undefined;
+      if (signal.aborted) {
+        // A create that the abort cut may have landed: its object goes too.
+        releaseCommands(binding, id);
+        return undefined;
+      }
       settle(notStarted(`the Command object could not be written: ${(err as Error).message}`));
+      return undefined;
+    }
+    if (signal.aborted) {
+      // The abort came while the create was in flight: the stop's release ran before the object was
+      // there and found none. Nothing will send its start, so it goes now (ADR-0068).
+      releaseCommands(binding, id);
       return undefined;
     }
     pod = { name: made.name, since: Date.now() };

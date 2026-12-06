@@ -441,6 +441,40 @@ test("a state that exits stops the command, then deletes its Command object", as
   assert.equal(r.host.status(r.runId)?.value, "left");
 });
 
+test("a state that exits while the Command object's create is in flight: the object that lands after the stop goes too (ADR-0068)", async () => {
+  const fake = new FakeEffector(["custodian"]);
+  const pods = new FakeCommandPods();
+  let land!: () => void;
+  const landed = new Promise<void>((resolve) => (land = resolve));
+  const create = pods.create.bind(pods);
+  let asked = false;
+  pods.create = async (ask) => {
+    asked = true;
+    await landed;
+    return create(ask);
+  };
+  const r = await run(credentialed(signedPort(fake)), { ...signedTarget, commandPods: pods });
+  await waitFor(() => asked);
+  r.host.sendToGate(r.runId, "exit", { type: "leave" });
+  await waitFor(() => r.host.status(r.runId)?.value === "left");
+  // The stop and its release run first, while the create is still in flight.
+  let released = false;
+  const release = pods.release.bind(pods);
+  pods.release = async (effect) => {
+    released = true;
+    return release(effect);
+  };
+  await waitFor(() => fake.calls.some((c) => c.method === "DELETE"));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  released = false;
+  land();
+  await waitFor(() => pods.created.length === 1);
+  await waitFor(() => pods.live().length === 0);
+  assert.ok(released, "released after the create landed");
+  assert.deepEqual(pods.deleted, [pods.created[0]!.name], "the object that landed after the stop is deleted");
+  assert.equal(fake.starts.length, 0, "no start was sent");
+});
+
 test("a fault deletes the Command object: an answer of the Effector that is not the wire's shape", async () => {
   const fake = new FakeEffector(["custodian"]);
   fake.malformed = true;
