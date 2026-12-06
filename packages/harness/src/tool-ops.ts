@@ -23,7 +23,7 @@ import type {
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import { detectSupportedImageMimeType } from "./pi-tools.ts";
 import { execInDomain } from "./shell.ts";
-import { FileOpError, type FileOps } from "./spawner.ts";
+import { FileOpError, TOO_LARGE, type FileOps } from "./spawner.ts";
 
 /** How many bytes of a file pi's image sniff reads. */
 const IMAGE_SNIFF_BYTES = 4100;
@@ -35,6 +35,9 @@ const IMAGE_SNIFF_BYTES = 4100;
  */
 export function nodeError(err: unknown, path: string, syscall: string): Error {
   if (!(err instanceof FileOpError)) return err instanceof Error ? err : new Error(String(err));
+  // A file too large for one read (ADR-0084): no errno, and the Harness's own words, which tell the
+  // model how to read a part of it.
+  if (err.code === TOO_LARGE) return Object.assign(new Error(err.message), { code: err.code, syscall, path });
   const errno = (osConstants.errno as Record<string, number | undefined>)[err.code];
   const words = errno === undefined ? err.code : getSystemErrorMessage(-errno);
   return Object.assign(new Error(`${err.code}: ${words}, ${syscall} '${path}'`), { code: err.code, syscall, path });

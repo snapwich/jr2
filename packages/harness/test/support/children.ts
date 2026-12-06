@@ -78,7 +78,13 @@ process.on("exit", () => {
  * and when this test process exits.
  */
 export function testGuestTransport(): GuestTransport {
-  return startGuest((bin) => ({ file: bin, args: [] }), {}).transport;
+  // The guard's folders are empty folders of the test (ADR-0061): this guest agent runs beside the
+  // test's own processes, whose cgroup and /dev/shm are not its to guard or empty.
+  const guard = mkdtempSync(join(tmpdir(), "jr2-guest-guard-"));
+  return startGuest((bin) => ({ file: bin, args: [] }), {
+    JR2_GUEST_CGROUP: join(guard, "cgroup"),
+    JR2_GUEST_SHM: join(guard, "shm"),
+  }).transport;
 }
 
 /** A guest agent started by `command`, with `env` and its config, and its transport. `exited`
@@ -140,6 +146,11 @@ export type Apart = {
   home: string;
   tmp: string;
   work: string;
+  /** The guard's cgroup folder and its shm folder, in the guest agent's view alone (ADR-0061):
+   * missing until a test writes them through the guest agent. A real cgroup limit cannot be set in
+   * the unprivileged namespaces, so a test drives the guard by these files. */
+  cgroup: string;
+  shm: string;
   children: ChildPolicy;
   close(): void;
 };
@@ -163,13 +174,24 @@ export async function apartChildren(
   const home = join(root, "home");
   const tmp = join(root, "tmp");
   const work = join(root, "work");
+  const cgroup = join(root, "guard", "cgroup");
+  const shm = join(root, "guard", "shm");
   const script = 'mount -t tmpfs -o mode=0755 jr2-apart "$1" && mkdir -p "$1/home" "$1/tmp" "$1/work" && exec "$2"';
   const { transport, exited } = startGuest(
     (bin) => ({
       file: "unshare",
       args: ["-Urmpf", "--mount-proc", "--kill-child", "sh", "-c", script, "sh", root, bin],
     }),
-    { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: tmp, ...opts.env },
+    {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: home,
+      TMPDIR: tmp,
+      // The guest agent is PID 1 here, so it empties its shm folder at its start: the host's
+      // /dev/shm is in this mount namespace too, and must not be that folder.
+      JR2_GUEST_CGROUP: cgroup,
+      JR2_GUEST_SHM: shm,
+      ...opts.env,
+    },
   );
   const refused = exited.then((said) => {
     throw new Error(
@@ -199,6 +221,8 @@ export async function apartChildren(
     home,
     tmp,
     work,
+    cgroup,
+    shm,
     children,
     close: () => {
       // The spawner's close closes the transport, which kills `unshare`, and `--kill-child` the guest.

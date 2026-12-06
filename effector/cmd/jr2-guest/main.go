@@ -3,6 +3,8 @@
 // key, gives its pod's value, and serves the Harness's calls (package guest). It links no kind of
 // the Effector: it holds no secret, so it needs none of their code.
 //
+// At its start it sets umask 002, empties /dev/shm, and starts its memory guard (ADR-0061).
+//
 // Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY, JR2_GUEST_VALUE. A
 // config that is missing or wrong ends it at once with exit 1 and one line on stderr. Else it runs
 // until a signal ends it: it never exits because the Harness is away.
@@ -38,16 +40,27 @@ func run() int {
 		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
 		return 1
 	}
+	// umask 002 before any process starts, so each process of the Agent inherits it: what an Agent
+	// writes outside a repo tree lands group-writable for the pod's work group. Inside the trees the
+	// attach's default ACL governs (ADR-0005). The Harness set it for itself while it ran in the
+	// Sandbox (startup.ts); the guest agent is now the parent of every process there (ADR-0084).
+	syscall.Umask(0o002)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	var opts spawner.Options
+	pid1 := os.Getpid() == 1
+	kills := guest.NewKills()
+	opts := spawner.Options{Attach: kills.Attach}
 	// As PID 1, each process whose parent ends becomes the guest agent's child: it reaps them, and
 	// never a child that it started itself, whose status os/exec takes.
-	if os.Getpid() == 1 {
+	if pid1 {
 		orphans := reaper.NewOrphans()
-		opts = spawner.Options{Start: orphans.Start, Wait: orphans.Wait}
+		opts.Start, opts.Wait = orphans.Start, orphans.Wait
 		go orphans.Run(ctx.Done())
 	}
+	// The memory guard (ADR-0061, layer 4): from the start, with or without a call running. Its
+	// kills go to the Harness on the connection, and wait in a bounded list while none is live.
+	guest.StartGuard(guest.GuardConfigFromEnv(os.Getenv, pid1), kills, os.Getpid(),
+		func(line string) { _, _ = fmt.Fprintf(os.Stderr, "guest agent: %s\n", line) }, ctx.Done())
 	guest.Run(ctx, cfg, opts, os.Stderr)
 	return 0
 }

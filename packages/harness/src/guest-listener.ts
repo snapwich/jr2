@@ -37,6 +37,13 @@ export const MAX_PENDING = 4;
 export const MAX_GUEST_FRAME = 64 * 1024 * 1024;
 /** The most bytes that may wait to be written to a guest agent: 64 MiB. More ends the connection. */
 export const MAX_GUEST_QUEUE = 64 * 1024 * 1024;
+/** The `max` of each `read` on a guest agent's connection: 48 MiB, whose base64 (64 MiB) and the
+ * rest of its frame fit in `MAX_GUEST_FRAME`. A larger file is a clear error (`TOO_LARGE`), not a
+ * frame that ends the connection. */
+export const MAX_GUEST_READ = 48 * 1024 * 1024 - 64 * 1024;
+/** How long a file op on a guest agent's connection waits for its answer: 60 s. Then it fails, and
+ * the connection ends (`spawner.ts`). */
+export const GUEST_FILE_OP_MS = 60_000;
 
 /** A connection whose hello was good: its socket, paused, and the bytes that came after the hello. */
 export type GuestConnection = {
@@ -225,15 +232,23 @@ export class GuestTransport implements SpawnerTransport {
   readonly localPids = false;
   readonly ownFiles = false;
   readonly maxFrame: number;
+  readonly maxRead: number;
+  readonly fileOpMs: number;
   readonly #maxQueue: number;
   readonly #listener: GuestListener;
   #spare: GuestConnection | undefined;
   #waiting: GuestChannel | undefined;
   #closed = false;
 
-  /** `bounds` are seams for tests: default `MAX_GUEST_FRAME` and `MAX_GUEST_QUEUE`. */
-  constructor(listener: GuestListener, bounds: { maxFrame?: number; maxQueue?: number } = {}) {
+  /** `bounds` are seams for tests: default `MAX_GUEST_FRAME`, `MAX_GUEST_QUEUE`, `MAX_GUEST_READ`
+   * and `GUEST_FILE_OP_MS`. */
+  constructor(
+    listener: GuestListener,
+    bounds: { maxFrame?: number; maxQueue?: number; maxRead?: number; fileOpMs?: number } = {},
+  ) {
     this.maxFrame = bounds.maxFrame ?? MAX_GUEST_FRAME;
+    this.maxRead = bounds.maxRead ?? MAX_GUEST_READ;
+    this.fileOpMs = bounds.fileOpMs ?? GUEST_FILE_OP_MS;
     this.#maxQueue = bounds.maxQueue ?? MAX_GUEST_QUEUE;
     this.#listener = listener;
     listener.onGuest((conn) => this.#offer(conn));

@@ -29,7 +29,14 @@
 //
 // On the guest agent's connection the transport also bounds what the Sandbox can make the Harness
 // hold (`maxFrame`, and the queue of `guest-listener.ts`): the Harness's container is small, and
-// every byte that the guest agent sends is data of the Sandbox.
+// every byte that the guest agent sends is data of the Sandbox. There each `read` has a `max`
+// (`maxRead`), so a file too large for one frame is a clear error and not a dead connection, and
+// each file op has a time (`fileOpMs`): a guest agent that does not answer fails that call, and the
+// connection ends, because the two sides no longer agree on what is open.
+//
+// The guest agent also sends events, frames with no id that answer no call: its memory kills
+// (ADR-0061). A transport whose client takes them (`onEvent`) gives each one to it, which checks it;
+// on the confined child's channel a frame with no id still breaks the channel.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
@@ -90,6 +97,19 @@ export class SpawnerGoneError extends Error {
   readonly code = "ESPAWNER";
 }
 
+/** The code of a `read` whose file is longer than its `max`: no errno has it (the spawner's
+ * contract). The Harness words its message itself. */
+export const TOO_LARGE = "ETOOLARGE";
+
+/** What an `lstat` answers. It does not follow a link: a link is the kind `link`, with the text
+ * that it holds as `target`. */
+export type LstatAnswer = {
+  kind: "file" | "directory" | "link" | "other";
+  size: number;
+  mtimeMs: number;
+  target?: string;
+};
+
 /** What a `stat` answers. It follows links. */
 export type StatAnswer = {
   kind: "file" | "directory" | "other";
@@ -101,7 +121,10 @@ export type StatAnswer = {
 /** The file ops, done in the domain: the file tools' I/O, and each path of the Agent's that the
  * Harness reads, lists or removes (the sync's git dirs and its bundle). */
 export type FileOps = {
-  read(path: string): Promise<Buffer>;
+  /** The file's bytes. With `max`, a file longer than `max` bytes fails with the code `TOO_LARGE`
+   * and reads nothing more. On the guest agent's connection a read with no `max` has the
+   * transport's (`maxRead`). */
+  read(path: string, opts?: { max?: number }): Promise<Buffer>;
   write(path: string, data: Buffer | string): Promise<void>;
   stat(path: string): Promise<StatAnswer>;
   /** The names in a folder, sorted. */
@@ -196,6 +219,11 @@ export interface SpawnerTransport {
   /** The longest frame that the client reads on this transport. Default: the longest string that
    * V8 holds. A longer frame ends the channel. */
   readonly maxFrame?: number;
+  /** The `max` of a `read` that names none. Default: none. */
+  readonly maxRead?: number;
+  /** How long a file op may wait for its answer: then it fails, and the channel ends. Default: no
+   * limit. A spawn has none on any transport: a process runs as long as it runs. */
+  readonly fileOpMs?: number;
 }
 
 export type SpawnerOptions = (
@@ -214,6 +242,10 @@ export type SpawnerOptions = (
 ) & {
   /** Where the client says what went wrong. Default: `console.error`. */
   log?: (line: string) => void;
+  /** Takes each event: a frame with no id whose op is `memory-kill` (the guest agent's, ADR-0061).
+   * It gives why the event is wrong, which breaks the channel, or undefined. Omitted, an event
+   * breaks the channel, as any frame with no id does. */
+  onEvent?: (frame: Record<string, unknown>) => string | undefined;
   /** The pause before a restart after a spawner that lived a short time, doubled to `maxRestartMs`. */
   restartMs?: number;
   maxRestartMs?: number;
@@ -237,10 +269,14 @@ type SpawnCall = {
   proc: SpawnedProcess;
 };
 type FileCall = {
-  kind: "read" | "write" | "stat" | "readdir" | "unlink" | "env";
+  kind: "read" | "write" | "stat" | "lstat" | "readdir" | "unlink" | "env";
   path: string;
+  /** A read's `max`, which its answer may not pass. */
+  max?: number;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
+  /** The time limit of the call (`fileOpMs`). */
+  timer?: ReturnType<typeof setTimeout>;
 };
 type Call = SpawnCall | FileCall;
 
@@ -413,8 +449,12 @@ export class Spawner implements FileOps {
     return proc;
   }
 
-  read(path: string): Promise<Buffer> {
-    return this.#fileOp("read", path) as Promise<Buffer>;
+  read(path: string, opts: { max?: number } = {}): Promise<Buffer> {
+    const max = opts.max ?? this.#transport.maxRead;
+    if (max !== undefined && !(Number.isSafeInteger(max) && max >= 0)) {
+      return Promise.reject(new FileOpError("EINVAL", `read ${path}: max ${max} is no count of bytes`, path));
+    }
+    return this.#fileOp("read", path, undefined, max) as Promise<Buffer>;
   }
 
   write(path: string, data: Buffer | string): Promise<void> {
@@ -424,6 +464,11 @@ export class Spawner implements FileOps {
 
   stat(path: string): Promise<StatAnswer> {
     return this.#fileOp("stat", path) as Promise<StatAnswer>;
+  }
+
+  /** Like `stat`, but a link is answered as the link, not what it names. */
+  lstat(path: string): Promise<LstatAnswer> {
+    return this.#fileOp("lstat", path) as Promise<LstatAnswer>;
   }
 
   readdir(path: string): Promise<string[]> {
@@ -466,15 +511,40 @@ export class Spawner implements FileOps {
     return `c${this.#seq}`;
   }
 
-  #fileOp(kind: FileCall["kind"], path: string, data?: string): Promise<unknown> {
+  #fileOp(kind: FileCall["kind"], path: string, data?: string, max?: number): Promise<unknown> {
     const live = this.#ensure();
     if (live === undefined) return Promise.reject(new SpawnerGoneError("the spawner is closed"));
     const id = this.#nextId();
     return new Promise((resolve, reject) => {
-      live.calls.set(id, { kind, path, resolve, reject });
+      const call: FileCall = { kind, path, resolve, reject, ...(max !== undefined ? { max } : {}) };
+      live.calls.set(id, call);
+      const ms = this.#transport.fileOpMs;
+      if (ms !== undefined) {
+        call.timer = setTimeout(() => this.#late(live, id, call, ms), ms);
+        call.timer.unref?.();
+      }
       this.#hold(live);
-      this.sendOn(live, { op: kind, id, ...(kind === "env" ? {} : { path }), ...(data !== undefined ? { data } : {}) });
+      this.sendOn(live, {
+        op: kind,
+        id,
+        ...(kind === "env" ? {} : { path }),
+        ...(data !== undefined ? { data } : {}),
+        ...(max !== undefined ? { max } : {}),
+      });
     });
+  }
+
+  /** A file op that had no answer in its time: it fails with words that say so, and the channel
+   * ends, because the two sides no longer agree on which calls are open. */
+  #late(live: Live, id: string, call: FileCall, ms: number): void {
+    if (live.dead || live.calls.get(id) !== call) return;
+    const what = call.kind === "env" ? "the env" : `the ${call.kind} of ${call.path}`;
+    const why = `the guest agent did not answer ${what} in ${ms / 1000} s`;
+    this.#settle(live, id);
+    call.reject(new SpawnerGoneError(`${why}; the connection is ended (ADR-0084)`));
+    this.#log(`jr2 harness: ${why}: the connection is ended, and its open calls fail (ADR-0084)`);
+    this.#gone(live, why);
+    live.channel.kill();
   }
 
   /** The spawner that runs now, started when none runs. Undefined once closed. */
@@ -537,6 +607,7 @@ export class Spawner implements FileOps {
     live.calls.clear();
     this.#hold(live);
     for (const call of calls) {
+      if (call.kind !== "spawn" && call.timer !== undefined) clearTimeout(call.timer);
       if (call.kind === "spawn") {
         const ran = call.state === "running" ? "; the process may still run" : "";
         call.proc.fail(new SpawnerGoneError(`${why} before the answer came${ran}`));
@@ -585,6 +656,16 @@ export class Spawner implements FileOps {
       return this.#broken(live, "a frame that is not an object");
     }
     const f = frame as Record<string, unknown>;
+    if (f.id === undefined && f.op === "memory-kill" && this.#opts.onEvent !== undefined) {
+      let wrong: string | undefined;
+      try {
+        wrong = this.#opts.onEvent(f);
+      } catch (err) {
+        this.#log(`jr2 harness: an event's taker threw: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (wrong !== undefined) return this.#broken(live, wrong);
+      return;
+    }
     if (typeof f.id !== "string") return this.#broken(live, "a frame with no id");
     const call = live.calls.get(f.id);
     if (call === undefined) return this.#broken(live, "a frame for no open call");
@@ -599,6 +680,13 @@ export class Spawner implements FileOps {
         call.proc.fail(new SpawnError(call.file, f.code, f.message.slice(0, 4096)));
         return;
       }
+      if (f.code === TOO_LARGE) {
+        if (call.kind !== "read" || call.max === undefined)
+          return this.#broken(live, "ETOOLARGE for no read with a max");
+        this.#settle(live, f.id);
+        call.reject(new FileOpError(TOO_LARGE, tooLargeWords(call.path, call.max), call.path));
+        return;
+      }
       this.#settle(live, f.id);
       call.reject(new FileOpError(f.code, f.message.slice(0, 4096), call.path));
       return;
@@ -607,8 +695,34 @@ export class Spawner implements FileOps {
     if (op !== "ok") return this.#broken(live, `a ${String(op).slice(0, 20)} frame for a file op`);
     if (call.kind === "read") {
       if (typeof f.data !== "string" || !BASE64.test(f.data)) return this.#broken(live, "a read answer with no data");
+      const bytes = Buffer.from(f.data, "base64");
+      if (call.max !== undefined && bytes.length > call.max) {
+        return this.#broken(live, "a read answer longer than its max");
+      }
       this.#settle(live, f.id);
-      call.resolve(Buffer.from(f.data, "base64"));
+      call.resolve(bytes);
+      return;
+    }
+    if (call.kind === "lstat") {
+      const kind = f.kind;
+      if (
+        (kind !== "file" && kind !== "directory" && kind !== "link" && kind !== "other") ||
+        !isCount(f.size) ||
+        typeof f.mtimeMs !== "number" ||
+        !Number.isFinite(f.mtimeMs) ||
+        (kind === "link") !== (typeof f.target === "string") ||
+        (typeof f.target === "string" &&
+          (f.target.length === 0 || f.target.length > MAX_LINK_TARGET || f.target.includes("\0")))
+      ) {
+        return this.#broken(live, "an lstat answer with wrong fields");
+      }
+      this.#settle(live, f.id);
+      call.resolve({
+        kind,
+        size: f.size,
+        mtimeMs: f.mtimeMs,
+        ...(kind === "link" ? { target: f.target as string } : {}),
+      } satisfies LstatAnswer);
       return;
     }
     if (call.kind === "write" || call.kind === "unlink") {
@@ -694,6 +808,8 @@ export class Spawner implements FileOps {
   }
 
   #settle(live: Live, id: string): void {
+    const call = live.calls.get(id);
+    if (call !== undefined && call.kind !== "spawn" && call.timer !== undefined) clearTimeout(call.timer);
     live.calls.delete(id);
     this.#hold(live);
   }
@@ -805,6 +921,22 @@ function isStartEnv(v: unknown): v is Record<string, string> {
     if (total > START_ENV_BOUNDS.total) return false;
   }
   return true;
+}
+
+/** The longest link target that an `lstat` answers: Linux's PATH_MAX. */
+const MAX_LINK_TARGET = 4096;
+
+/** The Harness's words for a file too large for one read: they reach the model as a tool error. */
+export function tooLargeWords(path: string, max: number): string {
+  return (
+    `read ${path}: the file is larger than ${sizeWords(max)}, the most that one read takes (ADR-0084). ` +
+    "Read a part of it with bash: head -c, tail -c, or sed -n 'A,Bp'."
+  );
+}
+
+function sizeWords(bytes: number): string {
+  if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) === 0) return `${bytes / (1024 * 1024)} MiB`;
+  return `${bytes} bytes`;
 }
 
 function isEntryName(v: unknown): v is string {

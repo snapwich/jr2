@@ -43,7 +43,7 @@ import { syncer } from "./sync.ts";
 import { bundleHandoff } from "./handoff-bundle.ts";
 import { landingOf } from "./handoff-land.ts";
 import { seatFacts, standingBriefing } from "./briefing.ts";
-import { clearShm, clearShmInDomain, podMemoryGuard } from "./memory-guard.ts";
+import { clearShm, clearShmInDomain, MemoryGuard, podMemoryGuard } from "./memory-guard.ts";
 import { admissionFault, modelsFor } from "./provider.ts";
 import { McpHost } from "./mcp.ts";
 import { loadHarnessSpec, mcpAdmissionFault } from "./spec.ts";
@@ -221,9 +221,12 @@ if (!menuOnly) {
 // `/dev/shm` empty before any Working tool runs (ADR-0060): shm files outlive a container restart
 // and stay charged to the pod, so a Harness restarted after a memory kill would start against the
 // memory that killed it — the lab's crash loop. In a Sandbox a process of the domain empties it,
-// because the domain writes there (`clearShmInDomain`, ADR-0076).
-if (children) await clearShmInDomain(children);
-else clearShm();
+// because the domain writes there (`clearShmInDomain`, ADR-0076). A guest agent empties its own
+// `/dev/shm` at its start (ADR-0061, ADR-0084): it is not the Harness's.
+if (children?.memoryKills === undefined) {
+  if (children) await clearShmInDomain(children);
+  else clearShm();
+}
 
 // git's default identity for the domain (startup.ts): the image's git, run in the domain, says
 // which system file it reads. Its answer sets only the domain's env.
@@ -266,9 +269,11 @@ const sha256 = (value: string): string => createHash("sha256").update(value).dig
 // One guard for the process (ADR-0061): it reads this container's cgroup, so every conversation's
 // `bash` calls share it. It polls from here on, not only while a `bash` call runs — a dev server
 // left from an earlier call or a human's exec session is one of the Agent's processes too. Off
-// where `memory.max` is `max` or unreadable (a host run).
-const guard = podMemoryGuard(children);
-guard.start();
+// where `memory.max` is `max` or unreadable (a host run). With a guest agent the Harness runs no
+// guard: the Sandbox's cgroup is not its own, and the guest agent's guard sends its kills on the
+// connection (`ChildPolicy.memoryKills`, ADR-0084).
+const guard = children?.memoryKills ?? podMemoryGuard(children);
+if (guard instanceof MemoryGuard) guard.start();
 
 // The Briefing's standing part (ADR-0062), composed once for the pod: its CPUs from the Downward API
 // (`JR2_CPUS`, ADR-0060) and its Size from the cgroup — read here, not per Turn, so every Turn of

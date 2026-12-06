@@ -24,8 +24,10 @@
 //	{"op":"resize","id":ID,"rows":N,"cols":N}      the terminal size of a spawn with a tty
 //	{"op":"pause","id":ID}  {"op":"resume","id":ID}  stop and start reading the output of spawn ID
 //	{"op":"read","id":ID,"path":ABS}
+//	{"op":"read","id":ID,"path":ABS,"max":N}       a file longer than N bytes answers ETOOLARGE (below)
 //	{"op":"write","id":ID,"path":ABS,"data":B64}   makes the missing folders, then the file
 //	{"op":"stat","id":ID,"path":ABS}               follows links
+//	{"op":"lstat","id":ID,"path":ABS}              does not follow a link
 //	{"op":"readdir","id":ID,"path":ABS}            the names in a folder
 //	{"op":"unlink","id":ID,"path":ABS}             removes one name; never a folder, never what a link names
 //	{"op":"env","id":ID}                           the serving process's own start env (below)
@@ -39,8 +41,27 @@
 //	{"id":ID,"op":"ok","data":B64}                                 read
 //	{"id":ID,"op":"ok","names":[NAME,...]}                         readdir, sorted
 //	{"id":ID,"op":"ok","kind":"file"|"directory"|"other","size":N,"mtimeMs":N,"realpath":ABS}  stat
+//	{"id":ID,"op":"ok","kind":"file"|"directory"|"link"|"other","size":N,"mtimeMs":N}  lstat
+//	{"id":ID,"op":"ok","kind":"link","size":N,"mtimeMs":N,"target":TEXT}  lstat of a link
 //	{"id":ID,"op":"ok","env":{NAME:VALUE}}                         env
 //	{"id":ID,"op":"error","code":"ENOENT","message":TEXT}
+//
+// And one frame that answers no call, an event, with no ID. Only the guest agent sends it
+// (package guest, ADR-0061), so the confined spawner's channel never carries one:
+//
+//	{"op":"memory-kill","limitBytes":N,"peakBytes":N,"ageMs":N,"dropped":N}            a kill of the guard
+//	{"op":"memory-kill","limitBytes":N,"processes":N,"cause":"limit"|"sandbox","ageMs":N,"dropped":N}  a kernel kill
+//
+// A kill of the guard has `peakBytes` and no `processes`; a kernel kill that the guard missed has
+// `processes` (1 to 999) and no `peakBytes`, and `cause` only where the guard could tell it.
+// `ageMs` is how long the kill waited in the guest agent before this send. `dropped`, when it is
+// there, is how many older kills the guest agent dropped since its last event, because it keeps a
+// bounded list while no connection is live. The guest agent sends a kill before it ends the
+// processes of that kill, so the Harness reads it before their exit frames.
+//
+// `read` with `max` reads at most `max` bytes: a file that is longer answers `error` with the code
+// ETOOLARGE, which is no errno, and nothing more of the file is read or sent. `lstat` answers a link
+// as the kind `link`, with its own size and mtime, and the text that it holds as `target`.
 //
 // An ID is a non-empty string. A spawn's ID names that spawn until its exit frame; a file op's ID
 // is answered once. A spawn either answers `error` (it did not start) or `started`, then any `out`,
@@ -122,6 +143,7 @@ const (
 	opRead    = "read"
 	opWrite   = "write"
 	opStat    = "stat"
+	opLstat   = "lstat"
 	opReaddir = "readdir"
 	opUnlink  = "unlink"
 	opEnv     = "env"
@@ -146,6 +168,8 @@ type inFrame struct {
 	Cols   int               `json:"cols"`
 	// OomScoreAdj is a spawn's oom_score_adj, or nil: the child keeps the value that it inherits.
 	OomScoreAdj *int `json:"oomScoreAdj"`
+	// Max is the most bytes that a `read` reads, or nil: no bound.
+	Max *int64 `json:"max"`
 }
 
 // ttySize is the size of a spawn's pseudo-terminal, in characters.
@@ -221,6 +245,10 @@ type Options struct {
 	// Env is the env that `env` answers, as os.Environ gives it. Nil: os.Environ() when the channel
 	// starts.
 	Env []string
+	// Attach is called when the channel starts, with a send of event frames (a frame with no ID). It
+	// gives a detach, which is called when the channel ends. send gives false when the frame did not
+	// go on the channel. Nil: no event is sent. The guest agent sends its memory kills by it.
+	Attach func(send func(frame map[string]any) bool) (detach func())
 }
 
 // spawner is the state of one channel.
@@ -260,6 +288,10 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 		opts.Env = os.Environ()
 	}
 	s := &spawner{opts: opts, out: bufio.NewWriter(out), procs: map[string]*proc{}}
+	if opts.Attach != nil {
+		detach := opts.Attach(s.send)
+		defer detach()
+	}
 	r := bufio.NewReaderSize(in, 64<<10)
 	for {
 		line, err := readLine(r)
@@ -320,9 +352,9 @@ func (s *spawner) isDead() bool {
 	return s.dead
 }
 
-// send writes one frame. A channel that cannot be written ends the spawner at its next frame or at
-// the end of its input: the Harness is gone.
-func (s *spawner) send(frame map[string]any) {
+// send writes one frame, and says whether it went on the channel. A channel that cannot be written
+// ends the spawner at its next frame or at the end of its input: the Harness is gone.
+func (s *spawner) send(frame map[string]any) bool {
 	b, err := json.Marshal(frame)
 	if err != nil {
 		panic(err) // Every frame is made here, of strings, numbers and nil.
@@ -330,15 +362,16 @@ func (s *spawner) send(frame map[string]any) {
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
 	if s.dead {
-		return
+		return false
 	}
 	if _, err := s.out.Write(append(b, '\n')); err == nil {
 		err = s.out.Flush()
 		if err == nil {
-			return
+			return true
 		}
 	}
 	s.dead = true
+	return false
 }
 
 // sendOut sends one chunk of a process's stdout or stderr.
@@ -402,7 +435,7 @@ func (s *spawner) handle(f *inFrame) {
 		}
 	case opEnv:
 		s.send(map[string]any{"id": id, "op": "ok", "env": startEnv(s.opts.Env)})
-	case opRead, opWrite, opStat, opReaddir, opUnlink:
+	case opRead, opWrite, opStat, opLstat, opReaddir, opUnlink:
 		if !filepath.IsAbs(f.Path) {
 			s.fail(id, "EINVAL", fmt.Sprintf("%s: the path %q is not absolute", f.Op, f.Path))
 			return
@@ -415,7 +448,15 @@ func (s *spawner) handle(f *inFrame) {
 				return
 			}
 		}
-		go s.fileOp(id, f.Op, f.Path, data)
+		maxBytes := int64(-1)
+		if f.Op == opRead && f.Max != nil {
+			if *f.Max < 0 {
+				s.fail(id, "EINVAL", fmt.Sprintf("read: max %d is less than 0", *f.Max))
+				return
+			}
+			maxBytes = *f.Max
+		}
+		go s.fileOp(id, f.Op, f.Path, data, maxBytes)
 	default:
 		s.fail(id, "EINVAL", fmt.Sprintf("%q is no op", f.Op))
 	}
@@ -1015,10 +1056,14 @@ func lookPath(file, path, cwd string) (string, error) {
 }
 
 // fileOp does one file tool's I/O, in this process, so the domain's rules apply to it.
-func (s *spawner) fileOp(id, op, path string, data []byte) {
+func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 	switch op {
 	case opRead:
-		b, err := os.ReadFile(path)
+		b, err := readBounded(path, maxBytes)
+		if errors.Is(err, errTooLarge) {
+			s.fail(id, codeTooLarge, err.Error())
+			return
+		}
 		if err != nil {
 			s.fail(id, errnoName(err), err.Error())
 			return
@@ -1054,6 +1099,29 @@ func (s *spawner) fileOp(id, op, path string, data []byte) {
 		}
 		s.send(map[string]any{"id": id, "op": "ok", "kind": kind, "size": info.Size(),
 			"mtimeMs": info.ModTime().UnixMilli(), "realpath": real})
+	case opLstat:
+		info, err := os.Lstat(path)
+		if err != nil {
+			s.fail(id, errnoName(err), err.Error())
+			return
+		}
+		frame := map[string]any{"id": id, "op": "ok", "size": info.Size(), "mtimeMs": info.ModTime().UnixMilli()}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				s.fail(id, errnoName(err), err.Error())
+				return
+			}
+			frame["kind"], frame["target"] = "link", target
+		case info.Mode().IsRegular():
+			frame["kind"] = "file"
+		case info.IsDir():
+			frame["kind"] = "directory"
+		default:
+			frame["kind"] = "other"
+		}
+		s.send(frame)
 	case opReaddir:
 		// The names alone, sorted. A name that is not UTF-8 travels with U+FFFD in place of each bad
 		// byte (JSON text), so the Harness names a folder by such a name only to show it.
@@ -1076,6 +1144,49 @@ func (s *spawner) fileOp(id, op, path string, data []byte) {
 		}
 		s.send(map[string]any{"id": id, "op": "ok"})
 	}
+}
+
+// codeTooLarge is the code of a `read` whose file is longer than its `max`: no errno has it, so the
+// Harness tells it from each failure of the system.
+const codeTooLarge = "ETOOLARGE"
+
+var errTooLarge = errors.New("the file is longer than the read's max")
+
+// readBounded reads the file at path, and at most maxBytes bytes of it when maxBytes is not -1: a file that
+// is longer gives errTooLarge, and no more of it is read. The size from fstat is checked first; a
+// file that grows, or that fstat gives as 0 bytes (a file of /proc), is bounded by the read itself.
+func readBounded(path string, maxBytes int64) ([]byte, error) {
+	if maxBytes < 0 {
+		return os.ReadFile(path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	tooLarge := func(size string) error {
+		return fmt.Errorf("read %s: %w: %s bytes, more than %d", path, errTooLarge, size, maxBytes)
+	}
+	if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() > maxBytes {
+		return nil, tooLarge(strconv.FormatInt(info.Size(), 10))
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, &os.PathError{Op: "read", Path: path, Err: unwrapErrno(err)}
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, tooLarge("at least " + strconv.FormatInt(maxBytes+1, 10))
+	}
+	return b, nil
+}
+
+// unwrapErrno is err's errno where it has one, so the error keeps Go's `<op> <path>: <text>` form.
+func unwrapErrno(err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno
+	}
+	return err
 }
 
 // errnoName is the errno of err by its C name (EACCES, ENOENT), as Node names an error's code.

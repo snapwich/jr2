@@ -164,13 +164,21 @@ export type HarnessAppDeps = {
   /** The execs a `command` Effect runs as (ADR-0067) — one `Execs` per process in production.
    * Omitted, `/exec/*` answers 501: this Harness runs no command. */
   execs?: Execs;
-  /** Hear the memory guard's kills (ADR-0061, layer 4) — `MemoryGuard.onKill` in production: its
-   * own, with a `peak`, and the kernel's that it counted, with `processes`. Each
+  /** Hear the memory guard's kills (ADR-0061, layer 4) — `MemoryGuard.onKill` in production, or
+   * with a guest agent `GuestKills.onKill` (ADR-0084): its own, with a `peak`, and the kernel's that
+   * it counted, with `processes`; `at` when the kill is older than its report. Each
    * lands on the stream of every conversation whose Submission is running, where the Orchestrator
    * reads it and keeps a workspace notice (ADR-0062). Every kill is also kept for
    * `GET /memory-kills`, under the same id. Omitted, no kill is reported. */
   memoryKills?: (
-    listener: (kill: { seq?: number; peak?: string; limit: string; processes?: number; cause?: KillCause }) => void,
+    listener: (kill: {
+      seq?: number;
+      peak?: string;
+      limit: string;
+      processes?: number;
+      cause?: KillCause;
+      at?: Date;
+    }) => void,
   ) => () => void;
   /** Hear when a `bash` call returned a kill's verdict to its model — `MemoryGuard.onTold` in
    * production: the conversation goes into that kill's `told` (ADR-0062). */
@@ -310,7 +318,8 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   /** The guard's number for each recent kill, to its id — as many as the pod keeps. */
   const idOfSeq = new Map<number, string>();
   deps.memoryKills?.((kill) => {
-    const at = new Date();
+    // A guest agent's kill that waited for a connection says when it happened (ADR-0084).
+    const at = kill.at ?? new Date();
     const id = killId(at);
     if (kill.seq !== undefined) {
       idOfSeq.set(kill.seq, id);

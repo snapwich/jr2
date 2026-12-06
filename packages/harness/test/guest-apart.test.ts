@@ -8,7 +8,7 @@
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { EngineTool } from "../src/engine.ts";
@@ -17,7 +17,8 @@ import { frameExistsIn, runIn, type ChildPolicy } from "../src/children.ts";
 import { spawnShell } from "../src/shell.ts";
 import { FileOpError, SpawnError, type Spawned, type Spawner } from "../src/spawner.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
-import type { ExecRead } from "../src/wire.ts";
+import type { ExecRead, MemoryKillsResponse, PodMemoryKill } from "../src/wire.ts";
+import { harnessApp } from "../src/app.ts";
 import { apartChildren, type Apart } from "./support/children.ts";
 
 let a: Apart;
@@ -322,4 +323,103 @@ test("runIn's oomScoreAdj is written by the guest agent, in its pid namespace (A
     oomScoreAdj: 1000,
   });
   assert.equal(r.stdout, "1000\n");
+});
+
+// ─── the memory guard in the guest agent (ADR-0061) ─────────────────────────
+// The guest agent's guard reads the cgroup folder that its seam names (`a.cgroup`), which the test
+// writes through the guest agent: an unprivileged user namespace cannot set a real cgroup limit, so
+// the KERNEL's limit and kill are not tested here. The kill of a real process of the Sandbox, the
+// event on the wire, the spared guest agent and the Harness's record are.
+
+test("a kill of the guest agent's guard ends the Agent's process, empties its shm, and lands in the Harness's record (ADR-0061)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "jr2-apart-kills-"));
+  const kills = children.memoryKills;
+  assert.ok(kills, "a guest agent's domain has the guest agent's kills");
+  const app = harnessApp({
+    longPollMs: 25,
+    checkBearer: () => true,
+    runSubmissionFor: () => () => new Promise<void>(() => {}),
+    conversationsDir: root,
+    memoryKills: (listener) => kills.onKill(listener),
+    memoryTold: (teller) => kills.onTold(teller),
+  });
+  const watch = kills.watch({ agent: "coder", instanceId: "i1" });
+  const hog = children.spawner.spawn({ argv: ["sleep", "600"], env: children.env, cwd: "/" });
+  const pid = await hog.started;
+  await put(join(a.shm, "segment"), "left by the hog");
+  await put(join(a.cgroup, "cgroup.procs"), `1\n${pid}\n`);
+  await put(join(a.cgroup, "memory.stat"), `anon ${Math.floor(1.9 * 1024 ** 3)}\nshmem 0\n`);
+  // The limit last: with it the guard is on, within the second of its probe.
+  await put(join(a.cgroup, "memory.max"), `${2 * 1024 ** 3}\n`);
+  assert.deepEqual(await hog.exited, { code: null, signal: "SIGKILL" });
+  watch.end();
+  assert.equal(
+    watch.verdict(),
+    "killed: memory limit (peak 1.9Gi of 2Gi); use fewer workers or a larger Size",
+    "the event came before the exit of the process that it ended",
+  );
+  assert.deepEqual(await children.spawner.readdir(a.shm), [], "the guest agent emptied its shm folder");
+  assert.match(await sh("cat /proc/1/comm"), /jr2-guest/, "the guest agent spared itself");
+  const listed = await memoryKills(app);
+  assert.ok(listed.length >= 1);
+  assert.deepEqual(
+    listed.map(({ peak, limit, processes }) => ({ peak, limit, processes })),
+    listed.map(() => ({ peak: "1.9Gi", limit: "2Gi", processes: undefined })),
+  );
+  // Below the limit again, for the next test.
+  await put(join(a.cgroup, "memory.stat"), "anon 1024\nshmem 0\n");
+  // A kernel kill that the guard missed: the kernel's count rises and `oom` does not, so the cause is
+  // the Sandbox's. The first read of the count is the base, and the rise is reported after a second,
+  // well after the guard's own kill above.
+  await put(join(a.cgroup, "memory.events"), "oom 0\noom_kill 0\n");
+  await new Promise((r) => setTimeout(r, 1_200));
+  await put(join(a.cgroup, "memory.events"), "oom 0\noom_kill 2\n");
+  let kernel: PodMemoryKill | undefined;
+  for (let i = 0; i < 100 && kernel === undefined; i++) {
+    kernel = (await memoryKills(app)).find((k) => k.processes !== undefined);
+    if (kernel === undefined) await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.deepEqual(
+    kernel && { peak: kernel.peak, limit: kernel.limit, processes: kernel.processes, cause: kernel.cause },
+    { peak: undefined, limit: "2Gi", processes: 2, cause: "sandbox" },
+  );
+  await put(join(a.cgroup, "memory.max"), "max\n");
+});
+
+async function memoryKills(app: ReturnType<typeof harnessApp>): Promise<PodMemoryKill[]> {
+  for (let i = 0; i < 100; i++) {
+    const res = await app.request("/memory-kills");
+    const listed = ((await res.json()) as MemoryKillsResponse).kills;
+    if (listed.length > 0) return listed;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return [];
+}
+
+test("the guest agent sets umask 002, so each process of the Agent writes group-writable files (ADR-0005)", async () => {
+  assert.equal((await sh("umask")).trim(), "0002");
+  assert.equal((await sh("touch umask-probe && stat -c %a umask-probe")).trim(), "664");
+});
+
+test("read: a file larger than one read takes is a tool error that says what to do, and the connection lives", async () => {
+  const dir = join(a.work, "large");
+  await sh(`mkdir -p ${dir} && truncate -s 49M ${dir}/big.bin && echo small > ${dir}/small.txt`);
+  const { read } = toolsIn(dir);
+  assert.match(
+    await failure(read!, { path: "big.bin" }),
+    /the file is larger than .*, the most that one read takes \(ADR-0084\)\. Read a part of it with bash/,
+  );
+  assert.equal(await text(read!, { path: "small.txt" }), "small\n", "the same connection answers the next read");
+  await assert.rejects(children.spawner.read(join(dir, "small.txt"), { max: 3 }), { code: "ETOOLARGE" });
+});
+
+test("lstat looks at a link in the Sandbox, not what it names", async () => {
+  const dir = join(a.work, "links");
+  await sh(`mkdir -p ${dir} && echo hi > ${dir}/target && ln -s target ${dir}/link`);
+  assert.deepEqual(
+    { ...(await children.spawner.lstat(join(dir, "link"))), mtimeMs: 0 },
+    { kind: "link", size: 6, mtimeMs: 0, target: "target" },
+  );
+  assert.equal((await children.spawner.lstat(join(dir, "target"))).kind, "file");
+  await assert.rejects(children.spawner.lstat(join(dir, "none")), { code: "ENOENT" });
 });

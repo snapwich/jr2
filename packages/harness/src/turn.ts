@@ -77,7 +77,7 @@ import type { EngineSeat } from "./record.ts";
 import type { ConversationKeeper } from "./keep.ts";
 import { mcpServersFor, resolveDefinition, type HarnessSpec, type ResolvedDefinition } from "./spec.ts";
 import type { HistoryMessage, SubmissionUsage } from "./wire.ts";
-import type { MemoryGuard } from "./memory-guard.ts";
+import type { MemoryKills } from "./kill-board.ts";
 import { workingToolsFor } from "./working-tools.ts";
 import { hasProjectContext, projectContexts, type ContextOptions } from "./project-context.ts";
 
@@ -114,9 +114,10 @@ export type TurnDeps = {
   /** The kept conversation (`keep.ts`, ADR-0023): each body the print makes is also an entry, sent
    * to the Orchestrator in batches. Omitted, nothing is kept past the pod. */
   keep?: Pick<ConversationKeeper, "add" | "kick" | "slot">;
-  /** The process's memory guard (ADR-0061), watching every `bash` call. `main.ts` passes the one
-   * over this pod's cgroup; omitted, no guard watches. */
-  guard?: MemoryGuard;
+  /** The memory guard's kills (ADR-0061), watching every `bash` call. `main.ts` passes the guard
+   * over this pod's cgroup, or the guest agent's kills (`ChildPolicy.memoryKills`, ADR-0084);
+   * omitted, no guard watches. */
+  guard?: MemoryKills;
   /** The Harness's output folder (ADR-0076), which each `bash` call prunes when it ends. `main.ts`
    * passes the Sandbox's; omitted, nothing prunes. */
   output?: OutputFolder;

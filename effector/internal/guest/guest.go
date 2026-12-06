@@ -15,6 +15,10 @@
 // dials again: after 100 ms, doubled to 5 s, and from 100 ms again after a connection that lived
 // 10 s. It never exits because the Harness is away. The processes that it started run on.
 //
+// It also guards the memory of its container (package memguard, ADR-0061) from its start, and
+// sends each kill to the Harness as an event on the connection (Kills): while no connection is
+// live, the kills wait in a bounded list and go after the next hello.
+//
 // Config is by env:
 //
 //	JR2_GUEST_HARNESS      host:port of the Harness's listener for the guest agent

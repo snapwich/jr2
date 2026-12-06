@@ -455,6 +455,80 @@ func TestFileOps(t *testing.T) {
 	}
 }
 
+// `read` with `max`: a file of at most `max` bytes is read whole; a longer one answers ETOOLARGE and
+// sends none of its bytes; so does a file that stat gives as 0 bytes and that reads longer (a file of
+// /proc). A `max` below 0 is EINVAL.
+func TestReadWithMax(t *testing.T) {
+	h := start(t, nil)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.send(map[string]any{"op": "read", "id": "fits", "path": file, "max": 10})
+	if f := h.next("fits"); f["op"] != "ok" || f["data"] != base64.StdEncoding.EncodeToString([]byte("0123456789")) {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "read", "id": "big", "path": file, "max": 9})
+	if f := h.next("big"); f["op"] != "error" || f["code"] != "ETOOLARGE" || f["data"] != nil ||
+		!strings.Contains(fmt.Sprint(f["message"]), "10 bytes, more than 9") {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "read", "id": "proc", "path": "/proc/self/status", "max": 16})
+	if f := h.next("proc"); f["op"] != "error" || f["code"] != "ETOOLARGE" {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "read", "id": "neg", "path": file, "max": -1})
+	if f := h.next("neg"); f["op"] != "error" || f["code"] != "EINVAL" {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "read", "id": "dir", "path": dir, "max": 100})
+	if f := h.next("dir"); f["op"] != "error" || f["code"] != "EISDIR" {
+		t.Fatalf("%v", f)
+	}
+}
+
+// `lstat` does not follow a link: a link answers the kind `link` and the text it holds, a link
+// that names nothing too; a file and a folder answer as `stat` does, with no realpath.
+func TestLstat(t *testing.T) {
+	h := start(t, nil)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, []byte("abc"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("f", filepath.Join(dir, "rel")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/nowhere/at/all", filepath.Join(dir, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	h.send(map[string]any{"op": "lstat", "id": "rel", "path": filepath.Join(dir, "rel")})
+	if f := h.next("rel"); f["op"] != "ok" || f["kind"] != "link" || f["target"] != "f" || f["size"] != float64(1) || f["mtimeMs"] == nil {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "lstat", "id": "dangling", "path": filepath.Join(dir, "dangling")})
+	if f := h.next("dangling"); f["kind"] != "link" || f["target"] != "/nowhere/at/all" {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "lstat", "id": "file", "path": file})
+	if f := h.next("file"); f["kind"] != "file" || f["size"] != float64(3) || f["target"] != nil || f["realpath"] != nil {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "lstat", "id": "dir", "path": dir})
+	if f := h.next("dir"); f["kind"] != "directory" {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "lstat", "id": "none", "path": filepath.Join(dir, "none")})
+	if f := h.next("none"); f["op"] != "error" || f["code"] != "ENOENT" {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "lstat", "id": "rel-path", "path": "relative"})
+	if f := h.next("rel-path"); f["op"] != "error" || f["code"] != "EINVAL" {
+		t.Fatalf("%v", f)
+	}
+}
+
 // A frame with an id and a wrong op or field answers EINVAL and the channel goes on; a second spawn
 // with an id in use is refused. A frame that is not JSON, or has no id, ends the spawner: the two
 // sides no longer agree.

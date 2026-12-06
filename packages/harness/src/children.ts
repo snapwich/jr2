@@ -44,6 +44,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { GuestKills } from "./guest-kills.ts";
 import {
   SpawnError,
   Spawner,
@@ -224,6 +225,10 @@ export type ChildPolicy = {
   /** The confiner that made the domain. A process of the domain can confine a child of its own
    * further with it (`effector confine`): Landlock adds the new rules to the domain's. */
   readonly confiner: string;
+  /** The memory kills of the guest agent's guard, which come on its connection (ADR-0061,
+   * ADR-0084). Only a guest agent's domain has them: there the Harness runs no guard of its own,
+   * because the Sandbox's cgroup is not the Harness's. Undefined for the confined child. */
+  readonly memoryKills?: GuestKills;
 };
 
 /** The Stand-ins in `dir`, by the held secret's name: each file's value, one trailing newline off. */
@@ -499,7 +504,10 @@ export type GuestPolicyInputs = {
  */
 export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<ChildPolicy> {
   const log = inputs.log ? { log: inputs.log } : {};
-  const spawner = new Spawner({ transport: inputs.transport, ...log });
+  // The guest agent's kills arrive from its first connection on, with the kills it kept while none
+  // was live: the taker is there before the first frame.
+  const memoryKills = new GuestKills(inputs.log);
+  const spawner = new Spawner({ transport: inputs.transport, ...log, onEvent: (f) => memoryKills.receive(f) });
   let start: Record<string, string | undefined>;
   try {
     start = await spawner.env();
@@ -516,7 +524,7 @@ export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<Child
     { home: start.HOME ?? "/home/jr2", tmp: start.TMPDIR ?? "/tmp" },
     inputs.log,
   );
-  return { env, spawner, confiner: CONFINER };
+  return { env, spawner, confiner: CONFINER, memoryKills };
 }
 
 /**

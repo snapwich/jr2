@@ -28,7 +28,7 @@ import { Type } from "typebox";
 import type { TextContent } from "@earendil-works/pi-ai";
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import type { EngineTool, EngineToolResult } from "./engine.ts";
-import type { GuardOwner, MemoryGuard } from "./memory-guard.ts";
+import type { GuardOwner, MemoryKills } from "./kill-board.ts";
 import { copyOutputToSandbox, OutputFolder } from "./output-folder.ts";
 import {
   createBashToolDefinition,
@@ -66,7 +66,7 @@ export function workingToolsFor(
   definition: AgentDefinition,
   cwd: string,
   opts: {
-    guard?: MemoryGuard | undefined;
+    guard?: MemoryKills | undefined;
     owner?: GuardOwner | undefined;
     children?: ChildPolicy | undefined;
     output?: OutputFolder | undefined;
@@ -323,7 +323,7 @@ const KILLED_STATUS =
  */
 export function guarded(
   bash: EngineTool,
-  guard: Pick<MemoryGuard, "watch"> | undefined,
+  guard: Pick<MemoryKills, "watch"> | undefined,
   owner: GuardOwner | undefined,
 ): EngineTool {
   if (guard === undefined) return bash;

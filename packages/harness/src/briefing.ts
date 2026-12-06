@@ -22,7 +22,7 @@
 
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
-import { formatBytes } from "./memory-guard.ts";
+import { formatBytes } from "./kill-board.ts";
 import { allowedPicksText, answerText, sanitizeToolNamePart } from "./menu.ts";
 import type { ResolvedDefinition } from "./spec.ts";
 import type { Notice, SteeringMessage } from "./wire.ts";

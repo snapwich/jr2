@@ -1,6 +1,6 @@
 # The Effector (ADR-0068): one static binary, `effector`, that the jr2-harness image carries at
 # /opt/jr2/bin/effector. A second static binary, `jr2-guest`, is the guest agent of a Sandbox
-# (ADR-0084): it links the spawner and the reaper alone, none of the Effector's kinds. The same toolchain and lint as operator/. It imports the standard library
+# (ADR-0084): it links the spawner, the reaper and the memory guard alone, none of the Effector's kinds. The same toolchain and lint as operator/. It imports the standard library
 # alone, so nothing is downloaded and the Harness image's Go stage copies this directory only.
 
 # Pin the Go toolchain to the version go.mod declares, as operator/ does, so a build matches CI.

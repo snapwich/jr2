@@ -31,12 +31,29 @@
 // cgroup for the Agent's processes (KEP-5474), which replaces this polling.
 //
 // The decision (`MemoryGuard`) takes its reads and its effects injected; the process side
-// (`cgroupReader`, `killAgentProcesses`, `clearShm`) is thin on purpose.
+// (`cgroupReader`, `killAgentProcesses`, `clearShm`) is thin on purpose. Its kills go to a
+// `KillBoard` (`kill-board.ts`), where the running `bash` calls and the streams hear them.
+//
+// With a guest transport (ADR-0084) this module is not used: the Harness is in another pod, not in
+// the Sandbox's cgroup, so the guest agent guards that cgroup (`effector/internal/memguard`, Go) and
+// sends each kill on its connection (`guest-kills.ts`). This module stays for the confined child
+// and for the Instance Harness, which run in their own container.
 
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runIn, type ChildPolicy } from "./children.ts";
 import { MAX_KILLED_PROCESSES, type KillCause } from "./wire.ts";
+import {
+  formatBytes,
+  guardVerdict,
+  KillBoard,
+  MEMORY_LIMIT_KILLED,
+  type FiredKill,
+  type GuardOwner,
+  type GuardWatch,
+} from "./kill-board.ts";
+
+export { formatBytes, MEMORY_LIMIT_KILLED, type FiredKill, type GuardOwner, type GuardWatch };
 
 /** How often the guard reads the cgroup. The lab won 6/6 on amd64 at
  * 10 ms (0.8% of a core) and only half at 50 ms (ADR-0061). Turn mechanics, not an author dial. */
@@ -50,10 +67,6 @@ const THRESHOLD = 0.9;
  * (the list, the kill, the read again, `/dev/shm`) takes milliseconds; the kernel counts its kill
  * when it chooses the victim. A second leaves room for both orders. */
 export const FOLD_MS = 1_000;
-
-/** The fixed prefix of a memory kill's text — the same prefix the Orchestrator's fault reason for
- * an `OOMKilled` Harness starts with (ADR-0061, layer 5), so both read as one kind of fault. */
-export const MEMORY_LIMIT_KILLED = "killed: memory limit";
 
 /** The cgroup, as the guard reads it. `undefined` is "unreadable or unlimited": the guard is off. */
 export type CgroupRead = {
@@ -77,31 +90,11 @@ export type GuardEffects = {
   log(line: string): void;
 };
 
-/** One `bash` call under the guard: `end()` when it settles, then `verdict()` — the kill text
- * when the guard fired while it ran — and `told()` once the call has returned that text to the
- * model, which puts its conversation in the kill's `told` (ADR-0062). */
-export type GuardWatch = { end(): void; verdict(): string | undefined; told(): void };
-
-/** Whose `bash` call a watch is: the conversation it runs in (ADR-0062). */
-export type GuardOwner = { agent: string; instanceId: string };
-
-/** One kill as the guard reports it, in this process's memory alone (ADR-0061): sizes written the
- * way a Size is, and `seq`, the guard's own number for it — what `onTold` names it by. A kill of
- * the guard has its `peak`: it killed every process of the Agent. A kernel kill that the guard
- * missed has `processes`, how many the kernel killed, and no peak: the guard did not read one. It
- * has no id yet: the Harness gives it one (`killId`) when it puts the kill on the streams and in
- * the pod's list (ADR-0062). The Orchestrator's `StreamedKill` and `ListedKill` are what it reads
- * of those. */
-export type FiredKill = { seq: number; limit: string } & ({ peak: string } | { processes: number; cause?: KillCause });
-
 export class MemoryGuard {
   readonly #read: CgroupRead;
   readonly #effects: GuardEffects;
-  readonly #active = new Set<{ verdict?: string; seq?: number; owner?: GuardOwner }>();
-  readonly #listeners = new Set<(kill: FiredKill) => void>();
-  readonly #tellers = new Set<(seq: number, owner: GuardOwner) => void>();
+  readonly #board = new KillBoard();
   readonly #now: () => number;
-  #seq = 0;
   #timer: ReturnType<typeof setInterval> | undefined;
   /** The last limit read, for a kernel kill's report. */
   #limit: number | undefined;
@@ -148,36 +141,19 @@ export class MemoryGuard {
     this.#timer = undefined;
   }
 
-  /** Watch one `bash` call, for its verdict alone — the poll does not depend on it. `owner` is the
-   * conversation the call runs in, for the kill's `told`. */
+  /** Watch one `bash` call, for its verdict alone — the poll does not depend on it (`KillBoard`). */
   watch(owner?: GuardOwner): GuardWatch {
-    const call: { verdict?: string; seq?: number; owner?: GuardOwner } = owner === undefined ? {} : { owner };
-    this.#active.add(call);
-    return {
-      end: () => void this.#active.delete(call),
-      verdict: () => call.verdict,
-      // Told only when the answer reached the model: a call cut short — the container's end, a
-      // restart — never told it, and its conversation stays out of `told`.
-      told: () => {
-        if (call.seq === undefined || call.owner === undefined) return;
-        for (const teller of this.#tellers) teller(call.seq, call.owner);
-      },
-    };
+    return this.#board.watch(owner);
   }
 
-  /** Hear when a `bash` call returned a kill's verdict to its model: the kill's `seq`, and the
-   * conversation it told. Returns the unsubscribe. */
+  /** Hear when a `bash` call returned a kill's verdict to its model (`KillBoard`). */
   onTold(teller: (seq: number, owner: GuardOwner) => void): () => void {
-    this.#tellers.add(teller);
-    return () => void this.#tellers.delete(teller);
+    return this.#board.onTold(teller);
   }
 
-  /** Hear every kill — how the conversations whose Submissions run put it on their streams, so
-   * the Orchestrator keeps a workspace notice for the next Agent (ADR-0062). Returns the
-   * unsubscribe. */
+  /** Hear every kill (`KillBoard`). */
   onKill(listener: (kill: FiredKill) => void): () => void {
-    this.#listeners.add(listener);
-    return () => void this.#listeners.delete(listener);
+    return this.#board.onKill(listener);
   }
 
   /** One poll: read, and fire when usage is near the limit; then read the kernel's count. */
@@ -205,17 +181,10 @@ export class MemoryGuard {
     if (after !== undefined && after >= limit * THRESHOLD) this.#effects.killAgentProcesses();
     // shm files outlive the processes that wrote them and stay charged to the cgroup (ADR-0060).
     this.#effects.clearShm();
-    const verdict = `${MEMORY_LIMIT_KILLED} (peak ${formatBytes(peak)} of ${formatBytes(limit)}); use fewer workers or a larger Size`;
+    const verdict = guardVerdict(formatBytes(peak), formatBytes(limit));
     this.#effects.log(`jr2 harness: ${verdict} — killed the Agent's processes and cleared /dev/shm (ADR-0061)`);
     this.#firedAt = now;
-    const seq = ++this.#seq;
-    for (const call of this.#active) {
-      if (call.verdict !== undefined) continue;
-      call.verdict = verdict;
-      call.seq = seq;
-    }
-    const kill = { seq, peak: formatBytes(peak), limit: formatBytes(limit) };
-    for (const listener of this.#listeners) listener(kill);
+    this.#board.announce({ peak: formatBytes(peak), limit: formatBytes(limit) }, this.#effects.log);
   }
 
   /**
@@ -294,13 +263,10 @@ export class MemoryGuard {
         `container for memory ${why}, limit ${formatBytes(this.#limit)}; the guard did not act first, and it ` +
         "cannot say which process (ADR-0061)",
     );
-    const kill = {
-      seq: ++this.#seq,
-      limit: formatBytes(this.#limit),
-      processes,
-      ...(cause === undefined ? {} : { cause }),
-    };
-    for (const listener of this.#listeners) listener(kill);
+    this.#board.announce(
+      { limit: formatBytes(this.#limit), processes, ...(cause === undefined ? {} : { cause }) },
+      this.#effects.log,
+    );
   }
 
   /** Count `oom` up to `count` as taken by a kill that is accounted for. */
@@ -449,15 +415,11 @@ for (const entry of entries) {
  * program is this process's own node, which every Sandbox holds on the runtime volume.
  */
 export async function clearShmInDomain(children: ChildPolicy, dir = "/dev/shm"): Promise<void> {
+  // A guest agent empties its own `/dev/shm`, at its start and after each kill of its guard
+  // (ADR-0061, ADR-0084): no Node child is started in its Sandbox for it.
+  if (children.memoryKills !== undefined) return;
   const r = await runIn(children, [process.execPath, "-e", CLEAR_SHM, dir], { cwd: "/", timeoutMs: 60_000 });
   if (r.error !== undefined) console.error(`jr2 harness: /dev/shm was not emptied: ${r.error.message.trim()}`);
-}
-
-/** A byte count the way a Size is written: `2Gi`, `1.9Gi`, `512Mi`. */
-export function formatBytes(bytes: number): string {
-  const gi = bytes / 1024 ** 3;
-  if (gi >= 1) return `${Number(gi.toFixed(1))}Gi`;
-  return `${Math.round(bytes / 1024 ** 2)}Mi`;
 }
 
 function readOr(path: string): string | undefined {
