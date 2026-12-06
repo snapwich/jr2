@@ -227,8 +227,8 @@ type GitCredential struct {
 	Match string `json:"match"`
 	// Push names the entry's push Secret, `jr2-git-push-<hash of match>`, when the entry has one
 	// (ADR-0051). The operator mounts it into the Effector of each Custodian whose Workspace
-	// object binds a url that the entry matches (the longest match), at `@git/<push>/` under
-	// `JR2_EFFECTOR_GIT`. Empty: the entry has no push Secret.
+	// object binds a url that the entry matches (the longest match), at `<push>/` in the folder
+	// that `JR2_EFFECTOR_GIT` names (`/run/jr2/git/@git`). Empty: the entry has no push Secret.
 	// +optional
 	Push string `json:"push,omitempty"`
 }

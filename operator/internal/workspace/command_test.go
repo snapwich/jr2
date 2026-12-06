@@ -8,6 +8,7 @@ package workspace
 
 import (
 	"encoding/base64"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func testTheEffector(t *testing.T, in Input, pod *corev1.Pod, e corev1.Container
 	}
 	ee := env(e)
 	if ee[EnvPlacement] != in.WS.Name || ee[EnvOrchestratorKey] != in.WS.Spec.PublicKey || ee[EnvGuestValue] != in.WS.Spec.Value ||
-		ee[EnvKeyDir] != KeyDir || ee[EnvEffectorSecrets] != EffectSecretsDir || ee[EnvEffectorGit] != EffectorGitDir ||
+		ee[EnvKeyDir] != KeyDir || ee[EnvEffectorSecrets] != EffectSecretsDir || ee[EnvEffectorGit] != EffectorGitEntries ||
 		ee[EnvEffectorConfig] != EffectorConfigDir+"/"+EffectorConfigKey || ee[EnvCAFile] != TrustDir+"/ca.crt" {
 		t.Fatalf("effector env: %v", ee)
 	}
@@ -48,6 +49,11 @@ func testTheEffector(t *testing.T, in Input, pod *corev1.Pod, e corev1.Container
 	if mounts["effector-keys"].MountPath != KeyDir || mounts["effect-secrets"].MountPath != EffectSecretsDir ||
 		mounts["push-0"].MountPath != EffectorGitDir+"/@git/jr2-git-push-acme" || !mounts["push-0"].ReadOnly || !mounts["effector-config"].ReadOnly {
 		t.Fatalf("effector mounts: %+v", mounts)
+	}
+	// The Effector reads each folder in JR2_EFFECTOR_GIT as one entry: a push Secret mounted one
+	// level deeper stopped it with `open /run/jr2/git/@git/entry.json` (ADR-0068).
+	if path.Dir(mounts["push-0"].MountPath) != ee[EnvEffectorGit] {
+		t.Fatalf("the push Secret %s is not a folder of JR2_EFFECTOR_GIT %s", mounts["push-0"].MountPath, ee[EnvEffectorGit])
 	}
 	vols := map[string]corev1.Volume{}
 	for _, v := range pod.Spec.Volumes {

@@ -320,9 +320,13 @@ const (
 	EffectorScratch   = "/var/lib/jr2/scratch"
 )
 
-// GitFolder is the folder of a push Secret under JR2_EFFECTOR_GIT: `@git/<name>`. `@` is no
-// character of a secret's name, so no secret's file can take it (ADR-0068).
-func GitFolder(secret string) string { return EffectorGitDir + "/@git/" + secret }
+// EffectorGitEntries is the folder that JR2_EFFECTOR_GIT names: the Effector reads each folder in
+// it as one push Secret's entry (effector/internal/secrets.ReadGitEntries). `@` is no character of a
+// secret's name, so no secret's file can take it (ADR-0068).
+const EffectorGitEntries = EffectorGitDir + "/@git"
+
+// GitFolder is the folder of a push Secret: `<name>` in JR2_EFFECTOR_GIT.
+func GitFolder(secret string) string { return EffectorGitEntries + "/" + secret }
 
 func tcp(name string, n int32) corev1.ContainerPort {
 	return corev1.ContainerPort{Name: name, ContainerPort: n, Protocol: corev1.ProtocolTCP}
@@ -452,7 +456,7 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 			{Name: EnvKeyDir, Value: KeyDir},
 			{Name: EnvEffectorConfig, Value: EffectorConfigDir + "/" + EffectorConfigKey},
 			{Name: EnvEffectorSecrets, Value: EffectSecretsDir},
-			{Name: EnvEffectorGit, Value: EffectorGitDir},
+			{Name: EnvEffectorGit, Value: EffectorGitEntries},
 			{Name: EnvEffectorScratch, Value: EffectorScratch},
 			{Name: envHome, Value: EffectorScratch},
 		},
