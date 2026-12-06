@@ -495,6 +495,20 @@ class FakeCluster implements KubeAdmin {
   }
   /** The server's `gitVersion`, as `kubectl get --raw /version` reports it: at ADR-0037's floor by
    * default, so every test that is not about the floor converges past it. */
+  /** Each `kubectl exec`, and its answer: the Repo cache's `probe` says each url reaches, by default (ADR-0051). */
+  execs: Array<{ pod: string; container: string; argv: readonly string[] }> = [];
+  execAnswer = (argv: readonly string[]): { code: number; stdout: string; stderr: string } => ({
+    code: 0,
+    stdout: argv
+      .slice(3)
+      .map((url) => JSON.stringify({ url, identity: url, ok: true }))
+      .join("\n"),
+    stderr: "",
+  });
+  async execIn(opts: { pod: string; container: string; argv: readonly string[] }) {
+    this.execs.push(opts);
+    return this.execAnswer(opts.argv);
+  }
   version = "v1.35.0";
   versionReads = 0;
   versionFails = false;
@@ -1408,6 +1422,49 @@ test("a registry pushes every layer; a non-kind context without one fails BEFORE
   w2.kube.ctx = "gke-prod";
   await assert.rejects(() => up(["--yes"], w2.io), /not a kind cluster and no `registry`/);
   assert.deepEqual(w2.built, ["bundle"], "a converge that can deliver nothing spends no docker discovering it");
+});
+
+test("the Repo cache: its objects are applied for a Sandbox's Instance, and each bound Repo is stated with probe; one that does not reach is said (ADR-0051)", async () => {
+  const root = await withWorkspace(
+    await mkInstance(
+      `export default { name: "myinst", git: { credentials: [{ match: "e.test/", token: "E_TOKEN", sshKey: "jr2-git-ssh" }] } };\n`,
+    ),
+  );
+  const w = mkWorld(root, { env: { E_TOKEN: "e-token-value-0123456789" } });
+  w.kube.execAnswer = () => ({
+    code: 1,
+    stdout: JSON.stringify({ url: "https://e.test/a.git", ok: false, error: "ls-remote: no such repo" }),
+    stderr: "",
+  });
+  assert.equal(await up(["--yes"], w.io), 0);
+  const objects = appliedObjects(w);
+  const sts = objects.get("StatefulSet/jr2-repo-cache") as unknown as {
+    spec: { template: { spec: { volumes: Array<{ secret?: { secretName: string } }> } } };
+  };
+  assert.ok(sts, "the cache's StatefulSet");
+  assert.ok(objects.get("NetworkPolicy/jr2-repo-cache") && objects.get("Service/jr2-repo-cache"));
+  const config = JSON.parse((objects.get("ConfigMap/jr2-repo-cache")!.data as Record<string, string>)["config.json"]!);
+  assert.deepEqual(config, {
+    credentials: [{ match: "e.test/", tokenSecret: gitTokenSecretName("e.test/"), sshSecret: "jr2-git-ssh" }],
+  });
+  assert.ok(!JSON.stringify(config).includes("e-token-value"), "names only");
+  assert.deepEqual(
+    sts.spec.template.spec.volumes.flatMap((v) => (v.secret ? [v.secret.secretName] : [])),
+    [gitTokenSecretName("e.test/"), "jr2-git-ssh"],
+  );
+  assert.deepEqual(w.kube.execs, [
+    {
+      namespace: "myinst",
+      pod: "jr2-repo-cache-0",
+      container: "cache",
+      argv: ["/manager", "instance-cache", "probe", "https://e.test/a.git"],
+      timeoutSeconds: 300,
+    },
+  ]);
+  assert.match(
+    w.err.join("\n"),
+    /warning: repo cache: https:\/\/e\.test\/a\.git does not reach: ls-remote: no such repo/,
+  );
 });
 
 test("the Deployment's image annotation makes a second converge spend zero docker; --force overrides it", async () => {
@@ -5494,9 +5551,14 @@ test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothin
   // The Orchestrator Deployment records the case it found (ADR-0085). The Custodian DaemonSet, the cache agent and
   // the Fence's probe pod, which selected the nodes of jr2's Kata, are not deployed (ADR-0084).
   assert.deepEqual(isolationOf(kvm), { case: "kata", runtimeClass: "kata-jr2" });
+  // The Instance's Repo cache is a StatefulSet of the same name (repo-cache.ts); the cache agent was a DaemonSet.
   assert.ok(
-    !kvm.kube.applied.some((m) => /"name":"jr2-(custodian|repo-cache)"|"app":"jr2-fence-probe"/.test(m)),
-    "no Custodian DaemonSet, no cache agent, no probe pod",
+    !kvm.kube.applied.some((m) => /"name":"jr2-custodian"|"app":"jr2-fence-probe"/.test(m)),
+    "no Custodian DaemonSet, no probe pod",
+  );
+  assert.ok(
+    !appliedItems(kvm).some(({ item }) => item.kind === "DaemonSet" && item.metadata.name === "jr2-repo-cache"),
+    "no cache agent",
   );
 
   // With no KVM: no install, no check, the warning, and the Orchestrator learns the case.
@@ -5945,7 +6007,11 @@ test("the Fence's namespace policies: default deny for Workspace code and for ea
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
     // The Instance Effector's own policy (ADR-0068) is a part of the instance List, not of the Fence.
     const policies = appliedItems(w).filter(
-      ({ item }) => item.kind === "NetworkPolicy" && item.metadata.name !== "jr2-instance-effector",
+      // The Repo cache's own policy is the operator's for its Shape (repo-cache.test.ts).
+      ({ item }) =>
+        item.kind === "NetworkPolicy" &&
+        item.metadata.name !== "jr2-instance-effector" &&
+        item.metadata.name !== "jr2-repo-cache",
     );
     const meta = (name: string) => ({
       name,

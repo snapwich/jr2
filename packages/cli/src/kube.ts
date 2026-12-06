@@ -199,6 +199,16 @@ export type KubeAdmin = {
    * ADR-0037's Kubernetes floor is judged against. THROWS when the server does not answer, like
    * `listJson`: a floor check that passed because it could not look is no check at all. */
   serverVersion(opts: { context?: string }): Promise<string>;
+  /** `kubectl exec <pod> -c <container> -- <argv>`: its output and exit code. The argv is jr2's, never the user's
+   * text; the output is the container's, so the caller reads it as hostile. THROWS when kubectl cannot run it. */
+  execIn(opts: {
+    namespace: string;
+    pod: string;
+    container: string;
+    argv: readonly string[];
+    timeoutSeconds: number;
+    context?: string;
+  }): Promise<{ code: number; stdout: string; stderr: string }>;
   /** `kubectl create --dry-run=server -o json -f -`: the object as admission would store it,
    * stored nowhere. THROWS on a refusal, with kubectl's reason. */
   dryRunCreate(opts: { manifest: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
@@ -659,6 +669,23 @@ export const kubectlAdmin: KubeAdmin = {
       return stdout;
     } catch {
       return ""; // "the container wrote nothing readable" IS the answer here — see the port's doc
+    }
+  },
+
+  async execIn({ namespace, pod, container, argv, timeoutSeconds, context }) {
+    try {
+      const { stdout, stderr } = await exec(
+        "kubectl",
+        [...ctxArgs(context), "exec", "-n", namespace, pod, "-c", container, "--", ...argv],
+        { timeout: timeoutSeconds * 1000, maxBuffer: 4 * 1024 * 1024 },
+      );
+      return { code: 0, stdout, stderr };
+    } catch (e) {
+      const err = e as { code?: unknown; stdout?: string; stderr?: string; killed?: boolean };
+      if (typeof err.code === "number" && !err.killed) {
+        return { code: err.code, stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
+      }
+      throw new Error(`kubectl exec in ${namespace}/${pod} (${container}) did not run: ${(e as Error).message}`);
     }
   },
 

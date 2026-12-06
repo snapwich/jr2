@@ -109,6 +109,7 @@ import {
   type SandboxPlacement,
   type StandingView,
   workspaceHeldPod,
+  gitTokenSecretName,
   type JR2Config,
   memoryBytes,
   cpuMillis,
@@ -119,6 +120,14 @@ import {
   CA_CONFIGMAP,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
+import {
+  probeLines,
+  REPO_CACHE,
+  repoCacheConfigMap,
+  repoCacheObjects,
+  repoCacheProbeArgv,
+  type RepoCacheCredential,
+} from "../repo-cache.ts";
 import {
   clusterCidrsOf,
   containerSecretObject,
@@ -1192,11 +1201,13 @@ export async function up(args: string[], io: Io): Promise<number> {
   // of the Instance or the cluster is written. The push Secrets are known after their resolution below, and the
   // ConfigMap is computed again then with them; nothing else in it changes.
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
+  let convergedClusterCidrs: string[] = [];
   if (carried.composesSandbox) {
     let clusterCidrs: string[];
     try {
       const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
       clusterCidrs = clusterCidrsOf(allNodes as never, serviceCidrs);
+      convergedClusterCidrs = clusterCidrs;
     } catch (err) {
       activity(io, `refusing: ${(err as Error).message}`);
       return 1;
@@ -1570,10 +1581,72 @@ export async function up(args: string[], io: Io): Promise<number> {
     ...ctx,
   });
 
-  // --- the Repo cache (ADR-0051): SEAM (part 2) ----------------------------------------------------
-  // The Instance's cache, one pod with a volume (`jr2-repo-cache`), is converged here for an Instance with a Repo
-  // Slot. The cache agent of the old design, a root DaemonSet over a hostPath of each Sandbox node, is not deployed:
-  // `jr2 up` writes nothing on a node (ADR-0019, ADR-0084).
+  // --- the Repo cache (ADR-0051, ADR-0084) -----------------------------------------------------------------------
+  // The Instance's cache, one pod with a volume (`jr2-repo-cache`), for an Instance whose Machines compose a Sandbox.
+  // Its objects are the operator's for the same Shape (repo-cache.ts). Its config names each entry's clone Secrets,
+  // never a value. Then each Repo that a registered Machine binds is stated to it with `probe`, by `kubectl exec`
+  // with the rights of the person who runs `jr2 up`: the cache clones only a stated Repo, and a Repo it cannot reach
+  // is said here, not at the first run. `jr2 up` writes nothing on a node (ADR-0019).
+  if (carried.composesSandbox) {
+    const cacheLabels = { "app.kubernetes.io/part-of": "jr2", [LABEL_INSTANCE]: name };
+    const written = new Set(gitClone.map((c) => c.name));
+    const credentials: RepoCacheCredential[] = (config.git?.credentials ?? []).map((e) => ({
+      match: e.match,
+      ...(written.has(gitTokenSecretName(e.match)) ? { tokenSecret: gitTokenSecretName(e.match) } : {}),
+      ...(e.sshKey !== undefined ? { sshSecret: e.sshKey } : {}),
+    }));
+    const credentialSecrets = [
+      ...new Set(credentials.flatMap((c) => [c.tokenSecret, c.sshSecret].filter((n): n is string => !!n))),
+    ];
+    activity(io, `repo cache: applying ${REPO_CACHE} (image ${refs["repo-cache"]})`);
+    await kube.apply({
+      manifest: JSON.stringify({
+        apiVersion: "v1",
+        kind: "List",
+        items: [
+          repoCacheConfigMap({ namespace, labels: cacheLabels, credentials }),
+          ...repoCacheObjects({
+            namespace,
+            image: refs["repo-cache"],
+            labels: cacheLabels,
+            credentialSecrets,
+            clusterCidrs: convergedClusterCidrs,
+          }),
+        ],
+      }),
+      ...ctx,
+    });
+    await kube.waitRollout({ kind: "statefulset", name: REPO_CACHE, namespace, timeoutSeconds: 300, ...ctx });
+    const bound = [
+      ...new Set(
+        placementWalk.workspaces.flatMap((w) =>
+          Object.values(w.pod.bindings).filter((u): u is string => typeof u === "string"),
+        ),
+      ),
+    ].sort();
+    if (bound.length > 0) {
+      const res = await kube.execIn({
+        namespace,
+        pod: `${REPO_CACHE}-0`,
+        container: "cache",
+        argv: repoCacheProbeArgv(bound),
+        timeoutSeconds: 300,
+        ...ctx,
+      });
+      const lines = probeLines(res.stdout);
+      for (const url of bound) {
+        const line = lines.find((l) => l.url === url);
+        if (line?.ok) activity(io, `repo cache: ${url} reaches`);
+        else {
+          activity(
+            io,
+            `warning: repo cache: ${url} does not reach: ${line?.error ?? `no answer (exit ${res.code})`} — a run that ` +
+              "clones it fails at provision until it reaches and jr2 up runs again (ADR-0051)",
+          );
+        }
+      }
+    }
+  }
 
   // --- the Instance Custodian (ADR-0031, ADR-0058): SEAM (part 2) ------------------------------------
   // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried definition

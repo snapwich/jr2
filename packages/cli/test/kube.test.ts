@@ -124,6 +124,7 @@ function mkKube(opts: {
     deleteManifest: async () => assert.fail("a diagnosis changes nothing"),
     waitRollout: async () => assert.fail("the wait already failed"),
     awaitPodEnd: async () => assert.fail("a diagnosis runs no pods") as never,
+    execIn: async () => assert.fail("a diagnosis runs no exec") as never,
     serverVersion: async () => assert.fail("a diagnosis reads no version") as never,
     dryRunCreate: async () => assert.fail("a diagnosis dry-runs nothing") as never,
     dryRunPatchStatus: async () => assert.fail("a diagnosis dry-runs no status write") as never,
