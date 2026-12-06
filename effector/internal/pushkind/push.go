@@ -87,6 +87,10 @@ type Runner struct {
 	// MaxPack bounds the bytes of the objects that a push reads from the Sandbox. Default
 	// DefaultMaxPack.
 	MaxPack int64
+	// RepoCache is the host:port of the Instance's Repo cache, which the Effector of a Sandbox's
+	// Custodian asks for the commits and the LFS objects that the cache holds (ADR-0067); "" asks
+	// none (guest.go).
+	RepoCache string
 	// AllowLocal lets a push go to a local path — the tests' remotes, and nothing else. git's local
 	// transport runs the remote repository's own config and hooks, and a local path in the pod can
 	// be the Agent's repository, so outside the tests a local url is refused.
@@ -219,9 +223,12 @@ func (c *call) run(ctx context.Context) wire.Output {
 			return rejected("import", "the Repo cache's refs could not be read", tail(stderrOf(err)))
 		}
 	} else {
-		// The Effector of a Sandbox's Custodian has no node cache: the Binding's base, fetched from
-		// the remote, is what the Sandbox need not send (guest.go).
-		base = nonEmpty(c.fetchBase(ctx))
+		// The Effector of a Sandbox's Custodian asks the Instance's Repo cache: its refs are what the
+		// Sandbox need not send. Else the Binding's base, fetched from the remote (guest.go).
+		var ok bool
+		if base, ok = c.fetchFromCache(ctx); !ok {
+			base = nonEmpty(c.fetchBase(ctx))
+		}
 	}
 	base = slices.DeleteFunc(base, func(t string) bool { return t == pub })
 	have := append(slices.Clone(base), nonEmpty(pub)...)

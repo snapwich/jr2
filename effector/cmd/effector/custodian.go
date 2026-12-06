@@ -63,6 +63,10 @@ import (
 // binary's tests set it, since their guest agent runs on the test's host.
 var sandboxRoot string
 
+// repoCache is the Instance's Repo cache, which a push asks (ADR-0067, ADR-0053). Only this
+// binary's tests change it: their remotes are local paths, and no cache serves them.
+var repoCache = pushkind.DefaultRepoCache
+
 // commandPodRoot is a Command pod's work folder: "" is its default (package commandkind). Only this
 // binary's tests set it.
 var commandPodRoot string
@@ -149,7 +153,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
 			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes,
 			GitLFS: pushkind.DefaultGitLFS, Sandbox: sandbox,
-			SandboxRoot: sandboxRoot}
+			SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
 			PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
 	}

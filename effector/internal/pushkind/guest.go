@@ -21,9 +21,16 @@ package pushkind
 //     to the pointer's size, and checked against its oid. The sizes that the pointers state are
 //     summed first, and a push whose objects are past MaxPack, one or all together, reads none.
 //
-// The Instance's Repo cache is not asked: the Binding's base is fetched from the remote with the
-// push credential into the call's repository, so a new branch's pack holds only the commits that
-// the base does not.
+// The Instance's Repo cache (ADR-0051, ADR-0053; RepoCache) is asked first, as a Custodian's
+// `proxy` asks it for its Sandbox: by plain HTTP in the cluster, git's protocol v2, with the
+// Repo's url in Jr2-Repo-Url and no token. Its branches come into refs/jr2/cache/heads/*, and the
+// Binding's base into refs/jr2/base: what the cache's refs hold, the Sandbox need not send, and
+// newCommits does not count. An LFS object that the Sandbox does not hold is read from the cache
+// (its GET of one object), bounded to the pointer's size and checked against its oid. The cache's
+// answer is data too: a commit that the push publishes is the Sandbox's or the remote's, by id,
+// and an object is checked by its hash. When the cache cannot be asked (no RepoCache, a url with
+// no cache path, or a fetch that fails), the Binding's base is fetched from the remote with the
+// push credential, as before, and the pack is larger.
 
 import (
 	"bytes"
@@ -33,10 +40,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +104,160 @@ func ReadPin(ctx context.Context, sandbox Sandbox, root string, repo wire.RepoRe
 }
 
 var baseName = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
+
+// DefaultRepoCache is the Instance's Repo cache: Service jr2-repo-cache, port 8080, in the
+// Instance's namespace (ADR-0053).
+const DefaultRepoCache = "jr2-repo-cache:8080"
+
+// CacheTimeout bounds each question of a push to the Instance's Repo cache.
+var CacheTimeout = 60 * time.Second
+
+// HeaderRepoURL and HeaderRepoBase are the cache's request headers (ADR-0053; the operator's
+// package instancecache states them).
+const (
+	HeaderRepoURL  = "Jr2-Repo-Url"
+	HeaderRepoBase = "Jr2-Repo-Base"
+)
+
+// cacheSegment is what each segment of a path at the cache may hold: the cache's own rule.
+var cacheSegment = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
+// cacheURL is the url of the Repo at the Instance's Repo cache: the path of the Repo's identity,
+// with `.git`, on the cache's address; "" when this push asks no cache. A local path (the tests'
+// remotes, AllowLocal alone) is its own path.
+func (c *call) cacheURL() string {
+	if c.r.RepoCache == "" || strings.ContainsAny(c.spec.URL, "\x00\r\n") {
+		return ""
+	}
+	id, err := gitclean.Identity(c.spec.URL)
+	if err != nil {
+		return ""
+	}
+	path := id
+	if !strings.HasPrefix(id, "/") {
+		_, rest, ok := strings.Cut(id, "/")
+		if !ok {
+			return ""
+		}
+		path = "/" + rest
+	} else if !c.r.AllowLocal {
+		return ""
+	}
+	for seg := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
+		if !cacheSegment.MatchString(seg) || seg == "." || seg == ".." {
+			return ""
+		}
+	}
+	return "http://" + c.r.RepoCache + path + ".git"
+}
+
+// cacheHeaders are the -c keys of a git that asks the cache: its headers, and http allowed.
+func (c *call) cacheHeaders() []string {
+	args := []string{"-c", "http.extraHeader=" + HeaderRepoURL + ": " + c.spec.URL}
+	if c.spec.Base != "" {
+		args = append(args, "-c", "http.extraHeader="+HeaderRepoBase+": "+c.spec.Base)
+	}
+	return args
+}
+
+// fetchFromCache fetches the branches of the Instance's Repo cache into refs/jr2/cache/heads/*,
+// and sets refs/jr2/base to the Binding's base there (the cache's HEAD when the push names none).
+// It gives the cache's tips, and false when the cache could not be asked: the push then asks the
+// remote (fetchBase).
+func (c *call) fetchFromCache(ctx context.Context) ([]string, bool) {
+	url := c.cacheURL()
+	if url == "" {
+		return nil, false
+	}
+	name := c.spec.Base
+	if name != "" && (!baseName.MatchString(name) || strings.HasPrefix(name, "-") || strings.Contains(name, "..")) {
+		return nil, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, CacheTimeout)
+	defer cancel()
+	specs := []string{"+refs/heads/*:refs/jr2/cache/heads/*"}
+	if name == "" {
+		specs = append(specs, "+HEAD:refs/jr2/cache/HEAD")
+	}
+	args := append(c.cacheHeaders(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", url)
+	if _, err := c.repo.GitEnv(ctx, nil, []string{"GIT_ALLOW_PROTOCOL=http"}, append(args, specs...)...); err != nil {
+		return nil, false
+	}
+	raw, err := c.repo.Git(ctx, nil, "for-each-ref", "--format=%(objectname)", "refs/jr2/cache/")
+	if err != nil {
+		return nil, false
+	}
+	var tips []string
+	for t := range strings.FieldsSeq(string(raw)) {
+		if gitclean.IsSha(t) && !slices.Contains(tips, t) {
+			tips = append(tips, t)
+		}
+	}
+	base := "refs/jr2/cache/HEAD"
+	if name != "" {
+		base = "refs/jr2/cache/heads/" + strings.TrimPrefix(name, "refs/heads/")
+	}
+	if tip, err := c.repo.Line(ctx, "rev-parse", "-q", "--verify", base+"^{commit}"); err == nil && gitclean.IsSha(tip) {
+		_, _ = c.repo.Git(ctx, nil, "update-ref", "refs/jr2/base", tip)
+	}
+	return tips, true
+}
+
+// copyLFSFromCache copies one LFS object from the Instance's Repo cache into dst: its GET of one
+// object, which serves only what the cache holds, bounded to the pointer's size and checked
+// against the oid. It follows no redirect and uses no proxy.
+func (c *call) copyLFSFromCache(ctx context.Context, o lfsObject, dst string) error {
+	url := c.cacheURL()
+	if url == "" {
+		return errors.New("no Repo cache is asked")
+	}
+	ctx, cancel := context.WithTimeout(ctx, CacheTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/info/lfs/objects/"+o.oid, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(HeaderRepoURL, c.spec.URL)
+	if c.spec.Base != "" {
+		req.Header.Set(HeaderRepoBase, c.spec.Base)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("the cache answered %d", res.StatusCode)
+	}
+	return writeChecked(io.LimitReader(res.Body, o.size+1), o, dst)
+}
+
+// writeChecked writes r into dst through a temp file, when r holds exactly the pointer's size and
+// its bytes hash to the oid.
+func writeChecked(r io.Reader, o lfsObject, dst string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".in-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	sum := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, sum), r)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if n != o.size {
+		return &lfsMismatch{why: fmt.Sprintf("its file holds %d bytes, and the pointer says %d", n, o.size)}
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); got != o.oid {
+		return &lfsMismatch{why: "its bytes hash to " + short(got)}
+	}
+	return os.Rename(tmp.Name(), dst)
+}
 
 // fetchBase fetches the Binding's base (the remote's HEAD when the push names none) into
 // refs/jr2/base, and gives its commit, or "" when the remote has none or the fetch failed: the
@@ -218,15 +381,17 @@ func sandboxHolds(ctx context.Context, conn *guestwire.Conn, gitDir string, have
 	if exit.Code != 0 {
 		return nil, nil
 	}
+	asked := make(map[string]bool, len(have))
+	for _, h := range have {
+		asked[h] = true
+	}
 	var held []string
 	for line := range strings.SplitSeq(out.String(), "\n") {
 		f := strings.Fields(line)
-		if len(f) == 3 && f[1] == "commit" && gitclean.IsSha(f[0]) {
-			for _, h := range have {
-				if h == f[0] {
-					held = append(held, h)
-				}
-			}
+		if len(f) == 3 && f[1] == "commit" && asked[f[0]] {
+			// Each once: the Sandbox's answer may repeat a line.
+			delete(asked, f[0])
+			held = append(held, f[0])
 		}
 	}
 	return held, nil
@@ -284,8 +449,17 @@ func (c *call) stageLFSFromSandbox(ctx context.Context, o lfsObject) error {
 			mismatch.why)
 	}
 	if guestwire.Is(why, "ENOENT") {
-		return fmt.Errorf("the LFS object of %s is not in the Agent's repository, and the server lacks it, so it "+
-			"cannot be uploaded", o.name())
+		// Not in the Sandbox: the Instance's Repo cache, else neither store holds it (ADR-0067).
+		cacheErr := c.copyLFSFromCache(ctx, o, dst)
+		if cacheErr == nil {
+			return nil
+		}
+		if errors.As(cacheErr, &mismatch) {
+			return fmt.Errorf("the LFS object of %s in the Instance's Repo cache does not match its oid: %s, and "+
+				"the server lacks it", o.name(), mismatch.why)
+		}
+		return fmt.Errorf("the LFS object of %s is not in the Agent's repository or the Instance's Repo cache, and "+
+			"the server lacks it, so it cannot be uploaded", o.name())
 	}
 	return fmt.Errorf("the LFS object of %s could not be read (the Agent's file: %s), and the server lacks it, so "+
 		"it cannot be uploaded", o.name(), guestwire.Words(why.Error(), 300))
@@ -311,24 +485,5 @@ func (c *call) copyLFSFromSandbox(ctx context.Context, o lfsObject, dst string) 
 	if s.Size != o.size {
 		return &lfsMismatch{why: fmt.Sprintf("its file holds %d bytes, and the pointer says %d", s.Size, o.size)}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".in-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, sum), s)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	if n != o.size {
-		return &lfsMismatch{why: fmt.Sprintf("its file holds %d bytes, and the pointer says %d", n, o.size)}
-	}
-	if got := hex.EncodeToString(sum.Sum(nil)); got != o.oid {
-		return &lfsMismatch{why: "its bytes hash to " + short(got)}
-	}
-	return os.Rename(tmp.Name(), dst)
+	return writeChecked(s, o, dst)
 }

@@ -408,7 +408,7 @@ func (c *call) lfsEndpoint(ctx context.Context) (string, error) {
 	var out []byte
 	var err error
 	if c.r.Sandbox != nil {
-		// No node cache: the base that the push fetched from the remote (guest.go).
+		// The base that the push fetched from the Instance's Repo cache, or from the remote (guest.go).
 		out, err = c.repo.Git(ctx, nil, "rev-parse", "--verify", "--quiet", "refs/jr2/base^{commit}")
 	} else {
 		cache := filepath.Join(c.r.ReposRoot, c.spec.Repo.Cache)

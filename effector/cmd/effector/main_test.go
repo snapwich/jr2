@@ -55,6 +55,8 @@ func TestMain(m *testing.M) {
 		allowLocalRemotes = true
 		// The tests' guest agent runs on the host: the Sandbox's work root is the test's.
 		sandboxRoot = os.Getenv("JR2_EFFECTOR_TEST_SANDBOX_ROOT")
+		// No Instance's Repo cache serves the tests' remotes.
+		repoCache = ""
 		// And the work folder of a Command pod, whose guest agent runs on the host too.
 		commandPodRoot = os.Getenv("JR2_EFFECTOR_TEST_COMMAND_POD_ROOT")
 		// A node whose kernel cannot confine a child, for the probe's tests.

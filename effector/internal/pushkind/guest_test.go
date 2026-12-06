@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -496,5 +498,138 @@ func TestAPushWhoseBaseTheRemoteLacksStillPublishes(t *testing.T) {
 	out := f.runner.Run(t.Context(), f.sandboxRequest(t, func(spec *wire.PushSpec) { spec.Base = "no-such-branch" }))
 	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || remoteRef(f) != sha {
 		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+}
+
+// fakeCache is the Instance's Repo cache for one test: git's smart HTTP (git http-backend) over a
+// mirror of the remote, and the GET of one LFS object, each only with the Repo's url in its
+// Jr2-Repo-Url header, as the cache refuses a request without it (ADR-0053).
+type fakeCache struct {
+	t      *testing.T
+	root   string
+	mirror string
+	url    string
+	lfs    map[string][]byte
+	mu     sync.Mutex
+	asked  int
+	wrong  int
+}
+
+func newFakeCache(t *testing.T, f *fixture) (*fakeCache, *httptest.Server) {
+	t.Helper()
+	c := &fakeCache{t: t, root: t.TempDir(), url: f.pod.Remote, lfs: map[string][]byte{}}
+	c.mirror = filepath.Join(c.root, f.pod.Remote)
+	if err := os.MkdirAll(filepath.Dir(c.mirror), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, c.root, "clone", "-q", "--mirror", f.pod.Remote, c.mirror)
+	srv := httptest.NewServer(c)
+	t.Cleanup(srv.Close)
+	f.runner.RepoCache = srv.Listener.Addr().String()
+	return c, srv
+}
+
+func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	if r.Header.Get(HeaderRepoURL) != c.url {
+		c.wrong++
+		c.mu.Unlock()
+		http.Error(w, "no Repo url", http.StatusBadRequest)
+		return
+	}
+	c.asked++
+	c.mu.Unlock()
+	if _, oid, ok := strings.Cut(r.URL.Path, ".git/info/lfs/objects/"); ok {
+		body, held := c.lfs[oid]
+		if r.Method != http.MethodGet || !held {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(body)
+		return
+	}
+	exec, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		c.t.Error(err)
+		return
+	}
+	h := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(exec)), "git-http-backend"),
+		Env: []string{"GIT_PROJECT_ROOT=" + c.root, "GIT_HTTP_EXPORT_ALL=1"}}
+	h.ServeHTTP(w, r)
+}
+
+func (c *fakeCache) counts() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.asked, c.wrong
+}
+
+// ADR-0067: the push asks the Instance's Repo cache, with the Repo's url in its header. A commit
+// that a branch of the cache holds is not new, and the Sandbox need not send it.
+func TestAPushAsksTheInstancesRepoCache(t *testing.T) {
+	f := sandboxFixture(t, func(*fixture) Sandbox { return realSandbox(t) })
+	cache, _ := newFakeCache(t, f)
+	held := f.pod.Commit("held", map[string]string{"a.txt": "a\n"})
+	// Another branch holds the Agent's first commit, in the cache alone: the remote's own branch
+	// list does not show it to this push.
+	gittest.Git(t, f.pod.Root, "--git-dir="+f.pod.GitDir, "push", "-q", cache.mirror, held+":refs/heads/other")
+	sha := f.pod.Commit("new", map[string]string{"b.txt": "b\n"})
+	out := f.sandboxPush(t)
+	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || remoteRef(f) != sha {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if out.Push.NewCommits != 1 {
+		t.Fatalf("%d new commits, want 1: the cache's branch holds the first", out.Push.NewCommits)
+	}
+	if asked, wrong := cache.counts(); asked == 0 || wrong != 0 {
+		t.Fatalf("the cache was asked %d times, %d with no Repo url", asked, wrong)
+	}
+}
+
+// ADR-0067: a cache that cannot be asked does not fail the push: the Binding's base comes from the
+// remote, and the pack is larger.
+func TestAPushWhoseRepoCacheIsDownStillPublishes(t *testing.T) {
+	f := sandboxFixture(t, func(*fixture) Sandbox { return realSandbox(t) })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.runner.RepoCache = ln.Addr().String()
+	_ = ln.Close()
+	sha := f.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	out := f.sandboxPush(t)
+	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || out.Push.NewCommits != 1 {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+}
+
+// ADR-0067: an LFS object that the Sandbox does not hold is read from the Instance's Repo cache,
+// checked against its oid; bytes that do not match are rejected, and the branch does not move.
+func TestAnLFSObjectThatOnlyTheRepoCacheHoldsIsUploaded(t *testing.T) {
+	for _, good := range []bool{true, false} {
+		t.Run(map[bool]string{true: "good", false: "other bytes"}[good], func(t *testing.T) {
+			f, lfs := sandboxLFSFixture(t, "")
+			cache, _ := newFakeCache(t, f)
+			content := "held by the cache alone\n"
+			sha, oid := largeFile(t, f, "big.bin", content, false)
+			cache.lfs[oid] = []byte(content)
+			if !good {
+				cache.lfs[oid] = []byte(strings.ToUpper(content))
+			}
+			before := remoteRef(f)
+			out := f.runner.Run(t.Context(), f.sandboxRequest(t, withBase))
+			if good {
+				if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || string(lfs.held(oid)) != content {
+					t.Fatalf("got %+v %+v; the server holds %q", out, out.Push, lfs.held(oid))
+				}
+				return
+			}
+			if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "Instance's Repo cache does not match its oid") {
+				t.Fatalf("got %+v %+v", out, out.Push)
+			}
+			if remoteRef(f) != before || lfs.held(oid) != nil {
+				t.Fatal("the branch moved, or the object went up")
+			}
+		})
 	}
 }
