@@ -1,0 +1,117 @@
+package dialguard
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"testing"
+	"time"
+)
+
+func TestCheckRefusesEachRange(t *testing.T) {
+	g := &Guard{Cluster: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}
+	always := []string{
+		"127.0.0.1", "127.9.9.9", "::1", "169.254.169.254", "fe80::1", "fd00:ec2::254", "0.0.0.0",
+		"::", "224.0.0.1", "ff02::1", "255.255.255.255", "240.0.0.1",
+		// An IPv4-mapped address is read as the IPv4 address.
+		"::ffff:127.0.0.1", "::ffff:169.254.169.254",
+		// NAT64 and 6to4 carry an IPv4 address.
+		"64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "2002:a9fe:a9fe::1", "64:ff9b:1:a9fe:a9:fe00::",
+	}
+	for _, s := range always {
+		for _, exact := range []bool{false, true} {
+			if err := g.Check(netip.MustParseAddr(s), exact); err == nil {
+				t.Errorf("%s (exact %v) passed; the guard always refuses it", s, exact)
+			}
+		}
+	}
+	private := []string{"10.1.2.3", "172.16.0.1", "172.31.255.254", "192.168.1.1", "100.64.0.1", "fc00::1", "fd12::1", "::ffff:10.0.0.1", "203.0.113.9", "64:ff9b::a00:1"}
+	for _, s := range private {
+		if err := g.Check(netip.MustParseAddr(s), false); err == nil {
+			t.Errorf("%s passed for a name that the config does not name exactly", s)
+		}
+		if err := g.Check(netip.MustParseAddr(s), true); err != nil {
+			t.Errorf("%s was refused for a name that the config names exactly: %v", s, err)
+		}
+	}
+	for _, s := range []string{"8.8.8.8", "2606:4700::1111", "172.32.0.1", "100.128.0.1"} {
+		if err := g.Check(netip.MustParseAddr(s), false); err != nil {
+			t.Errorf("%s was refused: %v", s, err)
+		}
+	}
+}
+
+func listen(t *testing.T, addr string) (net.Listener, chan struct{}) {
+	t.Helper()
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Skipf("cannot listen on %s: %v", addr, err)
+	}
+	got := make(chan struct{}, 8)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			got <- struct{}{}
+			_ = c.Close()
+		}
+	}()
+	t.Cleanup(func() { _ = l.Close() })
+	return l, got
+}
+
+func portOf(l net.Listener) int { return l.Addr().(*net.TCPAddr).Port }
+
+func TestDialJudgesEachAddressAtConnect(t *testing.T) {
+	g := &Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, Timeout: 2 * time.Second}
+	ok, okGot := listen(t, "127.0.0.1:0")
+	guarded, guardedGot := listen(t, "127.0.0.3:0")
+	ctx := context.Background()
+
+	// An address literal that the guard refuses is never dialed.
+	if _, err := g.Dial(ctx, nil, "127.0.0.3", portOf(guarded), true); !IsRefused(err) {
+		t.Fatalf("dial of a loopback literal: %v, want a refusal", err)
+	}
+	// A name whose first address is guarded reaches its second one.
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	c, err := g.Dial(ctx, lookup, "two.test", portOf(ok), false)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	_ = c.Close()
+	<-okGot
+	// A name whose second address is guarded never reaches it, when the first one fails.
+	// 127.0.0.1 at the guarded listener's port: nothing listens there, so the dial goes on to the
+	// second address, which the guard refuses.
+	port := portOf(guarded)
+	g2 := &Guard{TestExempt: g.TestExempt}
+	lookup2 := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.3")}, nil
+	}
+	if _, err := g2.Dial(ctx, lookup2, "second.test", port, false); err == nil {
+		t.Fatal("the dial reached the guarded second address")
+	}
+	select {
+	case <-guardedGot:
+		t.Fatal("the guarded listener got a connection")
+	case <-time.After(100 * time.Millisecond):
+	}
+	// Each address refused: the error is a refusal.
+	lookup3 := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("::ffff:169.254.169.254")}, nil
+	}
+	if _, err := g.Dial(ctx, lookup3, "inner.test", 443, false); !IsRefused(err) {
+		t.Fatalf("dial: %v, want a refusal", err)
+	}
+}
+
+func TestControlRefusesWhatItCannotRead(t *testing.T) {
+	g := &Guard{}
+	if err := g.Control(true)("tcp", "not-an-address", nil); !IsRefused(err) {
+		t.Fatalf("Control: %v", err)
+	}
+}
