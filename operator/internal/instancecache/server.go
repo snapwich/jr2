@@ -74,7 +74,11 @@ type Limits struct {
 	// from the Repo's LFS server.
 	LFSBudget time.Duration
 	// RemoteFetchesAtOnce is how many Repos the cache fetches at once
-	// (ADR-0051: four, a kit value).
+	// (ADR-0051: four, a kit value). It is the count of each of two pools:
+	// one for the Repos whose host the config names exactly, one for the
+	// per-run urls that only a wider entry admits, so a per-run url to a
+	// slow remote never holds a bound Repo's fetch. A Repo holds at most
+	// one place, because it takes its lock first.
 	RemoteFetchesAtOnce int
 }
 
@@ -134,21 +138,22 @@ type Options struct {
 // Server is the Instance's cache: one pod that serves git's fetch and Git
 // LFS downloads to the Custodians of its Instance (ADR-0051, ADR-0053).
 type Server struct {
-	opts        Options
-	cfg         Config
-	ctx         context.Context
-	stop        context.CancelFunc
-	wg          sync.WaitGroup
-	asks        asker
-	remoteSlots chan struct{}
-	total       chan struct{}
-	callers     *callers
-	lfs         lfsFlights
-	indexMu     sync.Mutex
-	indexes     map[string]*lfsIndex
-	stateMu     sync.Mutex
-	staleMu     sync.Mutex
-	stale       map[string]string
+	opts       Options
+	cfg        Config
+	ctx        context.Context
+	stop       context.CancelFunc
+	wg         sync.WaitGroup
+	asks       asker
+	namedSlots chan struct{}
+	runSlots   chan struct{}
+	total      chan struct{}
+	callers    *callers
+	lfs        lfsFlights
+	indexMu    sync.Mutex
+	indexes    map[string]*lfsIndex
+	stateMu    sync.Mutex
+	staleMu    sync.Mutex
+	stale      map[string]string
 }
 
 // NewServer checks the options and makes the cache's folders.
@@ -164,17 +169,18 @@ func NewServer(o Options) (*Server, error) {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Server{
-		opts:        o,
-		cfg:         o.Config,
-		ctx:         ctx,
-		stop:        stop,
-		asks:        asker{running: map[string]*round{}, next: map[string]*round{}},
-		remoteSlots: make(chan struct{}, max(o.Limits.RemoteFetchesAtOnce, 1)),
-		total:       make(chan struct{}, max(o.Limits.Total, 1)),
-		callers:     newCallers(o.Limits),
-		lfs:         lfsFlights{m: map[string]*lfsFlight{}, failed: map[string]lfsFailure{}},
-		indexes:     map[string]*lfsIndex{},
-		stale:       map[string]string{},
+		opts:       o,
+		cfg:        o.Config,
+		ctx:        ctx,
+		stop:       stop,
+		asks:       asker{running: map[string]*round{}, next: map[string]*round{}},
+		namedSlots: make(chan struct{}, max(o.Limits.RemoteFetchesAtOnce, 1)),
+		runSlots:   make(chan struct{}, max(o.Limits.RemoteFetchesAtOnce, 1)),
+		total:      make(chan struct{}, max(o.Limits.Total, 1)),
+		callers:    newCallers(o.Limits),
+		lfs:        lfsFlights{m: map[string]*lfsFlight{}, failed: map[string]lfsFailure{}},
+		indexes:    map[string]*lfsIndex{},
+		stale:      map[string]string{},
 	}
 	if err := s.prepare(); err != nil {
 		stop()

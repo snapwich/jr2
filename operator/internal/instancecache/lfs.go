@@ -314,15 +314,17 @@ func (s *Server) getLFS(repo Repo, base string, objs []lfsObject) map[string]str
 			s.lfs.mu.Unlock()
 		})
 	}
-	timer := time.NewTimer(s.opts.Limits.LFSBudget)
-	defer timer.Stop()
+	// One deadline for every wait: once it passes, each object that is not
+	// done is answered at once.
+	ctx, cancel := context.WithTimeout(s.ctx, s.opts.Limits.LFSBudget)
+	defer cancel()
 	for oid, f := range waits {
 		select {
 		case <-f.done:
 			if f.err != "" {
 				out[oid] = f.err
 			}
-		case <-timer.C:
+		case <-ctx.Done():
 			out[oid] = "the download did not end within the cache's budget of " + s.opts.Limits.LFSBudget.String()
 		}
 	}
@@ -355,8 +357,9 @@ func (s *Server) checkLFS(key string, o lfsObject) error {
 // object folder that reads the cache's objects as an alternate: the cache's
 // own object store gains nothing.
 func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
-	s.remoteSlots <- struct{}{}
-	defer func() { <-s.remoteSlots }()
+	// One budget bounds the wait for the lock, the wait for a place and the
+	// download; the lock comes first, so the asks of one Repo hold at most
+	// one place.
 	ctx, cancel := context.WithTimeout(s.ctx, s.opts.Limits.LFSBudget)
 	defer cancel()
 	unlock, err := s.lockRepo(ctx, repo.Key)
@@ -364,6 +367,11 @@ func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
 		return "lock the Repo: " + err.Error()
 	}
 	defer unlock()
+	release, err := s.takeSlot(ctx, repo)
+	if err != nil {
+		return err.Error()
+	}
+	defer release()
 	dir := s.repoDir(repo.Key)
 	endpoint, err := s.lfsEndpoint(ctx, dir, repo, base)
 	if err != nil {

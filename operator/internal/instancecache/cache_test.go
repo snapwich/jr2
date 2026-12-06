@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -536,5 +538,100 @@ func TestTheURLThatTheCacheFetchesARepoByIsFixed(t *testing.T) {
 	run(t, "", "ls-remote", w.route("org/app"))
 	if originURL() != bound {
 		t.Fatalf("after the probe the cache's remote is %s, want %s", originURL(), bound)
+	}
+}
+
+// TestASlowRemoteHoldsNoBoundRepoFetch: the finding of the red team. Each
+// remote operation held one of four places for the whole Instance, so four
+// per-run urls to a remote that never answers stopped every other Repo's
+// fetch, and a warm Repo served stale refs. Now a per-run url takes a place
+// of its own pool, and a bound Repo's fetch is fresh.
+func TestASlowRemoteHoldsNoBoundRepoFetch(t *testing.T) {
+	release := make(chan struct{})
+	tarpit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(tarpit.Close)
+	w := newWorld(t, func(o *Options) {
+		o.Limits.RemoteFetchesAtOnce = 2
+		o.Limits.AskBudget = 5 * time.Second
+		o.Limits.CloneTimeout = time.Minute
+	})
+	// Cleanups run last first: the tarpit lets go before the cache stops.
+	t.Cleanup(func() { close(release) })
+	w.allow(tarpit.URL)
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "a.txt"), []byte("a\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a")
+	run(t, work, "push", "-q", "origin", "main")
+	if res := w.cache.Probe(w.remote.url("org/app")); !res.OK {
+		t.Fatalf("the probe: %+v", res)
+	}
+	url := w.route("org/app")
+	run(t, "", "ls-remote", url)
+
+	// Three per-run urls on the tarpit, more than the places of a pool.
+	for i := range 3 {
+		go func() {
+			path := fmt.Sprintf("/slow%d", i)
+			req, _ := http.NewRequest("GET", w.srv.URL+path+"/info/refs?service=git-upload-pack", nil)
+			req.Header.Set(HeaderToken, testToken)
+			req.Header.Set(HeaderRepo, tarpit.URL+path+".git")
+			req.Header.Set("Git-Protocol", "version=2")
+			if res, err := http.DefaultClient.Do(req); err == nil {
+				_ = res.Body.Close()
+			}
+		}()
+	}
+	eventually(t, "the tarpit holds two fetches", func() bool { return len(w.cache.runSlots) == 2 })
+
+	write(t, filepath.Join(work, "b.txt"), []byte("b\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "b")
+	run(t, work, "push", "-q", "origin", "main")
+	want := run(t, work, "rev-parse", "HEAD")
+	out, err := tryGit("", nil, "ls-remote", url, "refs/heads/main")
+	if err != nil || !strings.HasPrefix(out, want) || strings.Contains(out, "warning") {
+		t.Fatalf("the bound Repo's refs were not fresh while a tarpit held the per-run places: %v\n%s", err, out)
+	}
+}
+
+// TestAnLFSBatchEndsWithinItsBudget: the finding of the red team. The waits
+// of a batch shared one timer, which fires once, and an ask waited for a
+// place with no bound, so a batch of two objects could run past LFSBudget
+// without end. Now one deadline bounds every wait, and the ask waits for a
+// place within its budget.
+func TestAnLFSBatchEndsWithinItsBudget(t *testing.T) {
+	requireLFS(t)
+	w := newWorld(t, func(o *Options) {
+		o.Limits.LFSBudget = time.Second
+		o.Limits.RemoteFetchesAtOnce = 1
+	})
+	_, work := w.remote.repo("org/app")
+	var objs []string
+	for i := range 2 {
+		pointer, oid := w.remote.putLFS([]byte(fmt.Sprintf("object %d\n", i)))
+		write(t, filepath.Join(work, fmt.Sprintf("%d.bin", i)), []byte(pointer))
+		objs = append(objs, fmt.Sprintf(`{"oid":"%s","size":9}`, oid))
+	}
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "two objects")
+	run(t, work, "push", "-q", "origin", "main")
+	run(t, "", "ls-remote", w.route("org/app"))
+	// Every place of the Repo's pool is taken, as by slow remotes.
+	w.cache.runSlots <- struct{}{}
+	defer func() { <-w.cache.runSlots }()
+	started := time.Now()
+	code, body := w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+		[]byte(`{"operation":"download","objects":[`+strings.Join(objs, ",")+`]}`), nil)
+	if took := time.Since(started); took > 5*time.Second {
+		t.Fatalf("the batch took %s, past its budget of 1s", took)
+	}
+	if code != 200 || strings.Count(body, `"code":502`) != 2 {
+		t.Fatalf("the batch gave %d %s", code, body)
 	}
 }

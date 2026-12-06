@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -332,12 +333,13 @@ var errNotHeld = errors.New("the cache does not hold the Repo")
 // Repo's lock, and at most RemoteFetchesAtOnce rounds run at once
 // (ADR-0051), so one Repo's cold clone never holds another's fetch for long.
 func (s *Server) fetchRound(r Repo) error {
-	s.remoteSlots <- struct{}{}
-	defer func() { <-s.remoteSlots }()
 	budget := s.opts.Limits.FetchTimeout
 	if !s.present(r.Key) {
 		budget = s.opts.Limits.CloneTimeout
 	}
+	// One budget bounds the wait for the lock, the wait for a place and the
+	// fetch. The lock comes first, so a Repo never holds more than one
+	// place, and no place is held by a round that only waits for its lock.
 	ctx, cancel := context.WithTimeout(s.ctx, budget)
 	defer cancel()
 	unlock, err := s.lockRepo(ctx, r.Key)
@@ -350,9 +352,16 @@ func (s *Server) fetchRound(r Repo) error {
 	if st, ok := s.readState(r.Key); ok && st.URL != "" && st.Identity == r.Identity {
 		r = st.Repo
 	}
+	release, err := s.takeSlot(ctx, r)
+	if err != nil {
+		return err
+	}
 	started := s.now()
 	s.updateState(r, func(st *State) { st.LastAttempt = &started })
 	err = s.fetchLocked(ctx, r)
+	// The index and the consolidation read the cache alone: the place is
+	// for a remote operation.
+	release()
 	s.updateState(r, func(st *State) {
 		if err != nil {
 			st.LastError = cut(err.Error())
@@ -368,6 +377,23 @@ func (s *Server) fetchRound(r Repo) error {
 	}
 	s.consolidate(ctx, r.Key)
 	return nil
+}
+
+// takeSlot waits, until ctx ends, for a place among the remote operations
+// of the Repo's pool (Limits.RemoteFetchesAtOnce). The release may be called
+// more than once.
+func (s *Server) takeSlot(ctx context.Context, r Repo) (func(), error) {
+	pool := s.runSlots
+	if s.named(r) {
+		pool = s.namedSlots
+	}
+	select {
+	case pool <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-pool }) }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("no place for a remote operation within the budget: %d run at once", cap(pool))
+	}
 }
 
 func (s *Server) fetchLocked(ctx context.Context, r Repo) error {
