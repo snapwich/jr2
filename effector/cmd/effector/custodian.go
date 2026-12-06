@@ -157,7 +157,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
 			PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
 	}
-	opts := server.Options{PeerProved: true, Runner: runner, Scrubber: scrubber, Replica: replica, Log: logger}
+	opts := server.Options{Runner: runner, Scrubber: scrubber, Replica: replica, Log: logger}
 	if runner.Mac != nil {
 		opts.Mac = runner.Mac
 	}
