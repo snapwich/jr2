@@ -208,6 +208,12 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 // networkPolicy admits the Custodians of the Instance on the cache's port,
 // and nothing else (ADR-0051, ADR-0084). Its egress is DNS and the remotes'
 // ports on addresses outside the cluster and outside the link-local range.
+// It does not exclude the private ranges: a company's git host has a private
+// address, and a policy cannot decide by name. The cache's dial guard
+// decides it (guard.go): a private address only for a host that the config
+// names exactly, as the Custodian's guard does (ADR-0059). The policy is the
+// second barrier for the cluster's own ranges and the link-local one; the
+// pod's loopback is the guard's alone.
 func networkPolicy(sh Shape, meta metav1.ObjectMeta, selector *metav1.LabelSelector) *networkingv1.NetworkPolicy {
 	callers := sh.Callers
 	if len(callers) == 0 {

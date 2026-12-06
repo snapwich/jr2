@@ -181,21 +181,42 @@ type world struct {
 	mu     sync.Mutex
 	repos  map[string]string // request path prefix → Repo url
 	bases  map[string]string
+	// ports are the loopback ports that the cache's dial guard permits: the
+	// test's own servers, and no other.
+	ports map[string]bool
+}
+
+// allow makes the cache's dial guard permit the loopback port of a test
+// server of the world.
+func (w *world) allow(serverURL string) {
+	u, err := url.Parse(serverURL)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.ports[u.Port()] = true
+	w.mu.Unlock()
 }
 
 func newWorld(t *testing.T, change ...func(*Options)) *world {
 	t.Helper()
 	isolate(t)
-	w := &world{t: t, remote: newRemote(t), repos: map[string]string{}, bases: map[string]string{}}
+	w := &world{t: t, remote: newRemote(t), repos: map[string]string{}, bases: map[string]string{},
+		ports: map[string]bool{}}
+	w.allow(w.remote.srv.URL)
 	o := Options{
-		CacheDir:             t.TempDir(),
-		ScratchDir:           t.TempDir(),
-		SecretsDir:           t.TempDir(),
-		CallerToken:          testToken,
-		Limits:               DefaultLimits(),
-		AllowLoopbackRemotes: true,
-		Config:               Config{Credentials: []CredentialEntry{{Match: "*"}}},
-		Logf:                 t.Logf,
+		CacheDir:    t.TempDir(),
+		ScratchDir:  t.TempDir(),
+		SecretsDir:  t.TempDir(),
+		CallerToken: testToken,
+		Limits:      DefaultLimits(),
+		AllowLoopback: func(port string) bool {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.ports[port]
+		},
+		Config: Config{Credentials: []CredentialEntry{{Match: "*"}}},
+		Logf:   t.Logf,
 	}
 	o.LFSHref = func(repo Repo, oid string) string {
 		return w.proxy.URL + repo.httpsPath() + ".git/info/lfs/objects/" + oid

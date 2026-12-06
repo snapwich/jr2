@@ -170,9 +170,13 @@ func (s *Server) Probe(raw string) ProbeResult {
 		return res
 	}
 	defer unlock()
-	env, err := s.credentialEnv(r)
+	// The url comes from `jr2 up`, so the config names its host exactly
+	// (ADR-0059): the probe states it bound before its dial.
+	s.updateState(r, func(st *State) { st.Bound = true })
+	env, done, err := s.remoteEnv(ctx, r)
 	if err == nil {
 		_, err = s.git(ctx, "", env, "ls-remote", "--heads", "--", r.URL)
+		done()
 	}
 	s.updateState(r, func(st *State) {
 		st.Bound = true

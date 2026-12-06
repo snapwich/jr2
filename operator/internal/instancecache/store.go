@@ -330,10 +330,11 @@ func (s *Server) fetchRound(r Repo) error {
 }
 
 func (s *Server) fetchLocked(ctx context.Context, r Repo) error {
-	env, err := s.credentialEnv(r)
+	env, done, err := s.remoteEnv(ctx, r)
 	if err != nil {
 		return err
 	}
+	defer done()
 	dir := s.repoDir(r.Key)
 	if !s.present(r.Key) {
 		return s.clone(ctx, r, env)

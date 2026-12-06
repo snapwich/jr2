@@ -190,7 +190,7 @@ func TestTheCacheChecksItsCallerAndItsRepo(t *testing.T) {
 			t.Fatalf("the url %q gave %d %s", bad, code, body)
 		}
 	}
-	w2 := newWorld(t, func(o *Options) { o.AllowLoopbackRemotes = false })
+	w2 := newWorld(t, func(o *Options) { o.AllowLoopback = nil })
 	code, body := w2.direct("GET", path, map[string]string{HeaderToken: testToken, HeaderRepo: w2.remote.url("org/app"),
 		"Git-Protocol": "version=2"}, nil)
 	if code != 403 || !strings.Contains(body, "loopback") {

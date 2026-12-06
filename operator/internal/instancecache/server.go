@@ -117,10 +117,10 @@ type Options struct {
 	// CallerToken is the value that each request must carry in HeaderToken.
 	CallerToken string
 	Limits      Limits
-	// AllowLoopbackRemotes admits a Repo whose host is a loopback address,
-	// for a test whose remote is on 127.0.0.1. The cache refuses one
-	// otherwise: such a url is a way to make the cache ask itself.
-	AllowLoopbackRemotes bool
+	// AllowLoopback permits a loopback address on a port, for a test whose
+	// remotes are on 127.0.0.1. nil permits none: such a url is a way to make
+	// the cache ask its own pod, which no NetworkPolicy covers.
+	AllowLoopback func(port string) bool
 	// LFSHref gives the url of an object's download in a batch answer; nil
 	// is the Repo's own https url (ADR-0053). A test sets it to the address
 	// of the stand-in for `proxy`.
@@ -332,24 +332,25 @@ func (s *Server) admit(r Repo) string {
 	return fmt.Sprintf("no git.credentials entry matches %q, and jr2 up did not state it as a binding", r.Identity)
 }
 
-// admitHost is "" unless the Repo's host is a loopback, link-local,
-// unspecified or multicast address, or localhost: such a url names the
-// cache's own pod or its node. A name that resolves to such an address is
-// the NetworkPolicy's to stop (pod.go).
+// admitHost is "" unless the Repo's host is one that the dial guard would
+// refuse whatever the config names: localhost, a number that the resolver
+// reads as an address (`2130706433`, `127.1`), or a loopback, link-local or
+// unspecified address. So the refusal comes before any work. A name that
+// resolves to such an address, and a private address, are the dial guard's
+// to judge at each dial (guard.go).
 func (s *Server) admitHost(r Repo) string {
-	if s.opts.AllowLoopbackRemotes {
-		return ""
-	}
-	host := r.Identity[:strings.IndexByte(r.Identity, '/')]
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
+	host, port := hostPort(r)
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return "the Repo's host is the cache's own"
 	}
-	if ip, err := netip.ParseAddr(host); err == nil &&
-		(ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()) {
-		return "the Repo's host is a loopback, link-local or unspecified address"
+	if numericHost(host) {
+		return "the Repo's host is a number that names an address, not a DNS name"
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		p := dialPolicy{namedHost: host, loopback: s.opts.AllowLoopback}
+		if reason := p.refuse(ip, port, host); reason != "" {
+			return "the Repo's host is " + reason
+		}
 	}
 	return ""
 }

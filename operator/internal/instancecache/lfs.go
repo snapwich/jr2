@@ -369,10 +369,17 @@ func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
 	if err != nil {
 		return err.Error()
 	}
-	env, err := s.credentialEnv(repo)
+	// git-lfs sends no loopback url through a proxy, so the guard judges the
+	// LFS server's host here too, before git-lfs runs. Its dials of a name
+	// go through the connector, which judges each address again.
+	if err := s.guardLFSServer(ctx, endpoint, repo); err != nil {
+		return err.Error()
+	}
+	env, done, err := s.remoteEnv(ctx, repo)
 	if err != nil {
 		return err.Error()
 	}
+	defer done()
 	tmp, err := os.MkdirTemp(s.opts.ScratchDir, "lfs-ask-")
 	if err != nil {
 		return err.Error()
@@ -514,6 +521,28 @@ func lfsServerAllowed(raw string, repo Repo) bool {
 		return false
 	}
 	return repo.Scheme == schemeSSH && strings.EqualFold(m[2], repoHost(repo))
+}
+
+// guardLFSServer judges the host of an http(s) LFS server as the dial guard
+// does: a private address only for the Repo's own host that the config names
+// exactly, never a loopback or link-local one (ADR-0059). An ssh server is
+// the Repo's own host (lfsServerAllowed), which remoteEnv judges.
+func (s *Server) guardLFSServer(ctx context.Context, endpoint string, repo Repo) error {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) {
+		return nil
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if port == "" {
+		port = defaultPorts[u.Scheme]
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("%w %s: the LFS server is the cache's own pod", errGuard, host)
+	}
+	if _, err := resolveGuarded(ctx, host, port, s.policyFor(repo)); err != nil {
+		return fmt.Errorf("the LFS server: %w", err)
+	}
+	return nil
 }
 
 func repoHost(repo Repo) string {

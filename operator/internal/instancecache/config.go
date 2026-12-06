@@ -7,9 +7,11 @@ SPDX-License-Identifier: MIT
 package instancecache
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -103,18 +105,21 @@ const (
 // errNoSecret is a credential that the entry names and the pod does not hold.
 var errNoSecret = errors.New("the entry's Secret is not mounted")
 
-// credentialEnv is the environment of each git and git-lfs that the cache
-// runs against the Repo's remote. The url's scheme picks the entry's field;
-// an entry with no Secret for that scheme, or no entry, gives an anonymous
-// fetch. For a token, the helper answers for the Repo's own origin alone, and
-// git follows no redirect, so the token never reaches another origin
-// (ADR-0051). The cache reads only that entry's Secret.
-func (s *Server) credentialEnv(r Repo) ([]string, error) {
-	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes " +
-		"-o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -F /dev/null"}
+// credentialEnv is the environment and the git config of each git and
+// git-lfs that the cache runs against the Repo's remote. The url's scheme
+// picks the entry's field; an entry with no Secret for that scheme, or no
+// entry, gives an anonymous fetch. For a token, the helper answers for the
+// Repo's own origin alone, and git follows no redirect, so the token never
+// reaches another origin (ADR-0051). The cache reads only that entry's
+// Secret. sshArgs are the options of ssh's command line past the key and the
+// host keys; remoteEnv adds the address that the guard judged.
+func (s *Server) credentialEnv(r Repo) (env []string, cfg [][2]string, sshArgs string, err error) {
+	env = []string{"GIT_TERMINAL_PROMPT=0"}
+	cfg = [][2]string{{"http.followRedirects", "false"}}
+	sshArgs = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -F /dev/null"
 	entry, ok := s.cfg.entryFor(r.Identity)
 	if !ok {
-		return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false"), nil
+		return env, cfg, sshArgs, nil
 	}
 	switch r.Scheme {
 	case schemeHTTPS:
@@ -126,18 +131,13 @@ func (s *Server) credentialEnv(r Repo) ([]string, error) {
 		dir := filepath.Join(s.opts.SecretsDir, entry.TokenSecret)
 		password, err := os.ReadFile(filepath.Join(dir, secretKeyPassword))
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s (%v)", errNoSecret, entry.TokenSecret, err)
+			return nil, nil, "", fmt.Errorf("%w: %s (%v)", errNoSecret, entry.TokenSecret, err)
 		}
 		username, _ := os.ReadFile(filepath.Join(dir, secretKeyUsername))
-		return append(env,
+		env = append(env,
 			envUsername+"="+strings.TrimSpace(string(username)),
-			envPassword+"="+strings.TrimSpace(string(password)),
-			"GIT_CONFIG_COUNT=2",
-			"GIT_CONFIG_KEY_0=credential."+r.origin()+".helper",
-			"GIT_CONFIG_VALUE_0="+credentialHelper,
-			"GIT_CONFIG_KEY_1=http.followRedirects",
-			"GIT_CONFIG_VALUE_1=false",
-		), nil
+			envPassword+"="+strings.TrimSpace(string(password)))
+		cfg = append(cfg, [2]string{"credential." + r.origin() + ".helper", credentialHelper})
 	case schemeSSH:
 		if entry.SSHSecret == "" {
 			break
@@ -145,7 +145,7 @@ func (s *Server) credentialEnv(r Repo) ([]string, error) {
 		dir := filepath.Join(s.opts.SecretsDir, entry.SSHSecret)
 		key, err := os.ReadFile(filepath.Join(dir, secretKeyIdentity))
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s (%v)", errNoSecret, entry.SSHSecret, err)
+			return nil, nil, "", fmt.Errorf("%w: %s (%v)", errNoSecret, entry.SSHSecret, err)
 		}
 		// ssh refuses a key file that its group can read, and a Secret's
 		// mount with an fsGroup is one. So the key is copied into a file of
@@ -155,7 +155,7 @@ func (s *Server) credentialEnv(r Repo) ([]string, error) {
 			key = append(key, '\n')
 		}
 		if err := writePrivate(identity, key); err != nil {
-			return nil, err
+			return nil, nil, "", err
 		}
 		// A Secret with known_hosts pins the host. With none, ssh accepts the
 		// host's key at first contact into a file of the cache's own volume,
@@ -165,10 +165,76 @@ func (s *Server) credentialEnv(r Repo) ([]string, error) {
 		if _, err := os.Stat(filepath.Join(dir, secretKeyKnownHosts)); err == nil {
 			knownHosts, strict = filepath.Join(dir, secretKeyKnownHosts), "yes"
 		}
-		env[1] = fmt.Sprintf("GIT_SSH_COMMAND=ssh -i %s -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=%s "+
+		sshArgs = fmt.Sprintf("-i %s -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=%s "+
 			"-o StrictHostKeyChecking=%s -F /dev/null", identity, knownHosts, strict)
 	}
-	return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false"), nil
+	return env, cfg, sshArgs, nil
+}
+
+// remoteEnv is the environment of one remote operation on the Repo: its
+// credential, and the dial guard on each connection (guard.go). git and
+// git-lfs go through a connector of their own, which done stops; ssh goes to
+// the address of the Repo's host that the guard judged.
+func (s *Server) remoteEnv(ctx context.Context, r Repo) (env []string, done func(), err error) {
+	env, cfg, sshArgs, err := s.credentialEnv(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	policy := s.policyFor(r)
+	host, port := hostPort(r)
+	addrs, err := resolveGuarded(ctx, host, port, policy)
+	if err != nil {
+		return nil, nil, err
+	}
+	if r.Scheme == schemeSSH {
+		alias := host
+		if port != defaultPorts[schemeSSH] {
+			alias = "[" + host + "]:" + port
+		}
+		sshArgs += fmt.Sprintf(" -o HostName=%s -o HostKeyAlias=%s", addrs[0].Unmap(), alias)
+	}
+	conn, err := startConnector(policy, s.log)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg = append(cfg, [2]string{"http.proxy", conn.url()})
+	env = append(env, "GIT_SSH_COMMAND=ssh "+sshArgs, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(cfg)))
+	for i, kv := range cfg {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, kv[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, kv[1]))
+	}
+	return env, conn.close, nil
+}
+
+// policyFor is the dial policy of the Repo's remote operations: a private
+// address is permitted for the Repo's own host when the config names that
+// host exactly (ADR-0059): a Repo that `jr2 up` stated as bound, or an entry
+// whose match holds the whole host (`git.corp.example/`). A `*` entry, or a
+// match that is part of a host, never reaches a private address, because the
+// owner of the name, not the person who wrote the list, chooses its address.
+func (s *Server) policyFor(r Repo) dialPolicy {
+	p := dialPolicy{loopback: s.opts.AllowLoopback}
+	if s.named(r) {
+		p.namedHost, _ = hostPort(r)
+	}
+	return p
+}
+
+func (s *Server) named(r Repo) bool {
+	if st, ok := s.readState(r.Key); ok && st.Bound {
+		return true
+	}
+	e, ok := s.cfg.entryFor(r.Identity)
+	return ok && e.Match != "*" && strings.Contains(e.Match, "/")
+}
+
+// hostPort is the host of the Repo, lower case, and its port, the scheme's
+// default when the url names none.
+func hostPort(r Repo) (string, string) {
+	hp, _, _ := strings.Cut(r.Identity, "/")
+	if h, p, err := net.SplitHostPort(hp); err == nil {
+		return h, p
+	}
+	return hp, defaultPorts[r.Scheme]
 }
 
 // writePrivate writes a file that only the cache's user can read, whether or
