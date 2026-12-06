@@ -49,32 +49,34 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)); then **`jr2 up` per
   scenario into a fresh namespace** — which builds and loads every image it deploys, so no image is pre-loaded by hand,
   and which applies the operator, agent-sandbox, jr2's admission policies and the namespace's Fence
-  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and changes no node. The Fence is the policy of
-  kind's own CNI. **The tier runs in the VM case, so it needs KVM on the host**: each Sandbox of the tier runs on a
-  kernel of its own, as on a cluster whose nodes have KVM and Kata. The scenarios whose claim needs a kernel of its own
-  are also tagged `@kvm`. Each other Isolation case runs as its own profile, on a kind cluster of its own, so a run in
-  one case never stands in for a run in another: the node's-kernel case on a cluster with no `jr2 cluster init`
-  (`@nokvm`), and the gVisor case on a cluster whose node the recipe gives gVisor's runtime and a RuntimeClass `gvisor`
-  (`@gvisor`), because no command of jr2's installs gVisor. The kind config that jr2 ships sets the cgroupfs driver on
-  the node, so the tier does not run Kata's path for the systemd cgroup driver; a cluster whose nodes use the systemd
-  driver runs that path, and no tier of this ADR does. Namespace-as-identity makes the scenario the isolation unit here
-  too, so nothing is instance-bound to the cluster. **The host address behind the provider's name is discovered, not
-  assumed.** The scripted provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which
-  dials it, and the dial guard permits its private address because the Instance's config names the provider by that
-  exact name or address ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier
-  needs the one address that routes from the cluster back to this process — and it is not the same on every machine. On
-  Linux the daemon IS the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker
-  Desktop) that gateway is the VM: measured on colima, `172.18.0.1` reaches nothing while `host.docker.internal`,
-  `host.lima.internal` and `192.168.5.2` all answer — and on Linux those names mean nothing. So the candidates are
-  ordered by platform and the winner is VERIFIED, by `curl`ing the provider that is already listening from inside a kind
-  node (a pod's egress routes through it), for the price of one `docker exec` memoized per worker process. Taking the
-  bridge network's first IPAM entry is what broke: docker lists the IPv6 subnet first on some hosts and it carries no
-  gateway at all, so the tier now reads every entry that HAS one, IPv4 first. Failing to find any address is one error
-  naming every candidate tried, not an assertion in each scenario's `Before` hook. Measured: **22/22 on macOS/colima,
-  ~3m20 warm at degree 4** against the ~1m35 Linux figure below — the VM is slower, not different. **The tier runs
-  parallel, and three properties are what make that safe.** Scenario isolation (own namespace, own scripted model port);
-  no shared mutable image name between concurrent converges of one checkout — a Sandbox Image builds straight to its
-  content tag, with no intermediate, because the Harness arrives by volume at pod time
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and changes no node. The cluster's CNI is Cilium
+  at a pinned version, which the tier's recipe installs: the kind config turns kind's own CNI off, because kindnet does
+  not hold the Fence from a pod's first packet and `jr2 up` refuses it (ADR-0084). **The tier runs in the VM case, so it
+  needs KVM on the host**: each Sandbox of the tier runs on a kernel of its own, as on a cluster whose nodes have KVM
+  and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. Each other Isolation case runs
+  as its own profile, on a kind cluster of its own, so a run in one case never stands in for a run in another: the
+  node's-kernel case on a cluster with no `jr2 cluster init` (`@nokvm`), and the gVisor case on a cluster whose node the
+  recipe gives gVisor's runtime and a RuntimeClass `gvisor` (`@gvisor`), because no command of jr2's installs gVisor.
+  The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not run Kata's path for the
+  systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no tier of this ADR does.
+  Namespace-as-identity makes the scenario the isolation unit here too, so nothing is instance-bound to the cluster.
+  **The host address behind the provider's name is discovered, not assumed.** The scripted provider runs host-side. A
+  Harness reaches it through the `proxy` of its Custodian, which dials it, and the dial guard permits its private
+  address because the Instance's config names the provider by that exact name or address
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
+  that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
+  the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway
+  is the VM: measured on colima, `172.18.0.1` reaches nothing while `host.docker.internal`, `host.lima.internal` and
+  `192.168.5.2` all answer — and on Linux those names mean nothing. So the candidates are ordered by platform and the
+  winner is VERIFIED, by `curl`ing the provider that is already listening from inside a kind node (a pod's egress routes
+  through it), for the price of one `docker exec` memoized per worker process. Taking the bridge network's first IPAM
+  entry is what broke: docker lists the IPv6 subnet first on some hosts and it carries no gateway at all, so the tier
+  now reads every entry that HAS one, IPv4 first. Failing to find any address is one error naming every candidate tried,
+  not an assertion in each scenario's `Before` hook. Measured: **22/22 on macOS/colima, ~3m20 warm at degree 4** against
+  the ~1m35 Linux figure below — the VM is slower, not different. **The tier runs parallel, and three properties are
+  what make that safe.** Scenario isolation (own namespace, own scripted model port); no shared mutable image name
+  between concurrent converges of one checkout — a Sandbox Image builds straight to its content tag, with no
+  intermediate, because the Harness arrives by volume at pod time
   ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)) — while
   [ADR-0041](0041-a-build-the-host-already-holds-is-not-spent-again.md) makes a warm scenario's converge build nothing
   (~13s fresh-namespace converge, every build disk-skipped); and connection retries at the seats that dial a path before
