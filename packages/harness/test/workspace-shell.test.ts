@@ -15,7 +15,7 @@ import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildPolicy } from "../src/children.ts";
 import { serveShells, shellClient, shellProof } from "../src/workspace-shell.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 
 // The Harness sets umask 002 before it starts its spawner (startup.ts); the domain inherits it.
 process.umask(0o002);
@@ -81,22 +81,26 @@ function close(p: { children: ChildPolicy; served: { close: () => Promise<void> 
   return p.served.close();
 }
 
-test("the shell is a process of the domain: the spawner's child, it ends an Agent's process, it cannot read the control Stand-in", async () => {
-  const p = await pod();
-  try {
-    // An Agent's process, as `bash` starts it.
-    const agent = p.children.spawner.spawn({ argv: ["sleep", "100"], env: p.children.env, cwd: p.work });
-    const agentPid = await agent.started;
-    const r = await run(p, ["sh", "-c", `cat ${p.control}; echo "ppid=$PPID"; kill ${agentPid}; echo "cwd=$PWD"`]);
-    assert.doesNotMatch(r.out(), /the-control-stand-in/);
-    assert.match(r.err(), /Permission denied|not permitted/);
-    assert.match(r.out(), new RegExp(`ppid=${p.children.spawner.pid}\\n`), "started by the spawner, in its domain");
-    assert.match(r.out(), new RegExp(`cwd=${p.work}\\n`), "in the Workspace's folder");
-    assert.deepEqual(await agent.exited, { code: null, signal: "SIGTERM" }, "the shell ended an Agent's process");
-  } finally {
-    await close(p);
-  }
-});
+test(
+  "the shell is a process of the domain: the spawner's child, it ends an Agent's process, it cannot read the control Stand-in",
+  { skip: GUEST_MODE && "guest mode: no Landlock domain and no local spawner pid, which this test asserts (ADR-0084)" },
+  async () => {
+    const p = await pod();
+    try {
+      // An Agent's process, as `bash` starts it.
+      const agent = p.children.spawner.spawn({ argv: ["sleep", "100"], env: p.children.env, cwd: p.work });
+      const agentPid = await agent.started;
+      const r = await run(p, ["sh", "-c", `cat ${p.control}; echo "ppid=$PPID"; kill ${agentPid}; echo "cwd=$PWD"`]);
+      assert.doesNotMatch(r.out(), /the-control-stand-in/);
+      assert.match(r.err(), /Permission denied|not permitted/);
+      assert.match(r.out(), new RegExp(`ppid=${p.children.spawner.pid}\\n`), "started by the spawner, in its domain");
+      assert.match(r.out(), new RegExp(`cwd=${p.work}\\n`), "in the Workspace's folder");
+      assert.deepEqual(await agent.exited, { code: null, signal: "SIGTERM" }, "the shell ended an Agent's process");
+    } finally {
+      await close(p);
+    }
+  },
+);
 
 test("a shell gets the Stand-ins that the workspace() grants, no other, no JR2_ name, and the domain's umask", async () => {
   const p = await pod({

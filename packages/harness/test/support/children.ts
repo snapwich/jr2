@@ -3,37 +3,101 @@
 // does it through the real spawner, in a Landlock domain on the host's kernel, as a pod does. There
 // is no unconfined branch to test against: a host without Go or without Landlock fails these tests,
 // loudly.
+//
+// With `JR2_TEST_GUEST=1`, the spawner of each `testChildren` is the guest agent instead (ADR-0084):
+// `jr2-guest`, built from this checkout, started here as a local process that dials a guest
+// listener on 127.0.0.1 over TLS. There is no Landlock domain then: a test that asserts a denied
+// path skips in that mode (`GUEST_MODE`), and says why.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childPolicy, type ChildPolicy } from "../../src/children.ts";
+import { GuestListener, GuestTransport } from "../../src/guest-listener.ts";
+import { makeKeyCert } from "../../src/key-cert.ts";
+
+/** True when this run's spawners are the guest agent (`JR2_TEST_GUEST=1`), with no Landlock domain. */
+export const GUEST_MODE = process.env.JR2_TEST_GUEST === "1";
 
 const EFFECTOR_MODULE = join(dirname(fileURLToPath(import.meta.url)), "../../../../effector");
 
-let built: string | undefined;
+const built = new Map<string, string>();
 
 /** The effector binary, built once for this test process (Go's build cache makes a rebuild fast). */
 export function testConfiner(): string {
-  if (built !== undefined) return built;
-  const dir = mkdtempSync(join(tmpdir(), "jr2-effector-"));
-  const out = join(dir, "effector.tmp");
+  return goBuild("effector");
+}
+
+/** The guest agent's binary, `jr2-guest`, built once for this test process. */
+export function testGuestBinary(): string {
+  return goBuild("jr2-guest");
+}
+
+function goBuild(name: string): string {
+  const done = built.get(name);
+  if (done !== undefined) return done;
+  const dir = mkdtempSync(join(tmpdir(), `jr2-${name}-`));
+  const out = join(dir, `${name}.tmp`);
   try {
-    execFileSync("go", ["build", "-o", out, "./cmd/effector"], {
+    execFileSync("go", ["build", "-o", out, `./cmd/${name}`], {
       cwd: EFFECTOR_MODULE,
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (err) {
     const e = err as { stderr?: Buffer; message: string };
     throw new Error(
-      `these tests need the Effector's confiner, built with Go from ${EFFECTOR_MODULE}: ${e.stderr?.toString() || e.message}`,
+      `these tests need ${name}, built with Go from ${EFFECTOR_MODULE}: ${e.stderr?.toString() || e.message}`,
     );
   }
-  renameSync(out, join(dir, "effector"));
-  built = join(dir, "effector");
-  return built;
+  const bin = join(dir, name);
+  renameSync(out, bin);
+  built.set(name, bin);
+  return bin;
+}
+
+/** Every guest agent that this test process started and has not killed: killed at its exit. */
+const guests = new Set<ReturnType<typeof spawn>>();
+process.on("exit", () => {
+  for (const g of guests) g.kill("SIGKILL");
+});
+
+/**
+ * A guest transport for a test (ADR-0084): a guest listener on 127.0.0.1 with a new key, and
+ * `jr2-guest` started here, which dials it. The guest agent is killed when the transport closes
+ * and when this test process exits.
+ */
+export function testGuestTransport(): GuestTransport {
+  const keyCert = makeKeyCert();
+  const value = randomBytes(24).toString("base64url");
+  const listener = new GuestListener({ keyPem: keyCert.keyPem, certPem: keyCert.certPem, value });
+  const transport = new GuestTransport(listener);
+  const bin = testGuestBinary();
+  let guest: ReturnType<typeof spawn> | undefined;
+  let closed = false;
+  const kill = () => {
+    if (guest === undefined) return;
+    guests.delete(guest);
+    guest.kill("SIGKILL");
+  };
+  void listener.listening.then(({ port }) => {
+    if (closed) return;
+    guest = spawn(bin, [], {
+      env: { JR2_GUEST_HARNESS: `127.0.0.1:${port}`, JR2_GUEST_HARNESS_KEY: keyCert.publicKey, JR2_GUEST_VALUE: value },
+      stdio: ["ignore", "ignore", process.env.JR2_TEST_GUEST_LOG === "1" ? "inherit" : "ignore"],
+    });
+    guest.unref();
+    guests.add(guest);
+  });
+  const close = transport.close.bind(transport);
+  transport.close = () => {
+    closed = true;
+    close();
+    kill();
+  };
+  return transport;
 }
 
 let deniedRoot: string | undefined;
@@ -98,5 +162,6 @@ export function testChildren(
     control: opts.control,
     deny: [deniedDir("run-jr2-"), ...(opts.deny ?? [])],
     read: opts.read ?? [],
+    ...(GUEST_MODE ? { transport: testGuestTransport() } : {}),
   });
 }

@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Execs } from "../src/exec.ts";
 import { harnessApp } from "../src/app.ts";
 import type { ExecRead } from "../src/wire.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 
 const node = process.execPath;
 // The run's own tmpdir is the children's TMPDIR, so a test's markers there are theirs to write.
@@ -274,20 +274,28 @@ test("the child's env is the explicit one — the granted Stand-in, no model key
   assert.equal(read.output?.tail, `jr2-held-JIRA_TOKEN.granted  false ${dir}`);
 });
 
-test("the child runs confined (ADR-0076): a folder a child may not reach is refused", async () => {
-  const secret = deniedDir("exec-secret-");
-  writeFileSync(join(secret, "standin"), "control-value");
-  try {
-    const execs = new Execs({ children: testChildren({ tmp: tmpdir(), deny: [secret] }) });
-    execs.start("e8b", { argv: ["cat", join(secret, "standin")], timeoutMs: 5_000, tail: 4096 });
-    const { read } = await settled(execs, "e8b");
-    assert.deepEqual(read.output?.outcome, "exited");
-    assert.match(read.output?.tail ?? "", /Permission denied/);
-    assert.doesNotMatch(read.output?.tail ?? "", /control-value/);
-  } finally {
-    rmSync(secret, { recursive: true, force: true });
-  }
-});
+test(
+  "the child runs confined (ADR-0076): a folder a child may not reach is refused",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const secret = deniedDir("exec-secret-");
+    writeFileSync(join(secret, "standin"), "control-value");
+    try {
+      const execs = new Execs({ children: testChildren({ tmp: tmpdir(), deny: [secret] }) });
+      execs.start("e8b", { argv: ["cat", join(secret, "standin")], timeoutMs: 5_000, tail: 4096 });
+      const { read } = await settled(execs, "e8b");
+      assert.deepEqual(read.output?.outcome, "exited");
+      assert.match(read.output?.tail ?? "", /Permission denied/);
+      assert.doesNotMatch(read.output?.tail ?? "", /control-value/);
+    } finally {
+      rmSync(secret, { recursive: true, force: true });
+    }
+  },
+);
 
 test("forget drops a settled exec; a running one is not forgotten", async () => {
   const execs = new Execs({ children });

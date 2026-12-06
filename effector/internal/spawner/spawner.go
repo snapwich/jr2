@@ -64,6 +64,9 @@
 //
 // When the channel ends, the spawner ends. The processes that it started run on, each in its own
 // process group.
+//
+// The guest agent (package guest, ADR-0084) serves the same frames on a TLS connection that it
+// opens to the Harness, with ServeWith: one Serve for each connection.
 package spawner
 
 import (
@@ -187,8 +190,18 @@ func closeOnExecAbove(n int) error {
 	return nil
 }
 
+// Options are the seams of a spawner that another program runs: the guest agent (ADR-0084).
+type Options struct {
+	// Start starts a child. Nil: cmd.Start. The guest agent as PID 1 starts each child under the
+	// lock of its reaper of orphans, so that reaper never takes a child's exit status.
+	Start func(cmd *exec.Cmd) error
+	// Wait takes the exit status of a child that Start started. Nil: p.Wait.
+	Wait func(p *os.Process) (*os.ProcessState, error)
+}
+
 // spawner is the state of one channel.
 type spawner struct {
+	opts  Options
 	outMu sync.Mutex
 	out   *bufio.Writer
 	dead  bool
@@ -214,7 +227,12 @@ type proc struct {
 
 // Serve runs the channel until it ends. It is Main without the checks of the files, for a test.
 func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
-	s := &spawner{out: bufio.NewWriter(out), procs: map[string]*proc{}}
+	return ServeWith(in, out, stderr, Options{})
+}
+
+// ServeWith is Serve with the seams of opts.
+func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int {
+	s := &spawner{opts: opts, out: bufio.NewWriter(out), procs: map[string]*proc{}}
 	r := bufio.NewReaderSize(in, 64<<10)
 	for {
 		line, err := readLine(r)
@@ -457,7 +475,7 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 		defer func() { _ = inR.Close() }()
 	}
 	// No Stdin: os/exec opens /dev/null.
-	if err := cmd.Start(); err != nil {
+	if err := s.startCmd(cmd); err != nil {
 		closeAll(outR, outW, errR, errW, inW)
 		return err
 	}
@@ -499,7 +517,7 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	writer := &ttyWriter{fd: int(wfd)}
 	cmd := &exec.Cmd{Path: path, Args: f.Argv, Env: env, Dir: f.Cwd, Stdin: slave, Stdout: slave, Stderr: slave,
 		SysProcAttr: &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}}
-	if err := cmd.Start(); err != nil {
+	if err := s.startCmd(cmd); err != nil {
 		closeAll(master, slave)
 		_ = writer.Close()
 		return err
@@ -515,6 +533,22 @@ func (s *spawner) startTty(id string, p *proc, f *inFrame, path string, env []st
 	s.send(map[string]any{"id": id, "op": "started", "pid": pid})
 	go s.relay(id, p, cmd, master, nil)
 	return nil
+}
+
+// startCmd starts cmd by the Start seam.
+func (s *spawner) startCmd(cmd *exec.Cmd) error {
+	if s.opts.Start != nil {
+		return s.opts.Start(cmd)
+	}
+	return cmd.Start()
+}
+
+// waitProc takes a child's exit status by the Wait seam.
+func (s *spawner) waitProc(p *os.Process) (*os.ProcessState, error) {
+	if s.opts.Wait != nil {
+		return s.opts.Wait(p)
+	}
+	return p.Wait()
 }
 
 // openPty opens a new pseudo-terminal: its master side and its slave side, each close-on-exec.
@@ -606,7 +640,7 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 	p.ctl = ctl[1]
 	s.mu.Unlock()
 	go func() {
-		state, _ := cmd.Process.Wait()
+		state, _ := s.waitProc(cmd.Process)
 		// Write the wake first: the loop closes the pipe after it receives the state.
 		if wake[1] >= 0 {
 			_, _ = syscall.Write(wake[1], []byte{1})

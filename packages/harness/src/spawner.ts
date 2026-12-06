@@ -21,6 +21,11 @@
 //
 // What the client sends is what the domain may hold: argv, cwd, the domain's env (`children.ts`,
 // never the control Stand-in), and a file's bytes. It sends nothing else.
+//
+// The channel is a seam (`SpawnerTransport`): the stdio of the confined child above, or one TLS
+// connection that the guest agent of a Sandbox opened to the Harness (`guest-listener.ts`,
+// ADR-0058, ADR-0084). The frames and every check of them are the same on both. On the guest
+// agent's connection a "restart" is to wait for its next connection.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
@@ -126,11 +131,57 @@ export type SpawnHandlers = {
   onStderr?: (chunk: Buffer) => void;
 };
 
-export type SpawnerOptions = {
-  /** How the spawner starts: `[confiner, "confine", ...rules, "--", effector, "effector", "spawner"]`. */
-  argv: readonly string[];
-  /** The spawner's own env. Each spawn names its child's whole env, so the spawner needs none. */
-  env?: Readonly<Record<string, string>>;
+/** Where a channel puts what it reads, and says once that it ended. */
+export type ChannelSink = {
+  data(chunk: Buffer): void;
+  ended(why: string): void;
+};
+
+/** One channel to a spawner: the stdio of a confined child, or one connection of the guest agent. */
+export interface SpawnerChannel {
+  /** The pid of a spawner that this process started. Undefined on the guest agent's connection. */
+  readonly pid: number | undefined;
+  /** Send one frame's text. False when the channel cannot take it. */
+  write(text: string): boolean;
+  /** Hold the event loop open while a call is open on the channel, and only then. */
+  hold(held: boolean): void;
+  /** The channel broke the contract: end it now. */
+  kill(): void;
+  /** No more calls come: end the channel. What the spawner started runs on. */
+  end(): void;
+}
+
+/** How the client gets a channel, and gets a new one after a channel ends. */
+export interface SpawnerTransport {
+  /** A new channel. It gives each chunk that it reads to `sink.data`, and calls `sink.ended` once. */
+  open(sink: ChannelSink): SpawnerChannel;
+  /** True: a channel that lived a short time is opened again after a pause that doubles (a child
+   * that restarts). False: at once (the guest agent's next connection is waited for). */
+  readonly backoff: boolean;
+  /** True when a pid that the spawner gives names a process of this Harness's pid namespace (the
+   * confined child). False on the guest agent's connection: its pids are of the Sandbox, and they
+   * are data of the Sandbox, so the Harness never signals one itself (ADR-0084). */
+  readonly localPids: boolean;
+  /** What comes after a channel ended, for the log: "a new spawner starts in 200 ms (ADR-0076)". */
+  restartWords(pauseMs: number): string;
+  /** Free what the transport holds, at the client's close. */
+  close?(): void;
+}
+
+export type SpawnerOptions = (
+  | {
+      /** How the spawner starts: `[confiner, "confine", ...rules, "--", effector, "effector", "spawner"]`. */
+      argv: readonly string[];
+      /** The spawner's own env. Each spawn names its child's whole env, so the spawner needs none. */
+      env?: Readonly<Record<string, string>>;
+      transport?: undefined;
+    }
+  | {
+      /** Another channel: the guest agent's connection (`GuestTransport`). */
+      transport: SpawnerTransport;
+      argv?: undefined;
+    }
+) & {
   /** Where the client says what went wrong. Default: `console.error`. */
   log?: (line: string) => void;
   /** The pause before a restart after a spawner that lived a short time, doubled to `maxRestartMs`. */
@@ -163,9 +214,9 @@ type FileCall = {
 };
 type Call = SpawnCall | FileCall;
 
-/** One spawner process and the calls open on it. */
+/** One channel and the calls open on it. */
 type Live = {
-  child: ChildProcess;
+  channel: SpawnerChannel;
   calls: Map<string, Call>;
   chunks: Buffer[];
   length: number;
@@ -244,9 +295,10 @@ class SpawnedProcess implements Spawned {
   signal(signal: NodeJS.Signals): void {
     // On the spawner that started it, by its id: the spawner knows the group for some minutes
     // after its exit. When that spawner is gone, the Harness signals the group itself: a process
-    // outside the domain may signal into it.
+    // outside the domain may signal into it. Not on the guest agent's wire: there the pid is the
+    // Sandbox's word, and in the Harness's pod it could name the Harness's own group (ADR-0084).
     if (this.#owner.sendOn(this.#live, { op: "signal", id: this.#id, signal })) return;
-    if (this.pid === undefined) return;
+    if (this.pid === undefined || !this.#owner.localPids) return;
     try {
       process.kill(-this.pid, signal);
     } catch {
@@ -261,6 +313,7 @@ class SpawnedProcess implements Spawned {
  */
 export class Spawner implements FileOps {
   readonly #opts: SpawnerOptions;
+  readonly #transport: SpawnerTransport;
   readonly #log: (line: string) => void;
   #live: Live | undefined;
   #closed = false;
@@ -271,13 +324,20 @@ export class Spawner implements FileOps {
   constructor(opts: SpawnerOptions) {
     this.#opts = opts;
     this.#log = opts.log ?? ((line) => console.error(line));
+    this.#transport =
+      opts.transport ?? new ConfinedChildTransport(opts.argv, opts.env ?? {}, (line) => this.#log(line));
     this.#restartMs = opts.restartMs ?? 100;
     this.#ensure();
   }
 
-  /** The pid of the spawner that runs now, if one does. */
+  /** Whether a pid that the spawner gives is of this process's pid namespace (`SpawnerTransport`). */
+  get localPids(): boolean {
+    return this.#transport.localPids;
+  }
+
+  /** The pid of the spawner that runs now, if one does and this process started it. */
   get pid(): number | undefined {
-    return this.#live?.child.pid;
+    return this.#live?.channel.pid;
   }
 
   /** Start `req` in the domain. */
@@ -334,18 +394,17 @@ export class Spawner implements FileOps {
     this.#closed = true;
     if (this.#timer) clearTimeout(this.#timer);
     const live = this.#live;
-    if (live === undefined) return;
-    this.#gone(live, "the spawner was closed");
-    live.child.stdin?.end();
+    if (live !== undefined) {
+      this.#gone(live, "the spawner was closed");
+      live.channel.end();
+    }
+    this.#transport.close?.();
   }
 
   /** Send one frame on `live`, when it is the spawner that runs now. False when it is not. */
   sendOn(live: Live | undefined, frame: Record<string, unknown>): boolean {
     if (live === undefined || live.dead || live !== this.#live) return false;
-    const stdin = live.child.stdin;
-    if (stdin === null || stdin.destroyed || !stdin.writable) return false;
-    stdin.write(`${JSON.stringify(frame)}\n`);
-    return true;
+    return live.channel.write(`${JSON.stringify(frame)}\n`);
   }
 
   #nextId(): string {
@@ -375,37 +434,25 @@ export class Spawner implements FileOps {
       clearTimeout(this.#timer);
       this.#timer = undefined;
     }
-    const [file, ...args] = this.#opts.argv;
-    // `pipe` is a socketpair for each of the three: the channel cannot be opened again by path.
-    const child = spawn(file!, args, { env: { ...this.#opts.env }, stdio: ["pipe", "pipe", "pipe"] });
-    const live: Live = { child, calls: new Map(), chunks: [], length: 0, dead: false, bornAt: Date.now() };
+    const live = {
+      calls: new Map(),
+      chunks: [],
+      length: 0,
+      dead: false,
+      bornAt: Date.now(),
+    } as unknown as Live;
     this.#live = live;
-    child.stdout?.on("data", (chunk: Buffer) => this.#onData(live, chunk));
-    // Its stderr is its own words about the channel: to the pod log, a line at a time, bounded.
-    let said = "";
-    child.stderr?.setEncoding("utf8").on("data", (text: string) => {
-      said = (said + text).slice(-8192);
-      const lines = said.split("\n");
-      said = lines.pop() ?? "";
-      for (const line of lines) if (line.trim() !== "") this.#log(`jr2 harness: ${line.slice(0, 1000)}`);
+    live.channel = this.#transport.open({
+      data: (chunk) => this.#onData(live, chunk),
+      ended: (why) => this.#ended(live, why),
     });
-    // A write to a spawner that has ended is the exit's to report.
-    child.stdin?.on("error", () => {});
-    child.on("error", (err) => this.#ended(live, `the spawner did not start (${err.message})`));
-    child.on("exit", (code, signal) =>
-      this.#ended(live, `the spawner exited (${signal !== null ? `signal ${signal}` : `code ${code}`})`),
-    );
     this.#hold(live);
     return live;
   }
 
-  /** The event loop waits for the spawner only while a call is open on it. */
+  /** The event loop waits for the channel only while a call is open on it. */
   #hold(live: Live): void {
-    live.child.unref();
-    for (const s of [live.child.stdin, live.child.stderr]) (s as { unref?: () => void } | null)?.unref?.();
-    const out = live.child.stdout as { ref?: () => void; unref?: () => void } | null;
-    if (live.calls.size > 0 && !live.dead) out?.ref?.();
-    else out?.unref?.();
+    live.channel.hold(live.calls.size > 0 && !live.dead);
   }
 
   #ended(live: Live, why: string): void {
@@ -415,10 +462,10 @@ export class Spawner implements FileOps {
     if (this.#closed) return;
     // A spawner that lived a short time starts again after a pause that doubles; one that lived
     // long starts again at once. A call that comes before the pause ends starts it at once.
-    const pause = Date.now() - live.bornAt >= HEALTHY_MS ? 0 : this.#restartMs;
+    const pause = !this.#transport.backoff || Date.now() - live.bornAt >= HEALTHY_MS ? 0 : this.#restartMs;
     this.#restartMs =
       pause === 0 ? (this.#opts.restartMs ?? 100) : Math.min(this.#restartMs * 2, this.#opts.maxRestartMs ?? 5_000);
-    this.#log(`jr2 harness: ${why}; a new spawner starts${pause > 0 ? ` in ${pause} ms` : ""} (ADR-0076)`);
+    this.#log(`jr2 harness: ${why}; ${this.#transport.restartWords(pause)}`);
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#ensure();
@@ -450,11 +497,7 @@ export class Spawner implements FileOps {
     if (live.dead) return;
     this.#log(`jr2 harness: the spawner sent ${why}: it is stopped, and its open calls fail (ADR-0076)`);
     this.#gone(live, `the spawner sent ${why}`);
-    try {
-      live.child.kill("SIGKILL");
-    } catch {
-      // Gone already.
-    }
+    live.channel.kill();
   }
 
   #onData(live: Live, chunk: Buffer): void {
@@ -591,6 +634,88 @@ export class Spawner implements FileOps {
   #settle(live: Live, id: string): void {
     live.calls.delete(id);
     this.#hold(live);
+  }
+}
+
+/**
+ * The confined child (ADR-0076): `effector confine <rules> -- effector spawner`, its stdin and stdout
+ * the channel. A child that ends is started again.
+ */
+class ConfinedChildTransport implements SpawnerTransport {
+  readonly backoff = true;
+  readonly localPids = true;
+  restartWords(pauseMs: number): string {
+    return `a new spawner starts${pauseMs > 0 ? ` in ${pauseMs} ms` : ""} (ADR-0076)`;
+  }
+  readonly #argv: readonly string[];
+  readonly #env: Readonly<Record<string, string>>;
+  readonly #log: (line: string) => void;
+
+  constructor(argv: readonly string[], env: Readonly<Record<string, string>>, log: (line: string) => void) {
+    this.#argv = argv;
+    this.#env = env;
+    this.#log = log;
+  }
+
+  open(sink: ChannelSink): SpawnerChannel {
+    const [file, ...args] = this.#argv;
+    // `pipe` is a socketpair for each of the three: the channel cannot be opened again by path.
+    const child = spawn(file!, args, { env: { ...this.#env }, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdout?.on("data", (chunk: Buffer) => sink.data(chunk));
+    // Its stderr is its own words about the channel: to the pod log, a line at a time, bounded.
+    let said = "";
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+      said = (said + text).slice(-8192);
+      const lines = said.split("\n");
+      said = lines.pop() ?? "";
+      for (const line of lines) if (line.trim() !== "") this.#log(`jr2 harness: ${line.slice(0, 1000)}`);
+    });
+    // A write to a spawner that has ended is the exit's to report.
+    child.stdin?.on("error", () => {});
+    child.on("error", (err) => sink.ended(`the spawner did not start (${err.message})`));
+    child.on("exit", (code, signal) =>
+      sink.ended(`the spawner exited (${signal !== null ? `signal ${signal}` : `code ${code}`})`),
+    );
+    return new ChildChannel(child);
+  }
+}
+
+class ChildChannel implements SpawnerChannel {
+  readonly #child: ChildProcess;
+  constructor(child: ChildProcess) {
+    this.#child = child;
+  }
+
+  get pid(): number | undefined {
+    return this.#child.pid;
+  }
+
+  write(text: string): boolean {
+    const stdin = this.#child.stdin;
+    if (stdin === null || stdin.destroyed || !stdin.writable) return false;
+    stdin.write(text);
+    return true;
+  }
+
+  hold(held: boolean): void {
+    const child = this.#child;
+    child.unref();
+    for (const s of [child.stdin, child.stderr]) (s as { unref?: () => void } | null)?.unref?.();
+    const out = child.stdout as { ref?: () => void; unref?: () => void } | null;
+    if (held) out?.ref?.();
+    else out?.unref?.();
+  }
+
+  kill(): void {
+    try {
+      this.#child.kill("SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  }
+
+  end(): void {
+    this.#child.stdin?.end();
   }
 }
 

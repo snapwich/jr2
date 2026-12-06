@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { runIn } from "../src/children.ts";
 import { Spawner, SpawnerGoneError } from "../src/spawner.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 
 const children = testChildren();
 
@@ -36,19 +36,25 @@ function alive(pid: number): boolean {
   }
 }
 
-test("a process of the domain cannot open the spawner's channel through /proc/<spawner>/fd/0 or fd/1", async () => {
-  const pid = children.spawner.pid;
-  assert.ok(pid !== undefined, "the spawner runs");
-  for (const fd of [0, 1]) {
-    const r = await runIn(children, ["sh", "-c", `echo '{"op":"spawn"}' > /proc/${pid}/fd/${fd}; echo "exit $?"`], {
-      cwd: "/",
-    });
-    assert.match(r.stdout, /exit [1-9]/, `fd ${fd}: ${r.stdout} ${r.stderr}`);
-    assert.match(r.stderr, /Permission denied|No such device|Operation not permitted/, `fd ${fd}: ${r.stderr}`);
-  }
-  // The spawner still answers: nothing reached its channel.
-  assert.equal((await runIn(children, ["echo", "still"], { cwd: "/" })).stdout, "still\n");
-});
+test(
+  "a process of the domain cannot open the spawner's channel through /proc/<spawner>/fd/0 or fd/1",
+  {
+    skip: GUEST_MODE && "guest mode: no spawner process of this Harness, so no spawner pid to read or kill (ADR-0084)",
+  },
+  async () => {
+    const pid = children.spawner.pid;
+    assert.ok(pid !== undefined, "the spawner runs");
+    for (const fd of [0, 1]) {
+      const r = await runIn(children, ["sh", "-c", `echo '{"op":"spawn"}' > /proc/${pid}/fd/${fd}; echo "exit $?"`], {
+        cwd: "/",
+      });
+      assert.match(r.stdout, /exit [1-9]/, `fd ${fd}: ${r.stdout} ${r.stderr}`);
+      assert.match(r.stderr, /Permission denied|No such device|Operation not permitted/, `fd ${fd}: ${r.stderr}`);
+    }
+    // The spawner still answers: nothing reached its channel.
+    assert.equal((await runIn(children, ["echo", "still"], { cwd: "/" })).stdout, "still\n");
+  },
+);
 
 test("a later bash call finds a server that an earlier call started, reads its environ and cwd, and ends it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "jr2-spawner-server-"));
@@ -67,38 +73,44 @@ test("a later bash call finds a server that an earlier call started, reads its e
   assert.ok(!alive(pid), "the later call ended it");
 });
 
-test("a spawner that ends is started again: an open call fails with a clear error, and what it started runs on", async () => {
-  const domain = testChildren();
-  const dir = mkdtempSync(join(tmpdir(), "jr2-spawner-restart-"));
-  const pidFile = join(dir, "bg.pid");
-  const r = await runIn(domain, ["sh", "-c", `sleep 300 >/dev/null 2>&1 & echo $! > ${pidFile}`], { cwd: dir });
-  assert.equal(r.code, 0, r.stderr);
-  const bg = Number(readFileSync(pidFile, "utf8").trim());
-  const first = domain.spawner.pid!;
-  // The kill must come after the call's `started` frame: keep that promise of the call to wait for it.
-  let started: Promise<number> | undefined;
-  const spawn = domain.spawner.spawn.bind(domain.spawner);
-  domain.spawner.spawn = (...args) => {
-    const proc = spawn(...args);
-    started = proc.started;
-    return proc;
-  };
-  const open = runIn(domain, ["sleep", "30"], { cwd: dir });
-  await started;
-  process.kill(first, "SIGKILL");
-  const failed = await open;
-  assert.ok(failed.error instanceof SpawnerGoneError, String(failed.error));
-  assert.match(
-    failed.error.message,
-    /the spawner exited \(signal SIGKILL\) before the answer came; the process may still run/,
-  );
-  assert.ok(alive(bg), "the process the old spawner started runs on");
-  const again = await runIn(domain, ["echo", "again"], { cwd: dir });
-  assert.equal(again.stdout, "again\n");
-  assert.notEqual(domain.spawner.pid, first, "a new spawner");
-  process.kill(bg, "SIGKILL");
-  domain.spawner.close();
-});
+test(
+  "a spawner that ends is started again: an open call fails with a clear error, and what it started runs on",
+  {
+    skip: GUEST_MODE && "guest mode: no spawner process of this Harness, so no spawner pid to read or kill (ADR-0084)",
+  },
+  async () => {
+    const domain = testChildren();
+    const dir = mkdtempSync(join(tmpdir(), "jr2-spawner-restart-"));
+    const pidFile = join(dir, "bg.pid");
+    const r = await runIn(domain, ["sh", "-c", `sleep 300 >/dev/null 2>&1 & echo $! > ${pidFile}`], { cwd: dir });
+    assert.equal(r.code, 0, r.stderr);
+    const bg = Number(readFileSync(pidFile, "utf8").trim());
+    const first = domain.spawner.pid!;
+    // The kill must come after the call's `started` frame: keep that promise of the call to wait for it.
+    let started: Promise<number> | undefined;
+    const spawn = domain.spawner.spawn.bind(domain.spawner);
+    domain.spawner.spawn = (...args) => {
+      const proc = spawn(...args);
+      started = proc.started;
+      return proc;
+    };
+    const open = runIn(domain, ["sleep", "30"], { cwd: dir });
+    await started;
+    process.kill(first, "SIGKILL");
+    const failed = await open;
+    assert.ok(failed.error instanceof SpawnerGoneError, String(failed.error));
+    assert.match(
+      failed.error.message,
+      /the spawner exited \(signal SIGKILL\) before the answer came; the process may still run/,
+    );
+    assert.ok(alive(bg), "the process the old spawner started runs on");
+    const again = await runIn(domain, ["echo", "again"], { cwd: dir });
+    assert.equal(again.stdout, "again\n");
+    assert.notEqual(domain.spawner.pid, first, "a new spawner");
+    process.kill(bg, "SIGKILL");
+    domain.spawner.close();
+  },
+);
 
 /** A fake spawner: a node script that answers the first frame with `reply`, and counts its starts. */
 function fake(reply: (frame: { id: string; op: string }) => string): { spawner: Spawner; starts: () => number } {
@@ -182,23 +194,31 @@ for (const [what, reply] of [
   });
 }
 
-test("readdir and unlink run in the domain: the names under the denied folder list, and nothing there is removed (ADR-0076)", async () => {
-  const denied = deniedDir("ops-denied-");
-  writeFileSync(join(denied, "standin"), "a Stand-in");
-  const domain = testChildren({ deny: [denied] });
-  assert.deepEqual(await domain.spawner.readdir(denied), ["standin"]);
-  await assert.rejects(domain.spawner.unlink(join(denied, "standin")), { code: "EACCES", syscall: "unlink" });
-  assert.equal(readFileSync(join(denied, "standin"), "utf8"), "a Stand-in");
-  const dir = mkdtempSync(join(tmpdir(), "jr2-spawner-ops-"));
-  writeFileSync(join(dir, "b"), "");
-  writeFileSync(join(dir, "a"), "");
-  assert.deepEqual(await domain.spawner.readdir(dir), ["a", "b"]);
-  await domain.spawner.unlink(join(dir, "a"));
-  assert.deepEqual(await domain.spawner.readdir(dir), ["b"]);
-  await assert.rejects(domain.spawner.unlink(dir), { code: "EISDIR" });
-  await assert.rejects(domain.spawner.readdir(join(dir, "none")), { code: "ENOENT" });
-  domain.spawner.close();
-});
+test(
+  "readdir and unlink run in the domain: the names under the denied folder list, and nothing there is removed (ADR-0076)",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const denied = deniedDir("ops-denied-");
+    writeFileSync(join(denied, "standin"), "a Stand-in");
+    const domain = testChildren({ deny: [denied] });
+    assert.deepEqual(await domain.spawner.readdir(denied), ["standin"]);
+    await assert.rejects(domain.spawner.unlink(join(denied, "standin")), { code: "EACCES", syscall: "unlink" });
+    assert.equal(readFileSync(join(denied, "standin"), "utf8"), "a Stand-in");
+    const dir = mkdtempSync(join(tmpdir(), "jr2-spawner-ops-"));
+    writeFileSync(join(dir, "b"), "");
+    writeFileSync(join(dir, "a"), "");
+    assert.deepEqual(await domain.spawner.readdir(dir), ["a", "b"]);
+    await domain.spawner.unlink(join(dir, "a"));
+    assert.deepEqual(await domain.spawner.readdir(dir), ["b"]);
+    await assert.rejects(domain.spawner.unlink(dir), { code: "EISDIR" });
+    await assert.rejects(domain.spawner.readdir(join(dir, "none")), { code: "ENOENT" });
+    domain.spawner.close();
+  },
+);
 
 test("an answer of the right shape is taken", async () => {
   const { spawner } = fake((f) => `{"id":"${f.id}","op":"ok","data":"aGVsbG8="}\n`);

@@ -31,7 +31,7 @@ import {
   useOutputDir,
   makeOutputDir,
 } from "../src/children.ts";
-import { deniedDir, testChildren, testConfiner } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren, testConfiner } from "./support/children.ts";
 
 test("readStandIns: one file a held secret, one trailing newline off; a projected volume's own entries are skipped", () => {
   const dir = mkdtempSync(join(tmpdir(), "jr2-standins-"));
@@ -217,26 +217,34 @@ test("probeLandlock: the confiner's refusal is the Harness's, with the node and 
 // writes: `effector nocore --harness-env` gives node /run/jr2/home before it starts, where no
 // process of the domain makes or writes anything. The Harness only checks it. The domain keeps the
 // Workspace HOME.
-test("the Harness process starts with a HOME of its own under /run/jr2; the domain keeps the Workspace HOME", async () => {
-  assert.ok(HARNESS_HOME.startsWith(`${RUNTIME_SECRETS}/`), HARNESS_HOME);
-  const domain = testChildren();
-  const workspaceHome = domain.env.HOME!;
-  assertHarnessHome({ HOME: HARNESS_HOME }, domain);
-  // A HOME that the Harness would take after node started is too late: the start is refused.
-  assert.throws(() => assertHarnessHome({ HOME: workspaceHome }, domain), /node read it at its start/);
-  assert.throws(() => assertHarnessHome({}, domain), /HOME is not set/);
-  assert.throws(() => assertHarnessHome({ HOME: HARNESS_HOME }, { ...domain, env: {} }), /no HOME of its own/);
-  const r = await runIn(domain, ["sh", "-c", 'echo "$HOME"'], { cwd: "/" });
-  assert.equal(r.stdout, `${workspaceHome}\n`);
-  // What /run/jr2 is to the pod: a process of the domain makes no folder there, so none makes the
-  // Harness's HOME.
-  const denied = deniedDir("harness-home-");
-  const confined = testChildren({ deny: [denied] });
-  const made = await runIn(confined, ["mkdir", `${denied}/home`], { cwd: "/" });
-  assert.notEqual(made.code, 0, made.stdout);
-  domain.spawner.close();
-  confined.spawner.close();
-});
+test(
+  "the Harness process starts with a HOME of its own under /run/jr2; the domain keeps the Workspace HOME",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    assert.ok(HARNESS_HOME.startsWith(`${RUNTIME_SECRETS}/`), HARNESS_HOME);
+    const domain = testChildren();
+    const workspaceHome = domain.env.HOME!;
+    assertHarnessHome({ HOME: HARNESS_HOME }, domain);
+    // A HOME that the Harness would take after node started is too late: the start is refused.
+    assert.throws(() => assertHarnessHome({ HOME: workspaceHome }, domain), /node read it at its start/);
+    assert.throws(() => assertHarnessHome({}, domain), /HOME is not set/);
+    assert.throws(() => assertHarnessHome({ HOME: HARNESS_HOME }, { ...domain, env: {} }), /no HOME of its own/);
+    const r = await runIn(domain, ["sh", "-c", 'echo "$HOME"'], { cwd: "/" });
+    assert.equal(r.stdout, `${workspaceHome}\n`);
+    // What /run/jr2 is to the pod: a process of the domain makes no folder there, so none makes the
+    // Harness's HOME.
+    const denied = deniedDir("harness-home-");
+    const confined = testChildren({ deny: [denied] });
+    const made = await runIn(confined, ["mkdir", `${denied}/home`], { cwd: "/" });
+    assert.notEqual(made.code, 0, made.stdout);
+    domain.spawner.close();
+    confined.spawner.close();
+  },
+);
 
 // ADR-0076, the red team's F1: node fills Module.globalPaths from HOME once, at its start. With the
 // fallback seat's HOME (an emptyDir that the domain writes), `$HOME/.node_modules/supports-color`
@@ -276,36 +284,44 @@ test("node under `effector nocore --harness-env` looks for no module under the c
 // again at each restart. A link beside the denied path, whose target is in a folder that the domain
 // writes, once carried a rule: the domain retargeted the target onto the denied path and ended the
 // spawner, and the restarted spawner read the control Stand-in. A link now gets no rule.
-test("a link retargeted onto the denied path gives a restarted spawner nothing (ADR-0076)", async () => {
-  const t = deniedDir("retarget-");
-  mkdirSync(join(t, "run", "jr2", "control"), { recursive: true });
-  mkdirSync(join(t, "w", "target"), { recursive: true });
-  writeFileSync(join(t, "run", "jr2", "control", "standin"), "SECRET-CONTROL-RETARGET");
-  symlinkSync(join(t, "w", "target"), join(t, "run", "link"));
-  const policy = testChildren({ deny: [join(t, "run", "jr2")] });
-  const sh = (cmd: string) => runIn(policy, ["sh", "-c", cmd], { cwd: t });
-  const read = `cat ${t}/run/link/control/standin; cat ${t}/run/jr2/control/standin; echo spawner=$PPID`;
-  const first = await sh(read);
-  assert.doesNotMatch(first.stdout + first.stderr, /SECRET-CONTROL/);
-  const before = /spawner=(\d+)/.exec(first.stdout)?.[1];
-  // The domain retargets what the link names, then ends its spawner. The call itself ends with it.
-  await sh(`rmdir ${t}/w/target && ln -s ${t}/run/jr2 ${t}/w/target && kill -9 $PPID`).catch(() => undefined);
-  let after: Awaited<ReturnType<typeof sh>> | undefined;
-  for (let i = 0; i < 150; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    try {
-      after = await sh(read);
-      const pid = /spawner=(\d+)/.exec(after.stdout)?.[1];
-      if (pid !== undefined && pid !== before) break;
-    } catch {
-      // The spawner is starting again.
+test(
+  "a link retargeted onto the denied path gives a restarted spawner nothing (ADR-0076)",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const t = deniedDir("retarget-");
+    mkdirSync(join(t, "run", "jr2", "control"), { recursive: true });
+    mkdirSync(join(t, "w", "target"), { recursive: true });
+    writeFileSync(join(t, "run", "jr2", "control", "standin"), "SECRET-CONTROL-RETARGET");
+    symlinkSync(join(t, "w", "target"), join(t, "run", "link"));
+    const policy = testChildren({ deny: [join(t, "run", "jr2")] });
+    const sh = (cmd: string) => runIn(policy, ["sh", "-c", cmd], { cwd: t });
+    const read = `cat ${t}/run/link/control/standin; cat ${t}/run/jr2/control/standin; echo spawner=$PPID`;
+    const first = await sh(read);
+    assert.doesNotMatch(first.stdout + first.stderr, /SECRET-CONTROL/);
+    const before = /spawner=(\d+)/.exec(first.stdout)?.[1];
+    // The domain retargets what the link names, then ends its spawner. The call itself ends with it.
+    await sh(`rmdir ${t}/w/target && ln -s ${t}/run/jr2 ${t}/w/target && kill -9 $PPID`).catch(() => undefined);
+    let after: Awaited<ReturnType<typeof sh>> | undefined;
+    for (let i = 0; i < 150; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      try {
+        after = await sh(read);
+        const pid = /spawner=(\d+)/.exec(after.stdout)?.[1];
+        if (pid !== undefined && pid !== before) break;
+      } catch {
+        // The spawner is starting again.
+      }
     }
-  }
-  const pid = /spawner=(\d+)/.exec(after?.stdout ?? "")?.[1];
-  assert.ok(pid !== undefined && pid !== before, `the spawner did not restart: ${after?.stdout}`);
-  assert.doesNotMatch((after?.stdout ?? "") + (after?.stderr ?? ""), /SECRET-CONTROL/);
-  policy.spawner.close();
-});
+    const pid = /spawner=(\d+)/.exec(after?.stdout ?? "")?.[1];
+    assert.ok(pid !== undefined && pid !== before, `the spawner did not restart: ${after?.stdout}`);
+    assert.doesNotMatch((after?.stdout ?? "") + (after?.stderr ?? ""), /SECRET-CONTROL/);
+    policy.spawner.close();
+  },
+);
 
 // ADR-0076: the Harness starts as `effector nocore --harness-env -- node …`. The Harness process
 // gets only the names that jr2 composed, less each that loads code from a path, so an image's

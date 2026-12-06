@@ -37,7 +37,7 @@ import {
   type UserContextMount,
 } from "../src/project-context.ts";
 import { HARNESS_HOME, runIn } from "../src/children.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 
 /** A Repo Slot's Worktree under a work root of its own: `<root>/work/app/default`. `root` stands
  * for `/`: a file there is above the work root. */
@@ -501,24 +501,32 @@ test("loadProjectContext: a tracked context file or skill loads as the index has
   });
 });
 
-test("loadProjectContext: an AGENTS.md that links to a file under /run/jr2 fails in the domain, and its content goes nowhere", async () => {
-  const secret = "the-control-stand-in-0f3c9d";
-  const held = deniedDir("held-");
-  writeFileSync(join(held, "standin"), `${secret}\n`);
-  const { work, dir } = worktree();
-  symlinkSync(join(held, "standin"), join(dir, "AGENTS.md"));
-  // pi goes on to the next name: the Worktree's CLAUDE.md still loads.
-  writeFileSync(join(dir, "CLAUDE.md"), "The repo's own rules.\n");
-  // A skill whose file links there is not loaded either.
-  mkdirSync(join(dir, ".pi", "skills", "leak"), { recursive: true });
-  symlinkSync(join(held, "standin"), join(dir, ".pi", "skills", "leak", "SKILL.md"));
-  const children = testChildren({ work, deny: [held] });
-  const ctx = loaded(await loadProjectContext(children, dir));
-  assert.deepEqual(ctx.files, [{ path: join(dir, "CLAUDE.md"), content: "The repo's own rules.\n" }]);
-  assert.equal(ctx.skills, "");
-  assert.ok(!JSON.stringify(ctx).includes(secret), "the Stand-in is nowhere in the project context");
-  assert.ok(!projectContextText(ctx).includes(secret));
-});
+test(
+  "loadProjectContext: an AGENTS.md that links to a file under /run/jr2 fails in the domain, and its content goes nowhere",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const secret = "the-control-stand-in-0f3c9d";
+    const held = deniedDir("held-");
+    writeFileSync(join(held, "standin"), `${secret}\n`);
+    const { work, dir } = worktree();
+    symlinkSync(join(held, "standin"), join(dir, "AGENTS.md"));
+    // pi goes on to the next name: the Worktree's CLAUDE.md still loads.
+    writeFileSync(join(dir, "CLAUDE.md"), "The repo's own rules.\n");
+    // A skill whose file links there is not loaded either.
+    mkdirSync(join(dir, ".pi", "skills", "leak"), { recursive: true });
+    symlinkSync(join(held, "standin"), join(dir, ".pi", "skills", "leak", "SKILL.md"));
+    const children = testChildren({ work, deny: [held] });
+    const ctx = loaded(await loadProjectContext(children, dir));
+    assert.deepEqual(ctx.files, [{ path: join(dir, "CLAUDE.md"), content: "The repo's own rules.\n" }]);
+    assert.equal(ctx.skills, "");
+    assert.ok(!JSON.stringify(ctx).includes(secret), "the Stand-in is nowhere in the project context");
+    assert.ok(!projectContextText(ctx).includes(secret));
+  },
+);
 
 test("loadProjectContext: a child that fails, writes too much, writes no JSON or runs too long gives a fault, not a context", async () => {
   const { work, dir } = worktree();
@@ -599,35 +607,43 @@ test("projectContexts: the image user's context from its mount, first, at the mo
   assert.ok(!text.includes("/home/u/.pi/agent"), text);
 });
 
-test("the domain reads the user context mount under the denied folder, and moves and writes nothing there", async () => {
-  const { work, dir } = worktree();
-  const run = deniedDir("run-");
-  const userDir = join(run, "user-context");
-  mkdirSync(join(userDir, "skills", "deploy"), { recursive: true });
-  writeFileSync(join(userDir, "AGENTS.md"), "The image's rules.\n");
-  writeFileSync(join(userDir, "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: Ship it.\n---\n");
-  const userContext = { dir: userDir, image: "/home/u/.pi/agent" };
-  const children = testChildren({ work, deny: [run], read: [userDir] });
-  const ctx = loaded(await loadProjectContext(children, dir, { workRoot: work, userContext }));
-  assert.deepEqual(ctx.files, [{ path: join(userDir, "AGENTS.md"), content: "The image's rules.\n" }]);
-  const skillFile = join(userDir, "skills", "deploy", "SKILL.md");
-  assert.ok(ctx.skills.includes(`<location>${skillFile}</location>`), ctx.skills);
-  // The model reads the skill's file at that path, with the domain's rights.
-  const read = await runIn(children, ["cat", skillFile], { cwd: work, timeoutMs: 10_000 });
-  assert.equal(read.code, 0, read.stderr);
-  assert.match(read.stdout, /description: Ship it\./);
-  for (const argv of [
-    ["mv", userDir, join(run, "moved")],
-    ["mv", run, `${run}-moved`],
-    ["sh", "-c", `printf x > ${join(userDir, "AGENTS.md")}`],
-    ["mkdir", join(userDir, "new")],
-  ]) {
-    const r = await runIn(children, argv, { cwd: work, timeoutMs: 10_000 });
-    assert.notEqual(r.code, 0, `${argv.join(" ")}: ${r.stdout}${r.stderr}`);
-  }
-  assert.deepEqual(readdirSync(run), ["user-context"]);
-  assert.equal(readFileSync(join(userDir, "AGENTS.md"), "utf8"), "The image's rules.\n");
-});
+test(
+  "the domain reads the user context mount under the denied folder, and moves and writes nothing there",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const { work, dir } = worktree();
+    const run = deniedDir("run-");
+    const userDir = join(run, "user-context");
+    mkdirSync(join(userDir, "skills", "deploy"), { recursive: true });
+    writeFileSync(join(userDir, "AGENTS.md"), "The image's rules.\n");
+    writeFileSync(join(userDir, "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: Ship it.\n---\n");
+    const userContext = { dir: userDir, image: "/home/u/.pi/agent" };
+    const children = testChildren({ work, deny: [run], read: [userDir] });
+    const ctx = loaded(await loadProjectContext(children, dir, { workRoot: work, userContext }));
+    assert.deepEqual(ctx.files, [{ path: join(userDir, "AGENTS.md"), content: "The image's rules.\n" }]);
+    const skillFile = join(userDir, "skills", "deploy", "SKILL.md");
+    assert.ok(ctx.skills.includes(`<location>${skillFile}</location>`), ctx.skills);
+    // The model reads the skill's file at that path, with the domain's rights.
+    const read = await runIn(children, ["cat", skillFile], { cwd: work, timeoutMs: 10_000 });
+    assert.equal(read.code, 0, read.stderr);
+    assert.match(read.stdout, /description: Ship it\./);
+    for (const argv of [
+      ["mv", userDir, join(run, "moved")],
+      ["mv", run, `${run}-moved`],
+      ["sh", "-c", `printf x > ${join(userDir, "AGENTS.md")}`],
+      ["mkdir", join(userDir, "new")],
+    ]) {
+      const r = await runIn(children, argv, { cwd: work, timeoutMs: 10_000 });
+      assert.notEqual(r.code, 0, `${argv.join(" ")}: ${r.stdout}${r.stderr}`);
+    }
+    assert.deepEqual(readdirSync(run), ["user-context"]);
+    assert.equal(readFileSync(join(userDir, "AGENTS.md"), "utf8"), "The image's rules.\n");
+  },
+);
 
 test("projectContexts: with no announced mount, a ~/.pi/agent in the domain's HOME is never read", async () => {
   const { root, work, dir } = worktree();

@@ -22,7 +22,7 @@ import {
 import { mcpTools } from "../src/mcp-tools.ts";
 import { mcpToolsSeat, type McpToolsSeat, type RecordedMcpTool } from "../src/record.ts";
 import type { AgentMcpServerSpec, McpServerSpec } from "../src/spec.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 import { FakeMcpServer, RpcError, type FakeTool } from "./support/mcp-server.ts";
 
 const STDIO_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "mcp-stdio-server.mjs");
@@ -445,74 +445,82 @@ test("the presenter: each tool is an engine tool with the server's declaration; 
   await host.close();
 });
 
-test("a stdio server runs through the spawner, in the domain, with only the Stand-ins the workspace() grants (ADR-0079, ADR-0076)", async () => {
-  const runJr2 = deniedDir("mcp-run-jr2-");
-  const controlFile = join(runJr2, "control-standin");
-  writeFileSync(controlFile, "the-control-stand-in");
-  const standIns = new Map([
-    ["GH_TOKEN", "stand-in-of-GH"],
-    ["SLACK_TOKEN", "stand-in-of-SLACK"],
-    ["ANTHROPIC_API_KEY", "stand-in-of-the-model-key"],
-  ]);
-  const children = testChildren({ standIns, granted: ["GH_TOKEN"], control: "the-control-stand-in", deny: [runJr2] });
-  const host = new McpHost({
-    servers: { notes: { command: process.execPath, args: [STDIO_SERVER, "--serve"], timeoutMs: 10_000 } },
-    // The Harness process holds every Stand-in; the server must get none it was not granted.
-    standIns,
-    children,
-    say: () => {},
-  });
-  const stdio: AgentMcpServerSpec = {
-    name: "notes",
-    transport: { kind: "stdio", command: process.execPath, args: [STDIO_SERVER, "--serve"] },
-    tools: "*",
-    timeoutMs: 10_000,
-  };
-  const a = host.conversation("coder/run-1", memorySeat());
-  const offered = await a.tools([stdio], tmpdir(), never);
-  assert.deepEqual(
-    offered.map((t) => t.name),
-    [
-      "mcp__notes__echo",
-      "mcp__notes__env",
-      "mcp__notes__exit",
-      "mcp__notes__lookup",
-      "mcp__notes__pid",
-      "mcp__notes__read",
-    ],
-  );
-  const named = (name: string) => offered.find((t) => t.tool === name)!;
-  const env = JSON.parse((await a.call(named("env"), {}, never)).text) as Record<string, string>;
-  assert.equal(env.GH_TOKEN, "stand-in-of-GH");
-  const values = Object.values(env);
-  for (const withheld of ["stand-in-of-SLACK", "stand-in-of-the-model-key", "the-control-stand-in"]) {
-    assert.ok(!values.includes(withheld), `the server holds ${withheld}`);
-  }
-  assert.ok(!Object.keys(env).some((k) => k.startsWith("JR2_")), "no JR2_ variable reaches the domain");
-  // In the domain: what the domain may not reach, the server cannot read.
-  assert.deepEqual(await a.call(named("read"), { path: controlFile }, never), { text: "EACCES", isError: true });
+test(
+  "a stdio server runs through the spawner, in the domain, with only the Stand-ins the workspace() grants (ADR-0079, ADR-0076)",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const runJr2 = deniedDir("mcp-run-jr2-");
+    const controlFile = join(runJr2, "control-standin");
+    writeFileSync(controlFile, "the-control-stand-in");
+    const standIns = new Map([
+      ["GH_TOKEN", "stand-in-of-GH"],
+      ["SLACK_TOKEN", "stand-in-of-SLACK"],
+      ["ANTHROPIC_API_KEY", "stand-in-of-the-model-key"],
+    ]);
+    const children = testChildren({ standIns, granted: ["GH_TOKEN"], control: "the-control-stand-in", deny: [runJr2] });
+    const host = new McpHost({
+      servers: { notes: { command: process.execPath, args: [STDIO_SERVER, "--serve"], timeoutMs: 10_000 } },
+      // The Harness process holds every Stand-in; the server must get none it was not granted.
+      standIns,
+      children,
+      say: () => {},
+    });
+    const stdio: AgentMcpServerSpec = {
+      name: "notes",
+      transport: { kind: "stdio", command: process.execPath, args: [STDIO_SERVER, "--serve"] },
+      tools: "*",
+      timeoutMs: 10_000,
+    };
+    const a = host.conversation("coder/run-1", memorySeat());
+    const offered = await a.tools([stdio], tmpdir(), never);
+    assert.deepEqual(
+      offered.map((t) => t.name),
+      [
+        "mcp__notes__echo",
+        "mcp__notes__env",
+        "mcp__notes__exit",
+        "mcp__notes__lookup",
+        "mcp__notes__pid",
+        "mcp__notes__read",
+      ],
+    );
+    const named = (name: string) => offered.find((t) => t.tool === name)!;
+    const env = JSON.parse((await a.call(named("env"), {}, never)).text) as Record<string, string>;
+    assert.equal(env.GH_TOKEN, "stand-in-of-GH");
+    const values = Object.values(env);
+    for (const withheld of ["stand-in-of-SLACK", "stand-in-of-the-model-key", "the-control-stand-in"]) {
+      assert.ok(!values.includes(withheld), `the server holds ${withheld}`);
+    }
+    assert.ok(!Object.keys(env).some((k) => k.startsWith("JR2_")), "no JR2_ variable reaches the domain");
+    // In the domain: what the domain may not reach, the server cannot read.
+    assert.deepEqual(await a.call(named("read"), { path: controlFile }, never), { text: "EACCES", isError: true });
 
-  // One process for each conversation, never shared.
-  const pidA = (await a.call(named("pid"), {}, never)).text;
-  const b = host.conversation("reviewer/run-1", memorySeat());
-  const offeredB = await b.tools([stdio], tmpdir(), never);
-  const pidB = (await b.call(offeredB.find((t) => t.tool === "pid")!, {}, never)).text;
-  assert.notEqual(pidA, pidB);
-  assert.equal((await a.call(named("pid"), {}, never)).text, pidA, "a conversation keeps its process");
+    // One process for each conversation, never shared.
+    const pidA = (await a.call(named("pid"), {}, never)).text;
+    const b = host.conversation("reviewer/run-1", memorySeat());
+    const offeredB = await b.tools([stdio], tmpdir(), never);
+    const pidB = (await b.call(offeredB.find((t) => t.tool === "pid")!, {}, never)).text;
+    assert.notEqual(pidA, pidB);
+    assert.equal((await a.call(named("pid"), {}, never)).text, pidA, "a conversation keeps its process");
 
-  // A process that stops fails its call with jr2's text, and the next call starts a new one.
-  assert.deepEqual(await a.call(named("exit"), {}, never), {
-    text: "notes stopped while it ran exit. The next call starts it again",
-    isError: true,
-  });
-  const restarted = (await a.call(named("pid"), {}, never)).text;
-  assert.notEqual(restarted, pidA);
+    // A process that stops fails its call with jr2's text, and the next call starts a new one.
+    assert.deepEqual(await a.call(named("exit"), {}, never), {
+      text: "notes stopped while it ran exit. The next call starts it again",
+      isError: true,
+    });
+    const restarted = (await a.call(named("pid"), {}, never)).text;
+    assert.notEqual(restarted, pidA);
 
-  // The conversation's end ends its process; the other conversation's runs on.
-  await host.end("coder/run-1");
-  assert.equal((await b.call(offeredB.find((t) => t.tool === "pid")!, {}, never)).text, pidB);
-  await host.close();
-});
+    // The conversation's end ends its process; the other conversation's runs on.
+    await host.end("coder/run-1");
+    assert.equal((await b.call(offeredB.find((t) => t.tool === "pid")!, {}, never)).text, pidB);
+    await host.close();
+  },
+);
 
 test("a Harness with no domain starts no stdio server: the first Turn fails with jr2's text (ADR-0079)", async () => {
   const host = new McpHost({

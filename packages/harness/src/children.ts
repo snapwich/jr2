@@ -44,7 +44,14 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { SpawnError, Spawner, SpawnerGoneError, type SpawnExit, type Spawned } from "./spawner.ts";
+import {
+  SpawnError,
+  Spawner,
+  SpawnerGoneError,
+  type SpawnerTransport,
+  type SpawnExit,
+  type Spawned,
+} from "./spawner.ts";
 
 /** The Effector's binary on the runtime volume: the confiner and the spawner (ADR-0068, ADR-0076). */
 export const CONFINER = "/opt/jr2/bin/effector";
@@ -425,6 +432,9 @@ export type PolicyInputs = {
   read?: readonly string[];
   /** Where the spawner's start and restarts are said. Default: `console.error`. */
   log?: (line: string) => void;
+  /** The spawner's channel. Default: the confined child, in the domain of the rules above. Given:
+   * the guest agent's connection (ADR-0084), where the Sandbox is the boundary and no rule is made. */
+  transport?: SpawnerTransport;
 };
 
 /** The domain of this Harness (ADR-0076): its rules from the confiner, its env, its one spawner. */
@@ -454,11 +464,15 @@ export function childPolicy(inputs: PolicyInputs): ChildPolicy {
     { home, tmp },
     inputs.log,
   );
+  const log = inputs.log ? { log: inputs.log } : {};
+  if (inputs.transport !== undefined) {
+    return { env, spawner: new Spawner({ transport: inputs.transport, ...log }), confiner };
+  }
   const rules = harnessRules(confiner, deny, (inputs.read ?? [OUTPUT_DIR]).map(real));
   const spawner = new Spawner({
     argv: [confiner, "confine", ...rules, "--", confiner, "effector", "spawner"],
     env: {},
-    ...(inputs.log ? { log: inputs.log } : {}),
+    ...log,
   });
   return { env, spawner, confiner };
 }

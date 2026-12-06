@@ -24,7 +24,7 @@ import type { EngineTool } from "../src/engine.ts";
 import type { GuardOwner, GuardWatch } from "../src/memory-guard.ts";
 import { workingToolsFor } from "../src/working-tools.ts";
 import { useOutputDir } from "../src/children.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 
 // The pod's secret folders in miniature: the control Stand-in's, the held Stand-ins', the
 // conversations'.
@@ -108,45 +108,61 @@ test("the file tools reach what bash reaches: outside the Worktree, by `..`, by 
   assert.equal(readFileSync(join(outside, "new"), "utf8"), "x");
 });
 
-test("read, write and edit through a link to a denied file fail as an unreadable file fails, and its bytes never show (ADR-0076)", async () => {
-  const dir = mkdtempSync(join(base, "jr2-tool-ops-"));
-  symlinkSync(join(controlDir, "standin"), join(dir, "to-standin"));
-  symlinkSync(secrets, join(dir, "to-secret"));
-  const { read, write, edit } = toolsIn(dir);
-  for (const path of [join(controlDir, "standin"), "to-standin", "to-secret/control/standin"]) {
-    const refused = await failure(read!, { path });
-    // Landlock does not stop a `stat`, so pi's `access` passes, and the open in the domain fails.
-    assert.match(refused, /^EACCES: permission denied, open '/, path);
-    assert.ok(!refused.includes(CONTROL), path);
-  }
-  assert.match(await failure(write!, { path: "to-secret/new", content: "x" }), /^EACCES: permission denied, open '/);
-  assert.match(await failure(write!, { path: "to-standin", content: "x" }), /^EACCES: permission denied, open '/);
-  assert.match(
-    await failure(edit!, { path: "to-standin", edits: [{ oldText: "control", newText: "x" }] }),
-    /^EACCES: permission denied, open '.*\/to-standin'$/,
-  );
-  assert.equal(readFileSync(join(controlDir, "standin"), "utf8"), CONTROL);
-  assert.ok(!existsSync(join(secrets, "new")));
-});
+test(
+  "read, write and edit through a link to a denied file fail as an unreadable file fails, and its bytes never show (ADR-0076)",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const dir = mkdtempSync(join(base, "jr2-tool-ops-"));
+    symlinkSync(join(controlDir, "standin"), join(dir, "to-standin"));
+    symlinkSync(secrets, join(dir, "to-secret"));
+    const { read, write, edit } = toolsIn(dir);
+    for (const path of [join(controlDir, "standin"), "to-standin", "to-secret/control/standin"]) {
+      const refused = await failure(read!, { path });
+      // Landlock does not stop a `stat`, so pi's `access` passes, and the open in the domain fails.
+      assert.match(refused, /^EACCES: permission denied, open '/, path);
+      assert.ok(!refused.includes(CONTROL), path);
+    }
+    assert.match(await failure(write!, { path: "to-secret/new", content: "x" }), /^EACCES: permission denied, open '/);
+    assert.match(await failure(write!, { path: "to-standin", content: "x" }), /^EACCES: permission denied, open '/);
+    assert.match(
+      await failure(edit!, { path: "to-standin", edits: [{ oldText: "control", newText: "x" }] }),
+      /^EACCES: permission denied, open '.*\/to-standin'$/,
+    );
+    assert.equal(readFileSync(join(controlDir, "standin"), "utf8"), CONTROL);
+    assert.ok(!existsSync(join(secrets, "new")));
+  },
+);
 
-test("read sends an image as an image, from bytes read in the domain; a link to a denied image fails", async () => {
-  const dir = mkdtempSync(join(base, "jr2-tool-ops-"));
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-    "base64",
-  );
-  writeFileSync(join(dir, "dot.png"), png);
-  writeFileSync(join(secrets, "secret.png"), png);
-  symlinkSync(join(secrets, "secret.png"), join(dir, "to-secret.png"));
-  const { read } = toolsIn(dir);
-  const result = await read!.execute("call-1", { path: "dot.png" } as never);
-  assert.deepEqual(
-    result.content.map((c) => c.type),
-    ["text", "image"],
-  );
-  assert.match((result.content[0] as { text: string }).text, /^Read image file \[image\/png\]/);
-  assert.match(await failure(read!, { path: "to-secret.png" }), /^EACCES: permission denied, open '/);
-});
+test(
+  "read sends an image as an image, from bytes read in the domain; a link to a denied image fails",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const dir = mkdtempSync(join(base, "jr2-tool-ops-"));
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    writeFileSync(join(dir, "dot.png"), png);
+    writeFileSync(join(secrets, "secret.png"), png);
+    symlinkSync(join(secrets, "secret.png"), join(dir, "to-secret.png"));
+    const { read } = toolsIn(dir);
+    const result = await read!.execute("call-1", { path: "dot.png" } as never);
+    assert.deepEqual(
+      result.content.map((c) => c.type),
+      ["text", "image"],
+    );
+    assert.match((result.content[0] as { text: string }).text, /^Read image file \[image\/png\]/);
+    assert.match(await failure(read!, { path: "to-secret.png" }), /^EACCES: permission denied, open '/);
+  },
+);
 
 /** A PNG of `side` x `side` grey pixels, all zero: a few hundred KB that decode to side² × 4 bytes. */
 async function pngBomb(side: number): Promise<Buffer> {
@@ -332,24 +348,32 @@ test("bash's shell has the domain's env alone: a name that only the Harness proc
   }
 });
 
-test("the confined shell reads no Stand-in's file, no conversation, and not the Harness's /proc", async () => {
-  const t = toolsIn(cwd).bash!;
-  for (const command of [
-    `cat ${join(controlDir, "standin")}`,
-    `cat ${join(standInsDir, "ANTHROPIC_API_KEY")}`,
-    `cat ${join(conversationsDir, "record.json")}`,
-    `rm -f ${join(standInsDir, "ANTHROPIC_API_KEY")}`,
-    `sh -c 'sh -c "cat ${join(controlDir, "standin")}"'`,
-    `cat /proc/${process.pid}/environ`,
-    `head -c 16 /proc/${process.pid}/mem`,
-  ]) {
-    const message = await failure(t, bash(command));
-    assert.match(message, /Permission denied|Operation not permitted/, command);
-    assert.ok(!message.includes(CONTROL) && !message.includes("model-secret"), command);
-    assert.ok(!message.includes("a conversation"), command);
-  }
-  assert.match(await text(t, bash(`ls ${standInsDir}`)), /^ANTHROPIC_API_KEY$/m);
-});
+test(
+  "the confined shell reads no Stand-in's file, no conversation, and not the Harness's /proc",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const t = toolsIn(cwd).bash!;
+    for (const command of [
+      `cat ${join(controlDir, "standin")}`,
+      `cat ${join(standInsDir, "ANTHROPIC_API_KEY")}`,
+      `cat ${join(conversationsDir, "record.json")}`,
+      `rm -f ${join(standInsDir, "ANTHROPIC_API_KEY")}`,
+      `sh -c 'sh -c "cat ${join(controlDir, "standin")}"'`,
+      `cat /proc/${process.pid}/environ`,
+      `head -c 16 /proc/${process.pid}/mem`,
+    ]) {
+      const message = await failure(t, bash(command));
+      assert.match(message, /Permission denied|Operation not permitted/, command);
+      assert.ok(!message.includes(CONTROL) && !message.includes("model-secret"), command);
+      assert.ok(!message.includes("a conversation"), command);
+    }
+    assert.match(await text(t, bash(`ls ${standInsDir}`)), /^ANTHROPIC_API_KEY$/m);
+  },
+);
 
 test("more than 2000 lines: the tail, and the whole output in the Harness's output folder, which `read` reads", async () => {
   const { bash: t, read } = toolsIn(cwd);
@@ -363,33 +387,41 @@ test("more than 2000 lines: the tail, and the whole output in the Harness's outp
   assert.match(await text(t!, bash(`tail -n 1 ${full}`)), /^2500$/m);
 });
 
-test("a command cannot replace the whole output's file, which the Harness opens by its path again (ADR-0076)", async () => {
-  // More than 50 KB, so pi makes the file; then the command tries to swap it for a link to a
-  // conversation's record and for a FIFO, and to write it. Each fails: the domain writes nothing in
-  // the output folder. pi reads the file that it wrote.
-  const command = [
-    `before=$(ls ${output} | grep '^pi-bash-')`,
-    `head -c 60000 /dev/zero | tr '\\0' 'a'; echo`,
-    `for i in $(seq 1 200); do f=$(ls ${output} | grep '^pi-bash-' | grep -vxF "$before" | head -1); [ -n "$f" ] && break; sleep 0.1; done`,
-    `f="${output}/$f"`,
-    `rm -f "$f" 2>/dev/null && echo removed`,
-    `ln -sf ${join(conversationsDir, "record.json")} "$f" 2>/dev/null && echo linked`,
-    `mkfifo "$f.fifo" 2>/dev/null && echo fifo`,
-    `{ echo more >> "$f"; } 2>&1 && echo appended`,
-    `echo done`,
-  ].join("\n");
-  const message = await text(toolsIn(cwd).bash!, bash(command));
-  for (const word of ["removed", "linked", "fifo", "appended"])
-    assert.ok(!new RegExp(`^${word}$`, "m").test(message), word);
-  assert.match(message, /^done$/m);
-  assert.ok(!message.includes("a conversation"));
-  const full = /Full output: (.+)\]$/.exec(message)?.[1];
-  assert.ok(full !== undefined, message.slice(-200));
-  assert.ok(lstatSync(full).isFile());
-  const kept = readFileSync(full, "utf8");
-  assert.ok(kept.startsWith(`${"a".repeat(60000)}\n`), "the file is the one that pi wrote");
-  assert.match(kept.slice(60000), /\.log: Permission denied\n[^]*^done$/m, "the append was refused");
-});
+test(
+  "a command cannot replace the whole output's file, which the Harness opens by its path again (ADR-0076)",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    // More than 50 KB, so pi makes the file; then the command tries to swap it for a link to a
+    // conversation's record and for a FIFO, and to write it. Each fails: the domain writes nothing in
+    // the output folder. pi reads the file that it wrote.
+    const command = [
+      `before=$(ls ${output} | grep '^pi-bash-')`,
+      `head -c 60000 /dev/zero | tr '\\0' 'a'; echo`,
+      `for i in $(seq 1 200); do f=$(ls ${output} | grep '^pi-bash-' | grep -vxF "$before" | head -1); [ -n "$f" ] && break; sleep 0.1; done`,
+      `f="${output}/$f"`,
+      `rm -f "$f" 2>/dev/null && echo removed`,
+      `ln -sf ${join(conversationsDir, "record.json")} "$f" 2>/dev/null && echo linked`,
+      `mkfifo "$f.fifo" 2>/dev/null && echo fifo`,
+      `{ echo more >> "$f"; } 2>&1 && echo appended`,
+      `echo done`,
+    ].join("\n");
+    const message = await text(toolsIn(cwd).bash!, bash(command));
+    for (const word of ["removed", "linked", "fifo", "appended"])
+      assert.ok(!new RegExp(`^${word}$`, "m").test(message), word);
+    assert.match(message, /^done$/m);
+    assert.ok(!message.includes("a conversation"));
+    const full = /Full output: (.+)\]$/.exec(message)?.[1];
+    assert.ok(full !== undefined, message.slice(-200));
+    assert.ok(lstatSync(full).isFile());
+    const kept = readFileSync(full, "utf8");
+    assert.ok(kept.startsWith(`${"a".repeat(60000)}\n`), "the file is the one that pi wrote");
+    assert.match(kept.slice(60000), /\.log: Permission denied\n[^]*^done$/m, "the append was refused");
+  },
+);
 
 // ─── the memory guard (ADR-0061, ADR-0062) ──────────────────────────────────
 

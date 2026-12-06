@@ -33,7 +33,7 @@ import { runSubmissionFor } from "../src/turn.ts";
 import { MemoryGuard } from "../src/memory-guard.ts";
 import type { HistoryView, MemoryKillsResponse, Notice, Settlement, StreamEvent } from "../src/wire.ts";
 import { startAnthropicGateway, type AnthropicGateway } from "./support/anthropic-gateway.ts";
-import { deniedDir, testChildren } from "./support/children.ts";
+import { GUEST_MODE, deniedDir, testChildren } from "./support/children.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import {
   CONTROL_STAND_IN,
@@ -520,22 +520,30 @@ test("the project context: a Worktree's AGENTS.md and .pi/skills are in the syst
   assert.doesNotMatch(systemText(provider.calls[2]), /project_context|<skills>|node --test/);
 });
 
-test("the project context: an AGENTS.md that links to a file under /run/jr2 fails in the domain, and its content is nowhere in what the provider gets (ADR-0062, ADR-0076)", async () => {
-  const secret = "held-stand-in-5d2e81";
-  await writeFile(join(contextHeld, "standin"), `${secret}\n`);
-  const dir = join(contextWork, "app", "leak");
-  await mkdir(dir, { recursive: true });
-  await symlink(join(contextHeld, "standin"), join(dir, "AGENTS.md"));
-  provider.reset([{ text: "Looked." }]);
-  sandbox.reset(surfaceWith("review_verdict"));
-  const iid = "conf/project-context-link";
+test(
+  "the project context: an AGENTS.md that links to a file under /run/jr2 fails in the domain, and its content is nowhere in what the provider gets (ADR-0062, ADR-0076)",
+  {
+    skip:
+      GUEST_MODE &&
+      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
+  },
+  async () => {
+    const secret = "held-stand-in-5d2e81";
+    await writeFile(join(contextHeld, "standin"), `${secret}\n`);
+    const dir = join(contextWork, "app", "leak");
+    await mkdir(dir, { recursive: true });
+    await symlink(join(contextHeld, "standin"), join(dir, "AGENTS.md"));
+    provider.reset([{ text: "Looked." }]);
+    sandbox.reset(surfaceWith("review_verdict"));
+    const iid = "conf/project-context-link";
 
-  const admission = await admit(iid, "Look around.", undefined, AGENT, contextApp, { cwd: dir });
-  assert.equal((await settled(iid, admission, AGENT, contextApp)).outcome, "completed");
-  assert.equal(provider.calls.length, 1);
-  assert.doesNotMatch(systemText(provider.calls[0]), /project_context/);
-  assert.ok(!JSON.stringify(provider.calls).includes(secret), "the held file's content is in no request");
-});
+    const admission = await admit(iid, "Look around.", undefined, AGENT, contextApp, { cwd: dir });
+    assert.equal((await settled(iid, admission, AGENT, contextApp)).outcome, "completed");
+    assert.equal(provider.calls.length, 1);
+    assert.doesNotMatch(systemText(provider.calls[0]), /project_context/);
+    assert.ok(!JSON.stringify(provider.calls).includes(secret), "the held file's content is in no request");
+  },
+);
 
 test("the project context: a child that fails gives none, the pod log says so once, and the Turn runs (ADR-0062)", async () => {
   const dir = join(contextWork, "app", "failing");

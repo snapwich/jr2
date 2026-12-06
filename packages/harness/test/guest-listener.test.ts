@@ -1,0 +1,296 @@
+// The Harness's listener for the guest agent, and the spawner client on its connection (ADR-0058,
+// ADR-0084). Everything a connection sends is data of the Sandbox. The claims: a connection with a
+// hello that is wrong, too long or too late is destroyed and told nothing; no more than 4 are in the
+// handshake or the hello at once; a new good connection replaces the live one; garbage after the
+// hello ends that connection and never the Harness; the open calls fail when a connection ends, and
+// the next connection serves; the real guest agent with another pinned key never connects.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { connect as tcpConnect, type Socket } from "node:net";
+import { connect, type TLSSocket } from "node:tls";
+import { setTimeout as sleep } from "node:timers/promises";
+import { GuestListener, GuestTransport, type GuestConnection } from "../src/guest-listener.ts";
+import { makeKeyCert } from "../src/key-cert.ts";
+import { Spawner, SpawnerGoneError } from "../src/spawner.ts";
+import { testGuestBinary } from "./support/children.ts";
+
+const VALUE = "the-value-of-this-sandbox";
+
+async function listener(
+  opts: { helloMs?: number } = {},
+): Promise<{ l: GuestListener; port: number; got: GuestConnection[]; logs: string[] }> {
+  const kc = makeKeyCert();
+  const logs: string[] = [];
+  const l = new GuestListener({
+    keyPem: kc.keyPem,
+    certPem: kc.certPem,
+    value: VALUE,
+    log: (x) => logs.push(x),
+    ...opts,
+  });
+  const got: GuestConnection[] = [];
+  l.onGuest((c) => got.push(c));
+  const { port } = await l.listening;
+  return { l, port, got, logs };
+}
+
+async function tlsTo(port: number): Promise<TLSSocket> {
+  const s = connect({ host: "127.0.0.1", port, rejectUnauthorized: false, minVersion: "TLSv1.3" });
+  s.on("error", () => {});
+  await once(s, "secureConnect");
+  return s;
+}
+
+/** Resolves with the bytes that `s` received when it closed, or rejects after `ms`. */
+async function closed(s: Socket, ms = 3_000): Promise<string> {
+  let got = "";
+  s.on("data", (c: Buffer) => (got += c.toString()));
+  if (s.destroyed || s.closed) return got;
+  const timer = setTimeout(() => s.destroy(new Error("not closed in time")), ms);
+  await new Promise<void>((resolve, reject) =>
+    s.once("close", () => {
+      clearTimeout(timer);
+      if (s.errored?.message === "not closed in time") reject(new Error(`not closed within ${ms} ms`));
+      else resolve();
+    }),
+  );
+  return got;
+}
+
+const hello = (value = VALUE) => `${JSON.stringify({ op: "hello", value })}\n`;
+
+test("a good hello hands the connection over, with what came after the hello", async () => {
+  const { l, port, got } = await listener();
+  const s = await tlsTo(port);
+  s.write(`${hello()}{"after":1}\n`);
+  for (let i = 0; i < 200 && got.length === 0; i++) await sleep(10);
+  assert.equal(got.length, 1);
+  assert.equal(got[0]!.rest.toString(), `{"after":1}\n`);
+  assert.equal(l.pending, 0);
+  s.destroy();
+  l.close();
+});
+
+for (const [name, line] of [
+  ["the wrong value", hello("another-sandbox")],
+  ["a value of another length", hello("x")],
+  ["a hello that is not JSON", "hello there\n"],
+  ["a hello with another op", `${JSON.stringify({ op: "spawn", value: VALUE })}\n`],
+  ["a hello with a field more", `${JSON.stringify({ op: "hello", value: VALUE, x: 1 })}\n`],
+  ["a hello whose value is not a string", `${JSON.stringify({ op: "hello", value: 7 })}\n`],
+  ["a hello that is an array", `["hello"]\n`],
+  ["a hello longer than 256 bytes", `${JSON.stringify({ op: "hello", value: "v".repeat(300) })}\n`],
+  ["256 bytes and no newline", "x".repeat(256)],
+] as const) {
+  test(`${name}: the connection is destroyed and told nothing`, async () => {
+    const { l, port, got, logs } = await listener();
+    const s = await tlsTo(port);
+    s.write(line);
+    assert.equal(await closed(s), "", "no byte to a refused connection");
+    assert.equal(got.length, 0);
+    assert.equal(l.pending, 0);
+    assert.ok(logs.some((x) => /was refused/.test(x)));
+    assert.ok(
+      logs.every((x) => !x.includes(VALUE) && !x.includes("another")),
+      "the log holds no byte of the connection",
+    );
+    l.close();
+  });
+}
+
+test("a slow hello is destroyed when its time is over, and a slow handshake too", async () => {
+  const { l, port, got } = await listener({ helloMs: 300 });
+  const s = await tlsTo(port);
+  s.write(hello().slice(0, 10));
+  const raw = tcpConnect({ host: "127.0.0.1", port });
+  raw.on("error", () => {});
+  const t0 = Date.now();
+  await closed(s);
+  await closed(raw);
+  assert.ok(Date.now() - t0 >= 250, "not before its time");
+  assert.equal(got.length, 0);
+  assert.equal(l.pending, 0);
+  l.close();
+});
+
+test("at most 4 connections are in the handshake or the hello: a fifth is destroyed at once", async () => {
+  const { l, port, got } = await listener();
+  const half: Socket[] = [];
+  for (let i = 0; i < 4; i++) {
+    const s = tcpConnect({ host: "127.0.0.1", port });
+    s.on("error", () => {});
+    await once(s, "connect");
+    half.push(s);
+  }
+  for (let i = 0; i < 100 && l.pending < 4; i++) await sleep(10);
+  assert.equal(l.pending, 4);
+  const fifth = tcpConnect({ host: "127.0.0.1", port });
+  fifth.on("error", () => {});
+  await closed(fifth, 1_000);
+  // Each that leaves frees its place: a good connection is served again.
+  for (const s of half) s.destroy();
+  for (let i = 0; i < 100 && l.pending > 0; i++) await sleep(10);
+  assert.equal(l.pending, 0);
+  const good = await tlsTo(port);
+  good.write(hello());
+  for (let i = 0; i < 200 && got.length === 0; i++) await sleep(10);
+  assert.equal(got.length, 1);
+  good.destroy();
+  l.close();
+});
+
+test("a new good connection replaces the live one, whose socket is destroyed", async () => {
+  const { l, port, got } = await listener();
+  const first = await tlsTo(port);
+  first.write(hello());
+  for (let i = 0; i < 200 && got.length < 1; i++) await sleep(10);
+  const second = await tlsTo(port);
+  second.write(hello());
+  await closed(first);
+  assert.equal(got.length, 2);
+  assert.ok(got[0]!.socket.destroyed);
+  assert.ok(!got[1]!.socket.destroyed);
+  second.destroy();
+  l.close();
+});
+
+/** A fake guest agent: says its hello, then answers each frame with `answer`. */
+async function fakeGuest(
+  port: number,
+  answer: (frame: Record<string, unknown>) => string | undefined,
+): Promise<TLSSocket> {
+  const s = await tlsTo(port);
+  s.write(hello());
+  let buf = "";
+  s.on("data", (c: Buffer) => {
+    buf += c.toString();
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      const reply = answer(JSON.parse(line) as Record<string, unknown>);
+      if (reply !== undefined) s.write(reply);
+    }
+  });
+  return s;
+}
+
+async function spawnerOnGuest(): Promise<{ spawner: Spawner; port: number; logs: string[] }> {
+  const kc = makeKeyCert();
+  const logs: string[] = [];
+  const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE });
+  const spawner = new Spawner({ transport: new GuestTransport(l), log: (x) => logs.push(x) });
+  const { port } = await l.listening;
+  return { spawner, port, logs };
+}
+
+const statOk = (f: Record<string, unknown>) =>
+  `${JSON.stringify({ id: f.id, op: "ok", kind: "directory", size: 1, mtimeMs: 1, realpath: "/" })}\n`;
+
+test("a call waits for the guest agent's connection, and is answered on it", async () => {
+  const { spawner, port } = await spawnerOnGuest();
+  const answer = spawner.stat("/");
+  await sleep(50);
+  const g = await fakeGuest(port, statOk);
+  assert.equal((await answer).kind, "directory");
+  g.destroy();
+  spawner.close();
+});
+
+test("a flood of garbage after the hello ends that connection and its open calls, never the Harness; the next connection serves", async () => {
+  const { spawner, port, logs } = await spawnerOnGuest();
+  const open = spawner.stat("/");
+  const bad = await fakeGuest(port, () => undefined);
+  // 8 MiB of random bytes, newlines among them.
+  const junk = Buffer.alloc(8 << 20);
+  for (let i = 0; i < junk.length; i++) junk[i] = (i * 2654435761) >>> 24;
+  bad.write(junk);
+  await assert.rejects(open, (err: Error) => err instanceof SpawnerGoneError && /the spawner sent/.test(err.message));
+  await closed(bad);
+  assert.ok(logs.some((x) => /the next connection of the guest agent is waited for/.test(x)));
+  const good = await fakeGuest(port, statOk);
+  assert.equal((await spawner.stat("/")).kind, "directory");
+  good.destroy();
+  spawner.close();
+});
+
+test("garbage with no newline throws nothing, and a close fails the open call", async () => {
+  const { spawner, port } = await spawnerOnGuest();
+  const open = spawner.read("/x");
+  const g = await fakeGuest(port, () => undefined);
+  g.write(Buffer.alloc(4 << 20, 0x61));
+  await sleep(100);
+  spawner.close();
+  await assert.rejects(open, SpawnerGoneError);
+  await closed(g);
+});
+
+test("when the connection ends, the open calls fail; a spawn's error says that its process may still run", async () => {
+  const { spawner, port } = await spawnerOnGuest();
+  const proc = spawner.spawn({ argv: ["sleep", "30"], env: {}, cwd: "/" });
+  const file = spawner.stat("/");
+  const g = await fakeGuest(port, (f) =>
+    f.op === "spawn" ? `${JSON.stringify({ id: f.id, op: "started", pid: 4242 })}\n` : undefined,
+  );
+  assert.equal(await proc.started, 4242);
+  g.destroy();
+  await assert.rejects(
+    proc.exited,
+    /the guest agent's connection ended before the answer came; the process may still run/,
+  );
+  await assert.rejects(file, SpawnerGoneError);
+  const again = await fakeGuest(port, statOk);
+  assert.equal((await spawner.stat("/")).kind, "directory");
+  again.destroy();
+  spawner.close();
+});
+
+test("after the connection ends, a signal to a spawn never goes to the pid that the guest agent gave (ADR-0084)", async () => {
+  const { spawner, port } = await spawnerOnGuest();
+  // A process of the Harness's own pod, whose pid a hostile guest agent names as its spawn's.
+  const local = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  const pid = local.pid!;
+  const proc = spawner.spawn({ argv: ["sleep", "30"], env: {}, cwd: "/" });
+  const g = await fakeGuest(port, (f) =>
+    f.op === "spawn" ? `${JSON.stringify({ id: f.id, op: "started", pid })}\n` : undefined,
+  );
+  assert.equal(await proc.started, pid);
+  g.destroy();
+  await assert.rejects(proc.exited, SpawnerGoneError);
+  proc.signal("SIGKILL");
+  await sleep(100);
+  assert.doesNotThrow(() => process.kill(pid, 0), "the Harness's own process was signalled");
+  process.kill(-pid, "SIGKILL");
+  spawner.close();
+});
+
+test("the real guest agent with another pinned key never connects, and says why", async () => {
+  const { l, port, got } = await listener();
+  const other = makeKeyCert();
+  const guest = spawn(testGuestBinary(), [], {
+    env: { JR2_GUEST_HARNESS: `127.0.0.1:${port}`, JR2_GUEST_HARNESS_KEY: other.publicKey, JR2_GUEST_VALUE: VALUE },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let said = "";
+  guest.stderr.on("data", (c: Buffer) => (said += c.toString()));
+  for (let i = 0; i < 300 && !/does not carry the Harness's Ed25519 key/.test(said); i++) await sleep(10);
+  guest.kill("SIGKILL");
+  assert.match(said, /does not carry the Harness's Ed25519 key/);
+  assert.equal(got.length, 0);
+  l.close();
+});
+
+test("the real guest agent with a config that is wrong exits 1 with one line", async () => {
+  const guest = spawn(testGuestBinary(), [], {
+    env: { JR2_GUEST_HARNESS: "127.0.0.1:1", JR2_GUEST_HARNESS_KEY: "short", JR2_GUEST_VALUE: VALUE },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let said = "";
+  guest.stderr.on("data", (c: Buffer) => (said += c.toString()));
+  const [code] = (await once(guest, "exit")) as [number];
+  assert.equal(code, 1);
+  assert.match(said, /^jr2-guest: JR2_GUEST_HARNESS_KEY is not base64 of a 32-byte Ed25519 public key\n$/);
+});
