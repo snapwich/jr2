@@ -1320,3 +1320,44 @@ export const kubectlKube: KubePort = {
     });
   },
 };
+
+/** Create the namespace `name` when the cluster has none of that name. It sets no label: a namespace of the cluster's
+ * (such as `jr2-system`) is not an Instance's. */
+export async function ensureNamespace(
+  kube: Pick<KubeAdmin, "getJson" | "create">,
+  name: string,
+  ctx: { context?: string },
+): Promise<void> {
+  if ((await kube.getJson({ kind: "namespace", name, ...ctx })) === undefined) {
+    await kube.create({
+      manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name } }),
+      ...ctx,
+    });
+  }
+}
+
+/** A ConfigMap as a read gives it. */
+export type ConfigMapObject = { metadata?: { name?: string }; data?: Record<string, string> };
+
+/**
+ * Read one ConfigMap by name: the object, `"missing"` when the namespace has none of that name, `{ forbidden }` when
+ * the API refused the read. Any other failure throws. (`getJson` reads each failure as absent.)
+ */
+export async function readConfigMap(
+  kube: Pick<KubeAdmin, "listJson">,
+  opts: { namespace: string; name: string; context?: string },
+): Promise<ConfigMapObject | "missing" | { forbidden: string }> {
+  try {
+    const items = await kube.listJson<ConfigMapObject>({
+      kind: "configmap",
+      fieldSelector: `metadata.name=${opts.name}`,
+      namespace: opts.namespace,
+      ...(opts.context !== undefined ? { context: opts.context } : {}),
+    });
+    return items[0] ?? "missing";
+  } catch (err) {
+    const text = err instanceof Error ? err.message : String(err);
+    if (/\bforbidden\b/i.test(text)) return { forbidden: text.split("\n")[0]!.trim() };
+    throw err;
+  }
+}

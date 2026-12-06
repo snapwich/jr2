@@ -41,8 +41,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
-import { readConfigMap } from "./fence-install.ts";
-import { failedSandbox, type KubeAdmin, type KubeObject } from "./kube.ts";
+import { failedSandbox, readConfigMap, type KubeAdmin, type KubeObject } from "./kube.ts";
 import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's

@@ -12,7 +12,7 @@
 //                 when the CRD serves agents.x-k8s.io/v1beta1 with each field of the spec that jr2 writes; else it
 //                 refuses. jr2 cannot read the version of another owner's controller, and says so at each converge.
 //
-// With it, in each case, jr2's two admission policies (`sandbox-policies.ts`).
+// With it, in each case, jr2's admission policy (`sandbox-policies.ts`).
 //
 // `jr2 down --all` removes the agent-sandbox that jr2 installed. It keeps the CRD and the controller while a Sandbox of
 // another owner exists: a delete of the CRD deletes each Sandbox of each owner at once, with its pod, and a Sandbox
