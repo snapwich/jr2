@@ -478,7 +478,7 @@ func (c Cgroup) Procs() []int {
 		return nil
 	}
 	var pids []int
-	for _, line := range strings.Split(string(raw), "\n") {
+	for line := range strings.SplitSeq(string(raw), "\n") {
 		if pid, err := strconv.Atoi(strings.TrimSpace(line)); err == nil {
 			pids = append(pids, pid)
 		}

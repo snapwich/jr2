@@ -85,15 +85,17 @@ func TestRealCgroupLimit(t *testing.T) {
 	}
 }
 
+// hogHeld keeps what hog makes, so that no collection frees it.
+var hogHeld [][]byte
+
 // hog grows by 4 MiB every 2 ms, each page written, until it is killed.
 func hog() {
-	var held [][]byte
 	for {
 		b := make([]byte, 4<<20)
 		for i := 0; i < len(b); i += 4096 {
 			b[i] = 1
 		}
-		held = append(held, b)
+		hogHeld = append(hogHeld, b)
 		time.Sleep(2 * time.Millisecond)
 	}
 }

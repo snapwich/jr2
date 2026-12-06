@@ -7,12 +7,13 @@ SPDX-License-Identifier: MIT
 package workspace
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -203,49 +204,6 @@ func Service(in Input) *corev1.Service {
 	}
 }
 
-// ProxyConfigKey is the key of `proxy`'s config in the pair's ConfigMap.
-const ProxyConfigKey = "proxy.json"
-
-// EffectorConfigKey is the key of the Effector's config in the pair's ConfigMap (ADR-0068).
-const EffectorConfigKey = "effector.json"
-
-// ReposKey is the key of the run's Repo Slots in the pair's ConfigMap: the host of each Repo of
-// the Workspace is an Intercepted host (ADR-0084), and a per-run Repo is not in the converged
-// ConfigMap.
-const ReposKey = "repos.json"
-
-// RepoEntry is one per-run Repo of the Workspace, as `proxy` reads it.
-type RepoEntry struct {
-	Slot     string `json:"slot"`
-	URL      string `json:"url"`
-	Identity string `json:"identity"`
-}
-
-// ProxyConfig is the pair's ConfigMap: `proxy`'s config and the Effector's, each carried as the
-// converged ConfigMap holds it, and the per-run Repos. Each container mounts only its own keys of
-// it.
-func ProxyConfig(in Input, repos []RepoEntry) (*corev1.ConfigMap, error) {
-	if repos == nil {
-		repos = []RepoEntry{}
-	}
-	r, err := json.Marshal(repos)
-	if err != nil {
-		return nil, err
-	}
-	return &corev1.ConfigMap{
-		ObjectMeta: in.meta(ProxyConfigName(in.Pair), RoleCustodian),
-		Immutable:  ptr.To(true),
-		Data:       map[string]string{ProxyConfigKey: string(in.F.Proxy), EffectorConfigKey: effectorConfig(in.F), ReposKey: string(r)},
-	}, nil
-}
-
-func effectorConfig(f *WorkspaceFacts) string {
-	if len(f.Effector) == 0 {
-		return "{}"
-	}
-	return string(f.Effector)
-}
-
 // configItems is a volume of the pair's ConfigMap with only the given keys.
 func configItems(name, configMap string, keys ...string) corev1.Volume {
 	items := make([]corev1.KeyToPath, 0, len(keys))
@@ -334,6 +292,11 @@ const (
 	EnvKeyDir           = "JR2_KEY_DIR"
 	EnvSandboxCPUs      = "JR2_SANDBOX_CPUS"
 	EnvSandboxMemory    = "JR2_SANDBOX_MEMORY"
+	EnvHeldSecrets      = "JR2_HELD_SECRETS"
+	EnvProxyLoopback    = "JR2_PROXY_LOOPBACK"
+	EnvHarnessJSON      = "JR2_HARNESS_JSON"
+	EnvGrantedSecrets   = "JR2_GRANTED_SECRETS"
+	EnvProjectContext   = "JR2_PROJECT_CONTEXT"
 	EnvProxyConfig      = "JR2_PROXY_CONFIG"
 	EnvGuestHarness     = "JR2_GUEST_HARNESS"
 	EnvGuestHarnessKey  = "JR2_GUEST_HARNESS_KEY"
@@ -381,9 +344,6 @@ func guaranteed(cpu, memory string) corev1.ResourceRequirements {
 // its own mounts, on the node's own runtime and with no placement of `sandbox.*` (ADR-0052).
 // pushSecrets are the push Secrets of the Workspace's Repos (PushSecrets).
 func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
-	// The Harness tells each Agent the Sandbox's CPUs and memory (ADR-0062). Its own cgroup is the
-	// Custodian's, so it reads them from here: the `sandbox` container's share, the CPUs rounded
-	// up as the Downward API rounds `JR2_CPUS`, the memory in bytes.
 	shareCPU, shareMem, err := SandboxShare(in.F)
 	if err != nil {
 		return nil, err
@@ -391,23 +351,17 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 	harness := corev1.Container{
 		Name:  "harness",
 		Image: in.C.Kit.Harness.Image,
-		Env: []corev1.EnvVar{
-			{Name: EnvPlacement, Value: in.WS.Name},
-			{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
-			{Name: EnvOrchestratorAddr, Value: in.C.Orchestrator.Address},
-			{Name: EnvGuestValue, Value: in.WS.Spec.Value},
-			{Name: EnvKeyDir, Value: KeyDir},
-			{Name: EnvSandboxCPUs, Value: strconv.FormatInt(shareCPU.MilliValue()/1000+boolInt(shareCPU.MilliValue()%1000 != 0), 10)},
-			{Name: EnvSandboxMemory, Value: strconv.FormatInt(shareMem.Value(), 10)},
-		},
+		Env:   harnessEnv(in, shareCPU, shareMem),
 		Ports: []corev1.ContainerPort{
 			tcp("guest-harness", PortGuestHarness), tcp("orch-harness", PortOrchHarness), tcp("harness-keys", PortHarnessKeys),
 		},
+		// The Harness holds Stand-ins only (ADR-0059): no Secret, no file of a secret and no CA of
+		// jr2's. Its calls for a model or an MCP server go to `proxy` on the pod's loopback, as
+		// plain HTTP, so it trusts no CA (packages/harness/src/proxy-reach.ts).
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "harness-keys", MountPath: KeyDir},
 			{Name: "conversations", MountPath: ConversationsDir},
 			{Name: "harness-tmp", MountPath: "/tmp"},
-			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
 		Resources:                kitResources("250m", "1Gi"),
 		SecurityContext:          restricted(true),
@@ -449,9 +403,10 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 		volumes[len(volumes)-1] = corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 	}
 	// Each Held secret's Secret, in `proxy` alone (ADR-0005, ADR-0059).
-	for i, s := range in.F.Secrets.Proxy {
+	for i, s := range ProxySecrets(in.F) {
 		v := fmt.Sprintf("held-%d", i)
-		volumes = append(volumes, corev1.Volume{Name: v, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: s}}})
+		volumes = append(volumes, corev1.Volume{Name: v, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: s, DefaultMode: ptr.To(int32(0o400))}}})
 		proxy.VolumeMounts = append(proxy.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: SecretsDir + "/" + s, ReadOnly: true})
 	}
 
@@ -561,6 +516,37 @@ func PushSecrets(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []
 		}
 	}
 	return out
+}
+
+// harnessEnv is the env of the `harness` container (ADR-0058, ADR-0059, ADR-0062): its placement,
+// the Orchestrator's key and address, the guest agent's value, its key folder, the Sandbox's CPUs
+// and memory, the harness config, the names of the Held secrets whose Stand-ins it holds, those
+// that the `workspace()` grants, the project context, and `proxy`'s loopback listener.
+func harnessEnv(in Input, shareCPU, shareMem resource.Quantity) []corev1.EnvVar {
+	// The Harness tells each Agent the Sandbox's CPUs and memory (ADR-0062). Its own cgroup is the
+	// Custodian's, so it reads them from here: the `sandbox` container's share, the CPUs rounded
+	// up as the Downward API rounds `JR2_CPUS`, the memory in bytes.
+	env := []corev1.EnvVar{
+		{Name: EnvPlacement, Value: in.WS.Name},
+		{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
+		{Name: EnvOrchestratorAddr, Value: in.C.Orchestrator.Address},
+		{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+		{Name: EnvKeyDir, Value: KeyDir},
+		{Name: EnvSandboxCPUs, Value: strconv.FormatInt(shareCPU.MilliValue()/1000+boolInt(shareCPU.MilliValue()%1000 != 0), 10)},
+		{Name: EnvSandboxMemory, Value: strconv.FormatInt(shareMem.Value(), 10)},
+		{Name: EnvHeldSecrets, Value: strings.Join(in.F.Harness.HeldSecrets, ",")},
+		{Name: EnvProxyLoopback, Value: ProxyLoopback},
+	}
+	if len(in.C.HarnessConfig) > 0 {
+		env = append(env, corev1.EnvVar{Name: EnvHarnessJSON, Value: string(in.C.HarnessConfig)})
+	}
+	if len(in.F.Harness.GrantedSecrets) > 0 {
+		env = append(env, corev1.EnvVar{Name: EnvGrantedSecrets, Value: strings.Join(in.F.Harness.GrantedSecrets, ",")})
+	}
+	if in.F.Harness.ProjectContext != "" {
+		env = append(env, corev1.EnvVar{Name: EnvProjectContext, Value: in.F.Harness.ProjectContext})
+	}
+	return env
 }
 
 func boolInt(b bool) int64 {
@@ -702,10 +688,61 @@ const (
 	DockerdContainer = "dockerd"
 )
 
-// EnvGuestDocker is "1" in the `sandbox` container of a pod with Docker access: the guest agent's
-// preflight then proves that `docker` is on the image's PATH, and fails the pod with the fix when
-// it is not (ADR-0037, ADR-0085). It is no address: no DOCKER_HOST is set.
-const EnvGuestDocker = "JR2_GUEST_DOCKER"
+// PreflightContainer is the init container that proves the floor of ADR-0037 in the user's own
+// image, after jr2-install and before the guest agent starts.
+const PreflightContainer = "preflight"
+
+// preflightScript is the preflight's probe (ADR-0037): a POSIX shell, git on the image's PATH, a
+// HOME that git can write (`git config --global safe.directory "*"`), and jr2's `rg` from
+// /opt/jr2/bin, which goes last on PATH as the guest agent puts it. Each failure says the fix on
+// stderr, which is the container's termination message. It names no field of the Workspace object.
+const preflightScript = `PATH="${PATH:-` + spawnerDefaultPath + `}:` + OptJr2 + `/bin"
+command -v git >/dev/null 2>&1 || { echo "jr2 preflight: no git on the PATH of the Sandbox Image: install git in it (ADR-0037)" >&2; exit 1; }
+git config --global safe.directory "*" || { echo "jr2 preflight: 'git config --global' failed: give the image's user a HOME that it can write (ADR-0037)" >&2; exit 1; }
+rg --version >/dev/null || { echo "jr2 preflight: jr2's rg in ` + OptJr2 + `/bin does not run in the Sandbox Image (ADR-0037)" >&2; exit 1; }
+`
+
+// preflightDocker is the preflight's added line for a Workspace with Docker access (ADR-0085): jr2
+// vendors no Docker client, so the Sandbox Image brings `docker`.
+const preflightDocker = `command -v docker >/dev/null 2>&1 || { echo "jr2 preflight: this workspace() has Docker access, and there is no docker on the PATH of the Sandbox Image: install the docker CLI in it, because jr2 vendors none (ADR-0085)" >&2; exit 1; }
+`
+
+// spawnerDefaultPath is the PATH under /opt/jr2/bin when the image sets none: the guest agent's
+// own (effector/internal/spawner.DefaultPath).
+const spawnerDefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// preflight is the `preflight` init container (ADR-0037): the Sandbox Image, as the `sandbox`
+// container's user, with its HOME and the Workspace's env, and /opt/jr2 read-only.
+func preflight(in Input, sb *corev1.Container) corev1.Container {
+	script := preflightScript
+	if in.F.Docker != nil {
+		script += preflightDocker
+	}
+	var env []corev1.EnvVar
+	for _, e := range sb.Env {
+		if e.Name == envHome || slices.ContainsFunc(in.F.Env, func(f EnvVar) bool { return f.Name == e.Name }) {
+			env = append(env, e)
+		}
+	}
+	var mounts []corev1.VolumeMount
+	for _, m := range sb.VolumeMounts {
+		if m.Name == volOptJr2 || m.Name == volHome {
+			mounts = append(mounts, m)
+		}
+	}
+	return corev1.Container{
+		Name:         PreflightContainer,
+		Image:        in.F.Image,
+		Command:      []string{"/bin/sh", "-c", script},
+		Env:          env,
+		VolumeMounts: mounts,
+		// Request = limit, so the pod stays Guaranteed (ADR-0060); an init container borrows the
+		// pod's budget while it runs.
+		Resources:                guaranteed("100m", "128Mi"),
+		SecurityContext:          sb.SecurityContext.DeepCopy(),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+}
 
 // The volumes of Docker access.
 const (
@@ -800,7 +837,6 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		containers = append(containers, user)
 	}
 	if d := in.F.Docker; d != nil {
-		containers[0].Env = append(containers[0].Env, corev1.EnvVar{Name: EnvGuestDocker, Value: "1"})
 		containers[0].VolumeMounts = append(containers[0].VolumeMounts, corev1.VolumeMount{Name: volDockerSock, MountPath: DockerSocketDir})
 		volumes = append(volumes,
 			memoryDir(volDockerSock, "64Mi"),
@@ -820,7 +856,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	t := &corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations},
 		Spec: corev1.PodSpec{
-			InitContainers:               []corev1.Container{install},
+			InitContainers:               []corev1.Container{install, preflight(in, &containers[0])},
 			Containers:                   containers,
 			Volumes:                      volumes,
 			Resources:                    podResources,

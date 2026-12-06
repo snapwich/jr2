@@ -150,7 +150,7 @@ func snapshot(t *testing.T, root string) string {
 	return b.String()
 }
 
-func newValue(t *testing.T) string {
+func newValue() string {
 	var b [18]byte
 	_, _ = rand.Read(b[:])
 	return base64.RawURLEncoding.EncodeToString(b[:])
@@ -199,7 +199,7 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	}
 	r.pod.Plant()
 	before := snapshot(t, r.pod.Root)
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	req := r.start(value, time.Minute, "sh", "-c",
 		`echo "token=$TOKEN"; echo "file=$(cat "$TOKEN_FILE")"; git rev-parse HEAD; cat a.txt; pwd; `+
@@ -234,7 +234,7 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	}
 
 	// The child's env is what the author named, plus PATH, HOME and TMPDIR: nothing else.
-	value2 := newValue(t)
+	value2 := newValue()
 	r.startCommandPod(r.addr, value2)
 	if err := os.RemoveAll(r.podDir); err != nil {
 		t.Fatal(err)
@@ -246,8 +246,9 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
 		t.Fatalf("env: %+v %+v", out, out.Command)
 	}
-	var names []string
-	for _, line := range strings.Split(strings.TrimSpace(out.Command.Tail), "\n") {
+	lines := strings.Split(strings.TrimSpace(out.Command.Tail), "\n")
+	names := make([]string, 0, len(lines))
+	for _, line := range lines {
 		name, _, _ := strings.Cut(line, "=")
 		names = append(names, name)
 	}
@@ -263,7 +264,7 @@ func TestACommandWhosePodNeverConnectsCouldNotStart(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
 	started := time.Now()
-	out := r.run(r.start(newValue(t), 2*time.Second, "true"))
+	out := r.run(r.start(newValue(), 2*time.Second, "true"))
 	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
 		!strings.Contains(out.Command.Tail, "did not connect") || !strings.Contains(out.Command.Tail, "it did not run") {
 		t.Fatalf("got %+v %+v", out, out.Command)
@@ -301,7 +302,7 @@ func TestACommandWithTheSandboxsValueCouldNotStart(t *testing.T) {
 func TestTwoCommandsWithOneValue(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	first := r.start(value, time.Minute, "sh", "-c", "sleep 3; echo first-done")
 	if r.runner.Pin(first) == "" {
@@ -336,8 +337,8 @@ func TestAGuestAgentWithAWrongValueIsNotTheCommandPod(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
 	// A guest agent with another value; the Sandbox's own connection, with its value, is live too.
-	r.startCommandPod(r.addr, newValue(t))
-	out := r.run(r.start(newValue(t), 3*time.Second, "sh", "-c", "touch ran"))
+	r.startCommandPod(r.addr, newValue())
+	out := r.run(r.start(newValue(), 3*time.Second, "sh", "-c", "touch ran"))
 	if out.Outcome != wire.OutcomeExited || code(out) != 127 || !strings.Contains(out.Command.Tail, "did not connect") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
@@ -371,7 +372,7 @@ func TestASandboxThatSendsAnotherCommitIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
 	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
@@ -391,7 +392,7 @@ func TestABundlePastTheBoundIsNotCarried(t *testing.T) {
 	random := make([]byte, 64<<10)
 	_, _ = rand.Read(random)
 	r.pod.Commit("big", map[string]string{"r.bin": base64.StdEncoding.EncodeToString(random)})
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "true"))
 	if out.Outcome != wire.OutcomeExited || code(out) != 127 || !strings.Contains(out.Command.Tail, "more than 4096 bytes") {
@@ -404,7 +405,7 @@ func TestABundlePastTheBoundIsNotCarried(t *testing.T) {
 func TestOutputPastTheBoundIsCutToItsTail(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	req := r.start(value, time.Minute, "sh", "-c",
 		`yes 0123456789abcdef | head -c 8000000; echo; echo "$TOKEN"; echo END`)
@@ -424,7 +425,7 @@ func TestOutputPastTheBoundIsCutToItsTail(t *testing.T) {
 func TestATimeoutKillsTheCommandsGroup(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, 4*time.Second, "sh", "-c", `sleep 60 & echo $! > child; echo started; wait`))
 	if out.Outcome != wire.OutcomeTimeout || !strings.Contains(out.Command.Tail, "started") {
@@ -437,7 +438,7 @@ func TestATimeoutKillsTheCommandsGroup(t *testing.T) {
 func TestAStopEndsTheCommandWithSigterm(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(r.addr, value)
 	req := r.start(value, time.Minute, "sh", "-c", `echo $$ > me; echo started; sleep 60`)
 	r.runner.Pin(req)
@@ -459,7 +460,7 @@ func TestACommandPodThatReconnectsMidCommandEndsTheCommand(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
 	relay := newRelay(t, r.addr)
-	value := newValue(t)
+	value := newValue()
 	r.startCommandPod(relay.addr, value)
 	req := r.start(value, time.Minute, "sh", "-c", `echo $$ > me; echo started; sleep 60; touch late`)
 	go func() {

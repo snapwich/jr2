@@ -115,7 +115,7 @@ var errNoSecret = errors.New("the entry's Secret is not mounted")
 // host keys; remoteEnv adds the address that the guard judged.
 func (s *Server) credentialEnv(r Repo) (env []string, cfg [][2]string, sshArgs string, err error) {
 	env = []string{"GIT_TERMINAL_PROMPT=0"}
-	cfg = [][2]string{{"http.followRedirects", "false"}}
+	cfg = [][2]string{{"http.followRedirects", gitFalse}}
 	sshArgs = "-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null -o IdentitiesOnly=yes -F /dev/null"
 	entry, ok := s.cfg.entryFor(r.Identity)
 	if !ok {

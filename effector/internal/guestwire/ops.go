@@ -53,7 +53,7 @@ func (c *Conn) call(ctx context.Context, op map[string]any) (*frame, error) {
 		switch f.Op {
 		case "ok":
 			return f, nil
-		case "error":
+		case opError:
 			return nil, errorOf(f)
 		}
 		return nil, fmt.Errorf("the guest agent answered %q", Words(f.Op, 32))
@@ -66,7 +66,7 @@ func (c *Conn) call(ctx context.Context, op map[string]any) (*frame, error) {
 
 // Mkdir makes rel beneath root, and each missing folder above it (the safe `mkdir`).
 func (c *Conn) Mkdir(ctx context.Context, root, rel string) error {
-	_, err := c.call(ctx, map[string]any{"op": "mkdir", "root": root, "path": rel})
+	_, err := c.call(ctx, map[string]any{"op": "mkdir", keyRoot: root, keyPath: rel})
 	return err
 }
 
@@ -77,7 +77,7 @@ const removeBatch = 4096
 // size until no name is left or ctx ends. A name that is not there is no error.
 func (c *Conn) Remove(ctx context.Context, root, rel string) error {
 	for {
-		f, err := c.call(ctx, map[string]any{"op": "remove", "root": root, "path": rel, "max": removeBatch})
+		f, err := c.call(ctx, map[string]any{"op": "remove", keyRoot: root, keyPath: rel, "max": removeBatch})
 		if Is(err, "ENOENT") {
 			return nil
 		}
@@ -116,7 +116,7 @@ func (c *Conn) Start(ctx context.Context, s Spawn, out func(stream string, data 
 		switch f.Op {
 		case "started":
 			markStarted(nil)
-		case "error":
+		case opError:
 			err := errorOf(f)
 			markStarted(err)
 			p.finish(Exit{}, err)
@@ -192,7 +192,7 @@ func (p *Process) ended() bool {
 
 // Signal sends sig to the process group. A group that has ended takes nothing.
 func (p *Process) Signal(sig string) {
-	_ = p.c.send(map[string]any{"op": "signal", "id": p.id, "signal": sig})
+	_ = p.c.send(map[string]any{"op": opSignal, "id": p.id, keySignal: sig})
 }
 
 // Done is closed when the process's exit came, or its connection ended (Result says which).
@@ -259,13 +259,13 @@ func (c *Conn) CreateFile(ctx context.Context, root, rel string, mode int64) (*F
 		case "ok":
 			w.okBytes = f.Bytes
 			w.end(nil)
-		case "error":
+		case opError:
 			err := errorOf(f)
 			markOpened(err)
 			w.end(err)
 		}
 	})
-	if err := c.send(map[string]any{"op": "stream-write", "id": w.id, "root": root, "path": rel,
+	if err := c.send(map[string]any{"op": "stream-write", "id": w.id, keyRoot: root, keyPath: rel,
 		"mode": mode}); err != nil {
 		w.closeOp()
 		return nil, err
@@ -343,7 +343,7 @@ func (w *FileWriter) Write(p []byte) (int, error) {
 		w.sent += int64(n)
 		w.mu.Unlock()
 		if err := w.c.send(map[string]any{"op": "chunk", "id": w.id,
-			"data": base64.StdEncoding.EncodeToString(p[:n])}); err != nil {
+			keyData: base64.StdEncoding.EncodeToString(p[:n])}); err != nil {
 			return done, err
 		}
 		done += n

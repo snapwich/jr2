@@ -6,33 +6,28 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/mackind"
 	"github.com/snapwich/jr2/effector/internal/scrub"
-	"github.com/snapwich/jr2/effector/internal/sign"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
 const hookSecret = "the-github-hook-secret"
 
 // newMacServer is an Instance Effector that holds one Hook secret (ADR-0068).
-func newMacServer(t *testing.T, mac MacChecker) *httptest.Server {
+func newMacServer(t *testing.T, mac MacChecker) *rig {
 	t.Helper()
 	s := New(Options{
-		Verifier: sign.NewVerifier(key, replicaAddress, startedBefore(), nil),
 		Runner:   &fakeRunner{release: make(chan struct{})},
 		Mac:      mac,
 		Scrubber: scrub.New(map[string]string{"GH_HOOK": hookSecret}),
 		Replica:  wire.Replica{Name: "effector-a", Address: replicaAddress},
 		Hold:     100 * time.Millisecond,
 	})
-	srv := httptest.NewServer(s)
-	t.Cleanup(srv.Close)
-	return srv
+	return serveBoth(t, s)
 }
 
 const signed = "the bytes the service signed"
@@ -72,17 +67,14 @@ func TestAMacCheckAnswersMatchOrNoMatchAndNothingMore(t *testing.T) {
 	}
 }
 
-func TestAMacCheckIsVerifiedBeforeItIsRead(t *testing.T) {
+func TestAMacCheckNeedsTheKeyBeforeItIsRead(t *testing.T) {
 	srv := newMacServer(t, &mackind.Checker{Secrets: map[string]string{"GH_HOOK": hookSecret}})
 	body := macBody("GH_HOOK", hmacOf(hookSecret))
-	cases := map[string]answer{
-		"unsigned":    send(t, srv.URL, "POST", wire.MacPath, body, "", "", ""),
-		"another key": call(t, srv.URL, "POST", wire.MacPath, body, []byte("not the placement's key")),
+	if a := send(t, srv.Plain, "POST", wire.MacPath, body); a.status != http.StatusUnauthorized || len(a.body) != 0 {
+		t.Errorf("no TLS: got %d %q", a.status, a.body)
 	}
-	for name, a := range cases {
-		if a.status != http.StatusUnauthorized || len(a.body) != 0 {
-			t.Errorf("%s: got %d %q", name, a.status, a.body)
-		}
+	if a := call(t, srv.URL, "POST", wire.MacPath, body, other); a.status != 0 {
+		t.Errorf("another key: the handshake did not end it: %d %q", a.status, a.body)
 	}
 }
 

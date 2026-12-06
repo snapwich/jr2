@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -71,10 +72,7 @@ func TestTheEnvIsCheckedAndJr2PlacementSelectsTheMode(t *testing.T) {
 	}
 	for k, v := range map[string]string{"JR2_ORCHESTRATOR_KEY": "short", "JR2_KEY_DIR": "rel", "JR2_GUEST_VALUE": "",
 		"JR2_PLACEMENT": "Bad_Name", "JR2_TEST_PORTS": "1,2,3"} {
-		m := map[string]string{}
-		for a, b := range good {
-			m[a] = b
-		}
+		m := maps.Clone(good)
 		m[k] = v
 		if _, err := EnvOf(get(m)); err == nil {
 			t.Fatalf("%s=%q was taken", k, v)

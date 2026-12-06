@@ -239,15 +239,18 @@ func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for e
 	if d.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError {
 		t.Fatal("its last end says why, with its last log lines")
 	}
-	// The sandbox container mounts the socket's folder too; no DOCKER_HOST, and the preflight's
-	// word.
+	// The sandbox container mounts the socket's folder too, and has no DOCKER_HOST. The preflight
+	// proves `docker` on the image's PATH (ADR-0037).
 	sb := s.Containers[0]
 	if m := mountsOf(sb)[volDockerSock]; m.MountPath != DockerSocketDir || m.ReadOnly {
 		t.Fatalf("the sandbox container finds Docker's socket at /var/run/docker.sock: %+v", m)
 	}
 	e := env(sb)
-	if _, ok := e["DOCKER_HOST"]; ok || e[EnvGuestDocker] != "1" {
+	if _, ok := e["DOCKER_HOST"]; ok {
 		t.Fatalf("sandbox env: %v", e)
+	}
+	if pf := s.InitContainers[1]; pf.Name != PreflightContainer || !strings.Contains(pf.Command[2], "command -v docker") {
+		t.Fatalf("the preflight of a Sandbox with Docker access does not prove docker: %+v", pf)
 	}
 	// No share: dockerd has no limit of its own, and pod-level resources hold the whole Size.
 	if len(d.Resources.Limits) != 0 || len(d.Resources.Requests) != 0 || s.Resources == nil ||
@@ -291,7 +294,7 @@ func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for e
 	if env(cp.Spec.Containers[0])[EnvGuestValue] != "value-cmd-fedcba9876543210" {
 		t.Fatal("the guest agent of a Command pod has the Command's value")
 	}
-	if len(cp.Spec.Containers) != 1 || env(cp.Spec.Containers[0])[EnvGuestDocker] != "" {
+	if len(cp.Spec.Containers) != 1 || len(cp.Spec.InitContainers) != 1 {
 		t.Fatalf("a Command pod with Docker access: %+v", cp.Spec.Containers)
 	}
 	noPrivilege(t, "a Command pod of a Workspace with Docker access", &cp.Spec)

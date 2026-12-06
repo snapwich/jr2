@@ -126,7 +126,7 @@ func (s *Server) serveLFSBatch(w http.ResponseWriter, r *http.Request, repo Repo
 		lfsFail(w, http.StatusBadRequest, "jr2: the cache offers the basic transfer alone")
 		return
 	}
-	if req.HashAlgo != "" && req.HashAlgo != "sha256" {
+	if req.HashAlgo != "" && req.HashAlgo != hashSHA256 {
 		lfsFail(w, http.StatusConflict, "jr2: the cache knows sha256 alone")
 		return
 	}
@@ -165,7 +165,7 @@ func (s *Server) serveLFSBatch(w http.ResponseWriter, r *http.Request, repo Repo
 	if len(due) > 0 {
 		maps.Copy(failed, s.getLFS(repo, r.Header.Get(HeaderBase), due))
 	}
-	ans := lfsBatchAnswer{Transfer: "basic", HashAlgo: "sha256"}
+	ans := lfsBatchAnswer{Transfer: "basic", HashAlgo: hashSHA256}
 	for _, o := range req.Objects {
 		a := lfsAnswerObject{OID: o.OID, Size: o.Size}
 		switch {
@@ -503,7 +503,7 @@ func (s *Server) lfsEndpoint(ctx context.Context, dir string, repo Repo, base st
 		return derivedLFSURL(repo), nil
 	}
 	for _, k := range []string{"lfs.url", "remote.origin.lfsurl"} {
-		value, err := s.git(ctx, dir, nil, "config", "--no-includes", "--blob", blob, "--get", k)
+		value, err := s.git(ctx, dir, nil, gitConfigCmd, "--no-includes", "--blob", blob, "--get", k)
 		if err != nil || value == "" {
 			continue
 		}

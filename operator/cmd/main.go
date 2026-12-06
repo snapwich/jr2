@@ -9,7 +9,9 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
+	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -57,6 +59,9 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
+// subcommands are the first arguments that run another program of this binary instead of the manager.
+var subcommands = []string{"repo-cache", "instance-cache", "repo-view", "node-read", "guest-read"}
+
 // nolint:gocyclo
 func main() {
 	// The same binary is the cache agent (ADR-0051): `/manager repo-cache …`
@@ -77,7 +82,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "node-read" {
 		os.Exit(nodefacts.Main(os.Args[2:]))
 	}
-	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp, Landlock and emptyDir (ADR-0085).
+	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp and emptyDir (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
 		os.Exit(nodefacts.GuestMain(os.Args[2:]))
 	}
@@ -117,6 +122,14 @@ func main() {
 	}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
+	// flag.Parse stops at the first argument that is not a flag. A subcommand that this binary does not
+	// know (a stale one, or a typo) must never start the manager with the caller's ServiceAccount: it is
+	// a usage error.
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "usage: manager [flags] | manager %s ...: unknown argument %q\n",
+			strings.Join(subcommands, "|"), flag.Arg(0))
+		os.Exit(2)
+	}
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 

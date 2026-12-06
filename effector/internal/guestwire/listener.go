@@ -84,7 +84,8 @@ func NewListener(conf *tls.Config, log func(string)) *Listener {
 func digest(value string) [32]byte { return sha256.Sum256([]byte(value)) }
 
 // ErrValueInUse is the error of Expect for a value that the listener expects already.
-var ErrValueInUse = errors.New("the value is one that the Effector expects already: the Sandbox's, or a command's in flight")
+var ErrValueInUse = errors.New("the value is one that the Effector expects already: the Sandbox's, " +
+	"or a command's in flight")
 
 // Expect makes value one that a hello may give: the Sandbox's value at the start, and a Command
 // pod's while its command runs (ADR-0068). A value that is expected already is refused with

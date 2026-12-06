@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -193,8 +192,7 @@ func TestTheEffectorOfACustodianPushesThroughTheSandboxsGuestAgent(t *testing.T)
 	}
 
 	// The Sandbox's guest agent, which pins the Effector's key, and a second one with another value.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	for _, value := range []string{"not-the-value", guestValue} {
 		go guest.RunEffector(ctx, guest.Config{Effector: "127.0.0.1:" + e.guest, EffectorKey: e.pub, Value: value},
 			spawner.Options{}, io.Discard)
@@ -234,8 +232,7 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	must(t, os.MkdirAll(secrets, 0o755))
 	must(t, os.WriteFile(filepath.Join(secrets, "token"), []byte(commandToken+"\n"), 0o400))
 	const commandValue = "command-value-0123456789"
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	addr := "127.0.0.1:" + e.guest
 	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, Value: guestValue},
 		spawner.Options{}, io.Discard)
@@ -269,5 +266,28 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	noValue := strings.Replace(body, `,"value":"`+commandValue+`"`, "", 1)
 	if status, raw, err := e.do(t, orch, "POST", "/effects/cmd-2", noValue); err != nil || status != 400 {
 		t.Fatalf("got %d %s %v", status, raw, err)
+	}
+}
+
+// ADR-0071, ADR-0068: a dispatch and the Hook door's mac check run in the Instance Effector alone.
+// The Effector of a Sandbox's Custodian refuses a dispatch start as a defect, and serves no mac
+// route.
+func TestTheEffectorOfASandboxsCustodianRunsNoDispatchAndNoMac(t *testing.T) {
+	p := gittest.NewPod(t, "work")
+	e := startCustodianEffector(t, p)
+	c := e.client(t, e.orchPriv)
+	body := `{"kind":"dispatch","url":[{"text":"https://door.example"}],"workflow":"review","input":{},` +
+		`"auth":{"bearer":{"secret":"token"}},"dispatchedBy":{"run":"r","slot":"review","effect":"d1","depth":1,` +
+		`"instance":"caller"},"wait":false,"timeoutMs":5000}`
+	status, raw, err := e.do(t, c, "POST", "/effects/d1", body)
+	must(t, err)
+	if status != 400 || !strings.Contains(raw, "runs in the Instance Effector") {
+		t.Fatalf("a dispatch: %d %s", status, raw)
+	}
+	status, raw, err = e.do(t, c, "POST", "/mac",
+		`{"secret":"token","alg":"sha256","bytes":"aGk=","signature":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	must(t, err)
+	if status != 404 {
+		t.Fatalf("a mac check: %d %s", status, raw)
 	}
 }

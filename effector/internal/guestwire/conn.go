@@ -16,6 +16,17 @@ import (
 	"unicode"
 )
 
+// The names of the spawner's frames that this side writes or reads more than once (package
+// spawner).
+const (
+	opError   = "error"
+	opSignal  = "signal"
+	keySignal = "signal"
+	keyData   = "data"
+	keyPath   = "path"
+	keyRoot   = "root"
+)
+
 // MaxFrame is the longest frame that the Effector reads from a guest agent. The largest frame of
 // the calls it makes is a part of a stream or of a spawn's output, at most 64 KiB of bytes (about
 // 88 KiB in base64): a longer frame ends the connection.
@@ -248,6 +259,8 @@ func (e *ErrTooLarge) Error() string {
 
 // Run runs one process to its end. The spawn is `tied`: it ends with the connection. When ctx ends,
 // or the output passes its bound, or Stdout fails, the process group gets SIGKILL and Run returns.
+//
+//nolint:gocyclo // one case for each frame of a spawn, and its stdin, its stop and its end
 func (c *Conn) Run(ctx context.Context, s Spawn) (Exit, error) {
 	tailMax := s.StderrTail
 	if tailMax <= 0 {
@@ -278,7 +291,7 @@ func (c *Conn) Run(ctx context.Context, s Spawn) (Exit, error) {
 		switch f.Op {
 		case "started":
 			markStarted(nil)
-		case "error":
+		case opError:
 			err := errorOf(f)
 			markStarted(err)
 			fail(err)
@@ -323,7 +336,7 @@ func (c *Conn) Run(ctx context.Context, s Spawn) (Exit, error) {
 		}
 	})
 	defer closeOp()
-	kill := func() { _ = c.send(map[string]any{"op": "signal", "id": id, "signal": "SIGKILL"}) }
+	kill := func() { _ = c.send(map[string]any{"op": opSignal, "id": id, keySignal: "SIGKILL"}) }
 	spawn := spawnFrame(id, s)
 	if err := c.send(spawn); err != nil {
 		return Exit{}, err
@@ -343,7 +356,8 @@ func (c *Conn) Run(ctx context.Context, s Spawn) (Exit, error) {
 		for in := s.Stdin; ; {
 			n := min(len(in), 48<<10)
 			if n > 0 {
-				if err := c.send(map[string]any{"op": "stdin", "id": id, "data": base64.StdEncoding.EncodeToString(in[:n])}); err != nil {
+				frame := map[string]any{"op": "stdin", "id": id, keyData: base64.StdEncoding.EncodeToString(in[:n])}
+				if err := c.send(frame); err != nil {
 					return Exit{}, err
 				}
 			}
@@ -459,13 +473,13 @@ func (c *Conn) OpenStream(ctx context.Context, root, rel string, max int64) (*St
 			}
 			s.finish(io.EOF)
 			markOpened(nil)
-		case "error":
+		case opError:
 			err := errorOf(f)
 			s.finish(err)
 			markOpened(err)
 		}
 	})
-	if err := c.send(map[string]any{"op": "stream-read", "id": s.id, "root": root, "path": rel, "max": max,
+	if err := c.send(map[string]any{"op": "stream-read", "id": s.id, keyRoot: root, keyPath: rel, "max": max,
 		"window": Window}); err != nil {
 		s.closeOp()
 		return nil, err
@@ -480,7 +494,7 @@ func (c *Conn) OpenStream(ctx context.Context, root, rel string, max int64) (*St
 		s.closeOp()
 		return nil, ErrClosed
 	case <-ctx.Done():
-		s.Close()
+		_ = s.Close()
 		return nil, context.Cause(ctx)
 	}
 	return s, nil
@@ -577,7 +591,7 @@ func (c *Conn) Env(ctx context.Context) (map[string]string, error) {
 	}
 	select {
 	case f := <-got:
-		if f.Op == "error" {
+		if f.Op == opError {
 			return nil, errorOf(f)
 		}
 		return f.Env, nil

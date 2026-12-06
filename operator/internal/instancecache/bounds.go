@@ -106,5 +106,5 @@ func freeBytes(path string) (int64, bool) {
 	if syscall.Statfs(path, &st) != nil {
 		return 0, false
 	}
-	return int64(st.Bavail) * int64(st.Bsize), true
+	return int64(st.Bavail) * st.Bsize, true
 }

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snapwich/jr2/effector/internal/sign"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
@@ -62,17 +61,15 @@ func TestADeleteStopsACredentialedCommandAndAnswersItsOutcome(t *testing.T) {
 	}
 }
 
-func TestAnUnsignedDeleteIsRefusedAndStopsNothing(t *testing.T) {
+func TestADeleteThatDoesNotProveTheKeyIsRefusedAndStopsNothing(t *testing.T) {
 	runner := &stoppableRunner{causes: make(chan error, 1)}
 	_, srv := newServer(t, runner)
 	call(t, srv.URL, "POST", "/effects/c1", fixture(t, "request.command-env.json"), key)
-	for name, a := range map[string]answer{
-		"unsigned":    send(t, srv.URL, "DELETE", "/effects/c1", "", "", "", ""),
-		"another key": call(t, srv.URL, "DELETE", "/effects/c1", "", []byte("not the placement's key")),
-	} {
-		if a.status != http.StatusUnauthorized || len(a.body) != 0 {
-			t.Errorf("%s: got %d %q", name, a.status, a.body)
-		}
+	if a := send(t, srv.Plain, "DELETE", "/effects/c1", ""); a.status != http.StatusUnauthorized || len(a.body) != 0 {
+		t.Errorf("no TLS: got %d %q", a.status, a.body)
+	}
+	if a := call(t, srv.URL, "DELETE", "/effects/c1", "", other); a.status != 0 {
+		t.Errorf("another key: the handshake did not end it: %d %q", a.status, a.body)
 	}
 	select {
 	case <-runner.causes:
@@ -166,26 +163,26 @@ func TestAStopKeptForAnUnknownIdLeavesAPushOrAnHttpStartAsItIs(t *testing.T) {
 	}
 }
 
-// The kept stop outlives every start signed before it: a request is refused once its time is a
-// signing window behind this replica's clock, so the stop is kept twice that, whatever Retain is.
-func TestAStopKeptForAnUnknownIdOutlivesTheSigningWindow(t *testing.T) {
+// The kept stop outlives every start of its id that can still be on the wire: it is kept
+// EarlyStopRetain, whatever Retain is.
+func TestAStopKeptForAnUnknownIdOutlivesEarlyStopRetain(t *testing.T) {
 	runner := &stoppableRunner{causes: make(chan error, 1)}
 	s, srv := newServer(t, runner)
 	s.opts.Retain = time.Second
 	call(t, srv.URL, "DELETE", "/effects/c1", "", key)
-	s.Sweep(time.Now().Add(2*sign.Window - time.Second))
+	s.Sweep(time.Now().Add(EarlyStopRetain - time.Second))
 	s.mu.Lock()
 	_, kept := s.effects["c1"]
 	s.mu.Unlock()
 	if !kept {
-		t.Fatal("the stop was dropped inside the signing window")
+		t.Fatal("the stop was dropped inside EarlyStopRetain")
 	}
-	s.Sweep(time.Now().Add(2*sign.Window + time.Second))
+	s.Sweep(time.Now().Add(EarlyStopRetain + time.Second))
 	s.mu.Lock()
 	_, kept = s.effects["c1"]
 	s.mu.Unlock()
 	if kept {
-		t.Fatal("the stop was kept past twice the signing window")
+		t.Fatal("the stop was kept past EarlyStopRetain")
 	}
 }
 

@@ -86,6 +86,9 @@ func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxK
 		SecurityContext:          sc,
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
+	// The probe of a Sandbox's `sandbox` container, the same program: it asks the guest agent
+	// whether it holds its connection to the Effector, and believes only pid 1 (ADR-0063).
+	probes(&command, in.C.Kit.Guest.Probe)
 
 	labels := in.Labels(RoleCommand)
 	labels[LabelCommand] = cmd.Name

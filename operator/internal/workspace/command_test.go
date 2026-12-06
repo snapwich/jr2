@@ -134,7 +134,7 @@ func TestTheCommandConvergedRefusals(t *testing.T) {
 			deploy(m)["secrets"] = []any{map[string]any{"name": "a", "secret": "s", "key": "a/b"}}
 		}, "is not a key"},
 		"an unknown field of a command": {func(m map[string]any) { deploy(m)["privileged"] = true }, `unknown field "privileged"`},
-		"an effector config not object": {func(m map[string]any) { coder(m)["effector"] = []any{} }, "effector is not a JSON object"},
+		"an effector config not object": {func(m map[string]any) { coder(m)["effector"] = []any{} }, "cannot unmarshal array"},
 		"a push Secret name with a dot dot": {func(m map[string]any) {
 			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": "A_B"}}
 		}, "is not a Secret name"},
@@ -182,6 +182,12 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	c := s.Containers[0]
 	if c.Name != "command" || c.Image != cf.Image || len(c.Command) != 1 || c.Command[0] != GuestBinary || len(c.Args) != 0 {
 		t.Fatalf("command container: %+v", c)
+	}
+	// ADR-0063: the probe of a Command pod asks its guest agent, as a Sandbox's does.
+	if c.StartupProbe == nil || c.ReadinessProbe == nil ||
+		strings.Join(c.StartupProbe.Exec.Command, " ") != strings.Join(in.C.Kit.Guest.Probe, " ") ||
+		strings.Join(c.ReadinessProbe.Exec.Command, " ") != strings.Join(in.C.Kit.Guest.Probe, " ") {
+		t.Fatalf("the command container's probes: %+v %+v", c.StartupProbe, c.ReadinessProbe)
 	}
 	if ic := s.InitContainers[0]; ic.Image != in.C.Kit.Guest.Image || env(ic)[EnvSandboxCA] != "PEM" {
 		t.Fatalf("the guest agent is copied in as in a Sandbox: %+v", ic)

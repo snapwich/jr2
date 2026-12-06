@@ -2,18 +2,22 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/snapwich/jr2/effector/internal/guestprobe"
 )
 
-func call(args []string, env map[string]string) (int, string) {
+func call(args []string, _ map[string]string) (int, string) {
 	var stderr bytes.Buffer
-	code := run(args, func(k string) string { return env[k] }, &stderr)
+	code := run(args, &stderr)
 	return code, stderr.String()
 }
 
@@ -24,11 +28,32 @@ func TestAWrongCallIsExitTwo(t *testing.T) {
 			t.Errorf("%v: exit %d, want 2", args, code)
 		}
 	}
-	if code, msg := call([]string{"guest"}, nil); code != 2 || !strings.Contains(msg, "neither") {
-		t.Errorf("guest with no env: exit %d %q", code, msg)
+	if code, _ := call([]string{"guest", "10.96.4.17:7443"}, nil); code != 2 {
+		t.Errorf("guest with an argument: exit %d, want 2", code)
 	}
-	if code, _ := call([]string{"guest"}, map[string]string{envHarness: "custodian:7443"}); code != 2 {
-		t.Errorf("guest with a name in place of an address: exit %d, want 2", code)
+}
+
+// ADR-0063: the guest probe believes only the guest agent, pid 1 of its container. A socket of
+// this test's process (which is not pid 1), with the right answer, fails the probe. (The probe
+// that passes is in package guestprobe, in a pid namespace of its own.)
+func TestGuestBelievesOnlyTheGuestAgent(t *testing.T) {
+	ln, err := guestprobe.Listen(guestprobe.Name)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		t.Skip("the guest agent's name is taken in this network namespace")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { guestprobe.Serve(ctx, ln, func() string { return guestprobe.Ready }); close(done) }()
+	if code, msg := call([]string{"guest"}, nil); code != 1 || !strings.Contains(msg, "not the guest agent's") {
+		t.Errorf("a socket that is not pid 1's: exit %d %q", code, msg)
+	}
+	cancel()
+	<-done
+	if code, msg := call([]string{"guest"}, nil); code != 1 || !strings.Contains(msg, "does not answer") {
+		t.Errorf("no guest agent: exit %d %q", code, msg)
 	}
 }
 
@@ -89,94 +114,6 @@ func TestTCPConnects(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	defer func() { _ = ln.Close() }()
 	if code, msg := call([]string{"tcp", ln.Addr().String()}, nil); code != 0 {
-		t.Fatalf("exit %d %s", code, msg)
-	}
-}
-
-// A table as the kernel writes it: 10.96.4.17:7443 is 1104600A:1D13 (each 32-bit word in little-endian
-// order), and state 01 is ESTABLISHED, 0A is LISTEN.
-const tcpHead = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-
-func writeTables(t *testing.T, tcp, tcp6 string) {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "tcp"), []byte(tcpHead+tcp), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if tcp6 != "" {
-		if err := os.WriteFile(filepath.Join(dir, "tcp6"), []byte(tcpHead+tcp6), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	old := procNet
-	procNet = dir
-	t.Cleanup(func() { procNet = old })
-}
-
-func TestGuestNeedsEachConnectionEstablished(t *testing.T) {
-	env := map[string]string{envHarness: "10.96.4.17:7443", envEffector: "10.96.4.17:7444"}
-	harness := "   0: 0501F40A:A1B2 1104600A:1D13 01 00000000:00000000 00:00000000 00000000  1000        0 101 1\n"
-	effector := "   1: 0501F40A:A1B3 1104600A:1D14 01 00000000:00000000 00:00000000 00000000  1000        0 102 1\n"
-	closing := "   2: 0501F40A:A1B4 1104600A:1D14 06 00000000:00000000 00:00000000 00000000  1000        0 103 1\n"
-
-	writeTables(t, harness+effector, "")
-	if code, msg := call([]string{"guest"}, env); code != 0 {
-		t.Fatalf("both connections: exit %d %s", code, msg)
-	}
-	writeTables(t, harness+closing, "")
-	if code, msg := call([]string{"guest"}, env); code != 1 || !strings.Contains(msg, envEffector) {
-		t.Fatalf("no Effector connection: exit %d %q", code, msg)
-	}
-	// A Command pod's guest agent has the Effector's connection alone (ADR-0068).
-	writeTables(t, effector, "")
-	if code, msg := call([]string{"guest"}, map[string]string{envEffector: "10.96.4.17:7444"}); code != 0 {
-		t.Fatalf("a Command pod: exit %d %s", code, msg)
-	}
-	// A line that does not parse is skipped, not a failure.
-	writeTables(t, "garbage\n   9: zz:zz yy:yy 01\n"+harness, "")
-	if code, msg := call([]string{"guest"}, map[string]string{envHarness: "10.96.4.17:7443"}); code != 0 {
-		t.Fatalf("garbage before the line: exit %d %s", code, msg)
-	}
-}
-
-func TestGuestReadsTheIPv6Table(t *testing.T) {
-	// fd00::11 port 7443, and 10.96.4.17 as an IPv4-mapped address (::ffff:10.96.4.17).
-	v6 := "   0: 00000000000000000000000001000000:A1B2 000000FD000000000000000011000000:1D13 01 0 0 0 0 0 1\n"
-	mapped := "   1: 0000000000000000FFFF00000501F40A:A1B2 0000000000000000FFFF00001104600A:1D14 01 0 0 0 0 0 1\n"
-	writeTables(t, "", v6+mapped)
-	env := map[string]string{envHarness: "[fd00::11]:7443", envEffector: "10.96.4.17:7444"}
-	if code, msg := call([]string{"guest"}, env); code != 0 {
-		t.Fatalf("exit %d %s", code, msg)
-	}
-}
-
-func TestParseAddr(t *testing.T) {
-	ip, port, ok := parseAddr("0100007F:1F90")
-	if !ok || !ip.Equal(net.IPv4(127, 0, 0, 1)) || port != 8080 {
-		t.Fatalf("got %v %d %v", ip, port, ok)
-	}
-	for _, bad := range []string{"", "0100007F", "0100007F:1F9", "0100007G:1F90", "01000:1F90", "0100007F:ZZZZ"} {
-		if _, _, ok := parseAddr(bad); ok {
-			t.Errorf("%q parsed", bad)
-		}
-	}
-}
-
-func TestGuestSeesALiveConnectionInTheKernelsTable(t *testing.T) {
-	if _, err := os.Stat("/proc/net/tcp"); err != nil {
-		t.Skip("no /proc/net/tcp here")
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	c, err := net.Dial("tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close() }()
-	if code, msg := call([]string{"guest"}, map[string]string{envHarness: ln.Addr().String()}); code != 0 {
 		t.Fatalf("exit %d %s", code, msg)
 	}
 }

@@ -958,7 +958,8 @@ func (c *CommandSpec) validate() error {
 		return errors.New("command.argv is empty")
 	}
 	if len(c.Env) == 0 {
-		return errors.New("command.env names no secret: a command with none runs in its Workspace's Sandbox, at the Harness's call, and never in an Effector (ADR-0067)")
+		return errors.New("command.env names no secret: a command with none runs in its Workspace's Sandbox, " +
+			"at the Harness's call, and never in an Effector (ADR-0067)")
 	}
 	for name, ref := range c.Env {
 		if !envName.MatchString(name) || name == "PATH" || name == "HOME" || name == "TMPDIR" {

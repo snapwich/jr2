@@ -46,6 +46,9 @@ import (
 	"time"
 )
 
+// pemPrivateKey is the PEM type of a PKCS#8 private key.
+const pemPrivateKey = "PRIVATE KEY"
+
 // The ports of the `effector` container of a Custodian: the names that every part of jr2 shares
 // (ADR-0058, ADR-0084).
 const (
@@ -216,7 +219,7 @@ func Kept(dir string, make bool) (ed25519.PrivateKey, error) {
 		_ = tmp.Close()
 		return nil, err
 	}
-	if err := pem.Encode(tmp, &pem.Block{Type: "PRIVATE KEY", Bytes: der}); err != nil {
+	if err := pem.Encode(tmp, &pem.Block{Type: pemPrivateKey, Bytes: der}); err != nil {
 		_ = tmp.Close()
 		return nil, err
 	}
@@ -235,7 +238,7 @@ func Kept(dir string, make bool) (ed25519.PrivateKey, error) {
 
 func parsePrivate(path string, raw []byte) (ed25519.PrivateKey, error) {
 	block, _ := pem.Decode(raw)
-	if block == nil || block.Type != "PRIVATE KEY" {
+	if block == nil || block.Type != pemPrivateKey {
 		return nil, fmt.Errorf("%s is not a PKCS#8 PEM private key (ADR-0058)", path)
 	}
 	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
@@ -357,7 +360,7 @@ func PrivateForms(priv ed25519.PrivateKey) []string {
 	if err != nil {
 		return nil
 	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: pemPrivateKey, Bytes: der}))
 	return []string{
 		strings.TrimSpace(pemText),
 		base64.StdEncoding.EncodeToString(der),

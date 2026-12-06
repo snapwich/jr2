@@ -142,7 +142,8 @@ func couldNotStart(ctx context.Context, why string) wire.Output {
 	case errors.Is(context.Cause(ctx), wire.ErrStopped):
 		return wire.Output{Outcome: wire.OutcomeUnknown, Reason: wire.StoppedBeforeStart}
 	case ctx.Err() != nil:
-		return wire.Output{Outcome: wire.OutcomeUnknown, Reason: "the Effector stopped before the command started; it did not run"}
+		return wire.Output{Outcome: wire.OutcomeUnknown,
+			Reason: "the Effector stopped before the command started; it did not run"}
 	}
 	return wire.Output{Outcome: wire.OutcomeExited, Command: &wire.CommandResult{Code: new(127),
 		Tail: why + "; it did not run\n"}}
@@ -272,8 +273,9 @@ var DirtyTimeout = 30 * time.Second
 // with more is said dirty, and no status runs.
 const maxFilterKeys = 64
 
-// git runs one git in a pod, and gives its stdout, or the words of why it failed.
-func git(ctx context.Context, conn *guestwire.Conn, who string, g guestwire.Git) (string, string) {
+// git runs one git in the Command pod, and gives its stdout, or the words of why it failed.
+func git(ctx context.Context, conn *guestwire.Conn, g guestwire.Git) (string, string) {
+	const who = "the Command pod"
 	var out bytes.Buffer
 	g.Stdout, g.MaxStdout = &out, maxGitAnswer
 	exit, err := conn.RunGit(ctx, g)
@@ -309,7 +311,7 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 		}
 	}
 	clone := path.Join(podRoot, "checkout")
-	if _, why := git(run, pod, "the Command pod", guestwire.Git{Dir: podRoot,
+	if _, why := git(run, pod, guestwire.Git{Dir: podRoot,
 		Args: []string{"init", "-q", "--template=", clone}}); why != "" {
 		return why
 	}
@@ -320,7 +322,7 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 
 	in := path.Join(podRoot, "in")
 	bundle := path.Join(in, "commit.bundle")
-	heads, why := git(run, pod, "the Command pod", guestwire.Git{Dir: in, Args: []string{"bundle", "list-heads", bundle}})
+	heads, why := git(run, pod, guestwire.Git{Dir: in, Args: []string{"bundle", "list-heads", bundle}})
 	if why != "" {
 		return why
 	}
@@ -328,36 +330,37 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 		return "the Sandbox's bundle does not name exactly one ref at commit " + spec.Pin
 	}
 	quarantine := path.Join(in, "git")
-	if _, why := git(run, pod, "the Command pod", guestwire.Git{Dir: in,
+	if _, why := git(run, pod, guestwire.Git{Dir: in,
 		Args: []string{"init", "-q", "--bare", "--template=", quarantine}}); why != "" {
 		return why
 	}
 	if err := pod.Mkdir(run, podRoot, "in/git/objects/info"); err != nil {
 		return failure(run, "the Command pod's git folder could not be made", err)
 	}
-	if err := writeSmall(run, pod, podRoot, "in/git/objects/info/alternates", path.Join(clone, ".git", "objects")+"\n"); err != nil {
+	alternates := path.Join(clone, ".git", "objects") + "\n"
+	if err := writeSmall(run, pod, podRoot, "in/git/objects/info/alternates", alternates); err != nil {
 		return failure(run, "the Command pod's git folder could not be made", err)
 	}
-	if _, why := git(run, pod, "the Command pod", guestwire.Git{GitDir: quarantine,
+	if _, why := git(run, pod, guestwire.Git{GitDir: quarantine,
 		Args: []string{"bundle", "unbundle", bundle}}); why != "" {
 		return why
 	}
-	if _, why := git(run, pod, "the Command pod", guestwire.Git{GitDir: quarantine,
+	if _, why := git(run, pod, guestwire.Git{GitDir: quarantine,
 		Args: []string{"update-ref", commandRef, spec.Pin}}); why != "" {
 		return "the Sandbox's bundle does not hold commit " + spec.Pin + " (" + why + ")"
 	}
 	cloneGit := path.Join(clone, ".git")
-	if _, why := git(run, pod, "the Command pod", guestwire.Git{GitDir: cloneGit, Dir: clone,
+	if _, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
 		Args: []string{"-c", "fetch.fsckObjects=true", "-c", "protocol.file.allow=always", "fetch", "-q",
 			"--no-tags", "--no-write-fetch-head", "file://" + quarantine, "+" + commandRef + ":refs/jr2/command"}}); why != "" {
 		return "the commit's objects were refused: " + why
 	}
-	got, why := git(run, pod, "the Command pod", guestwire.Git{GitDir: cloneGit, Dir: clone,
+	got, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
 		Args: []string{"rev-parse", "--verify", "-q", "refs/jr2/command^{commit}"}})
 	if why != "" || strings.TrimSpace(got) != spec.Pin {
 		return "the Command pod's clone does not hold commit " + spec.Pin
 	}
-	if _, why := git(run, pod, "the Command pod", guestwire.Git{GitDir: cloneGit, Dir: clone,
+	if _, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
 		Args: []string{"--work-tree=" + clone, "checkout", "-q", "--detach", spec.Pin}}); why != "" {
 		return "commit " + spec.Pin + " could not be checked out: " + why
 	}
@@ -380,7 +383,8 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 // while a part waits for the pod, no other call on that connection moves, at most until the
 // command's timeout. The bytes count against the bound of a Handoff. The Effector does not parse
 // the pack: the pod's git checks it. It gives "" or the words of why it could not.
-func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec, podRoot string) string {
+func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+	podRoot string) string {
 	maxBundle := r.MaxBundle
 	if maxBundle <= 0 {
 		maxBundle = DefaultMaxBundle
