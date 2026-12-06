@@ -22,12 +22,17 @@ export const INSTANCE_HARNESS_PORT = 8080;
  * the Custodian pod that carries a dial to it. */
 export const INSTANCE_HARNESS_PODS_SERVICE = `${INSTANCE_HARNESS_SERVICE}-pods`;
 
-/** The Instance Effector (ADR-0068): its Deployment, headless Service, NetworkPolicy and Secret all
- * carry this name. `jr2 up` converges them when a registered Machine places an Effect there, or a
- * Hook needs it (a `mac` verifier, or a kind that declares `posts`). The
- * port is the Effector's own (`JR2_EFFECTOR_PORT` default) — none of the Harness pod's ports. */
+/** The Secret of the Instance Effector's secrets (ADR-0068). `jr2 up` writes it when a registered
+ * Machine places an Effect at the Instance, or a Hook needs the Effector (a `mac` verifier, or a
+ * kind that declares `posts`). The port is the old Effector's own port, which `jr2 up` still uses. */
 export const INSTANCE_EFFECTOR = "jr2-instance-effector";
 export const EFFECTOR_PORT = 8082;
+
+/** The Service of the Instance Custodian (ADR-0058, ADR-0068): one pod of one replica, with the
+ * containers `harness`, `proxy` and `effector`. The name is the Service name of a Custodian
+ * (`jr2-custodian-<placement>`) for the placement `instance`, which no Workspace object can have.
+ * The Orchestrator dials the Instance Effector at this Service on 8444 (`EFFECTOR_TLS_PORT`). */
+export const INSTANCE_CUSTODIAN = "jr2-custodian-instance";
 
 /** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031). The
  * Instance Harness's PersistentVolumeClaim is mounted here (deploy.ts); a Sandbox keeps them in its

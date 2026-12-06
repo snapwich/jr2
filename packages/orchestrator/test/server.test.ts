@@ -114,6 +114,17 @@ test("JR2_SIGNING_KEY from env keeps the key out of the pod filesystem", async (
   }
 });
 
+test("a JR2_INSTANCE_EFFECTOR_KEY that is not a raw Ed25519 public key stops the start, naming the variable (ADR-0058)", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jr2-server-key-"));
+  try {
+    for (const bad of ["", "not-a-key", Buffer.alloc(16, 1).toString("base64")]) {
+      await assert.rejects(boot(dir, { JR2_INSTANCE_EFFECTOR_KEY: bad }), /JR2_INSTANCE_EFFECTOR_KEY/);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 /** An Assembly tree whose one workflow is a `workspace()` — a registered Machine that composes
  * a Sandbox (ADR-0051). The body is trivial and no run needs to reach a cluster: what the process
  * decides off this Machine is the claim. Imported by absolute path: a temp folder resolves no bare

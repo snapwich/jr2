@@ -5,9 +5,11 @@
 // - `gitlab` (`token`): the server gets the digest of the token alone, in the file that
 //   `JR2_HOOK_DIGESTS` names, as `jr2 up` mounts it.
 // - `discord` (`ed25519`): a key pair made in the test; the config holds the public key.
-// - `github` (`mac`): this tier has no Instance Effector, so the scenario serves a fake one that
-//   speaks the signed wire (`JR2_INSTANCE_EFFECTOR`) and holds the secret. It checks the request's
-//   signature, records the bytes that the Orchestrator built, and answers "match" or "no match".
+// - `github` (`mac`): this tier has no Instance Effector, so the scenario serves a fake one at
+//   `JR2_INSTANCE_EFFECTOR`, on the mutual TLS of ADR-0058, and holds the secret. It proves its own
+//   key, which the Orchestrator gets in `JR2_INSTANCE_EFFECTOR_KEY` as `jr2 up` gives it, and accepts
+//   only a client that proves `placementKey(signingKey, "instance")`. It records the bytes that the
+//   Orchestrator built, and answers "match" or "no match".
 // - `slack` (`mac`, through the same fake Effector): a command and a click, whose answer a person
 //   reads. The fake Effector is also the stubbed follow-up transport: it takes the `http` call that
 //   posts a click's reply (`POST /effects/<id>`), records it, and answers that it settled with 200.
@@ -15,18 +17,18 @@
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createHash, createHmac, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createServer as createTlsServer, type Server, type TLSSocket } from "node:tls";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  effectorKey,
-  HEADER_NONCE,
-  HEADER_SIGNATURE,
-  HEADER_TIME,
   MAC_PATH,
-  requestMac,
-  responseMac,
+  makeKeyCert,
+  peerProved,
+  pinnedServerOptions,
+  placementKey,
+  type KeyCert,
 } from "@jr2/orchestrator/internal";
 import { E2EWorld } from "./world.ts";
 
@@ -54,62 +56,49 @@ function fixtureOf(world: E2EWorld): HookFixture {
 
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
-/** A fake Instance Effector that answers `POST /mac` on the signed wire (ADR-0068). It reads the
- * instance's signing key when asked, because the server mints it at its first boot. */
-async function fakeEffector(world: E2EWorld, f: HookFixture): Promise<Server> {
-  const server = createServer((req, res) => {
+/** A fake Instance Effector that answers `POST /mac` and the follow-up's `POST /effects/<id>` on the
+ * mutual TLS of ADR-0058 (ADR-0068): it proves `own`, and a client that does not prove the
+ * Instance's placement key gets no answer. */
+async function fakeEffector(f: HookFixture, own: KeyCert, signing: Buffer): Promise<Server> {
+  const orchestrator = placementKey(signing, "instance").publicKey;
+  const send = (res: ServerResponse, status: number, answer: unknown): void => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(answer));
+  };
+  const http = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
     req.on("end", () => {
-      void (async () => {
-        const body = Buffer.concat(chunks).toString("utf8");
-        const signing = Buffer.from(await readFile(join(world.dir, ".jr2", "secret"), "utf8"), "base64");
-        const key = effectorKey(signing, "instance");
-        const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
-        const header = (n: string): string => String(req.headers[n] ?? "");
-        const want = requestMac(key, "POST", address, MAC_PATH, header(HEADER_TIME), header(HEADER_NONCE), body);
-        const send = (status: number, answer: unknown): void => {
-          const text = JSON.stringify(answer);
-          res.writeHead(status, {
-            "content-type": "application/json",
-            [HEADER_SIGNATURE]: responseMac(key, status, "POST", MAC_PATH, header(HEADER_NONCE), text),
-          });
-          res.end(text);
-        };
-        const path = req.url ?? "";
-        if (path.startsWith("/effects/")) {
-          // The follow-up: one `http` call with no secret (ADR-0068).
-          const wantEffect = requestMac(key, "POST", address, path, header(HEADER_TIME), header(HEADER_NONCE), body);
-          const sendAt = (status: number, answer: unknown): void => {
-            const text = JSON.stringify(answer);
-            res.writeHead(status, {
-              "content-type": "application/json",
-              [HEADER_SIGNATURE]: responseMac(key, status, "POST", path, header(HEADER_NONCE), text),
-            });
-            res.end(text);
-          };
-          if (header(HEADER_SIGNATURE) !== wantEffect) return sendAt(400, { error: "not signed" });
-          const start = JSON.parse(body) as { url: Array<{ text: string }>; body: { json: unknown } };
-          f.posts.push({ url: start.url.map((p) => p.text).join(""), json: start.body.json });
-          return sendAt(200, {
-            effect: decodeURIComponent(path.slice("/effects/".length)),
-            replica: { name: "fake", address },
-            state: "settled",
-            output: { outcome: "response", status: 200, headers: {}, contentType: "text/plain", size: 0 },
-          });
-        }
-        if (path !== MAC_PATH || header(HEADER_SIGNATURE) !== want) return send(400, { error: "not signed" });
-        const mac = JSON.parse(body) as { secret: string; alg: string; bytes: string; signature: string };
-        const bytes = Buffer.from(mac.bytes, "base64");
-        f.macBytes.push(bytes.toString("utf8"));
-        const value = mac.secret === "GH_HOOK" ? f.githubSecret : mac.secret === "SLACK_SIGNING" ? f.slackSecret : "";
-        const computed = createHmac(mac.alg, value).update(bytes).digest("base64");
-        send(200, { match: value !== "" && computed === mac.signature });
-      })();
+      const body = Buffer.concat(chunks).toString("utf8");
+      const path = req.url ?? "";
+      if (req.method === "POST" && path.startsWith("/effects/")) {
+        // The follow-up: one `http` call with no secret (ADR-0068).
+        const start = JSON.parse(body) as { url: Array<{ text: string }>; body: { json: unknown } };
+        f.posts.push({ url: start.url.map((p) => p.text).join(""), json: start.body.json });
+        return send(res, 200, {
+          effect: decodeURIComponent(path.slice("/effects/".length)),
+          replica: { name: "fake", address: `127.0.0.1:${(tls.address() as AddressInfo).port}` },
+          state: "settled",
+          output: { outcome: "response", status: 200, headers: {}, contentType: "text/plain", size: 0 },
+        });
+      }
+      if (req.method !== "POST" || path !== MAC_PATH) return send(res, 404, { error: "no such route" });
+      const mac = JSON.parse(body) as { secret: string; alg: string; bytes: string; signature: string };
+      const bytes = Buffer.from(mac.bytes, "base64");
+      f.macBytes.push(bytes.toString("utf8"));
+      const value = mac.secret === "GH_HOOK" ? f.githubSecret : mac.secret === "SLACK_SIGNING" ? f.slackSecret : "";
+      const computed = createHmac(mac.alg, value).update(bytes).digest("base64");
+      send(res, 200, { match: value !== "" && computed === mac.signature });
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return server;
+  const tls = createTlsServer(pinnedServerOptions(own, orchestrator));
+  tls.on("tlsClientError", (_err, socket) => socket.destroy());
+  tls.on("secureConnection", (socket: TLSSocket) => {
+    if (!peerProved(socket, orchestrator)) return void socket.destroy();
+    http.emit("connection", socket);
+  });
+  await new Promise<void>((resolve) => tls.listen(0, "127.0.0.1", resolve));
+  return tls;
 }
 
 Given("the instance declares a Hook for each verifier", async function (this: E2EWorld): Promise<void> {
@@ -157,9 +146,15 @@ Given("the instance declares a Hook for each verifier", async function (this: E2
   const digests = join(this.dir, ".jr2-hook-digests.json");
   await writeFile(digests, JSON.stringify({ GL_HOOK: sha256(f.gitlabToken) }));
   this.serverEnv.JR2_HOOK_DIGESTS = digests;
-  const effector = await fakeEffector(this, f);
+  // The Instance's signing key is given, as `jr2 up` gives it, so the fake Effector knows the
+  // placement key that the Orchestrator proves before the server starts.
+  const signing = randomBytes(32);
+  this.serverEnv.JR2_SIGNING_KEY = signing.toString("base64");
+  const own = makeKeyCert();
+  const effector = await fakeEffector(f, own, signing);
   this.closers.push(() => new Promise<void>((resolve) => effector.close(() => resolve())));
   this.serverEnv.JR2_INSTANCE_EFFECTOR = `127.0.0.1:${(effector.address() as AddressInfo).port}`;
+  this.serverEnv.JR2_INSTANCE_EFFECTOR_KEY = own.publicKey;
 });
 
 When(

@@ -22,12 +22,14 @@
 //   JR2_HOOK_DIGESTS    the file of the `token` Hooks' secrets' digests (ADR-0078). Default,
 //                      deployed: the `jr2-hook-digests` mount; host-booted: none. Read again when
 //                      it changes.
-//   JR2_INSTANCE_EFFECTOR  the Instance Effector's headless Service, `host:port` (ADR-0068): each
-//                      replica is dialed at that port with mutual TLS. Default, deployed: its
-//                      Service on 8444; host-booted: none.
+//   JR2_INSTANCE_EFFECTOR  the Instance Effector's address, `host:port` (ADR-0068): the `effector`
+//                      container of the Instance Custodian, dialed with mutual TLS. Default,
+//                      deployed: the Custodian's Service `jr2-custodian-instance` on 8444;
+//                      host-booted: none.
 //   JR2_INSTANCE_EFFECTOR_KEY  the Instance Effector's public key (ADR-0058), the base64 of its raw
 //                      Ed25519 key, which `jr2 up` gives it. The Orchestrator proves the Instance's
-//                      placement key. Absent: an Effect or a Hook check placed there faults.
+//                      placement key. Absent: an Effect or a Hook check placed there faults. A
+//                      value that is not such a key stops the start.
 //   JR2_STATE_VOLUME    the size of the state volume claim that `jr2 up` applied (ADR-0065): the
 //                      space guard measures against it. Absent: `runs.volume`, or `5Gi`.
 //   JR2_INSTANCE_HARNESS_KEY  the Instance Harness's public key (ADR-0058), when `jr2 up` runs it in
@@ -61,12 +63,13 @@ import { readImageRefs } from "./images.ts";
 import { loadedDigests, readMountDigests } from "./mount-digest.ts";
 import { loadWorkflows, startInstance, type RunningInstance } from "./instance.ts";
 import { EFFECTOR_TLS_PORT } from "./effector-wire.ts";
+import { parseRawKey } from "./key-cert.ts";
 import {
   IMAGES_KEY,
   IMAGES_MOUNT,
   INSTANCE_HARNESS_PORT,
   INSTANCE_HARNESS_PODS_SERVICE,
-  INSTANCE_EFFECTOR,
+  INSTANCE_CUSTODIAN,
   CALLER_DIGESTS_KEY,
   CALLER_DIGESTS_MOUNT,
   CALLER_DIGESTS_SECRET,
@@ -131,8 +134,15 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   const hookDigests = hookDigestsPath !== undefined ? watchCallerDigests(hookDigestsPath) : undefined;
   const instanceEffector =
     env.JR2_INSTANCE_EFFECTOR ??
-    (namespace !== undefined ? `${INSTANCE_EFFECTOR}.${namespace}.svc:${EFFECTOR_TLS_PORT}` : undefined);
+    (namespace !== undefined ? `${INSTANCE_CUSTODIAN}.${namespace}.svc:${EFFECTOR_TLS_PORT}` : undefined);
+  // A key that is set and malformed is a defect of the converge: the start stops and names it, so no
+  // Effect waits on a wire that can never prove the Effector (ADR-0058).
   const instanceEffectorKey = env.JR2_INSTANCE_EFFECTOR_KEY;
+  if (instanceEffectorKey !== undefined && parseRawKey(instanceEffectorKey) === undefined) {
+    throw new Error(
+      "JR2_INSTANCE_EFFECTOR_KEY is not the base64 of a raw Ed25519 public key (ADR-0058): the Orchestrator does not start",
+    );
+  }
 
   // The current Assembly (ADR-0069), and its config and Workflows read from its ROOT, never from
   // the folder directly. A published Assembly that does not load (a Kit bump that broke an import,
@@ -288,8 +298,8 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // What a foreign dispatch names this Orchestrator by at the callee's door (ADR-0071): its
     // namespace, which is stable and not secret — never a run's Instance ID.
     ...(namespace ? { orchestratorName: namespace } : {}),
-    // Where an http Effect runs (ADR-0068): the Instance Effector's headless Service. `jr2 up`
-    // converges it whenever a registered Machine carries an http Effect.
+    // Where an Effect placed at the Instance runs (ADR-0068): the `effector` container of the
+    // Instance Custodian, at the Custodian's Service.
     ...(instanceEffector !== undefined ? { instanceEffector } : {}),
     ...(instanceEffectorKey !== undefined ? { instanceEffectorKey } : {}),
     // The Effector of a Sandbox's Custodian (ADR-0068): at the Custodian's address, port 8444, on

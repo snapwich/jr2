@@ -678,14 +678,14 @@ test("the sync's client: POST /sync with the Workspace's bearer; a Harness that 
   assert.match("reason" in answer ? answer.reason : "", /could not be reached/);
 });
 
-test("where each Effector is: the Instance Effector's replicas and the Effector of a Sandbox's Custodian at the status's address on 8444, each on the mutual TLS, or missing", () => {
+test("where each Effector is: the Instance Effector at the Instance Custodian's Service and the Effector of a Sandbox's Custodian at the status's address on 8444, each on the mutual TLS, or missing", () => {
   const key = Buffer.from("k");
   const status: Record<string, { address?: string; key?: string }> = {
     "ws-run-coding-1a2b": { address: "10.96.0.5", key: placementKey(Buffer.alloc(32, 1), "x").publicKey },
     "ws-no-key": { address: "10.96.0.6" },
   };
   const opts = {
-    instanceEffector: "jr2-instance-effector.ns.svc:8444",
+    instanceEffector: "jr2-custodian-instance.ns.svc:8444",
     sandboxCustodians: {
       custodianAddress: (name: string) => status[name]?.address,
       effectorKey: (name: string) => status[name]?.key,
@@ -700,7 +700,7 @@ test("where each Effector is: the Instance Effector's replicas and the Effector 
     { ...opts, instanceEffectorKey: placementKey(Buffer.alloc(32, 2), "e").publicKey },
     key,
   )!;
-  assert.equal(instance.service, "jr2-instance-effector.ns.svc:8444");
+  assert.equal(instance.service, "jr2-custodian-instance.ns.svc:8444");
   assert.equal(instance.missing, undefined);
   assert.equal(instance.transport?.proven, true, "the mutual TLS proves both sides");
   const sandbox = effectorTarget({ sandbox: "ws-run-coding-1a2b" }, opts, key)!;

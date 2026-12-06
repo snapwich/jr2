@@ -15,12 +15,11 @@
 // does not prove the pinned key is not the Effector: nothing it sends is an outcome (ADR-0068).
 
 import { createHash, createHmac } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
 import { z } from "zod";
 import type { LaterOutcome } from "./effect.ts";
-import type { KeyCert } from "./key-cert.ts";
+import { parseRawKey, type KeyCert } from "./key-cert.ts";
 import { isKeyRefusal, pinnedFetch } from "./pinned-tls.ts";
 
 // --- The request (POST /effects/<id>) ------------------------------------------------------------
@@ -675,8 +674,7 @@ export function createMacClient(opts: { transport: EffectorTransport }): HookMac
 //
 // The signatures of the old signed wire (ADR-0068 before the mutual TLS). No client here signs: each
 // transport proves both keys. They stay only for the golden fixtures that the Go side still holds
-// (`signature.*.json`) and for the fake Effector of the `@hooks` e2e steps, which still speaks the
-// old wire; both go when those do.
+// (`signature.*.json`, `effector/internal/sign`); they go when those do.
 
 export const HEADER_TIME = "x-jr2-time";
 export const HEADER_NONCE = "x-jr2-nonce";
@@ -922,7 +920,7 @@ function shuffle<T>(items: T[]): T[] {
 // --- The mutual TLS to an Effector (ADR-0058, ADR-0068) --------------------------------------------
 
 /** The port of an Effector where the Orchestrator dials it, with mutual TLS: the Effector of a
- * Custodian and each replica of the Instance Effector. */
+ * Custodian, and the Instance Effector in the Instance Custodian. */
 export const EFFECTOR_TLS_PORT = 8444;
 
 /** The most bytes of one answer of an Effector that are read. An outcome is bounded by the
@@ -1009,16 +1007,15 @@ async function boundedText(res: Response, max: number): Promise<string> {
 
 export type InstanceEffectorOptions = {
   /** The Instance's placement key pair (`placementKey(signingKey, "instance")`): the client
-   * certificate. `jr2 up` gives its public key to the Instance Effector as its JR2_ORCHESTRATOR_KEY. */
+   * certificate. `jr2 up` gives its public key to the Instance Custodian's `effector` container as
+   * its JR2_ORCHESTRATOR_KEY. */
   own: KeyCert;
   /** The Instance Effector's public key (raw 32 bytes, base64), which `jr2 up` gives the
-   * Orchestrator (JR2_INSTANCE_EFFECTOR_KEY). Every replica holds this one key. */
+   * Orchestrator (JR2_INSTANCE_EFFECTOR_KEY). A value that is not such a key is refused here. */
   effectorKey: string;
-  /** The Instance Effector's headless Service, `host:port`: its replicas are the addresses that the
-   * name resolves to, each on that port. */
-  service: string;
-  /** Resolves the Service's name to every replica's IPv4 address. Injectable for tests. */
-  lookup?: (host: string) => Promise<string[]>;
+  /** The Instance Custodian's Service, `host:port` (default `jr2-custodian-instance.<ns>.svc:8444`):
+   * the one address of the Instance Effector. */
+  address: string;
   /** Makes the TCP connection. Injectable for socket-free tests. */
   connect?: (host: string, port: number) => Duplex;
   /** The `fetch` of each request. Injectable for tests. Default: `pinnedFetch` with the two keys. */
@@ -1026,34 +1023,36 @@ export type InstanceEffectorOptions = {
 };
 
 /**
- * The transport to the Instance Effector (ADR-0068, ADR-0058): each replica of its headless Service
- * on `EFFECTOR_TLS_PORT`, over the mutual TLS of the Instance's placement. Its replicas are the
- * addresses that the Service's name resolves to now: every pod, a stopping one included, because
- * the Service publishes addresses that are not ready (a stopping replica still answers for the
- * Effects that it finishes). A request goes only to an address of that list: the `replica` of an
- * answer is the Effector's word, and an address that is not a replica now is not dialed — that
- * request certainly never left (`syscall: "connect"`), as for a replica that went.
+ * The transport to the Instance Effector (ADR-0068, ADR-0058): the `effector` container of the
+ * Instance Custodian, which is one pod of one replica, at the Custodian's Service on
+ * `EFFECTOR_TLS_PORT`, over the mutual TLS of the Instance's placement. So it has one address. A
+ * request goes only to that address: the `replica` of an answer is the Effector's word, and an
+ * address that a peer named is not dialed — that request certainly never left
+ * (`syscall: "connect"`). During a rollout of the Custodian a start waits for the new Effector,
+ * within the Effect's timeout (ADR-0068).
  */
 export function instanceEffectorTransport(opts: InstanceEffectorOptions): EffectorTransport {
-  const cut = opts.service.lastIndexOf(":");
-  const host = cut > 0 ? opts.service.slice(0, cut) : opts.service;
-  const port = cut > 0 ? opts.service.slice(cut + 1) : String(EFFECTOR_TLS_PORT);
-  if (!/^[0-9]{1,5}$/.test(port)) throw new Error(`the Instance Effector's Service ${opts.service} names no port`);
-  const resolve =
-    opts.lookup ?? (async (name: string) => (await lookup(name, { all: true, family: 4 })).map((a) => a.address));
+  const cut = opts.address.lastIndexOf(":");
+  const host = cut > 0 ? opts.address.slice(0, cut) : "";
+  const port = cut > 0 ? opts.address.slice(cut + 1) : "";
+  if (host === "" || !/^[0-9]{1,5}$/.test(port)) {
+    throw new Error(`the Instance Effector's address ${JSON.stringify(opts.address)} is not host:port`);
+  }
+  if (parseRawKey(opts.effectorKey) === undefined) {
+    throw new Error(
+      "the Instance Effector's key (JR2_INSTANCE_EFFECTOR_KEY) is not the base64 of a raw Ed25519 public key (ADR-0058)",
+    );
+  }
+  const address = `${host}:${port}`;
   const fetchImpl =
     opts.fetch ??
     pinnedFetch({ own: opts.own, peerKey: opts.effectorKey, ...(opts.connect ? { connect: opts.connect } : {}) });
-  // `lookup` (getaddrinfo), not `resolve4`: it reads the pod's resolv.conf search list, so the
-  // namespace-relative name resolves as every other in-cluster address the Orchestrator dials.
-  const replicas = async (): Promise<string[]> =>
-    (await resolve(host)).filter((a) => isIP(a) === 4).map((a) => `${a}:${port}`);
   return {
     proven: true,
-    replicas,
-    send: async (address, method, path, headers, body, signal) => {
-      if (!(await replicas()).includes(address)) {
-        throw Object.assign(new Error(`${address} is not a replica of the Instance Effector's Service now`), {
+    replicas: async () => [address],
+    send: async (to, method, path, headers, body, signal) => {
+      if (to !== address) {
+        throw Object.assign(new Error(`${to} is not the Instance Effector's address ${address}`), {
           syscall: "connect",
         });
       }
