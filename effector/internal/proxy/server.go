@@ -60,8 +60,8 @@ type Server struct {
 	ca    *CA
 	roots *x509.CertPool
 
-	transport *http.Transport
-	proxy     *httputil.ReverseProxy
+	pools *pools
+	proxy *httputil.ReverseProxy
 
 	conns   chan struct{}
 	ready   atomic.Bool
@@ -119,7 +119,7 @@ func New(r *Rules, o Options) (*Server, error) {
 		}
 		s.ca = ca
 	}
-	s.transport = s.newTransport()
+	s.pools = s.newPools()
 	s.proxy = s.newReverseProxy()
 	return s, nil
 }
@@ -346,7 +346,7 @@ func (s *Server) Close() {
 	for _, srv := range servers {
 		_ = srv.Close()
 	}
-	s.transport.CloseIdleConnections()
+	s.pools.CloseIdleConnections()
 }
 
 // accept takes the connections of one port of the Sandbox, within the connection limit.

@@ -57,6 +57,7 @@ type seen struct {
 	Query  string
 	Header http.Header
 	Proto  string
+	Remote string // the address of the connection that carried it: which pooled connection `proxy` used
 }
 
 type upstream struct {
@@ -90,7 +91,7 @@ func (u *upstream) last(t *testing.T) seen {
 
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
-	u.reqs = append(u.reqs, seen{Method: r.Method, Host: r.Host, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Proto: r.Proto})
+	u.reqs = append(u.reqs, seen{Method: r.Method, Host: r.Host, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Proto: r.Proto, Remote: r.RemoteAddr})
 	u.mu.Unlock()
 	switch r.URL.Path {
 	case "/sse":

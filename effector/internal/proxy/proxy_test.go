@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -656,6 +657,105 @@ func TestGuardInEachDialPath(t *testing.T) {
 		if code != 403 || !strings.Contains(body, "dial guard") {
 			t.Fatalf("HTTP %s: %d %q", name, code, body)
 		}
+	}
+}
+
+// The dial guard judges a connection when it is dialed. A pooled connection keeps that verdict, so
+// a call of one trust must never reuse a connection that a call of another trust dialed: the
+// Harness's calls, the Sandbox's calls to an exact name, and the Sandbox's calls through a `*.`
+// entry or `["*"]` each have their own pool (ADR-0059: a `*.` entry and `["*"]` never reach a
+// private address).
+func TestPooledConnectionsKeepTheirTrust(t *testing.T) {
+	r := newRig(t, func(cfg map[string]any, o *Options) {
+		cfg["targets"] = append(cfg["targets"].([]map[string]any), map[string]any{"id": "pool", "url": "http://pool.wild.test/"})
+	})
+	h := "http://" + r.srv.Addr("harness")
+	harness := func(path string) seen {
+		t.Helper()
+		res, err := http.Get(h + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Fatalf("harness %s: %d", path, res.StatusCode)
+		}
+		return r.up.last(t)
+	}
+	sandbox := func(url string) seen {
+		t.Helper()
+		if code, body, _ := r.do(r.client(false), "GET", url, nil); code != 200 {
+			t.Fatalf("sandbox %s: %d %q", url, code, body)
+		}
+		return r.up.last(t)
+	}
+	// The Harness first, then the Sandbox through `*.wild.test`, to the same name and port.
+	a := harness("/pool/a")
+	b := sandbox("http://pool.wild.test/b")
+	if a.Remote == b.Remote {
+		t.Fatalf("a Sandbox call through *.wild.test reused the Harness's connection %s", a.Remote)
+	}
+	// The Sandbox's exact name first, then the Harness's target on the same name and port.
+	c := sandbox("http://plain.test/c")
+	d := harness("/local/d")
+	if c.Remote == d.Remote {
+		t.Fatalf("a Harness call reused the Sandbox's connection %s", c.Remote)
+	}
+}
+
+// The same claim on a real private address, when the host has one: the Harness reaches it, and a
+// Sandbox call through a `*.` entry after it is still refused by the dial guard (ADR-0059).
+func TestAWildcardNeverReachesAPrivateAddressThatTheHarnessReached(t *testing.T) {
+	var priv netip.Addr
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if pn, ok := a.(*net.IPNet); ok {
+			if ip, ok := netip.AddrFromSlice(pn.IP); ok && ip.Unmap().Is4() && ip.IsPrivate() {
+				priv = ip.Unmap()
+				break
+			}
+		}
+	}
+	if !priv.IsValid() {
+		t.Skip("the host has no private IPv4 address")
+	}
+	l, err := net.Listen("tcp", netip.AddrPortFrom(priv, 0).String())
+	if err != nil {
+		t.Skip(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "private")
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	r := newRig(t, func(cfg map[string]any, o *Options) {
+		cfg["targets"] = append(cfg["targets"].([]map[string]any), map[string]any{"id": "lan", "url": "http://priv.wild.test/"})
+		prevL, prevP := o.Lookup, o.UpstreamPort
+		o.Lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
+			if h == "priv.wild.test" {
+				return []netip.Addr{priv}, nil
+			}
+			return prevL(ctx, h)
+		}
+		o.UpstreamPort = func(h string, p int) int {
+			if h == "priv.wild.test" {
+				return port(l)
+			}
+			return prevP(h, p)
+		}
+	})
+	res, err := http.Get("http://" + r.srv.Addr("harness") + "/lan/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 200 || string(b) != "private" {
+		t.Fatalf("the Harness's exact target: %d %q", res.StatusCode, b)
+	}
+	if code, body, _ := r.do(r.client(false), "GET", "http://priv.wild.test/b", nil); code != 403 || !strings.Contains(body, "dial guard") {
+		t.Fatalf("a Sandbox call through *.wild.test after the Harness's call: %d %q", code, body)
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -36,6 +35,8 @@ type call struct {
 	path   string // the normal path, with the target's base before it
 	query  string
 	exact  bool
+	// harness says that the Harness's listener made the call. With exact, it chooses the pool.
+	harness bool
 
 	mu      sync.Mutex
 	sent    bool
@@ -286,7 +287,8 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c := &call{label: t.id, scheme: t.scheme, host: t.host, port: t.port, path: t.base + p, query: r.URL.RawQuery, exact: true}
+	c := &call{label: t.id, scheme: t.scheme, host: t.host, port: t.port, path: t.base + p, query: r.URL.RawQuery,
+		exact: true, harness: true}
 	if !s.check(w, r, gate{label: t.id, port: "harness", bound: t.secrets, open: len(t.secrets) == 0, path: p}, c) {
 		return
 	}
@@ -380,7 +382,7 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 			pr.Out.Host = u.Host
 			pr.Out.Header.Del("Proxy-Connection")
 		},
-		Transport:     s.transport,
+		Transport:     s.pools,
 		FlushInterval: -1,
 		ErrorLog:      log.New(io.Discard, "", 0),
 		ModifyResponse: func(res *http.Response) error {
@@ -477,21 +479,50 @@ func plainReason(err error) string {
 	return "the answer was not valid HTTP"
 }
 
-func (s *Server) newTransport() *http.Transport {
+// pools are the upstream connections of `proxy`, one pool for each trust. The dial guard judges a
+// connection when it is dialed, and a pooled connection keeps that verdict, so a call never reuses
+// a connection that a call of another trust dialed (ADR-0059: a `*.` entry and `["*"]` never reach
+// a private address, also on a connection that the Harness's exact target opened). The Harness has
+// a pool of its own also so that the Sandbox cannot fill the connections to the Harness's model.
+type pools struct {
+	harness, exact, wild *http.Transport
+}
+
+func (s *Server) newPools() *pools {
+	return &pools{harness: s.newTransport(true), exact: s.newTransport(true), wild: s.newTransport(false)}
+}
+
+func (p *pools) RoundTrip(r *http.Request) (*http.Response, error) {
+	c, _ := r.Context().Value(callKey{}).(*call)
+	switch {
+	case c == nil:
+		return nil, errors.New("a call with no context")
+	case c.harness:
+		return p.harness.RoundTrip(r)
+	case c.exact:
+		return p.exact.RoundTrip(r)
+	}
+	return p.wild.RoundTrip(r)
+}
+
+func (p *pools) CloseIdleConnections() {
+	p.harness.CloseIdleConnections()
+	p.exact.CloseIdleConnections()
+	p.wild.CloseIdleConnections()
+}
+
+// newTransport is one pool. Its dial guard verdict is the pool's own exact, never the call's, so a
+// call in a wrong pool cannot change what the guard permits.
+func (s *Server) newTransport(exact bool) *http.Transport {
 	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			c, _ := ctx.Value(callKey{}).(*call)
 			host, ps, err := net.SplitHostPort(addr)
-			if err != nil || c == nil {
-				return nil, fmt.Errorf("bad dial address")
+			if err != nil {
+				return nil, errors.New("bad dial address")
 			}
 			port, _ := strconv.Atoi(ps)
-			conn, err := s.dial(ctx, host, port, c.exact)
-			if err != nil {
-				return nil, err
-			}
-			return conn, nil
+			return s.dial(ctx, host, port, exact)
 		},
 		TLSClientConfig:        &tls.Config{RootCAs: s.roots, MinVersion: tls.VersionTLS12},
 		ForceAttemptHTTP2:      true,
