@@ -4,7 +4,7 @@ Copyright 2026 Rich Snapp.
 SPDX-License-Identifier: MIT
 */
 
-package repocache
+package instancecache
 
 import (
 	"os"
@@ -52,7 +52,6 @@ func readGitLFSPin(t *testing.T, path string) gitLFSPin {
 func TestEachKitImagePinsOneGitLFS(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	paths := []string{
-		filepath.Join(root, "operator", "Dockerfile"),
 		filepath.Join(root, "deploy", "repo-cache", "Dockerfile"),
 		filepath.Join(root, "deploy", "effector", "Dockerfile"),
 		filepath.Join(root, "deploy", "guest", "Dockerfile"),

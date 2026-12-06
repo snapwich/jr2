@@ -63,8 +63,8 @@ type WorkspaceReconciler struct {
 	converged convergedCache
 }
 
-// +kubebuilder:rbac:groups=jr2.dev,resources=workspaces,verbs=get;list;watch;update;patch;delete
-// +kubebuilder:rbac:groups=jr2.dev,resources=workspaces/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=jr2.dev,resources=workspaces,verbs=get;list;watch;update;delete
+// +kubebuilder:rbac:groups=jr2.dev,resources=workspaces/status,verbs=get;patch
 // +kubebuilder:rbac:groups=jr2.dev,resources=workspaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agents.x-k8s.io,resources=sandboxes,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete

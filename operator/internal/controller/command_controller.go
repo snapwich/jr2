@@ -47,11 +47,11 @@ type CommandReconciler struct {
 	converged convergedCache
 }
 
-// +kubebuilder:rbac:groups=jr2.dev,resources=commands,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=jr2.dev,resources=commands/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=jr2.dev,resources=commands,verbs=get;list;watch;update
+// +kubebuilder:rbac:groups=jr2.dev,resources=commands/status,verbs=get;patch
 // +kubebuilder:rbac:groups=jr2.dev,resources=commands/finalizers,verbs=update
 // +kubebuilder:rbac:groups=jr2.dev,resources=workspaces,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
 // +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
