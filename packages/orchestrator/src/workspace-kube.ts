@@ -577,6 +577,18 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         if (there.spec.run !== req.runId || there.spec.path !== req.path) {
           throw new Error(`the Workspace object "${req.name}" is of another run or path, and is not this Workspace's`);
         }
+        // The object states this Workspace's facts and no other's (ADR-0001): its Assembly, its id in
+        // the Assembly (which picks the image, the Size, the Secrets, the Egress and Docker access
+        // from the converged ConfigMap) and its per-run urls are each the ones this place writes. Any
+        // writer with create on the kind can make an object of this name first; its public key is
+        // no secret, so the key alone proves nothing.
+        const differs = specDiffers(there.spec, body.spec, repos);
+        if (differs !== undefined) {
+          throw new Error(
+            `the Workspace object "${req.name}" names another ${differs} than this Workspace's, and is not this ` +
+              "Workspace's: the operator would make its pair from another Workspace's facts (ADR-0001)",
+          );
+        }
         if (there.spec.publicKey !== own.publicKey) {
           throw new Error(
             `the Workspace object "${req.name}" names another public key than this Orchestrator's for the placement: ` +
@@ -749,6 +761,23 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       }
     },
   };
+}
+
+/** Which field of an object's spec is not the one that `place` writes, or undefined. The per-run
+ * urls are compared by slot. */
+function specDiffers(
+  there: WorkspaceView["spec"],
+  want: Record<string, unknown>,
+  repos: ReadonlyArray<{ slot: string; url: string }>,
+): string | undefined {
+  if (there.assembly !== want["assembly"]) return "Assembly";
+  if (there.workspace !== want["workspace"]) return "Workspace id";
+  const theirs = there.repos;
+  if (theirs === undefined || theirs.length !== repos.length) return "set of per-run repos";
+  for (const r of repos) {
+    if (theirs.find((t) => t.slot === r.slot)?.url !== r.url) return "set of per-run repos";
+  }
+  return undefined;
 }
 
 /** The answer of an attach, by its shape, or undefined. */

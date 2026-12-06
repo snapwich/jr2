@@ -67,7 +67,18 @@ export type WorkspaceView = {
   deleting: boolean;
   /** The Lease's hold mark (ADR-0021). */
   hold?: string;
-  spec: { run?: string; path?: string; assembly?: string; workspace?: string; publicKey?: string; value?: string };
+  spec: {
+    run?: string;
+    path?: string;
+    assembly?: string;
+    workspace?: string;
+    publicKey?: string;
+    value?: string;
+    /** The per-run urls, by Repo Slot: `[]` when the object names none, absent when the field is not
+     * a list of the shape that the Orchestrator writes (more than 32, a slot two times, or a field
+     * of the wrong type or length). */
+    repos?: ReadonlyArray<{ slot: string; url: string }>;
+  };
   phase?: WorkspacePhase;
   message?: string;
   custodian: {
@@ -189,6 +200,24 @@ const keyOf = (v: unknown): string | undefined =>
 const addressOf = (v: unknown): string | undefined =>
   typeof v === "string" && v.length <= 45 && isIP(v) !== 0 ? v : undefined;
 
+/** The `spec.repos` of an object, when it has the shape that `workspaceObject` writes; `[]` for no
+ * field; else undefined. Bounded before it is walked. */
+function reposOf(v: unknown): Array<{ slot: string; url: string }> | undefined {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > MAX_REPOS) return undefined;
+  const out: Array<{ slot: string; url: string }> = [];
+  for (const r of v) {
+    if (!isRecord(r)) return undefined;
+    const { slot, url } = r;
+    if (typeof slot !== "string" || slot.length > 63 || typeof url !== "string" || url.length > MAX_URL) {
+      return undefined;
+    }
+    if (out.some((o) => o.slot === slot)) return undefined;
+    out.push({ slot, url });
+  }
+  return out;
+}
+
 /** A Workspace object read by its shape, or undefined when it has no name. Never throws. */
 export function workspaceView(obj: unknown): WorkspaceView | undefined {
   if (!isRecord(obj)) return undefined;
@@ -215,6 +244,8 @@ export function workspaceView(obj: unknown): WorkspaceView | undefined {
     const s = specText(k, max);
     if (s !== undefined) spec[k] = s;
   }
+  const repos = reposOf(specRaw["repos"]);
+  if (repos !== undefined) spec.repos = repos;
   const status = isRecord(obj["status"]) ? obj["status"] : {};
   const phase = typeof status["phase"] === "string" && PHASES.has(status["phase"]) ? status["phase"] : undefined;
   const message = statusText(status["message"]);
@@ -296,6 +327,9 @@ const SLOT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const URL_TEXT = /^[^\u0000- \u007f\\]+$/;
 const PUBLIC_KEY = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
 const VALUE = /^[A-Za-z0-9._~+/=-]{16,200}$/;
+/** The most per-run urls of one object, and the longest url (the CRD's bounds). */
+const MAX_REPOS = 32;
+const MAX_URL = 2048;
 
 /** Is this a name that a Workspace object can have: a DNS label of at most 63, not `instance`, and
  * not of the prefix `jr2-` (the CRD's rules). */
@@ -333,10 +367,10 @@ export function workspaceObject(input: WorkspaceSpecInput): KubeObject & { spec:
   if (input.workspace.length > 253 || !NO_CONTROL.test(input.workspace)) refuse("the Workspace id is not valid");
   if (!RUN.test(input.run)) refuse(`the run id ${JSON.stringify(input.run)} is not a label value`);
   if (input.path.length > 1024 || !NO_CONTROL.test(input.path)) refuse("the Workspace path is not valid");
-  if (input.repos.length > 32) refuse("it binds more than 32 Repo Slots from the run's input");
+  if (input.repos.length > MAX_REPOS) refuse(`it binds more than ${MAX_REPOS} Repo Slots from the run's input`);
   for (const r of input.repos) {
     if (!SLOT.test(r.slot)) refuse(`the Repo Slot name ${JSON.stringify(r.slot)} is not valid`);
-    if (r.url.length > 2048 || !URL_TEXT.test(r.url)) refuse(`the url of Repo Slot "${r.slot}" is not valid`);
+    if (r.url.length > MAX_URL || !URL_TEXT.test(r.url)) refuse(`the url of Repo Slot "${r.slot}" is not valid`);
   }
   if (new Set(input.repos.map((r) => r.slot)).size !== input.repos.length) refuse("a Repo Slot is named two times");
   if (Number.isNaN(Date.parse(input.shutdownTime))) refuse("the shutdown time is not a time");

@@ -264,6 +264,55 @@ test("a place again of the same run and path keeps the object and renews its Lea
   }
 });
 
+test("a place that meets an object of this name adopts it only when its whole spec is the one it would write: another Assembly, Workspace id or per-run url is refused (ADR-0001)", async () => {
+  const want = workspaceObject({
+    name: NAME,
+    namespace: "jr2-test",
+    assembly: ASSEMBLY,
+    workspace: workspaceHeldPod({ workflow: "ticket", route: ["coder"] }),
+    run: "run-1",
+    path: "coder",
+    repos: [{ slot: "app", url: "https://github.com/acme/app.git" }],
+    shutdownTime: new Date().toISOString(),
+    publicKey: placementKey(KEY, NAME).publicKey,
+    value: "a-random-value-of-sixteen-or-more",
+  });
+  const cases: Array<[string, (spec: any) => void, RegExp]> = [
+    ["another Assembly", (s) => (s.assembly = "ffffffffffff"), /names another Assembly/],
+    ["another Workspace id", (s) => (s.workspace = "another-workspace-id"), /names another Workspace id/],
+    ["another url", (s) => (s.repos = [{ slot: "app", url: "https://evil.example/x.git" }]), /per-run repos/],
+    ["one more url", (s) => s.repos.push({ slot: "docs", url: "https://evil.example/y.git" }), /per-run repos/],
+    ["no url", (s) => delete s.repos, /per-run repos/],
+    ["repos of the wrong shape", (s) => (s.repos = "https://evil.example/x.git"), /per-run repos/],
+  ];
+  for (const [what, change, refusal] of cases) {
+    const { api, port } = cluster();
+    try {
+      const obj = structuredClone(want) as any;
+      change(obj.spec);
+      api.seed("workspaces", obj);
+      api.setStatus("workspaces", NAME, readyStatus());
+      await assert.rejects(port.place(req(), { onWait: () => {} }), refusal, what);
+      assert.equal(
+        api.writes.filter((c) => c.method === "PATCH").length,
+        0,
+        `${what}: no renewal of an object that is not this Workspace's`,
+      );
+    } finally {
+      port.stop();
+    }
+  }
+  // The same spec is this Workspace's: it is adopted.
+  const { api, port } = cluster();
+  try {
+    api.seed("workspaces", structuredClone(want) as any);
+    api.setStatus("workspaces", NAME, readyStatus());
+    await port.place(req(), { onWait: () => {} });
+  } finally {
+    port.stop();
+  }
+});
+
 test("provision: Ready with both UIDs, the address and the Harness's key is the endpoint on 8443; an IPv6 address is in brackets", async () => {
   const { api, port } = cluster();
   try {
