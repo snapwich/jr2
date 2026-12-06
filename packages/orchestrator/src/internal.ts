@@ -91,7 +91,6 @@ export {
   type SandboxEffectorManifest,
 } from "./sandbox-effector.ts";
 export * from "./repos.ts";
-export * from "./repo-fetch.ts";
 // Type-only: what a workflow event delivery looks like (the registration TABLE stays internal
 // even here — ADR-0011).
 export type {

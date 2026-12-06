@@ -35,8 +35,9 @@
 //   JR2_NAMESPACE       the pod's own namespace (Deployment fieldRef) — presence = "deployed":
 //                      Sandboxes are driven in it, and the Custodians' route home is Service DNS.
 //
-// No git token reaches this process (ADR-0068): `jr2 up` writes each entry's clone Secret, and
-// the Repo port names it from `git-clone.json` in the `jr2-held` mount.
+// No git token reaches this process (ADR-0068), and it writes and reads no Repo resource: the
+// Instance's cache learns of a Repo from the first fetch that a Custodian's `proxy` sends it
+// (ADR-0051, ADR-0053), and the Orchestrator has no way to it.
 //
 // The first stdout line is one JSON object `{ url, workflows, assembly, kitVersion }` — the
 // discovery seam a fixture (or a human tailing pod logs) parses instead of racing the socket.
@@ -49,24 +50,14 @@
 // the first publish that lands restores them and announces one more line,
 // `{ assembly, lost?, drifted?, failed? }`, when any run was not resumed. The hourly sweep
 // announces what it collects as one more line, `{ collected }`; a publish names it in its answer.
-// Deployed, the boot then creates one `Repo` resource per identity the Machines of its held
-// Assemblies bind (ADR-0051, ADR-0069)
-// and announces each as `{ repo, url, bound: true }` — or `{ repo, error }` — one line apiece,
-// after serving: a Repo the cluster refuses is a degraded Repo (ADR-0048), never a boot that did
-// not happen. An Assembly that binds none still runs the same pass and binds nothing, which
-// unlabels every Repo a previous deploy bound — an Instance that drops its last `workspace()`
-// leaves `jr2 gc` able to collect what it stopped using. Each publish runs the pass again. With no
-// current Assembly there is no pass: nothing says what is bound, and the next publish decides.
 
 import { join } from "node:path";
 import { resolveAssembly, type ResolvedAssembly } from "./assembly.ts";
 import { KIT_VERSION, loadConfig, type JR2Config } from "./config.ts";
 import { readImageRefs } from "./images.ts";
 import { loadedDigests, readMountDigests } from "./mount-digest.ts";
-import { GIT_CLONE_MANIFEST_KEY, readGitCloneManifest } from "./git-clone.ts";
 import { loadWorkflows, startInstance, type RunningInstance } from "./instance.ts";
 import {
-  HELD_MOUNT,
   IMAGES_KEY,
   IMAGES_MOUNT,
   INSTANCE_HARNESS_PORT,
@@ -80,11 +71,8 @@ import {
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
 } from "./names.ts";
-import type { AnyStateMachine } from "xstate";
-import { partsOf, type CarriedRepo } from "./parts.ts";
+import { partsOf } from "./parts.ts";
 import { kubeClient, type KubeClient } from "./kube-client.ts";
-import { kubeRepoFetches, type LfsAsk, type RepoFetches } from "./repo-fetch.ts";
-import { kubeRepos, type RepoResources } from "./repos.ts";
 import { kubeWorkspaces, type KubeWorkspacesPort } from "./workspace-kube.ts";
 import { kubeCommands, type CommandPods } from "./command-kube.ts";
 import {
@@ -98,7 +86,6 @@ import {
 import { INSTANCE_HARNESS_SLOT } from "./fence-slots.ts";
 import { slotVlan } from "./custodian-rules.ts";
 import { fenceRangesOf, type FenceRanges } from "./egress.ts";
-import { watchSandboxes, type SandboxWatch } from "./sandbox-watch.ts";
 import { custodianDialToken, loadSigningKey, mintInstanceToken, watchCallerDigests } from "./tokens.ts";
 import { HARNESS_LISTENER_PORT } from "./harness-listener.ts";
 
@@ -186,13 +173,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   // The Instance Harness's public key (ADR-0058), when `jr2 up` runs it in an Instance Custodian:
   // then its wire is the mutual TLS too. Absent: the old path, the bearer.
   const instanceHarnessKey = env.JR2_INSTANCE_HARNESS_KEY;
-  let repos: RepoResources | undefined;
-  let fetches: RepoFetches | undefined;
-  let watch: LazyWatch | undefined;
   if (namespace !== undefined) {
     /** The config that applies now, or a pointed refusal while no current Assembly binds one.
-     * Only a provision (`settings`) and a Repo pass (`credentials`, through `bind`/`ensure`) read
-     * it; `repos.list()`, which `GET /repos` reads, does not. No run reaches it in the window: the
+     * Only a provision (`credentials`) reads it. No run reaches it in the window: the
      * restore is deferred and nothing is registered to start. The guard exists so that a future
      * caller cannot provision with an empty fence and no placement, a config nobody wrote. */
     const applied = (): JR2Config | undefined => {
@@ -206,23 +189,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // The Instance's Custodian (ADR-0084), when `jr2 up` installed one: the VLAN range it claimed for
     // the Instance, the two ranges, and the trust texts in `jr2-fence`, read per provision.
     fence = fenceWiring(env, namespace, signingKey, client);
-    // The Repo resources (ADR-0051): created by this process, cloned by the operator's cache agent
-    // on every node that needs them. The port resolves `git.credentials` into each resource's
-    // `secretRef` and only names the Secret: `jr2 up` wrote each token's clone Secret and listed
-    // them in `git-clone.json`, read here per call so a converge reaches the next attach (ADR-0068).
-    // This port is also what unlabels the Repos an earlier deploy bound, so it hangs off DEPLOYED.
-    repos = kubeRepos({
-      namespace,
-      credentials,
-      cloneSecrets: async () => new Set((await readGitCloneManifest(join(HELD_MOUNT, GIT_CLONE_MANIFEST_KEY))).secrets),
-      client,
-    });
-    // The Sandbox watch of the old design, for the old fetch ask alone (ADR-0053 as it was): it
-    // starts on the first ask. The Sandbox port watches the Workspace objects (below).
-    watch = lazyWatch(() => watchSandboxes(client, { namespace }));
-    // The ask a pod makes when something inside it fetches (ADR-0053): it marks the Sandbox's pod
-    // template and waits on the same watch the provision waits on.
-    fetches = kubeRepoFetches({ namespace, client, watch });
     // The Sandbox port (ADR-0001): one Workspace object for each Sandbox, and its status alone is
     // read. The operator composes the pair from the object and the converged ConfigMap of the
     // Assembly, so this process names no image, no Secret and no Size. Its watch is its own, on the
@@ -256,27 +222,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     }
   }
 
-  // The Repo passes run one after another on one chain, so the newest pass always finishes last:
-  // a slow boot pass can never reconcile after a publish has bound other Repos.
-  // A pass binds the Repos of every HELD Assembly's Machines, not the current one's alone
-  // (ADR-0051, ADR-0069): a run under a held Assembly mounts the Repos its own Machine binds, so
-  // they stay bound, and the boot restates their spec, while a live run holds that Assembly.
-  // Read when the pass runs, so it sees the holds of that moment.
-  let held: (() => Promise<AnyStateMachine[]>) | undefined;
-  let passes: Promise<void> = Promise.resolve();
-  const repoPass = (port: RepoResources): void => {
-    passes = passes.then(async () => {
-      let repos = carried.repos;
-      try {
-        if (held) repos = partsOf(await held()).repos;
-      } catch (err) {
-        opts.announce(JSON.stringify({ repos: [], error: (err as Error).message }));
-        return;
-      }
-      await ensureBound(port, repos, opts.announce);
-    });
-  };
-
   const inst = await startInstance({
     dir: opts.dir,
     assembly: resolved,
@@ -304,16 +249,14 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
           }),
         }
       : {}),
-    // A publish landed (ADR-0069): its config is the one that applies from now on, and its
-    // Machines may bind other Repos, so the Repo pass runs again. Synchronous: the walk is over
-    // the Machines the door already imported.
+    // A publish landed (ADR-0069): its config is the one that applies from now on. Synchronous: the
+    // walk is over the Machines the door already imported.
     onPublish: ({ current: published, config: next, workflows }) => {
       config = next;
       bound = true;
       currentHash = published.hash;
       carried = partsOf(workflows.map((w) => w.machine));
       if (carried.composesSandbox) sandbox?.start();
-      if (repos) repoPass(repos);
     },
     // The Assemblies the hourly sweep let go (ADR-0069): a run that finished released its hold.
     onCollect: (collected) => opts.announce(JSON.stringify({ collected })),
@@ -330,17 +273,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
         }),
       );
     },
-    // Read per request, never snapshotted: the Repos as the cluster reports them right now. An
-    // instance without a data plane reports none — `GET /repos` answers `{ dataPlane: false,
-    // repos: [] }` (http.ts), and what its dropped Machines left behind is `jr2 gc`'s to name.
-    ...(dataPlane && repos ? { repos: () => repos.list() } : {}),
-    // The pod's route out (ADR-0053), same shape: read per request, off the port.
-    ...(fetches
-      ? {
-          fetchRepo: (name: string, identity: string, lfs?: LfsAsk) =>
-            lfs ? fetches.fetchLfs(name, identity, lfs) : fetches.fetch(name, identity),
-        }
-      : {}),
     // Where a Menu-only Turn runs (ADR-0031, ADR-0084): the Instance Harness's address, slot 0 of
     // the Instance's VLAN range, which the process's route dials through the Custodian pod on its
     // node. `jr2 up` converges the StatefulSet whenever any definition declares `workspace: "none"`,
@@ -378,7 +310,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
         }
       : {}),
   });
-  held = inst.heldMachines;
   for (const watched of [digests, hookDigests]) {
     if (!watched) continue;
     const close = inst.close;
@@ -388,10 +319,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     };
   }
   // The watches end with the instance: their streams are the one thing here that never settles alone.
-  if (watch || sandbox) {
+  if (sandbox) {
     const close = inst.close;
     inst.close = async () => {
-      watch?.stop();
       sandbox?.stop();
       commandPods?.stop();
       await close();
@@ -421,14 +351,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       ...(chartCounts.files || chartCounts.runtime ? { charts: chartCounts } : {}),
     }),
   );
-  // After serving, never awaited: the bound Repos' resources (ADR-0051). Serving does not wait on
-  // the cluster — a run whose Repo the boot could not record still finds its provision ensuring
-  // it again — and a refusal is one announced line per Repo, in ADR-0048's shape. A deployed
-  // instance that binds nothing still runs this: the walk names no Repo, so the reconcile is the
-  // whole of it, and every resource an earlier deploy bound becomes evictable. A boot with no
-  // current Assembly does not: an empty walk there means "unknown", not "binds nothing", and
-  // unlabeling every Repo would let `jr2 gc` evict them until the publish.
-  if (repos && inst.assembly) repoPass(repos);
   return inst;
 }
 
@@ -466,54 +388,3 @@ export function fenceWiring(
 /** What a port that reads the config says while no current Assembly binds one (ADR-0069). */
 export const NO_CONFIG =
   "no current Assembly: no config applies, so this Orchestrator provisions nothing — `jr2 up` publishes one";
-
-/** The one Sandbox watch, started on first use or by {@link LazyWatch.start}. */
-type LazyWatch = SandboxWatch & { start(): void };
-
-/**
- * A watch that starts on its first use (ADR-0063, ADR-0069). The data plane is wired on every
- * deployed boot, but a cluster with no agent-sandbox serves no Sandbox kind: a watch started there
- * would only log its retries. Every method but `stop` starts it.
- */
-function lazyWatch(begin: () => SandboxWatch): LazyWatch {
-  let inner: SandboxWatch | undefined;
-  const live = () => (inner ??= begin());
-  return {
-    start: () => void live(),
-    synced: () => live().synced(),
-    get: (name) => live().get(name),
-    subscribe: (name, listener) => live().subscribe(name, listener),
-    view: (cr) => live().view(cr),
-    repo: (key) => live().repo(key),
-    stop: () => inner?.stop(),
-  };
-}
-
-/**
- * The boot's half of ADR-0051's "the Orchestrator creates Repo resources": one per identity the
- * Machines of the held Assemblies bind (ADR-0069), so statically known repositories are KNOWN before a run asks (the
- * cache agent probes each; a node clones on first demand) — then
- * the bound label reconciled, so a slot unbound since the last deploy is a Repo `jr2 gc` may
- * evict. The boot is the ONE writer of a bound resource's spec: a redeploy that moved a url or a
- * credential restates it here, and no provision does. Sequential, and each failure its own
- * line: a wrong url on one Machine must not hide the others.
- */
-async function ensureBound(
-  repos: RepoResources,
-  bound: CarriedRepo[],
-  announce: (line: string) => void,
-): Promise<void> {
-  for (const repo of bound) {
-    try {
-      await repos.bind({ url: repo.url, identity: repo.identity, key: repo.key });
-      announce(JSON.stringify({ repo: repo.key, url: repo.url, bound: true }));
-    } catch (err) {
-      announce(JSON.stringify({ repo: repo.key, url: repo.url, error: (err as Error).message }));
-    }
-  }
-  try {
-    await repos.reconcileBound(bound.map((r) => r.key));
-  } catch (err) {
-    announce(JSON.stringify({ repos: bound.map((r) => r.key), error: (err as Error).message }));
-  }
-}

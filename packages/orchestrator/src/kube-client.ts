@@ -21,7 +21,7 @@
 //   - A watch asks for bookmarks and `timeoutSeconds=240`: built-in `fetch` aborts a body silent
 //     for 300s (`UND_ERR_BODY_TIMEOUT`) and that cannot be changed without undici's dispatcher, so
 //     the server closing first — and bookmarks about every 60s — keep a healthy watch clear of it.
-//     The watch LOOP that reads this stream lives in sandbox-watch.ts.
+//     The watch LOOP that reads this stream lives in kube-watch.ts.
 
 import { readFile } from "node:fs/promises";
 
@@ -136,7 +136,7 @@ export interface KubeClient {
    * names. Answers the object as it stands afterwards (its `uid` included). */
   apply<T extends KubeObject>(kind: KubeKind, namespace: string, body: T): Promise<T & KubeObject>;
   /** One watch request's events, from `resourceVersion`, until the server closes it. Throws on a
-   * refused request or a broken stream — the caller decides what each means (sandbox-watch.ts). */
+   * refused request or a broken stream — the caller decides what each means (kube-watch.ts). */
   watch<T extends KubeObject>(
     kind: KubeKind,
     namespace: string,

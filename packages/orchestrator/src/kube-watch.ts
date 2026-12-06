@@ -1,6 +1,5 @@
 // One kind's list and watch (ADR-0063): the loop that each watch of the Orchestrator runs, and its
-// cache. The Workspace watch (workspace-watch.ts) and the Sandbox watch of the old design
-// (sandbox-watch.ts) share it.
+// cache. The Workspace watch (workspace-watch.ts) and the Command watch (command-kube.ts) share it.
 //
 // The loop is list → watch → watch → … and it is honest about what it does not know:
 //

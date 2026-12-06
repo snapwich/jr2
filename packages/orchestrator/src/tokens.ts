@@ -25,9 +25,9 @@
 //     control token   `agent:<pod>.<sig>`. Delivers to `kind: "agent"` registrations whose pod is
 //                   THIS one, and only for the slot the Harness states (`X-Jr2-Slot`), on the
 //                   five agent routes. The Harness process alone holds its secret Stand-in.
-//     fetch token     `<pod>.<sig>`. Asks for a fetch for THIS Sandbox (ADR-0053), on
-//                   `POST /sandboxes/<pod>/fetch` alone. Its Stand-in is public: it can do
-//                   nothing else.
+//     fetch token     `<pod>.<sig>`. It opens no route: a fetch inside a Sandbox goes through
+//                   `proxy` to the Instance's cache (ADR-0053), not to this server. Its Stand-in
+//                   is public: it can do nothing.
 //                   Neither is ever a Gate's (a compromised Agent must not approve its own review),
 //                   and neither reaches another pod (`coding.ts`'s iids are derivable and feature
 //                   ids are readable from the Work Source, so a merely run-scoped token would let
@@ -478,19 +478,6 @@ export function mayDeliverToAgent(principal: Principal, registration: { sandbox?
     registration.slot !== undefined &&
     registration.slot === principal.slot
   );
-}
-
-/**
- * May this principal ask for a fetch on this Sandbox (ADR-0053)? A fetch token may ask for its
- * OWN pod and no other — the scope is the caches that pod mounts, and the route refuses a Repo it
- * does not. The Instance token may, on the same grounds it may deliver to any agent surface: it is
- * the operator. A control token may not: it opens the agent routes alone (ADR-0076). The publish
- * token may not: it opens the publish door and no other (ADR-0069).
- */
-export function mayAskForSandbox(principal: Principal, sandbox: string): boolean {
-  if (isInstancePrincipal(principal)) return true;
-  if (principal.kind !== "sandbox") return false;
-  return principal.sandbox === sandbox;
 }
 
 /** Whether a principal is the Instance token's Caller: the operator, which the routes that no

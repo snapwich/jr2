@@ -69,7 +69,6 @@ import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush } from "./harness-client.ts";
 import { harnessWireOf } from "./harness-transport.ts";
 import { createApp } from "./http.ts";
-import type { FetchAnswer, LfsAnswer, LfsAsk } from "./repo-fetch.ts";
 import type { RepoStatus } from "./repos.ts";
 import { RunHost } from "./run-host.ts";
 import type { RunRecord, WorkflowDef } from "./run-host.ts";
@@ -159,9 +158,6 @@ export type InstanceOptions = {
   /** The Repo resources as the cluster reports them (ADR-0051), read per request off the port the
    * caller built. Absent = no data plane, which reports no Repos. */
   repos?: () => Promise<RepoStatus[]>;
-  /** The ask a pod makes when something inside it fetches (ADR-0053), off the port the caller
-   * built. Absent = no data plane, so no Sandbox to ask for. With `lfs`, an LFS ask. */
-  fetchRepo?: (sandbox: string, identity: string, lfs?: LfsAsk) => Promise<FetchAnswer | LfsAnswer>;
   /** The Instance Harness base URL (ADR-0031) — where a `workspace: "none"` Turn is admitted.
    * The entrypoint derives it from the pod's namespace (deterministic Service DNS); absent,
    * such a Turn without an explicit `endpoint` faults pointedly. */
@@ -750,7 +746,6 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     conversations,
     dataPlane: opts.dataPlane,
     repos: opts.repos,
-    fetchRepo: opts.fetchRepo,
     assembly: door,
     ...(opts.mounts ? { mounts: opts.mounts } : {}),
     cors: () => currentConfig?.cors ?? [],
