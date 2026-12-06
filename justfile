@@ -95,18 +95,20 @@ custodian-test:
 # Sandbox Images. The one image it deploys and never builds — the Custodian's pinned Envoy
 # (ADR-0059) — a kind node pulls from its registry itself, so the cluster needs network to docker.io
 # (or a `kitRegistry` mirror). Pre-loading a `:local` tag here would be exactly the
-# invisible-stale-image bug that deletes. Nothing is added to the cluster either: the first `jr2 up`
-# of the tier installs the Fence's prerequisites, jr2's admission policies, Multus and the DaemonSet
-# jr2-fence-node (the CNI plugins and the rule table), as it does on any cluster (ADR-0084), and Kata with jr2's
-# handler where the node has KVM (ADR-0085), and a later one finds them. deploy/kind.yaml holds the two node settings
-# that Kata needs on a kind node. An existing cluster of this name is kept. Nothing is instance-bound to the cluster (ADR-0019): each @kind
-# scenario `jr2 up`s into a fresh namespace, operator included.
+# invisible-stale-image bug that deletes. The first `jr2 up` of the tier installs the Fence's prerequisites, jr2's
+# admission policies, Multus and the DaemonSet jr2-fence-node (the CNI plugins and the rule table), as it does on any
+# cluster (ADR-0084), and a later one finds them. `jr2 up` installs no Kata (ADR-0085): this recipe runs
+# `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on the node, which has KVM, so
+# the tier runs in the VM case (ADR-0010). A second run finds the Kata and changes nothing. deploy/kind.yaml holds the
+# two node settings that Kata needs on a kind node. An existing cluster of this name is kept. Nothing is
+# instance-bound to the cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace, operator included.
 e2e-kind-up:
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind.yaml --name {{ cluster }}
+    node packages/cli/bin/jr2.js cluster init --yes --context kind-{{ cluster }}
     @echo "now: \`just e2e-kind\`"
 
-# A kind cluster whose node has no KVM (deploy/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: `jr2 up`
-# installs no Kata there, and each Sandbox shares the node's kernel. Its own name and kubeconfig file, so it can stand
+# A kind cluster whose node has no KVM (deploy/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
+# `jr2 cluster init` runs there, and each Sandbox shares the node's kernel. Its own name and kubeconfig file, so it can stand
 # beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
 # mounted read-only: never a device of the host (deploy/kind-nokvm.yaml says why).
 e2e-kind-nokvm-up:
