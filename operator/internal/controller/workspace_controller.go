@@ -73,6 +73,8 @@ type WorkspaceReconciler struct {
 // each ConfigMap of the cluster: the converged ConfigMaps, and the pair's own config of `proxy`.
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create
+// The RuntimeClass of the Isolation case is read by name past the cache (ADR-0085).
+// +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
 
 func (r *WorkspaceReconciler) now() metav1.Time {
 	if r.Now != nil {
@@ -266,6 +268,9 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		refuse(obj, "the Assembly %s has no Workspace %q", obj.Spec.Assembly, obj.Spec.Workspace)
 		return ctrl.Result{}, nil
 	}
+	if res, stop := r.isolation(ctx, obj, conv, &facts); stop {
+		return res, nil
+	}
 	repos := make([]ws.RepoEntry, 0, len(obj.Spec.Repos))
 	for _, rs := range obj.Spec.Repos {
 		id, err := ws.RepoIdentity(rs.URL)
@@ -355,6 +360,25 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		pub = &got
 	}
 	return r.sandbox(ctx, obj, in, save, pub)
+}
+
+// isolation checks the Isolation case before the operator makes anything, and while no Sandbox CR
+// is made: a Sandbox keeps the kernel that it started on (ADR-0085). stop: the object is refused,
+// or waits for a read of its RuntimeClass.
+func (r *WorkspaceReconciler) isolation(ctx context.Context, obj *jr2v1alpha1.Workspace, conv *ws.Converged, facts *ws.WorkspaceFacts) (ctrl.Result, bool) {
+	if obj.Status.Sandbox != nil {
+		return ctrl.Result{}, false
+	}
+	why, err := isolationRefusal(ctx, r.APIReader, conv, facts)
+	if err != nil {
+		pending(obj, "reading the RuntimeClass of the Isolation case: %v", err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
+	}
+	if why != "" {
+		refuse(obj, "%s", why)
+		return ctrl.Result{}, true
+	}
+	return ctrl.Result{}, false
 }
 
 // fence makes the policies of the pair and the Custodian's Service, step 1 of ADR-0001. The policy

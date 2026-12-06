@@ -18,6 +18,10 @@
       "image": "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
       "install": ["/jr2-install"],
       "probe": ["/opt/jr2/bin/jr2-guest-probe"]
+    },
+    "dockerd": {
+      "image": "ghcr.io/snapwich/jr2-dockerd:0.10.0@sha256:8888888888888888888888888888888888888888888888888888888888888888",
+      "probe": ["/usr/local/bin/docker", "version", "--format", "{{.Server.Version}}"]
     }
   },
   "orchestrator": {
@@ -73,7 +77,8 @@
     "review": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
       "size": { "cpu": "1", "memory": "2Gi" },
-      "proxy": { "egress": [] },
+      "docker": {},
+      "proxy": { "egress": ["registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com"] },
       "commands": {
         "lint": {
           "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",

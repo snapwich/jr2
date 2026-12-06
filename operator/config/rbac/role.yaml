@@ -105,3 +105,9 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - node.k8s.io
+  resources:
+  - runtimeclasses
+  verbs:
+  - get

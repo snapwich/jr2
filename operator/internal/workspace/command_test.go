@@ -164,7 +164,10 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	cf := in.F.Commands["deploy"]
 	k := SandboxKeys{Address: "10.96.0.12", Harness: "harness-key", Effector: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32))), CA: "PEM"}
 	cmd := command("cmd-deploy", "value-cmd-0123456789abcdef")
-	pod := CommandPod(in, cmd, &cf, k)
+	pod, err := CommandPod(in, cmd, &cf, k)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if pod.Name != CommandPodName("cmd-uid-1") || pod.Namespace != "jr2-demo" || !strings.HasPrefix(pod.Name, "jr2-command-") {
 		t.Fatalf("name: %s/%s", pod.Namespace, pod.Name)
 	}
@@ -253,7 +256,10 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	in2 := input(t)
 	in2.F = ptrTo(in2.C.Workspaces["review"])
 	lint := in2.F.Commands["lint"]
-	p2 := CommandPod(in2, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, k)
+	p2, err := CommandPod(in2, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, k)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, v := range p2.Spec.Volumes {
 		if v.Projected != nil || v.Secret != nil {
 			t.Fatalf("a command that names no secret mounts one: %+v", v)

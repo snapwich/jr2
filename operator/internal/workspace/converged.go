@@ -93,6 +93,14 @@ type Kit struct {
 	Effector KitImage `json:"effector"`
 	// Guest is the image that the Sandbox's init container runs to fill `/opt/jr2` (ADR-0037).
 	Guest GuestImage `json:"guest"`
+	// Dockerd is the Kit image `jr2-dockerd` of the Sandbox pod's `dockerd` container, and the
+	// command of its exec probe, which asks the daemon on Docker's own socket (ADR-0085). The
+	// operator gives the container no command and no env: the image's own start runs the daemon
+	// as root in the guest, on `unix:///var/run/docker.sock`, with the group of `/work` (the pod's
+	// work group) as the socket's group, and its data in `/var/lib/docker`. Required when a
+	// Workspace of the Assembly has Docker access; else it may be absent.
+	// +optional
+	Dockerd *KitImage `json:"dockerd,omitempty"`
 }
 
 // KitImage is one Kit image of the Custodian.
@@ -128,13 +136,46 @@ type Orchestrator struct {
 	PodLabels map[string]string `json:"podLabels"`
 }
 
-// Isolation is the Instance's Isolation case (ADR-0085).
+// Isolation is the Instance's Isolation case (ADR-0085). It is a fact of the Instance, never of one
+// Workspace, so it is here once, and not in WorkspaceFacts.
 type Isolation struct {
-	// Case is `node`, `vm` or `gvisor`.
+	// Case is `vm`, `gvisor` or `node` (the node's-kernel case). Each other value, and an absent
+	// one, is refused: the operator never takes a case that it does not know for the node's
+	// kernel.
 	Case string `json:"case"`
-	// RuntimeClass is the RuntimeClass of the case: empty for `node`, set for the two others.
+	// RuntimeClass is the RuntimeClass of the case, which each pod that runs Workspace code (a
+	// Sandbox's pod and a Command pod) names, and no other pod: `kata-jr2` in the VM case,
+	// `gvisor` in the gVisor case, and absent in the node's-kernel case (ADR-0085). Each other
+	// value is refused. The operator also refuses a Workspace object, or a Command object, while
+	// the cluster has no RuntimeClass of that name, or (in the VM case) one whose handler is not
+	// `kata-jr2`.
 	// +optional
 	RuntimeClass string `json:"runtimeClass,omitempty"`
+}
+
+// The Isolation cases, and the RuntimeClass and handler of each case that has one (ADR-0085).
+const (
+	CaseVM           = "vm"
+	CaseGVisor       = "gvisor"
+	CaseNode         = "node"
+	RuntimeClassVM   = "kata-jr2"
+	RuntimeClassGVis = "gvisor"
+	// HandlerVM is the handler of jr2's Kata: a custom runtime of kata-deploy (ADR-0085).
+	HandlerVM = "kata-jr2"
+)
+
+// RuntimeClassOf is the RuntimeClass of an Isolation case: "" for the node's-kernel case. An
+// unknown case is an error, never the node's kernel.
+func RuntimeClassOf(c string) (string, error) {
+	switch c {
+	case CaseVM:
+		return RuntimeClassVM, nil
+	case CaseGVisor:
+		return RuntimeClassGVis, nil
+	case CaseNode:
+		return "", nil
+	}
+	return "", fmt.Errorf("isolation.case %q is not node, vm or gvisor", c)
 }
 
 // Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.
@@ -181,6 +222,12 @@ type WorkspaceFacts struct {
 	// User is the User Container, when the `workspace()` names one (ADR-0005).
 	// +optional
 	User *UserContainer `json:"user,omitempty"`
+	// Docker is the Workspace's Docker access, when its `workspace()` asks for it (ADR-0085):
+	// `docker: true` is `{}`, and `docker: { enabled: true, resources }` is `{ "split": ... }`.
+	// Absent, or `docker: false`: no Docker daemon. Only a Sandbox in the VM case can have it: the
+	// operator refuses such a Workspace object in each other case.
+	// +optional
+	Docker *DockerAccess `json:"docker,omitempty"`
 	// Proxy is `proxy`'s config for this Workspace: the Egress list, the Held secrets and their
 	// bound hosts, and the rest. Its format is `proxy`'s; the operator carries it as it is, into
 	// the pair's ConfigMap, where `proxy` reads it as `JR2_PROXY_CONFIG` (ADR-0059, ADR-0084).
@@ -258,6 +305,16 @@ type UserContainer struct {
 	Image string `json:"image"`
 	// Split is its share of the Size. Absent: it shares the pod's budget, by pod-level
 	// resources (ADR-0060).
+	// +optional
+	Split *Split `json:"split,omitempty"`
+}
+
+// DockerAccess is a Workspace's Docker access (ADR-0085): the `dockerd` container in its Sandbox
+// pod.
+type DockerAccess struct {
+	// Split is the daemon's share of the Size, from `docker.resources.limits` (ADR-0060). Each
+	// container that the daemon starts runs in its cgroup. Absent: it shares the pod's budget, by
+	// pod-level resources.
 	// +optional
 	Split *Split `json:"split,omitempty"`
 }
@@ -355,17 +412,20 @@ func (c *Converged) check(assembly string) error {
 	if err := checkLabels("orchestrator.podLabels", c.Orchestrator.PodLabels); err != nil {
 		return err
 	}
-	switch c.Isolation.Case {
-	case "node":
-		if c.Isolation.RuntimeClass != "" {
-			return errors.New("isolation.runtimeClass is set for the case node")
+	rc, err := RuntimeClassOf(c.Isolation.Case)
+	if err != nil {
+		return err
+	}
+	if c.Isolation.RuntimeClass != rc {
+		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
+	}
+	if c.Kit.Dockerd != nil {
+		if err := checkImage("kit.dockerd.image", c.Kit.Dockerd.Image); err != nil {
+			return err
 		}
-	case "vm", "gvisor":
-		if errs := validation.IsDNS1123Subdomain(c.Isolation.RuntimeClass); len(errs) > 0 {
-			return fmt.Errorf("isolation.runtimeClass %q: %s", c.Isolation.RuntimeClass, strings.Join(errs, "; "))
+		if err := checkCommand("kit.dockerd.probe", c.Kit.Dockerd.Probe); err != nil {
+			return err
 		}
-	default:
-		return fmt.Errorf("isolation.case %q is not node, vm or gvisor", c.Isolation.Case)
 	}
 	if err := checkLabels("placement.nodeSelector", c.Placement.NodeSelector); err != nil {
 		return err
@@ -395,6 +455,11 @@ func (c *Converged) check(assembly string) error {
 		if err := w.check(); err != nil {
 			return fmt.Errorf("workspaces[%q].%w", id, err)
 		}
+		// A Workspace with Docker access outside the VM case is not refused here, but at its
+		// Workspace object, which names it (ADR-0085). The image is a fact of the Assembly.
+		if w.Docker != nil && c.Kit.Dockerd == nil {
+			return fmt.Errorf("workspaces[%q] has Docker access, and kit.dockerd is absent", id)
+		}
 	}
 	return nil
 }
@@ -419,9 +484,9 @@ func (w *WorkspaceFacts) check() error {
 		if err := checkImage("user.image", w.User.Image); err != nil {
 			return err
 		}
-		if _, _, err := SandboxShare(w); err != nil {
-			return err
-		}
+	}
+	if _, _, err := SandboxShare(w); err != nil {
+		return err
 	}
 	if len(w.Proxy) > MaxProxyConfig {
 		return fmt.Errorf("proxy is %d bytes, above %d", len(w.Proxy), MaxProxyConfig)

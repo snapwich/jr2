@@ -8,6 +8,7 @@ package workspace
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -569,32 +570,104 @@ func boolInt(b bool) int64 {
 	return 0
 }
 
-// SandboxShare is the `sandbox` container's share of the Size: the Size less the User
-// Container's split (ADR-0060). It refuses a split that leaves the `sandbox` container below its
-// memory floor or with no cpu.
+// SandboxShare is the `sandbox` container's share of the Size: the Size less the split of the
+// User Container and the split of the Docker daemon (ADR-0060, ADR-0085). It refuses a split that
+// is not above 0, and splits that leave the `sandbox` container below its memory floor or with no
+// cpu.
 func SandboxShare(f *WorkspaceFacts) (resource.Quantity, resource.Quantity, error) {
 	cpu, mem := f.Size.CPU.DeepCopy(), f.Size.Memory.DeepCopy()
-	if f.User != nil && f.User.Split != nil {
-		if s := f.User.Split.CPU; s != nil {
+	splits := []struct {
+		field string
+		split *Split
+	}{}
+	if f.User != nil {
+		splits = append(splits, struct {
+			field string
+			split *Split
+		}{"user.split", f.User.Split})
+	}
+	if f.Docker != nil {
+		splits = append(splits, struct {
+			field string
+			split *Split
+		}{"docker.split", f.Docker.Split})
+	}
+	for _, sp := range splits {
+		if sp.split == nil {
+			continue
+		}
+		if s := sp.split.CPU; s != nil {
 			if s.Sign() <= 0 {
-				return cpu, mem, fmt.Errorf("user.split.cpu %s is not above 0", s.String())
+				return cpu, mem, fmt.Errorf("%s.cpu %s is not above 0", sp.field, s.String())
 			}
 			cpu.Sub(*s)
 		}
-		if s := f.User.Split.Memory; s != nil {
+		if s := sp.split.Memory; s != nil {
 			if s.Sign() <= 0 {
-				return cpu, mem, fmt.Errorf("user.split.memory %s is not above 0", s.String())
+				return cpu, mem, fmt.Errorf("%s.memory %s is not above 0", sp.field, s.String())
 			}
 			mem.Sub(*s)
 		}
 	}
 	if cpu.Sign() <= 0 {
-		return cpu, mem, fmt.Errorf("user.split leaves the sandbox container no cpu of size.cpu %s", f.Size.CPU.String())
+		return cpu, mem, fmt.Errorf("the splits leave the sandbox container no cpu of size.cpu %s", f.Size.CPU.String())
 	}
 	if mem.Cmp(resource.MustParse(MinSandboxMemory)) < 0 {
-		return cpu, mem, fmt.Errorf("user.split leaves the sandbox container %s of memory, below its floor %s", mem.String(), MinSandboxMemory)
+		return cpu, mem, fmt.Errorf("the splits leave the sandbox container %s of memory, below its floor %s", mem.String(), MinSandboxMemory)
 	}
 	return cpu, mem, nil
+}
+
+// splitResources is the resources of a container with a split: request = limit for each part
+// that the split states (ADR-0060). A container with no split states none.
+func splitResources(sp *Split) corev1.ResourceRequirements {
+	if sp == nil {
+		return corev1.ResourceRequirements{}
+	}
+	r := corev1.ResourceList{}
+	if sp.CPU != nil {
+		r[corev1.ResourceCPU] = sp.CPU.DeepCopy()
+	}
+	if sp.Memory != nil {
+		r[corev1.ResourceMemory] = sp.Memory.DeepCopy()
+	}
+	return corev1.ResourceRequirements{Requests: r, Limits: r.DeepCopy()}
+}
+
+// whole is true for a split that does not state both cpu and memory: the container shares the
+// pod's budget for what it does not state (ADR-0060).
+func whole(sp *Split) bool { return sp == nil || sp.CPU == nil || sp.Memory == nil }
+
+// CheckIsolation is the operator's own check of the Isolation case for one Workspace (ADR-0085):
+// the case is one that it knows, its RuntimeClass is the case's, and Docker access is only in the
+// VM case. The operator refuses a Workspace object that fails it, as `jr2 up` refuses its Machine;
+// it is a second guard, and the admission policy `jr2-sandbox-privileged` is a third.
+func CheckIsolation(c *Converged, f *WorkspaceFacts) error {
+	rc, err := RuntimeClassOf(c.Isolation.Case)
+	if err != nil {
+		return err
+	}
+	if c.Isolation.RuntimeClass != rc {
+		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
+	}
+	if f.Docker != nil && c.Isolation.Case != CaseVM {
+		return fmt.Errorf("the Workspace has Docker access, and the Instance is in the %s case: only a Sandbox in the VM case can have "+
+			"Docker access, because the Docker daemon's privileged container would be root on the node's kernel (ADR-0085)", caseWords(c.Isolation.Case))
+	}
+	if f.Docker != nil && c.Kit.Dockerd == nil {
+		return errors.New("the Workspace has Docker access, and kit.dockerd is absent")
+	}
+	return nil
+}
+
+func caseWords(c string) string {
+	switch c {
+	case CaseGVisor:
+		return "gVisor"
+	case CaseNode:
+		return "node's-kernel"
+	}
+	return c
 }
 
 // SandboxKeys is what the template of the Sandbox CR needs of the Custodian (ADR-0001).
@@ -617,10 +690,34 @@ const (
 	BundleCerts  = "/opt/jr2/etc/ssl/bundle.crt"
 	WorkDir      = "/work"
 	FallbackHome = "/home/jr2"
+	// DockerSocketDir is the folder of Docker's own socket, `/var/run/docker.sock`, which the
+	// `sandbox` and `dockerd` containers both mount, so each tool finds the daemon where it looks
+	// for it, with no DOCKER_HOST (ADR-0085). It is a volume in memory: the Sandbox has no disk
+	// volume but `/work`, the fallback HOME and Docker's data (ADR-0005).
+	DockerSocketDir = "/var/run"
+	// DockerDataDir is Docker's default data folder, on an emptyDir of `dockerd` alone, a block
+	// device of the guest (ADR-0085).
+	DockerDataDir = "/var/lib/docker"
+	// DockerdContainer is the name of the Docker daemon's container (ADR-0005).
+	DockerdContainer = "dockerd"
+)
+
+// EnvGuestDocker is "1" in the `sandbox` container of a pod with Docker access: the guest agent's
+// preflight then proves that `docker` is on the image's PATH, and fails the pod with the fix when
+// it is not (ADR-0037, ADR-0085). It is no address: no DOCKER_HOST is set.
+const EnvGuestDocker = "JR2_GUEST_DOCKER"
+
+// The volumes of Docker access.
+const (
+	volDockerSock = "docker-sock"
+	volDockerData = "docker-data"
 )
 
 // SandboxTemplate is the pod template of the Sandbox CR (ADR-0001, ADR-0005).
 func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
+	if err := CheckIsolation(in.C, in.F); err != nil {
+		return nil, err
+	}
 	shareCPU, shareMem, err := SandboxShare(in.F)
 	if err != nil {
 		return nil, err
@@ -679,8 +776,15 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	volumes = append(volumes, guestTrustVolume(in.C))
 
 	containers := []corev1.Container{sandbox}
-	var podResources *corev1.ResourceRequirements
+	// A container with no whole split shares the pod's budget: pod-level resources then hold the
+	// whole Size (ADR-0060). A Sandbox of one container, or whose other containers each have a
+	// whole split, states none.
+	shares := false
 	if u := in.F.User; u != nil {
+		// The User Container (ADR-0005): its own entrypoint, untouched. jr2 puts no env, no
+		// command and no probe in it, and it mounts what the checkouts need and nothing else: not
+		// Docker's socket, not a Secret. Pod Security `restricted` holds on it as on the `sandbox`
+		// container: that is the pod's business, and it puts nothing in the process.
 		user := corev1.Container{
 			Name:  "user",
 			Image: u.Image,
@@ -688,27 +792,26 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 				{Name: volWork, MountPath: WorkDir},
 				{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
 			},
+			Resources:                splitResources(u.Split),
 			SecurityContext:          restricted(false),
 			TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 		}
-		whole := u.Split == nil || u.Split.CPU == nil || u.Split.Memory == nil
-		if u.Split != nil {
-			r := corev1.ResourceList{}
-			if u.Split.CPU != nil {
-				r[corev1.ResourceCPU] = *u.Split.CPU
-			}
-			if u.Split.Memory != nil {
-				r[corev1.ResourceMemory] = *u.Split.Memory
-			}
-			user.Resources = corev1.ResourceRequirements{Requests: r, Limits: r}
-		}
-		if whole {
-			// A container with no split shares the pod's budget: pod-level resources hold the
-			// whole Size (ADR-0060).
-			size := corev1.ResourceList{corev1.ResourceCPU: in.F.Size.CPU, corev1.ResourceMemory: in.F.Size.Memory}
-			podResources = &corev1.ResourceRequirements{Requests: size, Limits: size}
-		}
+		shares = shares || whole(u.Split)
 		containers = append(containers, user)
+	}
+	if d := in.F.Docker; d != nil {
+		containers[0].Env = append(containers[0].Env, corev1.EnvVar{Name: EnvGuestDocker, Value: "1"})
+		containers[0].VolumeMounts = append(containers[0].VolumeMounts, corev1.VolumeMount{Name: volDockerSock, MountPath: DockerSocketDir})
+		volumes = append(volumes,
+			memoryDir(volDockerSock, "64Mi"),
+			corev1.Volume{Name: volDockerData, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		containers = append(containers, dockerdContainer(in.C.Kit.Dockerd, d))
+		shares = shares || whole(d.Split)
+	}
+	var podResources *corev1.ResourceRequirements
+	if shares {
+		size := corev1.ResourceList{corev1.ResourceCPU: in.F.Size.CPU.DeepCopy(), corev1.ResourceMemory: in.F.Size.Memory.DeepCopy()}
+		podResources = &corev1.ResourceRequirements{Requests: size, Limits: size.DeepCopy()}
 	}
 
 	labels := in.Labels(RoleSandbox)
@@ -727,8 +830,41 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 			RestartPolicy:                corev1.RestartPolicyAlways,
 		},
 	}
-	behindFence(in, &t.Spec, k.Address, workGroupOf(in.F))
+	if err := behindFence(in, &t.Spec, k.Address, workGroupOf(in.F)); err != nil {
+		return nil, err
+	}
 	return t, nil
+}
+
+// dockerdContainer is the Docker daemon's container (ADR-0005, ADR-0085): the Kit image
+// `jr2-dockerd`, privileged in the guest of the Sandbox's VM, with the daemon as root there. It is
+// the one container of jr2's that is not at the level `restricted`, and the operator composes it
+// only in the VM case (CheckIsolation). A privileged container gets no seccomp profile, so its
+// profile is stated as what it is. It holds no credential: no env, no Secret, no `/opt/jr2`, no
+// trust file. It mounts `/work` at the same path, so a bind mount names the same files on both
+// sides; the folder of Docker's socket, which the `sandbox` container mounts too; and its own
+// emptyDir for Docker's data. Its exec probe asks the daemon, so the pod is Ready only when the
+// daemon answers. Its last log lines are its termination message (ADR-0063).
+func dockerdContainer(img *KitImage, d *DockerAccess) corev1.Container {
+	c := corev1.Container{
+		Name:  DockerdContainer,
+		Image: img.Image,
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: volWork, MountPath: WorkDir},
+			{Name: volDockerSock, MountPath: DockerSocketDir},
+			{Name: volDockerData, MountPath: DockerDataDir},
+		},
+		Resources: splitResources(d.Split),
+		SecurityContext: &corev1.SecurityContext{
+			Privileged:     ptr.To(true),
+			RunAsUser:      ptr.To(int64(0)),
+			RunAsNonRoot:   ptr.To(false),
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined},
+		},
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+	probes(&c, img.Probe)
+	return c
 }
 
 // workGroupOf is the pod's `fsGroup`: the Workspace's `workGroup`, or 2000 (ADR-0005).
@@ -743,7 +879,7 @@ func workGroupOf(f *WorkspaceFacts) int64 {
 // alike (ADR-0052, ADR-0084, ADR-0085): the placement of `sandbox.*`, the RuntimeClass of the
 // Isolation case, the priority class, the pod's security context, the Custodian's Service as its
 // only DNS server, and a preference for its Custodian's node.
-func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) {
+func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) error {
 	s.PriorityClassName = in.C.PriorityClass
 	s.NodeSelector = in.C.Placement.NodeSelector
 	s.Tolerations = in.C.Placement.Tolerations
@@ -766,9 +902,16 @@ func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) {
 			},
 		}},
 	}}
-	if in.C.Isolation.RuntimeClass != "" {
-		s.RuntimeClassName = ptr.To(in.C.Isolation.RuntimeClass)
+	// The RuntimeClass of the Isolation case, from the case itself. A case that the operator does
+	// not know is an error, never the node's kernel.
+	rc, err := RuntimeClassOf(in.C.Isolation.Case)
+	if err != nil {
+		return err
 	}
+	if rc != "" {
+		s.RuntimeClassName = ptr.To(rc)
+	}
+	return nil
 }
 
 // trustEnv points the common TLS clients at the trust files that the init container writes:

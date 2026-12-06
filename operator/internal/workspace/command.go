@@ -35,7 +35,13 @@ const (
 //
 // in is the Input of the Command's Workspace object; k holds the Custodian's address, the
 // Effector's key and the Sandbox's CA, which the operator read from the Custodian pod.
-func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxKeys) *corev1.Pod {
+//
+// It refuses what CheckIsolation refuses for the Workspace: a Command pod runs as a Sandbox does,
+// in each case (ADR-0085).
+func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxKeys) (*corev1.Pod, error) {
+	if err := CheckIsolation(in.C, in.F); err != nil {
+		return nil, err
+	}
 	size := corev1.ResourceList{corev1.ResourceCPU: in.F.Size.CPU.DeepCopy(), corev1.ResourceMemory: in.F.Size.Memory.DeepCopy()}
 	requests := size.DeepCopy()
 	requests[corev1.ResourceEphemeralStorage] = resource.MustParse(WorkEphemeralStorage)
@@ -99,6 +105,8 @@ func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxK
 			ActiveDeadlineSeconds: ptr.To(cf.DeadlineSeconds),
 		},
 	}
-	behindFence(in, &pod.Spec, k.Address, workGroupOf(in.F))
-	return pod
+	if err := behindFence(in, &pod.Spec, k.Address, workGroupOf(in.F)); err != nil {
+		return nil, err
+	}
+	return pod, nil
 }

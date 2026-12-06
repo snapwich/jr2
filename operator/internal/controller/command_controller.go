@@ -54,6 +54,7 @@ type CommandReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get
+// +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
 
 func (r *CommandReconciler) now() metav1.Time {
 	if r.Now != nil {
@@ -299,7 +300,18 @@ func (r *CommandReconciler) make(ctx context.Context, cmd *jr2v1alpha1.Command, 
 		return res, err
 	}
 
-	want := ws.CommandPod(in, cmd, &cf, *keys)
+	if why, err := isolationRefusal(ctx, r.APIReader, conv, &facts); err != nil {
+		cmdPending(cmd, "reading the RuntimeClass of the Isolation case: %v", err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	} else if why != "" {
+		cmdRefuse(cmd, "%s", why)
+		return ctrl.Result{}, nil
+	}
+	want, err := ws.CommandPod(in, cmd, &cf, *keys)
+	if err != nil {
+		cmdRefuse(cmd, "%v", err)
+		return ctrl.Result{}, nil
+	}
 	if err := controllerutil.SetControllerReference(cmd, want, r.Scheme); err != nil {
 		return ctrl.Result{}, err
 	}
