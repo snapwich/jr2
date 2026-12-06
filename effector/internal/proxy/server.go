@@ -177,8 +177,11 @@ func (s *Server) serveHTTP(l net.Listener, h http.Handler, connCtx func(context.
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       5 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
-		ErrorLog:          log.New(io.Discard, "", 0),
-		ConnContext:       connCtx,
+		// One HTTP/2 connection of a Sandbox opens at most this many streams, so at most this many
+		// calls to upstreams at once.
+		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: 100},
+		ErrorLog:    log.New(io.Discard, "", 0),
+		ConnContext: connCtx,
 	}
 	s.mu.Lock()
 	s.servers = append(s.servers, srv)
@@ -241,25 +244,16 @@ func (s *Server) Start() error {
 }
 
 func (s *Server) startSandbox(cfg Listen) error {
-	udp, err := net.ListenPacket("udp", cfg.DNS)
-	if err != nil {
-		return fmt.Errorf("listen.dns: %v", err)
-	}
-	s.mu.Lock()
-	s.addrs["dns"] = udp.LocalAddr().String()
-	s.closers = append(s.closers, udp)
-	s.mu.Unlock()
-	s.wg.Go(func() { s.serveUDP(udp) })
-	// TCP DNS on the same port as UDP (the bound port, when the config asked for port 0).
-	tcpAddr := cfg.DNS
-	if h, p, _ := net.SplitHostPort(cfg.DNS); p == "0" {
-		_, bp, _ := net.SplitHostPort(udp.LocalAddr().String())
-		tcpAddr = net.JoinHostPort(h, bp)
-	}
-	dl, err := s.listenTCP("dns-tcp", tcpAddr)
+	udp, dl, err := listenDNS(cfg.DNS)
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.addrs["dns"] = udp.LocalAddr().String()
+	s.addrs["dns-tcp"] = dl.Addr().String()
+	s.closers = append(s.closers, udp, dl)
+	s.mu.Unlock()
+	s.wg.Go(func() { s.serveUDP(udp) })
 	s.wg.Go(func() { s.serveTCP(dl) })
 
 	keys, err := s.listenTCP("keys", cfg.Keys)
@@ -308,6 +302,31 @@ func (s *Server) startSandbox(cfg Listen) error {
 		s.wg.Go(func() { s.accept(l, p) })
 	}
 	return nil
+}
+
+// listenDNS binds UDP and TCP on one port. With port 0 (a test), the port that UDP got may be
+// taken for TCP, so it tries again.
+func listenDNS(addr string) (net.PacketConn, net.Listener, error) {
+	h, p, _ := net.SplitHostPort(addr)
+	for try := 0; ; try++ {
+		udp, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return nil, nil, fmt.Errorf("listen.dns: %v", err)
+		}
+		tcpAddr := addr
+		if p == "0" {
+			_, bp, _ := net.SplitHostPort(udp.LocalAddr().String())
+			tcpAddr = net.JoinHostPort(h, bp)
+		}
+		l, err := net.Listen("tcp", tcpAddr)
+		if err == nil {
+			return udp, l, nil
+		}
+		_ = udp.Close()
+		if p != "0" || try == 20 {
+			return nil, nil, fmt.Errorf("listen.dns: %v", err)
+		}
+	}
 }
 
 // Close stops each listener and each server.
@@ -441,6 +460,15 @@ func (s *Server) handleTLS(conn net.Conn, br *bufio.Reader, port int) {
 			NextProtos:             []string{"h2", "http/1.1"},
 			SessionTicketsDisabled: true,
 		})
+		// The handshake runs here, within the bound of a hello: the HTTP server would give it no
+		// bound of its own, and a client that stops in it would hold its place in the limit.
+		_ = conn.SetDeadline(time.Now().Add(s.opts.HelloTimeout))
+		if err := tc.Handshake(); err != nil {
+			s.log.Refuse("action", "refuse", "target", n, "port", ps, "reason", "handshake")
+			_ = tc.Close()
+			return
+		}
+		_ = conn.SetDeadline(time.Time{})
 		s.interceptL.hand(tc)
 	case tunnel:
 		_ = conn.SetReadDeadline(time.Time{})

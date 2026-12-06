@@ -497,6 +497,7 @@ func (s *Server) newTransport() *http.Transport {
 		ForceAttemptHTTP2:      true,
 		MaxIdleConns:           64,
 		MaxIdleConnsPerHost:    8,
+		MaxConnsPerHost:        256,
 		IdleConnTimeout:        90 * time.Second,
 		TLSHandshakeTimeout:    15 * time.Second,
 		ExpectContinueTimeout:  time.Second,

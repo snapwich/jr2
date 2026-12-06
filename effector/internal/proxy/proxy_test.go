@@ -874,3 +874,61 @@ func TestInstanceRoleHasNoSandboxSide(t *testing.T) {
 		t.Fatal("the Instance Custodian has a side of the Sandbox")
 	}
 }
+
+func TestHTTP2AuthorityMustBeTheTLSName(t *testing.T) {
+	r := newRig(t, nil)
+	c := r.client(true)
+	n := len(r.up.got())
+	req, _ := http.NewRequest("GET", "https://api.test/", nil)
+	req.Host = "git.test"
+	req.Header.Set("x-api-key", "jr2-held-API_KEY2")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != 421 || res.ProtoMajor != 2 || len(r.up.got()) != n {
+		t.Fatalf("h2 :authority git.test on api.test: %d %s", res.StatusCode, res.Proto)
+	}
+}
+
+func TestStalledHandshakeOfAnInterceptedHostIsClosed(t *testing.T) {
+	r := newRig(t, func(_ map[string]any, o *Options) { o.HelloTimeout = 500 * time.Millisecond })
+	c, err := net.Dial("tcp", r.srv.Addr("tls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	// A real ClientHello for api.test, and then nothing: the handshake waits for the client's
+	// Finished, which never comes.
+	tc := tls.Client(&stopAfterHello{Conn: c}, &tls.Config{ServerName: "api.test", RootCAs: r.sandbox, MaxVersion: tls.VersionTLS12})
+	go func() { _ = tc.Handshake() }()
+	r.logHas(t, "action=refuse target=api.test port=443 reason=handshake")
+}
+
+// stopAfterHello writes the first write (the ClientHello) and drops each later one.
+type stopAfterHello struct {
+	net.Conn
+	n int
+}
+
+func (s *stopAfterHello) Write(p []byte) (int, error) {
+	s.n++
+	if s.n > 1 {
+		return len(p), nil
+	}
+	return s.Conn.Write(p)
+}
+
+func TestAClientThatDoesNotTrustTheCAFailsClosed(t *testing.T) {
+	r := newRig(t, nil)
+	n := len(r.up.got())
+	only := x509.NewCertPool()
+	only.AppendCertsFromPEM(r.ca.pem)
+	if _, err := tls.Dial("tcp", r.srv.Addr("tls"), &tls.Config{ServerName: "api.test", RootCAs: only}); err == nil {
+		t.Fatal("a client with the system's roots alone trusted the leaf of an Intercepted host")
+	}
+	if len(r.up.got()) != n {
+		t.Fatal("the upstream got a request")
+	}
+}
