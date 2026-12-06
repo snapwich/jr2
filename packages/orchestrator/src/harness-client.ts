@@ -40,6 +40,8 @@
 import { agentActorWith } from "./actor.ts";
 import { fenceRouted, routedFetch } from "./custodian-client.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
+import type { KeyCert } from "./key-cert.ts";
+import { isKeyRefusal, pinnedFetch } from "./pinned-tls.ts";
 import type {
   AgentAdmission,
   AgentAdmitOptions,
@@ -168,6 +170,10 @@ export type HarnessClientOptions = {
    * every call, the long-poll included. Absent only where no placement exists: an explicit-
    * `endpoint` run against the stub Harness, which checks nothing. */
   token?: string;
+  /** The mutual TLS of ADR-0058, for a Harness in a Custodian: this placement's key, and the key that
+   * the Harness must prove. Given, every call goes over it (`harnessFetch`), and a key refusal is a
+   * `SettlementFault`, never a retry. Absent, the old path: the bearer, through the old Custodian. */
+  pinned?: HarnessPinned;
   /** Injectable for socket-free tests. Default: `routedFetch`, and `fenceRouted(dialFetch())` for
    * the admission, whose connect is bounded (ADR-0042) because it can be the first call to reach a
    * Harness pod. Each goes to a slot address through the Custodian pod on its node (ADR-0084). */
@@ -194,6 +200,43 @@ export type HarnessClientOptions = {
    * Default `console.warn`; tests capture it. */
   log?: (line: string) => void;
 };
+
+/** The port of a Harness in a Custodian where the Orchestrator dials it, with mutual TLS (ADR-0058). */
+export const HARNESS_TLS_PORT = 8443;
+
+/** How the Orchestrator dials a Harness in a Custodian (ADR-0058). */
+export type HarnessPinned = {
+  /** The placement's key pair (`placementKey`): the client certificate. */
+  own: KeyCert;
+  /** The public key of the placement's Harness, raw 32 bytes, base64: the only key accepted. A
+   * function is read for each connection (a seam: later the status of the Workspace object). */
+  harnessKey: string | (() => string | Promise<string>);
+  /** Makes the TCP connection. Injectable for socket-free tests. */
+  connect?: (host: string, port: number) => import("node:stream").Duplex;
+};
+
+/** A `fetch` to a Harness over the mutual TLS of ADR-0058: one connection for each request. */
+export function harnessFetch(pinned: HarnessPinned): typeof globalThis.fetch {
+  return pinnedFetch({
+    own: pinned.own,
+    peerKey: async () => {
+      const key = typeof pinned.harnessKey === "string" ? pinned.harnessKey : await pinned.harnessKey();
+      if (!key) throw new Error("the Orchestrator knows no key of this placement's Harness (ADR-0058)");
+      return key;
+    },
+    ...(pinned.connect ? { connect: pinned.connect } : {}),
+  });
+}
+
+/** The URL of a Harness in a Custodian: `https:` on `HARNESS_TLS_PORT`. A Harness's address that
+ * is given as `http:` is the same host. */
+export function harnessTlsUrl(baseUrl: string): string {
+  const url = new URL(baseUrl);
+  if (url.protocol === "https:") return url.toString();
+  url.protocol = "https:";
+  url.port = String(HARNESS_TLS_PORT);
+  return url.toString();
+}
 
 /** A Submission that settled `failed`/`ended`/`aborted` — or whose conversation the Harness no
  * longer has (404) — surfaced to the actor as an `agent.fault` while it still waits on the Turn.
@@ -328,9 +371,12 @@ function isTimeout(reason: unknown): boolean {
 
 /** Build the real wire client from connection options. */
 export function createHarnessClient(options: HarnessClientOptions): HarnessClient {
-  const { baseUrl } = options;
-  const fetchImpl = options.fetch ?? routedFetch;
-  const admitFetch = options.fetch ?? fenceRouted(dialFetch());
+  const pinned = options.pinned;
+  const baseUrl = pinned ? harnessTlsUrl(options.baseUrl) : options.baseUrl;
+  // The new path dials the Harness itself, with its key (ADR-0058); the old one goes through the
+  // old Custodian.
+  const fetchImpl = options.fetch ?? (pinned ? harnessFetch(pinned) : routedFetch);
+  const admitFetch = options.fetch ?? (pinned ? fetchImpl : fenceRouted(dialFetch()));
   const backoffInitialMs = options.backoffInitialMs ?? 250;
   const backoffMaxMs = options.backoffMaxMs ?? 5_000;
   const admitWindowMs = options.admitWindowMs ?? 90_000;
@@ -390,6 +436,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         // A local abandon propagates untranslated, exactly as in `wait` — the stopped actor
         // swallows it, and it is not a fault.
         if (signal?.aborted) throw err;
+        // A refused key is refused on each retry (ADR-0058): a fault now, not a wait.
+        if (isKeyRefusal(err)) throw keyFault("admission", url, err);
         if (!neverDelivered(err)) throw err;
         if (Date.now() >= deadline) {
           throw new Error(
@@ -519,6 +567,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
           // offset, forever, backing off to the cap.
           if (signal?.aborted) throw err;
           if (err instanceof SettlementFault) throw err;
+          // A refused key is refused on each retry (ADR-0058): `wait` does not park the Turn.
+          if (isKeyRefusal(err)) throw keyFault(`stream read of submission "${admission.submissionId}"`, baseUrl, err);
           await sleep(jittered(backoffMs), signal);
           backoffMs = Math.min(backoffMs * 2, backoffMaxMs);
           continue;
@@ -669,6 +719,13 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       await res.json().catch(() => undefined);
     },
   };
+}
+
+/** The fault of a key that one side of the mutual TLS refused (ADR-0058). */
+function keyFault(what: string, url: string, err: unknown): SettlementFault {
+  return new SettlementFault(
+    `harness ${what} at ${url}: ${transportDetail(err)} — a refused key is refused on every retry, so this is a fault (ADR-0058)`,
+  );
 }
 
 /** The definition as the ADMISSION carries it (ADR-0057): identity alone. `description` is
@@ -963,7 +1020,12 @@ export function agent(declaration: AgentDeclaration): AgentLogic {
   // and leave the one part it cannot honestly fill to whoever registers it. What rides the Turn
   // is still an `AgentDefinition`: the actor narrows on start and refuses an Open one there.
   return agentActorWith(
-    (endpoint, bearer) => createHarnessAgentRunClient({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    (endpoint, bearer, pinned) =>
+      createHarnessAgentRunClient({
+        baseUrl: endpoint,
+        // The mutual TLS of ADR-0058 carries no bearer; the old path carries one.
+        ...(pinned ? { pinned } : bearer ? { token: bearer } : {}),
+      }),
     declaration,
   );
 }

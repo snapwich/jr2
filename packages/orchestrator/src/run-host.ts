@@ -19,6 +19,7 @@
 // persisted — so the snapshot is JSON-safe and restore re-attaches by rewriting the child's
 // persisted input (drop `prompt`, set `attach` from the ledger) rather than re-POSTing the prompt.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -1123,6 +1124,10 @@ export type RunHostOptions = {
    * signing key. Handed to every run's binding, and to the echo pusher below. Absent, no Harness
    * call bears one: only the stub Harness answers such a host. */
   harnessBearer?: (placement: string) => string;
+  /** How a Harness in a Custodian is dialed, with mutual TLS (ADR-0058) — `startInstance` closes
+   * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding.
+   * Absent, or undefined for a placement, the old path (the bearer). */
+  harnessPinned?: (placement: string) => HarnessPinned | undefined;
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
@@ -1389,6 +1394,7 @@ export class RunHost {
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
   private readonly harnessBearer?: (placement: string) => string;
+  private readonly harnessPinned?: (placement: string) => HarnessPinned | undefined;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
   private readonly unrunnableChart?: (name: string) => string | undefined;
   /**
@@ -1483,6 +1489,7 @@ export class RunHost {
     this.instanceHarness = opts.instanceHarness;
     this.orchestratorName = opts.orchestratorName;
     this.harnessBearer = opts.harnessBearer;
+    this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
     this.unrunnableChart = opts.unrunnableChart;
     this.echoFactory = opts.echo;
@@ -4203,6 +4210,7 @@ export class RunHost {
       deleteSandbox: (name, after) => this.deleteStopped(record.runId, name, { binding, after }),
       instanceHarness: this.instanceHarness,
       ...(this.harnessBearer ? { harnessBearer: this.harnessBearer } : {}),
+      ...(this.harnessPinned ? { harnessPinned: this.harnessPinned } : {}),
       ...(this.effector ? { effector: this.effector } : {}),
       // The admission ledger's write half (ADR-0016): the Agent's Actor reports the durable handle the
       // moment the Harness admits it, and the ledger hits the store in the same RunBlob save. An

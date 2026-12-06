@@ -42,6 +42,7 @@
 // the run binding (`hostStopping`), never a fact inferred here: process shutdown stops no actors
 // at all, and restore is a fresh process, so there is nothing to infer it from.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { fromCallback, type CallbackActorLogic } from "xstate";
 import {
   requireBoundAgent,
@@ -454,7 +455,7 @@ export type AgentSettleOptions = {
 /** Build a port for one invocation from its serializable input (ADR-0011 static-import doctrine),
  * plus the Harness bearer for the placement that input resolved to (ADR-0058) — absent where no
  * placement is named (the stub path) or the host derives none. */
-export type AgentRunPortFactory = (endpoint: string, bearer?: string) => AgentRunPort;
+export type AgentRunPortFactory = (endpoint: string, bearer?: string, pinned?: HarnessPinned) => AgentRunPort;
 
 /** Absorbed-turn-mechanics knobs (ADR-0016): defaulted, never Machine context. */
 export type AgentRunOptions = {
@@ -819,7 +820,12 @@ export function agentActorWith(
     // The Harness bearer (ADR-0058) is derived from the SAME name the registration records as its
     // delivery scope: the pod hosting this Turn. One name, both directions — the Custodian there may
     // speak for these picks, and only this bearer may drive the conversation there.
-    const client = portFactory(endpoint, sandbox === undefined ? undefined : binding.harnessBearer?.(sandbox));
+    // A Harness in a Custodian is dialed with mutual TLS instead (ADR-0058), when the host knows how.
+    const client = portFactory(
+      endpoint,
+      sandbox === undefined ? undefined : binding.harnessBearer?.(sandbox),
+      sandbox === undefined ? undefined : binding.harnessPinned?.(sandbox),
+    );
     // When this Turn started: a memory kill that ended the Harness before it is not this Turn's
     // (ADR-0061). Undefined from a backend that cannot see the container — and never throws:
     // naming the fault is a courtesy, the fault itself lands either way.

@@ -112,3 +112,6 @@ export * from "./stub-harness.ts";
 export * from "./instance.ts";
 export * from "./server.ts";
 export * from "./names.ts";
+export * from "./harness-listener.ts";
+export * from "./placement-key.ts";
+export { KEY_REFUSED, PEER_KEY, isKeyRefusal } from "./pinned-tls.ts";
