@@ -6225,3 +6225,28 @@ test("every env name that jr2 up sets on the Orchestrator's container has a read
     }
   }
 });
+
+test("an Egress entry that is an address, or on a port of the Custodian, is refused before anything is built or applied (ADR-0084)", async () => {
+  const root = await withHeldWorkspace(
+    await mkInstance(`export default { name: "myinst", egress: ["api.example.com", "10.1.2.3:443"] };\n`),
+    [],
+  );
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 1);
+  assert.match(
+    w.err.join("\n"),
+    /refusing: jr2\.config\.ts at egress\[1\]: "10\.1\.2\.3" is an address or not a host name/,
+  );
+  assert.deepEqual(w.built, [], "nothing was built");
+  assert.deepEqual(w.kube.applied, [], "nothing was applied: not the namespace, not a policy");
+  // `jr2 check` runs the same check, so it gives the same answer.
+  const port = mkWorld(
+    await withHeldWorkspace(
+      await mkInstance(`export default { name: "myinst", egress: ["git.example.com:7443"] };\n`),
+      [],
+    ),
+  );
+  assert.equal(await up(["--yes"], port.io), 1);
+  assert.match(port.err.join("\n"), /the port 7443 is a port of the Custodian/);
+  assert.deepEqual(port.kube.applied, []);
+});

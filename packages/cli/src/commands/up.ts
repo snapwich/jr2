@@ -1207,10 +1207,11 @@ export async function up(args: string[], io: Io): Promise<number> {
     );
   }
   // --- the converged facts (ADR-0001, ADR-0059, ADR-0068, ADR-0084): computed here, applied with the Instance -------
-  // The facts of each Workspace in the operator's format, and the Secret of each container that holds a value. Each
-  // refusal of them (an Egress entry, a command's secret, Docker access outside the VM case) is here, before anything
-  // of the Instance or the cluster is written. The push Secrets are known after their resolution below, and the
-  // ConfigMap is computed again then with them; nothing else in it changes.
+  // The facts of each Workspace in the operator's format, and the Secret of each container that holds a value. The
+  // refusals that read no cluster (an Egress entry, a command's secret) ran in the Instance check, before anything was
+  // built or applied; the one that needs the Isolation case (Docker access outside the VM case) is here, after the
+  // trial pod, before anything of the Instance is written. The push Secrets are known after their resolution below,
+  // and the ConfigMap is computed again then with them; nothing else in it changes.
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
   // The cluster's ranges (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them.

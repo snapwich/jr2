@@ -42,6 +42,7 @@ import {
   type ResolvedSize,
   type CarriedSize,
 } from "@jr2/orchestrator/internal";
+import { convergedConfigRefusals } from "./converged.ts";
 import { activity, type Io } from "./output.ts";
 import { tscTypecheck } from "./typecheck.ts";
 
@@ -275,6 +276,13 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // publish door place the same set.
   const placementWalk = placementWalkOf(workflows);
   refuseEffectSecrets(config, placementWalk);
+  // The refusals of the converged facts that read no cluster (an Egress entry, a Workspace's id, a command's secret,
+  // ADR-0068, ADR-0084): here, so that a refused converge builds and applies nothing.
+  const factRefusals = convergedConfigRefusals(config, placementWalk);
+  if (factRefusals.length) {
+    for (const line of factRefusals) activity(io, `refusing: ${line}`);
+    return undefined;
+  }
   // Who may send what, per state (ADR-0015): the audience rule's answer for each registered
   // Machine and every Machine it composes, as its doc carries it — so an author reads who holds a
   // pick before a run finds out. Then what the build found legal and suspect: a warning, never a

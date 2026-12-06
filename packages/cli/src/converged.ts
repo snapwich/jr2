@@ -259,6 +259,50 @@ export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: stri
   return out;
 }
 
+/**
+ * The refusals of the converged facts that need no fact of the cluster (ADR-0068, ADR-0084): an Egress entry that
+ * the list refuses (`egressFactsOf`), two Workspaces of one id, and a credentialed command that names a secret that
+ * the `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
+ * anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
+ */
+export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk): string[] {
+  const out: string[] = [];
+  const ids = new Set<string>();
+  const listed = new Set((config.secrets ?? []).map((e) => e.name));
+  const refused = (f: () => void) => {
+    try {
+      f();
+    } catch (err) {
+      if (!(err instanceof ConvergedRefusal)) throw err;
+      out.push(err.message);
+    }
+  };
+  for (const ws of walk.workspaces) {
+    const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
+    const where = `workflow "${ws.workflow}"`;
+    if (ids.has(id)) {
+      out.push(
+        `${where}: two Workspaces have the id ${id} — a workspace() reached through another workspace()'s body has the ` +
+          "outer one's id; put the inner workspace() under a key of a plain Machine's `actors` (ADR-0059)",
+      );
+    }
+    ids.add(id);
+    // The `workspace()`'s own list, else the Instance's, as `convergedOf` reads it.
+    refused(() => egressFactsOf(ws.pod.egress ?? config.egress ?? [], ws.pod.egress ? where : "jr2.config.ts"));
+    for (const effect of ws.pod.effects as readonly CarriedEffect[]) {
+      if (effect.kind !== "command") continue;
+      for (const name of new Set(effect.secrets ?? [])) {
+        if (!listed.has(name)) {
+          out.push(
+            `${where}: the command "${effect.name}" names the secret "${name}", which the secrets list does not hold (ADR-0068)`,
+          );
+        }
+      }
+    }
+  }
+  return out;
+}
+
 // --- the facts ----------------------------------------------------------------------------------
 
 /** `host` for port 443, else `host:port`. */
