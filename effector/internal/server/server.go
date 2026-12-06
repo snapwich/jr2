@@ -6,10 +6,13 @@
 // (ADR-0071): the poll of the run ends, and the run it started is never touched. A push and an
 // http Effect are one request each and end on their own, so a DELETE on one answers as an unknown
 // method does. `POST /mac` is the Hook door's `mac` check, in the Instance Effector alone: "match"
-// or "no match", answered at once, never an Effect (package mackind). Every request
-// is verified before anything else — an unsigned, mis-signed or replayed request gets 401 and an
-// empty body, so it learns nothing, not even whether an Effect exists — and every answer is
-// scrubbed, then signed.
+// or "no match", answered at once, never an Effect (package mackind).
+//
+// The wire is mutual TLS (ADR-0058, ADR-0068): the listener ends a handshake that does not prove
+// the Orchestrator's key before any request is read. The Server checks again that each request came
+// on such a connection, and refuses one that did not with 401 and an empty body, before routing, so
+// it learns nothing, not even whether an Effect exists; only `/healthz` is served without it, on
+// the loopback listener of the exec probe. Every answer is scrubbed before it leaves.
 //
 // Replica-aware: an answer names the replica (its pod) that holds the Effect, and a poll to
 // a replica that does not hold it says so (`state: unknown`, with that replica's name). A replica
@@ -29,7 +32,6 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/scrub"
-	"github.com/snapwich/jr2/effector/internal/sign"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
@@ -53,18 +55,10 @@ type MacChecker interface {
 
 // Options configure a Server.
 type Options struct {
-	// Verifier checks a signed request: the old composition's wire. Nil only with PeerProved.
-	Verifier *sign.Verifier
-	// PeerProved says that the listener proved the Orchestrator's key in its TLS handshake, before
-	// any request (ADR-0058, ADR-0068: the Effector of a Custodian). Then no request is signed and
-	// no answer is: each request must come on a TLS connection whose client showed a certificate,
-	// or it is refused as an unsigned one is — the loopback listener of `/healthz` serves that
-	// route alone.
-	PeerProved bool
-	Runner     Runner
+	Runner Runner
 	// Mac serves `POST /mac`; nil, the route is not served (a Sandbox Effector serves no Hook).
 	Mac MacChecker
-	// Scrubber is the last pass over every answer's bytes before it is signed.
+	// Scrubber is the last pass over every answer's bytes before they leave.
 	Scrubber *scrub.Scrubber
 	Replica  wire.Replica
 	// Hold is how long a poll waits for an outcome before it answers `running` (about 25 s).
@@ -75,9 +69,9 @@ type Options struct {
 	Log *log.Logger
 }
 
-// maxRequestBody is the most bytes of a request this replica reads (ADR-0068). A longer body cannot
-// be verified, so it is refused as unsigned; the Orchestrator never sends one (its MAX_START_BYTES
-// is this number, and a longer start settles `refused` with nothing sent).
+// maxRequestBody is the most bytes of a request this replica reads (ADR-0068). A longer one is
+// refused before routing, as a request that did not prove the key is; the Orchestrator never sends
+// one (its MAX_START_BYTES is this number, and a longer start settles `refused` with nothing sent).
 const maxRequestBody = 4 << 20
 
 type effect struct {
@@ -93,7 +87,7 @@ type effect struct {
 	// stop cancels the run with wire.ErrStopped: a credentialed command's or a dispatch's stop route.
 	stop context.CancelCauseFunc
 	// early is a stop of an id this replica did not hold: a credentialed command's start still on
-	// the wire. A command start with its id runs nothing; it is kept past the signing window.
+	// the wire. A command start with its id runs nothing; it is kept EarlyStopRetain at least.
 	early bool
 }
 
@@ -109,10 +103,6 @@ type Server struct {
 
 // New builds a Server.
 func New(opts Options) *Server {
-	if opts.Verifier == nil && !opts.PeerProved {
-		// A wire that checks no caller would start any Effect for any pod that reaches it.
-		panic("server: neither a Verifier nor a listener that proved the peer")
-	}
 	if opts.Hold == 0 {
 		opts.Hold = 25 * time.Second
 	}
@@ -131,7 +121,8 @@ const methodsRefusal = "POST or GET; DELETE stops a credentialed command or a di
 
 // ServeHTTP is the wire.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// The kubelet's probe: unsigned, and it says only whether this replica takes new Effects.
+	// The kubelet's probe: on the loopback listener, with no TLS, and it says only whether this
+	// replica takes new Effects.
 	if r.URL.Path == "/healthz" && r.Method == http.MethodGet {
 		if s.isStopping() {
 			http.Error(w, "stopping", http.StatusServiceUnavailable)
@@ -141,14 +132,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
-	path := r.URL.RequestURI()
-	nonce := r.Header.Get(sign.HeaderNonce)
-	if err != nil || len(body) > maxRequestBody || !s.authentic(r, path, nonce, body) {
+	if err != nil || len(body) > maxRequestBody || !proved(r) {
 		// Before routing, so a refused caller learns nothing about which Effects exist.
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	reply := func(status int, v any) { s.reply(w, status, r.Method, path, nonce, v) }
+	reply := func(status int, v any) { s.reply(w, status, v) }
 
 	if r.URL.Path == wire.MacPath && s.opts.Mac != nil && r.URL.RawQuery == "" {
 		if r.Method != http.MethodPost {
@@ -175,14 +164,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// authentic says whether the request is the Orchestrator's: proved by the TLS of its connection
-// (PeerProved), or signed (Verifier).
-func (s *Server) authentic(r *http.Request, path, nonce string, body []byte) bool {
-	if s.opts.PeerProved {
-		return r.TLS != nil && r.TLS.HandshakeComplete && len(r.TLS.PeerCertificates) > 0
-	}
-	return s.opts.Verifier.Verify(r.Method, path, r.Header.Get(sign.HeaderTime), nonce,
-		r.Header.Get(sign.HeaderSignature), body) == nil
+// proved says whether the request came on a TLS connection whose client showed a certificate. The
+// listener's TLS (custodian.OrchestratorTLS) accepts only the Orchestrator's key, so such a
+// connection is the Orchestrator's; a request on any other connection (the loopback listener of
+// `/healthz`, a listener with no TLS) is refused.
+func proved(r *http.Request) bool {
+	return r.TLS != nil && r.TLS.HandshakeComplete && len(r.TLS.PeerCertificates) > 0
 }
 
 // stop is the stop route: a credentialed command's run is cancelled with wire.ErrStopped, and the
@@ -246,8 +233,8 @@ func (s *Server) mac(reply func(int, any), body []byte) {
 	reply(http.StatusOK, wire.MacAnswer{Match: match})
 }
 
-// reply scrubs the answer's bytes, signs them, and writes them.
-func (s *Server) reply(w http.ResponseWriter, status int, method, path, nonce string, v any) {
+// reply scrubs the answer's bytes and writes them.
+func (s *Server) reply(w http.ResponseWriter, status int, v any) {
 	raw, err := wire.Encode(v)
 	if err != nil {
 		status = http.StatusInternalServerError
@@ -255,9 +242,6 @@ func (s *Server) reply(w http.ResponseWriter, status int, method, path, nonce st
 	}
 	raw = s.opts.Scrubber.Bytes(raw)
 	w.Header().Set("Content-Type", "application/json")
-	if s.opts.Verifier != nil {
-		w.Header().Set(sign.HeaderSignature, sign.ResponseMAC(s.opts.Verifier.Key(), status, method, path, nonce, raw))
-	}
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
@@ -408,16 +392,19 @@ func (s *Server) isStopping() bool {
 	return s.stopping
 }
 
+// EarlyStopRetain is the least time a stop of an id this replica did not hold is kept: far longer
+// than a start of that id can be on the wire, so no start runs after its stop is dropped.
+const EarlyStopRetain = 10 * time.Minute
+
 // Sweep drops every outcome settled longer ago than Retain: nobody polled it. A stop kept for an id
-// this replica did not hold stays at least twice the signing window: a start signed before it is
-// refused by its time past that, so none can run after the stop is dropped.
+// this replica did not hold stays at least EarlyStopRetain.
 func (s *Server) Sweep(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, e := range s.effects {
 		retain := s.opts.Retain
 		if e.early {
-			retain = max(retain, 2*sign.Window)
+			retain = max(retain, EarlyStopRetain)
 		}
 		if e.output != nil && now.Sub(e.settledAt) > retain {
 			delete(s.effects, id)

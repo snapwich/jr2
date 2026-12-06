@@ -51,9 +51,12 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/guestprobe"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
@@ -177,22 +180,59 @@ func Hello(value string) []byte {
 	return append(b, '\n')
 }
 
-// Run dials the Harness, serves and dials again until ctx ends. It returns only then.
-func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
-	loop(ctx, cfg, "the Harness's", opts, stderr)
+// Run dials the Harness, serves and dials again until ctx ends. It returns only then. live, when
+// not nil, is true while a connection is held: from the hello to its end (Held, ADR-0063).
+func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer, live ...*atomic.Bool) {
+	loop(ctx, cfg, "the Harness's", opts, stderr, first(live))
 }
 
 // RunEffector dials the Effector, serves and dials again until ctx ends, as Run does for the
 // Harness: its own loop, its own backoff, its own key (ADR-0068). opts should carry no Attach: the
 // memory kills go to the Harness alone.
-func RunEffector(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
-	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, Value: cfg.Value}, "the Effector's", opts, stderr)
+func RunEffector(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer, live ...*atomic.Bool) {
+	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, Value: cfg.Value}, "the Effector's", opts, stderr,
+		first(live))
 }
 
-func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer) {
+func first(live []*atomic.Bool) *atomic.Bool {
+	if len(live) == 0 {
+		return nil
+	}
+	return live[0]
+}
+
+// Held is what the guest agent answers its probe (package guestprobe, ADR-0063): whether it holds
+// each connection that its config names.
+type Held struct {
+	wantHarness, wantEffector bool
+	Harness, Effector         atomic.Bool
+}
+
+// NewHeld is the Held of cfg: a pair that cfg does not set is not waited for.
+func NewHeld(cfg Config) *Held {
+	return &Held{wantHarness: cfg.Harness != "", wantEffector: cfg.Effector != ""}
+}
+
+// State is the probe's answer: guestprobe.Ready, or `waiting:` and the connections that are not
+// held.
+func (h *Held) State() string {
+	var waiting []string
+	if h.wantHarness && !h.Harness.Load() {
+		waiting = append(waiting, "the Harness's connection")
+	}
+	if h.wantEffector && !h.Effector.Load() {
+		waiting = append(waiting, "the Effector's connection")
+	}
+	if len(waiting) == 0 {
+		return guestprobe.Ready
+	}
+	return "waiting: " + strings.Join(waiting, " and ")
+}
+
+func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer, live *atomic.Bool) {
 	backoff := MinBackoff
 	for ctx.Err() == nil {
-		lived, err := once(ctx, cfg, who, opts, stderr)
+		lived, err := once(ctx, cfg, who, opts, stderr, live)
 		if lived >= Healthy {
 			backoff = MinBackoff
 		}
@@ -216,10 +256,11 @@ func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, std
 // Once makes one connection and serves it until it ends. It gives how long the connection lived
 // after the handshake (zero when there was none), and why there was none.
 func Once(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) (time.Duration, error) {
-	return once(ctx, cfg, "the Harness's", opts, stderr)
+	return once(ctx, cfg, "the Harness's", opts, stderr, nil)
 }
 
-func once(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer) (time.Duration, error) {
+func once(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer,
+	live *atomic.Bool) (time.Duration, error) {
 	d := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: DialTimeout, KeepAlive: 15 * time.Second},
 		Config:    tlsConfig(cfg.Key, who),
@@ -235,6 +276,10 @@ func once(ctx context.Context, cfg Config, who string, opts spawner.Options, std
 	defer func() { _ = conn.Close() }()
 	if _, err := conn.Write(Hello(cfg.Value)); err != nil {
 		return time.Since(born), fmt.Errorf("the hello: %w", err)
+	}
+	if live != nil {
+		live.Store(true)
+		defer live.Store(false)
 	}
 	spawner.ServeWith(conn, conn, prefixed{stderr}, opts)
 	return time.Since(born), nil

@@ -206,16 +206,20 @@ func (s *Server) present(key string) bool {
 // its first fetch (ADR-0004): no automatic gc, no pruning, no maintenance,
 // for the cache's own fetches and for a person who runs git in the pod. And
 // protocol v2, so a fetch advertises only the refs that it asks for
-// (ADR-0051).
+// (ADR-0051). `fetch.unpackLimit=1` keeps each fetch as a pack: below git's
+// default of 100 objects a fetch writes loose objects, and `repack -a -d -k`
+// leaves those that no ref holds (a force push left them) loose until a
+// second round, so the cache would consolidate again (consolidate.go).
 var pins = [][2]string{
 	{"gc.auto", "0"},
-	{"gc.pruneExpire", "never"},
-	{"gc.reflogExpire", "never"},
-	{"gc.reflogExpireUnreachable", "never"},
-	{"maintenance.auto", "false"},
-	{"fetch.writeCommitGraph", "false"},
+	{"gc.pruneExpire", gitNever},
+	{"gc.reflogExpire", gitNever},
+	{"gc.reflogExpireUnreachable", gitNever},
+	{"maintenance.auto", gitFalse},
+	{"fetch.writeCommitGraph", gitFalse},
 	{"protocol.version", "2"},
-	{"core.logAllRefUpdates", "false"},
+	{"core.logAllRefUpdates", gitFalse},
+	{"fetch.unpackLimit", "1"},
 }
 
 // The cache mirrors the remote's branches and tags into its own refs, so a
@@ -247,12 +251,12 @@ func (s *Server) pin(ctx context.Context, dir string, r Repo) error {
 // ensureConfig makes the repository's own config hold want for key, and
 // writes only when it differs.
 func (s *Server) ensureConfig(ctx context.Context, dir, key string, want []string, writes ...[]string) error {
-	got, err := s.git(ctx, dir, nil, "config", "--local", "--get-all", key)
+	got, err := s.git(ctx, dir, nil, gitConfigCmd, "--local", "--get-all", key)
 	if err == nil && slices.Equal(strings.Split(got, "\n"), want) {
 		return nil
 	}
 	for _, args := range writes {
-		if _, err := s.git(ctx, dir, nil, append([]string{"config", "--local"}, args...)...); err != nil {
+		if _, err := s.git(ctx, dir, nil, append([]string{gitConfigCmd, "--local"}, args...)...); err != nil {
 			return err
 		}
 	}

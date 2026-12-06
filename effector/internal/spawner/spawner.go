@@ -200,6 +200,13 @@ import (
 	"unsafe"
 )
 
+// The names of the answer frames' fields that more than one answer writes.
+const (
+	keyData  = "data"
+	keySize  = "size"
+	keyBytes = "bytes"
+)
+
 // TiedReap is the most time that the end of a channel waits for the processes of its tied spawns to
 // be reaped, after their SIGKILL. A process in an uninterruptible wait (a hung disk) can take longer.
 var TiedReap = 10 * time.Second
@@ -357,6 +364,9 @@ type Options struct {
 	// SecretsDir is the folder of the pod's secret files, which a spawn's `secretEnv` reads: the
 	// guest agent of a Command pod sets it (ADR-0068). Empty: `secretEnv` is refused.
 	SecretsDir string
+	// Seat is what each spawned program's env gets beside the frame's: PATH's suffix and git's
+	// default identity (ADR-0037). The guest agent sets it; the zero Seat adds nothing.
+	Seat Seat
 }
 
 // spawner is the state of one channel.
@@ -497,13 +507,14 @@ func (s *spawner) send(frame map[string]any) bool {
 
 // sendOut sends one chunk of a process's stdout or stderr.
 func (s *spawner) sendOut(id, stream string, b []byte) {
-	s.send(map[string]any{"id": id, "op": "out", "stream": stream, "data": base64.StdEncoding.EncodeToString(b)})
+	s.send(map[string]any{"id": id, "op": "out", "stream": stream, keyData: base64.StdEncoding.EncodeToString(b)})
 }
 
 func (s *spawner) fail(id, code, message string) {
 	s.send(map[string]any{"id": id, "op": "error", "code": code, "message": message})
 }
 
+//nolint:gocyclo // one case for each op of the wire, each a few lines
 func (s *spawner) handle(f *inFrame) {
 	id := *f.ID
 	switch f.Op {
@@ -651,19 +662,24 @@ func (s *spawner) spawn(id string, f *inFrame) {
 }
 
 func (s *spawner) start(id string, p *proc, f *inFrame) error {
-	env := make([]string, 0, len(f.Env))
 	for k, v := range f.Env {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(v, "\x00") {
 			return &os.PathError{Op: opSpawn, Path: k, Err: syscall.EINVAL}
 		}
+	}
+	// The seat's PATH and git identity, before the program is looked up: a program that only
+	// /opt/jr2/bin holds (`rg` in an image with none) is found there (ADR-0037).
+	given := s.opts.Seat.apply(f.Env)
+	env := make([]string, 0, len(given))
+	for k, v := range given {
 		env = append(env, k+"="+v)
 	}
-	secret, err := secretEnv(s.opts.SecretsDir, f.SecretEnv, f.Env)
+	secret, err := secretEnv(s.opts.SecretsDir, f.SecretEnv, given)
 	if err != nil {
 		return err
 	}
 	env = append(env, secret...)
-	path, err := lookPath(f.Argv[0], f.Env["PATH"], f.Cwd)
+	path, err := lookPath(f.Argv[0], given["PATH"], f.Cwd)
 	if err != nil {
 		return err
 	}
@@ -1287,7 +1303,7 @@ func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 			s.fail(id, errnoName(err), err.Error())
 			return
 		}
-		s.send(map[string]any{"id": id, "op": "ok", "data": base64.StdEncoding.EncodeToString(b)})
+		s.send(map[string]any{"id": id, "op": "ok", keyData: base64.StdEncoding.EncodeToString(b)})
 	case opWrite:
 		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 			s.fail(id, errnoName(err), err.Error())
@@ -1316,7 +1332,7 @@ func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 		case info.IsDir():
 			kind = "directory"
 		}
-		s.send(map[string]any{"id": id, "op": "ok", "kind": kind, "size": info.Size(),
+		s.send(map[string]any{"id": id, "op": "ok", "kind": kind, keySize: info.Size(),
 			"mtimeMs": info.ModTime().UnixMilli(), "realpath": real})
 	case opLstat:
 		info, err := os.Lstat(path)
@@ -1324,7 +1340,7 @@ func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 			s.fail(id, errnoName(err), err.Error())
 			return
 		}
-		frame := map[string]any{"id": id, "op": "ok", "size": info.Size(), "mtimeMs": info.ModTime().UnixMilli()}
+		frame := map[string]any{"id": id, "op": "ok", keySize: info.Size(), "mtimeMs": info.ModTime().UnixMilli()}
 		switch {
 		case info.Mode()&fs.ModeSymlink != 0:
 			target, err := os.Readlink(path)

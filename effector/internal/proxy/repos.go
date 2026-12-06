@@ -13,6 +13,12 @@ import (
 	"strings"
 )
 
+// lfsObjects is the path of the LFS objects under a Repo's path.
+const lfsObjects = "/info/lfs/objects/"
+
+// schemeSSH is the scheme of a Repo url that git reaches by ssh.
+const schemeSSH = "ssh"
+
 // The Repos of the Workspace (ADR-0051, ADR-0053). `proxy` knows two kinds:
 //
 //   - The bound Repos: `repos` in the config, which `jr2 up` writes from the Workspace's facts.
@@ -79,6 +85,8 @@ var (
 // parseRepo reads a Repo's url as the cache's ParseRepo does (operator/internal/instancecache,
 // identity.go), so `proxy` and the cache derive one identity, and so one path, from one url. It
 // is as strict: a url that the cache refuses is refused here.
+//
+//nolint:gocyclo // one branch for each form of a Repo url that git takes
 func parseRepo(raw string) (*repo, error) {
 	if raw == "" || len(raw) > maxRepoURL {
 		return nil, fmt.Errorf("the url is empty or longer than %d bytes", maxRepoURL)
@@ -100,8 +108,8 @@ func parseRepo(raw string) (*repo, error) {
 		switch strings.ToLower(before) {
 		case schemeHTTPS, schemeHTTP:
 			scheme = strings.ToLower(before)
-		case "ssh", "git+ssh":
-			scheme = "ssh"
+		case schemeSSH, "git+ssh":
+			scheme = schemeSSH
 		default:
 			return nil, fmt.Errorf("the scheme %q is not one that the cache fetches from (https, http, ssh)", before)
 		}
@@ -117,12 +125,12 @@ func parseRepo(raw string) (*repo, error) {
 		if m == nil || strings.HasPrefix(m[3], "//") {
 			return nil, errors.New("the url is neither <scheme>://… nor [user@]host:path")
 		}
-		scheme, host, path = "ssh", strings.ToLower(m[2]), m[3]
+		scheme, host, path = schemeSSH, strings.ToLower(m[2]), m[3]
 	}
 	if !repoHost.MatchString(host) || len(host) > MaxName || isAddressLike(host) {
 		return nil, fmt.Errorf("the url's host %q is not a DNS name", host)
 	}
-	defaults := map[string]string{"ssh": "22", schemeHTTPS: "443", schemeHTTP: "80"}
+	defaults := map[string]string{schemeSSH: "22", schemeHTTPS: "443", schemeHTTP: "80"}
 	if port == defaults[scheme] {
 		port = ""
 	}
@@ -415,7 +423,7 @@ func (r *Rules) matchRepo(hp hostPort, path, query string) (*repo, repoRoute, st
 		return found, routeUploadPack, "/git-upload-pack"
 	case rest == "/info/lfs/objects/batch":
 		return found, routeLFSBatch, "/info/lfs/objects/batch"
-	case strings.HasPrefix(rest, "/info/lfs/objects/") && lfsOID.MatchString(strings.TrimPrefix(rest, "/info/lfs/objects/")):
+	case strings.HasPrefix(rest, lfsObjects) && lfsOID.MatchString(strings.TrimPrefix(rest, lfsObjects)):
 		return found, routeLFSObject, rest
 	case guard == routeLFSOther:
 		return found, routeLFSOther, rest

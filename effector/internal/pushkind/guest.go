@@ -55,6 +55,9 @@ import (
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
+// objCommit is git's object type of a commit.
+const objCommit = "commit"
+
 // Sandbox gives the live connection of the Sandbox's guest agent, waiting for one until ctx ends.
 type Sandbox func(ctx context.Context) (*guestwire.Conn, error)
 
@@ -133,22 +136,22 @@ func (c *call) cacheURL() string {
 	if err != nil {
 		return ""
 	}
-	path := id
+	repoPath := id
 	if !strings.HasPrefix(id, "/") {
 		_, rest, ok := strings.Cut(id, "/")
 		if !ok {
 			return ""
 		}
-		path = "/" + rest
+		repoPath = "/" + rest
 	} else if !c.r.AllowLocal {
 		return ""
 	}
-	for seg := range strings.SplitSeq(strings.TrimPrefix(path, "/"), "/") {
+	for seg := range strings.SplitSeq(strings.TrimPrefix(repoPath, "/"), "/") {
 		if !cacheSegment.MatchString(seg) || seg == "." || seg == ".." {
 			return ""
 		}
 	}
-	return "http://" + c.r.RepoCache + path + ".git"
+	return "http://" + c.r.RepoCache + repoPath + ".git"
 }
 
 // cacheHeaders are the -c keys of a git that asks the cache: its headers, and http allowed.
@@ -270,7 +273,8 @@ func (c *call) fetchBase(ctx context.Context) string {
 	if !baseName.MatchString(name) || strings.HasPrefix(name, "-") || strings.Contains(name, "..") {
 		return ""
 	}
-	if _, err := c.repo.Git(ctx, nil, "fetch", "-q", "--no-tags", "--", c.spec.URL, "+"+name+":refs/jr2/base"); err != nil {
+	refspec := "+" + name + ":refs/jr2/base"
+	if _, err := c.repo.Git(ctx, nil, "fetch", "-q", "--no-tags", "--", c.spec.URL, refspec); err != nil {
 		return ""
 	}
 	tip, err := c.repo.Line(ctx, "rev-parse", "-q", "--verify", "refs/jr2/base^{commit}")
@@ -286,7 +290,7 @@ func (c *call) importFromSandbox(ctx context.Context, sha string, have []string,
 	if !gitclean.IsSha(sha) {
 		return &gitclean.ErrImport{Reason: fmt.Sprintf("%q is not a full commit id", sha)}
 	}
-	if kind, err := c.repo.Line(ctx, "cat-file", "-t", sha); err == nil && kind == "commit" {
+	if kind, err := c.repo.Line(ctx, "cat-file", "-t", sha); err == nil && kind == objCommit {
 		// The remote or the base holds it already: nothing of the Sandbox is read.
 		return nil
 	}
@@ -338,7 +342,7 @@ func (c *call) importFromSandbox(ctx context.Context, sha string, have []string,
 		return &gitclean.ErrImport{Reason: "the Sandbox's objects were refused by `index-pack --strict`: " +
 			guestwire.Words(lastLineOf(err), 300)}
 	}
-	if kind, err := c.repo.Line(ctx, "cat-file", "-t", sha); err != nil || kind != "commit" {
+	if kind, err := c.repo.Line(ctx, "cat-file", "-t", sha); err != nil || kind != objCommit {
 		return &gitclean.ErrImport{Reason: fmt.Sprintf("the Sandbox's objects do not hold commit %s", sha)}
 	}
 	args := append([]string{"rev-list", "--objects", sha, "--not"}, have...)
@@ -388,7 +392,7 @@ func sandboxHolds(ctx context.Context, conn *guestwire.Conn, gitDir string, have
 	var held []string
 	for line := range strings.SplitSeq(out.String(), "\n") {
 		f := strings.Fields(line)
-		if len(f) == 3 && f[1] == "commit" && asked[f[0]] {
+		if len(f) == 3 && f[1] == objCommit && asked[f[0]] {
 			// Each once: the Sandbox's answer may repeat a line.
 			delete(asked, f[0])
 			held = append(held, f[0])

@@ -49,12 +49,16 @@ func TestTheExampleParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := c.Workspaces["ticket/coder"]
-	if f.Size.Memory.String() != "3Gi" || f.User == nil || len(f.Secrets.Proxy) != 1 || c.Isolation.RuntimeClass != "kata-jr2" {
+	if f.Size.Memory.String() != "3Gi" || f.User == nil || len(f.Proxy.Held) != 3 || c.Isolation.RuntimeClass != "kata-jr2" {
 		t.Fatalf("parsed %+v", c)
 	}
-	var proxy map[string]any
-	if err := json.Unmarshal(f.Proxy, &proxy); err != nil || proxy["egress"] == nil {
-		t.Fatalf("proxy is carried as it is: %s", f.Proxy)
+	// Two Held secrets share one Secret: proxy mounts each Secret one time.
+	if got := ProxySecrets(&f); strings.Join(got, ",") != "jr2-held-ticket-coder,user-linear" {
+		t.Fatalf("the Secrets of proxy: %v", got)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(c.HarnessConfig, &spec); err != nil || spec["catalog"] == nil {
+		t.Fatalf("the harness config is carried as it is: %s", c.HarnessConfig)
 	}
 }
 
@@ -93,13 +97,31 @@ func TestTheConvergedRefusals(t *testing.T) {
 		"a split that leaves no room": {func(m map[string]any) {
 			coder(m)["user"].(map[string]any)["split"] = map[string]any{"memory": "2900Mi"}
 		}, "below its floor"},
-		"a split above the cpu":      {func(m map[string]any) { coder(m)["user"].(map[string]any)["split"] = map[string]any{"cpu": "2"} }, "no cpu"},
-		"a proxy config not object":  {func(m map[string]any) { coder(m)["proxy"] = []any{} }, "not a JSON object"},
-		"a Secret name with a slash": {func(m map[string]any) { coder(m)["secrets"] = map[string]any{"proxy": []any{"a/b"}} }, "not a Secret name"},
-		"no orchestrator labels":     {func(m map[string]any) { m["orchestrator"].(map[string]any)["podLabels"] = map[string]any{} }, "podLabels is empty"},
-		"a relative probe":           {func(m map[string]any) { m["kit"].(map[string]any)["proxy"].(map[string]any)["probe"] = []any{"probe"} }, "absolute path"},
-		"an unknown isolation case":  {func(m map[string]any) { m["isolation"] = map[string]any{"case": "wasm"} }, "not node, vm or gvisor"},
-		"a size below the floor":     {func(m map[string]any) { coder(m)["size"] = map[string]any{"cpu": "1", "memory": "100Mi"} }, "below the floor"},
+		"a split above the cpu":            {func(m map[string]any) { coder(m)["user"].(map[string]any)["split"] = map[string]any{"cpu": "2"} }, "no cpu"},
+		"a proxy config not object":        {func(m map[string]any) { coder(m)["proxy"] = []any{} }, "cannot unmarshal array"},
+		"a field that the operator writes": {func(m map[string]any) { coder(m)["proxy"].(map[string]any)["cache"] = "x:8080" }, `unknown field "cache"`},
+		"a Secret name with a slash": {func(m map[string]any) {
+			coder(m)["proxy"].(map[string]any)["held"].([]any)[0].(map[string]any)["secret"] = "a/b"
+		}, "not a Secret name"},
+		"a target's secret that is not held": {func(m map[string]any) {
+			coder(m)["proxy"].(map[string]any)["targets"].([]any)[0].(map[string]any)["secrets"] = []any{"OTHER"}
+		}, "not in held"},
+		"a Harness secret that is not held": {func(m map[string]any) {
+			coder(m)["harness"].(map[string]any)["heldSecrets"] = []any{"OTHER"}
+		}, "not in proxy.held"},
+		"a grant of a secret that the Sandbox may not spend": {func(m map[string]any) {
+			coder(m)["harness"].(map[string]any)["grantedSecrets"] = []any{"ANTHROPIC_API_KEY"}
+		}, "does not grant to the Sandbox"},
+		"another project context":     {func(m map[string]any) { coder(m)["harness"].(map[string]any)["projectContext"] = "home" }, "not worktree or workspace"},
+		"no cluster ranges":           {func(m map[string]any) { delete(m, "clusterCidrs") }, "clusterCidrs must hold"},
+		"a harness config not object": {func(m map[string]any) { m["harnessConfig"] = "x" }, "harnessConfig is not a JSON object"},
+		"an effector target with no port": {func(m map[string]any) {
+			coder(m)["effector"].(map[string]any)["targets"].([]any)[0].(map[string]any)["port"] = 0
+		}, "is not { scheme"},
+		"no orchestrator labels":    {func(m map[string]any) { m["orchestrator"].(map[string]any)["podLabels"] = map[string]any{} }, "podLabels is empty"},
+		"a relative probe":          {func(m map[string]any) { m["kit"].(map[string]any)["proxy"].(map[string]any)["probe"] = []any{"probe"} }, "absolute path"},
+		"an unknown isolation case": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "wasm"} }, "not node, vm or gvisor"},
+		"a size below the floor":    {func(m map[string]any) { coder(m)["size"] = map[string]any{"cpu": "1", "memory": "100Mi"} }, "below the floor"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -209,6 +231,16 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 	if he[EnvSandboxCPUs] != "2" || he[EnvSandboxMemory] != strconv.FormatInt(3<<30-512<<20, 10) {
 		t.Fatalf("harness size env: %v", he)
 	}
+	// Names of Stand-ins, never a value, and proxy's loopback listener (ADR-0059).
+	if he[EnvHeldSecrets] != "ANTHROPIC_API_KEY,LINEAR_TOKEN" || he[EnvProxyLoopback] != "http://127.0.0.1:9080" ||
+		he[EnvGrantedSecrets] != "GITHUB_TOKEN" || he[EnvProjectContext] != "worktree" || he[EnvHarnessJSON] != string(in.C.HarnessConfig) {
+		t.Fatalf("harness env of its reach: %v", he)
+	}
+	for _, e := range h.Env {
+		if e.ValueFrom != nil {
+			t.Fatalf("the harness's env %s comes from another object: %+v", e.Name, e.ValueFrom)
+		}
+	}
 	for _, c := range pod.Spec.Containers {
 		sc := c.SecurityContext
 		if !*sc.RunAsNonRoot || *sc.AllowPrivilegeEscalation || !*sc.ReadOnlyRootFilesystem || sc.Capabilities.Drop[0] != "ALL" ||
@@ -239,8 +271,12 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 			}
 		}
 	}
-	if !pm["held-0"] || hm["held-0"] || em["held-0"] {
-		t.Fatal("the Held secret's Secret is in proxy alone")
+	if !pm["held-0"] || !pm["held-1"] || pm["held-2"] || hm["held-0"] || em["held-0"] || hm["held-1"] || em["held-1"] {
+		t.Fatal("the Secret of each Held secret is in proxy alone, each one time")
+	}
+	// The Harness holds Stand-ins only: no Secret, no CA, no trust file (ADR-0059).
+	if len(hm) != 3 || !hm["harness-keys"] || !hm["conversations"] || !hm["harness-tmp"] {
+		t.Fatalf("the harness's mounts are its key, its conversations and its /tmp alone: %v", hm)
 	}
 	if !em["effect-secrets"] || !em["push-0"] || hm["effect-secrets"] || pm["push-0"] {
 		t.Fatal("the Effect secrets and the push Secret are in effector alone")
@@ -287,7 +323,7 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 		t.Fatalf("the guest agent's second connection, to the Effector: %v", e)
 	}
 	if e[EnvGuestHarness] != "10.96.0.12:7443" || e[EnvGuestHarnessKey] != k.Harness || e[EnvGuestValue] != in.WS.Spec.Value ||
-		e["SSL_CERT_FILE"] != BundleCerts || e["NODE_EXTRA_CA_CERTS"] != ExtraCerts || e["GITHUB_TOKEN"] != "jr2-standin-7f3c1a" || e["HOME"] != FallbackHome {
+		e["SSL_CERT_FILE"] != BundleCerts || e["NODE_EXTRA_CA_CERTS"] != ExtraCerts || e["GITHUB_TOKEN"] != "jr2-held-GITHUB_TOKEN" || e["HOME"] != FallbackHome {
 		t.Fatalf("sandbox env: %v", e)
 	}
 	if *sb.SecurityContext.RunAsUser != FallbackUID || sb.SecurityContext.ReadOnlyRootFilesystem != nil {

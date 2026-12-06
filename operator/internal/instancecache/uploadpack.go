@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,12 +45,7 @@ var uploadPackConfig = []string{
 // isV2 reports a request that speaks git protocol v2. The cache speaks v2
 // alone (ADR-0051), so it parses one request shape.
 func isV2(r *http.Request) bool {
-	for _, v := range strings.Split(r.Header.Get("Git-Protocol"), ":") {
-		if v == "version=2" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(r.Header.Get("Git-Protocol"), ":"), "version=2")
 }
 
 const v2Only = "jr2: the cache speaks git protocol v2 alone; set protocol.version=2 (git 2.26 and later use it)"
@@ -129,7 +125,7 @@ func (s *Server) serveUploadPack(w http.ResponseWriter, r *http.Request, repo Re
 	}
 	stale := ""
 	switch req.command {
-	case "ls-refs":
+	case v2LsRefs:
 		// The fetch is the ask (ADR-0053): the refs that a Sandbox reads are
 		// the remote's now, or the cache's with the reason.
 		f, err := s.askAndRemember(repo, s.opts.Limits.AskBudget)
@@ -141,7 +137,7 @@ func (s *Server) serveUploadPack(w http.ResponseWriter, r *http.Request, repo Re
 		}
 		now := s.now()
 		s.updateState(repo, func(st *State) { st.LastServed = &now })
-	case "fetch":
+	case v2Fetch:
 		// A fetch after ls-refs reads the line of the ask that ls-refs made.
 		// A fetch of an object that the cache does not hold, as a lazy
 		// fetch of a blob that a newer remote commit added, asks first.
@@ -230,10 +226,7 @@ func copyAnswer(dst io.Writer, src io.Reader, stale string) error {
 			_, cerr := io.Copy(dst, br)
 			return cerr
 		}
-		size := int(n)
-		if size < 4 {
-			size = 4
-		}
+		size := max(int(n), 4)
 		pkt := make([]byte, size)
 		if _, err := io.ReadFull(br, pkt); err != nil {
 			_, _ = dst.Write(pkt)
@@ -299,7 +292,7 @@ type request struct {
 var (
 	filterSpec  = regexp.MustCompile(`^(blob:none|blob:limit=[0-9]{1,15}[kmg]?)$`)
 	decimal     = regexp.MustCompile(`^[0-9]{1,10}$`)
-	objectFmt   = map[string]int{"sha1": 40, "sha256": 64}
+	objectFmt   = map[string]int{"sha1": 40, hashSHA256: 64}
 	fetchFlags  = map[string]bool{"done": true, "thin-pack": true, "no-progress": true, "include-tag": true, "ofs-delta": true, "deepen-relative": true, "wait-for-done": true}
 	lsRefsFlags = map[string]bool{"peel": true, "symrefs": true, "unborn": true}
 )
@@ -311,6 +304,8 @@ const maxRefPrefixes = 1024
 // capability and each argument, by shape and by count. What git would do
 // with a line that this check does not know is never asked: such a line is
 // refused.
+//
+//nolint:gocyclo // one check for each line that a v2 request may hold
 func parseRequest(body []byte, lim Limits) (request, error) {
 	var req request
 	lines, err := pktLines(body, lim.MaxLines)
@@ -324,7 +319,7 @@ func parseRequest(body []byte, lim Limits) (request, error) {
 		return req, errors.New("the request does not start with a command")
 	}
 	cmd, ok := strings.CutPrefix(lines[0].text, "command=")
-	if !ok || (cmd != "ls-refs" && cmd != "fetch") {
+	if !ok || (cmd != v2LsRefs && cmd != v2Fetch) {
 		return req, fmt.Errorf("the command %q is not ls-refs or fetch", lines[0].text)
 	}
 	req.command = cmd
@@ -358,12 +353,12 @@ func parseRequest(body []byte, lim Limits) (request, error) {
 		}
 		k, v, hasValue := strings.Cut(lines[i].text, " ")
 		if !hasValue {
-			if (cmd == "fetch" && fetchFlags[k]) || (cmd == "ls-refs" && lsRefsFlags[k]) {
+			if (cmd == v2Fetch && fetchFlags[k]) || (cmd == v2LsRefs && lsRefsFlags[k]) {
 				continue
 			}
 			return req, fmt.Errorf("the argument %q is not one that the cache takes", k)
 		}
-		if cmd == "ls-refs" {
+		if cmd == v2LsRefs {
 			if k != "ref-prefix" {
 				return req, fmt.Errorf("the argument %q is not one that the cache takes", k)
 			}
@@ -408,7 +403,7 @@ func parseRequest(body []byte, lim Limits) (request, error) {
 			return req, fmt.Errorf("the argument %q is not one that the cache takes", k)
 		}
 	}
-	if cmd == "fetch" && wants == 0 {
+	if cmd == v2Fetch && wants == 0 {
 		return req, errors.New("a fetch with no want")
 	}
 	return req, nil

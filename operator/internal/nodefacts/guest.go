@@ -12,8 +12,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"github.com/snapwich/jr2/operator/internal/repocache"
 )
 
 // GuestPrefix starts the result line of `/manager guest-read`. `jr2 up` matches it
@@ -22,13 +20,12 @@ const GuestPrefix = "jr2.kata-trial "
 
 // Guest is what the trial pod on jr2's RuntimeClass reads in its own kernel (ADR-0085): the kernel's
 // release (another than the node's, or the pod is not in a VM), the seccomp mode of its process (2:
-// the pod's profile holds in the guest), the Landlock ABI (ADR-0077: Workspace code runs on this
-// kernel), and the mount of an emptyDir (a block device of the guest, not a share of the node).
+// the pod's profile holds in the guest), and the mount of an emptyDir (a block device of the guest,
+// not a share of the node). It reads no Landlock: no code of jr2's confines with it in a Sandbox,
+// whose kernel is the boundary (ADR-0085).
 type Guest struct {
 	Kernel      string `json:"kernel"`
 	Seccomp     string `json:"seccomp"`
-	Landlock    int    `json:"landlock"`
-	LandlockWhy string `json:"landlockWhy,omitempty"`
 	EmptyDirFS  string `json:"emptyDirFs,omitempty"`
 	EmptyDirSrc string `json:"emptyDirSource,omitempty"`
 }
@@ -103,13 +100,6 @@ func GuestMain(args []string) int {
 	}
 	if b, err := os.ReadFile("/proc/self/status"); err == nil {
 		g.Seccomp = seccompMode(string(b))
-	}
-	abi, err := repocache.LandlockABI()
-	if err == nil && abi >= repocache.MinLandlockABI {
-		g.Landlock = abi
-	} else {
-		g.Landlock = abi
-		g.LandlockWhy = repocache.LandlockReason(abi, err)
 	}
 	if b, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
 		g.EmptyDirFS, g.EmptyDirSrc = mountOf(string(b), *emptyDir)

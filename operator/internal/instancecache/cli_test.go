@@ -23,14 +23,14 @@ import (
 func TestAProbedBindingIsAdmittedWithNoEntryAndGCRemovesWhatNoOneHolds(t *testing.T) {
 	w := newWorld(t, func(o *Options) { o.Config = Config{Credentials: []CredentialEntry{{Match: "github.com/acme/"}}} })
 	for _, name := range []string{"org/app", "org/run"} {
-		_, work := w.remote.repo(name)
+		work := w.remote.repo(name)
 		write(t, filepath.Join(work, "a"), []byte("a\n"))
 		run(t, work, "add", ".")
 		run(t, work, "commit", "-q", "-m", "a")
 		run(t, work, "push", "-q", "origin", "main")
 	}
 	app, perRun := w.route("org/app"), w.route("org/run")
-	if out, err := tryGit("", nil, "ls-remote", app); err == nil || !strings.Contains(out, "no git.credentials entry") {
+	if out, err := tryGit("", "ls-remote", app); err == nil || !strings.Contains(out, "no git.credentials entry") {
 		t.Fatalf("a url that is neither bound nor matched was served: %v\n%s", err, out)
 	}
 	if res := w.cache.Probe(w.remote.url("org/app")); !res.OK || res.Key != w.repoOf("org/app").Key {
@@ -40,7 +40,7 @@ func TestAProbedBindingIsAdmittedWithNoEntryAndGCRemovesWhatNoOneHolds(t *testin
 		t.Fatalf("the probe of a local path gave %+v", res)
 	}
 	run(t, "", "ls-remote", app)
-	if out, err := tryGit("", nil, "ls-remote", perRun); err == nil {
+	if out, err := tryGit("", "ls-remote", perRun); err == nil {
 		t.Fatalf("a per-run url that no entry matches was served:\n%s", out)
 	}
 
@@ -67,7 +67,8 @@ func TestTheProgramPrintsOneJSONLineForEachRepo(t *testing.T) {
 	isolate(t)
 	dir := t.TempDir()
 	var out, errs bytes.Buffer
-	args := []string{"--cache-dir=" + dir, "--scratch-dir=" + t.TempDir(), "--config=" + filepath.Join(dir, "none.json")}
+	args := make([]string, 0, 6)
+	args = append(args, "--cache-dir="+dir, "--scratch-dir="+t.TempDir(), "--config="+filepath.Join(dir, "none.json"))
 	if code := Main(append([]string{"probe"}, append(args, "--", "-x", "ssh://host/a.git")...), &out, &errs); code != 0 {
 		t.Fatalf("probe exited %d: %s", code, errs.String())
 	}

@@ -4,24 +4,24 @@
   "kit": {
     "harness": {
       "image": "ghcr.io/snapwich/jr2-harness:0.10.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-      "probe": ["/opt/jr2-kit/bin/jr2-probe", "http://127.0.0.1:8090/healthz"]
+      "probe": ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8080/keys"]
     },
     "proxy": {
       "image": "ghcr.io/snapwich/jr2-proxy:0.10.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
-      "probe": ["/jr2-probe", "http://127.0.0.1:8091/healthz"]
+      "probe": ["/jr2-proxy", "healthcheck"]
     },
     "effector": {
       "image": "ghcr.io/snapwich/jr2-effector:0.10.0@sha256:6666666666666666666666666666666666666666666666666666666666666666",
-      "probe": ["/effector", "healthcheck"]
+      "probe": ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8083/healthz"]
     },
     "guest": {
       "image": "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
       "install": ["/jr2-install"],
-      "probe": ["/opt/jr2/bin/jr2-guest-probe"]
+      "probe": ["/opt/jr2/bin/jr2-probe", "guest"]
     },
     "dockerd": {
       "image": "ghcr.io/snapwich/jr2-dockerd:0.10.0@sha256:8888888888888888888888888888888888888888888888888888888888888888",
-      "probe": ["/usr/local/bin/docker", "version", "--format", "{{.Server.Version}}"]
+      "probe": ["/usr/local/bin/jr2-probe", "unix", "/var/run/docker.sock", "/_ping"]
     }
   },
   "orchestrator": {
@@ -40,30 +40,73 @@
     { "match": "github.com/acme/app", "push": "jr2-git-push-acme-app" },
     { "match": "gitlab.example.com/" }
   ],
+  "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/16"],
+  "harnessConfig": {
+    "catalog": { "anthropic": { "baseUrl": "https://api.anthropic.com" } },
+    "provider": { "id": "local", "api": "openai-completions", "baseUrl": "http://10.0.0.5:8000/v1" },
+    "mcp": { "linear": { "url": "https://mcp.linear.app/mcp", "secret": "LINEAR_TOKEN" } }
+  },
   "workspaces": {
     "ticket/coder": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
       "size": { "cpu": "2", "memory": "3Gi" },
       "workGroup": 2000,
       "fallbackUser": true,
-      "env": [{ "name": "GITHUB_TOKEN", "value": "jr2-standin-7f3c1a" }],
+      "env": [{ "name": "GITHUB_TOKEN", "value": "jr2-held-GITHUB_TOKEN" }],
       "user": {
         "image": "registry.local/jr2-demo/user-sshd@sha256:5555555555555555555555555555555555555555555555555555555555555555",
         "split": { "cpu": "500m", "memory": "512Mi" }
       },
       "proxy": {
-        "egress": ["registry.npmjs.org", { "host": "api.github.com", "intercept": true }],
-        "held": [{ "name": "GITHUB_TOKEN", "secret": "jr2-held-github", "key": "token", "hosts": ["api.github.com"] }]
+        "egress": [
+          { "host": "registry.npmjs.org" },
+          { "host": "*.githubusercontent.com" },
+          { "host": "api.github.com", "intercept": true }
+        ],
+        "held": [
+          {
+            "name": "GITHUB_TOKEN",
+            "secret": "jr2-held-ticket-coder",
+            "key": "GITHUB_TOKEN",
+            "hosts": ["api.github.com"],
+            "sandbox": true
+          },
+          {
+            "name": "ANTHROPIC_API_KEY",
+            "secret": "jr2-held-ticket-coder",
+            "key": "ANTHROPIC_API_KEY",
+            "hosts": ["api.anthropic.com"],
+            "headers": ["x-api-key"]
+          },
+          {
+            "name": "LINEAR_TOKEN",
+            "secret": "user-linear",
+            "key": "token",
+            "hosts": ["mcp.linear.app"]
+          }
+        ],
+        "targets": [
+          { "id": "model-anthropic", "url": "https://api.anthropic.com", "secrets": ["ANTHROPIC_API_KEY"] },
+          { "id": "model-local", "url": "http://10.0.0.5:8000/v1" },
+          { "id": "mcp-linear", "url": "https://mcp.linear.app/mcp", "secrets": ["LINEAR_TOKEN"] }
+        ],
+        "repos": [{ "slot": "app", "url": "https://github.com/acme/app.git", "base": "main" }]
+      },
+      "harness": {
+        "heldSecrets": ["ANTHROPIC_API_KEY", "LINEAR_TOKEN"],
+        "grantedSecrets": ["GITHUB_TOKEN"],
+        "projectContext": "worktree"
       },
       "secrets": {
-        "proxy": ["jr2-held-github"],
         "effector": [
           { "name": "aws", "secret": "jr2-effector-ticket-coder", "key": "aws" },
           { "name": "slack", "secret": "user-slack", "key": "webhook" }
         ],
         "push": ["jr2-git-push-gitlab"]
       },
-      "effector": { "effects": ["deploy", "notify"] },
+      "effector": {
+        "targets": [{ "scheme": "https", "host": "hooks.slack.com", "port": 443, "secrets": ["slack"] }]
+      },
       "commands": {
         "deploy": {
           "image": "registry.local/jr2-demo/deploy@sha256:7777777777777777777777777777777777777777777777777777777777777777",
@@ -78,7 +121,14 @@
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
       "size": { "cpu": "1", "memory": "2Gi" },
       "docker": {},
-      "proxy": { "egress": ["registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com"] },
+      "proxy": {
+        "egress": [
+          { "host": "registry-1.docker.io" },
+          { "host": "auth.docker.io" },
+          { "host": "production.cloudfront.docker.com" }
+        ],
+        "targets": [{ "id": "model-local", "url": "http://10.0.0.5:8000/v1" }]
+      },
       "commands": {
         "lint": {
           "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",

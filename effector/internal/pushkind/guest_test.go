@@ -515,7 +515,7 @@ type fakeCache struct {
 	wrong  int
 }
 
-func newFakeCache(t *testing.T, f *fixture) (*fakeCache, *httptest.Server) {
+func newFakeCache(t *testing.T, f *fixture) *fakeCache {
 	t.Helper()
 	c := &fakeCache{t: t, root: t.TempDir(), url: f.pod.Remote, lfs: map[string][]byte{}}
 	c.mirror = filepath.Join(c.root, f.pod.Remote)
@@ -526,7 +526,7 @@ func newFakeCache(t *testing.T, f *fixture) (*fakeCache, *httptest.Server) {
 	srv := httptest.NewServer(c)
 	t.Cleanup(srv.Close)
 	f.runner.RepoCache = srv.Listener.Addr().String()
-	return c, srv
+	return c
 }
 
 func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -548,12 +548,12 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(body)
 		return
 	}
-	exec, err := exec.Command("git", "--exec-path").Output()
+	execPath, err := exec.Command("git", "--exec-path").Output()
 	if err != nil {
 		c.t.Error(err)
 		return
 	}
-	h := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(exec)), "git-http-backend"),
+	h := &cgi.Handler{Path: filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend"),
 		Env: []string{"GIT_PROJECT_ROOT=" + c.root, "GIT_HTTP_EXPORT_ALL=1"}}
 	h.ServeHTTP(w, r)
 }
@@ -568,7 +568,7 @@ func (c *fakeCache) counts() (int, int) {
 // that a branch of the cache holds is not new, and the Sandbox need not send it.
 func TestAPushAsksTheInstancesRepoCache(t *testing.T) {
 	f := sandboxFixture(t, func(*fixture) Sandbox { return realSandbox(t) })
-	cache, _ := newFakeCache(t, f)
+	cache := newFakeCache(t, f)
 	held := f.pod.Commit("held", map[string]string{"a.txt": "a\n"})
 	// Another branch holds the Agent's first commit, in the cache alone: the remote's own branch
 	// list does not show it to this push.
@@ -609,7 +609,7 @@ func TestAnLFSObjectThatOnlyTheRepoCacheHoldsIsUploaded(t *testing.T) {
 	for _, good := range []bool{true, false} {
 		t.Run(map[bool]string{true: "good", false: "other bytes"}[good], func(t *testing.T) {
 			f, lfs := sandboxLFSFixture(t, "")
-			cache, _ := newFakeCache(t, f)
+			cache := newFakeCache(t, f)
 			content := "held by the cache alone\n"
 			sha, oid := largeFile(t, f, "big.bin", content, false)
 			cache.lfs[oid] = []byte(content)

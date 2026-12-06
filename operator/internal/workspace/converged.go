@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,9 +39,9 @@ const ConvergedVersion = 1
 // MaxConverged bounds the content that the operator parses. A ConfigMap holds at most 1 MiB.
 const MaxConverged = 1 << 20
 
-// MaxProxyConfig bounds `proxy`'s config of one Workspace, because the operator copies it into a
-// ConfigMap of the pair.
-const MaxProxyConfig = 256 << 10
+// MaxHarnessConfig bounds the harness config, because the operator copies it into the env of each
+// `harness` container.
+const MaxHarnessConfig = 64 << 10
 
 // ConvergedName is the name of the converged ConfigMap of an Assembly.
 func ConvergedName(assembly string) string { return ConvergedPrefix + assembly }
@@ -51,7 +52,13 @@ func ConvergedName(assembly string) string { return ConvergedPrefix + assembly }
 // `jr2 up` wrote each value of it, so the operator takes from it the names of images and Secrets,
 // which it never takes from a Workspace object. The JSON form is strict: an unknown field is an
 // error, so a writer and this reader cannot drift apart unseen. `testdata/converged.json` is a
-// complete example.
+// complete example, and `testdata/converged.cli.json` is what `jr2 up`'s own code writes; a test
+// parses each `testdata/converged*.json` and composes each pod of it.
+//
+// Who writes and who reads: `jr2 up` (packages/cli) writes each field, from `jr2.config.ts` and
+// what it computed, and the operator reads each field. A field that the operator passes on to a
+// program says so in its comment: `proxy`, `harness`, `effector` (the Custodian's containers) and
+// the guest agent read only what the operator composes from it, never this ConfigMap.
 type Converged struct {
 	// Version is ConvergedVersion.
 	Version int `json:"version"`
@@ -72,14 +79,26 @@ type Converged struct {
 	// `priorityClasses.sandbox` (ADR-0060).
 	PriorityClass string `json:"priorityClass"`
 	// Trust names the ConfigMap `jr2-ca` (ADR-0020, ADR-0059): `ca.crt` (the user's `caBundle`)
-	// and `roots.crt` (the roots and `caBundle`). The Custodian's containers and the Sandbox's
-	// init container mount it. Empty: none is mounted.
+	// and `roots.crt` (the roots and `caBundle`). `proxy` (its `roots`), the `effector` container
+	// (`JR2_CA_FILE`), the Sandbox's init container and a Command pod's mount it; the `harness`
+	// container does not, as it trusts no CA (ADR-0059). Empty: none is mounted.
 	// +optional
 	Trust string `json:"trust,omitempty"`
 	// GitCredentials holds the `match` of each `git.credentials` entry, names only (ADR-0051). A
 	// url in a Workspace object's `repos` must match one.
 	// +optional
 	GitCredentials []GitCredential `json:"gitCredentials,omitempty"`
+	// ClusterCIDRs are the cluster's pod and Service ranges, which `jr2 up` reads from the cluster.
+	// The operator writes them into each `proxy`'s config (`clusterCidrs`), whose dial guard
+	// refuses them as private addresses (ADR-0059, ADR-0084). At least one.
+	ClusterCIDRs []string `json:"clusterCidrs"`
+	// HarnessConfig is the Instance's harness config: what its Harnesses can reach (the custom model
+	// provider less its key, the catalog's gateways, the remote MCP servers), as
+	// packages/harness/src/spec.ts reads it (ADR-0018, ADR-0059). `jr2 up` writes it. The
+	// operator never reads it: it gives it, as it is, to each `harness` container as
+	// `JR2_HARNESS_JSON`. Absent: the Harness has no provider of its own.
+	// +optional
+	HarnessConfig json.RawMessage `json:"harnessConfig,omitempty"`
 	// Workspaces holds the facts of each Workspace of the Assembly, by its id.
 	Workspaces map[string]WorkspaceFacts `json:"workspaces"`
 }
@@ -108,8 +127,9 @@ type Kit struct {
 type KitImage struct {
 	// Image is the image ref.
 	Image string `json:"image"`
-	// Probe is the command of the container's exec probe: the small static program of the image
-	// that asks the container's own `/healthz` on its loopback (ADR-0063).
+	// Probe is the command of the container's exec probe, the Kit image's own (`KIT_COMMANDS` of
+	// packages/cli/src/build.ts): a small static program of the image that asks a listener of the
+	// container on its loopback (ADR-0063). The kubelet runs it.
 	Probe []string `json:"probe"`
 }
 
@@ -122,8 +142,9 @@ type GuestImage struct {
 	// writes the trust files `/opt/jr2/etc/ssl/extra.crt` and `/opt/jr2/etc/ssl/bundle.crt` from
 	// `JR2_SANDBOX_CA` and the files of `jr2-ca` at `/etc/jr2/ca` (ADR-0037, ADR-0059).
 	Install []string `json:"install"`
-	// Probe is the command of the `sandbox` container's exec probe: it asks the guest agent
-	// whether it holds its connection to its Custodian (ADR-0063, ADR-0076).
+	// Probe is the command of the exec probe of the `sandbox` container and of a Command pod's
+	// `command` container: it asks the guest agent whether it holds its connections to its
+	// Custodian, and believes only pid 1 of the container (ADR-0063).
 	Probe []string `json:"probe"`
 }
 
@@ -240,19 +261,25 @@ type WorkspaceFacts struct {
 	// operator refuses such a Workspace object in each other case.
 	// +optional
 	Docker *DockerAccess `json:"docker,omitempty"`
-	// Proxy is `proxy`'s config for this Workspace: the Egress list, the Held secrets and their
-	// bound hosts, and the rest. Its format is `proxy`'s; the operator carries it as it is, into
-	// the pair's ConfigMap, where `proxy` reads it as `JR2_PROXY_CONFIG` (ADR-0059, ADR-0084).
-	Proxy json.RawMessage `json:"proxy"`
-	// Secrets names the Secrets that each container of the Custodian mounts. The Harness mounts
-	// none (ADR-0005).
+	// Proxy is what `jr2 up` knows of `proxy`'s config for this Workspace: the Egress list, the
+	// Held secrets, the Harness's targets and the bound Repos (ADR-0053, ADR-0059, ADR-0084). The
+	// operator reads it and writes `proxy`'s config file into the pair's ConfigMap, with what only
+	// it knows: the Custodian Service's address, the cache's address, the file of each Held
+	// secret, the listeners and the trust files (ProxyFile).
+	Proxy ProxyFacts `json:"proxy"`
+	// Harness is what the `harness` container gets of this Workspace, as env (ADR-0059). The
+	// Harness holds Stand-ins only: no Secret, no file of a secret and no CA (ADR-0005).
+	// +optional
+	Harness HarnessFacts `json:"harness"`
+	// Secrets names the Secrets of the `effector` container that are not Held secrets. The Harness
+	// mounts none (ADR-0005), and `proxy` mounts the Secret of each entry of `proxy.held`.
 	// +optional
 	Secrets ContainerSecrets `json:"secrets"`
-	// Effector is the Effector's config for this Workspace. Its format is the Effector's; the
-	// operator carries it as it is, into the pair's ConfigMap, where the Effector reads it as
-	// `JR2_EFFECTOR_CONFIG` (ADR-0068). Absent: `{}`.
+	// Effector is what `jr2 up` knows of the Effector's config for this Workspace (ADR-0068). The
+	// operator writes the Effector's config file from it, with the placement, which only it knows
+	// (EffectorFile). Absent: no target.
 	// +optional
-	Effector json.RawMessage `json:"effector,omitempty"`
+	Effector EffectorFacts `json:"effector"`
 	// Commands holds the facts of each credentialed `command` Effect of the Workspace, by its
 	// slot in the Assembly (ADR-0068). A Command object names one of them.
 	// +optional
@@ -339,11 +366,8 @@ type EnvVar struct {
 	Value string `json:"value"`
 }
 
-// ContainerSecrets names the Secrets of the Custodian's containers.
+// ContainerSecrets names the Secrets of the `effector` container (ADR-0068, ADR-0051).
 type ContainerSecrets struct {
-	// Proxy names the Secrets of the Held secrets of this Workspace (ADR-0059).
-	// +optional
-	Proxy []string `json:"proxy,omitempty"`
 	// Effector is each Effect secret of this Workspace's Effects, the ones that a command of the
 	// Workspace names too, so that the Effector can scrub them (ADR-0068): each one a file
 	// `/run/jr2/secrets/<name>` of the `effector` container.
@@ -398,21 +422,13 @@ func (c *Converged) check(assembly string) error {
 	if c.Assembly != assembly {
 		return fmt.Errorf("assembly is %q, not %q", c.Assembly, assembly)
 	}
-	for name, img := range map[string]KitImage{"kit.harness": c.Kit.Harness, "kit.proxy": c.Kit.Proxy, "kit.effector": c.Kit.Effector} {
-		if err := checkImage(name+".image", img.Image); err != nil {
-			return err
-		}
-		if err := checkCommand(name+".probe", img.Probe); err != nil {
-			return err
-		}
-	}
-	if err := checkImage("kit.guest.image", c.Kit.Guest.Image); err != nil {
+	if err := c.Kit.check(); err != nil {
 		return err
 	}
-	if err := checkCommand("kit.guest.install", c.Kit.Guest.Install); err != nil {
+	if err := checkCIDRs(c.ClusterCIDRs); err != nil {
 		return err
 	}
-	if err := checkCommand("kit.guest.probe", c.Kit.Guest.Probe); err != nil {
+	if err := checkObject("harnessConfig", c.HarnessConfig, true); err != nil {
 		return err
 	}
 	if err := checkHostPort("orchestrator.address", c.Orchestrator.Address); err != nil {
@@ -430,14 +446,6 @@ func (c *Converged) check(assembly string) error {
 	}
 	if c.Isolation.RuntimeClass != rc {
 		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
-	}
-	if c.Kit.Dockerd != nil {
-		if err := checkImage("kit.dockerd.image", c.Kit.Dockerd.Image); err != nil {
-			return err
-		}
-		if err := checkCommand("kit.dockerd.probe", c.Kit.Dockerd.Probe); err != nil {
-			return err
-		}
 	}
 	if err := checkLabels("placement.nodeSelector", c.Placement.NodeSelector); err != nil {
 		return err
@@ -476,6 +484,28 @@ func (c *Converged) check(assembly string) error {
 	return nil
 }
 
+func (k *Kit) check() error {
+	images := map[string]KitImage{"kit.harness": k.Harness, "kit.proxy": k.Proxy, "kit.effector": k.Effector}
+	if k.Dockerd != nil {
+		images["kit.dockerd"] = *k.Dockerd
+	}
+	for name, img := range images {
+		if err := checkImage(name+".image", img.Image); err != nil {
+			return err
+		}
+		if err := checkCommand(name+".probe", img.Probe); err != nil {
+			return err
+		}
+	}
+	if err := checkImage("kit.guest.image", k.Guest.Image); err != nil {
+		return err
+	}
+	if err := checkCommand("kit.guest.install", k.Guest.Install); err != nil {
+		return err
+	}
+	return checkCommand("kit.guest.probe", k.Guest.Probe)
+}
+
 func (w *WorkspaceFacts) check() error {
 	if err := checkImage("image", w.Image); err != nil {
 		return err
@@ -500,30 +530,25 @@ func (w *WorkspaceFacts) check() error {
 	if _, _, err := SandboxShare(w); err != nil {
 		return err
 	}
-	if len(w.Proxy) > MaxProxyConfig {
-		return fmt.Errorf("proxy is %d bytes, above %d", len(w.Proxy), MaxProxyConfig)
+	if err := w.Proxy.check(); err != nil {
+		return fmt.Errorf("proxy.%w", err)
 	}
-	if t := bytes.TrimSpace(w.Proxy); len(t) == 0 || t[0] != '{' {
-		return errors.New("proxy is not a JSON object")
+	if err := w.Harness.check(&w.Proxy); err != nil {
+		return fmt.Errorf("harness.%w", err)
 	}
-	for kind, names := range map[string][]string{"proxy": w.Secrets.Proxy, "push": w.Secrets.Push} {
-		if len(names) > 64 {
-			return fmt.Errorf("secrets.%s names %d Secrets, above 64", kind, len(names))
-		}
-		for _, n := range names {
-			if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
-				return fmt.Errorf("secrets.%s: %q is not a Secret name", kind, n)
-			}
+	if len(w.Secrets.Push) > 64 {
+		return fmt.Errorf("secrets.push names %d Secrets, above 64", len(w.Secrets.Push))
+	}
+	for _, n := range w.Secrets.Push {
+		if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
+			return fmt.Errorf("secrets.push: %q is not a Secret name", n)
 		}
 	}
 	if err := checkSecretFiles("secrets.effector", w.Secrets.Effector); err != nil {
 		return err
 	}
-	if len(w.Effector) > MaxProxyConfig {
-		return fmt.Errorf("effector is %d bytes, above %d", len(w.Effector), MaxProxyConfig)
-	}
-	if t := bytes.TrimSpace(w.Effector); len(w.Effector) > 0 && (len(t) == 0 || t[0] != '{') {
-		return errors.New("effector is not a JSON object")
+	if err := w.Effector.check(); err != nil {
+		return fmt.Errorf("effector.%w", err)
 	}
 	return checkCommands(w.Commands)
 }
@@ -655,6 +680,32 @@ func checkLabels(field string, m map[string]string) error {
 		if errs := validation.IsValidLabelValue(v); len(errs) > 0 {
 			return fmt.Errorf("%s: value %q: %s", field, v, strings.Join(errs, "; "))
 		}
+	}
+	return nil
+}
+
+func checkCIDRs(cidrs []string) error {
+	if len(cidrs) == 0 || len(cidrs) > 16 {
+		return errors.New("clusterCidrs must hold 1 to 16 ranges: the dial guard of each proxy refuses them (ADR-0059)")
+	}
+	for i, c := range cidrs {
+		if _, err := netip.ParsePrefix(c); err != nil {
+			return fmt.Errorf("clusterCidrs[%d] %q is not a CIDR", i, c)
+		}
+	}
+	return nil
+}
+
+// checkObject refuses a value that is not a JSON object, or that is above MaxHarnessConfig.
+func checkObject(field string, v json.RawMessage, optional bool) error {
+	if len(v) == 0 && optional {
+		return nil
+	}
+	if len(v) > MaxHarnessConfig {
+		return fmt.Errorf("%s is %d bytes, above %d", field, len(v), MaxHarnessConfig)
+	}
+	if t := bytes.TrimSpace(v); len(t) == 0 || t[0] != '{' {
+		return fmt.Errorf("%s is not a JSON object", field)
 	}
 	return nil
 }

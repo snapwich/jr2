@@ -27,7 +27,7 @@ import (
 // blob fetches it from the cache, which kept it (ADR-0004).
 func TestAFilteredCloneAndALazyBlobFetchAfterAForcePush(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "small.txt"), []byte("small\n"))
 	write(t, filepath.Join(work, "big.bin"), randomBytes(t, 2<<20))
 	run(t, work, "add", ".")
@@ -68,7 +68,7 @@ func TestAFilteredCloneAndALazyBlobFetchAfterAForcePush(t *testing.T) {
 // fetch.
 func TestTheFetchIsTheAskAndTheAskCoalesces(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "a"), []byte("a\n"))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a")
@@ -89,7 +89,7 @@ func TestTheFetchIsTheAskAndTheAskCoalesces(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if out, err := tryGit("", nil, "ls-remote", url); err != nil {
+			if out, err := tryGit("", "ls-remote", url); err != nil {
 				t.Errorf("ls-remote: %v\n%s", err, out)
 			}
 		})
@@ -104,7 +104,7 @@ func TestTheFetchIsTheAskAndTheAskCoalesces(t *testing.T) {
 // cache works, and git prints ADR-0053's line.
 func TestAStaleCacheServesAndSaysSo(t *testing.T) {
 	w := newWorld(t, func(o *Options) { o.Limits.AskBudget = 5 * time.Second })
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "a"), []byte("a\n"))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a")
@@ -120,7 +120,7 @@ func TestAStaleCacheServesAndSaysSo(t *testing.T) {
 	}
 	// A Repo that the cache does not hold fails with the reason.
 	w.route("org/none")
-	out, err := tryGit("", nil, "clone", w.proxy.URL+"/org/none.git", filepath.Join(t.TempDir(), "n"))
+	out, err := tryGit("", "clone", w.proxy.URL+"/org/none.git", filepath.Join(t.TempDir(), "n"))
 	if err == nil {
 		t.Fatalf("a clone of a Repo that the cache cannot get worked:\n%s", out)
 	}
@@ -130,7 +130,7 @@ func TestAStaleCacheServesAndSaysSo(t *testing.T) {
 // upload get 403 with the reason.
 func TestAPushIsRefused(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "a"), []byte("a\n"))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a")
@@ -142,7 +142,7 @@ func TestAPushIsRefused(t *testing.T) {
 	run(t, clone, "add", ".")
 	run(t, clone, "commit", "-q", "-m", "b")
 	before := w.remote.total()
-	out, err := tryGit(clone, nil, "push", "origin", "HEAD:main")
+	out, err := tryGit(clone, "push", "origin", "HEAD:main")
 	if err == nil || !strings.Contains(out, "push() publishes a branch") {
 		t.Fatalf("the push was not refused with the reason: %v\n%s", err, out)
 	}
@@ -208,7 +208,7 @@ func TestTheCacheChecksItsCallerAndItsRepo(t *testing.T) {
 	if w.remote.total()+w2.remote.total() != 0 {
 		t.Fatal("a refused request reached a remote")
 	}
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	commitFile(t, work, "a.txt", []byte("a\n"))
 	if code, _ := w.direct("GET", path, map[string]string{HeaderRepo: u, "Git-Protocol": "version=2"}, nil); code != 200 {
 		t.Fatalf("the request that loopback made, from a Custodian's address, gave %d", code)
@@ -220,7 +220,7 @@ func TestTheCacheChecksItsCallerAndItsRepo(t *testing.T) {
 // the cache does not offer, is refused before git reads it.
 func TestARefNameAFilterOrACommandThatReachesOutsideIsRefused(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "a"), []byte("a\n"))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a")
@@ -270,7 +270,8 @@ func TestTheBoundsOfAHostileCaller(t *testing.T) {
 	for i := range wants {
 		wants[i] = "want " + strings.Repeat("a", 40)
 	}
-	haves := []string{"want " + strings.Repeat("a", 40)}
+	haves := make([]string, 0, 12)
+	haves = append(haves, "want "+strings.Repeat("a", 40))
 	for range 11 {
 		haves = append(haves, "have "+strings.Repeat("b", 40))
 	}
@@ -350,7 +351,7 @@ func TestARequestThatNeverEnds(t *testing.T) {
 func TestAnLFSDownloadOfACommittedPointer(t *testing.T) {
 	requireLFS(t)
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	content := randomBytes(t, 3000)
 	pointer, oid := w.remote.putLFS(content)
 	write(t, filepath.Join(work, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n"))
@@ -361,7 +362,7 @@ func TestAnLFSDownloadOfACommittedPointer(t *testing.T) {
 	url := w.route("org/app")
 	clone := filepath.Join(t.TempDir(), "c")
 	run(t, "", "clone", "-q", "--no-checkout", url, clone)
-	if out, err := tryGit(clone, nil, "lfs", "fetch", "origin", "main"); err != nil {
+	if out, err := tryGit(clone, "lfs", "fetch", "origin", "main"); err != nil {
 		t.Fatalf("git lfs fetch: %v\n%s", err, out)
 	}
 	got, err := os.ReadFile(filepath.Join(clone, ".git", "lfs", "objects", oid[:2], oid[2:4], oid))
@@ -395,7 +396,7 @@ func TestAMadeUpOidOrAnOidOfAnotherRepoMakesNoRequest(t *testing.T) {
 	requireLFS(t)
 	w := newWorld(t)
 	for _, name := range []string{"org/app", "org/secret"} {
-		_, work := w.remote.repo(name)
+		work := w.remote.repo(name)
 		pointer, _ := w.remote.putLFS([]byte("the object of " + name + "\n"))
 		write(t, filepath.Join(work, ".gitattributes"), []byte("*.bin filter=lfs -text\n"))
 		write(t, filepath.Join(work, "data.bin"), []byte(pointer))
@@ -436,7 +437,7 @@ func TestAMadeUpOidOrAnOidOfAnotherRepoMakesNoRequest(t *testing.T) {
 		fmt.Appendf(nil, "%s\noid sha256:%s\nsize 25\n", lfsPointerVersion, madeUp))
 	run(t, clone, "add", "x.bin")
 	run(t, clone, "commit", "-q", "-m", "made up")
-	if out, err := tryGit(clone, nil, "lfs", "fetch", "-I", "x.bin", "origin", "HEAD"); err == nil {
+	if out, err := tryGit(clone, "lfs", "fetch", "-I", "x.bin", "origin", "HEAD"); err == nil {
 		t.Fatalf("git lfs fetch of a made-up oid worked:\n%s", out)
 	}
 	if n := w.remote.total() - before; n != 0 {
@@ -449,7 +450,7 @@ func TestAMadeUpOidOrAnOidOfAnotherRepoMakesNoRequest(t *testing.T) {
 func TestTheLFSIndexKeepsAPointerThatAForcePushLeft(t *testing.T) {
 	requireLFS(t)
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	content := []byte("the first version\n")
 	pointer, oid := w.remote.putLFS(content)
 	write(t, filepath.Join(work, "data.bin"), []byte(pointer))
@@ -479,7 +480,7 @@ func TestTheLFSIndexKeepsAPointerThatAForcePushLeft(t *testing.T) {
 func TestAnObjectTheServerCannotGiveIsAskedForOnceAMinute(t *testing.T) {
 	requireLFS(t)
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	oid := strings.Repeat("ab", 32)
 	write(t, filepath.Join(work, "gone.bin"), fmt.Appendf(nil, "%s\noid sha256:%s\nsize 10\n", lfsPointerVersion, oid))
 	run(t, work, "add", ".")
@@ -507,7 +508,7 @@ func TestAnObjectTheServerCannotGiveIsAskedForOnceAMinute(t *testing.T) {
 // is fetched by the fixed url.
 func TestTheURLThatTheCacheFetchesARepoByIsFixed(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "a.txt"), []byte("a\n"))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a")
@@ -575,7 +576,7 @@ func TestASlowRemoteHoldsNoBoundRepoFetch(t *testing.T) {
 	// Cleanups run last first: the tarpit lets go before the cache stops.
 	t.Cleanup(func() { close(release) })
 	w.allow(tarpit.URL)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, "a.txt"), []byte("a\n"))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a")
@@ -605,7 +606,7 @@ func TestASlowRemoteHoldsNoBoundRepoFetch(t *testing.T) {
 	run(t, work, "commit", "-q", "-m", "b")
 	run(t, work, "push", "-q", "origin", "main")
 	want := run(t, work, "rev-parse", "HEAD")
-	out, err := tryGit("", nil, "ls-remote", url, "refs/heads/main")
+	out, err := tryGit("", "ls-remote", url, "refs/heads/main")
 	if err != nil || !strings.HasPrefix(out, want) || strings.Contains(out, "warning") {
 		t.Fatalf("the bound Repo's refs were not fresh while a tarpit held the per-run places: %v\n%s", err, out)
 	}
@@ -622,10 +623,10 @@ func TestAnLFSBatchEndsWithinItsBudget(t *testing.T) {
 		o.Limits.LFSBudget = time.Second
 		o.Limits.RemoteFetchesAtOnce = 1
 	})
-	_, work := w.remote.repo("org/app")
-	var objs []string
+	work := w.remote.repo("org/app")
+	objs := make([]string, 0, 2)
 	for i := range 2 {
-		pointer, oid := w.remote.putLFS([]byte(fmt.Sprintf("object %d\n", i)))
+		pointer, oid := w.remote.putLFS(fmt.Appendf(nil, "object %d\n", i))
 		write(t, filepath.Join(work, fmt.Sprintf("%d.bin", i)), []byte(pointer))
 		objs = append(objs, fmt.Sprintf(`{"oid":"%s","size":9}`, oid))
 	}
@@ -658,12 +659,12 @@ func TestWhatTheCacheDownloadsForARepoIsBounded(t *testing.T) {
 		o.Limits.MaxRepoBytes = 512 << 10
 		o.Limits.MaxLFSObject = 1000
 	})
-	_, work := w.remote.repo("org/big")
+	work := w.remote.repo("org/big")
 	write(t, filepath.Join(work, "big.dat"), randomBytes(t, 4<<20))
 	run(t, work, "add", ".")
 	run(t, work, "commit", "-q", "-m", "a pack past the bound")
 	run(t, work, "push", "-q", "origin", "main")
-	out, err := tryGit("", nil, "ls-remote", w.route("org/big"))
+	out, err := tryGit("", "ls-remote", w.route("org/big"))
 	if err == nil || !strings.Contains(out, "bound") {
 		t.Fatalf("a clone past the Repo's bound gave %v\n%s", err, out)
 	}
@@ -671,7 +672,7 @@ func TestWhatTheCacheDownloadsForARepoIsBounded(t *testing.T) {
 		t.Fatal("a clone past the bound left a Repo in the cache")
 	}
 
-	_, work = w.remote.repo("org/app")
+	work = w.remote.repo("org/app")
 	pointer, oid := w.remote.putLFS(randomBytes(t, 3000))
 	write(t, filepath.Join(work, "data.bin"), []byte(pointer))
 	run(t, work, "add", ".")

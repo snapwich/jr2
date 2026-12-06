@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -192,6 +193,33 @@ func TestConfigReadsItsMcpServers(t *testing.T) {
 		write(t, dir, "effector.json", `{"version":1,"placement":"instance","targets":[],"mcp":`+bad+`}`)
 		if _, err := ReadConfig(path); err == nil {
 			t.Fatalf("%s is accepted", bad)
+		}
+	}
+}
+
+// TestTheOperatorsConfigReads: each `effector.json` that the operator writes into a pair's
+// ConfigMap (operator/testdata/pair-config.composed.json) reads with ReadConfig, which refuses an
+// unknown field (ADR-0068).
+func TestTheOperatorsConfigReads(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "operator", "testdata", "pair-config.composed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pairs map[string]map[string]json.RawMessage
+	if err := json.Unmarshal(data, &pairs); err != nil {
+		t.Fatal(err)
+	}
+	for id, files := range pairs {
+		p := filepath.Join(t.TempDir(), "effector.json")
+		if err := os.WriteFile(p, files["effector.json"], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := ReadConfig(p)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if c.Placement == "" {
+			t.Fatalf("%s: no placement", id)
 		}
 	}
 }

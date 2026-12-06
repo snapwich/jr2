@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/guestprobe"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
@@ -195,13 +197,14 @@ func TestTheGuestAgentSaysItsHelloAndServesEachOp(t *testing.T) {
 	if frames[0]["op"] != "started" {
 		t.Fatalf("spawn: %v", frames)
 	}
-	var out string
+	var outB strings.Builder
 	for _, f := range frames {
 		if f["op"] == "out" {
 			b, _ := base64.StdEncoding.DecodeString(f["data"].(string))
-			out += string(b)
+			outB.Write(b)
 		}
 	}
+	out := outB.String()
 	last := frames[len(frames)-1]
 	if out != "hi\n" || last["op"] != "exit" || last["code"] != float64(3) {
 		t.Fatalf("spawn: out %q, last %v", out, last)
@@ -310,10 +313,7 @@ func TestTheConfigIsCheckedAtStart(t *testing.T) {
 		"a value with a quote": {EnvValue, `a"b`},
 		"a value too long":     {EnvValue, strings.Repeat("a", 201)},
 	} {
-		env := map[string]string{}
-		for k, v := range good {
-			env[k] = v
-		}
+		env := maps.Clone(good)
 		env[change[0]] = change[1]
 		_, err := ConfigFromEnv(func(k string) string { return env[k] })
 		if err == nil || strings.Contains(err.Error(), "\n") {
@@ -322,5 +322,48 @@ func TestTheConfigIsCheckedAtStart(t *testing.T) {
 	}
 	if len(Hello(strings.Repeat("a", 200))) > 256 {
 		t.Fatal("the longest hello is longer than the Harness reads")
+	}
+}
+
+// ADR-0063: the guest agent's answer to its probe is ready only while it holds each connection
+// that its config names: after the hello, and not after the connection ends.
+func TestHeldSaysReadyOnlyWhileEachConnectionIsHeld(t *testing.T) {
+	key, cert := harnessKey(t)
+	ln := listen(t, cert)
+	held := NewHeld(Config{Harness: ln.Addr().String()})
+	if s := held.State(); s != "waiting: the Harness's connection" {
+		t.Fatalf("before a dial: %q", s)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, Config{Harness: ln.Addr().String(), Key: key, Value: "pod-value-1"}, spawner.Options{}, io.Discard,
+			&held.Harness)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	p := accept(t, ln)
+	p.line() // hello
+	waitFor(t, func() bool { return held.State() == guestprobe.Ready })
+	_ = p.conn.Close()
+	waitFor(t, func() bool { return held.State() != guestprobe.Ready })
+	both := NewHeld(Config{Harness: "h:1", Effector: "e:2"})
+	both.Harness.Store(true)
+	if s := both.State(); s != "waiting: the Effector's connection" {
+		t.Fatalf("a Sandbox with the Effector's connection away: %q", s)
+	}
+	if s := NewHeld(Config{Effector: "e:2"}).State(); s != "waiting: the Effector's connection" {
+		t.Fatalf("a Command pod: %q", s)
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("not within 10 s")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

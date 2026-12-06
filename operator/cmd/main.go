@@ -27,12 +27,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
-	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
 	"github.com/snapwich/jr2/operator/internal/controller"
 	"github.com/snapwich/jr2/operator/internal/instancecache"
 	"github.com/snapwich/jr2/operator/internal/nodefacts"
-	"github.com/snapwich/jr2/operator/internal/repocache"
-	"github.com/snapwich/jr2/operator/internal/repoview"
 	"github.com/snapwich/jr2/operator/internal/workspace"
 	// +kubebuilder:scaffold:imports
 )
@@ -52,32 +49,22 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	utilruntime.Must(corev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(jr2v1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
 // nolint:gocyclo
 func main() {
-	// The same binary is the cache agent (ADR-0051): `/manager repo-cache …`
-	// runs one node's agent instead of the manager, with its own flags.
-	if len(os.Args) > 1 && os.Args[1] == "repo-cache" {
-		os.Exit(repocache.Main(os.Args[2:]))
-	}
 	// The Instance's cache, one pod that serves git's fetch and Git LFS to the Custodians (ADR-0051, ADR-0053):
 	// `/manager instance-cache serve|probe|status|gc`.
 	if len(os.Args) > 1 && os.Args[1] == "instance-cache" {
 		os.Exit(instancecache.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
-	// The cache agent's init container makes the read-only view of the Repo cache on its node (ADR-0085).
-	if len(os.Args) > 1 && os.Args[1] == "repo-view" {
-		os.Exit(repoview.Main(os.Args[2:]))
-	}
 	// `jr2 up` reads each Sandbox node's KVM and vsock listeners with a short pod (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "node-read" {
 		os.Exit(nodefacts.Main(os.Args[2:]))
 	}
-	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp, Landlock and emptyDir (ADR-0085).
+	// `jr2 up`'s trial pod on jr2's RuntimeClass reads its guest's kernel, seccomp and emptyDir (ADR-0085).
 	if len(os.Args) > 1 && os.Args[1] == "guest-read" {
 		os.Exit(nodefacts.GuestMain(os.Args[2:]))
 	}
@@ -187,7 +174,7 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	// A burst of Repo changes is folded in a fraction of a second instead of one
+	// A burst of Workspace objects is composed in a fraction of a second instead of one
 	// API round trip at a time (ADR-0001).
 	restConfig := ctrl.GetConfigOrDie()
 	restConfig.QPS = clientQPS
@@ -220,13 +207,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := (&controller.RepoReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "repo")
-		os.Exit(1)
-	}
 	peerLabels, err := labels.ConvertSelectorToLabelsMap(operatorLabels)
 	if err != nil || len(peerLabels) == 0 {
 		setupLog.Error(err, "--operator-pod-labels is not k=v,k=v", "value", operatorLabels)

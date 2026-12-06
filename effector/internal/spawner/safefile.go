@@ -212,6 +212,8 @@ func (s *spawner) failSafe(id string, err *safeError) {
 }
 
 // handleSafe takes the frames of the safe file ops. It says false for an op that is not one of them.
+//
+//nolint:gocyclo // one case for each file op of the wire, each a few lines
 func (s *spawner) handleSafe(id string, f *inFrame) bool {
 	switch f.Op {
 	case opStreamRead:
@@ -233,11 +235,9 @@ func (s *spawner) handleSafe(id string, f *inFrame) bool {
 			s.fail(id, "EINVAL", "stream-read: the id "+quote(id)+" is in use")
 			return true
 		}
-		s.streamsRun.Add(1)
-		go func() {
-			defer s.streamsRun.Done()
+		s.streamsRun.Go(func() {
 			s.streamRead(id, r, f.Root, f.Path, *f.Max)
-		}()
+		})
 	case opCredit:
 		if f.Bytes == nil || *f.Bytes <= 0 || *f.Bytes > maxCredit {
 			s.fail(id, "EINVAL", "credit: bytes is missing, not above 0, or more than 1 GiB")
@@ -262,11 +262,9 @@ func (s *spawner) handleSafe(id string, f *inFrame) bool {
 			s.fail(id, "EINVAL", "stream-write: the id "+quote(id)+" is in use")
 			return true
 		}
-		s.streamsRun.Add(1)
-		go func() {
-			defer s.streamsRun.Done()
+		s.streamsRun.Go(func() {
 			s.streamWrite(id, w, f.Root, f.Path, mode)
-		}()
+		})
 	case opChunk:
 		data, ok := decode(f.Data)
 		if !ok || f.Data == nil || len(data) > maxChunk {
@@ -381,7 +379,7 @@ func (s *spawner) streamRead(id string, r *readStream, root, rel string, maxByte
 			" bytes, more than the read's max of "+itoa(maxBytes))
 		return
 	}
-	if !s.send(map[string]any{"id": id, "op": "opened", "size": st.Size, "links": uint64(st.Nlink)}) {
+	if !s.send(map[string]any{"id": id, "op": "opened", keySize: st.Size, "links": st.Nlink}) {
 		return
 	}
 	buf := make([]byte, streamPart)
@@ -395,7 +393,7 @@ func (s *spawner) streamRead(id string, r *readStream, root, rel string, maxByte
 				var one [1]byte
 				n, err := f.Read(one[:])
 				if n == 0 && err == io.EOF {
-					s.send(map[string]any{"id": id, "op": "end", "bytes": total})
+					s.send(map[string]any{"id": id, "op": "end", keyBytes: total})
 					return
 				}
 				if err != nil && err != io.EOF {
@@ -429,12 +427,12 @@ func (s *spawner) streamRead(id string, r *readStream, root, rel string, maxByte
 		}
 		if got > 0 {
 			total += int64(got)
-			if !s.send(map[string]any{"id": id, "op": "data", "data": base64.StdEncoding.EncodeToString(buf[:got])}) {
+			if !s.send(map[string]any{"id": id, "op": "data", keyData: base64.StdEncoding.EncodeToString(buf[:got])}) {
 				return
 			}
 		}
 		if err == io.EOF && len(pending) == 0 {
-			s.send(map[string]any{"id": id, "op": "end", "bytes": total})
+			s.send(map[string]any{"id": id, "op": "end", keyBytes: total})
 			return
 		}
 		if err != nil && err != io.EOF {
@@ -528,7 +526,7 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 				return
 			}
 			aborted = true // A closed file is kept.
-			s.send(map[string]any{"id": id, "op": "ok", "bytes": total})
+			s.send(map[string]any{"id": id, "op": "ok", keyBytes: total})
 			return
 		}
 		for len(chunk) > 0 {
@@ -546,7 +544,7 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 				return
 			}
 		}
-		if !s.send(map[string]any{"id": id, "op": "wrote", "bytes": total}) {
+		if !s.send(map[string]any{"id": id, "op": "wrote", keyBytes: total}) {
 			return
 		}
 	}

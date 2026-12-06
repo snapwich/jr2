@@ -260,7 +260,7 @@ func newRepoRig(t *testing.T, mutate func(cfg map[string]any, o *Options)) *repo
 
 // gitArgs are the options of a git in the Sandbox: the name git.repo.test resolves to the TLS port
 // of `proxy`, as the Fence and the resolver make it in a pod, and the Host header has no port.
-func (r *repoRig) gitArgs(extra ...string) []string {
+func (r *repoRig) gitArgs() []string {
 	_, p, _ := net.SplitHostPort(r.srv.Addr("tls"))
 	args := []string{
 		"-c", "http.sslCAInfo=" + r.caPEM,
@@ -273,7 +273,7 @@ func (r *repoRig) gitArgs(extra ...string) []string {
 		"-c", "http.extraHeader=Jr2-Freshness: fresh",
 		"-c", "http.extraHeader=Authorization: Bearer jr2-held-GIT_TOKEN",
 	}
-	return append(args, extra...)
+	return args
 }
 
 func (r *repoRig) url(path string) string {
@@ -825,27 +825,27 @@ func TestAConnectionKeepsItsTurnUntilItCloses(t *testing.T) {
 	rp := &repo{}
 	a, b := &connTurn{}, &connTurn{}
 	ctx := t.Context()
-	if !tu.take(ctx, a, rp, time.Second, time.Hour) {
+	if !tu.take(ctx, a, rp, time.Second) {
 		t.Fatal("a did not take the turn")
 	}
 	tu.give(a, rp, time.Hour)
-	if !tu.take(ctx, a, rp, 10*time.Millisecond, time.Hour) {
+	if !tu.take(ctx, a, rp, 10*time.Millisecond) {
 		t.Fatal("a lost its own turn")
 	}
 	tu.give(a, rp, time.Hour)
-	if tu.take(ctx, b, rp, 50*time.Millisecond, time.Hour) {
+	if tu.take(ctx, b, rp, 50*time.Millisecond) {
 		t.Fatal("b took a turn that a holds")
 	}
 	a.close()
-	if !tu.take(ctx, b, rp, time.Second, time.Hour) {
+	if !tu.take(ctx, b, rp, time.Second) {
 		t.Fatal("b did not take the turn after a closed")
 	}
 	tu.give(b, rp, 10*time.Millisecond)
-	if tu.take(ctx, a, rp, time.Second, time.Hour) {
+	if tu.take(ctx, a, rp, time.Second) {
 		t.Fatal("a closed connection took a turn")
 	}
 	c := &connTurn{}
-	if !tu.take(ctx, c, rp, time.Second, time.Hour) {
+	if !tu.take(ctx, c, rp, time.Second) {
 		t.Fatal("the idle turn of b did not go back")
 	}
 }

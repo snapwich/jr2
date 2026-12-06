@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package instancecache
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 
@@ -76,12 +77,8 @@ const (
 func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.NetworkPolicy) {
 	own := map[string]string{"app.kubernetes.io/name": Name, "app.kubernetes.io/component": "repo-cache"}
 	labels := map[string]string{}
-	for k, v := range sh.Labels {
-		labels[k] = v
-	}
-	for k, v := range own {
-		labels[k] = v
-	}
+	maps.Copy(labels, sh.Labels)
+	maps.Copy(labels, own)
 	meta := metav1.ObjectMeta{Name: Name, Namespace: sh.Namespace, Labels: labels}
 	storage := sh.Storage
 	if storage.IsZero() {
@@ -92,17 +89,19 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 		class = ptr.To(sh.StorageClass)
 	}
 
-	volumes := []corev1.Volume{
-		{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+	volumes := make([]corev1.Volume, 0, 2+len(sh.CredentialSecrets))
+	volumes = append(volumes,
+		corev1.Volume{Name: "scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			SizeLimit: ptr.To(resource.MustParse("10Gi"))}}},
-		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		corev1.Volume{Name: volConfig, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: sh.ConfigMap}}}},
-	}
-	mounts := []corev1.VolumeMount{
-		{Name: "cache", MountPath: "/cache"},
-		{Name: "scratch", MountPath: "/tmp"},
-		{Name: "config", MountPath: "/etc/jr2/cache", ReadOnly: true},
-	}
+	)
+	mounts := make([]corev1.VolumeMount, 0, 3+len(sh.CredentialSecrets))
+	mounts = append(mounts,
+		corev1.VolumeMount{Name: volCache, MountPath: "/cache"},
+		corev1.VolumeMount{Name: "scratch", MountPath: "/tmp"},
+		corev1.VolumeMount{Name: volConfig, MountPath: "/etc/jr2/cache", ReadOnly: true},
+	)
 	for i, name := range sh.CredentialSecrets {
 		v := "git-" + strconv.Itoa(i)
 		// Optional: an entry whose Secret is absent clones anonymously
@@ -115,11 +114,11 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 	container := corev1.Container{
 		Name:  "cache",
 		Image: sh.Image,
-		Args: []string{"instance-cache", "serve",
+		Args: []string{"instance-cache", cmdServe,
 			"--cache-dir=/cache", "--scratch-dir=/tmp/jr2", "--secrets-dir=/var/run/jr2/git",
 			"--config=/etc/jr2/cache/config.json", "--listen=:" + strconv.Itoa(Port)},
 		Env:   []corev1.EnvVar{{Name: "HOME", Value: "/tmp/jr2"}, {Name: "TMPDIR", Value: "/tmp/jr2"}},
-		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: Port, Protocol: corev1.ProtocolTCP}},
+		Ports: []corev1.ContainerPort{{Name: portNameHTTP, ContainerPort: Port, Protocol: corev1.ProtocolTCP}},
 		// Each endpoint of the cache needs a Repo's url, so the probe is the
 		// port's.
 		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
@@ -170,7 +169,7 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 				},
 			},
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{
-				ObjectMeta: metav1.ObjectMeta{Name: "cache", Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Name: volCache, Labels: labels},
 				Spec: corev1.PersistentVolumeClaimSpec{
 					AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 					StorageClassName: class,
@@ -189,7 +188,7 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 		ObjectMeta: meta,
 		Spec: corev1.ServiceSpec{
 			Selector: own,
-			Ports: []corev1.ServicePort{{Name: "http", Port: Port, TargetPort: intstr.FromInt32(Port),
+			Ports: []corev1.ServicePort{{Name: portNameHTTP, Port: Port, TargetPort: intstr.FromInt32(Port),
 				Protocol: corev1.ProtocolTCP}},
 		},
 	}
@@ -217,7 +216,7 @@ func networkPolicy(sh Shape, meta metav1.ObjectMeta, selector *metav1.LabelSelec
 	if len(ports) == 0 {
 		ports = []int32{22, 80, 443}
 	}
-	var remotePorts []networkingv1.NetworkPolicyPort
+	remotePorts := make([]networkingv1.NetworkPolicyPort, 0, len(ports))
 	for _, p := range ports {
 		remotePorts = append(remotePorts, networkingv1.NetworkPolicyPort{Protocol: tcp, Port: ptr.To(intstr.FromInt32(p))})
 	}

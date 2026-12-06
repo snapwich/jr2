@@ -29,7 +29,7 @@ func TestAnLFSServerCannotSendTheCachesGitLFSToTheCachesOwnPort(t *testing.T) {
 	w := newWorld(t)
 
 	// The other Repo, whose object the cache holds.
-	_, secretWork := w.remote.repo("org/secret")
+	secretWork := w.remote.repo("org/secret")
 	content := []byte("an object of the other Repo\n")
 	pointer, oid := w.remote.putLFS(content)
 	commitFile(t, secretWork, "data.bin", []byte(pointer))
@@ -54,7 +54,7 @@ func TestAnLFSServerCannotSendTheCachesGitLFSToTheCachesOwnPort(t *testing.T) {
 	}))
 	t.Cleanup(hostile.Close)
 	w.allow(hostile.URL)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	write(t, filepath.Join(work, ".lfsconfig"), []byte("[lfs]\n\turl = "+hostile.URL+"/info/lfs\n"))
 	commitFile(t, work, "data.bin", []byte(pointer))
 	run(t, "", "ls-remote", w.route("org/app"))

@@ -263,7 +263,7 @@ func (c *connector) serve(conn net.Conn) {
 	switch {
 	case req.Method == http.MethodConnect:
 		host, port, err = net.SplitHostPort(req.Host)
-	case req.URL.Scheme == "http" && req.URL.Host != "":
+	case req.URL.Scheme == schemeHTTP && req.URL.Host != "":
 		host, port = req.URL.Hostname(), req.URL.Port()
 		if port == "" {
 			port = "80"

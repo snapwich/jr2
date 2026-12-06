@@ -205,18 +205,18 @@ func (rm *remote) setDown(down bool) {
 // url is the remote url of a repository of the remote.
 func (rm *remote) url(name string) string { return rm.srv.URL + "/" + name + ".git" }
 
-// repo makes a bare repository on the remote, and a work clone of it with
-// which the test commits and pushes.
-func (rm *remote) repo(name string) (bare, work string) {
+// repo makes a bare repository on the remote, and gives a work clone of it
+// with which the test commits and pushes.
+func (rm *remote) repo(name string) (work string) {
 	t := rm.t
 	t.Helper()
-	bare = filepath.Join(rm.root, name+".git")
+	bare := filepath.Join(rm.root, name+".git")
 	run(t, "", "init", "-q", "--bare", "-b", "main", bare)
 	run(t, bare, "config", "http.receivepack", "false")
 	work = filepath.Join(t.TempDir(), "work")
 	run(t, "", "init", "-q", "-b", "main", work)
 	run(t, work, "remote", "add", "origin", bare)
-	return bare, work
+	return work
 }
 
 // putLFS stores content in the remote's LFS store and gives the pointer
@@ -439,18 +439,18 @@ func requireLFS(t *testing.T) {
 // run runs git for the test and fails it on an error.
 func run(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	out, err := tryGit(dir, nil, args...)
+	out, err := tryGit(dir, args...)
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(out)
 }
 
-func tryGit(dir string, env []string, args ...string) (string, error) {
+func tryGit(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-c", "protocol.version=2"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t",
-		"GIT_COMMITTER_EMAIL=t@t", "GIT_TERMINAL_PROMPT=0"), env...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t",
+		"GIT_COMMITTER_EMAIL=t@t", "GIT_TERMINAL_PROMPT=0")
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
