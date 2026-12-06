@@ -192,7 +192,7 @@ custom provider, with `harness.provider` and `apiKey`. The guide
   `jr2.config.ts` Reference.
 - [ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md): the Custodian
   holds the keys, and a catalog provider can move to a gateway.
-- [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md): one `secrets`
-  list, and a secret goes where something names it.
+- [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md): one
+  `secrets` list, and a secret goes where something names it.
 - [ADR-0018](../reference/decisions/0018-instance-agents-are-definitions-jr2-assembles-the-harness.md): an Agent names
   its model.

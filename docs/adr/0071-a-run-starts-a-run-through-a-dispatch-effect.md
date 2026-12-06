@@ -40,9 +40,9 @@ composition and does not replace it. The two uses stay two mechanisms.
 - **Two placements, read from the target, and the author writes none.** With no `target` the Effect runs in the
   Orchestrator's own process and starts the run through the run host and the ledger directly, no wire and no token: the
   Orchestrator holds the Instance token already
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)) and is the single writer of runs, so a
-  start that went out through an Effector and back in over HTTP would carry a token for nothing. That is a fourth
-  Placement, `orchestrator`, and this is the one Effect that has it. With a target,
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)) and is the single writer of
+  runs, so a start that went out through an Effector and back in over HTTP would carry a token for nothing. That is a
+  fourth Placement, `orchestrator`, and this is the one Effect that has it. With a target,
   `target: { url, token: secret("ops-instance") }`, the Effect runs in the Instance Effector, which gains a `dispatch`
   kind, holds the token as an Effect secret and calls the foreign door; the url is an origin, scheme and host and a
   port, and a path, a query or userinfo in it is refused at build, since the Effector appends the door's path and the

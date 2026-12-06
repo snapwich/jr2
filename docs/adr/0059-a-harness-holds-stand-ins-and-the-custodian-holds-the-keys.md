@@ -57,7 +57,7 @@ Sandbox hold Stand-ins.
   Custodian reach its loopback, and each is jr2's own, so this wire has no TLS and the Harness trusts no CA of jr2's.
   The Harness makes no other call to the outside.
 - **The Harness speaks to the Orchestrator itself.** No MCP carries the Menu. For each Submission, `menu.ts` reads the
-  Menu and delivers a pick, with a signed call to the Orchestrator's Service (ADR-0058):
+  Menu and delivers a pick, with a call to the Orchestrator on a connection where it proved its key (ADR-0058):
 
   ```
   GET  /agents/<iid>/surface          the Menu
@@ -79,8 +79,8 @@ Sandbox hold Stand-ins.
   conversation's entries, whose `seq`s make a second send add nothing, are sent again on any reset; a pick only on a
   failure before the request was sent, so one that the Orchestrator may have read is not sent twice. A poll holds up to
   about 25 s, so an outstanding pick never rides one long request ([ADR-0002](0002-duplex-streaming-actor.md)). Nothing
-  is judged in the Custodian: the Orchestrator judges the signature's placement, the live registration, and the event's
-  name and payload ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)).
+  is judged in the Custodian: the Orchestrator judges the placement of the Harness's key, the live registration, and the
+  event's name and payload ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)).
 
 - **A guest harness calls its model at a name of jr2's own, with a token of one Turn.** A guest harness is in the
   Sandbox, so it cannot use the loopback listener. For each Turn of a guest harness, the Harness makes a random token,

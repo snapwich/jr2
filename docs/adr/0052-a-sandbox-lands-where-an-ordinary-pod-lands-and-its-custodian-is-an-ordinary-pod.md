@@ -24,10 +24,10 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
   has asked for. A requirement (`nodeSelector`) never conflicts with a preference, so the two sit side by side
   untouched.
 - **One predicate for each pod that runs Workspace code.** The Sandbox pod, each Command pod
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), the trial pod and the pod of the
-  Fence's check of `jr2 up`, and `jr2 up`'s summary all use the same `nodeSelector` and `tolerations`, and the same
-  RuntimeClass. The build set (ADR-0045) is the union of the nodes an ordinary pod lands on, where the kit's own pods
-  run, and the Sandbox nodes, intersected with the supported set as before.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), the trial pod and the pod
+  of the Fence's check of `jr2 up`, and `jr2 up`'s summary all use the same `nodeSelector` and `tolerations`, and the
+  same RuntimeClass. The build set (ADR-0045) is the union of the nodes an ordinary pod lands on, where the kit's own
+  pods run, and the Sandbox nodes, intersected with the supported set as before.
 - **A Custodian is an ordinary pod.** Each Custodian, the Instance Custodian, the check pod of the provider preflight
   and the Instance's cache land where the default scheduler puts a pod, with no selector and no toleration of
   `sandbox.*`, and on the node's own runtime. They run no Workspace code, and the Fence needs no node of its own: a

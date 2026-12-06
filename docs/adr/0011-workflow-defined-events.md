@@ -235,7 +235,7 @@ an event for a run.
   get a false 503. The hook log keeps a `too-large` line, which claims no delivery id. A `mac` check that the Instance
   Effector cannot answer (none is deployed, or no replica answers) is 503 too, so the service can send again: the
   Orchestrator holds no secret to check with
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **The kind's handshake comes after the verifier.** A Slack `url_verification` gets `{ "challenge": … }`, and a Discord
   `PING` gets `{ "type": 1 }`. A handshake reaches no handler, and the hook log keeps it as `handshake`. A request that
   the kind cannot read (its `read` throws, or gives no id or no event key) gets 400, and the hook log keeps the error as
@@ -293,11 +293,11 @@ an event for a run.
   that answer can only be an empty 200. So the `slack` kind's envelope for a click is an empty 200 and a follow-up, as
   data: a post of the text to the click's `response_url`. The door answers the empty 200, and then makes the post
   through the Instance Effector's `http` call
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)): to a host that the kind declares
-  (`hooks.slack.com`), with no secret (the url is in the verified payload), one try. The door refuses a url that does
-  not start with one of the kind's `posts`, and posts nothing. A failed or refused post is a `follow-up` line in the
-  hook log. A `reply` that threw is in its delivery's line, as `replyErrors`. It is the answer by another road, with no
-  slot, no ledger row and no run. No Machine can post it, because a click that reaches nothing has no run.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)): to a host that the kind
+  declares (`hooks.slack.com`), with no secret (the url is in the verified payload), one try. The door refuses a url
+  that does not start with one of the kind's `posts`, and posts nothing. A failed or refused post is a `follow-up` line
+  in the hook log. A `reply` that threw is in its delivery's line, as `replyErrors`. It is the answer by another road,
+  with no slot, no ledger row and no run. No Machine can post it, because a click that reaches nothing has no run.
 - **No deferred answer.** The text is a verdict or an outcome, which is ready when the answer leaves. The work never is.
   Discord's deferred answer (type 5) would make the run's result the answer, but its token lives 15 minutes, a run is
   often longer, and a deferred answer that nobody edits stays "thinking". When the door misses the service's 3 seconds,

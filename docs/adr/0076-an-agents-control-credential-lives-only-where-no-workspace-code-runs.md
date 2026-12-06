@@ -22,14 +22,14 @@ as another, whatever it writes.
   **Workspace code** is each process whose program or input comes from `/work`: the Working tools, tests, builds, git
   (its hooks, its filters, fsmonitor, textconv and each repository-local config), a `command` Effect, a stdio MCP
   server, and each container that a Docker daemon of the Sandbox starts for them. All of it runs in the Sandbox, or in a
-  Command pod ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+  Command pod ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **The Harness is not in the Sandbox.** It is a container of the Sandbox's Custodian, which is a pod of its own
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). One
   Harness serves every workspace-ful Agent below the `workspace()`. A Menu-only Agent has no Sandbox, and it runs on the
   Instance Harness ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). The Harness's image is the kit's:
   nothing of the Sandbox Image is in it, and no file that Workspace code can write.
-- **The control credential is the Harness's own key.** The Harness signs each call that it makes to the Orchestrator for
-  an Agent with a key pair that it makes at its first start and keeps in a memory volume of its container
+- **The control credential is the Harness's own key.** The Harness proves, on each connection that it opens to the
+  Orchestrator for an Agent, a key pair that it makes at its first start and keeps in a memory volume of its container
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). No token and no Stand-in carries an Agent's control:
   the Sandbox holds nothing that delivers a pick, in an env, in a file or in the memory of a process. Only the Harness
   delivers a pick, for the conversation whose model called the pick.

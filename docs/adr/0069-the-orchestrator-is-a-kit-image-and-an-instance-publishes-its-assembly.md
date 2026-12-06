@@ -163,8 +163,8 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
 - **The seal simplifies.** [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)'s rule stands: the staged tree
   records nothing about where or when it was staged, so one hash names one Assembly. The `.bin` shims it rewrote are
   deleted instead: the Orchestrator runs no bin from an Assembly (an Effect runs in an Effector,
-  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), and a path that names the Assembly's own
-  directory cannot be rewritten to a path that contains its own hash.
+  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and a path that names the
+  Assembly's own directory cannot be rewritten to a path that contains its own hash.
 
 ## Considered options
 

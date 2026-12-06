@@ -1,4 +1,4 @@
-# An Effector holds an Effect's secrets and signs its wire
+# An Effector holds an Effect's secrets and proves its key on its wire
 
 An Effect that holds a secret cannot run where Workspace code runs: that code could read the secret, or spend it on
 another host. A Held secret ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)) cannot do
@@ -60,7 +60,7 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   A Hook with a `mac` verifier
   ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)) names its secret as an
   Effect names one, and the secret is placed in the Instance Effector alone.
-  - **The `mac` check.** The Orchestrator sends, on the signed wire (below), the bytes to check, the signature, the
+  - **The `mac` check.** The Orchestrator sends, on the Effector's wire (below), the bytes to check, the signature, the
     secret's name and the algorithm. The Hook's kind gives the bytes, and the door makes every check that needs no
     secret itself, so the Effector reads no header and no timestamp. The Effector computes an HMAC over the bytes with
     that secret, compares it with the signature in constant time, and answers only "match" or "no match". It returns no
@@ -88,13 +88,15 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     names. It makes one pod, one time. The image is the one that the command states (`command(argv, { image })`,
     resolved as a Sandbox Image is,
     [ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), or the Workspace's Sandbox
-    Image. The pod's first process is the guest agent, which an init container copies in, as in a Sandbox. The pod runs
-    on the RuntimeClass of the Instance's Sandboxes
+    Image. An image that a command states needs what a Sandbox Image needs, `git` on the `PATH` first: the guest agent
+    clones the Repo and takes the commit with the image's git. The pod's first process is the guest agent, which an init
+    container copies in, as in a Sandbox. The pod runs on the RuntimeClass of the Instance's Sandboxes
     ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), with its
     Workspace's Size ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), with no Docker
     access, no User Container and no restart.
   - **It is behind the Fence of its Workspace's Sandbox** (ADR-0084): it reaches that Sandbox's Custodian and nothing
-    else, with the same Egress list. It cannot reach the Sandbox, and the Sandbox cannot reach it.
+    else, on the ports of `proxy` and the Effector's port for a guest agent, with the same Egress list. It cannot reach
+    the Sandbox, and the Sandbox cannot reach it.
   - **It holds the secrets that its command names, and no other.** The operator mounts each one as a file,
     `/run/jr2/secrets/<name>`, from the Secret that holds it (below). No key of jr2's, no push credential and no other
     Effect secret is in the pod.
@@ -110,9 +112,16 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     the Repo as a Sandbox's attach does, from the cache
     ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). The Effector then carries a git
     bundle of the commits that the cache does not hold from the Sandbox's guest agent to the Command pod's, and does not
-    parse it. The Command pod's guest agent fetches the commit from the bundle by its id and checks it out. A commit's
-    id is the hash of its content, so a bundle that the Sandbox made cannot put another tree under that id. No LFS
-    filter runs, so each Git LFS file is its pointer
+    parse it. It is a pipe: it reads a chunk from the Sandbox only when the Command pod took the last one, so it holds
+    no whole bundle, and it counts the bytes against the bound of a Handoff, 1 GiB
+    ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). Past the bound it stops, and the command
+    settles as one that could not start. The Command pod's guest agent takes the commit as a nested Workspace's cut
+    takes a Handoff (ADR-0080), and for the same reason: git before about 2.46 runs no fsck on a fetch from a bundle. It
+    refuses a bundle unless it has exactly one ref, at the commit. It unbundles into a git folder of its own, whose
+    alternates are the clone's objects, and the clone fetches that ref over `file://` with `fetch.fsckObjects=true`. So
+    only the commit's closure enters the clone, and git checks each object. Then it checks the commit out. A commit's id
+    is the hash of its content, so a bundle that the Sandbox made cannot put another tree under that id. No LFS filter
+    runs, so each Git LFS file is its pointer
     ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)). The answer carries
     `dirty: true` when the Sandbox's guest agent says that the Worktree held an edit that is not committed. That is the
     Sandbox's word: it informs, and it decides nothing.
@@ -149,46 +158,40 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   run; a `push` or an `http` start with that id drops the kept stop and runs, since the stop route is not theirs; a
   `dispatch` start with that id drops it and runs with no wait, since its stop is of the wait alone and the start may be
   the one the door takes. A `running` state names the run a dispatch started as soon as the door answers (`run`), so the
-  Orchestrator's ledger names the callee while the wait runs. The Effector keeps such a stop for twice the signing
-  window at least, past which a start signed before it is refused by its time. A malformed request starts nothing and
-  gets 400 with the reason; a request that names a secret the Effector does not hold is malformed. `/healthz` is the
-  readiness probe, unsigned, and says only whether the Effector takes new Effects; the probe is an exec probe, which
-  asks it from inside the container, so it needs no rule of the Custodian's policy (ADR-0084). An Effector reads at most
-  4 MiB of a request; it cannot verify a longer one, so it refuses it as unsigned. The Orchestrator never sends one: a
-  start whose body is longer settles with nothing sent and no intent row, as its kind's own outcome (ADR-0067) — an
-  `http` `refused`, a `push` `rejected` at stage `start`, a credentialed `command` `exited` 127 — because a body built
-  from context or a pick's param can reach the bound.
-- **Signed requests and signed answers, and no bearer.** This is the envelope of each wire between the Orchestrator and
-  a Custodian (ADR-0058). A request carries `X-Jr2-Time` (Unix milliseconds), `X-Jr2-Nonce` and `X-Jr2-Signature`: the
-  base64url Ed25519 signature, with the Orchestrator's key of the placement, over the wire's label
-  (`jr2-effector-request`), the method, the path, the time, the nonce and the hex sha-256 of the body, one per line. The
-  label differs for each wire, so a signature for the Harness is not one for the Effector beside it. An answer carries
-  the Effector's signature, with its own key, over `jr2-effector-response`, its status, the request's method, path and
-  nonce, and the sha-256 of its body. So an answer is bound to the one request that it answers. The Effector refuses a
-  request with no signature, a wrong one, a time before its process started or more than 5 minutes from its clock, or a
-  nonce it saw inside that window: 401, an empty body, no signature, before any route is read. It keeps the nonces it
-  saw in its process memory, and the start time covers what that memory cannot: a start sent again to the Effector after
-  its process restarted starts nothing. A refused caller learns nothing, not even whether an Effect exists. Reason: the
-  wire crosses the cluster's network in clear. Who reads it there learns no secret from a request, whose input is not
-  secret, and can forge neither a request nor an answer. Who can answer at the Custodian's address can make the call
-  fail, which is output. The start is compared on the wall clock, and a step back of that clock moves it nowhere: a
-  start whose time reads before it is refused whatever the clock reads now (the clocks' part is under Consequences).
+  Orchestrator's ledger names the callee while the wait runs. The Effector keeps such a stop for 10 minutes, far longer
+  than a start is on the wire: the Orchestrator sends a start one time, and without an answer it settles the Effect
+  `unknown` (ADR-0067). A malformed request starts nothing and gets 400 with the reason; a request that names a secret
+  the Effector does not hold is malformed. `/healthz` is the readiness probe, on a listener of the container's loopback
+  with no TLS, and says only whether the Effector takes new Effects; the probe is an exec probe, which asks it from
+  inside the container, so it needs no rule of the Custodian's policy (ADR-0084). An Effector reads at most 4 MiB of a
+  request, and it refuses a longer one. The Orchestrator never sends one: a start whose body is longer settles with
+  nothing sent and no intent row, as its kind's own outcome (ADR-0067) — an `http` `refused`, a `push` `rejected` at
+  stage `start`, a credentialed `command` `exited` 127 — because a body built from context or a pick's param can reach
+  the bound.
+- **The wire is mutual TLS, and no bearer.** It is the TLS of each wire between the Orchestrator and a Custodian
+  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)): on each connection the Orchestrator proves its key of
+  the placement, and the Effector proves its own. The Effector ends a handshake that does not prove the Orchestrator's
+  key, before it reads a request. So a refused caller learns nothing, not even whether an Effect exists. Who is on the
+  cluster's network reads no request and no answer, and can forge neither. Who can take the Custodian's address can make
+  the call fail, which is output. No bytes of one connection are good on another, so no other party can send a start
+  again, also after the Effector's process restarted. That an Effect starts at most one time is the ledger's rule
+  (ADR-0067), not the wire's.
 - **Hand-written types, and golden fixtures.** There is no code generator. The types are Go structs in
   `effector/internal/wire` and zod schemas in `@jr2/orchestrator`, the one definition each TypeScript type is inferred
   from. Go decodes with unknown fields disallowed. The golden fixtures in `effector/testdata/wire/` keep the two equal:
   one JSON file per request shape (`request.*`), per answer and outcome (`response.*`), per shape its decoder must
-  refuse (`reject.*`), the two signatures (`signature.*`), and the `mac` check's request, answers and refusals
-  (`mac.*`). Go decodes each request and encodes each response; the TypeScript tests read the same files by a relative
-  path, encode the requests and decode the responses.
+  refuse (`reject.*`), and the `mac` check's request, answers and refusals (`mac.*`). Go decodes each request and
+  encodes each response; the TypeScript tests read the same files by a relative path, encode the requests and decode the
+  responses.
 - **The Orchestrator's side.** `@jr2/orchestrator` speaks the wire through an injected transport (the unit tests' seam,
   [ADR-0010](0010-bdd-acceptance-tests.md)). It derives its key for the placement and stores none (ADR-0058). It reads
   the address and the public key of a Sandbox's Effector from the status of the Workspace object (ADR-0001), and those
-  of the Instance Effector from its config. A placement has one Effector. An answer without the Effector's signature is
-  not the Effector's, and never an outcome. To a start it is an answer lost and to a poll an Effector gone: the
-  Orchestrator asks again. When that gets one too, the Effect settles `unknown`, with that reason, and is not sent
-  again, `idempotent` or not: no retry changes the key that the answer is checked with. So another process on the
-  Effector's address makes the call fail and never holds the run in its state. A signed answer that is not the wire's
-  shape is a jr2 defect: the Effect errors.
+  of the Instance Effector from its config. A placement has one Effector. A peer that does not prove the Effector's key
+  is not the Effector, and nothing that it sends is an outcome. To a start it is an answer lost and to a poll an
+  Effector gone: the Orchestrator asks again. When that connection is refused too, the Effect settles `unknown`, with
+  that reason, and is not sent again, `idempotent` or not: no retry changes the key that the peer is checked with. So
+  another process on the Effector's address makes the call fail and never holds the run in its state. An answer of the
+  Effector that is not the wire's shape is a jr2 defect: the Effect errors.
 - **An Effector that stops, and one that started again.** A poll to an Effector that does not hold the Effect, because
   its process started again, gets 404 with `state: unknown`, and ADR-0067's ledger rule decides what follows. An
   Effector that gets SIGTERM refuses a new Effect (503, `error: stopping`, which starts nothing), finishes the Effects
@@ -196,7 +199,7 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   `stopping` was not sent: the Orchestrator sends it again until an Effector takes it or the Effect's timeout has
   passed. An outcome nobody reads is dropped 10 minutes after it settled: the Orchestrator stops polling an Effect whose
   state exited.
-- **Scrubbing, last, before the answer is signed.** Every string that leaves goes through it: an http body, its headers'
+- **Scrubbing, last, before the answer leaves.** Every string that leaves goes through it: an http body, its headers'
   values and names (a name reaches the Effector case-folded, so it is matched with case folded), a command's output,
   error text — and then the whole encoded answer. It matches every secret the Effector holds, not only the ones the
   current Effect names — and its own private key, as `[secret:effector-key]` — in three kinds of form: the exact value;
@@ -363,9 +366,9 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   pod, a key pair and a policy for a rollout with no wait. The Instance Custodian is one pod, so during its rollout a
   start waits for the new Effector, within the Effect's timeout.
 - **Check a Hook's `mac` in the Orchestrator.** Rejected: the Orchestrator runs every Machine's code, and an HMAC secret
-  in its process can sign a forged delivery. The check costs one call on the signed wire for each delivery.
+  in its process can sign a forged delivery. The check costs one call on the Effector's wire for each delivery.
 - **A verifier container of its own** for the Hook door. Rejected: it would be the same binary, with the same secret
-  mount and the same signed wire, so it adds a container and a key pair and closes nothing.
+  mount and the same wire, so it adds a container and a key pair and closes nothing.
 - **A `placement:` key on a secret.** Rejected: naming a secret in an Effect is what places it, and a key would be a
   second statement that can disagree with the first.
 
@@ -391,12 +394,11 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   accepts this and has no wire versioning: the refusal is a failed Effect, never a wrong push.
 - An `unknown` outcome is the Machine's to route. jr2 sends an `http` call again only when the author marked it
   `idempotent` ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)).
-- The Effector's Go tests run the wire, the scrubber, the dial guard and the connector with real processes: a request
-  with a wrong signature, an old time or a seen nonce starts nothing; a signed DELETE stops a command, `exited` with
-  SIGTERM, a program that catches SIGTERM gives its code beside the signal, and one that ignores it is killed past the
-  grace; an unsigned DELETE stops nothing; a DELETE on a push or an `http` path answers 405; a command start that
-  arrives after a DELETE of its id runs nothing, while a push or an `http` start does; and `git`, `git-lfs` and `ssh`
-  reach no address that the guard refuses.
+- The Effector's Go tests run the wire, the scrubber, the dial guard and the connector with real processes: a connection
+  that proves no key, or the key of another placement, starts nothing; a DELETE stops a command, `exited` with SIGTERM,
+  a program that catches SIGTERM gives its code beside the signal, and one that ignores it is killed past the grace; a
+  DELETE on a push or an `http` path answers 405; a command start that arrives after a DELETE of its id runs nothing,
+  while a push or an `http` start does; and `git`, `git-lfs` and `ssh` reach no address that the guard refuses.
 - The `@kind` tier carries the proofs a unit test cannot: an echo server in the seed namespace answers each header and
   the url in every encoding, and the run's snapshot, its feed and the answer the model reads must hold no form of the
   value — the step decodes every base64 and percent-encoded run it reads, so a leak of what the Effector built
@@ -405,15 +407,3 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   and from its file, scrubbed, says `dirty` over an uncommitted edit, and sees the pinned commit and not a later edit;
   its pod holds no other secret and is gone after the outcome; and no connection from the Sandbox reaches the Command
   pod.
-- **The start time asks the clocks to agree.** An Effector refuses a request signed before its process started, by the
-  Orchestrator's clock against its own. If the Orchestrator's clock is behind by more than the time between an
-  Effector's start and the first request it gets, that request is refused as unsigned: to the Orchestrator an answer
-  lost, so it asks again, and a call not marked `idempotent` settles `unknown` with nothing sent. The clocks of a
-  cluster's nodes agree far closer than that.
-- **A step back of a clock is the same disagreement.** A request carries only a wall time, and the start is compared on
-  the wall clock. When an Effector's clock steps back right after its start (a host's clock sync; a WSL2 host steps it
-  back by 1.6 s to 2.9 s about every 30 s), a request signed in the step's length after the start can read as signed
-  before it, and is refused: the answer lost above, never a start taken. The reverse is the guard's limit: a start
-  signed by a clock that reads later than the Effector's start, by more than the time between the signing and that
-  start, reads as signed after it. The guard holds as far as the clocks agree. On a WSL2 host, a call to an Effector in
-  the first second after its start can get the refusal.

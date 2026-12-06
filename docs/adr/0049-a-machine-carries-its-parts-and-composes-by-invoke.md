@@ -29,8 +29,8 @@ because they are one problem: **what a Machine depends on that is not inside it.
     ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)), and its plain-data
     parts ride the slot: the kind, where it runs, a `command`'s argv, an `http` Effect's method, fixed host and the
     names of the secrets it names — or the `open` sentinel where a package left the url, the argv or a secret's name for
-    its composer ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). `jr2 up` reads them
-    without running anything, and a secret named there is what places it.
+    its composer ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). `jr2 up`
+    reads them without running anything, and a secret named there is what places it.
   - **The Sandbox Image is a `workspace()` option**, static: `workspace(body, { input, image, repos, workGroup })`
     (`repos` is ADR-0051's, and follows the same rule). `image` is a string in one of two shapes — a `file:` URL
     (`import.meta.resolve("./image")`, a docker context the module ships) or a registry ref — or absent, which keeps

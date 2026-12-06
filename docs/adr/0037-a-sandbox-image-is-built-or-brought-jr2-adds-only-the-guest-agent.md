@@ -89,7 +89,7 @@ becomes the owner of every build) and promotes incidental image properties into 
   variable, as it does not get the PATH append; `jr2 workspace shell` does
   ([ADR-0009](0009-cli-and-instance-interface.md)). jr2's other git is out of scope: the sync runs under
   `GIT_CONFIG_NOSYSTEM` (ADR-0067), and the Effector and a Command pod have their own committer rules
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 
 - **The contract is the floor, and the preflight proves it.** What an Agent's work needs from the image, and nothing
   more: a POSIX shell, **`git`** on the system PATH (relocating git means `/usr/lib/git-core`, templates,

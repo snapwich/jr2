@@ -61,9 +61,9 @@ export default defineConfig({
 - **`harness` is the agent-runtime section** (ADR-0018): custom provider (`api`, `baseUrl`), the gateways pi's catalog
   providers call (`catalog`) and any other env — never which model to use; each definition names its own (ADR-0018).
 - **`secrets` is the Instance's one list of secrets**
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)): the credentials the Agents use — an
-  Anthropic key, read from `process.env`/`.env`, held by a Custodian's `proxy` and never by the Harness (ADR-0059) — and
-  the ones an Effect names, which only its Effector holds. Where each goes is read, never declared.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)): the credentials the Agents
+  use — an Anthropic key, read from `process.env`/`.env`, held by a Custodian's `proxy` and never by the Harness
+  (ADR-0059) — and the ones an Effect names, which only its Effector holds. Where each goes is read, never declared.
 - **`mcp` is the Instance's MCP servers**
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)): each
   by a name that the author chooses, remote (`url`, an optional `secret`) or stdio (`command`, `args`), with a
@@ -221,10 +221,11 @@ config below. A handle that matches more than one Workspace prints the candidate
   relay, joins the exec's stdin and stdout to one TCP connection to `127.0.0.1:<port>`. It prints
   `127.0.0.1:<local port>` and holds the forward until Ctrl-C, and it ends each `kubectl` child when it stops. With
   `--stdio` it carries one connection on its stdin and stdout, so it is an ssh `ProxyCommand`: `Host *.jr2` with
-  `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is the Workspace object's name with
-  `.jr2` after it. ssh runs the command in any folder, and with `-n` the verb needs no instance folder. There is no
-  routable Service for the User Container; the forward reaches it through the kube API. It works the same when the
-  Sandbox runs on a kernel of its own and when it runs on the node's kernel
+  `ProxyCommand jr2 workspace forward %h 2222 --stdio -n <namespace>`, where the host is the Workspace object's name
+  with `.jr2` after it and 2222 is the port of the image's sshd: the User Container does not run as root, so its sshd
+  listens above 1023 (ADR-0005). ssh runs the command in any folder, and with `-n` the verb needs no instance folder.
+  There is no routable Service for the User Container; the forward reaches it through the kube API. It works the same
+  when the Sandbox runs on a kernel of its own and when it runs on the node's kernel
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A kubelet
   port-forward is not the mechanism, because it enters the pod's network namespace on the node, and a Sandbox on a
   kernel of its own has its network namespace in its guest.
@@ -387,7 +388,7 @@ lockfile is what picks one ([ADR-0043](0043-the-kit-is-tested-as-installed-a-loc
   `@jr2/harness` ships inside a Kit image, never via npm
   ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)). The CLI ships as the `jr2`
   bin (`npx jr2`).
-- Workspaces are a first-class CLI resource backed by agent-sandbox's `Sandbox` CRs, label-linked to their runs and
-  their paths, and reached with kube credentials alone.
+- Workspaces are a first-class CLI resource backed by Workspace objects (ADR-0001), label-linked to their runs and their
+  paths, and reached with kube credentials alone.
 - Code is never loaded from a third party at run time (ADR-0008, ADR-0069): discovery is over the instance's own
   Assembly, which only `jr2 up` publishes. A run may bind a Machine's Open body with a Chart, which is data (ADR-0070).

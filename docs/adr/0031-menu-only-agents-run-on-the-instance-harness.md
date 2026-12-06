@@ -18,10 +18,11 @@ built.
   each Custodian, the same wires — whenever any Agent slot carried by a registered Machine (ADR-0049's walk) declares
   `workspace: "none"` ([ADR-0028](0028-what-an-agent-may-do-to-the-workspace-is-part-of-its-definition.md)), a
   registered Machine places an Effect on the Instance Effector, or a Hook needs that Effector
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), and deletes it otherwise. The scan is
-  static and definition-level, deliberately not workflow-level (workflow internals are not statically recoverable — the
-  same line ADR-0018 drew for model preflight); a declared-but-never-invoked `"none"` Agent over-deploys, erring toward
-  "the convention works when you need it". No config key names, sizes, addresses, or enables it.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and deletes it otherwise.
+  The scan is static and definition-level, deliberately not workflow-level (workflow internals are not statically
+  recoverable — the same line ADR-0018 drew for model preflight); a declared-but-never-invoked `"none"` Agent
+  over-deploys, erring toward "the convention works when you need it". No config key names, sizes, addresses, or enables
+  it.
 - **Placement is definition-wins, not nearest-wins.** A `workspace: "none"` Agent's Turn runs on the Instance Harness
   _always_ — even invoked from inside a `workspace()`. It is ADR-0028's thesis extended one step: an Agent that touches
   no Workspace has no reason to run in one, and a Sandbox — torn down at its Workspace's final state, replaced after an

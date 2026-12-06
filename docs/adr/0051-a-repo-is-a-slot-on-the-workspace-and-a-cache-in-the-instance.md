@@ -186,7 +186,7 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   the attach match), and mounts the matched entry's Secret into the Effector of that Custodian alone. It names the
   Secret and reads no value (ADR-0001). The Effector holds only the entries mounted there, matches a push's url as the
   operator does, longest match first, and refuses a url outside the entry. No Sandbox and no Command pod holds a push
-  credential ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+  credential ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **A push is refused with a fix that works, at `jr2 up` for a static Binding and at provision for any url.** One rule
   (`pushRefusal`), and the fix each refusal names is one the same rule then accepts: a url no entry matches (the entry
   to add, its `match` the url's host and directories, so always a prefix of the url); a local path (git's local

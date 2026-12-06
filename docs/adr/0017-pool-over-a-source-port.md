@@ -46,9 +46,10 @@ The pool draws from a **Source** port in one of three forms:
   [ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md), as a Gate's look does),
   and `items`, which turns its answer into the items in order (by default the answer itself, when it is a list). The
   read's input is the Pool's input. It is the re-queried set, read through an Effect, so the read can spend a secret
-  that the Instance Effector holds ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), which
-  a `next` in the Orchestrator cannot. A promise read holds no secret, and the default tier reads with one. A failed
-  read gives no items.
+  that the Instance Effector holds
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), which a `next` in the
+  Orchestrator cannot. A promise read holds no secret, and the default tier reads with one. A failed read gives no
+  items.
 - **Push**: `item`, a zod schema, and `hooks` whose handlers carry each item. Nothing can be read again: each item comes
   in a delivery, and the Pool holds it (below).
 

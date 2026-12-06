@@ -80,10 +80,11 @@ definition can state.
   Agent's Turns run can spend that secret, Workspace code can call every tool, so `jr2 up` refuses a list and takes only
   `"*"`. That is the case when the Sandbox's `workspace()` grants the secret, or when a credentialed `command` of that
   Workspace names it, whose Command pod holds the value
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A `"none"` Agent's Turns run on the
-  Instance Harness, which has no Sandbox, so it keeps its list. A stdio server runs as Workspace code and gets no list.
-  The token's own scopes are the outer limit. This is not the shape of `workspace: "read"` above: there the tool list is
-  the hint, because `bash` can write; here the list is the guarantee, because no Workspace code can spend the secret.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A `"none"` Agent's Turns
+  run on the Instance Harness, which has no Sandbox, so it keeps its list. A stdio server runs as Workspace code and
+  gets no list. The token's own scopes are the outer limit. This is not the shape of `workspace: "read"` above: there
+  the tool list is the hint, because `bash` can write; here the list is the guarantee, because no Workspace code can
+  spend the secret.
 - **A state before the reviewing state cuts the review Worktree on each round.** The sha under review moves between
   rounds, so each round cuts the one folder again at the new sha. The cut forces the folder to the commit and cleans it
   with `-ffd`, from a git folder of its own, so no config, attributes file or index that an Agent wrote changes the

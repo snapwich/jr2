@@ -57,14 +57,14 @@ An Effect in the body (ADR-0067) resolves the same ambient handles an Agent does
 in the enclosing Workspace's Sandbox, as the Agent's user. A `push` and an `http` whose body is a Worktree file run in
 the Effector of that Workspace's Custodian, the pod's `effector` container, and a `command` that names a secret runs in
 a Command pod of that Workspace ([ADR-0005](0005-sandbox-pod-composition.md),
-[ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)); the Command pod's image is the Sandbox
-Image unless the command states `image`. Each one's Worktree follows the Turn's rule (ADR-0057): its input names it, and
-under Repo Slots it must. A push goes to the Binding of its Repo Slot, the one slot or the one its static `slot` names,
-and after every push whose published commit is not the Agent's own — signed copies, or one squashed commit, signed or
-not — the Workspace's Harness moves the Agent's branch to the published commits (the sync, ADR-0067). An Effect of these
-kinds outside any `workspace()` is refused at invoke, as an error, never as output. A `command` that names a secret runs
-against a pinned commit in a Command pod, which holds the secrets that the command names and nothing of jr2's (ADR-0067,
-ADR-0068).
+[ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)); the Command pod's image is the
+Sandbox Image unless the command states `image`. Each one's Worktree follows the Turn's rule (ADR-0057): its input names
+it, and under Repo Slots it must. A push goes to the Binding of its Repo Slot, the one slot or the one its static `slot`
+names, and after every push whose published commit is not the Agent's own — signed copies, or one squashed commit,
+signed or not — the Workspace's Harness moves the Agent's branch to the published commits (the sync, ADR-0067). An
+Effect of these kinds outside any `workspace()` is refused at invoke, as an error, never as output. A `command` that
+names a secret runs against a pinned commit in a Command pod, which holds the secrets that the command names and nothing
+of jr2's (ADR-0067, ADR-0068).
 
 ## There is no retain policy: parking is retention
 

@@ -6619,7 +6619,7 @@ test("every text that says what jr2 up keeps of a valueFrom value names the dige
   }
   assert.ok(read > 0, "the texts were read");
   const adr = await readFile(
-    join(REPO_ROOT, "docs/adr/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md"),
+    join(REPO_ROOT, "docs/adr/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md"),
     "utf8",
   );
   const flat = adr.replace(/\s+/g, " ");

@@ -64,7 +64,7 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   tier's kept evidence ([ADR-0066](0066-a-model-tier-runs-a-real-model-and-a-change-to-what-it-reads-runs-the-tier.md)),
   see what came back where the call alone said `[publish] {}`. The print scrubs nothing of its own, as the rest of the
   conversation print scrubs nothing. What an Effector returns is scrubbed as
-  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md) claims, before it signs its answer: it
+  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md) claims, before it answers: it
   does not return a secret it holds in the forms it sent or in common encodings. The scrub does not try to catch a
   transformed secret (a hash, a truncation, an encoding it does not list), a partial echo, or a side channel, and a
   credentialed command's child reads the secret its command names (the argv can run a file the Agent wrote), so it can
@@ -227,10 +227,10 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
 
 ## Consequences
 
-- **The echo does not widen ADR-0014's open band.** The echo endpoint is authenticated wire (a signed request,
-  ADR-0058), so Emit payloads may ride it — the tokenless observation band still carries Emit types alone. What it does
-  widen is the pod-log surface: a run's narrative becomes readable by whoever can read the logs of the Workspace's
-  Custodian pod, the same audience the conversation bullet below already grants.
+- **The echo does not widen ADR-0014's open band.** The echo endpoint is authenticated wire (ADR-0058), so Emit payloads
+  may ride it — the tokenless observation band still carries Emit types alone. What it does widen is the pod-log
+  surface: a run's narrative becomes readable by whoever can read the logs of the Workspace's Custodian pod, the same
+  audience the conversation bullet below already grants.
 - **A scoped exception to ADR-0014**, recorded there. Observation is open and everything sensitive sits behind a
   Caller's scope; the print puts an Agent's reasoning, and the answers jr2 gave its picks, in front of whoever can read
   pod logs. The kept conversation is not part of the exception: it is behind `read`. Excluding a Working tool's results

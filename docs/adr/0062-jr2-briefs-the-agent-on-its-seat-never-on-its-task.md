@@ -15,7 +15,7 @@ one, has a Workspace whose processes are gone, with no way to know why.
   working directory, that a Menu-only Agent has no Working tools, and what happened to the last Turn. Nothing about the
   task — that is the Frame's — and nothing about style or care — that is identity's. Stand-ins are left out: the only
   change that knowing could cause is an attempt to go around the Custodian. The Workspace's Docker access and its Egress
-  list are left out too: an Agent finds the Docker daemon by `DOCKER_HOST` in its env
+  list are left out too: an Agent finds the Docker daemon at Docker's own socket
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a name that the
   list does not permit gets a refusal with jr2's reason
   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
@@ -350,9 +350,10 @@ one, has a Workspace whose processes are gone, with no way to know why.
   outstanding pick's answer is data too — the last reply since the pick, a party's event with its payload or a child's
   output (ADR-0024) — and its words ("Its answer: `approve` from Gate `review`, with {…}", "No reply came back for it.")
   are the Harness's, in the receipt and in the notice alike; "it moved the workflow, and nothing ran" is a guard
-  straight back's receipt alone. The standing part needs no wire: the Harness already holds its limits (cgroup and
-  Downward API env), the definition's `workspace` access, and the Menu. The wording lives in one place, and Harness
-  conformance checks it (ADR-0027).
+  straight back's receipt alone. The standing part needs no wire: the Harness already holds the Sandbox's CPUs and Size,
+  the definition's `workspace` access, and the Menu. The operator gives the Harness container the CPUs and the Size in
+  its env (ADR-0001). The Harness does not read them from its own cgroup, which is its Custodian's and not the
+  Sandbox's. The wording lives in one place, and Harness conformance checks it (ADR-0027).
 
 ## Considered options
 

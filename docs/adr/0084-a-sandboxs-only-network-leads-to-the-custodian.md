@@ -70,21 +70,26 @@ and that holds when Workspace code is root in the Sandbox.
   Sandbox can reach them. The Custodian's own dials pass its dial guard (ADR-0059), which refuses a private address but
   for a target that the config names exactly. A guest harness is in the Sandbox: it calls its model at a name of jr2's
   own, which the resolver answers and `proxy` serves (ADR-0059).
-- **A Custodian has a policy too.** Its NetworkPolicy admits its own Sandbox and the Command pods of its Workspace to
-  the ports of `proxy` and to the two ports where a guest agent connects, this Instance's Orchestrator to the ports of
-  the Harness and the Effector, and the operator to the port where it reads the public keys
-  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). No Custodian reaches another Custodian. Its egress to
-  the outside is open on the network, because a policy cannot decide by name: the dial guard and the Egress list, in
-  jr2's own code, decide it.
+- **A Custodian has a policy too.** Its NetworkPolicy admits its own Sandbox to the ports of `proxy` and to the two
+  ports where a guest agent connects, the Command pods of its Workspace to the ports of `proxy` and to the Effector's
+  port of the two, this Instance's Orchestrator to the ports of the Harness and the Effector, and the operator to the
+  port where it reads the public keys ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). No Custodian
+  reaches another Custodian. Its egress to the outside is open on the network, because a policy cannot decide by name:
+  the dial guard and the Egress list, in jr2's own code, decide it.
 - **The guest agent dials its Custodian.** The Sandbox admits no connection, so the guest agent opens each connection to
   the Harness and to the Effector, each on a port for the guest agent alone, over TLS in which it accepts only their two
-  keys (ADR-0058), and they send their calls on those connections. So a Sandbox needs no Service and no ingress rule,
-  and the Custodian needs no address of the Sandbox.
+  keys (ADR-0058), and they send their calls on those connections. At the start of each connection the guest agent gives
+  the random value of its Workspace object (ADR-0001), and the guest agent of a Command pod gives the value of its
+  Command object ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). So the
+  Harness and the Effector know which pod a connection is from, and a Command pod cannot answer as the Sandbox. The
+  value is not a secret from Workspace code of the pod that holds it: it names the pod, and each answer on the
+  connection is still that pod's word. So a Sandbox needs no Service and no ingress rule, and the Custodian needs no
+  address of the Sandbox.
 - **A Command pod is behind the Fence of its Workspace's Sandbox.** Its policy and its DNS setting are the Sandbox's:
-  one peer, that Sandbox's Custodian, on the same ports, with the same Egress list
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). `proxy` does not tell a Command pod
-  from its Sandbox, and it has no need to: both run Workspace code of one Workspace. The two pods cannot reach each
-  other.
+  one peer, that Sandbox's Custodian, on the ports of `proxy` and on the port where a guest agent connects to the
+  Effector, with the same Egress list (ADR-0068). It does not reach the port where a guest agent connects to the
+  Harness: only the Effector drives a Command pod. `proxy` does not tell a Command pod from its Sandbox, and it has no
+  need to: both run Workspace code of one Workspace. The two pods cannot reach each other.
 - **A refusal has a reason, and each one is logged.** A refused name gets a DNS answer that the name does not exist, at
   once. A permitted name has one address of one family, so a query for another record of it gets an empty answer at
   once, and a client that asks for both does not wait. A refused connection gets a TLS alert, an HTTP 403 or a line of

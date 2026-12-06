@@ -360,7 +360,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   and one that stopped after the tool with no pick is a miss. Its first measured run (2026-11-05) read 10 of 10, none
   void, so its floor is 9 of 10, and its cell is a baseline.
 - The kernel-kill claim of [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md) —
-  `kernel-noticed` — needs the Kata case
+  `kernel-noticed` — needs the VM case
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A correct Agent that
   reads "the kernel killed one process ... jr2 cannot say which process it was" does not assume that a process it
   started still runs. The workflow is `noticed`'s, with the same prompts; only the step's kill differs. At the `kill`

@@ -173,7 +173,7 @@ gives jr2 a way to know a Caller with no kube credentials, a scope for each act,
   - **A kind is pure and synchronous**: no I/O, no Promise, no clock. It is trusted code in the Orchestrator, as is
     every package that a Workflow imports. Its types refuse a Promise, but they cannot stop I/O. The firm guarantee is
     that no kind holds a `mac` secret, because the Orchestrator holds none
-    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
   - **A kind's id is short** (`sentry`): lowercase letters, digits and `-`, and it starts with a letter. One id is one
     kind in an Assembly. Two kinds with one id fail the typecheck and `jr2 up`. `defineHookKind` refuses an id of
     another form, an `api` that it does not know, and a `posts` entry that is not an `https://` url that ends in `/`. A
@@ -192,8 +192,8 @@ gives jr2 a way to know a Caller with no kube credentials, a scope for each act,
   - `mac`: the kind gives the bytes (GitHub: the raw body; Slack: `v0:{timestamp}:{body}`), and the door makes every
     check that needs no secret, such as the window on `at`. Then the Instance Effector computes an HMAC over those bytes
     with the named secret and algorithm, compares it with the signature in constant time, and answers only "match" or
-    "no match" ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A secret that verifies a
-    delivery can also forge one, so the Orchestrator never holds it.
+    "no match" ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A secret that
+    verifies a delivery can also forge one, so the Orchestrator never holds it.
   - `token`: the service sends a shared token in a header (GitLab). The door, in the Orchestrator, compares its sha-256
     with the digest that `jr2 up` gave it, and then removes the header. The digests go in one Secret,
     `jr2-hook-digests`, as one JSON object from the secret's name to its digest. It is not `jr2-caller-digests`, because

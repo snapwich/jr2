@@ -25,18 +25,18 @@ A **Workspace object** asks for one Sandbox and its Custodian. It states only wh
 - the run and the Workspace's path in it, which become the labels that the `jr2 workspace` verbs select by;
 - `repos`, the url of each Repo Slot that the Machine binds from the run's input
   ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md));
-- `handoff`, the staged commit that a nested Workspace takes
-  ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md));
+
 - `shutdownTime`, which the Lease moves (below), and the Lease's hold mark (ADR-0021);
 - `publicKey`, the Orchestrator's public key for this placement
-  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)).
+  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and a random value, which the Sandbox's guest agent
+  gives when it connects to its Custodian (ADR-0084).
 
 A **Command object** asks for one Command pod
-([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). It names its Workspace object, the Effect
-by its slot in the Assembly, and a random value, by which the Effector knows the pod's guest agent. From one Command
-object the operator makes one pod, one time, with the image and the secrets that the converged ConfigMap states for that
-slot, behind the Fence of the Workspace's Sandbox, and it writes the pod's phase into the object's status. The
-Orchestrator deletes the object when it has read the command's outcome.
+([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). It names its Workspace
+object, the Effect by its slot in the Assembly, and a random value, by which the Effector knows the pod's guest agent.
+From one Command object the operator makes one pod, one time, with the image and the secrets that the converged
+ConfigMap states for that slot, behind the Fence of the Workspace's Sandbox, and it writes the pod's phase into the
+object's status. The Orchestrator deletes the object when it has read the command's outcome.
 
 **The facts of a Machine come from the converged ConfigMap, never from the object.** For each Assembly, `jr2 up` writes
 one immutable ConfigMap, `jr2-converged-<assembly hash>`, and keeps it while the Assembly is the current one or a live
@@ -57,8 +57,9 @@ jr2's code only. From one Workspace object it makes four objects, in three steps
    ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so that no pod of the pair is on the network
    before its policy;
 2. the Custodian pod: the Harness, the Effector and `proxy`, each with only the Secrets that the ConfigMap names for it
-   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md), ADR-0068), and the Orchestrator's
-   public key;
+   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md), ADR-0068), the Orchestrator's public
+   key and the Workspace object's random value, and for the Harness the Sandbox's CPUs and Size, which it tells each
+   Agent ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md));
 3. the `Sandbox` CR of agent-sandbox, after the Custodian pod is Ready and the operator has read the public keys of its
    Harness and Effector (ADR-0058) and the certificate of the Sandbox's CA (ADR-0059), because the template holds them.
    So the Custodian, its Service and the policy serve before the Sandbox sends its first packet.
@@ -84,7 +85,8 @@ The template of the Sandbox CR holds:
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement from `sandbox.*`, and a
   soft affinity that keeps the Sandbox and its Custodian on one node
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md));
-- the public keys that the guest agent answers (ADR-0058), and the certificate of the Sandbox's CA (ADR-0059).
+- the public keys that the guest agent answers (ADR-0058), the Workspace object's random value, and the certificate of
+  the Sandbox's CA (ADR-0059).
 
 The operator gives each object labels of its own, with a random id for the pair, and it copies no label and no
 annotation from the Workspace object. The Workspace object owns each of the four from its creation, so the garbage
@@ -150,8 +152,8 @@ for a node or for quota is never deleted as abandoned ([ADR-0064](0064-a-workspa
 changes the object's spec and the CR's, and not a pod: each pod keeps its UID and stays Ready.
 
 The time is absolute: the Orchestrator writes it from its clock, and agent-sandbox's controller reads it with its own.
-Clocks that differ by seconds (ADR-0068 measured a host whose clock steps back by up to 2.9 s) move the end by that
-much, which 30 minutes absorb.
+Clocks that differ by seconds (a measured WSL2 host steps its clock back by up to 2.9 s) move the end by that much,
+which 30 minutes absorb.
 
 No owner reference ties a Workspace object to a run, because nothing in the cluster represents a run: the Lease asserts
 liveness, and the Orchestrator learns from its watch (ADR-0021, ADR-0063).
@@ -206,8 +208,8 @@ These are accepted gaps, recorded so that they are not forgotten.
   makes nothing: the Custodian, the pair's labels and the order of the pair stay the Orchestrator's to make.
 - **agent-sandbox's templates and claims**, where the Orchestrator writes a claim against a template that `jr2 up`
   wrote. Rejected: a claim makes one pod. A Sandbox needs a Custodian, a Service and a NetworkPolicy that are made in
-  order, with keys that go from one to the next, and a claim cannot carry what differs from run to run: a Repo's url, a
-  Handoff, the Orchestrator's key.
+  order, with keys that go from one to the next, and a claim cannot carry what differs from run to run: a Repo's url,
+  the Orchestrator's key.
 - **jr2's own controller makes the Sandbox's pod, with no agent-sandbox.** Rejected: one pod for an object, and its end
   at a time, is code that a project of the Kubernetes community maintains for the same purpose. The operator composes,
   and agent-sandbox runs.

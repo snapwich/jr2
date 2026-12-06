@@ -358,7 +358,7 @@ export const HttpOutputShape = z.union([
  *
  * @see docs/concepts/effects.md
  * @see docs/guides/run-a-command-or-call-a-url.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  */
 export type HttpOutput = z.infer<typeof HttpOutputShape> | LaterOutcome;
 

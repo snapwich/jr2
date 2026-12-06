@@ -156,7 +156,7 @@ The child's Agents must not need to know jr2. In the child, git is ordinary:
 - **The Orchestrator carries the files, and no route faces a Sandbox.** It already talks to every Harness
   ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). When it runs the child's cut Effect, the Orchestrator
   checks the Handoff of that Effect's input against the ledger and records the source on that cut's intent row. Then it
-  uses two legs of the Harness wire, each a signed request (ADR-0058):
+  uses two legs of the Harness wire (ADR-0058), whose TLS proves each byte of a stream:
   - `POST /handoff` on the source Harness, with the path and the head of the ledger row. The source Harness runs the
     bundle step and answers with one stream: the bundle, then the Git LFS objects.
   - `PUT /handoffs/<id>` on the child's Harness, with the Effect's id, before the Orchestrator starts the cut's exec

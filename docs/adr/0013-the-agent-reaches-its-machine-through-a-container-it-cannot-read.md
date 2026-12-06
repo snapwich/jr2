@@ -146,7 +146,7 @@ is needed either (ADR-0006).
   Menu. The Harness and the Instance Effector speak MCP only as clients of an author's servers
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)).
 - **The `@kind` e2e tier owns the Harness → Orchestrator leg.** A Custodian's Harness calls its tool for real, so a
-  broken leg is a red test; a call to an agent route with no signature, or with the key of another placement, is
+  broken leg is a red test; a connection to the agent routes that proves no key, or the key of another placement, is
   refused; and an Agent's `bash` gets no answer from the Orchestrator's address. The mechanics tier plays
   `/agents/:iid/*` from the host, which is honestly simulating the Harness's Menu, not an Agent.
 - **Per-agent identity within one Sandbox is ADR-0076.** A credential that an Agent's code could read would let one
@@ -156,8 +156,9 @@ is needed either (ADR-0006).
   cannot deliver a pick as the reviewer.
 - **The network is a second layer, not the control.** The Fence keeps each Sandbox from the Orchestrator, and a
   Custodian's policy admits the Orchestrator alone to its Harness (ADR-0058, ADR-0084). The Orchestrator itself is
-  reachable on the cluster's network, and there only a signed call or a Caller's credential does anything.
-- **The Harness wire is authenticated in the other direction too.** The Orchestrator signs each call to a Harness with
-  the key that it derives for the placement (ADR-0058).
+  reachable on the cluster's network, and there only a Harness that proves its key or a Caller's credential does
+  anything.
+- **The Harness wire is authenticated in the other direction too.** The Orchestrator proves the key that it derives for
+  the placement on each connection to a Harness (ADR-0058).
 - **Callers without kube credentials are ADR-0078's.** The Instance token rides kube RBAC for anyone with cluster creds;
   a Caller without them (`--url` mode, a browser, a Hook) holds a named token, a JWT or a Hook's signature.

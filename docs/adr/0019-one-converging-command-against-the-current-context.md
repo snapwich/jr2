@@ -94,10 +94,10 @@ The layers of `up`:
   key of an `envFrom` Secret, and names the Secret, the key and the held secret (ADR-0059, R14). A credential that an
   Agent's work uses is a held secret: `up` writes a literal value into `jr2-held-secrets-<key>` for each placement that
   names it, which only that placement's `proxy` mounts, and each Effect secret into its placement's own Secret
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). The signing key and the key pairs of
-  the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept across converges: made
-  on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA: the `proxy` of each
-  Sandbox's Custodian makes its own (ADR-0059).
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). The signing key and the key
+  pairs of the Instance Custodian ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)) are kept across
+  converges: made on first need, never rotated by `up`, because live pods verify against them. `up` makes no CA: the
+  `proxy` of each Sandbox's Custodian makes its own (ADR-0059).
 - **Repos**: `up`'s walk of the registered Machines collects every bound Repo Slot (ADR-0049,
   [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)), to refuse an open slot nobody
   bound, and to see which urls need a key. For an Instance with a Repo Slot it deploys the Instance's cache, one pod

@@ -49,14 +49,14 @@ an Agent is a definition jr2 maps into the Harness, and the Instance folder hold
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The Agent executes code in the
   Sandbox, so a key there is a key it can take away, and the Harness needs no key: it sends each model call through the
   `proxy` beside it. The top-level `secrets` list declares each credential
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A model key is a Held secret for the
-  pods whose Agents name a model of a provider that reads it; `jr2 up` gives its value to the `proxy` of each such
-  placement — and, where an Effect also names it, to that Effect's Effector — and the Harness holds the key's Stand-in.
-  `harness.provider.apiKey` is one implicitly: the held secret `JR2_PROVIDER_API_KEY`, bound to `baseUrl`'s host, so it
-  is in no Secret of the Harness's env and `baseUrl` must be `https://` when a key is set. A known model key in
-  `harness.env`, or in an `envFrom` Secret, is refused. The host of a key is permitted for the pods that hold the key. A
-  model endpoint with no key needs no entry on an Egress list: the Harness's call is jr2's own, and it leaves from the
-  Custodian ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A model key is a Held
+  secret for the pods whose Agents name a model of a provider that reads it; `jr2 up` gives its value to the `proxy` of
+  each such placement — and, where an Effect also names it, to that Effect's Effector — and the Harness holds the key's
+  Stand-in. `harness.provider.apiKey` is one implicitly: the held secret `JR2_PROVIDER_API_KEY`, bound to `baseUrl`'s
+  host, so it is in no Secret of the Harness's env and `baseUrl` must be `https://` when a key is set. A known model key
+  in `harness.env`, or in an `envFrom` Secret, is refused. The host of a key is permitted for the pods that hold the
+  key. A model endpoint with no key needs no entry on an Egress list: the Harness's call is jr2's own, and it leaves
+  from the Custodian ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
 - **MCP is the one extension contract for tools.** Beyond its Working tools and its Menu, an Agent gets tools only from
   the MCP servers that its definition names (`mcp`), and jr2 has no tool API of its own
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). The

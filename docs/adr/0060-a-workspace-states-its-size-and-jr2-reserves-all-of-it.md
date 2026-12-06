@@ -67,8 +67,8 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   inside a limit of their own; an author need not give one. In the gVisor case no run has measured how a container's
   limit holds.
 - **A Command pod has its Workspace's Size**, reserved whole as a Sandbox's is, for the life of its command
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), and the RuntimeClass's overhead with
-  it. It has one container, so no split applies.
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and the RuntimeClass's
+  overhead with it. It has one container, so no split applies.
 - **Kit numbers.** Default Size: memory 2Gi, cpu 1. Node gives each process a V8 heap of about 55% of its container
   limit, and hono's `tsc` aborted with a heap error below about 1.1Gi, so 1Gi fails a common task. 2Gi covers `tsc` +
   vitest, `cargo build` and Playwright at 2 workers; Playwright at 4 workers and large monorepos state a Size. No
@@ -78,7 +78,7 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   share (minimum 64Mi). It reserves nothing extra (shm is charged inside the container's limit), and a full shm is
   ENOSPC or SIGBUS — a tool error, never an OOM (lab). The guest agent clears it at start: shm files outlive a container
   restart and stay charged to the pod, which crash-looped the restarted container in the lab. There is no `shm` field; a
-  Machine that needs more raises its Size. In the Kata case
+  Machine that needs more raises its Size. In the VM case
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) the mount at
   `/dev/shm` is a tmpfs in the guest with no size of its own: Kata 4.3.1 does not apply the `sizeLimit`, so the tmpfs is
   full at about half the guest's memory, the default of a tmpfs. The `sizeLimit` does not hold there, and no container
@@ -91,12 +91,15 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   places the pod and ranks it last under node disk pressure; no `sizeLimit` and no limit, because passing one evicts the
   pod and loses `/work` (T12). Disk is not part of the Size: Substrate's template size is cpu and memory only.
 - **Priority.** `jr2 up` creates two cluster-scoped PriorityClasses beside the CRDs: `jr2-control` (100000,
-  PreemptLowerPriority) for the Orchestrator, the operator, the Instance's cache and the check pod of a converge, which
-  are small, fixed and needed by every Sandbox; `jr2-sandbox` (1000, preemptionPolicy `Never`) for each Sandbox, its
-  Custodian, each Command pod and the Instance Custodian. A pod of ordinary priority cannot preempt a live Workspace,
-  and a waiting Sandbox evicts nobody. A pair has one class, because the loss of either pod ends the Workspace
-  (ADR-0021): a Custodian that preempts for a Sandbox that then waits would evict for nothing. Both classes stay far
-  below the system classes. A cluster with its own scheme names its classes in
+  PreemptLowerPriority) for the Orchestrator, the operator, the Instance's cache, the Instance Custodian and the check
+  pod of a converge, which are small, fixed and needed by every run; `jr2-sandbox` (1000, preemptionPolicy `Never`) for
+  each Sandbox, its Custodian and each Command pod. The Instance Custodian is one pod that each Hook, each Instance
+  Effect and each Menu-only Agent of the Instance needs
+  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)): in a class that preempts nobody, it would wait
+  behind the Sandboxes that fill a cluster after a roll or a drain. A pod of ordinary priority cannot preempt a live
+  Workspace, and a waiting Sandbox evicts nobody. A pair has one class, because the loss of either pod ends the
+  Workspace (ADR-0021): a Custodian that preempts for a Sandbox that then waits would evict for nothing. Both classes
+  stay far below the system classes. A cluster with its own scheme names its classes in
   `priorityClasses: { control?, sandbox? }`.
 - **Voluntary disruption.** A Sandbox pod, its Custodian pod, a Command pod and the Instance Custodian pod carry
   `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` and `karpenter.sh/do-not-disrupt: "true"`: moving one loses
@@ -107,16 +110,18 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 - **jr2's own pods are kit-sized, with no config key**: memory request = limit, a CPU request, no CPU limit (a
   provisioning burst needs CPU, and no Substrate move applies to them). A pod whose memory request is its limit is not
   above its request, so node memory pressure picks it after each pod that is. Orchestrator 500m / 1Gi. Operator 50m /
-  128Mi: it caches the Workspace and Command objects of the cluster and no pod, because agent-sandbox makes each
-  Sandbox's pod (ADR-0001). The cache 50m, memory request 128Mi and limit 1Gi: an exception, since `git index-pack`
-  spikes and its OOM costs only a refetch. A Custodian, of a Sandbox or of the Instance, is three containers: `harness`
-  250m / 1Gi (the Instance Harness frees every conversation that no live run holds, ADR-0031); `effector` 50m, memory
-  request 128Mi and limit 1Gi, the second exception, since it imports a push's bundle with `git index-pack` and its OOM
-  costs the Effects in flight there, which the ledger settles (ADR-0067); `proxy` 50m / 128Mi. So a Custodian asks for
-  350m and 1280Mi. No run has measured a Custodian: the `harness` number is the one of a Harness that held each
-  conversation of an Instance, and the `proxy` number is a first value. The prototype measures the three, and the
-  numbers here follow that measure. The check pod of a converge (ADR-0019) has a `proxy` of the same size and a check
-  container of 50m / 96Mi, for a few seconds.
+  128Mi: it caches the Workspace and Command objects of the cluster and, by label, the pods of each pair and of each
+  command, whose facts it copies into those objects ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). No run
+  has measured it with those pods. The cache 50m, memory request 128Mi and limit 1Gi: an exception, since
+  `git index-pack` spikes and its OOM costs only a refetch. A Custodian, of a Sandbox or of the Instance, is three
+  containers: `harness` 250m / 1Gi (the Instance Harness frees every conversation that no live run holds, ADR-0031);
+  `effector` 50m, memory request 128Mi and limit 1Gi, the second exception, since it imports a push's bundle with
+  `git index-pack` and its OOM costs the Effects in flight there, which the ledger settles (ADR-0067); `proxy` 50m /
+  128Mi. So a Custodian asks for 350m and 1280Mi. No run has measured a Custodian: the `harness` number is the one of a
+  Harness that held each conversation of an Instance, and the `proxy` number is a first value. These are first values,
+  and the sum is large beside a small Sandbox. The prototype must give the measure of each of the three, idle and under
+  a Turn, and the numbers here are then set from that measure. The check pod of a converge (ADR-0019) has a `proxy` of
+  the same size and a check container of 50m / 96Mi, for a few seconds.
 
 ## Considered options
 
@@ -150,7 +155,7 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 - On a move to Substrate, a Workspace with a User Container split needs a microVM pool: Substrate accepts per-container
   limits on microVM runtimes only, and gVisor refuses them.
 - `jr2 up` warns — never refuses — when no current Sandbox node could hold a Workspace's Size, with the RuntimeClass
-  overhead in the Kata case (the ADR-0052 stance: the node set moves).
+  overhead in the VM case (the ADR-0052 stance: the node set moves).
 - The kit-sized pods of an Instance ask for 900m before any Sandbox (the Orchestrator, the Instance Custodian and the
   cache), and the operator asks the cluster for 50m once. Each Sandbox adds its Size, its Custodian's 350m and, in the
   VM case, the RuntimeClass's 250m overhead. So the `@kind` tier on a 4-vCPU hosted runner runs one worker, not the

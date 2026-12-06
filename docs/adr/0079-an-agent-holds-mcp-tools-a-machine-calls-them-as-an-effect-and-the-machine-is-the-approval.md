@@ -20,7 +20,7 @@ second approval in the Harness would be a state that the Machine cannot see.
   server's tools join the Agent's tools. The Harness is the MCP client, and the server's credential is a Held secret
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). A Machine calls a server as an
   Effect: the `mcp` Effect runs in the Instance Effector, with an Effect secret and no model
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
 - **The Machine is the approval.** An Agent's MCP tool runs when the model calls it, within its allowlist (below). The
   Harness has no `requireApproval`, no ask mode and no callback. A call that needs approval is the Machine's: the Agent
   makes a pick, a Gate takes the approval, and an `mcp` Effect makes the call. The Effect's output is the pick's answer
@@ -60,9 +60,9 @@ second approval in the Harness would be a state that the Machine cannot see.
   - A remote server whose secret Workspace code of the Sandbox where the Agent's Turns run can spend takes only `"*"`,
     and `jr2 up` refuses a list. That is the case when the `workspace()` of that Sandbox grants the secret, or when a
     credentialed `command` of that Workspace names it, whose Command pod holds the value
-    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). Each lets a file that the Agent wrote
-    call every tool of the server, so a list would be a hint, and jr2 does not give a hint the form of a guarantee. A
-    `"none"` Agent's Turns run on the Instance Harness, which has no Sandbox, so it keeps its list.
+    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). Each lets a file that the
+    Agent wrote call every tool of the server, so a list would be a hint, and jr2 does not give a hint the form of a
+    guarantee. A `"none"` Agent's Turns run on the Instance Harness, which has no Sandbox, so it keeps its list.
   - A stdio server has no `tools` field. The Agent gets every tool of the server. The server's version is fixed in the
     Sandbox Image, and it runs as Workspace code (below), so a list would guard nothing.
 

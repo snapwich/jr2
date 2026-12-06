@@ -8,14 +8,14 @@ ServiceAccount, the signing key and the Instance token, and every fence jr2 buil
 process: it reaches its Machine through a container it cannot read
 ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)), holds Stand-ins and never keys
 ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), and spends a credential only through
-an Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). One `fromPromise` written by
-an Agent and imported by the Orchestrator collapses all of them. So an Agent's workflow cannot be code. The grill of
-2026-10-18 found that it does not need to be, and the prior art agrees: Step Functions keeps every `Resource` a constant
-and puts all authority in the role; Argo's answer to "anyone who can submit a Workflow gets any ServiceAccount" was a
-strict mode where a submitter may only reference a human-owned template; Temporal's own answer to "dynamic" is a trusted
-interpreter walking untrusted JSON; Stately's v6 serializer stores a machine as data with implementations by name and
-refuses inline code outright. In-process isolates (`node:vm`, `isolated-vm`, QuickJS in wasm) are argued against by
-their own maintainers, and the escapes shipped in systems that used them were in the bridge.
+an Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). One `fromPromise`
+written by an Agent and imported by the Orchestrator collapses all of them. So an Agent's workflow cannot be code. The
+grill of 2026-10-18 found that it does not need to be, and the prior art agrees: Step Functions keeps every `Resource` a
+constant and puts all authority in the role; Argo's answer to "anyone who can submit a Workflow gets any ServiceAccount"
+was a strict mode where a submitter may only reference a human-owned template; Temporal's own answer to "dynamic" is a
+trusted interpreter walking untrusted JSON; Stately's v6 serializer stores a machine as data with implementations by
+name and refuses inline code outright. In-process isolates (`node:vm`, `isolated-vm`, QuickJS in wasm) are argued
+against by their own maintainers, and the escapes shipped in systems that used them were in the bridge.
 
 ## Decision
 
@@ -286,10 +286,10 @@ their own maintainers, and the escapes shipped in systems that used them were in
   true.
 - **A Chart as an anonymous run with no Chart wrapper.** Rejected: every fence above is the wrapper's; and the run would
   have no Workflow name for `jr2 status`, drift reporting and the Console.
-- **A kit Effect that publishes a Chart from a Machine** (`publishChart`, over the Effector's signed wire, no token).
-  Deferred: nothing needs an Agent to keep a Chart yet; a Machine that wants one later runs it by name after a human or
-  a tool published it. If it comes, it is an Effect the author writes in, with or without a Gate, and never a side
-  effect of running an Open body.
+- **A kit Effect that publishes a Chart from a Machine** (`publishChart`, over the Effector's wire, no token). Deferred:
+  nothing needs an Agent to keep a Chart yet; a Machine that wants one later runs it by name after a human or a tool
+  published it. If it comes, it is an Effect the author writes in, with or without a Gate, and never a side effect of
+  running an Open body.
 
 ## Consequences
 

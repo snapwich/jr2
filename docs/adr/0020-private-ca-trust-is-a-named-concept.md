@@ -22,9 +22,9 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
   Each container of a Custodian that opens TLS to the outside mounts it: `proxy` and the Effector verify their upstreams
   against it, and never against a CA of jr2's
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
-  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), so a corporate gateway whose certificate
-  chains to the private CA is trusted. The Harness reaches its model through the `proxy` beside it, so the one check is
-  `proxy`'s.
+  [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), so a corporate gateway whose
+  certificate chains to the private CA is trusted. The Harness reaches its model through the `proxy` beside it, so the
+  one check is `proxy`'s.
 - **A Sandbox also trusts its own CA, in variables and never in the image's store** (ADR-0059,
   [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). `proxy` ends the TLS of each Intercepted host
   with a leaf of the Sandbox's CA. The init container of a Sandbox writes two files beside the guest agent: `extra.crt`

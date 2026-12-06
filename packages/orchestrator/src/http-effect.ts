@@ -229,7 +229,7 @@ const openSecretOf = new WeakMap<object, object>();
  *
  * @see docs/concepts/secrets-and-trust.md
  * @see docs/guides/run-a-command-or-call-a-url.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function secret(name: string): Secret;
@@ -338,7 +338,7 @@ function partOf(s: Secret): TextPart {
  *
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  */
 export function text<const V extends Array<Secret | OpenSecret | string>>(
   strings: TemplateStringsArray,
@@ -396,7 +396,7 @@ export function text(strings: TemplateStringsArray, ...values: Array<Secret | st
  *
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function bearer<const S extends Secret>(s: S): MarkedIf<S, { readonly bearer: Secret }>;
@@ -443,7 +443,7 @@ export function bearer(s: Secret): { readonly bearer: Secret } {
  *
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md
  */
 export function basic<const U extends string | Secret | Text, const P extends string | Secret | Text>(
@@ -1492,7 +1492,7 @@ function parseDuration(d: Duration): number {
  * @see docs/concepts/effects.md
  * @see docs/guides/run-a-command-or-call-a-url.md
  * @see docs/concepts/secrets-and-trust.md
- * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md
+ * @see docs/reference/decisions/0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md
  * @see docs/reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md
  */
 export function http<

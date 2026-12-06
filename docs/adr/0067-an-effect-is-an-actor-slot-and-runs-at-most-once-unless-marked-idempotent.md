@@ -10,10 +10,10 @@ resource or get its prompt
 ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)). Beside
 them, `worktree()` is a kit Effect on the `command` machinery that cuts a Worktree
 ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). An Effect that holds a secret runs in an
-Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). A `command` whose env names a
-secret, the credentialed `command`, runs Workspace code with that secret, so it runs in a Command pod (below). A
-`dispatch` with no target runs in the Orchestrator's own process, the one Effect that does: it starts the run through
-the run host and holds no secret.
+Effector ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). A `command` whose
+env names a secret, the credentialed `command`, runs Workspace code with that secret, so it runs in a Command pod
+(below). A `dispatch` with no target runs in the Orchestrator's own process, the one Effect that does: it starts the run
+through the run host and holds no secret.
 
 ## Decision
 
@@ -91,7 +91,7 @@ the run host and holds no secret.
 - **A `command` that names no secret runs in its Workspace's Sandbox**, as a child of the guest agent, at the Harness's
   call ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): the image's user, the
   Sandbox Image's tools, the same env and Stand-ins as the Agent's `bash` (ADR-0059), and no credential of its own. The
-  Harness serves it on `/exec/:id`, on its signed wire as every Harness route (ADR-0058); the Instance Harness has no
+  Harness serves it on `/exec/:id`, on the Harness's wire as every Harness route (ADR-0058); the Instance Harness has no
   Sandbox and refuses it (ADR-0031). Outside a `workspace()` a command is refused at invoke. Its cwd is the Worktree its
   input names (`worktree`), which is required under Repo Slots, because a Workspace that only clones has no Worktree for
   a default to name (ADR-0075). In a Workspace with no Repo Slot its cwd is `/work`, which the Workspace's steps share —
@@ -179,12 +179,12 @@ the run host and holds no secret.
   prompt's messages and `structured` is the `messages` list. An `output:` schema for `structured` is Later.
 - **A credentialed `command`: `command(argv, { env: { NAME: secret("x") | secret("x").path }, pin?, image? })`.** Naming
   a secret is what places it: it runs in a Command pod of the Workspace whose body invokes it
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), with no `placement:` key, and so does
-  an env that names `secret(open)`, whose name the composer binds (ADR-0054). Its argv may run a file the Agent wrote,
-  so the pod holds only the secrets that the command names, and nothing of jr2's. Its input names its Worktree
-  (`worktree`), and that path needs a cut's settled row with a branch, as a `push` does: a path alone does not name the
-  target of a credential. With none it settles `exited` 127, and nothing runs. It runs against one commit: the tip of
-  that row's branch when it starts, or, with `pin`, the commit the Effect's input names (`{ sha }`, one a Gate
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), with no `placement:` key,
+  and so does an env that names `secret(open)`, whose name the composer binds (ADR-0054). Its argv may run a file the
+  Agent wrote, so the pod holds only the secrets that the command names, and nothing of jr2's. Its input names its
+  Worktree (`worktree`), and that path needs a cut's settled row with a branch, as a `push` does: a path alone does not
+  name the target of a credential. With none it settles `exited` 127, and nothing runs. It runs against one commit: the
+  tip of that row's branch when it starts, or, with `pin`, the commit the Effect's input names (`{ sha }`, one a Gate
   approved). The Command pod holds a clone with that commit checked out, fetched by its id (ADR-0068), so the Agent's
   uncommitted edits are never seen. That checkout runs no LFS filter, so each Git LFS file in it is its pointer
   (ADR-0053): a credentialed command that must read a large file's contents is not served. The answer carries
@@ -226,11 +226,11 @@ the run host and holds no secret.
   `http://` url with a token is `rejected` with nothing sent — and the helper is the Effector binary
   (`effector git-credential`), which reads the token's file when git asks for the Binding's own host over https and
   answers nothing for any other; the Effector holds the token itself
-  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)); the clean repository follows no
-  redirect, so neither the push nor the token reaches an origin outside the entry; an ssh key is copied into the call's
-  directory (a Secret mount's mode is one ssh refuses), with `known_hosts` checked strictly. The commit is pinned when
-  the push starts: the tip of that branch, never HEAD, or with `pin` the commit the input names (`{ sha }`); the
-  Effector's first answer names it, and it is written to the intent row. A pinned commit the Agent pruned fails the
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)); the clean repository
+  follows no redirect, so neither the push nor the token reaches an origin outside the entry; an ssh key is copied into
+  the call's directory (a Secret mount's mode is one ssh refuses), with `known_hosts` checked strictly. The commit is
+  pinned when the push starts: the tip of that branch, never HEAD, or with `pin` the commit the input names (`{ sha }`);
+  the Effector's first answer names it, and it is written to the intent row. A pinned commit the Agent pruned fails the
   import and is never substituted. `squash` makes one commit with the input's `{ message }`, on the published base: the
   Agent's tree, its author line and date, the Machine's message. It is a new commit, so it needs a committer. With
   `sign`, the signer is the committer, as for every signed copy. Without it (signing is optional, and `squash` is an
