@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -242,6 +243,49 @@ type world struct {
 	// ports are the loopback ports that the cache's dial guard permits: the
 	// test's own servers, and no other.
 	ports map[string]bool
+	// answers are the cache's answers that the stand-in carried, in order.
+	answers []answer
+}
+
+// answer is one answer of the cache, as the stand-in for `proxy` got it.
+type answer struct {
+	// what is "METHOD path" and, for a git-upload-pack request, its v2
+	// command: "POST /org/app.git/git-upload-pack ls-refs".
+	what   string
+	status int
+	header http.Header
+}
+
+// answersSince are the answers after the first n.
+func (w *world) answersSince(n int) []answer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]answer(nil), w.answers[n:]...)
+}
+
+func (w *world) answerCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.answers)
+}
+
+// v2Command is the command of a v2 upload-pack request body, gzip or not.
+func v2Command(body []byte, encoding string) string {
+	if encoding == "gzip" {
+		zr, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			return ""
+		}
+		body, _ = io.ReadAll(io.LimitReader(zr, 1<<20))
+	}
+	if len(body) < 4 {
+		return ""
+	}
+	n, err := strconv.ParseUint(string(body[:4]), 16, 16)
+	if err != nil || n < 4 || int(n) > len(body) {
+		return ""
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(string(body[4:n]), "command="), "\n")
 }
 
 // allow makes the cache's dial guard permit the loopback port of a test
@@ -303,6 +347,13 @@ func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
 	target, _ := url.Parse(w.srv.URL)
 	w.proxy = httptest.NewServer(&httputil.ReverseProxy{Transport: callerClient.Transport, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(target)
+		what := pr.In.Method + " " + pr.In.URL.Path
+		if strings.HasSuffix(pr.In.URL.Path, "/git-upload-pack") && pr.Out.Body != nil {
+			body, _ := io.ReadAll(pr.Out.Body)
+			pr.Out.Body = io.NopCloser(bytes.NewReader(body))
+			what += " " + v2Command(body, pr.In.Header.Get("Content-Encoding"))
+		}
+		pr.Out.Header.Set("Jr2-Test-What", what)
 		for k := range pr.In.Header {
 			if strings.HasPrefix(strings.ToLower(k), "jr2-") {
 				pr.Out.Header.Del(k)
@@ -318,6 +369,19 @@ func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
 				}
 			}
 		}
+	}, ModifyResponse: func(res *http.Response) error {
+		// The stand-in records the cache's headers and removes them, as
+		// `proxy` does before it answers its Sandbox.
+		w.mu.Lock()
+		w.answers = append(w.answers, answer{what: res.Request.Header.Get("Jr2-Test-What"), status: res.StatusCode,
+			header: res.Header.Clone()})
+		w.mu.Unlock()
+		for k := range res.Header {
+			if strings.HasPrefix(strings.ToLower(k), "jr2-") {
+				res.Header.Del(k)
+			}
+		}
+		return nil
 	}})
 	t.Cleanup(func() {
 		w.proxy.Close()

@@ -77,7 +77,9 @@ func (s *Server) serveInfoRefs(w http.ResponseWriter, r *http.Request, repo Repo
 		return
 	}
 	if !s.present(repo.Key) {
-		if _, err := s.askAndRemember(repo, s.opts.Limits.CloneTimeout); err != nil {
+		f, err := s.askAndRemember(repo, s.opts.Limits.CloneTimeout)
+		f.setHeaders(w.Header())
+		if err != nil {
 			http.Error(w, "jr2: "+err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -130,7 +132,9 @@ func (s *Server) serveUploadPack(w http.ResponseWriter, r *http.Request, repo Re
 	case "ls-refs":
 		// The fetch is the ask (ADR-0053): the refs that a Sandbox reads are
 		// the remote's now, or the cache's with the reason.
-		stale, err = s.askAndRemember(repo, s.opts.Limits.AskBudget)
+		f, err := s.askAndRemember(repo, s.opts.Limits.AskBudget)
+		f.setHeaders(w.Header())
+		stale = f.line
 		if err != nil {
 			http.Error(w, "jr2: "+err.Error(), http.StatusBadGateway)
 			return
@@ -143,7 +147,9 @@ func (s *Server) serveUploadPack(w http.ResponseWriter, r *http.Request, repo Re
 		// fetch of a blob that a newer remote commit added, asks first.
 		stale = s.lastStale(repo.Key)
 		if !s.present(repo.Key) || !s.holdsAll(r.Context(), repo.Key, req.wants) {
-			stale, err = s.askAndRemember(repo, s.opts.Limits.AskBudget)
+			f, err := s.askAndRemember(repo, s.opts.Limits.AskBudget)
+			f.setHeaders(w.Header())
+			stale = f.line
 			if err != nil {
 				http.Error(w, "jr2: "+err.Error(), http.StatusBadGateway)
 				return
@@ -517,18 +523,18 @@ func (s *Server) holdsAll(ctx context.Context, key string, ids []string) bool {
 
 // askAndRemember asks and keeps the stale line for the fetch that follows
 // the ls-refs of the same `git fetch`.
-func (s *Server) askAndRemember(repo Repo, budget time.Duration) (string, error) {
-	stale, err := s.ask(repo, budget)
+func (s *Server) askAndRemember(repo Repo, budget time.Duration) (freshness, error) {
+	f, err := s.ask(repo, budget)
 	if err == nil {
 		s.staleMu.Lock()
-		if stale == "" {
+		if f.line == "" {
 			delete(s.stale, repo.Key)
 		} else {
-			s.stale[repo.Key] = stale
+			s.stale[repo.Key] = f.line
 		}
 		s.staleMu.Unlock()
 	}
-	return stale, err
+	return f, err
 }
 
 func (s *Server) lastStale(key string) string {

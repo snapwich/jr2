@@ -33,11 +33,12 @@ type asker struct {
 }
 
 // ask makes the Repo's next fetch happen and waits for it at most budget.
-// stale is "" when the fetch landed in time. When it failed or did not end
-// in time and the cache holds the Repo, stale is the line that ADR-0053 puts
-// on the fetch's progress channel, and err is nil: freshness degrades. When
-// the cache does not hold the Repo, err says why: absence does not degrade.
-func (s *Server) ask(r Repo, budget time.Duration) (stale string, err error) {
+// The freshness is fresh when the fetch landed in time. When it failed or
+// did not end in time and the cache holds the Repo, the freshness is stale,
+// with the cause and the line that ADR-0053 puts on the fetch's progress
+// channel, and err is nil: freshness degrades. When the cache does not hold
+// the Repo, err says why: absence does not degrade.
+func (s *Server) ask(r Repo, budget time.Duration) (freshness, error) {
 	s.asks.mu.Lock()
 	rd := s.asks.next[r.Key]
 	if rd == nil {
@@ -56,7 +57,7 @@ func (s *Server) ask(r Repo, budget time.Duration) (stale string, err error) {
 	select {
 	case <-rd.done:
 		if rd.err == nil {
-			return "", nil
+			return freshness{asked: true, last: s.lastFetched(r.Key)}, nil
 		}
 		cause = rd.err.Error()
 	case <-timer.C:
@@ -64,14 +65,25 @@ func (s *Server) ask(r Repo, budget time.Duration) (stale string, err error) {
 	case <-s.ctx.Done():
 		cause = "the cache is stopping"
 	}
+	f := freshness{asked: true, stale: true, reason: cause, last: s.lastFetched(r.Key)}
 	if !s.present(r.Key) {
-		return "", fmt.Errorf("%w %s: %s", errNotHeld, r.Identity, cause)
+		return f, fmt.Errorf("%w %s: %s", errNotHeld, r.Identity, cause)
 	}
 	asOf := "an unknown time"
-	if st, ok := s.readState(r.Key); ok && st.LastFetched != nil {
-		asOf = st.LastFetched.UTC().Format(time.RFC3339)
+	if f.last != nil {
+		asOf = f.last.UTC().Format(time.RFC3339)
 	}
-	return fmt.Sprintf("warning: jr2: remote fetch failed (%s); serving the cache as of %s", cause, asOf), nil
+	f.line = fmt.Sprintf("warning: jr2: remote fetch failed (%s); serving the cache as of %s", cause, asOf)
+	return f, nil
+}
+
+// lastFetched is the time of the Repo's last remote fetch that landed, or
+// nil.
+func (s *Server) lastFetched(key string) *time.Time {
+	if st, ok := s.readState(key); ok {
+		return st.LastFetched
+	}
+	return nil
 }
 
 // startRound runs rd now. The caller holds s.asks.mu. The round does not end

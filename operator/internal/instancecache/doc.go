@@ -41,6 +41,31 @@ SPDX-License-Identifier: MIT
 // upload, the locks) get 403; a request in protocol v0 or v1 gets 400. Each
 // other path gets 404.
 //
+// # The freshness of an answer
+//
+// Each answer for which the cache asked the remote (an `ls-refs`, a `fetch`
+// that asked, a GET of info/refs that waited for a clone), whatever its
+// status, carries these headers, written before its first body byte. An
+// answer for which the cache did not ask carries none of them. `proxy`
+// reads them and removes them before it answers its Sandbox.
+//
+//   - Jr2-Freshness: `fresh` when the remote fetch of the ask landed within
+//     its budget, else `stale`.
+//   - Jr2-Last-Fetched: the time of the Repo's last remote fetch that
+//     landed, in RFC 3339, UTC, to the second (`2026-12-05T09:30:00Z`).
+//     Absent when there was none.
+//   - Jr2-Stale-Reason: on a stale answer alone, git's error, or the cache's
+//     own (a budget that ran out). Its control characters are removed, it is
+//     cut to 512 bytes (a cut text starts with `...` and keeps the end, where
+//     git puts the cause), and then each byte outside 0x20-0x7E, and each
+//     `%`, is written as `%XX` in upper-case hex. A percent-decoder (Go's
+//     url.PathUnescape) gives the UTF-8 text back.
+//
+// A stale `fetch` answer also carries ADR-0053's line on its progress
+// channel (band 2) for a person at the terminal. An up-to-date `git fetch`
+// sends `ls-refs` alone, which has no progress channel: there the headers
+// are the only word of a failed remote fetch.
+//
 // # Who may call it
 //
 // The cache's NetworkPolicy is the gate: it admits the pods labelled
