@@ -16,8 +16,9 @@
 # ADR-0076). TMPDIR is /tmp, the container's own folder, which the operator mounts; its
 # conversations are in their own volume (ADR-0005).
 #
-# Its exec probe is `/usr/local/bin/jr2-probe http http://127.0.0.1:8079/healthz` (ADR-0063): the
-# Harness's own /healthz on its loopback (custodian-wire.ts). A small static program, never `node`.
+# Its exec probe is `/usr/local/bin/jr2-probe http http://127.0.0.1:8080/keys` (ADR-0063): the
+# Harness's `GET /keys`, which serves before the guest agent connects (build.ts KIT_COMMANDS says why
+# not `/healthz`). A small static program, never `node`.
 #
 # Secrets: none are baked, and none arrive: the Harness holds Stand-ins, and `proxy` holds each
 # key (ADR-0059).

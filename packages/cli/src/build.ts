@@ -469,18 +469,23 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
  * of the images, so they live beside the images' definitions; `jr2 up` writes them into the
  * ConfigMap (`kit.<name>.probe`, `kit.guest.install`), and the operator never invents one.
  *
- *   harness   jr2-probe asks the Harness's /healthz on its loopback, port 8079 (custodian-wire.ts)
+ *   harness   jr2-probe asks the Harness's `GET /keys` on port 8080 (custodian-wire.ts): the one
+ *             listener of the Harness that serves before the guest agent connects. Its `/healthz`
+ *             says 503 until the guest agent connects, and the operator makes the Sandbox, and so
+ *             the guest agent, only after the Custodian pod is Ready (ADR-0058). A probe of
+ *             `/healthz` would hold the pod not Ready for ever.
  *   proxy     the program itself: `jr2-proxy healthcheck` asks the health listener of its config
- *   effector  jr2-probe asks the Effector's /healthz on its loopback, port 9082
  *   guest     the init container runs `/jr2-install`, and the operator adds the volume's path; the
  *             `sandbox` container's probe is jr2-probe's guest mode, which reads the pod's socket
  *             tables for the guest agent's connections (ADR-0063)
  *   dockerd   jr2-probe asks the daemon's `/_ping` on its socket (ADR-0085)
+ *
+ * No probe of the `effector` container is here: the converged ConfigMap has no entry for it yet, and
+ * the Effector of a Custodian has no health port among the shared names. A probe comes with the port.
  */
 export const KIT_COMMANDS = {
-  harness: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8079/healthz"] },
+  harness: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8080/keys"] },
   proxy: { probe: ["/jr2-proxy", "healthcheck"] },
-  effector: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:9082/healthz"] },
   guest: { install: ["/jr2-install"], probe: ["/opt/jr2/bin/jr2-probe", "guest"] },
   dockerd: { probe: ["/usr/local/bin/jr2-probe", "unix", "/var/run/docker.sock", "/_ping"] },
 } as const satisfies Partial<Record<KitImageName, { probe: readonly string[]; install?: readonly string[] }>>;

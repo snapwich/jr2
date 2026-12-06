@@ -10,8 +10,9 @@
 # exists for uid N" without it (ADR-0068). HOME is /tmp, the container's own memory folder, which the
 # operator mounts: git, ssh and gpg write there, and nowhere else.
 #
-# Its exec probe is `/usr/local/bin/jr2-probe http http://127.0.0.1:9082/healthz` (ADR-0063): the
-# Effector's /healthz on its loopback, as `proxy`'s is on 9081 beside its keys on 8081.
+# It holds jr2-probe, the small static program of an exec probe (ADR-0063). The health port of a
+# Custodian's Effector is not among the shared names yet, so build.ts (KIT_COMMANDS) names no probe of
+# this container until that port exists.
 
 # On the BUILD platform, cross-compiled (deploy/harness/Dockerfile says why). The standard library
 # alone, so nothing is downloaded.
