@@ -80,8 +80,9 @@ export interface StepIO {
   /** Open the regular file `path` for a read, as a stream: no link, no FIFO, no device, no folder,
    * and at most `max` bytes. Rejects for each of these. */
   openRead(path: string, max: number): Promise<StepRead>;
-  /** Make `path` a NEW file, and write it as a stream: a name that is there fails. */
-  openWrite(path: string, mode?: number): StepWrite;
+  /** Make `path` a NEW file, and write it as a stream: a name that is there fails. `window`: the
+   * most bytes sent ahead of the counts that the guest agent says it wrote. */
+  openWrite(path: string, mode?: number, window?: number): StepWrite;
   /** Run `work` under the cut's lock of `clone`: one cut of a clone at a time. */
   lock<T>(clone: string, work: () => Promise<T>): Promise<T>;
 }
@@ -227,10 +228,13 @@ export function guestStepIO(children: ChildPolicy, opts: { signal?: AbortSignal 
       const info = await opened;
       return { ...info, body };
     },
-    openWrite: (path, mode) => {
+    openWrite: (path, mode, window) => {
       live();
       const { root, rel } = split(path);
-      return spawner.writeStream(root, rel, mode !== undefined ? { mode } : {});
+      return spawner.writeStream(root, rel, {
+        ...(mode !== undefined ? { mode } : {}),
+        ...(window !== undefined ? { window } : {}),
+      });
     },
     lock: async (clone, work) => {
       live();

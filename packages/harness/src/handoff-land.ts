@@ -1,4 +1,8 @@
-// The child Harness's half of a Handoff (ADR-0080): `PUT /handoffs/<id>` lands the files that the
+// The child Harness's half of a Handoff (ADR-0080). With a guest agent, the land is code of this
+// process (`landGuest`, handoff-guest.ts), which writes each file with the guest agent's stream
+// write (ADR-0076); what follows is the confined child's land.
+//
+// `PUT /handoffs/<id>` lands the files that the
 // Orchestrator carries for the cut whose Effect id is `<id>`, in the folder of that cut
 // (`landedFolder`), through the land process (`handoff-land-main.ts`), which the spawner starts in
 // the child Agent's domain. So the files are written with what an Agent of the child can write, and
@@ -16,6 +20,7 @@ import { HANDOFF_LAND_DIR, LAND_ID, landedFolder } from "./handoff-land-main.ts"
 import { SpawnerGoneError, SpawnError, type Spawned } from "./spawner.ts";
 import { HANDOFF_CARRY_MS } from "./wire.ts";
 import { Execs } from "./exec.ts";
+import { landGuest, removeLandedGuest } from "./handoff-guest.ts";
 import { cutStepOf } from "./cut-step.ts";
 import { POD_CUT_PATHS, type CutPaths } from "./cut.ts";
 
@@ -98,6 +103,8 @@ async function inLane<T>(children: ChildPolicy, id: string, why: string, run: (l
 /** Remove the landed folder of `id` and its part folder, in the domain: `rm` through the spawner,
  * with a cleared env. Best effort, and nothing runs when neither is there. */
 async function removeLanded(children: ChildPolicy, id: string, workRoot: string): Promise<void> {
+  // With a guest agent: its safe remove, which follows no link (ADR-0076).
+  if (!children.spawner.ownFiles) return removeLandedGuest(children, id, workRoot);
   const folder = landedFolder(workRoot, id);
   const there = async (path: string) =>
     children.spawner.stat(path).then(
@@ -151,7 +158,14 @@ export async function landHandoff(
       await body.cancel().catch(() => {});
       return { started: true };
     }
-    const landing = await landOnce(children, id, body, workRoot, lane, opts);
+    const landing = children.spawner.ownFiles
+      ? await landOnce(children, id, body, workRoot, lane, opts)
+      : await landGuest(children, id, body, workRoot, lane, {
+          window: opts.window ?? WINDOW,
+          timeMs: opts.timeMs ?? HANDOFF_LAND_MS,
+          ...(opts.maxBytes !== undefined ? { maxBytes: opts.maxBytes } : {}),
+          ...(opts.maxObjects !== undefined ? { maxObjects: opts.maxObjects } : {}),
+        });
     if (!("landed" in landing)) await removeLanded(children, id, workRoot);
     return landing;
   });

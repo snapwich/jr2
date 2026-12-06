@@ -135,6 +135,9 @@ export const STREAM_PART = 64 * 1024;
 export const STREAM_WINDOW = 1024 * 1024;
 /** The most bytes of one chunk of a stream write that the client sends. The contract takes 1 MiB. */
 const WRITE_CHUNK = 256 * 1024;
+/** The most chunks of a stream write that the client sends ahead of the counts: half of the 64 that
+ * the serving side takes (the contract). */
+const WRITE_CHUNKS_AHEAD = 32;
 
 /** What a `stat` answers. It follows links. */
 export type StatAnswer = {
@@ -337,6 +340,10 @@ type WriteCall = {
   opened: boolean;
   sent: number;
   acked: number;
+  /** The count of bytes in all at the end of each chunk sent and not yet said written: the serving
+   * side takes at most 64 chunks that wait (the contract), so a writer of small chunks waits on
+   * their number as well as on the window. */
+  ends: number[];
   closing: boolean;
   /** The writer's side: its body, and its `done`. */
   body: Writable;
@@ -699,6 +706,7 @@ export class Spawner implements FileOps {
       opened: false,
       sent: 0,
       acked: 0,
+      ends: [],
       closing: false,
       body: undefined as unknown as Writable,
       resolveDone,
@@ -888,7 +896,7 @@ export class Spawner implements FileOps {
       while (
         call.failed === undefined &&
         call.sent > call.acked &&
-        call.sent - call.acked + part.length > call.window
+        (call.sent - call.acked + part.length > call.window || call.ends.length >= WRITE_CHUNKS_AHEAD)
       ) {
         await new Promise<void>((resolve) => {
           call.onRoom = () => {
@@ -900,6 +908,7 @@ export class Spawner implements FileOps {
       if (call.failed !== undefined) throw call.failed;
       if (live === undefined) throw new SpawnerGoneError("the spawner is closed");
       call.sent += part.length;
+      call.ends.push(call.sent);
       this.#arm(live, id, call);
       this.sendOn(live, { op: "chunk", id, data: part.toString("base64") });
     }
@@ -1252,6 +1261,7 @@ export class Spawner implements FileOps {
           return this.#broken(live, "a wrote frame out of order or with a wrong count");
         }
         call.acked = f.bytes;
+        while (call.ends.length > 0 && call.ends[0]! <= call.acked) call.ends.shift();
         if (call.acked === call.sent && !call.closing) this.#disarm(call);
         else this.#arm(live, id, call);
         call.onRoom?.();

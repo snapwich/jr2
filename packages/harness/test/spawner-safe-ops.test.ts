@@ -122,6 +122,18 @@ test("a stream write makes only a new file; a destroyed body cancels it, and its
   assert.deepEqual(readFileSync(join(root, "big")), big);
 });
 
+test("a stream write of many small chunks waits on their number too: the serving side takes at most 64 that wait", async () => {
+  // A Handoff's body comes in the chunks that the network gives, which can be a few bytes each: a
+  // window of bytes alone sent past the 64 chunks of the contract, and the write was refused.
+  const root = realTemp("jr2-safe-");
+  const w = spawner.writeStream(root, "small", { window: 4 << 20 });
+  const parts = Array.from({ length: 1000 }, (_, i) => Buffer.from([i % 251]));
+  for (const p of parts) if (!w.body.write(p)) await new Promise((r) => w.body.once("drain", r));
+  w.body.end();
+  assert.equal(await w.done, parts.length);
+  assert.deepEqual(readFileSync(join(root, "small")), Buffer.concat(parts));
+});
+
 test("rename and remove stay beneath the root and follow no link", async () => {
   const root = realTemp("jr2-safe-");
   const outside = realTemp("jr2-safe-out-");

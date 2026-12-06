@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { Writable } from "node:stream";
 import { harnessApp } from "../src/app.ts";
 import { cut } from "./support/steps.ts";
 import { bundleHandoff } from "../src/handoff-bundle.ts";
@@ -15,8 +16,8 @@ import { HANDOFF_LAND_MS, landHandoff, landingExecs, landingOf, type LandOptions
 import { landedFolder } from "../src/handoff-land-main.ts";
 import { HANDOFF_CARRY_MS, HANDOFF_CONTENT_TYPE } from "../src/wire.ts";
 import type { ChildPolicy } from "../src/children.ts";
-import type { SpawnHandlers, SpawnRequest, Spawned } from "../src/spawner.ts";
-import { testChildren } from "./support/children.ts";
+import type { SpawnHandlers, SpawnRequest, Spawned, Spawner } from "../src/spawner.ts";
+import { GUEST_MODE, testChildren } from "./support/children.ts";
 
 const ID = "0b7c5e1a-4d2f-4c55-9a51-6f1d2e3c4b5a";
 const OID_A = "a".repeat(64);
@@ -45,8 +46,8 @@ function streamOf(bytes: Buffer, size = 7): ReadableStream<Uint8Array> {
   });
 }
 
-/** The domain's spawner, but each `rm` that it runs starts `ms` late: a removal that comes after the
- * next step of a land unless something waits for it. */
+/** The domain's spawner, but each `rm` that it runs, and each safe remove, starts `ms` late: a
+ * removal that comes after the next step of a land unless something waits for it. */
 function slowRm(children: ChildPolicy, ms: number): ChildPolicy {
   const real = children.spawner;
   const spawn = (req: SpawnRequest, handlers?: SpawnHandlers): Spawned => {
@@ -54,9 +55,26 @@ function slowRm(children: ChildPolicy, ms: number): ChildPolicy {
     const later = new Promise((r) => setTimeout(r, ms)).then(() => real.spawn(req, handlers));
     return { exited: later.then((p) => p.exited) } as Spawned;
   };
+  // With a guest agent the Harness removes the files by the guest agent's safe remove (ADR-0076).
+  const remove = (root: string, path: string) =>
+    new Promise((r) => setTimeout(r, ms)).then(() => real.remove(root, path));
   const spawner = new Proxy(real, {
     get(target, prop) {
       if (prop === "spawn") return spawn;
+      if (prop === "remove") return remove;
+      const v = Reflect.get(target, prop, target) as unknown;
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+  return { ...children, spawner };
+}
+
+/** The domain's spawner, but each stream write is `write`'s: a guest agent that says what it likes. */
+function withWrites(children: ChildPolicy, write: () => ReturnType<Spawner["writeStream"]>): ChildPolicy {
+  const real = children.spawner;
+  const spawner = new Proxy(real, {
+    get(target, prop) {
+      if (prop === "writeStream") return write;
       const v = Reflect.get(target, prop, target) as unknown;
       return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(target) : v;
     },
@@ -194,9 +212,16 @@ test("the Harness sends only a window ahead of what the land process took, and a
   );
   assert.deepEqual(readFileSync(join(w.folder, "bundle")), big);
 
-  // A land process that takes nothing: the Harness reads no more of the body than the window.
+  // A land process that takes nothing: the Harness reads no more of the body than the window. With a
+  // guest agent there is no land process: a guest agent that never says it wrote a byte.
   const stall = join(w.dir, "stall.mjs");
   writeFileSync(stall, "setInterval(() => {}, 1000);\n");
+  const stalled = GUEST_MODE
+    ? withWrites(w.children, () => {
+        const body = new Writable({ highWaterMark: 64 << 10, write: () => {} });
+        return { body, done: new Promise<number>(() => {}) };
+      })
+    : undefined;
   let pulled = 0;
   let fail!: (e: Error) => void;
   const endless = new ReadableStream<Uint8Array>({
@@ -206,9 +231,13 @@ test("the Harness sends only a window ahead of what the land process took, and a
     },
     start(c) {
       fail = (e) => c.error(e);
+      // The Harness reads the body itself with a guest agent: the body has its form, and then no end.
+      if (GUEST_MODE) c.enqueue(new Uint8Array(body({ bundle: 1 << 29 }, `${JSON.stringify({ data: 1 << 29 })}\n`)));
     },
   });
-  const landing = w.land(endless, { window: 64 << 10, entry: stall });
+  const landing = stalled
+    ? landHandoff(stalled, ID, endless, { workRoot: w.work, window: 64 << 10 })
+    : w.land(endless, { window: 64 << 10, entry: stall });
   await new Promise((r) => setTimeout(r, 1500));
   assert.ok(pulled <= (64 << 10) + 3 * (16 << 10), `the Harness read ${pulled} bytes of the body`);
   fail(new Error("the Orchestrator ended the carry"));
@@ -335,6 +364,20 @@ test(
 
 test("a land process that does not run, or says something out of its form, is a fault", async (t) => {
   const w = world(t);
+  if (GUEST_MODE) {
+    // With a guest agent there is no land process: a guest agent whose count of bytes written is not
+    // the part's is the fault.
+    const liar = withWrites(w.children, () => {
+      const body = new Writable({ write: (_c, _e, cb) => cb() });
+      return { body, done: Promise.resolve(0) };
+    });
+    const said = await landHandoff(liar, ID, streamOf(body({ bundle: 1 }, Buffer.from("x"), { end: true })), {
+      workRoot: w.work,
+    });
+    assert.ok("fault" in said && /the guest agent wrote 0 bytes of a part of 1/.test(said.fault), JSON.stringify(said));
+    assert.deepEqual(await w.land(body({ end: true }), {}, "../escape"), { fault: '"../escape" is no Effect id' });
+    return;
+  }
   const liar = join(w.dir, "liar.mjs");
   writeFileSync(
     liar,
