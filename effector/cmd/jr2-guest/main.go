@@ -70,6 +70,11 @@ func run() int {
 		// The Effector's connection: the same frames, no event. Its spawns share the reaper of
 		// orphans, as PID 1 has one.
 		effOpts := spawner.Options{Start: opts.Start, Wait: opts.Wait}
+		if cfg.Harness == "" {
+			// A Command pod: its command's env names the pod's secret files (ADR-0068). A Sandbox
+			// holds none, and its guest agent reads none.
+			effOpts.SecretsDir = guest.SecretsDir
+		}
 		loops.Go(func() { guest.RunEffector(ctx, cfg, effOpts, os.Stderr) })
 	}
 	if cfg.Harness != "" {

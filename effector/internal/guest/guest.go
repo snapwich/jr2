@@ -23,7 +23,10 @@
 // its Custodian (ADR-0068), which reads the Sandbox only as data on it (a ref, the objects of a push,
 // the bytes of a file body). It is the same wire, with its own dial loop, its own pinned key and the
 // same value; no event goes on it. The guest agent of a Command pod has only this connection, with
-// the value of its Command object.
+// the value of its Command object, and it alone reads the pod's secret files (SecretsDir) for a
+// spawn's `secretEnv`: the Effector sends the names of a command's secrets, never a value
+// (ADR-0068). When that connection ends, each command that the Effector started there ends too
+// (its spawns are `tied`): nothing runs in a Command pod that the Effector cannot read.
 //
 // Config is by env:
 //
@@ -62,6 +65,10 @@ const (
 	EnvEffectorKey = "JR2_GUEST_EFFECTOR_KEY"
 	EnvValue       = "JR2_GUEST_VALUE"
 )
+
+// SecretsDir is where the operator mounts the secrets of a Command pod's command, one file each
+// (ADR-0068).
+const SecretsDir = "/run/jr2/secrets"
 
 // The backoff of the dial: from MinBackoff, doubled to MaxBackoff, and from MinBackoff again after
 // a connection that lived Healthy. Variables, so a test can make them short.

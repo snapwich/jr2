@@ -19,6 +19,7 @@
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
 //	{"op":"spawn",...,"oomScoreAdj":N}             -1000 to 1000: the child's oom_score_adj (below)
 //	{"op":"spawn",...,"tied":true}                 ends with the channel (below)
+//	{"op":"spawn",...,"secretEnv":{NAME:{"secret":S,"path":BOOL}}}  env from the pod's secret files (below)
 //	{"op":"stdin","id":ID,"data":B64}
 //	{"op":"stdin-end","id":ID}
 //	{"op":"signal","id":ID,"signal":"SIGTERM"}     to the process group of spawn ID
@@ -148,6 +149,14 @@
 // container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env;
 // the confined spawner starts with an empty env, and answers `{}`.
 //
+// `secretEnv` is for the guest agent of a Command pod alone (ADR-0068): a spawner whose Options
+// name no SecretsDir answers it EINVAL. Each NAME gets the value of the secret file S in SecretsDir
+// (`/run/jr2/secrets/S`), read by the serving process at the start, with one trailing `\n` or
+// `\r\n` taken off; with `path`, NAME gets the file's path in place of its value. So the caller
+// sends the names of the secrets, never a value. S is a secret's name (`[A-Za-z0-9._-]`, 1 to 253
+// characters, no leading `.`); a file that is not there answers ENOENT, one longer than 1 MiB or
+// with a NUL answers EINVAL, and NAME may not be a name that `env` sets too.
+//
 // `pause` stops the reads of a spawn's output until `resume`. Its pipes or its terminal fill, and then
 // its writes block, as a process's writes to a slow terminal do. The Harness pauses a person's shell
 // while the socket to the person is full, so the shell's output does not collect in the Harness's
@@ -182,6 +191,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,6 +250,9 @@ type inFrame struct {
 	OomScoreAdj *int `json:"oomScoreAdj"`
 	// Tied: the spawn's process group is killed when the channel ends (endTied).
 	Tied bool `json:"tied"`
+	// SecretEnv names env variables whose values the serving process reads from its secret files
+	// (Options.SecretsDir): a Command pod's (ADR-0068).
+	SecretEnv map[string]SecretRef `json:"secretEnv"`
 	// Max is the most bytes that a `read` or a `stream-read` reads, or nil: no bound (`read` alone).
 	Max *int64 `json:"max"`
 	// Root is the folder beneath which a safe file op works (safefile.go).
@@ -255,6 +268,13 @@ type inFrame struct {
 	Bytes *int64 `json:"bytes"`
 	// Mode is the mode of the file that a `stream-write` makes, 0 to 0777, before the umask.
 	Mode *int64 `json:"mode"`
+}
+
+// SecretRef is one variable of a spawn's `secretEnv`: the value of the secret file Secret, or with
+// Path its path.
+type SecretRef struct {
+	Secret string `json:"secret"`
+	Path   bool   `json:"path,omitempty"`
 }
 
 // ttySize is the size of a spawn's pseudo-terminal, in characters.
@@ -334,6 +354,9 @@ type Options struct {
 	// gives a detach, which is called when the channel ends. send gives false when the frame did not
 	// go on the channel. Nil: no event is sent. The guest agent sends its memory kills by it.
 	Attach func(send func(frame map[string]any) bool) (detach func())
+	// SecretsDir is the folder of the pod's secret files, which a spawn's `secretEnv` reads: the
+	// guest agent of a Command pod sets it (ADR-0068). Empty: `secretEnv` is refused.
+	SecretsDir string
 }
 
 // spawner is the state of one channel.
@@ -635,6 +658,11 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 		}
 		env = append(env, k+"="+v)
 	}
+	secret, err := secretEnv(s.opts.SecretsDir, f.SecretEnv, f.Env)
+	if err != nil {
+		return err
+	}
+	env = append(env, secret...)
 	path, err := lookPath(f.Argv[0], f.Env["PATH"], f.Cwd)
 	if err != nil {
 		return err
@@ -682,6 +710,66 @@ func (s *spawner) start(id string, p *proc, f *inFrame) error {
 	s.send(map[string]any{"id": id, "op": "started", "pid": pid})
 	go s.relay(id, p, cmd, outR, errR)
 	return nil
+}
+
+// maxSecretFile is the most bytes of one secret file that `secretEnv` reads.
+const maxSecretFile = 1 << 20
+
+var secretFileName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
+
+// secretEnv is the env entries of a spawn's `secretEnv`, read from the files of dir.
+func secretEnv(dir string, refs map[string]SecretRef, plain map[string]string) ([]string, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if dir == "" {
+		// Only a Command pod's guest agent reads secret files.
+		return nil, &os.PathError{Op: opSpawn, Path: "secretEnv (this spawner holds no secret file)", Err: syscall.EINVAL}
+	}
+	out := make([]string, 0, len(refs))
+	for name, ref := range refs {
+		if _, both := plain[name]; both || name == "" || strings.ContainsAny(name, "=\x00") {
+			return nil, &os.PathError{Op: opSpawn, Path: name, Err: syscall.EINVAL}
+		}
+		if !secretFileName.MatchString(ref.Secret) || strings.HasPrefix(ref.Secret, ".") {
+			return nil, &os.PathError{Op: opSpawn, Path: "secret " + ref.Secret, Err: syscall.EINVAL}
+		}
+		file := filepath.Join(dir, ref.Secret)
+		value, err := readSecret(file)
+		if err != nil {
+			return nil, err
+		}
+		if ref.Path {
+			value = file
+		}
+		out = append(out, name+"="+value)
+	}
+	return out, nil
+}
+
+// readSecret reads one secret file, at most maxSecretFile bytes, with one trailing newline off, as
+// the Effector and `proxy` read theirs (ADR-0068). A Secret volume's file is a link through
+// `..data`, so the last part may be a link.
+func readSecret(file string) (string, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxSecretFile || bytes.IndexByte(raw, 0) >= 0 {
+		return "", &os.PathError{Op: opSpawn, Path: file, Err: syscall.EINVAL}
+	}
+	v := string(raw)
+	if t, ok := strings.CutSuffix(v, "\r\n"); ok {
+		v = t
+	} else {
+		v = strings.TrimSuffix(v, "\n")
+	}
+	return v, nil
 }
 
 // startTty starts a spawn with `tty`: on a new pseudo-terminal, as the leader of a new session
