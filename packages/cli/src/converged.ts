@@ -633,3 +633,93 @@ export function containerSecretObject(opts: {
 
 /** A digest of a text, short: for a label or an annotation that must change when the text does. */
 export const shortDigest = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+// --- the cluster's ranges (ADR-0084) -----------------------------------------------------------------
+
+/** The bits of an address of either family, as one number. */
+function addressBits(ip: string): { v6: boolean; bits: bigint } | undefined {
+  const fam = isIP(ip);
+  if (fam === 4) return { v6: false, bits: ip.split(".").reduce((a, o) => (a << 8n) | BigInt(Number(o)), 0n) };
+  if (fam !== 6) return undefined;
+  const [head, tail] = ip.includes("::") ? ip.split("::") : [ip, undefined];
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const words = tail === undefined ? h : [...h, ...Array(8 - h.length - t.length).fill("0"), ...t];
+  return { v6: true, bits: words.reduce((a, w) => (a << 16n) | BigInt(parseInt(w || "0", 16)), 0n) };
+}
+
+function rangeText(v6: boolean, bits: bigint, prefix: number): string {
+  if (!v6) return `${[24n, 16n, 8n, 0n].map((s) => (bits >> s) & 255n).join(".")}/${prefix}`;
+  const words = [112n, 96n, 80n, 64n, 48n, 32n, 16n, 0n].map((s) => ((bits >> s) & 0xffffn).toString(16));
+  return `${words.join(":")}/${prefix}`;
+}
+
+/** The smallest range of one family that holds each of `ranges`. */
+function coverOf(v6: boolean, ranges: ReadonlyArray<{ bits: bigint; prefix: number }>): string {
+  const width = v6 ? 128 : 32;
+  let prefix = Math.min(...ranges.map((r) => r.prefix));
+  const first = ranges[0]!.bits;
+  while (prefix > 0) {
+    const shift = BigInt(width - prefix);
+    if (ranges.every((r) => r.bits >> shift === first >> shift)) break;
+    prefix--;
+  }
+  const shift = BigInt(width - prefix);
+  return rangeText(v6, (first >> shift) << shift, prefix);
+}
+
+/**
+ * The pod and Service ranges of the cluster (ADR-0084): each node's `podCIDRs`, and each ServiceCIDR
+ * object's `cidrs` (networking.k8s.io/v1, Kubernetes 1.33 and later). `proxy` refuses each address in
+ * them, and the cache's policy excludes them. More than 8 ranges of one family (a /24 for each node)
+ * become the one smallest range that holds them. Each value is the API's, and a value that does not
+ * parse is left out. A refusal, with the fix, when either kind of range is not found: a gap in the
+ * list is an address of the cluster that a Sandbox could reach.
+ */
+export function clusterCidrsOf(
+  nodes: ReadonlyArray<{ spec?: { podCIDR?: unknown; podCIDRs?: unknown } }>,
+  serviceCidrs: ReadonlyArray<{ spec?: { cidrs?: unknown } }>,
+): string[] {
+  const parse = (list: unknown[]) =>
+    list.flatMap((c) => {
+      if (typeof c !== "string") return [];
+      const [ip, p] = c.split("/");
+      const a = ip === undefined ? undefined : addressBits(ip);
+      const prefix = Number(p);
+      if (a === undefined || !Number.isInteger(prefix) || prefix < 0 || prefix > (a.v6 ? 128 : 32)) return [];
+      const shift = BigInt((a.v6 ? 128 : 32) - prefix);
+      return [{ v6: a.v6, bits: (a.bits >> shift) << shift, prefix }];
+    });
+  const pods = parse(
+    nodes.flatMap((n) => {
+      const many = Array.isArray(n.spec?.podCIDRs) ? (n.spec!.podCIDRs as unknown[]) : [];
+      return many.length ? many : [n.spec?.podCIDR];
+    }),
+  );
+  const services = parse(
+    serviceCidrs.flatMap((s) => (Array.isArray(s.spec?.cidrs) ? (s.spec!.cidrs as unknown[]) : [])),
+  );
+  if (pods.length === 0) {
+    throw new ConvergedRefusal(
+      "no node of the cluster states its pod range (spec.podCIDRs), so jr2 cannot keep a Sandbox from the cluster's " +
+        "addresses — a cluster whose CNI gives pod addresses from its own pools is not supported yet (ADR-0084)",
+    );
+  }
+  if (services.length === 0) {
+    throw new ConvergedRefusal(
+      "the cluster has no ServiceCIDR object (networking.k8s.io/v1, Kubernetes 1.33 and later), so jr2 cannot find the " +
+        "Service range and cannot keep a Sandbox from it (ADR-0084)",
+    );
+  }
+  const out: string[] = [];
+  for (const group of [pods, services]) {
+    for (const v6 of [false, true]) {
+      const fam = group.filter((r) => r.v6 === v6);
+      if (fam.length === 0) continue;
+      const texts = [...new Set(fam.map((r) => rangeText(v6, r.bits, r.prefix)))];
+      if (texts.length <= 8) out.push(...texts);
+      else out.push(coverOf(v6, fam));
+    }
+  }
+  return [...new Set(out)].slice(0, 16);
+}

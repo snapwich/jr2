@@ -23,6 +23,7 @@ import {
   convergedConfigMap,
   convergedOf,
   ConvergedRefusal,
+  clusterCidrsOf,
   egressFactsOf,
   effectorSecretName,
   type ConvergedInput,
@@ -309,4 +310,26 @@ test("a credentialed command that names a secret that the list does not hold is 
     },
   };
   assert.throws(() => convergedOf(bad), /names the secret "nope"/);
+});
+
+test("the cluster's ranges: each node's pod range and each ServiceCIDR, many node ranges as one, and a refusal when one kind is not found", () => {
+  const svc = [{ spec: { cidrs: ["10.96.0.0/16", "fd00:10:96::/112"] } }];
+  assert.deepEqual(
+    clusterCidrsOf(
+      [
+        { spec: { podCIDR: "10.244.0.0/24", podCIDRs: ["10.244.0.0/24", "fd00:10:244::/64"] } },
+        { spec: { podCIDRs: ["10.244.1.0/24"] } },
+      ],
+      svc,
+    ),
+    ["10.244.0.0/24", "10.244.1.0/24", "fd00:10:244:0:0:0:0:0/64", "10.96.0.0/16", "fd00:10:96:0:0:0:0:0/112"],
+  );
+  const many = Array.from({ length: 20 }, (_, i) => ({ spec: { podCIDRs: [`10.244.${i}.0/24`, 7, "nope"] } }));
+  assert.deepEqual(
+    clusterCidrsOf(many, svc).slice(0, 1),
+    ["10.244.0.0/19"],
+    "20 node ranges become the one range that holds them",
+  );
+  assert.throws(() => clusterCidrsOf([{ spec: {} }], svc), /pod range/);
+  assert.throws(() => clusterCidrsOf([{ spec: { podCIDR: "10.244.0.0/24" } }], []), /ServiceCIDR/);
 });

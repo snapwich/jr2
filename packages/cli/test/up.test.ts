@@ -71,10 +71,12 @@ const appliedMounts = (w: World): Record<string, string> =>
 
 /** A node as a kubelet reports it: with its kernel version, which the trial of jr2's Kata compares with the guest's
  * (ADR-0085). A fixture that sets none gets a kernel of the node, never the guest kernel of the scripted trial. */
-function asReported<N extends { status?: { nodeInfo?: object } }>(n: N): N {
+function asReported<N extends { status?: { nodeInfo?: object }; spec?: object }>(n: N): N {
   const info = (n.status?.nodeInfo ?? {}) as { kernelVersion?: string };
-  if (info.kernelVersion !== undefined) return n;
-  return { ...n, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
+  // Each node states its pod range, as a kind node does: the converged facts read the cluster's ranges (ADR-0084).
+  const spec = { podCIDRs: ["10.244.0.0/24"], ...(n.spec ?? {}) };
+  if (info.kernelVersion !== undefined) return { ...n, spec };
+  return { ...n, spec, status: { ...n.status, nodeInfo: { ...info, kernelVersion: "6.6.87" } } };
 }
 
 /** A scriptable cluster: `objects` keyed "namespace/kind/name" ("" namespace for cluster-scoped). */
@@ -394,6 +396,8 @@ class FakeCluster implements KubeAdmin {
       return (this.checkLeftovers[opts.kind] ?? []) as T[];
     }
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
+    // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it.
+    if (opts.kind === "servicecidrs") return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
     if (opts.kind === "pod" && opts.selector === "sandbox.jr2.dev/name") return this.sandboxPods as T[];
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
@@ -3742,9 +3746,10 @@ test("git ssh: every documented kubectl escape names a Secret key the cache agen
   // cache agent reads Flux's key names only (ADR-0051) — a line naming any other key builds a
   // Secret every clone refuses, reported as a credential error that never blames the key name. So
   // the prose and the agent are held to one list: whatever creds.go keys.
-  const creds = await readFile(join(REPO_ROOT, "operator/internal/repocache/creds.go"), "utf8");
+  // The Instance's Repo cache reads them (operator/internal/instancecache, config.go); the cache agent is gone.
+  const creds = await readFile(join(REPO_ROOT, "operator/internal/instancecache/config.go"), "utf8");
   const accepted = [...creds.matchAll(/secretKey\w+ += +"([^"]+)"/g)].map((m) => m[1]!);
-  assert.ok(accepted.includes("identity") && accepted.includes("password"), "creds.go still keys both shapes");
+  assert.ok(accepted.includes("identity") && accepted.includes("password"), "config.go still keys both shapes");
 
   let found = 0;
   for (const dir of ["docs/adr", "packages/cli/src"]) {
@@ -4551,6 +4556,37 @@ async function withHeldWorkspace(root: string, secrets: string[]): Promise<strin
   return root;
 }
 
+test("jr2 up writes the converged ConfigMap of the Assembly, immutable, with no value in it, and makes it again when its facts change (ADR-0001)", async () => {
+  const config = `export default { name: "myinst", secrets: [{ name: "JIRA_TOKEN", value: "jira-token-value-0123", hosts: ["jira.example.com"] }] };\n`;
+  const root = await withHeldWorkspace(await withHttpEffect(await mkInstance(config), "JIRA_TOKEN"), ["JIRA_TOKEN"]);
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0);
+  const made = [...w.kube.objects].filter(([k]) => k.startsWith("myinst/configmap/jr2-converged-"));
+  assert.equal(made.length, 1, "one converged ConfigMap");
+  const [key, cm] = made[0]!;
+  const data = (cm as unknown as { data: Record<string, string>; immutable: boolean }).data;
+  assert.equal((cm as unknown as { immutable: boolean }).immutable, true);
+  const facts = JSON.parse(data["converged.json"]!) as { workspaces: Record<string, { proxy: { held?: unknown[] } }> };
+  assert.equal(Object.keys(facts.workspaces).length, 1);
+  assert.ok(!data["converged.json"]!.includes("jira-token-value-0123"), "no value in the ConfigMap");
+  assert.ok(!w.err.join("\n").includes("jira-token-value-0123"), "no value in a line of the converge");
+  assert.match(w.err.join("\n"), /converged: jr2-converged-[0-9a-f]+ \(1 container Secret\(s\)\)/);
+  // The same Assembly with other facts: the ConfigMap is made again, since it is immutable.
+  w.kube.objects.set(key, { ...cm, data: { "converged.json": "{}" } } as never);
+  const del = w.kube.deleteObject.bind(w.kube);
+  w.kube.deleteObject = async (opts) => {
+    await del(opts);
+    w.kube.objects.delete(`${opts.namespace ?? ""}/${opts.kind}/${opts.name}`);
+  };
+  assert.equal(await up(["--yes"], w.io), 0);
+  assert.ok(w.kube.deleted.includes(key), "the old one is deleted first");
+  assert.match(w.err.join("\n"), /holds other facts of the same Assembly; making it again/);
+  assert.notEqual(
+    (w.kube.objects.get(key) as unknown as { data: Record<string, string> }).data["converged.json"],
+    "{}",
+  );
+});
+
 test("one secret both Held and named by an Effect is both, and the report says so per pod", async () => {
   const config = `export default { name: "myinst", secrets: [{ name: "JIRA_TOKEN", value: "jira-token-value-0123", hosts: ["jira.example.com"] }] };\n`;
   const root = await withHeldWorkspace(await withHttpEffect(await mkInstance(config), "JIRA_TOKEN"), ["JIRA_TOKEN"]);
@@ -4566,7 +4602,12 @@ test("one secret both Held and named by an Effect is both, and the report says s
   // The Workspace's pod has its own manifest and its own values' Secret; the Effector its own.
   const objects = appliedObjects(w);
   const pod = workspaceHeldPod({ workflow: "coding", route: [] });
-  assert.deepEqual(objects.get(`Secret/jr2-held-secrets-${pod}`)?.stringData, { JIRA_TOKEN: "jira-token-value-0123" });
+  // The pod's `proxy` Secret is written by the converged facts alone, as data (converged.ts).
+  const podSecret = objects.get(`Secret/jr2-held-secrets-${pod}`)?.data as Record<string, string> | undefined;
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(podSecret ?? {}).map(([k, v]) => [k, Buffer.from(v, "base64").toString()])),
+    { JIRA_TOKEN: "jira-token-value-0123" },
+  );
   const cm = objects.get("ConfigMap/jr2-held")!;
   assert.deepEqual(
     (JSON.parse(cm.data[`held-${pod}.json`]) as HeldManifest).secrets.map((s) => s.name),
@@ -4884,23 +4925,11 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     Object.entries(secret.data as Record<string, string>).map(([k, v]) => [k, Buffer.from(v, "base64").toString()]),
   );
   assert.equal(data.username, "x-access-token");
-  // The Orchestrator's pod template projects `password`, the entry's Stand-in, into the Effector. The token is in the
-  // entry's token Secret alone, which only the Custodian reads: its Role names that Secret and
-  // never the push Secret, which holds the ssh push key and the signing key (ADR-0068).
-  assert.match(data.password!, /^jr2-held-password\./);
-  assert.equal(data.token, undefined, "the push Secret holds no token");
-  const tokenSecret = objects.get(`Secret/${gitPushTokenSecretName(name)}`)!;
-  assert.ok(tokenSecret, "the entry's token Secret");
-  assert.equal(tokenSecret.metadata.labels?.["jr2.dev/git-push"], "true", "labelled, so a stale one is deleted");
-  assert.deepEqual(
-    Object.fromEntries(
-      Object.entries(tokenSecret.data as Record<string, string>).map(([k, v]) => [
-        k,
-        Buffer.from(v, "base64").toString(),
-      ]),
-    ),
-    { token: "ghp_0123456789abcdef" },
-  );
+  // The token is `password` (effector/internal/secrets/git.go): the Effector of a Workspace's Custodian mounts the
+  // push Secret and spends the token itself, so there is no Stand-in of it and no token Secret of its own (ADR-0068).
+  assert.equal(data.password, "ghp_0123456789abcdef");
+  assert.equal(data.token, undefined, "the token is under `password` alone");
+  assert.equal(objects.get(`Secret/${gitPushTokenSecretName(name)}`), undefined, "no token Secret of its own");
   // The Role jr2-custodian, which named the token Secret, went with the Envoy Custodian (ADR-0084); what a
   // Workspace's Custodian reads is the Workspace Secret that the operator mounts (part 2).
   assert.equal(

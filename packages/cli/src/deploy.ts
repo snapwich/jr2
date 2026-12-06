@@ -555,6 +555,8 @@ export function instanceObjects(opts: {
   /** Held secrets (ADR-0059): the Custodian's objects. The `jr2-held` ConfigMap is applied always —
    * every Harness pod runs a Custodian — and the rest only while a secret is held. */
   held: HeldObjects;
+  /** The pods whose `jr2-held-secrets-<pod>` Secret the converged facts write (converged.ts): it has one writer. */
+  convergedPods?: ReadonlySet<string>;
   /** Every image ref THIS converge resolved (ADR-0037/0038/0049): `{ harness, custodian, operator?,
    * sandbox: { <key>: ref }, sandboxUser: { <key>: user } }`, where a key is a build context's
    * content digest or the reserved `default`. It lands twice, deliberately as one JSON so the
@@ -703,7 +705,7 @@ export function instanceObjects(opts: {
         data: s.data,
       }),
     ),
-    ...heldSecretObjects(opts.held, meta),
+    ...heldSecretObjects(opts.held, meta, opts.convergedPods),
     // Each Sandbox Effector's own Secret (ADR-0068): the literals its Effects name and
     // `effector.json`. A `valueFrom` stays in the user's Secret, projected by reference at
     // provision.
@@ -895,7 +897,11 @@ export const LABEL_HELD_POD = "jr2.dev/held-pod";
  * (`jr2 up` reads them back, and copies each into the slot Secret of a pod it makes).
  * `stringData` as written: no trailing newline is added to a value.
  */
-function heldSecretObjects(held: HeldObjects, meta: (name: string) => KubeManifest): KubeManifest[] {
+function heldSecretObjects(
+  held: HeldObjects,
+  meta: (name: string) => KubeManifest,
+  convergedPods: ReadonlySet<string> = new Set(),
+): KubeManifest[] {
   if (!held.ca) return [];
   const secret = (name: string, stringData: Record<string, string>, pod?: string): KubeManifest => {
     const m = meta(name);
@@ -915,7 +921,9 @@ function heldSecretObjects(held: HeldObjects, meta: (name: string) => KubeManife
   return [
     secret(HELD_CA_SECRET, { "ca.crt": held.ca.cert, "ca.key": held.ca.key }),
     ...held.pods.flatMap((p) =>
-      Object.keys(p.values).length ? [secret(heldSecretsSecret(p.pod), p.values, p.pod)] : [],
+      Object.keys(p.values).length && !convergedPods.has(p.pod)
+        ? [secret(heldSecretsSecret(p.pod), p.values, p.pod)]
+        : [],
     ),
     secret(HELD_TLS_SECRET, leaves),
   ];

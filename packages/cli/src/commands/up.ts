@@ -119,6 +119,21 @@ import {
   CA_CONFIGMAP,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
+import {
+  clusterCidrsOf,
+  containerSecretObject,
+  CONVERGED_KEY,
+  CONVERGED_PREFIX,
+  convergedConfigMap,
+  convergedJson,
+  convergedName,
+  convergedOf,
+  ConvergedRefusal,
+  LABEL_CONVERGED,
+  LABEL_PLACEMENT_SECRET,
+  type ConvergedInput,
+  type ResolvedImageRef,
+} from "../converged.ts";
 import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
 import { caFits, issueCa, issueLeaf, leafFits, trustBundles, type Pem } from "@jr2/orchestrator/internal";
 import {
@@ -134,6 +149,7 @@ import {
   pnpmDockerBuild,
   publishedKitRefs,
   sandboxImageTag,
+  KIT_COMMANDS,
   KIT_IMAGE_HOME,
   type BuildPort,
   type KitImageName,
@@ -162,6 +178,7 @@ import {
   STATE_PVC,
   stateVolumePlan,
   trustObject,
+  harnessConfigJson,
   LABEL_HELD_POD,
   type HeldObjects,
   type HeldPodObjects,
@@ -1169,6 +1186,82 @@ export async function up(args: string[], io: Io): Promise<number> {
         `${KATA_RUNTIME_CLASS} was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)`,
     );
   }
+  // --- the converged facts (ADR-0001, ADR-0059, ADR-0068, ADR-0084): computed here, applied with the Instance -------
+  // The facts of each Workspace in the operator's format, and the Secret of each container that holds a value. Each
+  // refusal of them (an Egress entry, a command's secret, Docker access outside the VM case) is here, before anything
+  // of the Instance or the cluster is written. The push Secrets are known after their resolution below, and the
+  // ConfigMap is computed again then with them; nothing else in it changes.
+  let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
+  if (carried.composesSandbox) {
+    let clusterCidrs: string[];
+    try {
+      const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
+      clusterCidrs = clusterCidrsOf(allNodes as never, serviceCidrs);
+    } catch (err) {
+      activity(io, `refusing: ${(err as Error).message}`);
+      return 1;
+    }
+    const builtKeyOf = (url: string): string | undefined => {
+      const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
+      return dir && contextDigests.get(dir);
+    };
+    const imageOf = (image: string | undefined): ResolvedImageRef => {
+      const key = image === undefined ? "default" : builtKeyOf(image);
+      if (key !== undefined && converged.sandbox[key] !== undefined) {
+        return { ref: converged.sandbox[key]!, fallbackUser: converged.sandboxUser[key] === "" };
+      }
+      // The stock Sandbox Image declares `USER 1000` (deploy/sandbox/Dockerfile); a registry ref's `USER` is not read
+      // (ADR-0037).
+      return { ref: image ?? refs.sandbox, fallbackUser: false };
+    };
+    const effectValues = Object.fromEntries(
+      (config.secrets ?? []).flatMap((e) => (e.value !== undefined ? [[e.name, e.value] as const] : [])),
+    );
+    const caseOf = isolation ?? keptIsolation;
+    convergedInputOf = (pushSecrets) => ({
+      assembly: assembly.hash,
+      config: { ...config, sandbox: sandboxPlacement },
+      walk: placementWalk,
+      sizes,
+      placements,
+      heldManifest: held.manifest,
+      heldValues: held.values,
+      kit: {
+        harness: refs.harness,
+        proxy: refs.proxy,
+        effector: refs.effector,
+        guest: refs.guest,
+        ...(converged.dockerd !== undefined ? { dockerd: converged.dockerd } : {}),
+      },
+      commands: KIT_COMMANDS,
+      image: imageOf,
+      orchestrator: {
+        address: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${ORCHESTRATOR_PORT}`,
+        podLabels: { app: ORCHESTRATOR_SERVICE, [LABEL_INSTANCE]: name },
+      },
+      isolation: caseOf?.case === "kata" ? { case: "vm", runtimeClass: caseOf.runtimeClass } : { case: "node" },
+      priorityClass: priorityClassNames(config.priorityClasses).sandbox,
+      ...(caPem !== undefined ? { trust: CA_CONFIGMAP } : {}),
+      pushSecrets,
+      clusterCidrs,
+      harnessConfig: JSON.parse(harnessConfigJson(config.harness, config.mcp)) as Record<string, unknown>,
+      effectValues,
+    });
+    try {
+      const { converged: facts } = convergedOf(convergedInputOf(new Map()));
+      convergedJson(facts);
+      activity(
+        io,
+        `converged: ${Object.keys(facts.workspaces).length} Workspace(s) of Assembly ${assembly.hash}; the cluster's ` +
+          `ranges ${clusterCidrs.join(", ")}`,
+      );
+    } catch (err) {
+      if (!(err instanceof ConvergedRefusal)) throw err;
+      activity(io, `refusing: ${err.message}`);
+      return 1;
+    }
+  }
+
   // --- provider preflight (ADR-0019, ADR-0059) -----------------------------------------------------
   // SEAM (part 2): the check pod is made as a Custodian is made, a `proxy` container and a check container, and it
   // runs here, before anything that the Instance or the cluster reads is written. The check pod of the old design was
@@ -1309,6 +1402,14 @@ export async function up(args: string[], io: Io): Promise<number> {
     harness: config.harness,
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
+    // The Secret of each Workspace's `proxy` is the converged facts' (below), so it has one writer.
+    ...(convergedInputOf !== undefined
+      ? {
+          convergedPods: new Set(
+            placementWalk.workspaces.map((w) => workspaceHeldPod({ workflow: w.workflow, route: w.pod.route })),
+          ),
+        }
+      : {}),
     imageRefs: converged,
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
     sandboxEffectors: placements.sandbox,
@@ -1388,6 +1489,70 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
   if (!held.objects.ca) {
     await kube.deleteObject({ kind: "secret", name: HELD_TLS_SECRET, namespace, ...ctx });
+  }
+
+  // --- the converged ConfigMap and the containers' Secrets (ADR-0001, ADR-0059, ADR-0068) --------------------------
+  // The Secrets first: the operator mounts each one that the ConfigMap names. The ConfigMap is immutable, and its name
+  // is the Assembly's: a ConfigMap of this name with other facts (a change of jr2.config.ts with no change of a
+  // Machine) is made again. A Secret that no kept ConfigMap names goes.
+  if (convergedInputOf !== undefined) {
+    const pushByMatch = new Map(gitPush.manifest.entries.map((e) => [e.match, e.secret] as const));
+    const { converged: facts, secrets: containerSecrets } = convergedOf(convergedInputOf(pushByMatch));
+    if (containerSecrets.length > 0) {
+      await kube.apply({
+        manifest: JSON.stringify({
+          apiVersion: "v1",
+          kind: "List",
+          items: containerSecrets.map((secret) => containerSecretObject({ name, namespace, secret })),
+        }),
+        warn: (line) => activity(io, line),
+        ...ctx,
+      });
+    }
+    const cmName = convergedName(assembly.hash);
+    const cm = convergedConfigMap({ name, namespace, converged: facts });
+    const text = (cm.data as Record<string, string>)[CONVERGED_KEY];
+    const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
+      kind: "configmap",
+      name: cmName,
+      namespace,
+      ...ctx,
+    });
+    if (found?.data?.[CONVERGED_KEY] !== text) {
+      if (found !== undefined) {
+        activity(io, `converged: ${cmName} holds other facts of the same Assembly; making it again`);
+        await kube.deleteObject({ kind: "configmap", name: cmName, namespace, wait: true, ...ctx });
+      }
+      if ((await kube.create({ manifest: JSON.stringify(cm), ...ctx })) === "exists") {
+        throw new Error(`${cmName} was made again by another writer while this converge made it; run jr2 up again`);
+      }
+    }
+    activity(io, `converged: ${cmName} (${containerSecrets.length} container Secret(s))`);
+    const kept = new Set<string>();
+    for (const c of await kube.listJson<KubeObject & { data?: Record<string, string> }>({
+      kind: "configmap",
+      selector: LABEL_CONVERGED,
+      namespace,
+      ...ctx,
+    })) {
+      if (!c.metadata.name.startsWith(CONVERGED_PREFIX)) continue;
+      try {
+        const ws = (JSON.parse(c.data?.[CONVERGED_KEY] ?? "{}") as { workspaces?: Record<string, unknown> }).workspaces;
+        for (const id of Object.keys(ws ?? {})) kept.add(id);
+      } catch {
+        // A ConfigMap that does not parse keeps nothing; the operator refuses it too.
+      }
+    }
+    for (const id of Object.keys(facts.workspaces)) kept.add(id);
+    for (const secret of await kube.listJson<KubeObject>({
+      kind: "secret",
+      selector: LABEL_PLACEMENT_SECRET,
+      namespace,
+      ...ctx,
+    })) {
+      if (kept.has(secret.metadata.labels?.[LABEL_PLACEMENT_SECRET] ?? "")) continue;
+      await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
+    }
   }
 
   activity(io, "orchestrator: waiting for rollout");
@@ -1796,7 +1961,13 @@ async function resolveHeld(
     /** The user's `caBundle` (ADR-0020): trusted upstream, and by the Harness beside the jr2 CA. */
     caBundle?: string;
   },
-): Promise<{ objects: HeldObjects; bundles?: { extra: string; bundle: string; upstream: string } }> {
+): Promise<{
+  objects: HeldObjects;
+  bundles?: { extra: string; bundle: string; upstream: string };
+  /** The normalized Held secrets and their literal values: the converged ConfigMap's source. */
+  manifest: HeldManifest;
+  values: Record<string, string>;
+}> {
   const { config, namespace, ctx } = opts;
   type Data = KubeObject & { data?: Record<string, string> };
   const decode = (data: Record<string, string> | undefined, key: string): string | undefined =>
@@ -1832,7 +2003,7 @@ async function resolveHeld(
     ]);
     return { pod: plan.pod, manifest: own, values: literals };
   });
-  if (manifest.secrets.length === 0) return { objects: { pods, leaves: {} } };
+  if (manifest.secrets.length === 0) return { objects: { pods, leaves: {} }, manifest, values };
   for (const s of manifest.secrets) {
     const where = s.hosts.map((h) => (h.port === 443 ? h.host : `${h.host}:${h.port}`)).join(", ");
     const source = s.source.kind === "literal" ? "literal" : `secret ${s.source.secret}/${s.source.key}`;
@@ -1855,7 +2026,7 @@ async function resolveHeld(
     leaves[stem] = leafFits(existing, ca, host) ? existing : issueLeaf(ca, host);
   };
   for (const s of manifest.secrets) for (const h of s.hosts) leafOf(h.host, h.leaf);
-  return { objects: { pods, ca, leaves }, bundles: trustBundles(ca.cert, opts.caBundle) };
+  return { objects: { pods, ca, leaves }, bundles: trustBundles(ca.cert, opts.caBundle), manifest, values };
 }
 
 /**
