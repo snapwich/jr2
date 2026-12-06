@@ -20,7 +20,7 @@ import (
 // ref holds, is still readable after it (ADR-0004).
 func TestTheConsolidationWritesOnePackWithABitmapAndDeletesNoObject(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	commitFile(t, work, "a.txt", []byte("a\n"))
 	first := run(t, work, "rev-parse", "HEAD")
 	url := w.route("org/app")
@@ -40,7 +40,7 @@ func TestTheConsolidationWritesOnePackWithABitmapAndDeletesNoObject(t *testing.T
 	// Loose objects that no ref holds, past the count.
 	cmd := exec.Command("git", "hash-object", "-w", "--stdin-paths")
 	cmd.Dir = dir
-	var paths []string
+	paths := make([]string, 0, consolidateLoose)
 	files := t.TempDir()
 	for i := range consolidateLoose {
 		p := filepath.Join(files, fmt.Sprint(i))

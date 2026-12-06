@@ -39,7 +39,7 @@ const Usage = `usage: manager instance-cache <command> [flags]
 
 // Main is the `instance-cache` subcommand of the operator binary.
 func Main(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || !slices.Contains([]string{"serve", "probe", "status", "gc"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{cmdServe, "probe", "status", "gc"}, args[0]) {
 		_, _ = fmt.Fprint(stderr, Usage)
 		return 2
 	}
@@ -57,7 +57,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg, err := LoadConfig(*configPath)
-	if err != nil && !(errors.Is(err, os.ErrNotExist) && args[0] != "serve") {
+	if err != nil && (!errors.Is(err, os.ErrNotExist) || args[0] == cmdServe) {
 		_, _ = fmt.Fprintf(stderr, "instance-cache: %v\n", err)
 		return 1
 	}
@@ -73,7 +73,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	defer s.Close()
 	out := json.NewEncoder(stdout)
 	switch args[0] {
-	case "serve":
+	case cmdServe:
 		return s.serve(*listen, stderr)
 	case "probe":
 		for _, raw := range fs.Args() {

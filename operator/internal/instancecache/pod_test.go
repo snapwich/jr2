@@ -17,7 +17,7 @@ import (
 // TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode: the cache is
 // one pod with a volume, which runs jr2's code and git with no privilege
 // (ADR-0051), and its policy admits the Custodians alone (ADR-0084).
-func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) {
+func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	sts, svc, np := Objects(Shape{Namespace: "jr2-x", Image: "img", ConfigMap: "jr2-repo-cache",
 		CredentialSecrets: []string{"jr2-git-0a1b2c3d", "jr2-git-ssh"},
 		ClusterCIDRs:      []string{"10.244.0.0/16", "10.96.0.0/12", "fd00::/64"}})

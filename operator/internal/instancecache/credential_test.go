@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -64,9 +65,9 @@ func TestATokenGoesToTheReposOwnOriginAlone(t *testing.T) {
 	w := tokenWorld(t, rm)
 	w.allow(other.srv.URL)
 
-	_, work := rm.repo("org/app")
+	work := rm.repo("org/app")
 	commitFile(t, work, "a.txt", []byte("a\n"))
-	if out, err := tryGit("", nil, "ls-remote", w.route("org/app")); err != nil || !strings.Contains(out, "refs/heads/main") {
+	if out, err := tryGit("", "ls-remote", w.route("org/app")); err != nil || !strings.Contains(out, "refs/heads/main") {
 		t.Fatalf("the fetch with the token failed: %v\n%s", err, out)
 	}
 	if !contains(rm.authorizations(), testAuth) {
@@ -77,9 +78,9 @@ func TestATokenGoesToTheReposOwnOriginAlone(t *testing.T) {
 	rm.mu.Lock()
 	rm.redirect = other.srv.URL
 	rm.mu.Unlock()
-	_, work2 := rm.repo("org/moved")
+	work2 := rm.repo("org/moved")
 	commitFile(t, work2, "a.txt", []byte("a\n"))
-	if out, err := tryGit("", nil, "ls-remote", w.route("org/moved")); err == nil {
+	if out, err := tryGit("", "ls-remote", w.route("org/moved")); err == nil {
 		t.Fatalf("a fetch that the remote redirects worked:\n%s", out)
 	}
 	if n := other.total(); n != 0 {
@@ -92,7 +93,7 @@ func TestATokenGoesToTheReposOwnOriginAlone(t *testing.T) {
 	// An `.lfsconfig` on another origin, which requires a credential too:
 	// it gets the requests, and never the token.
 	other.want = testAuth
-	_, work3 := rm.repo("org/lfs")
+	work3 := rm.repo("org/lfs")
 	pointer, oid := other.putLFS([]byte("an object of the other origin\n"))
 	write(t, filepath.Join(work3, ".lfsconfig"), []byte("[lfs]\n\turl = "+other.srv.URL+"/org/lfs.git/info/lfs\n"))
 	commitFile(t, work3, "data.bin", []byte(pointer))
@@ -119,9 +120,9 @@ func TestATokenNeverGoesOverHTTP(t *testing.T) {
 	rm := newRemote(t)
 	rm.want = testAuth
 	w := tokenWorld(t, rm)
-	_, work := rm.repo("org/app")
+	work := rm.repo("org/app")
 	commitFile(t, work, "a.txt", []byte("a\n"))
-	if out, err := tryGit("", nil, "ls-remote", w.route("org/app")); err == nil {
+	if out, err := tryGit("", "ls-remote", w.route("org/app")); err == nil {
 		t.Fatalf("an http fetch that needs a credential worked:\n%s", out)
 	}
 	if rm.total() == 0 {
@@ -140,7 +141,7 @@ func TestATokenNeverGoesOverHTTP(t *testing.T) {
 func TestAnLFSAskWritesNothingToTheCachesObjectStore(t *testing.T) {
 	requireLFS(t)
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	pointer, oid := w.remote.putLFS([]byte("an object\n"))
 	commitFile(t, work, "data.bin", []byte(pointer))
 	run(t, "", "ls-remote", w.route("org/app"))
@@ -163,7 +164,7 @@ func TestAnLFSAskWritesNothingToTheCachesObjectStore(t *testing.T) {
 // client reads nothing holds its place at most Limits.UploadPack.
 func TestAClientThatStopsReadingIsCutAtTheUploadPackBound(t *testing.T) {
 	w := newWorld(t, func(o *Options) { o.Limits.UploadPack = time.Second })
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	commitFile(t, work, "big.dat", randomBytes(t, 16<<20))
 	run(t, "", "ls-remote", w.route("org/app"))
 	head := run(t, work, "rev-parse", "HEAD")
@@ -192,10 +193,5 @@ func TestAClientThatStopsReadingIsCutAtTheUploadPackBound(t *testing.T) {
 }
 
 func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }

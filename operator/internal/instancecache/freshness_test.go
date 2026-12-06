@@ -21,8 +21,9 @@ var freshnessHeaders = []string{HeaderFreshness, HeaderLastFetched, HeaderStaleR
 
 // lastFetchedOf is the Repo's last fetch that landed, as the header states
 // it.
-func (w *world) lastFetchedOf(name string) string {
+func (w *world) lastFetchedOf() string {
 	w.t.Helper()
+	const name = "org/app"
 	st, ok := w.cache.readState(w.repoOf(name).Key)
 	if !ok || st.LastFetched == nil {
 		w.t.Fatalf("the cache has no last fetch of %s", name)
@@ -62,16 +63,16 @@ func noFreshness(t *testing.T, a answer) {
 // an info/refs of a Repo that the cache holds, carry none.
 func TestTheFreshnessOfEachAskIsInItsHeaders(t *testing.T) {
 	w := newWorld(t, func(o *Options) { o.Limits.AskBudget = 5 * time.Second })
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	commitFile(t, work, "a.txt", []byte("a\n"))
-	url := w.route("org/app")
+	route := w.route("org/app")
 	clone := filepath.Join(t.TempDir(), "c")
-	run(t, "", "clone", "-q", url, clone)
+	run(t, "", "clone", "-q", route, clone)
 	answers := w.answersSince(0)
 	a := only(t, answers, "GET /org/app.git/info/refs")
 	// The clone's ls-refs asked again since, so the last fetch may be later.
 	cloned, err := time.Parse(time.RFC3339, a.header.Get(HeaderLastFetched))
-	if a.header.Get(HeaderFreshness) != "fresh" || err != nil || cloned.Format(time.RFC3339) > w.lastFetchedOf("org/app") ||
+	if a.header.Get(HeaderFreshness) != "fresh" || err != nil || cloned.Format(time.RFC3339) > w.lastFetchedOf() ||
 		a.header.Get(HeaderStaleReason) != "" {
 		t.Fatalf("the info/refs that waited for the clone carries %v", a.header)
 	}
@@ -83,7 +84,7 @@ func TestTheFreshnessOfEachAskIsInItsHeaders(t *testing.T) {
 	answers = w.answersSince(n)
 	noFreshness(t, only(t, answers, "GET /org/app.git/info/refs"))
 	a = only(t, answers, "POST /org/app.git/git-upload-pack ls-refs")
-	if a.header.Get(HeaderFreshness) != "fresh" || a.header.Get(HeaderLastFetched) != w.lastFetchedOf("org/app") {
+	if a.header.Get(HeaderFreshness) != "fresh" || a.header.Get(HeaderLastFetched) != w.lastFetchedOf() {
 		t.Fatalf("an ls-refs against a live remote carries %v", a.header)
 	}
 	if _, ok := a.header[HeaderStaleReason]; ok {
@@ -108,10 +109,10 @@ func TestTheFreshnessOfEachAskIsInItsHeaders(t *testing.T) {
 
 	// A dead remote: the up-to-date clone's fetch is one ls-refs, and the
 	// caller learns of the failure from its headers alone.
-	last := w.lastFetchedOf("org/app")
+	last := w.lastFetchedOf()
 	w.remote.setDown(true)
 	n = w.answerCount()
-	if out, err := tryGit(clone, nil, "fetch", "origin"); err != nil {
+	if out, err := tryGit(clone, "fetch", "origin"); err != nil {
 		t.Fatalf("the fetch from a warm cache failed: %v\n%s", err, out)
 	}
 	answers = w.answersSince(n)
@@ -137,10 +138,10 @@ func TestTheFreshnessOfEachAskIsInItsHeaders(t *testing.T) {
 // before its first body byte.
 func TestAFetchThatAsksCarriesTheFreshness(t *testing.T) {
 	w := newWorld(t)
-	_, work := w.remote.repo("org/app")
+	work := w.remote.repo("org/app")
 	commitFile(t, work, "a.txt", []byte("a\n"))
-	url := w.route("org/app")
-	run(t, "", "ls-remote", url)
+	route := w.route("org/app")
+	run(t, "", "ls-remote", route)
 	commitFile(t, work, "b.txt", []byte("b\n"))
 	head := run(t, work, "rev-parse", "HEAD")
 	req, err := http.NewRequest("POST", w.srv.URL+"/org/app.git/git-upload-pack",
@@ -157,7 +158,7 @@ func TestAFetchThatAsksCarriesTheFreshness(t *testing.T) {
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != 200 || res.Header.Get(HeaderFreshness) != "fresh" ||
-		res.Header.Get(HeaderLastFetched) != w.lastFetchedOf("org/app") {
+		res.Header.Get(HeaderLastFetched) != w.lastFetchedOf() {
 		t.Fatalf("a fetch that asked gave %d %v", res.StatusCode, res.Header)
 	}
 }

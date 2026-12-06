@@ -140,7 +140,7 @@ func TestAnLFSServerOrARepoOnAnInternalAddressIsNotDialed(t *testing.T) {
 		"http://2130706433:" + iu.Port() + "/admin/api",
 	} {
 		name := fmt.Sprintf("org/app%d", i)
-		_, work := w.remote.repo(name)
+		work := w.remote.repo(name)
 		write(t, filepath.Join(work, ".lfsconfig"), []byte("[lfs]\n\turl = "+lfsURL+"\n"))
 		write(t, filepath.Join(work, "gone.bin"), fmt.Appendf(nil, "%s\noid sha256:%s\nsize 10\n", lfsPointerVersion, oid))
 		run(t, work, "add", ".")

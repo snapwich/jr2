@@ -209,13 +209,13 @@ func (s *Server) present(key string) bool {
 // (ADR-0051).
 var pins = [][2]string{
 	{"gc.auto", "0"},
-	{"gc.pruneExpire", "never"},
-	{"gc.reflogExpire", "never"},
-	{"gc.reflogExpireUnreachable", "never"},
-	{"maintenance.auto", "false"},
-	{"fetch.writeCommitGraph", "false"},
+	{"gc.pruneExpire", gitNever},
+	{"gc.reflogExpire", gitNever},
+	{"gc.reflogExpireUnreachable", gitNever},
+	{"maintenance.auto", gitFalse},
+	{"fetch.writeCommitGraph", gitFalse},
 	{"protocol.version", "2"},
-	{"core.logAllRefUpdates", "false"},
+	{"core.logAllRefUpdates", gitFalse},
 }
 
 // The cache mirrors the remote's branches and tags into its own refs, so a
@@ -247,12 +247,12 @@ func (s *Server) pin(ctx context.Context, dir string, r Repo) error {
 // ensureConfig makes the repository's own config hold want for key, and
 // writes only when it differs.
 func (s *Server) ensureConfig(ctx context.Context, dir, key string, want []string, writes ...[]string) error {
-	got, err := s.git(ctx, dir, nil, "config", "--local", "--get-all", key)
+	got, err := s.git(ctx, dir, nil, gitConfigCmd, "--local", "--get-all", key)
 	if err == nil && slices.Equal(strings.Split(got, "\n"), want) {
 		return nil
 	}
 	for _, args := range writes {
-		if _, err := s.git(ctx, dir, nil, append([]string{"config", "--local"}, args...)...); err != nil {
+		if _, err := s.git(ctx, dir, nil, append([]string{gitConfigCmd, "--local"}, args...)...); err != nil {
 			return err
 		}
 	}
