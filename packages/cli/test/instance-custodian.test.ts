@@ -95,11 +95,22 @@ test("the Instance Custodian: three containers, each with only its own mounts; e
   );
   assert.deepEqual(
     proxy.volumeMounts.filter((m: any) => secretVolumes.has(m.name)).map((m: any) => m.mountPath),
-    ["/var/run/jr2/secrets/jr2-held-secrets-instance"],
+    ["/var/run/jr2/secrets"],
+  );
+  // proxy holds the one key that is bound, as a file named for the Held secret, and no other key of the Secret
+  // (ADR-0059).
+  const held = (pod.spec.volumes as Array<any>).find((v) => v.name === "held-secrets");
+  assert.deepEqual(held.projected.sources, [
+    { secret: { name: "jr2-held-secrets-instance", items: [{ key: "ANTHROPIC_API_KEY", path: "ANTHROPIC_API_KEY" }] } },
+  ]);
+  assert.ok(
+    (pod.spec.volumes as Array<any>).every((v) => v.secret === undefined || Array.isArray(v.secret.items)),
+    "no Secret volume mounts a whole Secret",
   );
   const proxyFile = JSON.parse(items.find((i) => i.kind === "ConfigMap")!.data!["proxy.json"]!);
   assert.deepEqual(proxyFile, instanceProxyFile(input()));
   assert.equal(proxyFile.role, "instance");
+  assert.equal(proxyFile.secrets[0].file, "/var/run/jr2/secrets/ANTHROPIC_API_KEY", "the file is the item's path");
   assert.deepEqual(proxyFile.egress, [], "the Instance Custodian has no Sandbox, so no Egress list");
   const cm = JSON.stringify(items.find((i) => i.kind === "ConfigMap"));
   assert.ok(!cm.includes("PRIVATE KEY"), "no key in the ConfigMap");

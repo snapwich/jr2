@@ -106,7 +106,7 @@ export function instanceProxyFile(input: Pick<InstanceCustodianInput, "proxy" | 
     egress: [],
     secrets: input.proxy.held.map((h) => ({
       name: h.name,
-      file: `${SECRETS_DIR}/${h.secret}/${h.key}`,
+      file: `${SECRETS_DIR}/${h.name}`,
       ...(h.hosts ? { hosts: h.hosts } : {}),
       ...(h.headers ? { headers: h.headers } : {}),
       ...(h.paths ? { paths: h.paths } : {}),
@@ -137,7 +137,14 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
   const podLabels = { ...labels, app: INSTANCE_CUSTODIAN, "jr2.dev/role": "custodian" };
   const plan = input.effector;
   const literal = (plan?.secrets ?? []).filter((s) => s.source.kind === "literal");
-  const heldSecrets = [...new Set(input.proxy.held.map((h) => h.secret))];
+  // One file for each Held secret, by its name: only the key that is bound, never the rest of the user's Secret
+  // (ADR-0059), as the operator's Custodian mounts them (compose.go).
+  const heldSources = [...new Set(input.proxy.held.map((h) => h.secret))].map((secret) => ({
+    secret: {
+      name: secret,
+      items: input.proxy.held.filter((h) => h.secret === secret).map((h) => ({ key: h.key, path: h.name })),
+    },
+  }));
 
   const harness = {
     name: "harness",
@@ -177,7 +184,7 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       { name: "proxy-keys", mountPath: KEY_DIR },
       { name: "proxy-config", mountPath: PROXY_CONFIG_DIR, readOnly: true },
       ...(input.trust ? [{ name: "trust", mountPath: TRUST_DIR, readOnly: true }] : []),
-      ...heldSecrets.map((s, i) => ({ name: `held-${i}`, mountPath: `${SECRETS_DIR}/${s}`, readOnly: true })),
+      ...(heldSources.length ? [{ name: "held-secrets", mountPath: SECRETS_DIR, readOnly: true }] : []),
     ],
     resources: kitResources("50m", "128Mi"),
     securityContext: restricted,
@@ -267,7 +274,7 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
     { name: "effector-scratch", emptyDir: {} },
     { name: "effector-tmp", emptyDir: {} },
     ...(input.trust ? [{ name: "trust", configMap: { name: "jr2-ca" } }] : []),
-    ...heldSecrets.map((s, i) => ({ name: `held-${i}`, secret: { secretName: s, defaultMode: 0o400 } })),
+    ...(heldSources.length ? [{ name: "held-secrets", projected: { defaultMode: 0o400, sources: heldSources } }] : []),
   ];
   const b64 = (s: string) => Buffer.from(s).toString("base64");
   const items = [
