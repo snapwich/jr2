@@ -1,0 +1,58 @@
+/*
+Copyright 2026 Rich Snapp.
+
+SPDX-License-Identifier: MIT
+*/
+
+// Package instancecache is the Instance's cache of its Repos: one pod,
+// `jr2-repo-cache`, with a volume, that no Sandbox mounts (ADR-0051). It holds
+// one bare repository of each Repo, fetches it from its remote with the
+// credential of the Repo's entry of git.credentials, and serves git's fetch
+// and Git LFS downloads to the Custodians of its Instance over the network
+// (ADR-0053). It deletes no object (ADR-0004). It runs as
+// `/manager instance-cache serve`.
+//
+// # The requests that it serves
+//
+// A Custodian's `proxy` sends a request of its Sandbox here when the request
+// is on the path of a Repo of its Workspace, with the Sandbox's path as it is
+// (`/<path>` or `/<path>.git`, the path of the Repo's identity), and with these
+// headers, each set by `proxy` after it removes each header of these names
+// that the Sandbox sent:
+//
+//   - Jr2-Cache-Token: the caller token, which each Custodian holds.
+//   - Jr2-Repo-Url: the Repo's url, as the Workspace's facts or its Workspace
+//     object state it. The cache derives the identity and the key from it.
+//   - Jr2-Repo-Base: the Binding's base of the Repo's first Repo Slot, which
+//     picks the `.lfsconfig` that names the LFS server. Optional.
+//
+// The routes, under the Repo's path:
+//
+//   - GET  …/info/refs?service=git-upload-pack: git's capabilities (v2). A
+//     Repo that the cache does not hold is cloned first.
+//   - POST …/git-upload-pack: one v2 command, `ls-refs` or `fetch`. An
+//     `ls-refs` is the ask: the cache fetches the remote first, at most
+//     AskBudget, then answers. A `fetch` asks only when a want is not held.
+//   - POST …/info/lfs/objects/batch: a Git LFS batch request, download only.
+//   - GET  …/info/lfs/objects/<oid>: the download of one object; a batch
+//     answer names this url on the Repo's own https url.
+//
+// Refused, with the reason: git's push service (`…/info/refs?service=
+// git-receive-pack` and `…/git-receive-pack`) and each other LFS route (an
+// upload, the locks) get 403; a request in protocol v0 or v1 gets 400. Each
+// other path gets 404.
+//
+// # Who may call it
+//
+// The cache checks, itself, with no header that a Sandbox could set
+// trusted alone: the caller token (a NetworkPolicy that its CNI does not
+// enforce, or a pod of the Instance that is not a Custodian, does not get
+// in); that the request's path is the path of the Repo that Jr2-Repo-Url
+// names; and that the Repo is admitted, either as a binding that `jr2 up`
+// stated (`probe`) or by a git.credentials entry that matches it (ADR-0051:
+// the list is also the match). It bounds each caller by the address of its
+// connection, which a Sandbox cannot set. It does not know which Repos are
+// of which Workspace: that a Custodian sends only a Repo of its own
+// Workspace is `proxy`'s check (ADR-0053), and that only the Custodians reach
+// the cache is the NetworkPolicy's (ADR-0084, pod.go).
+package instancecache
