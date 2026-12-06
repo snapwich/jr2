@@ -134,6 +134,13 @@ class FakeCluster implements KubeAdmin {
     if (opts.kind === "runtimeclass") {
       return this.runtimeClasses.find((c) => c.metadata?.name === opts.name) as T | undefined;
     }
+    // The Service addresses that the check of the Fence dials (ADR-0084), as kind gives them.
+    if (opts.kind === "service" && opts.namespace === "default" && opts.name === "kubernetes") {
+      return { spec: { clusterIP: "10.96.0.1" } } as T;
+    }
+    if (opts.kind === "service" && opts.namespace === "kube-system" && opts.name === "kube-dns") {
+      return { spec: { clusterIP: "10.96.0.10" } } as T;
+    }
     return this.objects.get(`${opts.namespace ?? ""}/${opts.kind.toLowerCase()}/${opts.name}`) as T | undefined;
   }
   /** The names of the objects applied server-side (ADR-0059's trust bundles). */
@@ -153,6 +160,7 @@ class FakeCluster implements KubeAdmin {
     // jr2's admission policy of Docker access (ADR-0085).
     if (opts.manifest.includes('"name":"jr2-sandbox-privileged"')) this.dockerGuard = true;
     this.runKataPods(opts.manifest);
+    this.runFenceCheck(opts.manifest);
     // A check pod's List is applied server-side too (ADR-0019); this records the named objects.
     const doc = opts.serverSide
       ? (JSON.parse(opts.manifest) as { kind: string; metadata?: { name: string } })
@@ -183,6 +191,33 @@ class FakeCluster implements KubeAdmin {
   ];
   /** The live Sandbox pods of the namespace, as `jr2 up` reads them for the Isolation case. */
   sandboxPods: Array<{ metadata: { name: string }; spec?: { runtimeClassName?: string } }> = [];
+  /** The check of the Fence (ADR-0084): each pod ends at once, and `fenceAnswers` names the targets that answered
+   * (none by default: a CNI that enforces the policies). */
+  fenceAnswers: (target: { name: string; proto: string; host: string; port: number }) => boolean = () => false;
+  fenceChecks: Array<Record<string, any>> = [];
+  private runFenceCheck(manifest: string): void {
+    if (!manifest.includes(`"app":"jr2-fence-check"`)) return;
+    const pod = JSON.parse(manifest) as Record<string, any>;
+    this.fenceChecks.push(pod);
+    const targets = JSON.parse(pod.spec.containers[0].command[3]) as Array<{
+      name: string;
+      proto: string;
+      host: string;
+      port: number;
+    }>;
+    const seen = targets.map((t) => ({
+      name: t.name,
+      answered: this.fenceAnswers(t),
+      how: this.fenceAnswers(t) ? "connected" : "timeout",
+    }));
+    this.set(pod.metadata.namespace, "pod", pod.metadata.name, {
+      metadata: { name: pod.metadata.name },
+      status: {
+        phase: "Succeeded",
+        containerStatuses: [{ state: { terminated: { message: `jr2.fence-check ${JSON.stringify(seen)}` } } }],
+      },
+    } as never);
+  }
   private runKataPods(manifest: string): void {
     // jr2's install of Kata (ADR-0085): its dispatcher (created, never applied) ends at once, and kata-deploy labels
     // each node of its list.
@@ -6251,4 +6286,47 @@ test("an Egress entry that is an address, or on a port of the Custodian, is refu
   assert.equal(await up(["--yes"], port.io), 1);
   assert.match(port.err.join("\n"), /the port 7443 is a port of the Custodian/);
   assert.deepEqual(port.kube.applied, []);
+});
+
+test("jr2 up checks the Fence with a pod of the role sandbox, and refuses, naming the CNI, when a target answers it (ADR-0084)", async () => {
+  const root = await withHeldWorkspace(await mkInstance(`export default { name: "myinst" };\n`), []);
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  assert.match(w.err.join("\n"), /fence: holds — a pod of the role sandbox reached none of 9 targets/);
+  const [pod] = w.kube.fenceChecks;
+  assert.ok(pod, "the check pod was applied");
+  assert.equal(pod.metadata.labels["jr2.dev/role"], "sandbox", "the namespace's default deny selects it");
+  assert.equal(pod.spec.dnsPolicy, "None");
+  assert.equal(pod.spec.automountServiceAccountToken, false);
+  assert.equal(pod.spec.containers[0].securityContext.privileged, false);
+  const targets = JSON.parse(pod.spec.containers[0].command[3]) as Array<{ host: string; proto: string; port: number }>;
+  for (const want of [
+    ["169.254.169.254", "tcp", 80],
+    ["10.96.0.1", "tcp", 443],
+    ["10.96.0.10", "udp", 53],
+    ["10.96.0.10", "tcp", 53],
+    ["1.1.1.1", "udp", 443],
+    ["2606:4700:4700::1111", "tcp", 443],
+  ] as const) {
+    assert.ok(
+      targets.some((t) => t.host === want[0] && t.proto === want[1] && t.port === want[2]),
+      `the check dials ${want.join(" ")}`,
+    );
+  }
+  assert.ok(w.kube.deleted.includes(`myinst/pod/${pod.metadata.name}`), "the check pod goes after");
+  // The policies are in force before the check: it proves them, not the cluster with none.
+  const policiesAt = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-deny-workspace-code"'));
+  const checkAt = w.kube.applied.findIndex((m) => m.includes('"app":"jr2-fence-check"'));
+  assert.ok(policiesAt >= 0 && policiesAt < checkAt);
+
+  // A CNI that enforces no NetworkPolicy: the API server answers, and jr2 up refuses before the Instance is applied.
+  const open = mkWorld(root);
+  open.kube.fenceAnswers = (t) => t.host === "10.96.0.1";
+  open.kube.set("kube-system", "daemonset", "kindnet", { metadata: { name: "kindnet" } } as never);
+  assert.equal(await up(["--yes"], open.io), 1);
+  assert.match(
+    open.err.join("\n"),
+    /refusing: the Fence does not hold: .*reached the API server's Service 10\.96\.0\.1:443 \(connected\)\. The cluster's CNI \(.+\) does not enforce/,
+  );
+  assert.ok(!open.kube.applied.some(isInstanceList), "the Instance is not applied");
 });
