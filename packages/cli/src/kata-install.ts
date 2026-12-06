@@ -28,9 +28,10 @@
 //                 that has no label of jr2's Kata after its install is a refusal; in `jr2 up` such a node is left out
 //                 of the case, and the line names `jr2 cluster init`.
 //   the trial     a short pod on jr2's RuntimeClass on each node where jr2's Kata is (`/manager guest-read`): it must
-//                 start, run on a kernel other than the node's, have the seccomp mode 2 and Landlock ABI 3 or later,
-//                 and see its emptyDir as a block device of the guest. A node where it cannot start is a node with
-//                 KVM where Kata cannot run: a refusal, with the node, the cause and the fix.
+//                 start, run on a kernel other than the node's, have the seccomp mode 2, and see its emptyDir as a
+//                 block device of the guest. It checks no Landlock: no code of jr2's confines with it in a Sandbox
+//                 (ADR-0076). A node where it cannot start is a node with KVM where Kata cannot run: a refusal, with
+//                 the node, the cause and the fix.
 //
 // The Isolation case is the Kata case when at least one Sandbox node has jr2's Kata, and the node's-kernel case when
 // none has jr2's Kata. A node with no KVM is named, and recorded, so that a later read does not ask again for it.
@@ -512,7 +513,7 @@ export const KATA_TRIAL_PREFIX = "jr2.kata-trial ";
 const TRIAL_EMPTYDIR = "/scratch";
 
 /** The trial pod of one node: on jr2's RuntimeClass, as a Sandbox, with no privilege. `/manager guest-read` prints
- * its kernel, its seccomp mode, its Landlock ABI and the mount of its emptyDir. */
+ * its kernel, its seccomp mode and the mount of its emptyDir. */
 export function kataTrialPod(opts: { name: string; node: string; image: string }): Json {
   const size = KIT_POD_SIZES.kataTrial;
   return {
@@ -560,8 +561,6 @@ export function kataTrialPod(opts: { name: string; node: string; image: string }
 export type GuestRead = {
   kernel?: string;
   seccomp?: string;
-  landlock?: number;
-  landlockWhy?: string;
   emptyDirFs?: string;
   emptyDirSource?: string;
 };
@@ -1077,7 +1076,7 @@ const pollOpts = (o: { pollMs?: number; now?: () => number }) => ({
 
 /** A Sandbox node that jr2's Kata cannot serve, and why. `cause`: the trial pod did not start, gave no result, or ran
  * on the node's kernel (`trial`, the default); the trial pod ran in a VM whose guest lacks a fact that a Sandbox needs:
- * the seccomp mode 2, Landlock ABI 3 or later, or an emptyDir on a block device (`guest`); the node's /dev/shm cannot
+ * the seccomp mode 2, or an emptyDir on a block device (`guest`); the node's /dev/shm cannot
  * hold one VM (`shm`); the node has Kata and no KVM (`no-kvm`); the node has the label of a Kata of another owner, and
  * its containerd lists no handler `kata-jr2` (`no-handler`); the node has KVM and no label of jr2's Kata after the
  * install (`not-installed`); the node has KVM, and no Sandbox node has the Kata of another owner (`no-kata`). */
@@ -1115,7 +1114,7 @@ function guestFix(): string {
     "The VM runs, so the node's KVM and the kind node's settings are not the cause. The guest kernel and the " +
     `configuration of the handler ${KATA_RUNTIME_CLASS} decide these facts. With a Kata of another owner, its owner ` +
     'sets disable_guest_seccomp = false under [runtime] and emptydir_mode = "block-plain" in the drop-in of that ' +
-    "handler, or uses a Kata release whose guest kernel has Landlock ABI 3 or later. With the Kata that jr2 " +
+    "handler. With the Kata that jr2 " +
     "installed, a file of the handler on the node changed: remove the label with kubectl label node <node> " +
     `${KATA_NODE_LABEL}-, and jr2 cluster init asks to install there again. Or keep the node out of the Sandbox nodes with ` +
     "sandbox.nodeSelector or a taint (ADR-0052). Then run `jr2 up` again."
@@ -1212,11 +1211,8 @@ export function kataRefusal(gaps: readonly KataGap[], kindNodes: ReadonlySet<str
   return new Error(lines.join("\n"));
 }
 
-/** The lowest Landlock ABI that jr2 confines with (ADR-0077). */
-const MIN_LANDLOCK_ABI = 3;
-
 /** The result of one trial pod: a gap, or undefined when it passed. The guest must run on a kernel other than the
- * node's, with the seccomp mode 2, Landlock ABI 3 or later, and its emptyDir on a block device (ADR-0085). */
+ * node's, with the seccomp mode 2, and its emptyDir on a block device (ADR-0085). */
 export function kataGapOf(
   node: string,
   ended: { pod?: ShortPod; stuck?: string } | undefined,
@@ -1249,15 +1245,6 @@ export function kataGapOf(
         `${on} has the seccomp mode ${g.seccomp || "unknown"}, not 2: the ` +
         "handler does not apply the pod's seccomp profile in the guest (disable_guest_seccomp = false under " +
         "[runtime] of its configuration)",
-    };
-  }
-  if ((g.landlock ?? 0) < MIN_LANDLOCK_ABI) {
-    return {
-      node,
-      cause: "guest",
-      why:
-        `the guest kernel ${g.kernel} of ${on} cannot confine Workspace code: ${g.landlockWhy ?? `Landlock ABI ${g.landlock ?? 0}`} ` +
-        `(jr2 needs Landlock ABI ${MIN_LANDLOCK_ABI} or later, ADR-0077)`,
     };
   }
   if (g.emptyDirFs === undefined || g.emptyDirFs === "virtiofs" || !(g.emptyDirSource ?? "").startsWith("/dev/")) {

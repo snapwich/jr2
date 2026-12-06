@@ -678,7 +678,7 @@ test("a trial pod whose first sandbox fails passes at the kubelet's next try, an
   assert.equal(k.late.size, 0, "the converge waited past the first failure until the trial pod passed");
 });
 
-test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock or no block device, is a gap", () => {
+test("the trial: a pod on the node's kernel, with no guest seccomp or no block device, is a gap; Landlock is no fact of it (ADR-0085)", () => {
   const ended = (message: string) => ({
     pod: { status: { phase: "Succeeded", containerStatuses: [{ state: { terminated: { message } } }] } },
   });
@@ -695,11 +695,13 @@ test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock 
   assert.equal(kataGapOf("a", ended(read({})), "6.6.87"), undefined);
   assert.match(kataGapOf("a", ended(read({ kernel: "6.6.87" })), "6.6.87")!.why, /node's kernel/);
   assert.match(kataGapOf("a", ended(read({ seccomp: "0" })), "6.6.87")!.why, /seccomp mode 0, not 2/);
-  assert.match(
-    kataGapOf("a", ended(read({ landlock: 0, landlockWhy: "the kernel has no Landlock (ENOSYS)" })), "6.6.87")!.why,
-    /no Landlock \(ENOSYS\).*ABI 3 or later, ADR-0077/,
+  // ADR-0085's trial checks no Landlock, and no code of jr2's confines with it in a Sandbox (ADR-0076): a guest
+  // kernel with no Landlock, or an old ABI, passes.
+  assert.equal(
+    kataGapOf("a", ended(read({ landlock: 0, landlockWhy: "the kernel has no Landlock (ENOSYS)" })), "6.6.87"),
+    undefined,
   );
-  assert.match(kataGapOf("a", ended(read({ landlock: 2 })), "6.6.87")!.why, /Landlock ABI 2/);
+  assert.equal(kataGapOf("a", ended(read({ landlock: 2 })), "6.6.87"), undefined);
   assert.match(
     kataGapOf("a", ended(read({ emptyDirFs: "virtiofs", emptyDirSource: "none" })), "6.6.87")!.why,
     /virtiofs from none, not a block device.*block-plain/,
@@ -712,7 +714,7 @@ test("the trial: a pod on the node's kernel, with no guest seccomp, no Landlock 
     assert.equal(gap!.cause, undefined);
   }
   // A VM that runs and lacks a fact of the guest is a gap of the guest; a pod that never ran in a VM is a trial gap.
-  for (const g of [{ seccomp: "0" }, { landlock: 2 }, { emptyDirFs: "virtiofs", emptyDirSource: "none" }]) {
+  for (const g of [{ seccomp: "0" }, { emptyDirFs: "virtiofs", emptyDirSource: "none" }]) {
     assert.equal(kataGapOf("a", ended(read(g)), "6.6.87")!.cause, "guest");
   }
   assert.equal(kataGapOf("a", ended(read({ kernel: "6.6.87" })), "6.6.87")!.cause, undefined);
@@ -734,8 +736,7 @@ test("a gap of the guest gets the fix of the handler or the guest kernel, not th
                     "jr2.kata-trial " +
                     JSON.stringify({
                       kernel: "6.18.56",
-                      seccomp: "2",
-                      landlock: 2,
+                      seccomp: "1",
                       emptyDirFs: "ext4",
                       emptyDirSource: "/dev/sda",
                     }),
@@ -750,8 +751,9 @@ test("a gap of the guest gets the fix of the handler or the guest kernel, not th
   )!;
   const msg = kataRefusal([guest], new Set(["a"])).message;
   assert.match(msg, /^kata: a Sandbox node runs jr2's Kata, and its guest lacks what a Sandbox needs/);
-  assert.match(msg, /  a: the guest kernel 6\.18\.56 .*Landlock ABI 2/);
-  assert.match(msg, /Landlock ABI 3 or later/);
+  assert.match(msg, /  a: a pod on the RuntimeClass kata-jr2 has the seccomp mode 1, not 2/);
+  assert.match(msg, /disable_guest_seccomp = false/);
+  assert.doesNotMatch(msg, /Landlock/);
   assert.match(msg, /emptydir_mode = "block-plain"/);
   assert.match(msg, /sandbox\.nodeSelector or a taint/);
   assert.doesNotMatch(msg, /kind config file/);
