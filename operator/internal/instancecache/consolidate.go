@@ -28,9 +28,12 @@ const (
 // stays for a clone that asks for it later. The rule for anyone who edits
 // this list: no `--prune`, no `gc`, and the pins stay. A fetch that the cache
 // serves during the repack sees no absent object: git keeps an open pack
-// readable after its unlink and scans the pack list again on a miss.
+// readable after its unlink and scans the pack list again on a miss. The
+// pack gets a reachability bitmap, so upload-pack counts the objects of a
+// clone from the bitmap and does not walk each commit; `-k` and the bitmap go
+// together, and the unreachable objects stay.
 var consolidation = [][]string{
-	{"repack", "-a", "-d", "-k", "-q"},
+	{"repack", "-a", "-d", "-k", "--write-bitmap-index", "-q"},
 	{"commit-graph", "write", "--reachable"},
 }
 
