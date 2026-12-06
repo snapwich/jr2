@@ -69,12 +69,7 @@ func run() int {
 	if cfg.Effector != "" {
 		// The Effector's connection: the same frames, no event. Its spawns share the reaper of
 		// orphans, as PID 1 has one.
-		effOpts := spawner.Options{Start: opts.Start, Wait: opts.Wait}
-		if cfg.Harness == "" {
-			// A Command pod: its command's env names the pod's secret files (ADR-0068). A Sandbox
-			// holds none, and its guest agent reads none.
-			effOpts.SecretsDir = guest.SecretsDir
-		}
+		effOpts := effectorOptions(cfg, opts)
 		loops.Go(func() { guest.RunEffector(ctx, cfg, effOpts, os.Stderr) })
 	}
 	if cfg.Harness != "" {
@@ -82,4 +77,16 @@ func run() int {
 	}
 	loops.Wait()
 	return 0
+}
+
+// effectorOptions are the spawner's options on the Effector's connection: the reaper of opts, no
+// event, and the pod's secret files only in a Command pod, the guest agent that dials the Effector
+// alone (ADR-0068). A Sandbox holds no secret file, and its guest agent reads none: a spawn there
+// that names a secretEnv is refused.
+func effectorOptions(cfg guest.Config, opts spawner.Options) spawner.Options {
+	eff := spawner.Options{Start: opts.Start, Wait: opts.Wait}
+	if cfg.Harness == "" {
+		eff.SecretsDir = guest.SecretsDir
+	}
+	return eff
 }
