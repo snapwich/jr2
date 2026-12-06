@@ -415,7 +415,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     summary: "The Repos as the cluster reports them.",
     response: "{ dataPlane, repos: RepoStatus[] }",
     stream: false,
-    adrs: ["0048", "0051"],
+    adrs: ["0051"],
   },
   {
     method: "GET",

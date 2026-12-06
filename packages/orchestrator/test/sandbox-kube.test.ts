@@ -2888,7 +2888,7 @@ test("a split below the Harness floor fails the provision by name, with NOTHING 
   assert.deepEqual(calls, [], "no Secret, no CR");
 });
 
-test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector's, and ADR-0058 says who writes each (ADR-0058, ADR-0068)", async () => {
+test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector's, and ADR-0058 names each placement (ADR-0058, ADR-0068)", async () => {
   // The provision writes `effectorKey(signing key, <Sandbox name>)` (the test of the effector
   // container above); a Sandbox name always starts `ws-`, so none derives the Instance
   // Effector's `effectorKey(signing key, "instance")`.
@@ -2897,7 +2897,10 @@ test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector
   assert.ok(name.startsWith("ws-") && name !== "instance");
   assert.notEqual(effectorKey(signing, name), effectorKey(signing, "instance"));
   // ADR-0058 is the ADR of the keys derived from the signing key: it names both placements, and
-  // the Orchestrator, not jr2 up, as the writer of a Sandbox Effector's key.
+  // no Workspace object takes the name of the Instance's. (The rewrite of ADR-0058 for the
+  // Custodian removed the sentence that the Orchestrator writes a Sandbox Effector's key into
+  // `<sandbox>-effector`: a placement's key is now derived and public, in no Secret. The code
+  // of that Secret is the old path until the Effector moves to the Custodian.)
   const adr = (
     await readFile(
       new URL("../../../docs/adr/0058-a-harness-answers-the-orchestrator-alone.md", import.meta.url),
@@ -2906,11 +2909,7 @@ test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector
   ).replace(/\s+/g, " ");
   assert.match(
     adr,
-    /`placement` is `instance` for the Instance Effector and the Sandbox's name for a Sandbox Effector/,
-  );
-  assert.match(
-    adr,
-    /The Orchestrator writes a Sandbox Effector's at provision[^.]*`<sandbox>-effector`, a Secret the Sandbox CR owns/,
+    /`placement` is the name of the Sandbox's Workspace object, or `instance` for the Instance Custodian; no Workspace object has the name `instance`/,
   );
   assert.equal(sandboxEffectorKeySecret("ws-a-b"), "ws-a-b-effector");
 });
