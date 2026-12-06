@@ -154,13 +154,15 @@ export type DeliveryReceipt = {
   stopped?: boolean;
 };
 
-/** Where the Menu is: the Custodian's control listener and the control Stand-in — the pod's, the
- * same for each conversation. */
+/** Where the Menu is — the same for each conversation of this Harness. On the old path: the
+ * Custodian's control listener and the control Stand-in. In a Custodian: the Orchestrator's listener
+ * for Harnesses, over mutual TLS with the Harness's own key, and no token (ADR-0058). */
 export type MenuReach = {
-  /** The base of each control request's URL: jr2's own name over HTTPS. */
+  /** The base of each control request's URL. */
   url: string;
-  /** The control Stand-in, which the Harness process alone holds (ADR-0076): read from its file. */
-  token: string;
+  /** The control Stand-in, which the Harness process alone holds (ADR-0076): read from its file.
+   * Absent in a Custodian, where the key of the connection is the credential. */
+  token?: string;
   /** How a request reaches the Custodian (`controlFetch`). Tests inject one. Default: global
    * `fetch`. */
   fetch?: typeof globalThis.fetch;
@@ -942,6 +944,7 @@ export const SLOT_HEADER = "x-jr2-slot";
 
 /** The credential and the stated slot, on every control request (ADR-0076). */
 function authorization(opts: MenuOptions): Record<string, string> {
+  if (opts.token === undefined) return { [SLOT_HEADER]: opts.slot };
   return { authorization: `Bearer ${opts.token}`, [SLOT_HEADER]: opts.slot };
 }
 

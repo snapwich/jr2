@@ -324,7 +324,7 @@ export function keepSendOver(reach: MenuReach): KeepSend {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${reach.token}`,
+            ...(reach.token !== undefined ? { authorization: `Bearer ${reach.token}` } : {}),
             [SLOT_HEADER]: slot,
           },
           body: JSON.stringify({ entries }),
