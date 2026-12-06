@@ -427,19 +427,19 @@ pod on jr2's RuntimeClass that reports no uid.
   `inet jr2_fence`. It also gives the page of the prerequisites:
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#prerequisites-of-the-fence).
 - When a Machine has a Sandbox and a Sandbox node has KVM, a [Sandbox](../reference/glossary.md#sandbox) runs on a
-  kernel of its own, and `jr2 up` installs Kata on that node. `jr2 up` refuses to converge, and names the node, the
-  cause and the fix, in these cases:
+  kernel of its own, and [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on that node. `jr2 up`
+  installs no Kata: a node with KVM and no Kata is left out, and the line names `jr2 cluster init`. `jr2 up` refuses to
+  converge, and names the node, the cause and the fix, in these cases:
   - A node has KVM, but Kata cannot run there: a short pod on jr2's RuntimeClass cannot start on the node, or runs on
     the kernel of the node. When the pod cannot start, the error gives the event of the runtime. The kubelet tries again
     after a failure, so `jr2 up` refuses only when the runtime failed the pod two times. On kind, make the cluster with
     the file `kind-jr2.yaml` of [Install](../get-started/install.md).
-  - The short pod on jr2's RuntimeClass runs in a VM, but the VM has a seccomp mode other than 2, has Landlock below ABI
-    3, or has an emptyDir that is not a disk of the VM. The settings of the node do not cause this, also on kind. The
-    kernel of the VM and the configuration of the handler `kata-jr2` cause it. For a Kata of another owner, its owner
-    sets `disable_guest_seccomp = false` under `[runtime]` and `emptydir_mode = "block-plain"` in that handler, or uses
-    a release of Kata whose kernel has Landlock ABI 3 or later. For the Kata that jr2 installed, remove the label
-    `katacontainers.io/kata-runtime` from the node, and `jr2 up` asks to install there again. Or keep the node out of
-    the Sandbox nodes with `sandbox.nodeSelector` or a taint.
+  - The short pod on jr2's RuntimeClass runs in a VM, but the VM has a seccomp mode other than 2, or has an emptyDir
+    that is not a disk of the VM. The settings of the node do not cause this, also on kind. The kernel of the VM and the
+    configuration of the handler `kata-jr2` cause it. For a Kata of another owner, its owner sets
+    `disable_guest_seccomp = false` under `[runtime]` and `emptydir_mode = "block-plain"` in that handler. For the Kata
+    that jr2 installed, remove the label `katacontainers.io/kata-runtime` from the node, and `jr2 cluster init` asks to
+    install there again. Or keep the node out of the Sandbox nodes with `sandbox.nodeSelector` or a taint.
   - A node has KVM, but its `/dev/shm` is smaller than the VM of one Sandbox of the largest Size of the Instance. The VM
     keeps its memory in a file there. The error gives the two sizes. On kind, the file `kind-jr2.yaml` gives the node
     the `/dev/shm` of your computer.
@@ -450,8 +450,8 @@ pod on jr2's RuntimeClass that reports no uid.
     or you keep the node out of the Sandbox nodes. While another Sandbox node has that Kata, `jr2 up` leaves the node
     out and names it.
   - A node has KVM, but it has no label `katacontainers.io/kata-runtime` after the install of jr2's Kata. The Jobs of
-    kata-deploy in `kube-system` and their logs give the cause. Fix it, and run `jr2 up` again: it asks to install there
-    again.
+    kata-deploy in `kube-system` and their logs give the cause. Fix it, and run `jr2 cluster init` again: it asks to
+    install there again.
   - `jr2 up` cannot read whether a node has KVM: the short pod that reads the node did not answer. A Pod Security level
     or a policy that refuses that pod in `jr2-system` causes this.
   - The cluster has a Kata of another owner and no RuntimeClass `kata-jr2`. The error prints the `customRuntimes` values

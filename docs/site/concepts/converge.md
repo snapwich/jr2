@@ -86,16 +86,14 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
    install is used as it is: jr2 reads none of its settings and never changes it. Before it applies anything, it refuses
    Cilium with `cni-exclusive: "true"`, and a read that fails. This is the same on each cluster, kind or not. When a
    Machine has a Sandbox, it also reads from the API which [Sandbox nodes](../reference/glossary.md#sandbox-node) have
-   Kata Containers with jr2's handler. When a Sandbox node has no such Kata, and jr2 has not recorded it as a node with
-   no KVM, it lists each part of the Kata install in the same question, and says that the install restarts the container
-   runtime of each such node. It refuses a Kata that jr2 did not install and that has no handler of jr2's, and prints
-   the values that the owner of that Kata adds. It cannot know before the question which nodes have KVM: step 10 reads
-   that. When a Machine has a Sandbox and the Instance does not have the read-only view of its Repo cache yet, it lists
-   the privileged init container of the Repo cache that makes the view on each Sandbox node (see
-   [The Repo cache](architecture.md#the-repo-cache)). When a Machine has a Sandbox, it also reads agent-sandbox and
-   jr2's two admission policies of it from the cluster. When one is missing, it lists each part in the same question. It
-   refuses an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox. See
-   [The lifecycle controller](#the-lifecycle-controller). When a Machine has a
+   Kata Containers with jr2's handler. `jr2 up` installs no Kata: [`jr2 cluster init`](../reference/cli.md#cluster-init)
+   installs it, after its own question. `jr2 up` refuses a Kata that jr2 did not install and that has no handler of
+   jr2's, and prints the values that the owner of that Kata adds. When a Machine has a Sandbox and the Instance does not
+   have the read-only view of its Repo cache yet, it lists the privileged init container of the Repo cache that makes
+   the view on each Sandbox node (see [The Repo cache](architecture.md#the-repo-cache)). When a Machine has a Sandbox,
+   it also reads agent-sandbox and jr2's two admission policies of it from the cluster. When one is missing, it lists
+   each part in the same question. It refuses an agent-sandbox of another owner that does not serve what jr2 writes on
+   each Sandbox. See [The lifecycle controller](#the-lifecycle-controller). When a Machine has a
    [Workspace](../reference/glossary.md#workspace) with [Docker access](../reference/glossary.md#docker-access) and the
    cluster has no admission policy `jr2-sandbox-privileged`, it lists that policy in the same question too. The list and
    the question name the parts in this order: the Fence, Kata, the read-only view, agent-sandbox with its two policies,
@@ -114,21 +112,21 @@ agent-sandbox makes the pod. For all the parts of the cluster, see [Architecture
     wrote and the table on each node where it loaded, and `jr2 down --all` removes them. Then Multus, when the cluster
     has none. When each part was there, it prints one line. When a Machine has a Sandbox, it then finds the
     [Isolation case](../reference/glossary.md#isolation-case). A short pod with no privilege reads each Sandbox node:
-    whether it has KVM, the size of its `/dev/shm`, and the vsock listeners of the node's network. Then `jr2 up`
-    installs Kata on each Sandbox node that has KVM and no Kata, from the kata-deploy manifest that the CLI ships, with
-    jr2's handler, and runs a short pod on jr2's RuntimeClass on each node with jr2's Kata. A node of jr2's Kata whose
-    containerd lost its line of Kata gets Kata again. It records each node with no KVM, so that a later converge does
-    not ask again for it. It prints the Isolation case at each converge: a Sandbox runs on a kernel of its own, or, as a
-    warning, each Sandbox shares the kernel of its node. When a Sandbox runs on a kernel of its own, it also names each
-    live Sandbox that still uses the kernel of its node, because it started before Kata was there. It names each node
-    that it leaves out, and why. When each node with jr2's Kata is cordoned or has a taint that the Sandboxes do not
-    tolerate, the case is the node's kernel, and the warning names each such node and why. The Kata case comes back at
-    the next `jr2 up` after such a node is a Sandbox node again. In the case of the node's kernel, it refuses each
-    Machine with Docker access. A node that has KVM where Kata cannot run stops the converge, with the node, the cause
-    and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM. It also prints the vsock
-    listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel of its own can reach them,
-    and says that the listeners in the network of each pod and container on that node are unknown. When it cannot read
-    the listeners of a node, it prints them as unknown for that node.
+    whether it has KVM, the size of its `/dev/shm`, and the vsock listeners of the node's network. Then `jr2 up` runs a
+    short pod on jr2's RuntimeClass on each node with jr2's Kata. It installs no Kata: a Sandbox node that has KVM and
+    no Kata is left out, and its line names `jr2 cluster init`, which installs Kata there. A node of jr2's Kata whose
+    containerd lost its line of Kata gets Kata again from the next `jr2 cluster init`. It records each node with no KVM,
+    so that a later converge does not ask again for it. It prints the Isolation case at each converge: a Sandbox runs on
+    a kernel of its own, or, as a warning, each Sandbox shares the kernel of its node. When a Sandbox runs on a kernel
+    of its own, it also names each live Sandbox that still uses the kernel of its node, because it started before Kata
+    was there. It names each node that it leaves out, and why. When each node with jr2's Kata is cordoned or has a taint
+    that the Sandboxes do not tolerate, the case is the node's kernel, and the warning names each such node and why. The
+    Kata case comes back at the next `jr2 up` after such a node is a Sandbox node again. In the case of the node's
+    kernel, it refuses each Machine with Docker access. A node that has KVM where Kata cannot run stops the converge,
+    with the node, the cause and the fix, and so does a node whose `/dev/shm` cannot hold the memory of one VM. It also
+    prints the vsock listeners that it finds on the network of a Sandbox node, because a Sandbox on a kernel of its own
+    can reach them, and says that the listeners in the network of each pod and container on that node are unknown. When
+    it cannot read the listeners of a node, it prints them as unknown for that node.
 11. It builds the Sandbox Images.
 12. It makes the values of the Secrets, and checks each Secret that the config names but that `jr2 up` does not write.
     Then it reads Multus from the cluster, and checks the Fence's admission policies with server-side dry runs, which
@@ -337,10 +335,11 @@ installed. It keeps that agent-sandbox while the cluster has a Sandbox of anothe
   it reads in the API; after it applies the DaemonSet, for what the pod finds on a node; before the Custodian, when the
   admission policies do not deny the dry runs, or while the cluster has a pod or an attachment that they refuse now. It
   never changes a Multus that it did not install, and never replaces a plugin file on a node.
-- When a Machine has a Sandbox, `jr2 up` installs Kata on each Sandbox node that has KVM and no Kata, after the same
-  question. It never changes a Kata that it did not install. It refuses a node that has KVM where Kata cannot run, and a
-  Kata of another owner that has no handler of jr2's. A node with no KVM is not a refusal: the Sandboxes then share the
-  kernel of the node, and `jr2 up` prints a warning at each converge.
+- `jr2 up` installs no Kata and changes no node for Kata. [`jr2 cluster init`](../reference/cli.md#cluster-init)
+  installs Kata on each node that has KVM, after it asks, and `jr2 cluster remove` removes it. `jr2 up` never changes a
+  Kata. It refuses a node of jr2's Kata where Kata cannot run, and a Kata of another owner that has no handler of jr2's.
+  A Sandbox node that has KVM and no Kata is left out, and the line names `jr2 cluster init`. A node with no KVM is not
+  a refusal: the Sandboxes then share the kernel of the node, and `jr2 up` prints a warning at each converge.
 - When a Machine has a Sandbox, `jr2 up` installs agent-sandbox and its two admission policies after the same question,
   or uses the agent-sandbox of another owner. It never changes an agent-sandbox that it did not install, and refuses one
   that does not serve what jr2 writes on each Sandbox. It refuses to converge while `jr2-repo-gate` does not deny its
@@ -392,4 +391,5 @@ installed. It keeps that agent-sandbox while the cluster has a Sandbox of anothe
 - [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): `jr2 up` installs the
   Custodian, its uplink and its resolver, installs the prerequisites of the Fence, and checks the Fence
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
-  `jr2 up` installs Kata Containers, and applies the admission policy of Docker access
+  `jr2 cluster init` installs Kata Containers, `jr2 up` finds the Isolation case, and `jr2 up` applies the admission
+  policy of Docker access

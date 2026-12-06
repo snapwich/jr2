@@ -778,9 +778,10 @@ The user must decide these items. Until then, obey the rule for each item.
      cluster from the file of page 1 (`kind-jr2.yaml`), as page 1 tells the reader, and adds one patch that only the
      stand-in Kit image registry of `just dist-up` needs. The first `jr2 up` of an Instance with a Harness pod installs
      the prerequisites of the Fence (jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins on
-     each node and loads the rule table), and the first `jr2 up` of an Instance with a Sandbox installs Kata and
-     agent-sandbox, as they do for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the
-     reader uses the installed CLI, not a checkout.
+     each node and loads the rule table), and the first `jr2 up` of an Instance with a Sandbox installs agent-sandbox,
+     as they do for the reader. Then run `just dist-up`. Use the `jr2` that it installs, because the reader uses the
+     installed CLI, not a checkout. Run its `jr2 cluster init` one time before the first `jr2 up`, as page 1 tells the
+     reader: it installs Kata.
   2. Make the Instance as the pages tell the reader: `jr2 init my-instance`, with the model of the Local tab. When a
      page needs a fork, use a public GitHub repo that has the `main` and the release tags of jr2, and show it as
      `<you>/jr2`. When a page needs a remote MCP server, serve the fake of `features/steps/fake-mcp.ts` on the host with
@@ -798,7 +799,7 @@ The user must decide these items. Until then, obey the rule for each item.
 | The tools (page 1)  | Node.js 24 or later, Docker, kind and kubectl.                                                                                                                                                                                                                                   |
 | The kernel (page 1) | KVM on Docker's host (`/dev/kvm`), so that a Sandbox runs on a kernel of its own. Without KVM, a Sandbox uses the node's kernel, which needs Linux 6.2 or later with Landlock: the kernel of the computer, or of Docker's VM.                                                    |
 | The Fence on kind   | The first `jr2 up` of an Instance with a Harness pod (page 4) installs jr2's admission policies, Multus, and the DaemonSet that puts the CNI plugins `bridge`, `static` and `tuning` on each node and loads the rule table, after a question. The tutorial has no step for them. |
-| Kata on kind        | The first `jr2 up` of an Instance with a Sandbox (page 5) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. The tutorial has no step for it.                                      |
+| Kata on kind        | `jr2 cluster init` (page 1) installs Kata Containers with jr2's handler on the node, after a question, when the node has KVM. It restarts the node's container runtime once. `jr2 up` installs no Kata.                                                                          |
 | agent-sandbox       | The same `jr2 up` (page 5) installs agent-sandbox v1.0.12, the lifecycle controller of each Sandbox, and jr2's two admission policies of it, after the same question. The tutorial has no step for it.                                                                           |
 | The jr2 CLI         | `npm i -g @jr2/cli`                                                                                                                                                                                                                                                              |
 | The kind cluster    | `kind create cluster --name jr2 --config kind-jr2.yaml`, with the file `kind-jr2.yaml` that page 1 gives. Its kubectl context is `kind-jr2`.                                                                                                                                     |

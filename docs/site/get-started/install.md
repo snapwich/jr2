@@ -141,12 +141,15 @@ rule table into each node and puts the three CNI plugins `bridge`, `static` and 
 `kind create cluster` makes has none of them. The first `jr2 up` of an Instance with a Sandbox or the Instance Harness
 installs them, with kubectl, and asks you first. In this tutorial, that is the `jr2 up` of
 [A model decides](a-model-decides.md). A Sandbox also needs Kata Containers on a node that has KVM, so that it runs on a
-kernel of its own, and agent-sandbox, the controller that makes the pod of each Sandbox, with two more admission
-policies of jr2. The first `jr2 up` of an Instance with a Sandbox installs Kata and agent-sandbox, and asks you first.
-In this tutorial, that is the `jr2 up` of [An Agent in a Sandbox](an-agent-in-a-sandbox.md). `jr2 up` does the same on a
-cluster that is not kind. [Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md) gives
-each part. [Converge](../concepts/converge.md) explains what `jr2 up` makes. The [CLI reference](../reference/cli.md)
-gives each command and its options.
+kernel of its own. `jr2 up` installs no Kata: run [`jr2 cluster init`](../reference/cli.md#cluster-init) one time after
+you make the cluster. It asks you first, installs Kata on each node that has KVM, and restarts the container runtime of
+each such node once. Without KVM it installs nothing, and each Sandbox uses the kernel of its node. A Sandbox also needs
+agent-sandbox, the controller that makes the pod of each Sandbox, with two more admission policies of jr2. The first
+`jr2 up` of an Instance with a Sandbox installs agent-sandbox, and asks you first. In this tutorial, that is the
+`jr2 up` of [An Agent in a Sandbox](an-agent-in-a-sandbox.md). `jr2 up` does the same on a cluster that is not kind.
+[Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md) gives each part.
+[Converge](../concepts/converge.md) explains what `jr2 up` makes. The [CLI reference](../reference/cli.md) gives each
+command and its options.
 
 ## Next
 

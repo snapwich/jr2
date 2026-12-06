@@ -458,9 +458,10 @@ marks a run that has a Workspace in `placing`. `jr2 status <run id>` gives the r
 the quota. `<run id>` is the id that `jr2 run` printed, or a prefix of it. The body gets no event.
 
 A Sandbox lands where an ordinary pod lands. When it runs on a kernel of its own, it lands only on such a node that has
-Kata, which `jr2 up` installs on each node that has KVM. Each such node needs the prerequisites of the Fence too, which
-`jr2 up` installs (see [Converge](converge.md#what-jr2-up-does)). A node that joins the cluster after the last `jr2 up`
-gets no Sandbox until the next `jr2 up` installs Kata there. To limit the nodes, set
+Kata, which [`jr2 cluster init`](../reference/cli.md#cluster-init) installs on each node that has KVM. `jr2 up` installs
+no Kata. Each such node needs the prerequisites of the Fence too, which `jr2 up` installs (see
+[Converge](converge.md#what-jr2-up-does)). A node that joins the cluster after the last `jr2 cluster init` gets no
+Sandbox until `jr2 cluster init` runs again and installs Kata there. To limit the nodes, set
 [`sandbox.nodeSelector`](../reference/config.md#sandbox-nodeselector) and
 [`sandbox.tolerations`](../reference/config.md#sandbox-tolerations) in `jr2.config.ts`. After Placing, the pod has 120
 seconds to become ready. A Sandbox that waits for the Repo cache to clone has 25 minutes.
