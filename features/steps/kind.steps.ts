@@ -769,7 +769,7 @@ When(
     await this.provider.release("bash", {
       command:
         `printf 'PROBE-ENV {"granted":"%s","model":"%s"}\\n' "\${${name}:-}" "\${JR2_PROVIDER_API_KEY:-}"; ` +
-        `${RUNTIME_NODE} -e '${send}' ${JSON.stringify(this.providerUrl)}`,
+        `${SANDBOX_NODE} -e '${send}' ${JSON.stringify(this.providerUrl)}`,
     });
   },
 );
@@ -780,7 +780,8 @@ Then(
   async function (this: E2EWorld, granted: string, model: string): Promise<void> {
     const text = await toolResultWith(this, "PROBE-SENT");
     const env = probeJson<{ granted: string; model: string }>(text, "PROBE-ENV ");
-    assert.match(env.granted, new RegExp(`^jr2-held-${granted}\\.[A-Za-z0-9_-]{43}$`), "the granted Stand-in");
+    // A Stand-in is `jr2-held-<NAME>` (ADR-0059, effector/internal/proxy).
+    assert.equal(env.granted, `jr2-held-${granted}`, "the granted Stand-in");
     assert.equal(env.model, "", `the child's env holds no ${model}`);
     assert.match(text, /PROBE-SENT 200/, `the probe reached the model's host: ${text}`);
   },
@@ -1031,6 +1032,9 @@ Then(
 
 /** The runtime's node, which every Harness container has at the same path (ADR-0037). */
 const RUNTIME_NODE = "/opt/jr2/bin/node";
+/** The node of the tier's Sandbox Image, on its PATH: jr2 brings no node into a Sandbox, whose
+ * `/opt/jr2` holds the guest agent, git-lfs, ripgrep, the git config and the CA files (ADR-0037). */
+const SANDBOX_NODE = "node";
 
 /**
  * The scan: every process's environment and every regular file under `/` but the kernel's trees,
