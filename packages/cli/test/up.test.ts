@@ -5183,9 +5183,17 @@ test("a Chart wrapper is narrated with what it lends, its allowed models and its
   const err = w.err.join("\n");
   assert.match(err, /chart wrapper "charted": lends coder, tests, ready; allows 2 model\(s\); 1 Chart file\(s\)/);
   // An Open body that allows "none" needs the Instance Custodian, as a "none" Agent does (ADR-0031); the line names
-  // why. Its converge is part 2: no Instance Harness of the old design is applied.
+  // why. The Instance Custodian is applied; no Instance Harness of the old design is.
   assert.match(err, /instance custodian: needed \(chart wrapper "charted" allows workspace: "none"\)/);
   assert.equal(findInstanceHarness(w).statefulSet, undefined);
+  assert.ok(appliedObjects(w).get("StatefulSet/jr2-instance-custodian"), "the Instance Custodian");
+  // The Orchestrator is told where its Harness is and the key that it proves (ADR-0058).
+  const orch = appliedObjects(w).get("Deployment/jr2-orchestrator") as unknown as {
+    spec: { template: { spec: { containers: Array<{ env: Array<{ name: string; value?: string }> }> } } };
+  };
+  const env = Object.fromEntries(orch.spec.template.spec.containers[0]!.env.map((e) => [e.name, e.value]));
+  assert.equal(env.JR2_INSTANCE_HARNESS, "jr2-instance-custodian-0.jr2-instance-custodian.myinst.svc:8443");
+  assert.match(env.JR2_INSTANCE_HARNESS_KEY ?? "", /^[A-Za-z0-9+/]{43}=$/);
 });
 
 test("a Chart file the door would refuse is refused by `jr2 up` before any cluster work (ADR-0070)", async () => {

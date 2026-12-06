@@ -57,7 +57,7 @@
 // labeled objects found → converge silently (it's home); nothing → confirm first-time setup
 // (`--yes` for CI); objects labeled as a DIFFERENT instance → refuse.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { open, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
@@ -109,6 +109,8 @@ import {
   type SandboxPlacement,
   type StandingView,
   workspaceHeldPod,
+  placementKey,
+  HARNESS_LISTENER_PORT,
   gitTokenSecretName,
   type JR2Config,
   memoryBytes,
@@ -120,6 +122,17 @@ import {
   CA_CONFIGMAP,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
+import {
+  EFFECTOR_KEY_FILE,
+  HARNESS_KEY_FILE,
+  INSTANCE_CUSTODIAN,
+  INSTANCE_CUSTODIAN_EFFECTOR_SECRET,
+  INSTANCE_CUSTODIAN_HARNESS_SECRET,
+  instanceCustodianHost,
+  instanceCustodianObjects,
+  newCustodianKey,
+  rawPublicKeyOf,
+} from "../instance-custodian.ts";
 import {
   probeLines,
   REPO_CACHE,
@@ -138,6 +151,7 @@ import {
   convergedName,
   convergedOf,
   ConvergedRefusal,
+  heldPartOf,
   LABEL_CONVERGED,
   LABEL_PLACEMENT_SECRET,
   type ConvergedInput,
@@ -1202,16 +1216,20 @@ export async function up(args: string[], io: Io): Promise<number> {
   // ConfigMap is computed again then with them; nothing else in it changes.
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
-  if (carried.composesSandbox) {
-    let clusterCidrs: string[];
+  // The cluster's ranges (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them.
+  if (carried.composesSandbox || carried.instanceHarness !== undefined) {
     try {
       const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
-      clusterCidrs = clusterCidrsOf(allNodes as never, serviceCidrs);
-      convergedClusterCidrs = clusterCidrs;
+      const nodes = allNodes.length > 0 ? allNodes : await kube.listJson<NodeObject>({ kind: "node", ...ctx });
+      convergedClusterCidrs = clusterCidrsOf(nodes as never, serviceCidrs);
     } catch (err) {
-      activity(io, `refusing: ${(err as Error).message}`);
+      if (!(err instanceof ConvergedRefusal)) throw err;
+      activity(io, `refusing: ${err.message}`);
       return 1;
     }
+  }
+  if (carried.composesSandbox) {
+    const clusterCidrs = convergedClusterCidrs;
     const builtKeyOf = (url: string): string | undefined => {
       const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
       return dir && contextDigests.get(dir);
@@ -1401,6 +1419,25 @@ export async function up(args: string[], io: Io): Promise<number> {
   const trust = trustObject({ name, namespace, caBundle: caPem });
   if (trust) await kube.apply({ manifest: trust, serverSide: true, ...ctx });
   else await kube.deleteObject({ kind: "configmap", name: CA_CONFIGMAP, namespace, ...ctx });
+  // The Instance Custodian's keys (ADR-0058): made at its first converge and kept, so a converge that changes nothing
+  // of it rolls nothing. The Orchestrator pins the Harness's public key.
+  let custodianKeys: { harness: string; effector: string } | undefined;
+  if (carried.instanceHarness !== undefined) {
+    const read = async (secret: string, key: string): Promise<string | undefined> => {
+      const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
+        kind: "secret",
+        name: secret,
+        namespace,
+        ...ctx,
+      });
+      const b64 = found?.data?.[key];
+      return b64 === undefined ? undefined : Buffer.from(b64, "base64").toString("utf8");
+    };
+    custodianKeys = {
+      harness: (await read(INSTANCE_CUSTODIAN_HARNESS_SECRET, HARNESS_KEY_FILE)) ?? newCustodianKey(),
+      effector: (await read(INSTANCE_CUSTODIAN_EFFECTOR_SECRET, EFFECTOR_KEY_FILE)) ?? newCustodianKey(),
+    };
+  }
   const instanceList = instanceObjects({
     name,
     namespace,
@@ -1413,12 +1450,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     harness: config.harness,
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
-    // The Secret of each Workspace's `proxy` is the converged facts' (below), so it has one writer.
-    ...(convergedInputOf !== undefined
+    // The Secret of each Workspace's `proxy` is the converged facts' (below), and the Instance Custodian's is its
+    // own: each one has one writer.
+    convergedPods: new Set([
+      ...(convergedInputOf !== undefined
+        ? placementWalk.workspaces.map((w) => workspaceHeldPod({ workflow: w.workflow, route: w.pod.route }))
+        : []),
+      ...(custodianKeys !== undefined ? ["instance"] : []),
+    ]),
+    ...(custodianKeys !== undefined
       ? {
-          convergedPods: new Set(
-            placementWalk.workspaces.map((w) => workspaceHeldPod({ workflow: w.workflow, route: w.pod.route })),
-          ),
+          instanceHarness: {
+            address: `${instanceCustodianHost(namespace)}:8443`,
+            key: rawPublicKeyOf(custodianKeys.harness),
+          },
         }
       : {}),
     imageRefs: converged,
@@ -1648,11 +1693,11 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
   }
 
-  // --- the Instance Custodian (ADR-0031, ADR-0058): SEAM (part 2) ------------------------------------
+  // --- the Instance Custodian (ADR-0031, ADR-0058, ADR-0059) -------------------------------------------------------
   // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried definition
-  // declares `workspace: "none"`. The Instance Harness of the old design was on slot 0 of the Fence's VLANs; this Kit
-  // does not deploy it, so a Menu-only Turn has no Harness yet, and the converge says so.
-  if (carried.instanceHarness !== undefined) {
+  // declares `workspace: "none"`, or a Chart wrapper's Open body allows it (ADR-0070). Its `proxy` holds the model and
+  // MCP keys of those Agents alone.
+  if (custodianKeys !== undefined) {
     const menuOnly = [...new Set(agents.filter((a) => a.definition.workspace === "none").map((a) => a.name))];
     // A Chart wrapper whose Open body allows "none" needs it too: a Chart's own Agent may be Menu-only (ADR-0070).
     const noneWrappers = workflows
@@ -1668,11 +1713,83 @@ export async function up(args: string[], io: Io): Promise<number> {
           ]
         : []),
     ];
+    activity(io, `instance custodian: needed (${why.join("; ")})`);
+    const part = heldPartOf(
+      { config, placements, heldManifest: held.manifest, heldValues: held.values },
+      {
+        pod: "instance",
+        where: "the Instance Custodian",
+        granted: [],
+        models: [...(carried.instanceHarness?.models ?? [])],
+        mcp: [...(placementWalk.instanceHarness?.servers ?? [])],
+      },
+    );
+    const signing = Buffer.from(signingKey, "base64");
+    const orchestratorKey = placementKey(signing, "instance").publicKey;
+    const harnessJson = harnessConfigJson(config.harness, config.mcp);
+    const custodianInput = {
+      name,
+      namespace,
+      images: { harness: refs.harness, proxy: refs.proxy, effector: refs.effector },
+      probes: {
+        harness: KIT_COMMANDS.harness.probe,
+        proxy: KIT_COMMANDS.proxy.probe,
+        effector: KIT_COMMANDS.effector.probe,
+      },
+      orchestratorKey,
+      orchestratorAddress: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${HARNESS_LISTENER_PORT}`,
+      keys: custodianKeys,
+      proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
+      harnessJson,
+      ...(placements.instance !== undefined ? { effector: placements.instance } : {}),
+      clusterCidrs: convergedClusterCidrs,
+      trust: caPem !== undefined,
+      priorityClass: priorityClassNames(config.priorityClasses).control,
+    };
+    // The pod reads each input once at its start: a digest of them, keyed, so that a value changed rolls it and the
+    // annotation tells nothing of a value.
+    const literalDigests = Object.entries({ ...(part.secret?.data ?? {}), ...(placements.instance?.values ?? {}) })
+      .map(([k, v]) => `${k}=${createHmac("sha256", signing).update(v).digest("hex")}`)
+      .sort();
+    const refDigests = part.held
+      .filter((h) => h.secret !== part.secret?.name)
+      .map((h) => valueDigest(h.secret, h.key) ?? "")
+      .concat(
+        (placements.instance?.secrets ?? []).flatMap((s) =>
+          s.source.kind === "secret" ? [valueDigest(s.source.secret, s.source.key) ?? ""] : [],
+        ),
+      );
+    const digest = createHmac("sha256", signing)
+      .update(JSON.stringify([custodianInput, literalDigests, refDigests]))
+      .digest("hex")
+      .slice(0, 32);
+    if (part.secret !== undefined) {
+      await kube.apply({
+        manifest: JSON.stringify(containerSecretObject({ name, namespace, secret: part.secret })),
+        warn: (line) => activity(io, line),
+        ...ctx,
+      });
+    }
     activity(
       io,
-      `warning: instance custodian: needed (${why.join("; ")}), but not converged by this Kit yet — ` +
-        "a Menu-only Turn has no Harness until it is (ADR-0031)",
+      `instance custodian: applying ${INSTANCE_CUSTODIAN} (proxy holds ${part.held.map((h) => h.name).join(", ") || "nothing"})`,
     );
+    await kube.apply({
+      manifest: instanceCustodianObjects({ ...custodianInput, digest }),
+      warn: (line) => activity(io, line),
+      ...ctx,
+    });
+    await kube.waitRollout({ kind: "statefulset", name: INSTANCE_CUSTODIAN, namespace, timeoutSeconds: 300, ...ctx });
+  } else {
+    for (const [kind, n] of [
+      ["statefulset", INSTANCE_CUSTODIAN],
+      ["service", INSTANCE_CUSTODIAN],
+      ["configmap", INSTANCE_CUSTODIAN],
+      ["secret", INSTANCE_CUSTODIAN_HARNESS_SECRET],
+      ["secret", INSTANCE_CUSTODIAN_EFFECTOR_SECRET],
+    ] as const) {
+      await kube.deleteObject({ kind, name: n, namespace, ...ctx });
+    }
   }
 
   // --- Instance Effector (ADR-0068): converged when an Effect is placed there or a Hook needs it,

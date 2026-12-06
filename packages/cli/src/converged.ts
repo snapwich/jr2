@@ -337,6 +337,79 @@ function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): Secr
 }
 
 /**
+ * The part of one Harness pod's `proxy` (ADR-0059): its Held secrets, by name and binding, the
+ * Harness's targets (each model provider of its Agents, `model-<id>`, and each remote MCP server,
+ * `mcp-<name>`), the names whose Stand-ins the Harness holds, and the Secret of the literal values.
+ * For a Workspace's pod and for the Instance Custodian (`instance`) alike.
+ */
+export function heldPartOf(
+  input: Pick<ConvergedInput, "config" | "placements" | "heldManifest" | "heldValues">,
+  pod: { pod: string; where: string; granted: readonly string[]; models: readonly string[]; mcp: readonly string[] },
+): { held: HeldFact[]; targets: ProxyTarget[]; harnessHeld: string[]; secret?: ContainerSecret } {
+  const { config } = input;
+  const { pod: id, where } = pod;
+  const names = input.placements.held.find((p) => p.pod === id)?.names ?? [];
+  const bindings = input.heldManifest.secrets.filter(
+    (b) => names.includes(b.name) && b.holder === undefined && b.push === undefined,
+  );
+  const granted = new Set(pod.granted);
+  const held: HeldFact[] = bindings.map((b) => ({
+    name: b.name,
+    ...(b.source.kind === "literal"
+      ? { secret: heldSecretsSecret(id), key: b.name }
+      : { secret: b.source.secret, key: b.source.key }),
+    ...(b.hosts.length ? { hosts: b.hosts.map(hostText) } : {}),
+    ...(b.headers.length ? { headers: [...b.headers] } : {}),
+    ...(b.paths?.length ? { paths: [...b.paths] } : {}),
+    ...(b.basic ? { basic: true } : {}),
+    ...(granted.has(b.name) ? { sandbox: true } : {}),
+  }));
+  const heldNames = new Set(held.map((h) => h.name));
+  for (const name of granted) {
+    if (!heldNames.has(name)) {
+      throw new ConvergedRefusal(
+        `${where}: its workspace() grants "${name}", which no Held secret of its Custodian holds (ADR-0059)`,
+      );
+    }
+  }
+  const literals = Object.fromEntries(
+    bindings.filter((b) => b.source.kind === "literal").map((b) => [b.name, input.heldValues[b.name]] as const),
+  );
+  for (const [name, value] of Object.entries(literals)) {
+    if (value === undefined) throw new Error(`${where}: the literal value of ${name} is not known — a jr2 defect`);
+  }
+  const targets: ProxyTarget[] = [];
+  for (const provider of [...new Set(pod.models.map(providerOf))].sort()) {
+    const t = modelTarget(config, provider, heldNames);
+    if (t !== undefined) targets.push(t);
+  }
+  for (const server of [...new Set(pod.mcp)].sort()) {
+    const declared = config.mcp?.[server];
+    if (declared === undefined || isStdioServer(declared)) continue;
+    targets.push({
+      id: `mcp-${server}`,
+      url: declared.url,
+      ...(declared.secret !== undefined && heldNames.has(declared.secret) ? { secrets: [declared.secret] } : {}),
+    });
+  }
+  return {
+    held,
+    targets,
+    harnessHeld: [...new Set(targets.flatMap((t) => t.secrets ?? []))],
+    ...(Object.keys(literals).length
+      ? {
+          secret: {
+            name: heldSecretsSecret(id),
+            placement: id,
+            container: "proxy" as const,
+            data: literals as Record<string, string>,
+          },
+        }
+      : {}),
+  };
+}
+
+/**
  * The converged ConfigMap's content, and the Secret of each container that holds a value. Throws a
  * {@link ConvergedRefusal} for a fact that an ADR refuses, before anything is applied.
  */
@@ -379,62 +452,19 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       );
     }
 
-    // The Held secrets of the pod (ADR-0059): what `proxy` holds, by name and binding.
-    const names = input.placements.held.find((p) => p.pod === id)?.names ?? [];
-    const bindings = input.heldManifest.secrets.filter(
-      (b) => names.includes(b.name) && b.holder === undefined && b.push === undefined,
-    );
-    const granted = new Set(ws.pod.secrets);
-    const held: HeldFact[] = bindings.map((b) => ({
-      name: b.name,
-      ...(b.source.kind === "literal"
-        ? { secret: heldSecretsSecret(id), key: b.name }
-        : { secret: b.source.secret, key: b.source.key }),
-      ...(b.hosts.length ? { hosts: b.hosts.map(hostText) } : {}),
-      ...(b.headers.length ? { headers: [...b.headers] } : {}),
-      ...(b.paths?.length ? { paths: [...b.paths] } : {}),
-      ...(b.basic ? { basic: true } : {}),
-      ...(granted.has(b.name) ? { sandbox: true } : {}),
-    }));
-    const heldNames = new Set(held.map((h) => h.name));
-    for (const name of granted) {
-      if (!heldNames.has(name)) {
-        throw new ConvergedRefusal(
-          `${where}: its workspace() grants "${name}", which no Held secret of its Custodian holds (ADR-0059)`,
-        );
-      }
-    }
-    const literals = Object.fromEntries(
-      bindings.filter((b) => b.source.kind === "literal").map((b) => [b.name, input.heldValues[b.name]] as const),
-    );
-    for (const [name, value] of Object.entries(literals)) {
-      if (value === undefined) throw new Error(`${where}: the literal value of ${name} is not known — a jr2 defect`);
-    }
-    if (Object.keys(literals).length) {
-      secrets.push({
-        name: heldSecretsSecret(id),
-        placement: id,
-        container: "proxy",
-        data: literals as Record<string, string>,
-      });
-    }
-
-    // The Harness's targets (ADR-0059): each model provider of its Agents, and each remote MCP server.
-    const targets: ProxyTarget[] = [];
-    for (const provider of [...new Set(ws.pod.models.map(providerOf))].sort()) {
-      const t = modelTarget(config, provider, heldNames);
-      if (t !== undefined) targets.push(t);
-    }
-    for (const server of [...new Set((ws.pod.mcp ?? []).map((m) => m.entry.server))].sort()) {
-      const declared = config.mcp?.[server];
-      if (declared === undefined || isStdioServer(declared)) continue;
-      targets.push({
-        id: `mcp-${server}`,
-        url: declared.url,
-        ...(declared.secret !== undefined && heldNames.has(declared.secret) ? { secrets: [declared.secret] } : {}),
-      });
-    }
-    const harnessHeld = [...new Set(targets.flatMap((t) => t.secrets ?? []))];
+    const {
+      held,
+      targets,
+      harnessHeld,
+      secret: proxySecret,
+    } = heldPartOf(input, {
+      pod: id,
+      where,
+      granted: ws.pod.secrets,
+      models: ws.pod.models,
+      mcp: (ws.pod.mcp ?? []).map((m) => m.entry.server),
+    });
+    if (proxySecret !== undefined) secrets.push(proxySecret);
 
     // The Egress list (ADR-0084): the `workspace()`'s own, else the Instance's.
     const egress = egressFactsOf(ws.pod.egress ?? config.egress ?? [], ws.pod.egress ? where : "jr2.config.ts");
@@ -506,7 +536,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       },
       harness: {
         ...(harnessHeld.length ? { heldSecrets: harnessHeld } : {}),
-        ...(granted.size ? { grantedSecrets: [...granted] } : {}),
+        ...(ws.pod.secrets.length ? { grantedSecrets: [...new Set(ws.pod.secrets)] } : {}),
         ...(carried.projectContext !== undefined ? { projectContext: carried.projectContext } : {}),
       },
       secrets: {

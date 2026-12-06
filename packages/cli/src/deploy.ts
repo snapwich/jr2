@@ -555,6 +555,9 @@ export function instanceObjects(opts: {
   /** Held secrets (ADR-0059): the Custodian's objects. The `jr2-held` ConfigMap is applied always —
    * every Harness pod runs a Custodian — and the rest only while a secret is held. */
   held: HeldObjects;
+  /** The Instance Custodian's Harness (instance-custodian.ts, ADR-0031, ADR-0058): its address, `host:8443`, and its
+   * public key, raw 32 bytes in base64, which the Orchestrator pins. Absent: no Menu-only Agent, no Harness. */
+  instanceHarness?: { address: string; key: string };
   /** The pods whose `jr2-held-secrets-<pod>` Secret the converged facts write (converged.ts): it has one writer. */
   convergedPods?: ReadonlySet<string>;
   /** Every image ref THIS converge resolved (ADR-0037/0038/0049): `{ harness, custodian, operator?,
@@ -790,6 +793,13 @@ export function instanceObjects(opts: {
                 env: [
                   // The entrypoint derives its own Service DNS + Sandbox namespace from these.
                   { name: "JR2_NAMESPACE", valueFrom: { fieldRef: { fieldPath: "metadata.namespace" } } },
+                  // The Instance Custodian's Harness: where it is, and the key that it proves (ADR-0058).
+                  ...(opts.instanceHarness
+                    ? [
+                        { name: "JR2_INSTANCE_HARNESS", value: opts.instanceHarness.address },
+                        { name: "JR2_INSTANCE_HARNESS_KEY", value: opts.instanceHarness.key },
+                      ]
+                    : []),
                   // The API server's trust (ADR-0063): the Orchestrator's own Kubernetes client is
                   // built-in `fetch`, which trusts the ServiceAccount's CA through this and nothing
                   // else — no TLS code, no dependency.
