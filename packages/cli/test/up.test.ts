@@ -2789,7 +2789,8 @@ test("`sandbox.nodeSelector`/`tolerations` ride the cache agent verbatim, and th
     },
     { metadata: { name: "plain" }, status: { nodeInfo: { architecture: "amd64" } } },
     {
-      metadata: { name: "gpu-1", labels: { pool: "agents" } },
+      // jr2 cluster init put jr2's Kata on it (ADR-0085): jr2 up installs nothing.
+      metadata: { name: "gpu-1", labels: { pool: "agents", "katacontainers.io/kata-runtime": "true" } },
       spec: { taints: [{ key: "gpu", value: "true", effect: "NoSchedule" }] },
       status: { nodeInfo: { architecture: "amd64" } },
     },
@@ -6141,7 +6142,7 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   const w = mkWorld(root);
   w.kube.nodes = [
     {
-      metadata: { name: "small" },
+      metadata: { name: "small", labels: { "katacontainers.io/kata-runtime": "true" } },
       status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "16Gi", cpu: "8" } },
     },
   ];
@@ -6156,7 +6157,7 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   const tight = mkWorld(root);
   tight.kube.nodes = [
     {
-      metadata: { name: "tight" },
+      metadata: { name: "tight", labels: { "katacontainers.io/kata-runtime": "true" } },
       status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "64Gi", cpu: "2" } },
     },
   ];
@@ -6169,7 +6170,7 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   const fits = mkWorld(root);
   fits.kube.nodes = [
     {
-      metadata: { name: "big" },
+      metadata: { name: "big", labels: { "katacontainers.io/kata-runtime": "true" } },
       status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "128Gi", cpu: "32" } },
     },
   ];
@@ -6185,7 +6186,7 @@ test("a Size no Sandbox node could hold WARNS and converges; a node reporting no
   theirs.kube.runtimeClasses[0]!.overhead = { podFixed: { memory: "2Gi", cpu: "1" } };
   theirs.kube.nodes = [
     {
-      metadata: { name: "fits-ours" },
+      metadata: { name: "fits-ours", labels: { "katacontainers.io/kata-runtime": "true" } },
       status: { nodeInfo: { architecture: "amd64" }, allocatable: { memory: "65Gi", cpu: "3" } },
     },
   ];
@@ -8140,7 +8141,7 @@ test("the Custodian may read each slot Secret, the dial token, each pod's litera
   assert.deepEqual(custodianValueSecrets(held), ["jr2-held-secrets-instance", "user-a"]);
 });
 
-test("the kernel boundary at jr2 up: Kata is asked for under first contact and installed on the node with KVM; a cluster with no KVM is the node's-kernel case, a warning at each converge (ADR-0085)", async () => {
+test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothing on a node; a node with KVM and no Kata is the node's-kernel case with a line that names jr2 cluster init, and a node of jr2's Kata is the Kata case (ADR-0085)", async () => {
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
   const stock = () => {
     const w = mkWorld(root, { confirm: false });
@@ -8148,18 +8149,34 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
     w.kube.nodes[0]!.metadata.labels = {};
     return w;
   };
-  // Declined: the question lists the Kata install, and nothing is applied.
+  // Declined: the question lists no Kata install, and nothing is applied.
   const declined = stock();
   assert.equal(await up([], declined.io), 1);
-  assert.match(declined.confirms[0]!, /install Kata on each Sandbox node with KVM in the list above/);
-  assert.match(declined.err.join(""), /kata: this converge installs Kata Containers 4\.3\.1 with jr2's handler/);
+  assert.doesNotMatch(declined.confirms[0]!, /Kata/);
+  assert.doesNotMatch(declined.err.join(""), /installs Kata Containers/);
   assert.deepEqual(declined.kube.applied, []);
 
-  // With KVM: the node read, the install on that node, the check on jr2's RuntimeClass, and the case.
-  const kvm = stock();
+  // With KVM and no Kata: the node read, no install, no check, and the node's-kernel case with the fix.
+  const bare = stock();
+  assert.equal(await up(["--yes"], bare.io), 0);
+  assert.deepEqual(bare.kube.kataReads, ["kind-test-control-plane"]);
+  assert.deepEqual(bare.kube.kataInstalls, []);
+  assert.deepEqual(bare.kube.kataTrials, []);
+  assert.match(
+    bare.err.join(""),
+    /\n {2}kind-test-control-plane: KVM and no Kata with jr2's handler: `jr2 cluster init` installs it\n/,
+  );
+
+  // A node of jr2's Kata (jr2 cluster init ran): the node read, no install, the check on jr2's RuntimeClass, and the
+  // case.
+  const kvm = mkWorld(root);
+  kvm.kube.nodes[0]!.metadata.labels = {
+    ...kvm.kube.nodes[0]!.metadata.labels,
+    "katacontainers.io/kata-runtime": "true",
+  };
   assert.equal(await up(["--yes"], kvm.io), 0);
   assert.deepEqual(kvm.kube.kataReads, ["kind-test-control-plane"]);
-  assert.deepEqual(kvm.kube.kataInstalls, ["kind-test-control-plane"]);
+  assert.deepEqual(kvm.kube.kataInstalls, []);
   assert.deepEqual(kvm.kube.kataTrials, ["kind-test-control-plane"]);
   assert.match(
     kvm.err.join(""),
@@ -8186,7 +8203,7 @@ test("the kernel boundary at jr2 up: Kata is asked for under first contact and i
   assert.deepEqual(none.kube.kataTrials, []);
   assert.match(
     none.err.join(""),
-    /\nwarning: isolation: the node's kernel — no Sandbox node has KVM, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds \(ADR-0085\):\n {2}kind-test-control-plane: the node has no \/dev\/kvm\n/,
+    /\nwarning: isolation: the node's kernel — no Sandbox node has Kata with jr2's handler, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds\. `jr2 cluster init` gives each Sandbox a kernel of its own on a node with KVM \(ADR-0085\):\n {2}kind-test-control-plane: the node has no \/dev\/kvm\n/,
   );
   const items = (JSON.parse(none.kube.applied.find(isInstanceList)!) as { items: Array<Record<string, any>> }).items;
   const env = items.find((i) => i.kind === "Deployment")!.spec.template.spec.containers[0].env as Array<{
@@ -8296,9 +8313,12 @@ test("with no Machine composing a Sandbox, the cache agent stays while a Sandbox
 test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes with jr2's Kata, after the case (ADR-0085)", async () => {
   const root = await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);
-  w.kube.runtimeClasses = [];
+  // jr2 cluster init put jr2's Kata on kvm-1 (ADR-0085).
   w.kube.nodes = [
-    { metadata: { name: "kvm-1", labels: {} }, status: { nodeInfo: { architecture: "amd64" } } },
+    {
+      metadata: { name: "kvm-1", labels: { "katacontainers.io/kata-runtime": "true" } },
+      status: { nodeInfo: { architecture: "amd64" } },
+    },
     { metadata: { name: "plain-1", labels: {} }, status: { nodeInfo: { architecture: "amd64" } } },
   ];
   w.kube.kvm["plain-1"] = "no";

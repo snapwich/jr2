@@ -362,7 +362,7 @@ test("kataObjects puts in the node list, and kitRegistry re-homes each image at 
 
 test("the plan: a cluster with no Kata reads each Sandbox node and asks; the question lists each part", async () => {
   const k = new FakeKata(["a", "b"]);
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.owner, "none");
   assert.deepEqual(plan.unread, ["a", "b"]);
   assert.equal(plan.asks, true);
@@ -405,11 +405,11 @@ test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for a
     a: JSON.stringify({ uid: "u1", why: "the node has no /dev/kvm" }),
     b: JSON.stringify({ uid: "old", why: "x" }),
   };
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.deepEqual(plan.noKvm, [{ node: "a", why: "the node has no /dev/kvm" }]);
   assert.deepEqual(plan.unread, ["b"]);
   k.record.b = JSON.stringify({ uid: "u2", why: "y" });
-  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).asks, false);
+  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true })).asks, false);
 });
 
 test("the plan: jr2's Kata of this version asks nothing; of another version, it asks", async () => {
@@ -420,12 +420,12 @@ test("the plan: jr2's Kata of this version asks nothing; of another version, it 
       handler: KATA_RUNTIME_CLASS,
     },
   ];
-  const now = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const now = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(now.owner, "jr2");
   assert.equal(now.asks, false);
   assert.equal(describeKataInstall(now, m), undefined);
   k.classes[0]!.metadata.annotations[KATA_ANNOTATION] = "4.3.1-000000000000";
-  const old = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const old = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(old.asks, true);
   assert.match(describeKataInstall(old, m)![0]!, /updates jr2's Kata/);
 });
@@ -433,7 +433,7 @@ test("the plan: jr2's Kata of this version asks nothing; of another version, it 
 test("a Kata of another owner with no RuntimeClass kata-jr2 is refused, with the values that its owner adds", async () => {
   const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } }]);
   k.classes = [{ metadata: { name: "kata-qemu" }, handler: "kata-qemu" }];
-  await assert.rejects(planKata(asKube(k), { nodes: k.nodes, manifest: m }), (err: Error) => {
+  await assert.rejects(planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true }), (err: Error) => {
     assert.match(err.message, /did not install \(the RuntimeClass kata-qemu\)/);
     assert.match(err.message, /customRuntimes:/);
     assert.match(err.message, /disable_guest_seccomp = false/);
@@ -442,7 +442,7 @@ test("a Kata of another owner with no RuntimeClass kata-jr2 is refused, with the
   });
   // With the RuntimeClass kata-jr2 of its own, that Kata is used as it is: nothing to install, nothing asked.
   k.classes.push({ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS });
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.owner, "foreign");
   assert.equal(plan.asks, false);
 });
@@ -473,12 +473,13 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   ]);
   k.reads.a = { kvm: "yes", vsock: [{ cid: 4294967295, port: 1, type: "stream" }], vsockOk: true };
   k.reads.b = { kvm: "no", kvmWhy: "the node has no /dev/kvm", vsock: [], vsockOk: true };
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   const lines: string[] = [];
   const found = await convergeKata(asKube(k), plan, {
     manifest: m,
     nodes: k.nodes,
     image: "op",
+    install: true,
     log: (l) => lines.push(l),
     ...quiet,
   });
@@ -502,17 +503,30 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   // Each short pod went again.
   assert.equal(k.pods.size, 0);
   // The second converge asks nothing and installs nothing.
-  const again = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const again = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(again.asks, false);
   k.created = [];
-  await convergeKata(asKube(k), again, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet });
+  await convergeKata(asKube(k), again, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    install: true,
+    log: () => {},
+    ...quiet,
+  });
   assert.ok(!k.created.some((a) => a.includes(KATA_INSTALL_DISPATCHER)));
 });
 
-test("the converge: no Sandbox node with KVM is the node's-kernel case, a warning that names each node", async () => {
-  const k = new FakeKata(["a"]);
-  k.reads.a = { kvm: "no", kvmWhy: "/dev/kvm on the node is the device 1:3, not KVM (10:232)", vsockOk: true };
+test("jr2 up installs nothing on a node: its plan asks nothing, and a node with KVM and no Kata is left out with a line that names jr2 cluster init (ADR-0085)", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a", uid: "ua" } } as NodeObject,
+    { metadata: { name: "b", uid: "ub" } } as NodeObject,
+  ]);
+  k.reads.a = { kvm: "yes", vsock: [], vsockOk: true };
+  k.reads.b = { kvm: "no", kvmWhy: "the node has no /dev/kvm", vsock: [], vsockOk: true };
   const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.asks, false, "jr2 up asks nothing about Kata");
+  assert.equal(describeKataInstall(plan, m), undefined);
   const lines: string[] = [];
   const found = await convergeKata(asKube(k), plan, {
     manifest: m,
@@ -521,8 +535,37 @@ test("the converge: no Sandbox node with KVM is the node's-kernel case, a warnin
     log: (l) => lines.push(l),
     ...quiet,
   });
+  assert.deepEqual(found, {
+    case: "node",
+    nodes: [
+      { node: "a", why: "KVM and no Kata with jr2's handler: `jr2 cluster init` installs it" },
+      { node: "b", why: "the node has no /dev/kvm" },
+    ],
+  });
+  assert.ok(!k.created.some((a) => a.includes(KATA_INSTALL_DISPATCHER)), "no install");
+  assert.ok(!k.applied.some((a) => a.includes(KATA_RUNTIME_CLASS)), "no RuntimeClass");
+  assert.ok(!k.applied.some((a) => a.includes(KATA_TRIAL_APP)), "no trial");
+  assert.match(lines.join("\n"), /a: KVM and no Kata with jr2's handler: `jr2 cluster init` installs it/);
+});
+
+test("the converge: no Sandbox node with KVM is the node's-kernel case, a warning that names each node", async () => {
+  const k = new FakeKata(["a"]);
+  k.reads.a = { kvm: "no", kvmWhy: "/dev/kvm on the node is the device 1:3, not KVM (10:232)", vsockOk: true };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    install: true,
+    log: (l) => lines.push(l),
+    ...quiet,
+  });
   assert.equal(found.case, "node");
-  assert.match(lines[0]!, /^warning: isolation: the node's kernel — no Sandbox node has KVM/);
+  assert.match(
+    lines[0]!,
+    /^warning: isolation: the node's kernel — no Sandbox node has Kata with jr2's handler, .*`jr2 cluster init` gives each Sandbox a kernel of its own on a node with KVM/,
+  );
   assert.match(lines[1]!, /a: \/dev\/kvm on the node is the device 1:3/);
   assert.ok(!k.created.some((a) => a.includes(KATA_INSTALL_DISPATCHER)), "no install");
   assert.ok(!k.applied.some((a) => a.includes(KATA_TRIAL_APP)), "no trial");
@@ -547,13 +590,14 @@ test("the node's-kernel case names each node of jr2's Kata that is not a Sandbox
     { node: b, why: "cordoned (spec.unschedulable)" },
     { node: c, why: "cordoned (spec.unschedulable)" },
   ];
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   const lines: string[] = [];
   const found = await convergeKata(asKube(k), plan, {
     manifest: m,
     nodes: k.nodes,
     others,
     image: "op",
+    install: true,
     log: (l) => lines.push(l),
     ...quiet,
   });
@@ -566,14 +610,19 @@ test("the node's-kernel case names each node of jr2's Kata that is not a Sandbox
   // With no RuntimeClass kata-jr2, a label alone names no node of jr2's Kata.
   const none = new FakeKata(["a"]);
   none.reads.a = k.reads.a;
-  const bare = await convergeKata(asKube(none), await planKata(asKube(none), { nodes: none.nodes, manifest: m }), {
-    manifest: m,
-    nodes: none.nodes,
-    others: [{ node: c, why: "cordoned (spec.unschedulable)" }],
-    image: "op",
-    log: () => {},
-    ...quiet,
-  });
+  const bare = await convergeKata(
+    asKube(none),
+    await planKata(asKube(none), { nodes: none.nodes, manifest: m, install: true }),
+    {
+      manifest: m,
+      nodes: none.nodes,
+      others: [{ node: c, why: "cordoned (spec.unschedulable)" }],
+      image: "op",
+      install: true,
+      log: () => {},
+      ...quiet,
+    },
+  );
   assert.deepEqual(bare, {
     case: "node",
     nodes: [{ node: "a", why: "/dev/kvm on the node is not a character device" }],
@@ -583,9 +632,9 @@ test("the node's-kernel case names each node of jr2's Kata that is not a Sandbox
 test("the converge refuses a node that it cannot read, and never takes it for a node with no KVM", async () => {
   const k = new FakeKata(["a"]);
   k.reads.a = "stuck";
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
     /cannot read whether a Sandbox node has KVM[\s\S]*a: jr2's read of the node failed/,
   );
   assert.equal(k.record, undefined);
@@ -596,9 +645,9 @@ test("a node with KVM where Kata cannot run is refused with the node, the cause 
     { metadata: { name: "a" }, spec: { providerID: "kind://docker/jr2/a" } } as unknown as NodeObject,
   ]);
   k.checks.a = "stuck";
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
     (err: Error) => {
       assert.match(err.message, /a Sandbox node has KVM, and jr2's Kata cannot run a pod there/);
       assert.match(
@@ -614,11 +663,12 @@ test("a node with KVM where Kata cannot run is refused with the node, the cause 
 test("a trial pod whose first sandbox fails passes at the kubelet's next try, and its node is not refused", async () => {
   const k = new FakeKata(["a"]);
   k.checks.a = "late";
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   const found = await convergeKata(asKube(k), plan, {
     manifest: m,
     nodes: k.nodes,
     image: "op",
+    install: true,
     log: () => {},
     pollMs: 0,
     now: fastClock(),
@@ -727,17 +777,17 @@ test("the trial pod reads its guest with /manager guest-read, on jr2's RuntimeCl
 test("a node that the record names, and that has KVM now, is not installed on without the question", async () => {
   const k = new FakeKata([{ metadata: { name: "a", uid: "u" } } as NodeObject]);
   k.record = { a: JSON.stringify({ uid: "u", why: "no /dev/kvm" }) };
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.asks, false);
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
-    /has KVM now, and no Kata\. jr2 asks before it installs Kata on a node: run `jr2 up` again/,
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
+    /has KVM now, and no Kata\. jr2 asks before it installs Kata on a node: run `jr2 cluster init` again/,
   );
 });
 
 test("a node that another converge installed this version on since the read is not installed on again", async () => {
   const k = new FakeKata(["a"]);
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.deepEqual(plan.unread, ["a"]);
   // Another converge's install ends between this converge's read and its install.
   k.nodes[0]!.metadata.labels = { [KATA_NODE_LABEL]: "true" };
@@ -747,6 +797,7 @@ test("a node that another converge installed this version on since the read is n
     manifest: m,
     nodes: k.nodes,
     image: "op",
+    install: true,
     log: (l) => lines.push(l),
     ...quiet,
   });
@@ -758,10 +809,10 @@ test("a node that another converge installed this version on since the read is n
 test("a failed install names the step that failed", async () => {
   const k = new FakeKata(["a"]);
   k.installFails = true;
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
-    /the install of Kata failed[\s\S]*jr2 down --all` removes it/,
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
+    /the install of Kata failed[\s\S]*jr2 cluster remove` removes it/,
   );
 });
 
@@ -844,7 +895,7 @@ test("a node of jr2's Kata whose containerd lists no handler kata-jr2 is asked f
     { metadata: { name: "c", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
   ]);
   k.classes = [jr2Class()];
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.deepEqual(plan.noHandler, ["a"]);
   assert.equal(plan.asks, true);
   const said = describeKataInstall(plan, m)!.join("\n");
@@ -856,6 +907,7 @@ test("a node of jr2's Kata whose containerd lists no handler kata-jr2 is asked f
     manifest: m,
     nodes: k.nodes,
     image: "op",
+    install: true,
     log: (l) => lines.push(l),
     ...quiet,
   });
@@ -866,7 +918,7 @@ test("a node of jr2's Kata whose containerd lists no handler kata-jr2 is asked f
   );
   assert.ok(lines.includes("kata: installed"));
   // The next converge finds the handler, and asks nothing.
-  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).asks, false);
+  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true })).asks, false);
 });
 
 test("a Kata of another owner on a node with no KVM is refused for that cause, and not tried there", async () => {
@@ -876,10 +928,10 @@ test("a Kata of another owner on a node with no KVM is refused for that cause, a
   ]);
   k.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
   k.reads.b = { kvm: "no", kvmWhy: "/dev/kvm on the node is not a character device", vsockOk: true };
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.owner, "foreign");
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
     (err: Error) => {
       assert.match(
         err.message,
@@ -906,10 +958,10 @@ test("a Kata of another owner whose containerd lists no handler kata-jr2 is refu
   ]);
   k.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
   k.checks.a = "stuck";
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.asks, false);
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
     (err: Error) => {
       assert.match(
         err.message,
@@ -927,7 +979,7 @@ test("a node with KVM whose /dev/shm cannot hold one VM of the largest Size is r
     { metadata: { name: "a" }, spec: { providerID: "kind://docker/jr2/a" } } as unknown as NodeObject,
   ]);
   k.reads.a = { kvm: "yes", vsock: [], vsockOk: true, shmBytes: 64 * 2 ** 20 };
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   const overhead = kataGuestOverheadBytes(m);
   assert.ok(overhead > 0);
   await assert.rejects(
@@ -935,6 +987,7 @@ test("a node with KVM whose /dev/shm cannot hold one VM of the largest Size is r
       manifest: m,
       nodes: k.nodes,
       image: "op",
+      install: true,
       sandboxMemoryBytes: 2 * 2 ** 30,
       log: () => {},
       ...quiet,
@@ -959,11 +1012,12 @@ test("a node with KVM whose /dev/shm cannot hold one VM of the largest Size is r
   for (const shm of [3 * 2 ** 30, undefined]) {
     const ok = new FakeKata(["a"]);
     ok.reads.a = { kvm: "yes", vsock: [], vsockOk: true, ...(shm !== undefined ? { shmBytes: shm } : {}) };
-    const p = await planKata(asKube(ok), { nodes: ok.nodes, manifest: m });
+    const p = await planKata(asKube(ok), { nodes: ok.nodes, manifest: m, install: true });
     const found = await convergeKata(asKube(ok), p, {
       manifest: m,
       nodes: ok.nodes,
       image: "op",
+      install: true,
       sandboxMemoryBytes: 2 * 2 ** 30,
       log: () => {},
       ...quiet,
@@ -1030,11 +1084,18 @@ const versionOf = (k: FakeKata) =>
 test("a Sandbox node with KVM is never the node's-kernel case: with a Kata of another owner on no Sandbox node, the converge refuses and names the node", async () => {
   const k = new FakeKata(["a"]);
   k.classes = [{ metadata: { name: KATA_RUNTIME_CLASS }, handler: KATA_RUNTIME_CLASS }];
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.owner, "foreign");
   const lines: string[] = [];
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: (l) => lines.push(l), ...quiet }),
+    convergeKata(asKube(k), plan, {
+      manifest: m,
+      nodes: k.nodes,
+      image: "op",
+      install: true,
+      log: (l) => lines.push(l),
+      ...quiet,
+    }),
     (err: Error) => {
       assert.match(
         err.message,
@@ -1044,18 +1105,26 @@ test("a Sandbox node with KVM is never the node's-kernel case: with a Kata of an
       return true;
     },
   );
-  assert.ok(!lines.some((l) => /no Sandbox node has KVM/.test(l)), "no false line of the node's-kernel case");
+  assert.ok(
+    !lines.some((l) => /no Sandbox node has Kata with jr2's handler/.test(l)),
+    "no false line of the node's-kernel case",
+  );
   assert.equal(k.created.length, 0, "jr2 never installs over a Kata of another owner");
   // With that Kata on another Sandbox node, the case is the Kata case, and the node is left out with its cause.
   const two = new FakeKata([{ metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject, "a"]);
   two.classes = k.classes;
-  const found = await convergeKata(asKube(two), await planKata(asKube(two), { nodes: two.nodes, manifest: m }), {
-    manifest: m,
-    nodes: two.nodes,
-    image: "op",
-    log: () => {},
-    ...quiet,
-  });
+  const found = await convergeKata(
+    asKube(two),
+    await planKata(asKube(two), { nodes: two.nodes, manifest: m, install: true }),
+    {
+      manifest: m,
+      nodes: two.nodes,
+      image: "op",
+      install: true,
+      log: () => {},
+      ...quiet,
+    },
+  );
   assert.deepEqual(found, {
     case: "kata",
     runtimeClass: KATA_RUNTIME_CLASS,
@@ -1068,16 +1137,23 @@ test("a node with KVM that has no label of jr2's Kata after the install is refus
   for (const nodes of [["a"], ["b", "a"]]) {
     const k = new FakeKata(nodes);
     k.noLabel = ["a"];
-    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
     const lines: string[] = [];
     await assert.rejects(
-      convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: (l) => lines.push(l), ...quiet }),
+      convergeKata(asKube(k), plan, {
+        manifest: m,
+        nodes: k.nodes,
+        image: "op",
+        install: true,
+        log: (l) => lines.push(l),
+        ...quiet,
+      }),
       (err: Error) => {
         assert.match(
           err.message,
           /^kata: a Sandbox node has KVM and no Kata with jr2's handler after the install, and the node's-kernel case is only for a node with no KVM \(ADR-0085\):\n {2}a: the install of this converge ended, and the node has no label katacontainers\.io\/kata-runtime\n/,
         );
-        assert.match(err.message, /run `jr2 up` again: it asks, and installs Kata on the node again/);
+        assert.match(err.message, /run `jr2 cluster init` again: it asks, and installs Kata on the node again/);
         return true;
       },
     );
@@ -1094,10 +1170,10 @@ test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version
     },
   ];
   k.installFails = true;
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.current, false);
   await assert.rejects(
-    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", log: () => {}, ...quiet }),
+    convergeKata(asKube(k), plan, { manifest: m, nodes: k.nodes, image: "op", install: true, log: () => {}, ...quiet }),
     /the install of Kata failed[\s\S]*it asks, and applies the install again/,
   );
   assert.match(
@@ -1105,7 +1181,7 @@ test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version
     /^installing [0-9a-f]{12}$/,
     "the RuntimeClass names no version while the install has not passed",
   );
-  const next = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const next = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(next.current, false);
   assert.equal(next.asks, true);
   assert.match(describeKataInstall(next, m)![0]!, /updates jr2's Kata/);
@@ -1134,7 +1210,7 @@ test("an upgrade whose install fails leaves jr2's RuntimeClass naming no version
     applied.items.find((o) => o.kind === "RuntimeClass")!.metadata.annotations[KATA_ANNOTATION],
   );
   assert.equal(versionOf(k), m.version, "the version, after the dispatcher ended Complete");
-  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).asks, false);
+  assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true })).asks, false);
 });
 
 test("an install of this version keeps the version on jr2's RuntimeClass: it only adds nodes", async () => {
@@ -1167,7 +1243,7 @@ function stoppedAfterInstall(k: FakeKata, nodes: string[]): void {
 test("an install of this version that ended Complete, whose converge stopped before it named the version: the next jr2 up asks nothing, names it, and installs on no node again", async () => {
   const k = new FakeKata(["a"]);
   stoppedAfterInstall(k, ["a"]);
-  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.current, true);
   assert.equal(plan.stamp, "t1");
   assert.equal(plan.asks, false);
@@ -1177,6 +1253,7 @@ test("an install of this version that ended Complete, whose converge stopped bef
     manifest: m,
     nodes: k.nodes,
     image: "op",
+    install: true,
     log: (l) => lines.push(l),
     ...quiet,
   });
@@ -1187,14 +1264,14 @@ test("an install of this version that ended Complete, whose converge stopped bef
   // A dispatcher whose list leaves out a node with the label proves nothing for that node: the converge asks.
   const part = new FakeKata([{ metadata: { name: "b", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject, "a"]);
   stoppedAfterInstall(part, ["a"]);
-  const asked = await planKata(asKube(part), { nodes: part.nodes, manifest: m });
+  const asked = await planKata(asKube(part), { nodes: part.nodes, manifest: m, install: true });
   assert.equal(asked.current, false);
   assert.equal(asked.stamp, undefined);
   // A token that is not the RuntimeClass's (another install applied it since) names nothing.
   const other = new FakeKata(["a"]);
   stoppedAfterInstall(other, ["a"]);
   other.classes[0]!.metadata.annotations[KATA_ANNOTATION] = "installing t2";
-  assert.equal((await planKata(asKube(other), { nodes: other.nodes, manifest: m })).current, false);
+  assert.equal((await planKata(asKube(other), { nodes: other.nodes, manifest: m, install: true })).current, false);
 });
 
 test("the install does not install again on the nodes of a dispatcher of this version that ended Complete: it names the version when they are all its nodes, and installs on the others", async () => {
