@@ -25,7 +25,7 @@ import { pointerOf, rangeOf } from "../src/handoff-bundle-main.ts";
 import { harnessApp } from "../src/app.ts";
 import { HANDOFF_CONTENT_TYPE, type HandoffFrame } from "../src/wire.ts";
 import type { Spawned } from "../src/spawner.ts";
-import { GUEST_MODE, testChildren } from "./support/children.ts";
+import { testChildren } from "./support/children.ts";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
@@ -538,12 +538,14 @@ test("a Git LFS pointer is read by its form", () => {
 
 // ---- the stream's form: the step's output is data of the domain -------------------------------------
 
-/** The tests of the step's program (`entry`): its output, its pause and its kill. With a guest agent
- * there is no program: the step is the Harness's own code, and its reads, its pause, its deadline and
- * its cancel are proved in handoff-guest-apart.test.ts (ADR-0076). */
-const PROGRAM_ONLY = {
-  skip: GUEST_MODE && "with a guest agent the bundle step is no program: see handoff-guest-apart.test.ts",
-};
+/** The tests of the step's program (`entry`): the form of its output, its pause, its deadline and
+ * its kill. Only the confined child runs the step as a program; with a guest agent the step is the
+ * Harness's own code, and has no output form to check (ADR-0076). So these tests run the confined
+ * child in both runs (`confined`), and handoff-guest-apart.test.ts proves the same claims of the
+ * guest agent's step: the deadline that stops while the reader is behind, a reader's cancel (the
+ * git killed with its group, the read cancelled), the clock that runs again at the resume, and few
+ * data frames for small parts. */
+const PROGRAM = { confined: true } as const;
 
 /** A step that writes `script`'s output: a program of the test, in place of the real step. */
 function fakeStep(t: TestContext, body: string): string {
@@ -557,65 +559,57 @@ function fakeStep(t: TestContext, body: string): string {
 const COMMIT = "1".repeat(40);
 
 async function takeFake(t: TestContext, body: string, opts: BundleOptions = {}): Promise<Taken> {
-  const children = testChildren();
+  const children = testChildren(PROGRAM);
   t.after(() => children.spawner.close());
   return collect(
     bundleHandoff(children, { path: "/work/app/coder", head: COMMIT }, { entry: fakeStep(t, body), ...opts }),
   );
 }
 
-test(
-  "a step's output out of its form ends the stream refused: a header that is not JSON, out of order, too long, a part past the bound, an object twice, an object of no bytes, objects past their number",
-  PROGRAM_ONLY,
-  async (t) => {
-    const cases: [string, string, RegExp][] = [
-      ["not JSON", `process.stdout.write("hello\\n")`, /not JSON/],
-      [
-        "an object before the bundle",
-        `process.stdout.write(JSON.stringify({ lfs: "${"a".repeat(64)}", size: 0 }) + "\\n")`,
-        /out of its form/,
-      ],
-      ["an end before the bundle", `process.stdout.write('{"end":true}\\n')`, /out of its form/],
-      ["a second bundle", `process.stdout.write('{"bundle":1}\\nx{"bundle":1}\\ny')`, /out of its form/],
-      ["a long header", `process.stdout.write("x".repeat(5000))`, /longer than its form/],
-      ["a part past the bound", `process.stdout.write('{"bundle":101}\\n')`, /bound of 100 bytes/],
-      [
-        "an object twice",
-        `const h = JSON.stringify({ lfs: "${"a".repeat(64)}", size: 1 }); process.stdout.write('{"bundle":1}\\nx' + h + "\\ny" + h + "\\ny")`,
-        /object a{64} twice/,
-      ],
-      ["an extra key", `process.stdout.write('{"bundle":1,"more":2}\\nx')`, /out of its form/],
-      [
-        "an object of no bytes",
-        `process.stdout.write('{"bundle":1}\\nx' + JSON.stringify({ lfs: "${"a".repeat(64)}", size: 0 }) + "\\n")`,
-        /out of its form/,
-      ],
-      [
-        "objects past their number bound",
-        `let s = '{"bundle":1}\\nx'; for (const c of "abc") s += JSON.stringify({ lfs: c.repeat(64), size: 1 }) + "\\ny"; process.stdout.write(s)`,
-        /more than 2 Git LFS objects/,
-      ],
-    ];
-    for (const [what, body, want] of cases) {
-      const got = await takeFake(t, body, { maxBytes: 100, maxObjects: 2 });
-      const end = last(got);
-      assert.ok("refused" in end, `${what}: ${JSON.stringify(got.frames)}`);
-      assert.match(end.refused, want, what);
-    }
-  },
-);
+test("a step's output out of its form ends the stream refused: a header that is not JSON, out of order, too long, a part past the bound, an object twice, an object of no bytes, objects past their number", async (t) => {
+  const cases: [string, string, RegExp][] = [
+    ["not JSON", `process.stdout.write("hello\\n")`, /not JSON/],
+    [
+      "an object before the bundle",
+      `process.stdout.write(JSON.stringify({ lfs: "${"a".repeat(64)}", size: 0 }) + "\\n")`,
+      /out of its form/,
+    ],
+    ["an end before the bundle", `process.stdout.write('{"end":true}\\n')`, /out of its form/],
+    ["a second bundle", `process.stdout.write('{"bundle":1}\\nx{"bundle":1}\\ny')`, /out of its form/],
+    ["a long header", `process.stdout.write("x".repeat(5000))`, /longer than its form/],
+    ["a part past the bound", `process.stdout.write('{"bundle":101}\\n')`, /bound of 100 bytes/],
+    [
+      "an object twice",
+      `const h = JSON.stringify({ lfs: "${"a".repeat(64)}", size: 1 }); process.stdout.write('{"bundle":1}\\nx' + h + "\\ny" + h + "\\ny")`,
+      /object a{64} twice/,
+    ],
+    ["an extra key", `process.stdout.write('{"bundle":1,"more":2}\\nx')`, /out of its form/],
+    [
+      "an object of no bytes",
+      `process.stdout.write('{"bundle":1}\\nx' + JSON.stringify({ lfs: "${"a".repeat(64)}", size: 0 }) + "\\n")`,
+      /out of its form/,
+    ],
+    [
+      "objects past their number bound",
+      `let s = '{"bundle":1}\\nx'; for (const c of "abc") s += JSON.stringify({ lfs: c.repeat(64), size: 1 }) + "\\ny"; process.stdout.write(s)`,
+      /more than 2 Git LFS objects/,
+    ],
+  ];
+  for (const [what, body, want] of cases) {
+    const got = await takeFake(t, body, { maxBytes: 100, maxObjects: 2 });
+    const end = last(got);
+    assert.ok("refused" in end, `${what}: ${JSON.stringify(got.frames)}`);
+    assert.match(end.refused, want, what);
+  }
+});
 
-test(
-  "a step that ends before its last frame is refused, with its last stderr line; a part's bytes that do not all come are void",
-  PROGRAM_ONLY,
-  async (t) => {
-    const got = await takeFake(
-      t,
-      `process.stdout.write('{"bundle":10}\\nabc'); process.stderr.write("it broke\\n"); process.exit(3)`,
-    );
-    assert.deepEqual(last(got), { refused: "the bundle step ended with exit 3 before its last frame: it broke" });
-  },
-);
+test("a step that ends before its last frame is refused, with its last stderr line; a part's bytes that do not all come are void", async (t) => {
+  const got = await takeFake(
+    t,
+    `process.stdout.write('{"bundle":10}\\nabc'); process.stderr.write("it broke\\n"); process.exit(3)`,
+  );
+  assert.deepEqual(last(got), { refused: "the bundle step ended with exit 3 before its last frame: it broke" });
+});
 
 test("a step that does not start is unknown: the parent's files did not cause it", async (t) => {
   const children = testChildren();
@@ -625,51 +619,47 @@ test("a step that does not start is unknown: the parent's files did not cause it
   assert.match(String((got.frames[0] as { unknown: string }).unknown), /^the bundle step did not run: /);
 });
 
-test(
-  "the deadline counts the step's own time: a reader that holds the step paused past the deadline gets each byte and the end",
-  PROGRAM_ONLY,
-  async (t) => {
-    const size = 4 << 20;
-    const children = testChildren();
-    t.after(() => children.spawner.close());
-    const entry = fakeStep(
-      t,
-      `const n = ${size}; process.stdout.write('{"bundle":' + n + '}\\n'); process.stdout.write(Buffer.alloc(n, 7)); process.stdout.write('{"end":true}\\n')`,
-    );
-    const stream = bundleHandoff(
-      children,
-      { path: "/work/app/coder", head: COMMIT },
-      { entry, highWaterMark: 64 << 10, maxBytes: size, deadlineMs: 3_000 },
-    );
-    // The reader takes the first chunk, then waits longer than the deadline: the step is paused. The
-    // deadline also holds the step's start, which a loaded host can make slow.
-    const reader = stream.getReader();
-    const first = await reader.read();
-    await new Promise((r) => setTimeout(r, 3_500));
-    const rest = new ReadableStream<Uint8Array>({
-      start(c) {
-        if (!first.done) c.enqueue(first.value);
-      },
-      async pull(c) {
-        const next = await reader.read();
-        if (next.done) c.close();
-        else c.enqueue(next.value);
-      },
-    });
-    const got = await collect(rest);
-    assert.deepEqual(last(got), { end: true }, JSON.stringify(got.frames.slice(-2)));
-    assert.equal(got.parts.get("bundle")!.length, size);
-  },
-);
+test("the deadline counts the step's own time: a reader that holds the step paused past the deadline gets each byte and the end", async (t) => {
+  const size = 4 << 20;
+  const children = testChildren(PROGRAM);
+  t.after(() => children.spawner.close());
+  const entry = fakeStep(
+    t,
+    `const n = ${size}; process.stdout.write('{"bundle":' + n + '}\\n'); process.stdout.write(Buffer.alloc(n, 7)); process.stdout.write('{"end":true}\\n')`,
+  );
+  const stream = bundleHandoff(
+    children,
+    { path: "/work/app/coder", head: COMMIT },
+    { entry, highWaterMark: 64 << 10, maxBytes: size, deadlineMs: 3_000 },
+  );
+  // The reader takes the first chunk, then waits longer than the deadline: the step is paused. The
+  // deadline also holds the step's start, which a loaded host can make slow.
+  const reader = stream.getReader();
+  const first = await reader.read();
+  await new Promise((r) => setTimeout(r, 3_500));
+  const rest = new ReadableStream<Uint8Array>({
+    start(c) {
+      if (!first.done) c.enqueue(first.value);
+    },
+    async pull(c) {
+      const next = await reader.read();
+      if (next.done) c.close();
+      else c.enqueue(next.value);
+    },
+  });
+  const got = await collect(rest);
+  assert.deepEqual(last(got), { end: true }, JSON.stringify(got.frames.slice(-2)));
+  assert.equal(got.parts.get("bundle")!.length, size);
+});
 
-test("a deadline that is not whole seconds is said as it is", PROGRAM_ONLY, async (t) => {
+test("a deadline that is not whole seconds is said as it is", async (t) => {
   const got = await takeFake(t, `setTimeout(() => {}, 60_000)`, { deadlineMs: 1_500 });
   assert.deepEqual(got.frames, [{ refused: "the bundle step passed its deadline of 1.5 s" }]);
 });
 
 /** testChildren whose spawner counts each spawn's pause and resume. */
 function watched(t: TestContext) {
-  const children = testChildren();
+  const children = testChildren(PROGRAM);
   t.after(() => children.spawner.close());
   const spawned: { proc: Spawned; pauses: number }[] = [];
   const real = children.spawner.spawn.bind(children.spawner);
@@ -699,7 +689,7 @@ async function eventually(ok: () => boolean): Promise<boolean> {
   return ok();
 }
 
-test("a reader behind the step pauses it, and the stream still carries each byte", PROGRAM_ONLY, async (t) => {
+test("a reader behind the step pauses it, and the stream still carries each byte", async (t) => {
   // Without the pause, the Harness queues the whole output of the step (up to the bound) in memory.
   const size = 3 << 20;
   const { children, spawned } = watched(t);
@@ -732,85 +722,73 @@ test("a reader behind the step pauses it, and the stream still carries each byte
   assert.ok(got.parts.get("bundle")!.every((b) => b === 7));
 });
 
-test(
-  "a reader that cancels kills the step, and a step that the reader holds paused ends too",
-  PROGRAM_ONLY,
-  async (t) => {
-    // Not paused: the cancel's kill ends it. Paused: the kill comes with a resume, or the spawn's exit
-    // never settles.
-    for (const paused of [false, true]) {
-      const { children, spawned } = watched(t);
-      const size = 8 << 20;
-      const entry = fakeStep(
-        t,
-        paused
-          ? `const n = ${size}; process.stdout.write('{"bundle":' + n + '}\\n'); process.stdout.write(Buffer.alloc(n, 7)); setInterval(() => {}, 1000);`
-          : `process.stdout.write('{"bundle":100}\\nabc'); setInterval(() => {}, 1000);`,
-      );
-      const stream = bundleHandoff(
-        children,
-        { path: "/work/app/coder", head: COMMIT },
-        { entry, highWaterMark: 64 << 10, maxBytes: size, deadlineMs: 60_000 },
-      );
-      const reader = stream.getReader();
-      await reader.read();
-      if (paused) {
-        assert.ok(await eventually(() => spawned[0]!.pauses > 0), "paused before the cancel");
-      }
-      await reader.cancel();
-      const exit = await within(spawned[0]!.proc.exited, 15_000, `the step's exit (paused: ${paused})`);
-      assert.equal(exit.signal, "SIGKILL");
-    }
-  },
-);
-
-test(
-  "the deadline's clock runs again when the reader catches up: a step that then hangs is refused at the deadline",
-  PROGRAM_ONLY,
-  async (t) => {
-    const children = testChildren();
-    t.after(() => children.spawner.close());
+test("a reader that cancels kills the step, and a step that the reader holds paused ends too", async (t) => {
+  // Not paused: the cancel's kill ends it. Paused: the kill comes with a resume, or the spawn's exit
+  // never settles.
+  for (const paused of [false, true]) {
+    const { children, spawned } = watched(t);
+    const size = 8 << 20;
     const entry = fakeStep(
       t,
-      `process.stdout.write('{"bundle":${8 << 20}}\\n'); process.stdout.write(Buffer.alloc(${4 << 20}, 7)); setInterval(() => {}, 1000);`,
+      paused
+        ? `const n = ${size}; process.stdout.write('{"bundle":' + n + '}\\n'); process.stdout.write(Buffer.alloc(n, 7)); setInterval(() => {}, 1000);`
+        : `process.stdout.write('{"bundle":100}\\nabc'); setInterval(() => {}, 1000);`,
     );
     const stream = bundleHandoff(
       children,
       { path: "/work/app/coder", head: COMMIT },
-      { entry, highWaterMark: 64 << 10, maxBytes: 8 << 20, deadlineMs: 1_500 },
+      { entry, highWaterMark: 64 << 10, maxBytes: size, deadlineMs: 60_000 },
     );
     const reader = stream.getReader();
     await reader.read();
-    await new Promise((r) => setTimeout(r, 2_500));
-    const chunks: Buffer[] = [];
-    const all = (async () => {
-      for (;;) {
-        const n = await reader.read();
-        if (n.done) return Buffer.concat(chunks).toString("latin1");
-        chunks.push(Buffer.from(n.value));
-      }
-    })();
-    const text = await within(all, 15_000, "the stream's end");
-    assert.match(text.slice(-200), /\{"refused":"the bundle step passed its deadline of 1\.5 s"\}\n$/);
-  },
-);
+    if (paused) {
+      assert.ok(await eventually(() => spawned[0]!.pauses > 0), "paused before the cancel");
+    }
+    await reader.cancel();
+    const exit = await within(spawned[0]!.proc.exited, 15_000, `the step's exit (paused: ${paused})`);
+    assert.equal(exit.signal, "SIGKILL");
+  }
+});
 
-test(
-  "a step that writes its part one byte at a time gives a few data frames, not one for each byte",
-  PROGRAM_ONLY,
-  async (t) => {
-    // An Agent can trace the step and choose its chunks: each frame is work for the Orchestrator.
-    const n = 3000;
-    const got = await takeFake(
-      t,
-      `process.stdout.write('{"bundle":${n}}\\n'); let i = 0; const one = () => { if (i++ < ${n}) process.stdout.write("x", () => setImmediate(one)); else process.stdout.write('{"end":true}\\n'); }; one();`,
-      { maxBytes: n },
-    );
-    assert.deepEqual(last(got), { end: true });
-    assert.equal(got.parts.get("bundle")!.length, n);
-    assert.ok(got.data <= 5, `${got.data} data frames for ${n} bytes`);
-  },
-);
+test("the deadline's clock runs again when the reader catches up: a step that then hangs is refused at the deadline", async (t) => {
+  const children = testChildren(PROGRAM);
+  t.after(() => children.spawner.close());
+  const entry = fakeStep(
+    t,
+    `process.stdout.write('{"bundle":${8 << 20}}\\n'); process.stdout.write(Buffer.alloc(${4 << 20}, 7)); setInterval(() => {}, 1000);`,
+  );
+  const stream = bundleHandoff(
+    children,
+    { path: "/work/app/coder", head: COMMIT },
+    { entry, highWaterMark: 64 << 10, maxBytes: 8 << 20, deadlineMs: 1_500 },
+  );
+  const reader = stream.getReader();
+  await reader.read();
+  await new Promise((r) => setTimeout(r, 2_500));
+  const chunks: Buffer[] = [];
+  const all = (async () => {
+    for (;;) {
+      const n = await reader.read();
+      if (n.done) return Buffer.concat(chunks).toString("latin1");
+      chunks.push(Buffer.from(n.value));
+    }
+  })();
+  const text = await within(all, 15_000, "the stream's end");
+  assert.match(text.slice(-200), /\{"refused":"the bundle step passed its deadline of 1\.5 s"\}\n$/);
+});
+
+test("a step that writes its part one byte at a time gives a few data frames, not one for each byte", async (t) => {
+  // An Agent can trace the step and choose its chunks: each frame is work for the Orchestrator.
+  const n = 3000;
+  const got = await takeFake(
+    t,
+    `process.stdout.write('{"bundle":${n}}\\n'); let i = 0; const one = () => { if (i++ < ${n}) process.stdout.write("x", () => setImmediate(one)); else process.stdout.write('{"end":true}\\n'); }; one();`,
+    { maxBytes: n },
+  );
+  assert.deepEqual(last(got), { end: true });
+  assert.equal(got.parts.get("bundle")!.length, n);
+  assert.ok(got.data <= 5, `${got.data} data frames for ${n} bytes`);
+});
 
 // ---- the route --------------------------------------------------------------------------------------
 

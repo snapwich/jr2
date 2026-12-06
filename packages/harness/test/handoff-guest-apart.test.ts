@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { runIn, type ChildPolicy } from "../src/children.ts";
 import type { CutAnswer, CutPaths } from "../src/cut.ts";
 import { bundleHandoff, type BundleOptions } from "../src/handoff-bundle.ts";
@@ -304,5 +305,250 @@ test("the deadline counts the step's own time: a reader that holds the step paus
     assert.deepEqual(got.parts.get(oid), bytes);
   } finally {
     big.close();
+  }
+});
+
+/** A Sandbox of its own (with `env`), whose Worktree's head holds a Git LFS pointer to each of
+ * `blobs`, each in its clone's store: its tree, its head, and the oids in the order of the step,
+ * sorted. */
+async function sandboxWith(blobs: { size: number; byte: number }[], env?: Record<string, string>) {
+  const a = await apartChildren(env ? { env } : {});
+  const clone = join(a.work, "app", "default");
+  const tree = join(a.work, "app", "coder");
+  await sh(
+    a,
+    `mkdir -p ${a.work}/app && git clone -q ${remote} ${clone} && git -C ${clone} worktree add -q -b fix/one ${tree} main`,
+  );
+  const oids: string[] = [];
+  for (const [i, { size, byte }] of blobs.entries()) {
+    const oid = createHash("sha256").update(Buffer.alloc(size, byte)).digest("hex");
+    oids.push(oid);
+    const store = join(clone, ".git", "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4));
+    const octal = byte.toString(8).padStart(3, "0");
+    await sh(a, `mkdir -p ${store} && head -c ${size} /dev/zero | tr '\\0' '\\${octal}' > ${store}/${oid}`);
+    await a.children.spawner.write(join(tree, `big${i}.bin`), lfsPointer(oid, size));
+  }
+  await sh(a, `cd ${tree} && echo big > big.txt && git add . && git commit -qm big`);
+  const tip = await sh(a, `git -C ${tree} rev-parse HEAD`);
+  return { a, tree, tip, oids: oids.sort() };
+}
+
+/** The frames of a stream as they came, `data` among them, each with the key of its part. */
+function framesOf(all: Buffer): { frame: HandoffFrame; key: string | undefined }[] {
+  const out: { frame: HandoffFrame; key: string | undefined }[] = [];
+  let key: string | undefined;
+  let at = 0;
+  while (at < all.length) {
+    const nl = all.indexOf(0x0a, at);
+    const frame = JSON.parse(all.subarray(at, nl).toString()) as HandoffFrame;
+    at = nl + 1;
+    if ("bundle" in frame) key = "bundle";
+    if ("lfs" in frame) key = frame.lfs;
+    out.push({ frame, key });
+    if ("data" in frame) at += frame.data;
+  }
+  return out;
+}
+
+/** Wait up to 15 s until `ok` holds: a loaded host can be slow to start the step and fill its queue. */
+async function eventually(ok: () => boolean | Promise<boolean>): Promise<boolean> {
+  for (let i = 0; i < 300; i++) {
+    if (await ok()) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return ok();
+}
+
+const within = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+  Promise.race([
+    p,
+    new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`${what}: not within ${ms} ms`)), ms).unref()),
+  ]);
+
+test("a reader that cancels kills the step's git (its process group, SIGKILL), and cancels the stream read that is open", async () => {
+  // A git of the Agents' PATH whose `bundle create` hangs, as a git at a slow disk does: the cancel
+  // must end it, with its child.
+  const dir = mkdtempSync(join(host, "hang-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(
+    join(dir, "git"),
+    `#!/bin/sh\nfor a in "$@"; do [ "$a" = bundle ] && { sleep 600; exit 0; }; done\nexec '${real}' "$@"\n`,
+  );
+  chmodSync(join(dir, "git"), 0o755);
+  const hung = await sandboxWith([], { PATH: `${dir}:${process.env.PATH ?? "/usr/bin:/bin"}` });
+  const big = await sandboxWith([{ size: 8 << 20, byte: 7 }]);
+  try {
+    // The git: the reader cancels while `git bundle create` runs.
+    const spawned: { argv: readonly string[]; exited: Promise<{ signal: string | null }> }[] = [];
+    const spawner = hung.a.children.spawner;
+    const realSpawn = spawner.spawn.bind(spawner);
+    (spawner as { spawn: typeof realSpawn }).spawn = ((...args: Parameters<typeof realSpawn>) => {
+      const proc = realSpawn(...args);
+      spawned.push({ argv: args[0].argv, exited: proc.exited });
+      return proc;
+    }) as typeof realSpawn;
+    const stream = bundleHandoff(
+      hung.a.children,
+      { path: hung.tree, head: hung.tip },
+      { workRoot: hung.a.work, deadlineMs: 60_000 },
+    );
+    const reader = stream.getReader();
+    const first = reader.read();
+    const bundling = () => spawned.find((s) => s.argv.includes("bundle"));
+    assert.ok(await eventually(() => bundling() !== undefined), "the step ran `git bundle create`");
+    // The wrapper's sleep is in the group: it is there before the cancel.
+    assert.ok(await eventually(async () => (await sh(hung.a, "pgrep -x sleep || true")) !== ""));
+    await reader.cancel();
+    const exit = await within(bundling()!.exited, 15_000, "the exit of the step's git");
+    assert.equal(exit.signal, "SIGKILL");
+    assert.ok(
+      await eventually(async () => (await sh(hung.a, "pgrep -x sleep || true")) === ""),
+      "the git's child ended with its group",
+    );
+    assert.deepEqual(await first, { done: true, value: undefined });
+
+    // The read: the reader cancels while the step reads a large object, paused behind it.
+    const sent: Record<string, unknown>[] = [];
+    const bigSpawner = big.a.children.spawner;
+    const realSend = bigSpawner.sendOn.bind(bigSpawner);
+    (bigSpawner as { sendOn: typeof realSend }).sendOn = (live, frame) => {
+      sent.push(frame);
+      return realSend(live, frame);
+    };
+    const reads: { path: string; body: { destroyed: boolean } }[] = [];
+    const realRead = bigSpawner.readStream.bind(bigSpawner);
+    (bigSpawner as { readStream: typeof realRead }).readStream = (root, path, opts) => {
+      const r = realRead(root, path, opts);
+      reads.push({ path: `${root}/${path}`, body: r.body });
+      return r;
+    };
+    const stream2 = bundleHandoff(
+      big.a.children,
+      { path: big.tree, head: big.tip },
+      { workRoot: big.a.work, highWaterMark: 64 << 10, deadlineMs: 60_000 },
+    );
+    const reader2 = stream2.getReader();
+    await reader2.read();
+    const object = () => reads.filter((r) => r.path.endsWith(big.oids[0]!)).at(-1);
+    const objectRead = () => sent.filter((f) => f.op === "stream-read" && String(f.path).endsWith(big.oids[0]!)).at(-1);
+    assert.ok(await eventually(() => object() !== undefined && !object()!.body.destroyed), "the object is read");
+    await reader2.cancel();
+    assert.ok(await eventually(() => object()!.body.destroyed), "the read's body is destroyed");
+    const id = objectRead()!.id;
+    assert.ok(
+      await eventually(() => sent.some((f) => f.op === "cancel" && f.id === id)),
+      "the guest agent was told to cancel the stream read",
+    );
+    // No credit goes after the cancel: the guest agent reads no more of the file.
+    const at = sent.findIndex((f) => f.op === "cancel" && f.id === id);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(sent.slice(at + 1).filter((f) => f.op === "credit" && f.id === id).length, 0);
+  } finally {
+    hung.a.close();
+    big.a.close();
+  }
+});
+
+test("the deadline's clock runs again when the reader catches up: a step that then waits is refused at the deadline, after each byte of the part before", async () => {
+  // Two objects: the reader holds the step paused in the first past the deadline; then the read of
+  // the second gives nothing, as a guest agent that does not send does.
+  const s = await sandboxWith([
+    { size: 4 << 20, byte: 7 },
+    { size: 4 << 20, byte: 9 },
+  ]);
+  try {
+    const [firstOid, stalledOid] = s.oids as [string, string];
+    const spawner = s.a.children.spawner;
+    const realRead = spawner.readStream.bind(spawner);
+    const stalled: Readable[] = [];
+    let opens = 0;
+    (spawner as { readStream: typeof realRead }).readStream = (root, path, opts) => {
+      if (!path.endsWith(stalledOid)) return realRead(root, path, opts);
+      // The first open is the check of its size; the second is the read that hangs.
+      if (++opens === 1) return realRead(root, path, opts);
+      const body = new Readable({ read() {} });
+      stalled.push(body);
+      return { opened: Promise.resolve({ size: 4 << 20, links: 1 }), body };
+    };
+    const stream = bundleHandoff(
+      s.a.children,
+      { path: s.tree, head: s.tip },
+      { workRoot: s.a.work, highWaterMark: 64 << 10, deadlineMs: 3_000 },
+    );
+    const reader = stream.getReader();
+    const first = await reader.read();
+    await new Promise((r) => setTimeout(r, 4_000));
+    const chunks: Buffer[] = first.done ? [] : [Buffer.from(first.value)];
+    const resumed = Date.now();
+    const all = (async () => {
+      for (;;) {
+        const n = await reader.read();
+        if (n.done) return Buffer.concat(chunks);
+        chunks.push(Buffer.from(n.value));
+      }
+    })();
+    const bytes = await within(all, 15_000, "the stream's end");
+    // The clock ran again at the resume: the refusal comes within the time that was left.
+    assert.ok(Date.now() - resumed < 10_000);
+    const frames = framesOf(bytes);
+    assert.deepEqual(frames.at(-1)!.frame, { refused: "the bundle step passed its deadline of 3 s" });
+    // The pause did not count: each byte of the first object came before the refusal.
+    let firstBytes = 0;
+    let at = 0;
+    for (const { frame, key } of frames) {
+      const nl = bytes.indexOf(0x0a, at);
+      at = nl + 1;
+      if ("data" in frame) {
+        if (key === firstOid) firstBytes += frame.data;
+        at += frame.data;
+      }
+    }
+    assert.equal(firstBytes, 4 << 20);
+    assert.ok(
+      frames.some(({ frame }) => "lfs" in frame && frame.lfs === stalledOid),
+      "the step went on to the second",
+    );
+    assert.equal(stalled.length, 1);
+    assert.ok(stalled[0]!.destroyed, "the read that waited is ended at the deadline");
+  } finally {
+    s.a.close();
+  }
+});
+
+test("a guest agent that sends a part a byte at a time gives few data frames, not one for each part", async () => {
+  // An Agent cannot choose the guest agent's parts, but the guest agent's word is the Sandbox's: each
+  // frame is work for the Orchestrator, so the step gathers the bytes.
+  const n = 3000;
+  const s = await sandboxWith([{ size: n, byte: 5 }]);
+  try {
+    const oid = s.oids[0]!;
+    const spawner = s.a.children.spawner;
+    const realRead = spawner.readStream.bind(spawner);
+    (spawner as { readStream: typeof realRead }).readStream = (root, path, opts) => {
+      const r = realRead(root, path, opts);
+      if (!path.endsWith(oid)) return r;
+      const body = Readable.from(
+        (async function* () {
+          for await (const part of r.body as AsyncIterable<Buffer>) {
+            for (const byte of part) {
+              await new Promise((done) => setImmediate(done));
+              yield Buffer.from([byte]);
+            }
+          }
+        })(),
+        { objectMode: false },
+      );
+      body.on("close", () => r.body.destroy());
+      return { opened: r.opened, body };
+    };
+    const got = await collect(
+      bundleHandoff(s.a.children, { path: s.tree, head: s.tip }, { workRoot: s.a.work, deadlineMs: 30_000 }),
+    );
+    assert.deepEqual(got.frames.at(-1), { end: true });
+    assert.deepEqual(got.parts.get(oid), Buffer.alloc(n, 5));
+    const data = framesOf(got.all).filter(({ frame, key }) => "data" in frame && key === oid).length;
+    assert.ok(data <= 2, `${data} data frames for ${n} bytes`);
+  } finally {
+    s.a.close();
   }
 });
