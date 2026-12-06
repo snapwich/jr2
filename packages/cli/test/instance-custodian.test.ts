@@ -73,6 +73,12 @@ test("the Instance Custodian: three containers, each with only its own mounts; e
   assert.equal(env(harness).JR2_HELD_SECRETS, "ANTHROPIC_API_KEY");
   assert.equal(env(harness).JR2_PROXY_LOOPBACK, "http://127.0.0.1:9080");
   assert.equal(env(effector).JR2_PLACEMENT, "instance");
+  // The Harness writes its conversations where JR2_CONVERSATIONS_DIR says (custodian-main.ts), and the root is
+  // read-only: the env names the folder of the volume that survives a restart (ADR-0031).
+  const conversations = harness.volumeMounts.find((m: any) => m.name === "conversations");
+  assert.ok(conversations, "the harness mounts the conversations volume");
+  assert.equal(env(harness).JR2_CONVERSATIONS_DIR, conversations.mountPath);
+  assert.equal(harness.securityContext.readOnlyRootFilesystem, true);
   // A Secret volume's file is a link, which the Harness opens with O_NOFOLLOW: the key is one file of a subPath.
   assert.deepEqual(
     harness.volumeMounts.find((m: any) => m.name === "harness-key"),

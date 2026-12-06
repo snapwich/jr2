@@ -150,6 +150,9 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       { name: "JR2_HELD_SECRETS", value: input.proxy.harnessHeld.join(",") },
       { name: "JR2_PROXY_LOOPBACK", value: `http://${PROXY_LOOPBACK}` },
       { name: "JR2_HARNESS_JSON", value: input.harnessJson },
+      // The Harness's default folder is under /run, which this container cannot write (readOnlyRootFilesystem):
+      // the conversations are on the pod's volume, so a restart keeps them (ADR-0031).
+      { name: "JR2_CONVERSATIONS_DIR", value: CONVERSATIONS_DIR },
     ],
     ports: [tcp("orch-harness", 8443), tcp("harness-keys", 8080)],
     volumeMounts: [
