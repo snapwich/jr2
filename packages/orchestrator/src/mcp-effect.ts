@@ -16,15 +16,8 @@
 
 import type { z } from "zod";
 import type { Duration, EffectLogic, McpOp, McpParts, OpenMcpParts } from "./effect.ts";
-import {
-  createEffectorClient,
-  MCP_SERVER,
-  nodeEffectorTransport,
-  type McpCallOutput,
-  type McpReadOutput,
-  type McpStartRequest,
-} from "./effector-wire.ts";
-import { instanceEffectLogic, type EffectorPortFactory } from "./http-effect.ts";
+import { MCP_SERVER, type McpCallOutput, type McpReadOutput, type McpStartRequest } from "./effector-wire.ts";
+import { effectorClientOf, instanceEffectLogic, type EffectorPortFactory } from "./http-effect.ts";
 import { open } from "./open.ts";
 import { effectBindingShape, openEffectLogic, openPartsOf, type OpenOf } from "./open-effect.ts";
 
@@ -224,8 +217,7 @@ export function mcpWith<O>(portFactory: EffectorPortFactory, def: McpDefinition)
 }
 
 /** The real port: the Instance Effector's headless Service, over its signed wire. */
-const instancePort: EffectorPortFactory = (target) =>
-  createEffectorClient({ key: target.key, transport: nodeEffectorTransport(target.service) });
+const instancePort: EffectorPortFactory = effectorClientOf;
 
 /** A duration as milliseconds, a whole number of 1 or more. */
 function parseDuration(d: Duration): number {

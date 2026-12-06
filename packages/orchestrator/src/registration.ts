@@ -33,6 +33,7 @@ import type { CallerRecord } from "./callers.ts";
 import type { AnyHandler, GateSlotParts } from "./gate.ts";
 import type { EffectMarker, EffectRow } from "./effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
+import type { CommandPods } from "./command-kube.ts";
 import type { LedgerBody, NoticeScope, RaiseOptions, TakenNotices } from "./notices.ts";
 import type { AnswerSeat } from "./pick.ts";
 import type { Notice, PickAnswer } from "./wire.ts";
@@ -649,6 +650,9 @@ export type RunBinding = {
    * Effect asks it; absent (bare unit-test bindings, an instance with no Effector), it faults.
    */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  /** The Command pods (ADR-0068): a credentialed command writes a Command object for each start,
+   * and deletes it when it has read the outcome. Absent, a credentialed command faults. */
+  commandPods?: CommandPods;
   /**
    * Record an Agent invocation's durable admission in the host ledger (ADR-0016): persisted
    * beside the snapshot in the same RunBlob save, keyed by iid (globally unique, so the map is

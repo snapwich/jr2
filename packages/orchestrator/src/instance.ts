@@ -89,10 +89,13 @@ import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
 import {
   WORKFLOW_NAME,
   createMacClient,
+  EFFECTOR_TLS_PORT,
   nodeEffectorTransport,
-  type EffectorService,
+  pinnedEffectorTransport,
   type HookMac,
 } from "./effector-wire.ts";
+import type { CommandPods } from "./command-kube.ts";
+import type { Duplex } from "node:stream";
 import { createHookPost, hookDoor, type HookPost } from "./hooks.ts";
 
 export type InstanceOptions = {
@@ -185,10 +188,17 @@ export type InstanceOptions = {
   /** The port of the listener for Harnesses (ADR-0058): `HARNESS_LISTENER_PORT`, 9443, in a pod.
    * Only with `harnessKeys`. Default 0, a port the kernel gives. */
   harnessListenerPort?: number;
-  /** A Sandbox Effector's address, `host:port`, by its Sandbox's name (ADR-0068) — where a push, an
-   * file-body http or a credentialed command is sent. On the Fence it is the Sandbox's slot address, port 8082,
-   * reached through the Custodian pod on its node (ADR-0084); absent, those Effects fault pointedly. */
-  sandboxEffector?: (sandbox: string) => EffectorService;
+  /** Where the Effector of a Sandbox's Custodian is (ADR-0068): the Custodian's address and the
+   * Effector's public key, from the status of the Workspace object, read for each request. A push,
+   * a file-body http and a credentialed command go there on the mutual TLS of the placement
+   * (ADR-0058), port 8444. Absent, those Effects fault pointedly. */
+  sandboxCustodians?: SandboxCustodians;
+  /** Makes each TCP connection of the mutual TLS to an Effector. Injectable for socket-free tests. */
+  effectorConnect?: (host: string, port: number) => Duplex;
+  /** The Command pods (ADR-0068): a credentialed command writes a Command object, and the
+   * Orchestrator deletes it when it has read the outcome. The sweep deletes each one whose run is
+   * not live. Absent, a credentialed command faults pointedly. */
+  commandPods?: CommandPods;
   /** The key Sandbox tokens are signed with (ADR-0013). Default: `<dir>/.jr2/secret`, minted on
    * first boot. Supply it when the instance folder must stay untouched (tests), or when the same
    * key must reach a `kubeSandbox` built before this call (it mints the tokens). */
@@ -394,13 +404,14 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
           },
         }
       : {}),
-    // The Effectors (ADR-0068): each placement's Service, and the key its wire is signed with —
-    // derived from the signing key as the Harness bearer is, so nothing is stored. The Instance
-    // Effector's key is `effectorKey(signingKey, "instance")`; a Sandbox Effector's is its Sandbox's
-    // name's, as the provision wrote it, and its Service is the one the provision wrote beside it.
-    ...(opts.instanceEffector || opts.sandboxEffector
+    // The Effectors (ADR-0068): the Instance Effector's Service and the key its wire is signed with,
+    // `effectorKey(signingKey, "instance")`, derived so that nothing is stored; the Effector of a
+    // Sandbox's Custodian at the address and with the key that the status of its Workspace object
+    // gives, on the mutual TLS with the placement's derived key (ADR-0058).
+    ...(opts.instanceEffector || opts.sandboxCustodians
       ? { effector: (placement: EffectorPlacement) => effectorTarget(placement, opts, signingKey) }
       : {}),
+    ...(opts.commandPods ? { commandPods: opts.commandPods } : {}),
     // The run-narrative echo (ADR-0023): tee a run's feed to its enclosing Workspace's Harness,
     // bearing that Workspace's Harness bearer (ADR-0058) — never the Instance token, which would
     // otherwise pass through a process the Agent executes code beside. The wire push is here and
@@ -650,6 +661,24 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
         .then(() => deleteOrphanConversations(conversations, store))
         .catch((err) => console.error(`sweep failed: ${err instanceof Error ? err.message : err}`));
     }
+    // A Command object whose run is not live: its delete was lost to a crash (ADR-0068). The row is
+    // the hold, as for an Assembly: a run that this boot did not restore is still live here.
+    if (opts.commandPods) {
+      await store
+        .live()
+        .then((rows) =>
+          opts.commandPods!.sweep(
+            (
+              (live) => (run: string) =>
+                live.has(run)
+            )(new Set(rows.map((r) => r.runId))),
+          ),
+        )
+        .then((swept) => {
+          if (swept.length) console.log(`deleted Command objects whose run is not live: ${swept.join(", ")}`);
+        })
+        .catch((err) => console.error(`Command sweep failed: ${err instanceof Error ? err.message : err}`));
+    }
     const collected = await door.collect();
     if (onVolume) {
       measureOthers();
@@ -812,15 +841,25 @@ async function importMachine(name: string, file: string): Promise<AnyStateMachin
   return machine;
 }
 
+/** What the host reads of a Sandbox's Custodian for its Effector (ADR-0068): the address and the
+ * Effector's key that the status of its Workspace object gives, once the pair was Ready and while
+ * its identity holds (`workspace-kube.ts`). */
+export type SandboxCustodians = {
+  custodianAddress(name: string): string | undefined;
+  effectorKey(name: string): string | undefined;
+};
+
 /**
- * Where an Effector placement is, and its key (ADR-0068): the Instance Effector's Service and
- * `effectorKey(signingKey, "instance")`; a Sandbox Effector's Service by its Sandbox's name and
- * `effectorKey(signingKey, <name>)`, the key the provision wrote into its pod. Undefined where the
- * entrypoint named no address for that placement.
+ * Where an Effector placement is, and how it is reached (ADR-0068): the Instance Effector's Service
+ * and `effectorKey(signingKey, "instance")`, its signed wire; the Effector of a Sandbox's Custodian
+ * at the Custodian's address, port 8444, on the mutual TLS with the placement's key
+ * (`placementKey(signingKey, <Workspace object>)`) and the Effector's key of the status (ADR-0058).
+ * A Sandbox placement whose status gives no address or no Effector key now is `missing`: nothing
+ * can be sent. Undefined where the entrypoint named no such placement.
  */
 export function effectorTarget(
   placement: EffectorPlacement,
-  opts: Pick<InstanceOptions, "instanceEffector" | "sandboxEffector">,
+  opts: Pick<InstanceOptions, "instanceEffector" | "sandboxCustodians" | "effectorConnect">,
   signingKey: Buffer,
 ): EffectorTarget | undefined {
   if (placement === "instance") {
@@ -828,13 +867,37 @@ export function effectorTarget(
       ? { placement, service: opts.instanceEffector, key: effectorKey(signingKey, placement) }
       : undefined;
   }
-  return opts.sandboxEffector
-    ? {
-        placement: "sandbox",
-        service: opts.sandboxEffector(placement.sandbox),
-        key: effectorKey(signingKey, placement.sandbox),
-      }
-    : undefined;
+  const custodians = opts.sandboxCustodians;
+  if (custodians === undefined) return undefined;
+  const name = placement.sandbox;
+  const service = `${name}:${EFFECTOR_TLS_PORT}`;
+  if (!isPlacement(name) || name === INSTANCE_PLACEMENT) {
+    return { placement: "sandbox", service, missing: `${JSON.stringify(name)} is not a Workspace object's name` };
+  }
+  if (custodians.custodianAddress(name) === undefined) {
+    return {
+      placement: "sandbox",
+      service,
+      missing: `the status of the Workspace object "${name}" gives no Custodian address that the Orchestrator trusts`,
+    };
+  }
+  if (custodians.effectorKey(name) === undefined) {
+    return {
+      placement: "sandbox",
+      service,
+      missing: `the status of the Workspace object "${name}" gives no Effector key (ADR-0058)`,
+    };
+  }
+  return {
+    placement: "sandbox",
+    service,
+    transport: pinnedEffectorTransport({
+      own: placementKey(signingKey, name),
+      address: () => custodians.custodianAddress(name),
+      effectorKey: () => custodians.effectorKey(name),
+      ...(opts.effectorConnect ? { connect: opts.effectorConnect } : {}),
+    }),
+  };
 }
 
 /**

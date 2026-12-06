@@ -86,6 +86,7 @@ import { kubeClient, type KubeClient } from "./kube-client.ts";
 import { kubeRepoFetches, type LfsAsk, type RepoFetches } from "./repo-fetch.ts";
 import { kubeRepos, type RepoResources } from "./repos.ts";
 import { kubeWorkspaces, type KubeWorkspacesPort } from "./workspace-kube.ts";
+import { kubeCommands, type CommandPods } from "./command-kube.ts";
 import {
   custodianClient,
   type CustodianClient,
@@ -180,6 +181,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   // (sandbox-kube.ts). A host-booted process has no cluster: its `workspace()` runs fault pointedly.
   const dataPlane = namespace !== undefined;
   let sandbox: KubeWorkspacesPort | undefined;
+  let commandPods: CommandPods | undefined;
   let fence: FenceWiring | undefined;
   // The Instance Harness's public key (ADR-0058), when `jr2 up` runs it in an Instance Custodian:
   // then its wire is the mutual TLS too. Absent: the old path, the bearer.
@@ -237,6 +239,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       ...(instanceHarnessKey !== undefined ? { instanceHarnessKey } : {}),
     });
     if (carried.composesSandbox) sandbox.start();
+    // The Command pods (ADR-0068): one Command object for each start of a credentialed command,
+    // deleted when its outcome is read; the operator makes and deletes the pod.
+    commandPods = kubeCommands({ namespace, client });
     // The process's route to the Instance Harness behind the old Fence (ADR-0084): through the
     // Custodian pod on its node. A Sandbox's Harness is in its own Custodian, at the address that
     // the status of its Workspace object gives, and needs no route.
@@ -350,9 +355,11 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // Where an http Effect runs (ADR-0068): the Instance Effector's headless Service. `jr2 up`
     // converges it whenever a registered Machine carries an http Effect.
     ...(instanceEffector !== undefined ? { instanceEffector } : {}),
-    // A Sandbox's Effector is in its Custodian (ADR-0068): its wire there is not built yet, so no
-    // Sandbox Effector is wired, and a push, a file-body http or a credentialed command faults by
-    // name. The status of the Workspace object holds its key (`sandbox.effectorKey`).
+    // The Effector of a Sandbox's Custodian (ADR-0068): at the Custodian's address, port 8444, on
+    // the mutual TLS with the Effector's key, both from the status of the Workspace object. A
+    // credentialed command writes a Command object.
+    ...(sandbox ? { sandboxCustodians: sandbox } : {}),
+    ...(commandPods ? { commandPods } : {}),
     // The public key of each placement's Harness (ADR-0058): from the status of its Workspace object,
     // and for `instance` from `JR2_INSTANCE_HARNESS_KEY`. Every call of the Harness's wire to a
     // Sandbox goes on the mutual TLS with it, and the listener for Harnesses serves.
@@ -386,6 +393,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     inst.close = async () => {
       watch?.stop();
       sandbox?.stop();
+      commandPods?.stop();
       await close();
     };
   }

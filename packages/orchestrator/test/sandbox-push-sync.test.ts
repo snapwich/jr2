@@ -525,7 +525,7 @@ test("D1 for the Sandbox kinds: its state exits while it runs — polling stops,
   );
   await waitFor(() => feed.some((e) => e.kind === "effect" && e.stage === "aborted"));
   const aborted = feed.find((e) => e.kind === "effect" && e.stage === "aborted") as { text: string } | undefined;
-  assert.match(aborted?.text ?? "", /the Sandbox Effector may still run it; outcome unknown/);
+  assert.match(aborted?.text ?? "", /its Effector may still run it; outcome unknown/);
   const calls = fake.calls.length;
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(fake.calls.length, calls, "nobody polls it any more");

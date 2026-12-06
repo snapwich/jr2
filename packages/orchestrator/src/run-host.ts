@@ -115,6 +115,7 @@ import type { AgentAdmission } from "./actor.ts";
 import type { AnyHandler } from "./gate.ts";
 import { dropSavedTails, type EffectRow } from "./effect.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
+import type { CommandPods } from "./command-kube.ts";
 import { reattachAgentRuns, serializeSnapshot } from "./durability.ts";
 import { admitChart, chartBriefingOf, chartHash, ChartRefusal, isChartSchema, type ChartText } from "./chart.ts";
 import type { ChartOrigin, NamedChart } from "./charts.ts";
@@ -1131,6 +1132,9 @@ export type RunHostOptions = {
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  /** The Command pods (ADR-0068), handed to every run's binding: a credentialed command writes a
+   * Command object, and deletes it when it has read the outcome. Absent, such a command faults. */
+  commandPods?: CommandPods;
   /**
    * Why a listed named Chart cannot run now, or undefined (ADR-0070): the registry of named Charts
    * keeps the unrunnable ones, never the host. An in-process `dispatch` of one is refused 409 with
@@ -1406,6 +1410,7 @@ export class RunHost {
   private readonly harnessBearer?: (placement: string) => string;
   private readonly harnessPinned?: (placement: string) => HarnessPinned | undefined;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
+  private readonly commandPods?: CommandPods;
   private readonly unrunnableChart?: (name: string) => string | undefined;
   /**
    * Run id → what waits for that run to settle (ADR-0071): a `dispatch` with `wait`. Keyed by the
@@ -1498,6 +1503,7 @@ export class RunHost {
     this.harnessBearer = opts.harnessBearer;
     this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
+    this.commandPods = opts.commandPods;
     this.unrunnableChart = opts.unrunnableChart;
     this.echoFactory = opts.echo;
     this.liveSetPush =
@@ -4224,6 +4230,7 @@ export class RunHost {
       ...(this.harnessBearer ? { harnessBearer: this.harnessBearer } : {}),
       ...(this.harnessPinned ? { harnessPinned: this.harnessPinned } : {}),
       ...(this.effector ? { effector: this.effector } : {}),
+      ...(this.commandPods ? { commandPods: this.commandPods } : {}),
       // The admission ledger's write half (ADR-0016): the Agent's Actor reports the durable handle the
       // moment the Harness admits it, and the ledger hits the store in the same RunBlob save. An
       // admission arriving around stop/untrack still lands in `agents` but skips the save,

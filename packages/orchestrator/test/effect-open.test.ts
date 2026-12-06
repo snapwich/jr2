@@ -39,7 +39,7 @@ import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.t
 import { agentActorWith } from "../src/actor.ts";
 
 const fake = new FakeEffector();
-const ports = (target: { key: string | Buffer }) =>
+const ports = (target: { key?: string | Buffer }) =>
   createEffectorClient({ key: target.key, transport: fake.transport });
 const execs = new FakeHarnessExec();
 
