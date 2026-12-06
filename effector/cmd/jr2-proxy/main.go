@@ -3,7 +3,8 @@
 // Harness's listener on loopback, `GET /keys` and `/healthz`. See package proxy for the config.
 //
 // Config is by env: JR2_PROXY_CONFIG names the config file, and JR2_KEY_DIR names the folder of
-// this container alone where `proxy` keeps the Sandbox's CA and its leaves. A config that is
+// this container alone where `proxy` keeps the Sandbox's CA and its leaves. The per-run Repos are
+// the file repos.json beside the config file, which the operator writes (ADR-0053). A config that is
 // missing or wrong ends it at once with exit 2 and one line on stderr; a listener that cannot bind
 // ends it with exit 1. Else it runs until a signal ends it.
 //

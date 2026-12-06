@@ -47,6 +47,15 @@ type Rules struct {
 	interceptN map[string]bool        // their names, any port
 	open       map[hostPort]bool      // an Intercepted host that carries a request with no swap
 	targets    map[string]*target
+	repos      map[hostPort][]*repo // the Repos of the Workspace, by the Intercepted host of each
+	repoList   []*repo              // the same, in the order of the config, then of repos.json
+	cache      hostPort             // the Instance's cache; no host: none
+	skippedN   [][]string           // the log lines of the per-run Repos that Load skipped
+}
+
+// skipped keeps a log line of AddRunRepos, which Start writes.
+func (r *Rules) skipped(kv ...string) {
+	r.skippedN = append(r.skippedN, append([]string(nil), kv...))
 }
 
 // Ports are the ports of the Sandbox, 80 and 443 included.

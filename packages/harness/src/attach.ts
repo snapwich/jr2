@@ -26,6 +26,17 @@
 
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import { describeMissing, largeFilesMissing } from "./cut.ts";
+import {
+  askLfs,
+  CLONE_FILTER,
+  hasGitLfs,
+  httpsUrlOf,
+  LFS_HOOKS as STOCK_LFS_HOOKS,
+  lfsHookText,
+  lfsUrlOf,
+  STOCK_LFS_FILTER,
+  type NetGit,
+} from "./repo-network.ts";
 import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
 
 /** Where the attach reads and writes, as the Orchestrator composes the pod (ADR-0004, ADR-0037,
@@ -35,6 +46,22 @@ export type AttachPaths = { workRoot: string; reposMount: string; runtime: strin
 
 /** The pod's paths. Seams for the tests only; the Orchestrator's pod template mounts exactly these. */
 export const POD_PATHS: AttachPaths = { workRoot: "/work", reposMount: "/repos", runtime: "/opt/jr2" };
+
+/**
+ * The attach of a Harness in a Custodian (ADR-0051, ADR-0053): each Repo is cloned over the
+ * Sandbox's network, from its own https url, which `proxy` sends to the Instance's cache. No cache
+ * is mounted, and no program of jr2's but the guest agent is in the Sandbox: the attach runs the
+ * image's git, and git-lfs when the image has it. `cloneUrl` is a seam of the tests (a url that
+ * needs no `proxy`); the default is the Repo's own https url (`httpsUrlOf`).
+ */
+export type NetworkAttachPaths = { workRoot: string; network: true; cloneUrl?: (s: AttachSlot) => string };
+
+/** The Custodian's paths: the Sandbox's `/work`, over the network. */
+export const CUSTODIAN_ATTACH_PATHS: NetworkAttachPaths = { workRoot: "/work", network: true };
+
+/** The copy of the trust bundle in `/work`, which each clone's config names (ADR-0005, ADR-0059):
+ * so each seat's git trusts the Sandbox's CA for `origin`, with no env of jr2's. */
+export const WORK_BUNDLE = ".jr2/bundle.crt";
 
 /** A step of the attach failed. `slot` names the Repo Slot it failed for, when it was one. */
 export class AttachFault extends Error {
@@ -52,12 +79,18 @@ export class AttachFault extends Error {
  * how each step starts (ADR-0076); `env` is a seam for the tests (a sealed git config) over the
  * domain's env.
  */
-export function attacher(opts: { children: ChildPolicy; paths?: AttachPaths; env?: NodeJS.ProcessEnv }) {
+export function attacher(opts: {
+  children: ChildPolicy;
+  paths?: AttachPaths | NetworkAttachPaths;
+  env?: NodeJS.ProcessEnv;
+  log?: (line: string) => void;
+}) {
   const paths = opts.paths ?? POD_PATHS;
   const env: Env = { children: opts.children, env: { ...opts.children.env, ...opts.env } };
+  const log = opts.log ?? ((line: string) => console.error(line));
   let queue: Promise<unknown> = Promise.resolve();
   return (req: AttachRequest): Promise<AttachResponse> => {
-    const run = queue.then(() => attach(req, paths, env));
+    const run = queue.then(() => ("network" in paths ? attachNetwork(req, paths, env, log) : attach(req, paths, env)));
     queue = run.catch(() => {});
     return run;
   };
@@ -132,9 +165,219 @@ async function attach(req: AttachRequest, paths: AttachPaths, env: Env): Promise
     await writeHooks(dflt, s.slot, paths, env);
     // A guard, so that a second attach changes nothing: an Agent's edit in `default/`, or a fetch that
     // moved the remote-tracking refs, is no reason for a checkout here (SandboxPort: idempotent).
-    bases[s.slot] = await placeDefault(dflt, s, paths, env);
+    bases[s.slot] = await placeDefault(
+      dflt,
+      s,
+      (base, commit) => askLargeFiles(dflt, s, base, commit, paths, env),
+      env,
+    );
   }
   return { repos, bases };
+}
+
+/**
+ * The attach over the network (ADR-0051, ADR-0053), per Repo Slot in declaration order:
+ *
+ *   1. `mkdir <work>/<slot>`, and the default ACL of ADR-0005 on it before the clone fills it, by the
+ *      image's `setfacl` when it has one (`stampAcl`).
+ *   2. `git clone --no-checkout --filter=blob:limit=1m -- <the Repo's https url> <slot>/default`:
+ *      the request goes through the Sandbox's resolver and the Fence to `proxy`, which sends it to
+ *      the Instance's cache. The url is the Repo's own, so `git remote -v` shows it, and a push
+ *      from a seat gets `proxy`'s 403 with the reason (ADR-0005).
+ *   3. The clone's config: the copy of the trust bundle in `/work` (`http.sslCAInfo`), `gc.auto=0`
+ *      and `maintenance.auto=false` (ADR-0004), and, when the image has git-lfs, git-lfs's filter by
+ *      name and `lfs.url` at `origin`'s own LFS endpoint, and git-lfs's four hooks where the clone
+ *      has none.
+ *   4. The base's large files by `git lfs fetch origin <commit>` (`askLfs`), then `default/` on the
+ *      base, one time, as the attach off a cache does (`placeDefault`).
+ *
+ * A clone that a kill left before `default/` was placed or checked out holds no work, so it goes,
+ * and the attach clones again. Each step runs in the Sandbox, through the guest agent.
+ */
+async function attachNetwork(
+  req: AttachRequest,
+  paths: NetworkAttachPaths,
+  env: Env,
+  log: (line: string) => void,
+): Promise<AttachResponse> {
+  if (req.slots.length === 0) {
+    throw new AttachFault(
+      "the attach names no Repo Slot — nothing to attach (a Workspace with no Repo Slot skips the attach, ADR-0051)",
+    );
+  }
+  const net: Env = { children: env.children, env: { ...env.env, GIT_TERMINAL_PROMPT: "0" } };
+  const bundle = await workBundle(paths.workRoot, net, log);
+  const lfs = await hasGitLfs(netGit(net, "/"));
+  if (!lfs) {
+    log(
+      "jr2 attach: the Sandbox Image has no git-lfs on its PATH: a clone gets no LFS filter, and a base or a cut " +
+        "with a Git LFS file is refused, with the files named (ADR-0053)",
+    );
+  }
+  const repos: Record<string, string> = {};
+  const bases: Record<string, string> = {};
+  let acl = true;
+  for (const s of req.slots) {
+    let url: string;
+    try {
+      url = paths.cloneUrl ? paths.cloneUrl(s) : httpsUrlOf(s.url);
+    } catch (err) {
+      throw new AttachFault(
+        `the attach of slot "${s.slot}" failed: the Repo's url ${JSON.stringify(s.url.slice(0, 200))} has no https form that the cache takes: ${(err as Error).message}`,
+        s.slot,
+      );
+    }
+    const slotDir = `${paths.workRoot}/${s.slot}`;
+    const dflt = `${slotDir}/default`;
+    repos[s.slot] = slotDir;
+    await run("make the slot's folder", s.slot, "mkdir", ["-p", "--", slotDir], net);
+    if (acl) acl = await stampAcl(slotDir, net, log);
+    if ((await exists(net, `${dflt}/.git`)) && !(await placedOrCheckedOut(dflt, net))) {
+      // No checkout yet, so no person or Agent worked here: a kill cut the first attach short.
+      await run("remove a clone that a kill cut short", s.slot, "rm", ["-rf", "--", dflt], net);
+    }
+    if (!(await exists(net, `${dflt}/.git`))) {
+      await runGit(
+        "git clone",
+        s.slot,
+        [
+          "clone",
+          "--no-checkout",
+          ...(s.clone === "full" ? [] : [CLONE_FILTER]),
+          ...(bundle !== undefined ? ["--config", `http.sslCAInfo=${bundle}`] : []),
+          "--",
+          url,
+          dflt,
+        ],
+        net,
+      );
+    }
+    await removeStaleConfigLock(dflt, s.slot, net);
+    if (!(await holds(dflt, "remote.origin.url", url, net))) {
+      await runGit("set origin's url", s.slot, ["-C", dflt, "remote", "set-url", "origin", "--", url], net);
+    }
+    if (bundle !== undefined) await setKey(dflt, s.slot, "trust the Sandbox's CA", "http.sslCAInfo", bundle, net);
+    await setKey(dflt, s.slot, "turn off gc", "gc.auto", "0", net);
+    await setKey(dflt, s.slot, "turn off maintenance", "maintenance.auto", "false", net);
+    if (lfs) {
+      for (const [key, value] of [...STOCK_LFS_FILTER, ["lfs.url", lfsUrlOf(url)] as const]) {
+        await setKey(dflt, s.slot, `set ${key}`, key, value, net);
+      }
+      await writeStockHooks(dflt, s.slot, net);
+    }
+    bases[s.slot] = await placeDefault(dflt, s, (base, commit) => askNetworkLfs(dflt, s, base, commit, lfs, net), net);
+  }
+  return { repos, bases };
+}
+
+/** git in `cwd`, in the domain, as a {@link NetGit}. A run that its time bound ends says so. */
+function netGit(env: Env, cwd: string): NetGit {
+  return async (args, opts = {}) => {
+    const started = Date.now();
+    const r = await runIn(env.children, ["git", ...(cwd === "/" ? [] : ["-C", cwd]), ...args], {
+      cwd: "/",
+      env: env.env,
+      // latin1 keeps each byte: `cat-file --batch` is read by its byte counts.
+      encoding: "latin1",
+      maxBuffer: 64 * 1024 * 1024,
+      ...(opts.stdin !== undefined ? { input: opts.stdin } : {}),
+      ...(opts.timeoutMs !== undefined ? { timeoutMs: Math.max(1, opts.timeoutMs) } : {}),
+    });
+    const late = opts.timeoutMs !== undefined && r.code === null && Date.now() - started >= opts.timeoutMs;
+    const said = Buffer.from(r.stderr, "latin1").toString("utf8").trim();
+    const err = late ? `${said}\n${args.slice(0, 2).join(" ")} did not end in time`.trim() : said;
+    return { code: r.code ?? 1, out: Buffer.from(r.stdout, "latin1"), err };
+  };
+}
+
+/** Ask for the large files of the base's commit before the checkout (ADR-0053). */
+async function askNetworkLfs(
+  dflt: string,
+  s: AttachSlot,
+  base: string,
+  commit: string,
+  lfs: boolean,
+  env: Env,
+): Promise<void> {
+  const git = netGit(env, dflt);
+  const sha = await git(["rev-parse", "--verify", "-q", `${commit}^{commit}`]);
+  if (sha.code !== 0) return;
+  const step = "get the base's large files";
+  let refusal: string | undefined;
+  try {
+    refusal = await askLfs({
+      git,
+      lfs,
+      commit: sha.out.toString("utf8").trim(),
+      store: `${dflt}/.git/lfs`,
+      size: async (path) => {
+        const st = await env.children.spawner.stat(path).catch(() => undefined);
+        return st?.kind === "file" ? st.size : undefined;
+      },
+    });
+  } catch (err) {
+    refusal = (err as Error).message;
+  }
+  if (refusal !== undefined) {
+    throw new AttachFault(`the attach of slot "${s.slot}" failed at ${step} of ${base}: ${refusal}`, s.slot);
+  }
+}
+
+/**
+ * Copy the Sandbox's trust bundle (the file that its `GIT_SSL_CAINFO`, else its `SSL_CERT_FILE`,
+ * names) into `/work`, and give the path that a clone's config names; undefined when the Sandbox's
+ * env names no bundle (ADR-0005, ADR-0059). The copy is a file of `/work`, so each seat reads it.
+ * Workspace code can change it, and then breaks only its own trust.
+ */
+async function workBundle(workRoot: string, env: Env, log: (line: string) => void): Promise<string | undefined> {
+  const from = env.env.GIT_SSL_CAINFO || env.env.SSL_CERT_FILE;
+  if (from === undefined || !from.startsWith("/")) return undefined;
+  const spawner = env.children.spawner;
+  let pem: Buffer;
+  try {
+    pem = await spawner.read(from, { max: 8 << 20 });
+  } catch (err) {
+    log(`jr2 attach: the Sandbox's trust bundle ${from} cannot be read (${(err as Error).message}): no copy in /work`);
+    return undefined;
+  }
+  const [dir, name] = WORK_BUNDLE.split("/") as [string, string];
+  await spawner.mkdir(workRoot, dir);
+  await spawner.remove(workRoot, `${WORK_BUNDLE}.tmp`).catch(() => {});
+  await spawner.writeFile(workRoot, `${WORK_BUNDLE}.tmp`, pem, { mode: 0o644 });
+  await spawner.rename(workRoot, `${WORK_BUNDLE}.tmp`, WORK_BUNDLE);
+  return `${workRoot}/${dir}/${name}`;
+}
+
+/**
+ * The default ACL of ADR-0005 on a slot's folder, before the clone fills it, by the image's
+ * `setfacl`. An image with no `setfacl`, or a filesystem with no POSIX ACL, gets a warning, and
+ * sharing falls back to the umask (ADR-0005). False when no later slot needs a try.
+ */
+async function stampAcl(dir: string, env: Env, log: (line: string) => void): Promise<boolean> {
+  const r = await exec("setfacl", ["-d", "-m", "u::rwx,g::rwx,o::r-x", "--", dir], env);
+  if (r.code === 0) return true;
+  const missing = r.code === 127 || r.code === null || /ENOENT|not found/i.test(r.error?.message ?? "");
+  log(
+    missing
+      ? "jr2 attach: the Sandbox Image has no setfacl: no default ACL on the Repo Slots' folders; sharing falls back to the umask (ADR-0005)"
+      : `jr2 attach: no default ACL on ${dir} (${(r.stderr.trim() || `exit ${r.code}`).slice(0, 200)}); sharing falls back to the umask (ADR-0005)`,
+  );
+  return !missing;
+}
+
+/** git-lfs's four hooks, as git-lfs writes them, only where the clone has no such hook. */
+async function writeStockHooks(dflt: string, slot: string, env: Env): Promise<void> {
+  const hooks = `${dflt}/.git/hooks`;
+  await run("make the hooks folder", slot, "mkdir", ["-p", "--", hooks], env);
+  for (const hook of STOCK_LFS_HOOKS) {
+    await run(
+      `write the ${hook} hook`,
+      slot,
+      "sh",
+      ["-c", WRITE_IF_ABSENT, "sh", `${hooks}/${hook}`, lfsHookText(hook)],
+      env,
+    );
+  }
 }
 
 /** The clone's config holds `value` as the one value of `key`. */
@@ -238,7 +481,12 @@ function shellQuote(s: string): string {
  * again. A kill after the checkout leaves an index, and the next attach only records the base. No
  * hook runs in this checkout: git-lfs's hooks are for the people and Agents that work in the clone.
  */
-async function placeDefault(dflt: string, s: AttachSlot, paths: AttachPaths, env: Env): Promise<string> {
+async function placeDefault(
+  dflt: string,
+  s: AttachSlot,
+  ask: (base: string, commit: string) => Promise<void>,
+  env: Env,
+): Promise<string> {
   const placed = await placedBase(dflt, env);
   if (placed !== undefined) return placed;
   const git = (step: string, args: string[]) => runGit(step, s.slot, ["-C", dflt, ...args], env);
@@ -269,7 +517,7 @@ async function placeDefault(dflt: string, s: AttachSlot, paths: AttachPaths, env
     await git("record the base", ["config", "--local", "jr2.base", base]);
     return base;
   }
-  await askLargeFiles(dflt, s, base, commit, paths, env);
+  await ask(base, commit);
   if (base === dfltBranch) await checkout(["-f"]);
   else if (tracked) await checkout(["-f", "-B", base, "--track", `origin/${base}`]);
   else await checkout(["-f", "--detach", commit]);
@@ -404,6 +652,7 @@ export function attachFault(body: unknown): string | undefined {
     if (s.ref !== undefined && (typeof s.ref !== "string" || s.ref === "")) {
       return `attach slot "${s.slot}": ref must be a non-empty string`;
     }
+    if (s.clone !== undefined && s.clone !== "full") return `attach slot "${s.slot}": clone is "full" or absent`;
   }
   return undefined;
 }

@@ -45,8 +45,13 @@ type Options struct {
 	// GuardExempt are addresses that the dial guard passes (a test seam: its upstreams are on
 	// loopback).
 	GuardExempt []netip.Prefix
-	// UpstreamPort gives the port where an upstream of host:port listens (a test seam).
+	// UpstreamPort gives the port where an upstream of host:port listens (a test seam). It does
+	// not apply to the cache, whose config states its port.
 	UpstreamPort func(host string, port int) int
+
+	// TurnWait is the longest wait of a fetch for its Repo's turn (ADR-0075: 30 s). TurnIdle is
+	// how long a connection keeps a turn with no answer open. Defaults 30 s and 2 s.
+	TurnWait, TurnIdle time.Duration
 }
 
 type infoKey struct{}
@@ -75,6 +80,9 @@ type Server struct {
 
 	interceptL *chanListener
 	httpL      *chanListener
+
+	turns     turns
+	connTurns connTurns
 }
 
 // New checks what a Server needs: the roots and the bundle, and the Sandbox's CA.
@@ -96,6 +104,12 @@ func New(r *Rules, o Options) (*Server, error) {
 	}
 	if o.DNSRate == 0 {
 		o.DNSRate, o.DNSBurst = 500, 1000
+	}
+	if o.TurnWait == 0 {
+		o.TurnWait = 30 * time.Second
+	}
+	if o.TurnIdle == 0 {
+		o.TurnIdle = 2 * time.Second
 	}
 	s := &Server{
 		rules:   r,
@@ -171,7 +185,8 @@ func (s *Server) listenTCP(name, addr string) (net.Listener, error) {
 	return l, nil
 }
 
-func (s *Server) serveHTTP(l net.Listener, h http.Handler, connCtx func(context.Context, net.Conn) context.Context) {
+func (s *Server) serveHTTP(l net.Listener, h http.Handler, connCtx func(context.Context, net.Conn) context.Context,
+	connState func(net.Conn, http.ConnState)) {
 	srv := &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 30 * time.Second,
@@ -182,6 +197,7 @@ func (s *Server) serveHTTP(l net.Listener, h http.Handler, connCtx func(context.
 		HTTP2:       &http.HTTP2Config{MaxConcurrentStreams: 100},
 		ErrorLog:    log.New(io.Discard, "", 0),
 		ConnContext: connCtx,
+		ConnState:   connState,
 	}
 	s.mu.Lock()
 	s.servers = append(s.servers, srv)
@@ -204,7 +220,7 @@ func (s *Server) Start() error {
 		s.Close()
 		return err
 	}
-	s.serveHTTP(hl, http.HandlerFunc(s.serveHarness), nil)
+	s.serveHTTP(hl, http.HandlerFunc(s.serveHarness), nil, nil)
 	health, err := s.listenTCP("health", cfg.Health)
 	if err != nil {
 		s.Close()
@@ -216,7 +232,7 @@ func (s *Server) Start() error {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}), nil)
+	}), nil, nil)
 	s.wg.Go(func() {
 		t := time.NewTicker(time.Second)
 		defer t.Stop()
@@ -239,7 +255,11 @@ func (s *Server) Start() error {
 			s.log.Line("action", "refuse", "secret", n, "reason", "value", "detail", err.Error())
 		}
 	}
-	s.log.Line("ready", Bare, "secrets", joinSorted(held), "hosts", strconv.Itoa(len(s.rules.intercept)))
+	for _, kv := range s.rules.skippedN {
+		s.log.Line(kv...)
+	}
+	s.log.Line("ready", Bare, "secrets", joinSorted(held), "hosts", strconv.Itoa(len(s.rules.intercept)),
+		"repos", strconv.Itoa(len(s.rules.repoList)))
 	return nil
 }
 
@@ -268,7 +288,7 @@ func (s *Server) startSandbox(cfg Listen) error {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
-	}), nil)
+	}), nil, nil)
 
 	tagCtx := func(ctx context.Context, c net.Conn) context.Context {
 		if tc, ok := c.(*tls.Conn); ok {
@@ -282,8 +302,12 @@ func (s *Server) startSandbox(cfg Listen) error {
 	s.interceptL = newChanListener(&net.TCPAddr{})
 	s.httpL = newChanListener(&net.TCPAddr{})
 	s.closers = append(s.closers, s.interceptL, s.httpL)
-	s.serveHTTP(s.interceptL, http.HandlerFunc(s.serveIntercept), tagCtx)
-	s.serveHTTP(s.httpL, http.HandlerFunc(s.serveTunnelHTTP), tagCtx)
+	// A connection of an Intercepted host can hold a Repo's fetch turn until it closes (ADR-0075).
+	turnCtx := func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(tagCtx(ctx, c), turnKey{}, s.connTurns.open(c))
+	}
+	s.serveHTTP(s.interceptL, http.HandlerFunc(s.serveIntercept), turnCtx, s.connTurns.state)
+	s.serveHTTP(s.httpL, http.HandlerFunc(s.serveTunnelHTTP), tagCtx, nil)
 
 	for _, p := range s.rules.Ports() {
 		var name, addr string

@@ -376,7 +376,16 @@ export type EchoRequest = { events: EchoEvent[] };
  * and the node cache that the pod template mounted agree by construction (ADR-0051). `url` is the Binding's
  * own spelling, the push url (ADR-0005); `ref` is the base that `default/` stays on and a new branch
  * starts from, omitted for the Repo's default branch. */
-export type AttachSlot = { slot: string; url: string; identity: string; key: string; ref?: string };
+export type AttachSlot = {
+  slot: string;
+  url: string;
+  identity: string;
+  key: string;
+  ref?: string;
+  /** `"full"`: the clone takes every blob, not only those up to 1 MiB (ADR-0051). A Harness in a
+   * Custodian alone reads it: the attach off a node cache shares the cache's objects. */
+  clone?: "full";
+};
 
 /** What `POST /attach` accepts: the slots in declaration order. The Workspace only clones, so the
  * request names no branch and no commit (ADR-0075). */

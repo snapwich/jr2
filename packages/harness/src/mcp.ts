@@ -29,6 +29,7 @@ import {
   type Tool,
 } from "@earendil-works/pi-mcp";
 import type { ChildPolicy } from "./children.ts";
+import { mcpTargetOf, targetUrl } from "./proxy-reach.ts";
 import { MCP_PROTOCOL_VERSION } from "./mcp-list.ts";
 import { SpawnerStdioTransport } from "./mcp-stdio.ts";
 import type { McpToolsSeat, RecordedMcpTool } from "./record.ts";
@@ -114,6 +115,9 @@ export type McpHostOptions = {
   servers: Readonly<Record<string, McpServerSpec>>;
   /** Every held secret's Stand-in, by its name (`/run/jr2/standins`). */
   standIns: ReadonlyMap<string, string>;
+  /** `proxy`'s loopback listener (ADR-0059): a Harness in a Custodian calls each remote server
+   * there, at its target (`mcp-<server>`), and names no host. Absent: the server's own url. */
+  loopback?: string;
   /** The domain, where a stdio server starts. Omitted (the Instance Harness), no stdio server starts. */
   children?: ChildPolicy;
   /** The `fetch` of a remote server. Default: the global `fetch`, which the pod's proxy carries. */
@@ -300,8 +304,9 @@ class Servers {
       headers.authorization = `Bearer ${standIn}`;
     }
     const fetchImpl = this.options.fetch ?? globalThis.fetch;
+    const loopback = this.options.loopback;
     return new StreamableHttpTransport({
-      url: spec.url,
+      url: loopback !== undefined ? targetUrl(loopback, mcpTargetOf(server)) : spec.url,
       headers,
       // No redirect is followed: the bearer goes to the url's host and to no other.
       fetch: (input, init) => fetchImpl(input, { ...init, redirect: "manual" }),

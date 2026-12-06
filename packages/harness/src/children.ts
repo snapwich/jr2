@@ -223,7 +223,8 @@ export type ChildPolicy = {
   /** The one spawner of the domain. */
   readonly spawner: Spawner;
   /** The confiner that made the domain. A process of the domain can confine a child of its own
-   * further with it (`effector confine`): Landlock adds the new rules to the domain's. */
+   * further with it (`effector confine`): Landlock adds the new rules to the domain's. Empty for a
+   * guest agent's domain, which no confiner made. */
   readonly confiner: string;
   /** The memory kills of the guest agent's guard, which come on its connection (ADR-0061,
    * ADR-0084). Only a guest agent's domain has them: there the Harness runs no guard of its own,
@@ -524,7 +525,9 @@ export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<Child
     { home: start.HOME ?? "/home/jr2", tmp: start.TMPDIR ?? "/tmp" },
     inputs.log,
   );
-  return { env, spawner, confiner: CONFINER, memoryKills };
+  // No confiner made this domain: the Sandbox is the boundary, and no program of jr2's but the
+  // guest agent is in it (ADR-0037, ADR-0084).
+  return { env, spawner, confiner: "", memoryKills };
 }
 
 /**

@@ -25,7 +25,13 @@ export function localStepIO(opts: { lock?: readonly string[]; tmp?: string } = {
         const child = execFile(
           r.argv[0]!,
           r.argv.slice(1),
-          { cwd: r.cwd, env, encoding: "buffer", maxBuffer: r.maxOut },
+          {
+            cwd: r.cwd,
+            env,
+            encoding: "buffer",
+            maxBuffer: r.maxOut,
+            ...(r.timeoutMs !== undefined ? { timeout: r.timeoutMs, killSignal: "SIGKILL" as const } : {}),
+          },
           (error, stdout, stderr) => {
             const code = error == null ? 0 : typeof error.code === "number" ? error.code : 1;
             resolve({
@@ -44,6 +50,14 @@ export function localStepIO(opts: { lock?: readonly string[]; tmp?: string } = {
         () => true,
         () => false,
       ),
+    fileSize: async (path) => {
+      try {
+        const st = await stat(path);
+        return st.isFile() ? st.size : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     realpath: async (path) => {
       try {
         return realpathSync(path);

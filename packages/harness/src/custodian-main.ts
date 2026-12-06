@@ -22,17 +22,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { harnessServer } from "./app.ts";
-import { attacher } from "./attach.ts";
+import { attacher, CUSTODIAN_ATTACH_PATHS } from "./attach.ts";
+import { custodianCutPaths } from "./cut.ts";
+import { fetchesReaderOf, heldStandIns, proxyLoopbackOf } from "./proxy-reach.ts";
 import {
   CONVERSATIONS_DIR,
   frameExistsIn,
   grantedOf,
   guestChildPolicy,
   makeOutputDir,
-  readStandIns,
   RESERVED_ENV,
   runIn,
-  STANDINS_DIR,
   useOutputDir,
   type ChildPolicy,
 } from "./children.ts";
@@ -43,12 +43,17 @@ import { sandboxSeatFacts, standingBriefing } from "./briefing.ts";
 import { admissionFault, modelsFor } from "./provider.ts";
 import { McpHost } from "./mcp.ts";
 import { loadHarnessSpec, mcpAdmissionFault } from "./spec.ts";
-import { defaultGitIdentity, imageSystemGitConfigBy, oldGitWarningBy, RUNTIME_GITCONFIG } from "./startup.ts";
+import {
+  DEFAULT_IDENTITY_TEXT,
+  defaultGitIdentity,
+  imageSystemGitConfigBy,
+  oldGitWarningBy,
+  WORK_GITCONFIG,
+} from "./startup.ts";
 import { runSubmissionFor } from "./turn.ts";
 import { contextScopeOf } from "./project-context.ts";
 import { OutputFolder } from "./output-folder.ts";
 import { keepSendOver } from "./keep.ts";
-import { thereIn } from "./spawner.ts";
 import { GuestListener, GuestTransport } from "./guest-listener.ts";
 import {
   custodianEnvOf,
@@ -108,9 +113,21 @@ const healthServed = await serveHealth(() => ready, { port: ports.health }).catc
 console.error(`jr2 harness: /healthz on 127.0.0.1:${healthServed.address.port}`);
 
 const harness = loadHarnessSpec(process.env);
-// Every held secret's Stand-in (ADR-0059): a file each, read once. The engine gets a model key's in
-// this process; the Sandbox gets only the ones its `workspace()` grants, in the Agents' env.
-const standIns = readStandIns(process.env.JR2_STANDINS_DIR || STANDINS_DIR);
+let loopback: string;
+try {
+  loopback = proxyLoopbackOf(process.env);
+} catch (err) {
+  refuse(err instanceof Error ? err.message : String(err));
+}
+// Every held secret's Stand-in (ADR-0059): `jr2-held-<NAME>` for each name of JR2_HELD_SECRETS. A
+// Stand-in is not a secret, so the Harness reads no file for it. The engine gets a model key's in
+// this process; the Sandbox's own env holds the ones its `workspace()` grants.
+let standIns: Map<string, string>;
+try {
+  standIns = heldStandIns(process.env);
+} catch (err) {
+  refuse(err instanceof Error ? err.message : String(err));
+}
 for (const [name, value] of standIns) {
   if (RESERVED_ENV.includes(name)) {
     refuse(
@@ -119,7 +136,8 @@ for (const [name, value] of standIns) {
   }
   process.env[name] = value;
 }
-const models = modelsFor(harness, process.env);
+// Each model call goes to `proxy` on the loopback, at its provider's target (ADR-0059).
+const models = modelsFor(harness, process.env, { loopback });
 const conversationsDir = process.env.JR2_CONVERSATIONS_DIR ?? CONVERSATIONS_DIR;
 
 // The guest agent (ADR-0084): it dials this listener, pins the key above and gives its value. Its
@@ -162,7 +180,9 @@ if (!menuOnly) {
 }
 
 // git's default identity for the Agents (startup.ts): the Sandbox's git says which system file it
-// reads, and jr2's file is looked for in the Sandbox's files. Its answer sets only the Agents' env.
+// reads. No gitconfig of jr2's is in the Sandbox's `/opt/jr2` (ADR-0037): when the identity is
+// needed, the Harness writes its file in `/work/.jr2/` through the guest agent. Its answer sets
+// only the Agents' env.
 if (children) {
   const domain = children;
   const domainGit = async (args: string[]) => {
@@ -171,10 +191,25 @@ if (children) {
   };
   const systemFile = await imageSystemGitConfigBy(domainGit);
   const env: Record<string, string | undefined> = { ...domain.env };
-  const configThere = await thereIn(domain.spawner, RUNTIME_GITCONFIG).catch(() => false);
+  const identityFile = `/work/${WORK_GITCONFIG}`;
+  const wrote = async (): Promise<boolean> => {
+    try {
+      await domain.spawner.mkdir("/work", WORK_GITCONFIG.split("/")[0]!);
+      await domain.spawner.remove("/work", `${WORK_GITCONFIG}.tmp`).catch(() => {});
+      await domain.spawner.writeFile("/work", `${WORK_GITCONFIG}.tmp`, DEFAULT_IDENTITY_TEXT, { mode: 0o644 });
+      await domain.spawner.rename("/work", `${WORK_GITCONFIG}.tmp`, WORK_GITCONFIG);
+      return true;
+    } catch (err) {
+      console.error(`jr2 harness: no default git identity: ${identityFile}: ${(err as Error).message}`);
+      return false;
+    }
+  };
+  const needed =
+    env.GIT_CONFIG_SYSTEM === undefined && env.GIT_CONFIG_NOSYSTEM === undefined && systemFile !== undefined;
+  const configThere = needed ? await wrote() : false;
   defaultGitIdentity(
     env,
-    RUNTIME_GITCONFIG,
+    identityFile,
     () => systemFile,
     () => configThere,
   );
@@ -201,10 +236,13 @@ const menu = orchestratorReach({
   placement: cenv.placement,
 });
 
-const mcpHost = new McpHost({ servers: harness.mcp ?? {}, standIns, ...(children ? { children } : {}) });
+const mcpHost = new McpHost({ servers: harness.mcp ?? {}, standIns, loopback, ...(children ? { children } : {}) });
 const conversationKey = (agentName: string, instanceId: string) =>
   `${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId)}`;
-const landing = children ? landingOf(children) : undefined;
+// `proxy` on the pod's loopback (ADR-0053, ADR-0059): a cut reads there what the Instance's cache
+// said of its fetch. The attach and the cut clone and fetch over the Sandbox's network, with no
+// program of jr2's in the Sandbox.
+const landing = children ? landingOf(children, "/work", custodianCutPaths(fetchesReaderOf(loopback))) : undefined;
 const harnessWire = harnessServer({
   runSubmissionFor: (seat) =>
     runSubmissionFor({
@@ -224,7 +262,7 @@ const harnessWire = harnessServer({
   ...(guard ? { memoryKills: (listener) => guard.onKill(listener), memoryTold: (teller) => guard.onTold(teller) } : {}),
   ...(children && landing
     ? {
-        attach: attacher({ children }),
+        attach: attacher({ children, paths: CUSTODIAN_ATTACH_PATHS, log: (line) => console.error(line) }),
         sync: syncer({ children }),
         handoff: (req) => bundleHandoff(children!, req),
         land: (id, body) => landing.land(id, body),
