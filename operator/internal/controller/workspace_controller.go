@@ -37,7 +37,7 @@ import (
 	ws "github.com/snapwich/jr2/operator/internal/workspace"
 )
 
-// keyReadBudget bounds the read of both keys of one Custodian pod.
+// keyReadBudget bounds the read of the three answers of one Custodian pod.
 const keyReadBudget = 5 * time.Second
 
 // Finalizer holds the delete of a Workspace object until its pods are gone, because a retry can
@@ -60,8 +60,7 @@ type WorkspaceReconciler struct {
 	// Now is the clock. Nil: time.Now.
 	Now func() time.Time
 
-	mu        sync.Mutex
-	converged map[string]*ws.Converged
+	converged convergedCache
 }
 
 // +kubebuilder:rbac:groups=jr2.dev,resources=workspaces,verbs=get;list;watch;update;patch;delete
@@ -74,6 +73,8 @@ type WorkspaceReconciler struct {
 // each ConfigMap of the cluster: the converged ConfigMaps, and the pair's own config of `proxy`.
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create
+// The RuntimeClass of the Isolation case is read by name past the cache (ADR-0085).
+// +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get
 
 func (r *WorkspaceReconciler) now() metav1.Time {
 	if r.Now != nil {
@@ -267,6 +268,9 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		refuse(obj, "the Assembly %s has no Workspace %q", obj.Spec.Assembly, obj.Spec.Workspace)
 		return ctrl.Result{}, nil
 	}
+	if res, stop := r.isolation(ctx, obj, conv, &facts); stop {
+		return res, nil
+	}
 	repos := make([]ws.RepoEntry, 0, len(obj.Spec.Repos))
 	for _, rs := range obj.Spec.Repos {
 		id, err := ws.RepoIdentity(rs.URL)
@@ -297,14 +301,8 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 
 	// Step 1: the pair's NetworkPolicies and the Custodian's Service, so that no pod of the pair
 	// is on the network before its policy (ADR-0001, ADR-0084).
-	if err := r.ensure(ctx, obj, ws.SandboxPolicy(in), &networkingv1.NetworkPolicy{}); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensure(ctx, obj, ws.CustodianPolicy(in), &networkingv1.NetworkPolicy{}); err != nil {
-		return ctrl.Result{}, err
-	}
 	var svc corev1.Service
-	if err := r.ensure(ctx, obj, ws.Service(in), &svc); err != nil {
+	if err := r.fence(ctx, obj, in, &svc); err != nil {
 		return ctrl.Result{}, err
 	}
 	if obj.Status.Custodian == nil {
@@ -326,7 +324,7 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	if err := r.ensure(ctx, obj, cm, &corev1.ConfigMap{}); err != nil {
 		return ctrl.Result{}, err
 	}
-	pod, res, err := r.custodian(ctx, obj, in, save)
+	pod, res, err := r.custodian(ctx, obj, in, ws.PushSecrets(&facts, conv.GitCredentials, repos), save)
 	if pod == nil || err != nil || obj.Status.Phase == jr2v1alpha1.PhaseLost {
 		return res, err
 	}
@@ -351,17 +349,47 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 			pending(obj, "reading the public keys of the Custodian pod %s: %v", pod.Name, err)
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
-		if cs.Keys != nil && (cs.Keys.Harness != got.Harness || cs.CA != got.CA) {
+		if cs.Keys != nil && (cs.Keys.Harness != got.Harness || cs.Keys.Effector != got.Effector || cs.CA != got.CA) {
 			// A key never changes under a live Workspace (ADR-0058): another writer wrote these.
 			refuse(obj, "status.custodian holds keys that the Custodian pod %s does not publish", pod.Name)
 			return ctrl.Result{}, nil
 		}
 		// The status records the keys in the write that lands before the CR that holds them.
-		cs.Keys = &jr2v1alpha1.CustodianKeys{Harness: got.Harness}
+		cs.Keys = &jr2v1alpha1.CustodianKeys{Harness: got.Harness, Effector: got.Effector}
 		cs.CA = got.CA
 		pub = &got
 	}
 	return r.sandbox(ctx, obj, in, save, pub)
+}
+
+// isolation checks the Isolation case before the operator makes anything, and while no Sandbox CR
+// is made: a Sandbox keeps the kernel that it started on (ADR-0085). stop: the object is refused,
+// or waits for a read of its RuntimeClass.
+func (r *WorkspaceReconciler) isolation(ctx context.Context, obj *jr2v1alpha1.Workspace, conv *ws.Converged, facts *ws.WorkspaceFacts) (ctrl.Result, bool) {
+	if obj.Status.Sandbox != nil {
+		return ctrl.Result{}, false
+	}
+	why, err := isolationRefusal(ctx, r.APIReader, conv, facts)
+	if err != nil {
+		pending(obj, "reading the RuntimeClass of the Isolation case: %v", err)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true
+	}
+	if why != "" {
+		refuse(obj, "%s", why)
+		return ctrl.Result{}, true
+	}
+	return ctrl.Result{}, false
+}
+
+// fence makes the policies of the pair and the Custodian's Service, step 1 of ADR-0001. The policy
+// of the pair's Command pods is made here too, before any Command pod (ADR-0068, ADR-0084).
+func (r *WorkspaceReconciler) fence(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, svc *corev1.Service) error {
+	for _, p := range []*networkingv1.NetworkPolicy{ws.SandboxPolicy(in), ws.CommandPolicy(in), ws.CustodianPolicy(in)} {
+		if err := r.ensure(ctx, obj, p, &networkingv1.NetworkPolicy{}); err != nil {
+			return err
+		}
+	}
+	return r.ensure(ctx, obj, ws.Service(in), svc)
 }
 
 // waitError is a converged ConfigMap that is not there yet: a wait, not a refusal.
@@ -369,21 +397,31 @@ type waitError struct{ msg string }
 
 func (e *waitError) Error() string { return e.msg }
 
-// convergedFor reads and parses the converged ConfigMap of an Assembly, past the cache. It keeps
-// each parse by the ConfigMap's UID and version, because the ConfigMap is immutable.
 func (r *WorkspaceReconciler) convergedFor(ctx context.Context, namespace, assembly string) (*ws.Converged, error) {
+	return r.converged.get(ctx, r.APIReader, namespace, assembly)
+}
+
+// convergedCache keeps the parse of each converged ConfigMap that a reconciler read.
+type convergedCache struct {
+	mu   sync.Mutex
+	byID map[string]*ws.Converged
+}
+
+// get reads and parses the converged ConfigMap of an Assembly, past the cache. It keeps each parse
+// by the ConfigMap's UID and version, because the ConfigMap is immutable.
+func (cc *convergedCache) get(ctx context.Context, reader client.Reader, namespace, assembly string) (*ws.Converged, error) {
 	var cm corev1.ConfigMap
 	name := ws.ConvergedName(assembly)
-	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &cm); err != nil {
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, &waitError{msg: fmt.Sprintf("the converged ConfigMap %s is not in the namespace", name)}
 		}
 		return nil, &waitError{msg: fmt.Sprintf("reading the converged ConfigMap %s: %v", name, err)}
 	}
 	key := namespace + "/" + name + "/" + string(cm.UID) + "/" + cm.ResourceVersion
-	r.mu.Lock()
-	c, ok := r.converged[key]
-	r.mu.Unlock()
+	cc.mu.Lock()
+	c, ok := cc.byID[key]
+	cc.mu.Unlock()
 	if ok {
 		return c, nil
 	}
@@ -395,12 +433,12 @@ func (r *WorkspaceReconciler) convergedFor(ctx context.Context, namespace, assem
 	if err != nil {
 		return nil, fmt.Errorf("the converged ConfigMap %s: %w", name, err)
 	}
-	r.mu.Lock()
-	if r.converged == nil || len(r.converged) >= 64 {
-		r.converged = map[string]*ws.Converged{}
+	cc.mu.Lock()
+	if cc.byID == nil || len(cc.byID) >= 64 {
+		cc.byID = map[string]*ws.Converged{}
 	}
-	r.converged[key] = c
-	r.mu.Unlock()
+	cc.byID[key] = c
+	cc.mu.Unlock()
 	return c, nil
 }
 
@@ -433,15 +471,19 @@ func (r *WorkspaceReconciler) ensure(ctx context.Context, obj *jr2v1alpha1.Works
 	return r.APIReader.Get(ctx, key, into)
 }
 
+func (r *WorkspaceReconciler) getPod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
+	return getPod(ctx, r.Client, r.APIReader, namespace, name)
+}
+
 // getPod reads a pod through the cache, and past it when the cache does not have it: the cache
 // can lag the operator's own create, and a pod whose label changed leaves the cache as a deleted
 // pod does (ADR-0021). nil when the pod is gone.
-func (r *WorkspaceReconciler) getPod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
+func getPod(ctx context.Context, cached, direct client.Reader, namespace, name string) (*corev1.Pod, error) {
 	var pod corev1.Pod
 	key := types.NamespacedName{Namespace: namespace, Name: name}
-	err := r.Get(ctx, key, &pod)
+	err := cached.Get(ctx, key, &pod)
 	if apierrors.IsNotFound(err) {
-		err = r.APIReader.Get(ctx, key, &pod)
+		err = direct.Get(ctx, key, &pod)
 	}
 	if apierrors.IsNotFound(err) {
 		return nil, nil
@@ -459,7 +501,7 @@ func (r *WorkspaceReconciler) getPod(ctx context.Context, namespace, name string
 // pod's name with no UID, into the status, and makes the pod only after that write lands. A later
 // pass that finds the intent and no pod judges the pair Lost: the pod was made and is gone, or its
 // create had no answer. In neither case can a second create be safe.
-func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error) (*corev1.Pod, ctrl.Result, error) {
+func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, push []string, save func() error) (*corev1.Pod, ctrl.Result, error) {
 	cs := obj.Status.Custodian
 	name := ws.CustodianPodName(in.Pair)
 	pod, err := r.getPod(ctx, obj.Namespace, name)
@@ -484,7 +526,7 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 			lose(obj, lost)
 			return nil, ctrl.Result{}, nil
 		}
-		want, err := ws.CustodianPod(in)
+		want, err := ws.CustodianPod(in, push)
 		if err != nil {
 			refuse(obj, "%v", err)
 			return nil, ctrl.Result{}, nil
@@ -571,7 +613,7 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 		if pub == nil {
 			return ctrl.Result{}, errors.New("no keys read for the Sandbox CR")
 		}
-		want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: cs.Address, Harness: pub.Harness, CA: pub.CA})
+		want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: cs.Address, Harness: pub.Harness, Effector: pub.Effector, CA: pub.CA})
 		if err != nil {
 			refuse(obj, "%v", err)
 			return ctrl.Result{}, nil
@@ -600,16 +642,8 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 			Message: "the Sandbox CR " + obj.Name + " is gone", At: r.now()})
 		return ctrl.Result{}, nil
 	}
-	// The Lease moves the shutdown time on the object; the operator copies it to the CR (ADR-0001).
-	want := obj.Spec.ShutdownTime.UTC().Format(time.RFC3339)
-	if got, _, _ := unstructured.NestedString(cr.Object, "spec", "shutdownTime"); got != want {
-		patch := client.MergeFrom(cr.DeepCopy())
-		if err := unstructured.SetNestedField(cr.Object, want, "spec", "shutdownTime"); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.Patch(ctx, cr, patch); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.copyShutdown(ctx, obj, cr); err != nil {
+		return ctrl.Result{}, err
 	}
 	ss.Ready = sandboxReady(cr)
 
@@ -653,19 +687,36 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 		return ctrl.Result{}, nil
 	}
 	ss.Pod = ws.CopyPod(pod)
+	pairPhase(obj)
+	return ctrl.Result{}, nil
+}
 
-	if cs.Pod.Ready && ss.Pod.Ready {
+// pairPhase is Ready when both recorded pods are Ready (ADR-0063), else Pending with what waits.
+func pairPhase(obj *jr2v1alpha1.Workspace) {
+	cs, ss := obj.Status.Custodian, obj.Status.Sandbox
+	switch {
+	case cs.Pod.Ready && ss.Pod.Ready:
 		obj.Status.Phase = jr2v1alpha1.PhaseReady
 		obj.Status.Message = ""
-		return ctrl.Result{}, nil
-	}
-	switch {
 	case !cs.Pod.Ready:
 		pending(obj, "the Custodian pod %s is not Ready", cs.Pod.Name)
 	default:
 		pending(obj, "the Sandbox's pod %s is not Ready%s", ss.Pod.Name, schedulingWords(ss.Pod))
 	}
-	return ctrl.Result{}, nil
+}
+
+// copyShutdown copies the shutdown time of the object to the Sandbox CR: the Lease moves it on
+// the object (ADR-0001).
+func (r *WorkspaceReconciler) copyShutdown(ctx context.Context, obj *jr2v1alpha1.Workspace, cr *unstructured.Unstructured) error {
+	want := obj.Spec.ShutdownTime.UTC().Format(time.RFC3339)
+	if got, _, _ := unstructured.NestedString(cr.Object, "spec", "shutdownTime"); got == want {
+		return nil
+	}
+	patch := client.MergeFrom(cr.DeepCopy())
+	if err := unstructured.SetNestedField(cr.Object, want, "spec", "shutdownTime"); err != nil {
+		return err
+	}
+	return r.Patch(ctx, cr, patch)
 }
 
 func podUID(ss *jr2v1alpha1.SandboxState) string {
@@ -725,8 +776,10 @@ func (r *WorkspaceReconciler) teardown(ctx context.Context, obj *jr2v1alpha1.Wor
 	}
 	// The pods of this object's own pair, by the id that the operator derives from the object,
 	// never by the id that the status holds. Of these, only a pod that this object controls (the
-	// Custodian pod), or that its Sandbox CR controls (the Sandbox's pod), is deleted: a pod that
-	// another wrote with the label is not of the pair (ADR-0021).
+	// Custodian pod), that its Sandbox CR controls (the Sandbox's pod), or that a Command object
+	// controls (a Command pod of the pair, ADR-0068) is deleted: a pod that another wrote with the
+	// label is not of the pair (ADR-0021). The operator alone makes a pod that a Command object
+	// controls, and it gives it the pair's label of the Command's own Workspace object.
 	var pods corev1.PodList
 	if err := r.APIReader.List(ctx, &pods, client.InNamespace(obj.Namespace), client.MatchingLabels{ws.LabelPair: ws.PairID(string(obj.UID))}); err != nil {
 		return ctrl.Result{}, err
@@ -736,7 +789,8 @@ func (r *WorkspaceReconciler) teardown(ctx context.Context, obj *jr2v1alpha1.Wor
 		p := &pods.Items[i]
 		ref := metav1.GetControllerOf(p)
 		ours := ref != nil && (ref.UID == obj.UID ||
-			(strings.HasPrefix(ref.APIVersion, ws.SandboxGVK.Group+"/") && ref.Kind == ws.SandboxGVK.Kind && ref.Name == obj.Name))
+			(strings.HasPrefix(ref.APIVersion, ws.SandboxGVK.Group+"/") && ref.Kind == ws.SandboxGVK.Kind && ref.Name == obj.Name) ||
+			(ref.APIVersion == jr2v1alpha1.GroupVersion.String() && ref.Kind == "Command" && p.Labels[ws.LabelRole] == ws.RoleCommand))
 		if !ours {
 			continue
 		}

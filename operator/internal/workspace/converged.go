@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -89,8 +90,18 @@ type Kit struct {
 	Harness KitImage `json:"harness"`
 	// Proxy is the image of the Custodian's `proxy` container.
 	Proxy KitImage `json:"proxy"`
+	// Effector is the image of the Custodian's `effector` container, `jr2-effector` (ADR-0068).
+	Effector KitImage `json:"effector"`
 	// Guest is the image that the Sandbox's init container runs to fill `/opt/jr2` (ADR-0037).
 	Guest GuestImage `json:"guest"`
+	// Dockerd is the Kit image `jr2-dockerd` of the Sandbox pod's `dockerd` container, and the
+	// command of its exec probe, which asks the daemon on Docker's own socket (ADR-0085). The
+	// operator gives the container no command and no env: the image's own start runs the daemon
+	// as root in the guest, on `unix:///var/run/docker.sock`, with the group of `/work` (the pod's
+	// work group) as the socket's group, and its data in `/var/lib/docker`. Required when a
+	// Workspace of the Assembly has Docker access; else it may be absent.
+	// +optional
+	Dockerd *KitImage `json:"dockerd,omitempty"`
 }
 
 // KitImage is one Kit image of the Custodian.
@@ -126,13 +137,57 @@ type Orchestrator struct {
 	PodLabels map[string]string `json:"podLabels"`
 }
 
-// Isolation is the Instance's Isolation case (ADR-0085).
+// Isolation is the Instance's Isolation case (ADR-0085). It is a fact of the Instance, never of one
+// Workspace, so it is here once, and not in WorkspaceFacts.
 type Isolation struct {
-	// Case is `node`, `vm` or `gvisor`.
+	// Case is `vm`, `gvisor` or `node` (the node's-kernel case). Each other value, and an absent
+	// one, is refused: the operator never takes a case that it does not know for the node's
+	// kernel.
 	Case string `json:"case"`
-	// RuntimeClass is the RuntimeClass of the case: empty for `node`, set for the two others.
+	// RuntimeClass is the RuntimeClass of the case, which each pod that runs Workspace code (a
+	// Sandbox's pod and a Command pod) names, and no other pod: `kata-jr2` in the VM case,
+	// `gvisor` in the gVisor case, and absent in the node's-kernel case (ADR-0085). Each other
+	// value is refused. The operator also refuses a Workspace object, or a Command object, while
+	// the cluster has no RuntimeClass of that name, or one whose handler is not the case's:
+	// `kata-jr2` in the VM case, one of HandlersGVisor in the gVisor case.
 	// +optional
 	RuntimeClass string `json:"runtimeClass,omitempty"`
+}
+
+// The Isolation cases, and the RuntimeClass and handler of each case that has one (ADR-0085).
+const (
+	CaseVM           = "vm"
+	CaseGVisor       = "gvisor"
+	CaseNode         = "node"
+	RuntimeClassVM   = "kata-jr2"
+	RuntimeClassGVis = "gvisor"
+	// HandlerVM is the handler of jr2's Kata: a custom runtime of kata-deploy (ADR-0085).
+	HandlerVM = "kata-jr2"
+)
+
+// HandlersGVisor are the handlers that run gVisor's kernel: `runsc` is the name that gVisor's
+// own containerd shim documents, and `gvisor` is the name that GKE Sandbox gives it. A
+// RuntimeClass `gvisor` with any other handler (`runc`, `crun`, none) can run its pods on the
+// node's kernel, so the operator refuses it (ADR-0085). A handler name is only a key of the
+// node's runtime config, so this check cannot see what a node maps it to: `jr2 up`'s trial pod
+// is the first guard, and this is the second.
+var HandlersGVisor = []string{"runsc", "gvisor"}
+
+// IsGVisorHandler says whether h is one of HandlersGVisor.
+func IsGVisorHandler(h string) bool { return slices.Contains(HandlersGVisor, h) }
+
+// RuntimeClassOf is the RuntimeClass of an Isolation case: "" for the node's-kernel case. An
+// unknown case is an error, never the node's kernel.
+func RuntimeClassOf(c string) (string, error) {
+	switch c {
+	case CaseVM:
+		return RuntimeClassVM, nil
+	case CaseGVisor:
+		return RuntimeClassGVis, nil
+	case CaseNode:
+		return "", nil
+	}
+	return "", fmt.Errorf("isolation.case %q is not node, vm or gvisor", c)
 }
 
 // Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.
@@ -149,6 +204,12 @@ type Placement struct {
 type GitCredential struct {
 	// Match is a prefix on a Repo's identity, or `*` (ADR-0051).
 	Match string `json:"match"`
+	// Push names the entry's push Secret, `jr2-git-push-<hash of match>`, when the entry has one
+	// (ADR-0051). The operator mounts it into the Effector of each Custodian whose Workspace
+	// object binds a url that the entry matches (the longest match), at `@git/<push>/` under
+	// `JR2_EFFECTOR_GIT`. Empty: the entry has no push Secret.
+	// +optional
+	Push string `json:"push,omitempty"`
 }
 
 // WorkspaceFacts are the facts of one Workspace of the Assembly.
@@ -173,6 +234,12 @@ type WorkspaceFacts struct {
 	// User is the User Container, when the `workspace()` names one (ADR-0005).
 	// +optional
 	User *UserContainer `json:"user,omitempty"`
+	// Docker is the Workspace's Docker access, when its `workspace()` asks for it (ADR-0085):
+	// `docker: true` is `{}`, and `docker: { enabled: true, resources }` is `{ "split": ... }`.
+	// Absent, or `docker: false`: no Docker daemon. Only a Sandbox in the VM case can have it: the
+	// operator refuses such a Workspace object in each other case.
+	// +optional
+	Docker *DockerAccess `json:"docker,omitempty"`
 	// Proxy is `proxy`'s config for this Workspace: the Egress list, the Held secrets and their
 	// bound hosts, and the rest. Its format is `proxy`'s; the operator carries it as it is, into
 	// the pair's ConfigMap, where `proxy` reads it as `JR2_PROXY_CONFIG` (ADR-0059, ADR-0084).
@@ -181,6 +248,49 @@ type WorkspaceFacts struct {
 	// none (ADR-0005).
 	// +optional
 	Secrets ContainerSecrets `json:"secrets"`
+	// Effector is the Effector's config for this Workspace. Its format is the Effector's; the
+	// operator carries it as it is, into the pair's ConfigMap, where the Effector reads it as
+	// `JR2_EFFECTOR_CONFIG` (ADR-0068). Absent: `{}`.
+	// +optional
+	Effector json.RawMessage `json:"effector,omitempty"`
+	// Commands holds the facts of each credentialed `command` Effect of the Workspace, by its
+	// slot in the Assembly (ADR-0068). A Command object names one of them.
+	// +optional
+	Commands map[string]CommandFacts `json:"commands,omitempty"`
+}
+
+// CommandFacts are the facts of one credentialed `command` Effect: what its Command pod runs with
+// (ADR-0068). The pod has its Workspace's Size, Fence, placement and RuntimeClass.
+type CommandFacts struct {
+	// Image is the image that the command states, or the Workspace's Sandbox Image, by digest
+	// (ADR-0037). It needs `git` on the PATH, as a Sandbox Image does.
+	Image string `json:"image"`
+	// FallbackUser is true for a built image that declares no user, as for a Sandbox Image.
+	// +optional
+	FallbackUser bool `json:"fallbackUser,omitempty"`
+	// Env is env of the command's container that the author states with no secret in it. A name
+	// that starts with `JR2_` or that is a trust or a proxy variable is refused.
+	// +optional
+	Env []EnvVar `json:"env,omitempty"`
+	// Secrets are the secrets that the command names, and no other (ADR-0068): each one a file
+	// `/run/jr2/secrets/<name>` of mode 0400, from one key of one Secret.
+	// +optional
+	Secrets []SecretFile `json:"secrets,omitempty"`
+	// DeadlineSeconds is the pod's own deadline, above the command's timeout, so that the pod
+	// ends when no Orchestrator lives to delete it (ADR-0068).
+	DeadlineSeconds int64 `json:"deadlineSeconds"`
+}
+
+// SecretFile is one secret as a file: the key `key` of the Secret `secret`, at the path `name`
+// (ADR-0068). `jr2 up` writes a literal into the placement's own Secret (`jr2-effector-<key>`),
+// and a `valueFrom` names the user's own Secret by reference.
+type SecretFile struct {
+	// Name is the secret's name in `jr2.config.ts`: the name of its file.
+	Name string `json:"name"`
+	// Secret is the name of the Secret that holds it.
+	Secret string `json:"secret"`
+	// Key is the key of that Secret.
+	Key string `json:"key"`
 }
 
 // Size is a Workspace's Size: its cpu and memory limits, which jr2 reserves whole (ADR-0060).
@@ -211,6 +321,16 @@ type UserContainer struct {
 	Split *Split `json:"split,omitempty"`
 }
 
+// DockerAccess is a Workspace's Docker access (ADR-0085): the `dockerd` container in its Sandbox
+// pod.
+type DockerAccess struct {
+	// Split is the daemon's share of the Size, from `docker.resources.limits` (ADR-0060). Each
+	// container that the daemon starts runs in its cgroup. Absent: it shares the pod's budget, by
+	// pod-level resources.
+	// +optional
+	Split *Split `json:"split,omitempty"`
+}
+
 // EnvVar is one variable of the `sandbox` container.
 type EnvVar struct {
 	// Name is the variable's name.
@@ -224,11 +344,16 @@ type ContainerSecrets struct {
 	// Proxy names the Secrets of the Held secrets of this Workspace (ADR-0059).
 	// +optional
 	Proxy []string `json:"proxy,omitempty"`
-	// Effector names the Effect secrets of this Workspace's Effects and the push Secrets of its
-	// Repos (ADR-0068). The Custodian has no `effector` container yet, so the operator mounts
-	// none of them.
+	// Effector is each Effect secret of this Workspace's Effects, the ones that a command of the
+	// Workspace names too, so that the Effector can scrub them (ADR-0068): each one a file
+	// `/run/jr2/secrets/<name>` of the `effector` container.
 	// +optional
-	Effector []string `json:"effector,omitempty"`
+	Effector []SecretFile `json:"effector,omitempty"`
+	// Push names the push Secret of each `git.credentials` entry that a Repo bound at `jr2 up`
+	// (a static Binding or a `customize()`) matches (ADR-0051). The operator adds the entry that
+	// each url of the Workspace object matches.
+	// +optional
+	Push []string `json:"push,omitempty"`
 }
 
 // envName is a C identifier, which a shell can read.
@@ -237,7 +362,7 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 // reservedEnv are the variables that jr2 sets in the `sandbox` container, or that would change
 // where its traffic goes or whom it trusts (ADR-0059, R2).
 var reservedEnv = map[string]bool{
-	"HOME": true, "PATH": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+	envHome: true, "PATH": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
 	"REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "GIT_SSL_CAINFO": true, "GIT_SSL_CAPATH": true,
 	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
 	"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
@@ -273,7 +398,7 @@ func (c *Converged) check(assembly string) error {
 	if c.Assembly != assembly {
 		return fmt.Errorf("assembly is %q, not %q", c.Assembly, assembly)
 	}
-	for name, img := range map[string]KitImage{"kit.harness": c.Kit.Harness, "kit.proxy": c.Kit.Proxy} {
+	for name, img := range map[string]KitImage{"kit.harness": c.Kit.Harness, "kit.proxy": c.Kit.Proxy, "kit.effector": c.Kit.Effector} {
 		if err := checkImage(name+".image", img.Image); err != nil {
 			return err
 		}
@@ -299,17 +424,20 @@ func (c *Converged) check(assembly string) error {
 	if err := checkLabels("orchestrator.podLabels", c.Orchestrator.PodLabels); err != nil {
 		return err
 	}
-	switch c.Isolation.Case {
-	case "node":
-		if c.Isolation.RuntimeClass != "" {
-			return errors.New("isolation.runtimeClass is set for the case node")
+	rc, err := RuntimeClassOf(c.Isolation.Case)
+	if err != nil {
+		return err
+	}
+	if c.Isolation.RuntimeClass != rc {
+		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
+	}
+	if c.Kit.Dockerd != nil {
+		if err := checkImage("kit.dockerd.image", c.Kit.Dockerd.Image); err != nil {
+			return err
 		}
-	case "vm", "gvisor":
-		if errs := validation.IsDNS1123Subdomain(c.Isolation.RuntimeClass); len(errs) > 0 {
-			return fmt.Errorf("isolation.runtimeClass %q: %s", c.Isolation.RuntimeClass, strings.Join(errs, "; "))
+		if err := checkCommand("kit.dockerd.probe", c.Kit.Dockerd.Probe); err != nil {
+			return err
 		}
-	default:
-		return fmt.Errorf("isolation.case %q is not node, vm or gvisor", c.Isolation.Case)
 	}
 	if err := checkLabels("placement.nodeSelector", c.Placement.NodeSelector); err != nil {
 		return err
@@ -322,14 +450,27 @@ func (c *Converged) check(assembly string) error {
 			return fmt.Errorf("trust %q: %s", c.Trust, strings.Join(errs, "; "))
 		}
 	}
+	if len(c.GitCredentials) > maxGitCredentials {
+		return fmt.Errorf("gitCredentials holds %d entries, above %d", len(c.GitCredentials), maxGitCredentials)
+	}
 	for i, g := range c.GitCredentials {
 		if g.Match == "" {
 			return fmt.Errorf("gitCredentials[%d].match is empty", i)
+		}
+		if g.Push != "" {
+			if errs := validation.IsDNS1123Subdomain(g.Push); len(errs) > 0 {
+				return fmt.Errorf("gitCredentials[%d].push %q is not a Secret name", i, g.Push)
+			}
 		}
 	}
 	for id, w := range c.Workspaces {
 		if err := w.check(); err != nil {
 			return fmt.Errorf("workspaces[%q].%w", id, err)
+		}
+		// A Workspace with Docker access outside the VM case is not refused here, but at its
+		// Workspace object, which names it (ADR-0085). The image is a fact of the Assembly.
+		if w.Docker != nil && c.Kit.Dockerd == nil {
+			return fmt.Errorf("workspaces[%q] has Docker access, and kit.dockerd is absent", id)
 		}
 	}
 	return nil
@@ -348,29 +489,16 @@ func (w *WorkspaceFacts) check() error {
 	if w.WorkGroup != nil && (*w.WorkGroup < 1 || *w.WorkGroup > 2147483647) {
 		return fmt.Errorf("workGroup %d is not a group id above 0", *w.WorkGroup)
 	}
-	seen := map[string]bool{}
-	for i, e := range w.Env {
-		if !envName.MatchString(e.Name) {
-			return fmt.Errorf("env[%d].name %q is not a variable name", i, e.Name)
-		}
-		if strings.HasPrefix(e.Name, "JR2_") || reservedEnv[e.Name] {
-			return fmt.Errorf("env[%d].name %s is jr2's own", i, e.Name)
-		}
-		if seen[e.Name] {
-			return fmt.Errorf("env[%d].name %s is set two times", i, e.Name)
-		}
-		seen[e.Name] = true
-		if strings.ContainsRune(e.Value, 0) {
-			return fmt.Errorf("env[%d].value holds a NUL byte", i)
-		}
+	if err := checkEnv("env", w.Env); err != nil {
+		return err
 	}
 	if w.User != nil {
 		if err := checkImage("user.image", w.User.Image); err != nil {
 			return err
 		}
-		if _, _, err := SandboxShare(w); err != nil {
-			return err
-		}
+	}
+	if _, _, err := SandboxShare(w); err != nil {
+		return err
 	}
 	if len(w.Proxy) > MaxProxyConfig {
 		return fmt.Errorf("proxy is %d bytes, above %d", len(w.Proxy), MaxProxyConfig)
@@ -378,7 +506,7 @@ func (w *WorkspaceFacts) check() error {
 	if t := bytes.TrimSpace(w.Proxy); len(t) == 0 || t[0] != '{' {
 		return errors.New("proxy is not a JSON object")
 	}
-	for kind, names := range map[string][]string{"proxy": w.Secrets.Proxy, "effector": w.Secrets.Effector} {
+	for kind, names := range map[string][]string{"proxy": w.Secrets.Proxy, "push": w.Secrets.Push} {
 		if len(names) > 64 {
 			return fmt.Errorf("secrets.%s names %d Secrets, above 64", kind, len(names))
 		}
@@ -386,6 +514,104 @@ func (w *WorkspaceFacts) check() error {
 			if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
 				return fmt.Errorf("secrets.%s: %q is not a Secret name", kind, n)
 			}
+		}
+	}
+	if err := checkSecretFiles("secrets.effector", w.Secrets.Effector); err != nil {
+		return err
+	}
+	if len(w.Effector) > MaxProxyConfig {
+		return fmt.Errorf("effector is %d bytes, above %d", len(w.Effector), MaxProxyConfig)
+	}
+	if t := bytes.TrimSpace(w.Effector); len(w.Effector) > 0 && (len(t) == 0 || t[0] != '{') {
+		return errors.New("effector is not a JSON object")
+	}
+	return checkCommands(w.Commands)
+}
+
+func checkCommands(commands map[string]CommandFacts) error {
+	if len(commands) > maxCommands {
+		return fmt.Errorf("commands holds %d slots, above %d", len(commands), maxCommands)
+	}
+	for slot, cf := range commands {
+		if slot == "" || len(slot) > 253 || strings.ContainsFunc(slot, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return fmt.Errorf("commands: the slot %q is not a slot name", slot)
+		}
+		if err := cf.check(); err != nil {
+			return fmt.Errorf("commands[%q].%w", slot, err)
+		}
+	}
+	return nil
+}
+
+// The bounds of the parts of a Workspace's facts that grow with the Machine.
+const (
+	maxCommands        = 64
+	maxGitCredentials  = 256
+	maxSecretFiles     = 64
+	maxCommandDeadline = 7 * 24 * 3600
+)
+
+func (c *CommandFacts) check() error {
+	if err := checkImage("image", c.Image); err != nil {
+		return err
+	}
+	if err := checkEnv("env", c.Env); err != nil {
+		return err
+	}
+	if err := checkSecretFiles("secrets", c.Secrets); err != nil {
+		return err
+	}
+	if c.DeadlineSeconds < 1 || c.DeadlineSeconds > maxCommandDeadline {
+		return fmt.Errorf("deadlineSeconds %d is not 1 to %d", c.DeadlineSeconds, maxCommandDeadline)
+	}
+	return nil
+}
+
+func checkEnv(field string, env []EnvVar) error {
+	if len(env) > 128 {
+		return fmt.Errorf("%s holds %d variables, above 128", field, len(env))
+	}
+	seen := map[string]bool{}
+	for i, e := range env {
+		if !envName.MatchString(e.Name) {
+			return fmt.Errorf("%s[%d].name %q is not a variable name", field, i, e.Name)
+		}
+		if strings.HasPrefix(e.Name, "JR2_") || reservedEnv[e.Name] {
+			return fmt.Errorf("%s[%d].name %s is jr2's own", field, i, e.Name)
+		}
+		if seen[e.Name] {
+			return fmt.Errorf("%s[%d].name %s is set two times", field, i, e.Name)
+		}
+		seen[e.Name] = true
+		if strings.ContainsRune(e.Value, 0) {
+			return fmt.Errorf("%s[%d].value holds a NUL byte", field, i)
+		}
+	}
+	return nil
+}
+
+// secretFileName is the name of a secret in `jr2.config.ts`, as a file name: no `/`, not `.` or
+// `..`, and no `@`, so no secret's file can take the folder `@git` (ADR-0068).
+var secretFileName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+func checkSecretFiles(field string, files []SecretFile) error {
+	if len(files) > maxSecretFiles {
+		return fmt.Errorf("%s holds %d secrets, above %d", field, len(files), maxSecretFiles)
+	}
+	seen := map[string]bool{}
+	for i, f := range files {
+		if !secretFileName.MatchString(f.Name) {
+			return fmt.Errorf("%s[%d].name %q is not a secret's name", field, i, f.Name)
+		}
+		if seen[f.Name] {
+			return fmt.Errorf("%s[%d].name %s is named two times", field, i, f.Name)
+		}
+		seen[f.Name] = true
+		if errs := validation.IsDNS1123Subdomain(f.Secret); len(errs) > 0 {
+			return fmt.Errorf("%s[%d].secret %q is not a Secret name", field, i, f.Secret)
+		}
+		if errs := validation.IsConfigMapKey(f.Key); len(errs) > 0 {
+			return fmt.Errorf("%s[%d].key %q is not a key of a Secret", field, i, f.Key)
 		}
 	}
 	return nil

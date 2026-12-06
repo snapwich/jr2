@@ -42,9 +42,13 @@ const (
 	// (ADR-0021).
 	LabelPodCreated = "jr2.dev/pod-created"
 
-	// RoleSandbox and RoleCustodian are the values of LabelRole.
+	// LabelCommand is the name of the Command object of a Command pod (ADR-0068).
+	LabelCommand = "jr2.dev/command"
+
+	// RoleSandbox, RoleCustodian and RoleCommand are the values of LabelRole.
 	RoleSandbox   = "sandbox"
 	RoleCustodian = "custodian"
+	RoleCommand   = "command"
 )
 
 // NoDisrupt are the voluntary-disruption opt-outs of each pod of a pair (ADR-0060).
@@ -65,6 +69,7 @@ const (
 	PortOrchEffector     = 8444
 	PortHarnessKeys      = 8080
 	PortProxyKeys        = 8081
+	PortEffectorKeys     = 8082
 	DefaultWorkGroup     = 2000
 	CustodianUID         = 65532
 	FallbackUID          = 1000
@@ -82,6 +87,11 @@ func SandboxPolicyName(pair string) string   { return "jr2-sandbox-" + pair }
 func CustodianPolicyName(pair string) string { return "jr2-custodian-" + pair }
 func ProxyConfigName(pair string) string     { return "jr2-proxy-" + pair }
 func ServiceName(pair string) string         { return "jr2-custodian-" + pair }
+func CommandPolicyName(pair string) string   { return "jr2-commands-" + pair }
+
+// CommandPodName is the name of the pod of the Command object whose UID is uid: an id made from
+// the UID as a pair's id is, so no Command object can choose the name of a pod (ADR-0001).
+func CommandPodName(uid string) string { return "jr2-command-" + PairID(uid) }
 
 const pairAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 

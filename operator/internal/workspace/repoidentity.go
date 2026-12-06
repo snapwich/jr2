@@ -150,3 +150,23 @@ func MatchCredential(identity string, list []GitCredential) bool {
 	}
 	return false
 }
+
+// LongestMatch is the entry of list that matches identity with the longest prefix, `*` below each
+// other match (ADR-0051: the attach match). nil when none matches.
+func LongestMatch(identity string, list []GitCredential) *GitCredential {
+	var best *GitCredential
+	bestLen := -1
+	for i := range list {
+		e := &list[i]
+		n := len(e.Match)
+		if e.Match == "*" {
+			n = 0
+		} else if !strings.HasPrefix(identity, e.Match) {
+			continue
+		}
+		if n > bestLen {
+			best, bestLen = e, n
+		}
+	}
+	return best
+}
