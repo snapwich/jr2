@@ -57,15 +57,16 @@ worktree({ expect: "existing" }); // refuse a branch that does not exist, and ma
   the clone does not hold is `refused`, because the remote cannot confirm that it is new.
 - **`expect` is static**, so a Chart cannot change it. The string can grow. A boolean cannot, and its absent value and
   its `false` would mean different things.
-- **A cut runs on the `command` machinery**: a kit program in the Sandbox, which the guest agent runs at the Harness's
-  call, no new wire kind, marked idempotent. A cut at a Handoff adds two legs on the Harness wire, which carry the
-  Handoff's files to the child's Harness, and through its guest agent into the child's Sandbox, before the exec starts
-  (ADR-0080). Each thing that an Agent's word can cause settles as `refused`, and never as `onError` (ADR-0067). A cut
-  writes a record before it changes git, so `refused` changes nothing and the next cut in the clone repairs a killed
-  cut. So does a cut that adds again a Worktree whose folder an Agent removed: its record says so before the add, and
-  the next cut removes the half-made folder and adds it again. Under the lock, a cut also removes the folder in `TMPDIR`
-  that a killed cut of the same clone left. It never removes a folder that its record does not name. A re-cut that
-  disagrees with the first cut is `refused`. Cuts of one clone are serialized by a lock.
+- **A cut runs on the `command` machinery**: a step of the Harness, which runs each git command and each file operation
+  of the cut through the guest agent (ADR-0076), no new wire kind, marked idempotent. A cut at a Handoff adds two legs
+  on the Harness wire, which carry the Handoff's files to the child's Harness, and through its guest agent into the
+  child's Sandbox, before the exec starts (ADR-0080). Each thing that an Agent's word can cause settles as `refused`,
+  and never as `onError` (ADR-0067). A cut writes a record before it changes git, so `refused` changes nothing and the
+  next cut in the clone repairs a killed cut. So does a cut that adds again a Worktree whose folder an Agent removed:
+  its record says so before the add, and the next cut removes the half-made folder and adds it again. Under the lock, a
+  cut also removes the folder in `TMPDIR` that a killed cut of the same clone left. It never removes a folder that its
+  record does not name. A re-cut that disagrees with the first cut is `refused`. Cuts of one clone are serialized by a
+  lock.
 - **A cut writes a Worktree's files from a git folder of its own.** The cut runs as the uid of the Workspace's Agents,
   so they write the clone's config and `info/` folder, and each Worktree's config, index and HEAD. Each of these changes
   what a checkout writes, and none is in a diff
@@ -148,12 +149,12 @@ send:    { name: "r.md", worktree: "/work/app/fix" } // http with a file body
 - A cut lent to a Chart must state `expect`, and a Chart reads it with the kit guard `jr2.ready`.
 - The door refuses `expect: "existing"` beside a lent force push, because together they let a Chart force-push any
   existing branch that `default/` does not hold.
-- The cut checks `expect` in the Sandbox, and each process there can write the cut's answer (ADR-0076). So the push
-  checks `expect: "new"` again where no Agent writes: the first push of the run to the branch of such a cut goes with an
-  empty lease (`--force-with-lease=refs/heads/<branch>:`, and no `+`), and the remote refuses it when it holds the
-  branch. The push is then `rejected`, and the remote does not change. A later push of the run to that branch goes as
-  before. "The run" includes each of its Workspaces: a push of a nested Workspace, or of the Workspace around it, that
-  published the branch of the same Repo (one identity,
+- The cut checks `expect` with git in the Sandbox, and each process there can change what that git answers (ADR-0076).
+  So the push checks `expect: "new"` again where no Agent writes: the first push of the run to the branch of such a cut
+  goes with an empty lease (`--force-with-lease=refs/heads/<branch>:`, and no `+`), and the remote refuses it when it
+  holds the branch. The push is then `rejected`, and the remote does not change. A later push of the run to that branch
+  goes as before. "The run" includes each of its Workspaces: a push of a nested Workspace, or of the Workspace around
+  it, that published the branch of the same Repo (one identity,
   [ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)) makes the next push a later one,
   because the remote holds that branch by this run's own push. A known limit: when the first push with the empty lease
   published and its answer was lost (the Orchestrator or the Effector restarted before the ledger kept it), the push
@@ -192,9 +193,10 @@ the cache answered the ask, so a dead remote does not make coders wait in line. 
 the table below, and not the lock to the end of the fetch, which needs a program of jr2's around each `git fetch` in the
 Sandbox.
 
-A cut keeps its own lock, in the Sandbox, and fetches under it. A fetch waits only for a fetch: a cut can wait for a
-fetch's turn, and nothing that holds that turn waits for a cut, so the two cannot deadlock. A fetch waits at most 30 s
-in line, then `proxy` carries it at once, because the turn only helps and must not fail a fetch.
+A cut keeps its own lock, in the Harness, which is the only program that cuts in its Sandbox, and fetches under it. A
+fetch waits only for a fetch: a cut can wait for a fetch's turn, and nothing that holds that turn waits for a cut, so
+the two cannot deadlock. A fetch waits at most 30 s in line, then `proxy` carries it at once, because the turn only
+helps and must not fail a fetch.
 
 | Measured                                 | 4 coders | 8 coders |
 | ---------------------------------------- | -------- | -------- |
@@ -354,8 +356,8 @@ publishing: { invoke: { src: "publish", input: ({ context }) => ({ worktree: mer
 - Park and restore can only restore all of `/work`. A restore from the remote alone cannot work: settled cuts do not run
   again, and unpushed work is gone. v1 does not promise that form.
 - A packaged Machine with two slots still needs a static `slot` on its `push`.
-- A kill of the cut's own process alone can leave `git worktree add` running after the cut's lock frees, because git
-  does not inherit the lock.
+- A Harness that restarts during a cut can leave `git worktree add` running in the Sandbox with no lock held, because
+  the lock is in the Harness's memory. The cut's record repairs what that cut left.
 
 - A kill in the short `update-ref` step leaves a stale ref lock, and no cut removes it. So that name stays `refused`.
 - The cut's own git folder is in the Sandbox's `TMPDIR`, and the Agents run as the same uid there. So an Agent's process
