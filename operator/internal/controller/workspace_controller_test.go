@@ -96,11 +96,12 @@ var _ = Describe("Workspace Controller", func() {
 	effectorKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("f", 32)))
 	orchKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32)))
 	var (
-		ns    string
-		keys  *fakeKeys
-		r     *WorkspaceReconciler
-		clock time.Time
-		seq   int
+		ns      string
+		cacheIP string
+		keys    *fakeKeys
+		r       *WorkspaceReconciler
+		clock   time.Time
+		seq     int
 	)
 
 	converged := func(edit func(string) string) {
@@ -259,6 +260,7 @@ var _ = Describe("Workspace Controller", func() {
 			Now:      func() time.Time { return clock },
 		}
 		converged(nil)
+		cacheIP = makeCacheService(ns)
 	})
 
 	It("composes the pair in three steps, and writes no Sandbox CR before it has read the keys", func() {
@@ -312,6 +314,14 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(pair)}, &cm)).To(Succeed())
 		Expect(cm.Data[ws.ProxyConfigKey]).To(ContainSubstring(`"egress"`))
 		Expect(cm.Data[ws.ReposKey]).To(ContainSubstring(`"identity":"github.com/acme/app"`))
+		var pf ws.ProxyFile
+		Expect(json.Unmarshal([]byte(cm.Data[ws.ProxyConfigKey]), &pf)).To(Succeed())
+		Expect(cacheIP).NotTo(BeEmpty())
+		Expect(pf.Cache).To(Equal(cacheIP+":8080"), "proxy gets the address of the cache's Service")
+		Expect(pf.Address).To(Equal(svc.Spec.ClusterIP), "proxy's resolver answers the Custodian Service's address")
+		var ef ws.EffectorFile
+		Expect(json.Unmarshal([]byte(cm.Data[ws.EffectorConfigKey]), &ef)).To(Succeed())
+		Expect(ef.Placement).To(Equal(name))
 
 		By("no Sandbox CR and no key read while the Custodian pod is not Ready")
 		Expect(sandboxCR(name)).To(BeNil())
@@ -543,6 +553,24 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(settle(name)).To(BeNil())
 		Expect(pod(w.Status.Custodian.Pod.Name)).To(BeNil())
 		Expect(pod(name)).To(BeNil())
+	})
+
+	It("waits for the Instance's Repo cache before it writes proxy's config, for a Workspace with a Repo", func() {
+		const name = "ws-cache-wait"
+		Expect(k8sClient.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: ws.CacheService, Namespace: ns}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+		Expect(w.Status.Message).To(ContainSubstring(ws.CacheService))
+		var cm corev1.ConfigMap
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(w.Status.Pair)}, &cm)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no config of proxy with no cache: the ConfigMap is immutable")
+		Expect(pod(custodianName(name))).To(BeNil())
+
+		ip := makeCacheService(ns)
+		settle(name)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(w.Status.Pair)}, &cm)).To(Succeed())
+		Expect(cm.Data[ws.ProxyConfigKey]).To(ContainSubstring(`"cache":"` + ip + `:8080"`))
 	})
 
 	It("waits for its converged ConfigMap", func() {

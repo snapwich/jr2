@@ -84,6 +84,7 @@ var _ = Describe("Command Controller", func() {
 			Immutable:  ptr.To(true),
 			Data:       map[string]string{ws.ConvergedKey: string(b)},
 		})).To(Succeed())
+		makeCacheService(ns)
 	})
 
 	getWS := func(name string) *jr2v1alpha1.Workspace {

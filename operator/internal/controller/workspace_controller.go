@@ -10,6 +10,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -271,18 +273,10 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	if res, stop := r.isolation(ctx, obj, conv, &facts); stop {
 		return res, nil
 	}
-	repos := make([]ws.RepoEntry, 0, len(obj.Spec.Repos))
-	for _, rs := range obj.Spec.Repos {
-		id, err := ws.RepoIdentity(rs.URL)
-		if err != nil {
-			refuse(obj, "repo slot %q: %v", rs.Slot, err)
-			return ctrl.Result{}, nil
-		}
-		if !ws.MatchCredential(id, conv.GitCredentials) {
-			refuse(obj, "repo slot %q: the url %q matches no entry of git.credentials (ADR-0051)", rs.Slot, rs.URL)
-			return ctrl.Result{}, nil
-		}
-		repos = append(repos, ws.RepoEntry{Slot: rs.Slot, URL: rs.URL, Identity: id})
+	repos, why := runRepos(obj, conv)
+	if why != "" {
+		refuse(obj, "%s", why)
+		return ctrl.Result{}, nil
 	}
 	pair := ws.PairID(string(obj.UID))
 	if obj.Status.Pair == "" {
@@ -316,8 +310,22 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
-	// Step 2: `proxy`'s config, then the Custodian pod, one time.
-	cm, err := ws.ProxyConfig(in, repos)
+	// Step 2: `proxy`'s config, then the Custodian pod, one time. `proxy` gets the cache's address
+	// when the Workspace has a Repo (ADR-0053); the pair's ConfigMap is immutable, so the operator
+	// waits for the cache's Service before it writes it.
+	pf := ws.PairFacts{Address: cs.Address, Repos: repos}
+	if ws.NeedsCache(&facts, repos) {
+		addr, why, err := r.cacheAddress(ctx, obj.Namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if why != "" {
+			pending(obj, "%s", why)
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		}
+		pf.Cache = addr
+	}
+	cm, err := ws.ProxyConfig(in, pf)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -362,6 +370,24 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	return r.sandbox(ctx, obj, in, save, pub)
 }
 
+// runRepos are the per-run Repos of the Workspace object, each with its identity. why is the reason
+// of a refusal: a url that is not a Repo's url, or that matches no entry of `git.credentials`
+// (ADR-0051).
+func runRepos(obj *jr2v1alpha1.Workspace, conv *ws.Converged) ([]ws.RepoEntry, string) {
+	repos := make([]ws.RepoEntry, 0, len(obj.Spec.Repos))
+	for _, rs := range obj.Spec.Repos {
+		id, err := ws.RepoIdentity(rs.URL)
+		if err != nil {
+			return nil, fmt.Sprintf("repo slot %q: %v", rs.Slot, err)
+		}
+		if !ws.MatchCredential(id, conv.GitCredentials) {
+			return nil, fmt.Sprintf("repo slot %q: the url %q matches no entry of git.credentials (ADR-0051)", rs.Slot, rs.URL)
+		}
+		repos = append(repos, ws.RepoEntry{Slot: rs.Slot, URL: rs.URL, Identity: id})
+	}
+	return repos, ""
+}
+
 // isolation checks the Isolation case before the operator makes anything, and while no Sandbox CR
 // is made: a Sandbox keeps the kernel that it started on (ADR-0085). stop: the object is refused,
 // or waits for a read of its RuntimeClass.
@@ -390,6 +416,27 @@ func (r *WorkspaceReconciler) fence(ctx context.Context, obj *jr2v1alpha1.Worksp
 		}
 	}
 	return r.ensure(ctx, obj, ws.Service(in), svc)
+}
+
+// cacheAddress is host:port of the Instance's Repo cache: the cluster IP of the Service
+// `jr2-repo-cache` in the Workspace object's namespace, which `jr2 up` makes, and its port 8080
+// (ADR-0051). `proxy` resolves each name as an absolute name, with no search list, so the operator
+// gives it the address and not a name whose cluster domain it would have to know. why is the
+// reason of a wait: no Service, or no address yet.
+func (r *WorkspaceReconciler) cacheAddress(ctx context.Context, namespace string) (addr, why string, err error) {
+	var svc corev1.Service
+	if err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ws.CacheService}, &svc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", fmt.Sprintf("the Workspace has a Repo, and the namespace has no Service %s of the Instance's Repo cache (ADR-0051)",
+				ws.CacheService), nil
+		}
+		return "", "", err
+	}
+	ip := svc.Spec.ClusterIP
+	if ip == "" || ip == corev1.ClusterIPNone {
+		return "", fmt.Sprintf("the Service %s of the Instance's Repo cache has no cluster IP", ws.CacheService), nil
+	}
+	return net.JoinHostPort(ip, strconv.Itoa(ws.CachePort)), "", nil
 }
 
 // waitError is a converged ConfigMap that is not there yet: a wait, not a refusal.

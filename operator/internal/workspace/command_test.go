@@ -134,7 +134,7 @@ func TestTheCommandConvergedRefusals(t *testing.T) {
 			deploy(m)["secrets"] = []any{map[string]any{"name": "a", "secret": "s", "key": "a/b"}}
 		}, "is not a key"},
 		"an unknown field of a command": {func(m map[string]any) { deploy(m)["privileged"] = true }, `unknown field "privileged"`},
-		"an effector config not object": {func(m map[string]any) { coder(m)["effector"] = []any{} }, "effector is not a JSON object"},
+		"an effector config not object": {func(m map[string]any) { coder(m)["effector"] = []any{} }, "cannot unmarshal array"},
 		"a push Secret name with a dot dot": {func(m map[string]any) {
 			m["gitCredentials"] = []any{map[string]any{"match": "x/", "push": "A_B"}}
 		}, "is not a Secret name"},

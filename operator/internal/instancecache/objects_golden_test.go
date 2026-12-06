@@ -7,11 +7,11 @@ SPDX-License-Identifier: MIT
 package instancecache
 
 import (
-	"bytes"
 	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -74,7 +74,7 @@ func TestTheObjectsAreTheGoldenFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v (write it with -args -update)", err)
 	}
-	if !bytes.Equal(got, want) {
+	if !sameJSON(t, got, want) {
 		t.Fatalf("Objects(goldenShape()) differs from %s; if the change is meant, write it with -args -update and "+
 			"change what jr2 up applies to match:\n%s", path, got)
 	}
@@ -100,4 +100,17 @@ func pruneEmpty(v any) any {
 		return t
 	}
 	return v
+}
+
+// sameJSON compares two JSON texts by value, so that the file may be formatted by prettier.
+func sameJSON(t *testing.T, a, b []byte) bool {
+	t.Helper()
+	var x, y any
+	if err := json.Unmarshal(a, &x); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &y); err != nil {
+		t.Fatalf("the golden file is not JSON: %v", err)
+	}
+	return reflect.DeepEqual(x, y)
 }
