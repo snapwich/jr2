@@ -476,13 +476,21 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 		s.failSafe(id, words(op, root, rel, err))
 		return
 	}
-	done := false
-	defer func() {
-		_ = syscall.Close(fd)
-		if !done {
-			unlinkIfSame(dirfd, name, made)
+	// abort closes the file and removes it, before the last frame is sent: a caller that reads the
+	// error finds no file. It does its work once.
+	aborted := false
+	abort := func() {
+		if aborted {
+			return
 		}
-	}()
+		aborted = true
+		if fd >= 0 {
+			_ = syscall.Close(fd)
+			fd = -1
+		}
+		unlinkIfSame(dirfd, name, made)
+	}
+	defer abort()
 	if !s.send(map[string]any{"id": id, "op": "opened"}) {
 		return
 	}
@@ -491,19 +499,22 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 		chunk, closing, end := w.next()
 		switch {
 		case end == "canceled":
+			abort()
 			s.fail(id, codeCanceled, op+" "+root+"/"+rel+": the write was cancelled, and the file is removed")
 			return
 		case end != "":
+			abort()
 			s.fail(id, "EINVAL", op+" "+root+"/"+rel+": "+end+"; the file is removed")
 			return
 		case closing:
-			if err := syscall.Close(fd); err != nil {
-				fd = -1
+			err := syscall.Close(fd)
+			fd = -1
+			if err != nil {
+				abort()
 				s.failSafe(id, words(op, root, rel, err))
 				return
 			}
-			fd = -1
-			done = true
+			aborted = true // A closed file is kept.
 			s.send(map[string]any{"id": id, "op": "ok", "bytes": total})
 			return
 		}
@@ -517,6 +528,7 @@ func (s *spawner) streamWrite(id string, w *writeStream, root, rel string, mode 
 				continue
 			}
 			if err != nil {
+				abort()
 				s.failSafe(id, words(op, root, rel, err))
 				return
 			}
