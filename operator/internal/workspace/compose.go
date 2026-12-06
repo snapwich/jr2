@@ -96,7 +96,7 @@ func proxyPorts() []networkingv1.NetworkPolicyPort {
 func SandboxPolicy(in Input) *networkingv1.NetworkPolicy {
 	ports := append(proxyPorts(), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
 	return &networkingv1.NetworkPolicy{
-		ObjectMeta: in.meta(SandboxPolicyName(in.WS.Name), RoleSandbox),
+		ObjectMeta: in.meta(SandboxPolicyName(in.Pair), RoleSandbox),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: in.selector(RoleSandbox)},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
@@ -116,7 +116,7 @@ func SandboxPolicy(in Input) *networkingv1.NetworkPolicy {
 func CustodianPolicy(in Input) *networkingv1.NetworkPolicy {
 	sandboxPorts := append(proxyPorts(), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
 	return &networkingv1.NetworkPolicy{
-		ObjectMeta: in.meta(CustodianPolicyName(in.WS.Name), RoleCustodian),
+		ObjectMeta: in.meta(CustodianPolicyName(in.Pair), RoleCustodian),
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: metav1.LabelSelector{MatchLabels: in.selector(RoleCustodian)},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
@@ -194,7 +194,7 @@ func ProxyConfig(in Input, repos []RepoEntry) (*corev1.ConfigMap, error) {
 		return nil, err
 	}
 	return &corev1.ConfigMap{
-		ObjectMeta: in.meta(ProxyConfigName(in.WS.Name), RoleCustodian),
+		ObjectMeta: in.meta(ProxyConfigName(in.Pair), RoleCustodian),
 		Immutable:  ptr.To(true),
 		Data:       map[string]string{ProxyConfigKey: string(in.F.Proxy), ReposKey: string(r)},
 	}, nil
@@ -347,7 +347,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 		{Name: "conversations", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "harness-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "proxy-config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: ProxyConfigName(in.WS.Name)},
+			LocalObjectReference: corev1.LocalObjectReference{Name: ProxyConfigName(in.Pair)},
 		}}},
 		trustVolume(in.C.Trust),
 	}
@@ -365,7 +365,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 	// 8444 and 8082 for its key, beside these two. It is not composed yet.
 
 	pod := &corev1.Pod{
-		ObjectMeta: in.meta(CustodianPodName(in.WS.Name), RoleCustodian),
+		ObjectMeta: in.meta(CustodianPodName(in.Pair), RoleCustodian),
 		Spec: corev1.PodSpec{
 			Containers:                   []corev1.Container{harness, proxy},
 			Volumes:                      volumes,

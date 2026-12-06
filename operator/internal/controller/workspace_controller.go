@@ -461,7 +461,7 @@ func (r *WorkspaceReconciler) getPod(ctx context.Context, namespace, name string
 // create had no answer. In neither case can a second create be safe.
 func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error) (*corev1.Pod, ctrl.Result, error) {
 	cs := obj.Status.Custodian
-	name := ws.CustodianPodName(obj.Name)
+	name := ws.CustodianPodName(in.Pair)
 	pod, err := r.getPod(ctx, obj.Namespace, name)
 	if err != nil {
 		return nil, ctrl.Result{}, err

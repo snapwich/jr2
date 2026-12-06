@@ -165,6 +165,9 @@ var _ = Describe("Workspace Controller", func() {
 		return nil
 	}
 
+	// custodianName is the name of the Custodian pod of the Workspace object name.
+	custodianName := func(name string) string { return ws.CustodianPodName(ws.PairID(string(get(name).UID))) }
+
 	sandboxCR := func(name string) *unstructured.Unstructured {
 		cr := SandboxObject()
 		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, cr)
@@ -224,7 +227,7 @@ var _ = Describe("Workspace Controller", func() {
 	ready := func(name string) *jr2v1alpha1.Workspace {
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		settle(name)
-		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
 		settle(name)
 		setStatus(agentSandbox(name), true, "10.244.0.8", nil)
 		w := settle(name)
@@ -261,8 +264,8 @@ var _ = Describe("Workspace Controller", func() {
 		pair := w.Status.Pair
 		Expect(ws.ValidPairID(pair)).To(BeTrue())
 		var sp, cp networkingv1.NetworkPolicy
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.SandboxPolicyName(name)}, &sp)).To(Succeed())
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.CustodianPolicyName(name)}, &cp)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.SandboxPolicyName(pair)}, &sp)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.CustodianPolicyName(pair)}, &cp)).To(Succeed())
 		var svc corev1.Service
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ServiceName(pair)}, &svc)).To(Succeed())
 		peer := sp.Spec.Egress[0].To[0].PodSelector.MatchLabels
@@ -276,7 +279,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(w.Status.Custodian.Address).To(Equal(svc.Spec.ClusterIP))
 
 		By("step 2: the Custodian pod, which the Service selects")
-		cust := pod(ws.CustodianPodName(name))
+		cust := pod(custodianName(name))
 		Expect(cust).NotTo(BeNil())
 		for k, v := range svc.Spec.Selector {
 			Expect(cust.Labels).To(HaveKeyWithValue(k, v))
@@ -285,7 +288,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(cust.Labels).To(HaveKeyWithValue(ws.LabelWorkspace, "ticket-coder"))
 		Expect(w.Status.Custodian.Pod.UID).To(Equal(string(cust.UID)))
 		var cm corev1.ConfigMap
-		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(name)}, &cm)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(pair)}, &cm)).To(Succeed())
 		Expect(cm.Data[ws.ProxyConfigKey]).To(ContainSubstring(`"egress"`))
 		Expect(cm.Data[ws.ReposKey]).To(ContainSubstring(`"identity":"github.com/acme/app"`))
 
@@ -370,14 +373,14 @@ var _ = Describe("Workspace Controller", func() {
 		w.Labels = map[string]string{"evil": "x"}
 		Expect(k8sClient.Update(ctx, w)).To(Succeed())
 		settle(name)
-		Expect(pod(ws.CustodianPodName(name)).Labels).NotTo(HaveKey("evil"))
+		Expect(pod(custodianName(name)).Labels).NotTo(HaveKey("evil"))
 	})
 
 	It("copies each pod's facts into the status", func() {
 		const name = "ws-copy"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		settle(name)
-		cust := pod(ws.CustodianPodName(name))
+		cust := pod(custodianName(name))
 		cust.Status.Phase = corev1.PodPending
 		cust.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
 			Message: "0/3 nodes are available: 3 Insufficient cpu."}}
@@ -439,13 +442,13 @@ var _ = Describe("Workspace Controller", func() {
 	It("judges a Custodian pod that is gone Lost, and makes no second one", func() {
 		const name = "ws-custodian-gone"
 		ready(name)
-		cust := pod(ws.CustodianPodName(name))
+		cust := pod(custodianName(name))
 		Expect(k8sClient.Delete(ctx, cust, client.GracePeriodSeconds(0))).To(Succeed())
 		w := settle(name)
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
 		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
 		Expect(w.Status.Lost.Reason).To(Equal("PodDeleted"))
-		Expect(pod(ws.CustodianPodName(name))).To(BeNil(), "a Custodian pod that is gone stays gone")
+		Expect(pod(custodianName(name))).To(BeNil(), "a Custodian pod that is gone stays gone")
 	})
 
 	It("judges a pod that failed in place Lost, with its own reason", func() {
@@ -466,7 +469,7 @@ var _ = Describe("Workspace Controller", func() {
 		const name = "ws-foreign"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		settle(name)
-		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
 		settle(name)
 		foreign := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{ws.LabelPair: "x", ws.LabelRole: ws.RoleSandbox}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "i"}}}}
@@ -490,7 +493,7 @@ var _ = Describe("Workspace Controller", func() {
 
 	It("deletes the object when its Sandbox CR is gone and its time has passed", func() {
 		const name = "ws-backstop"
-		ready(name)
+		cust := ready(name).Status.Custodian.Pod.Name
 		Expect(k8sClient.Delete(ctx, sandboxCR(name))).To(Succeed())
 		Expect(k8sClient.Delete(ctx, pod(name), client.GracePeriodSeconds(0))).To(Succeed())
 		w := settle(name)
@@ -498,7 +501,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(w.Status.Lost.Reason).To(Equal("SandboxGone"))
 		clock = clock.Add(31 * time.Minute)
 		Expect(settle(name)).To(BeNil(), "the object is gone after its teardown")
-		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+		Expect(pod(cust)).To(BeNil())
 	})
 
 	It("waits for the pods of the pair before it lets a deleted object go", func() {
@@ -509,7 +512,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sandboxCR(name)).To(BeNil())
 		Expect(settle(name)).To(BeNil())
-		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+		Expect(pod(w.Status.Custodian.Pod.Name)).To(BeNil())
 		Expect(pod(name)).To(BeNil())
 	})
 
@@ -539,7 +542,7 @@ var _ = Describe("Workspace Controller", func() {
 			w := settle(name)
 			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused), name)
 			Expect(w.Status.Pair).To(BeEmpty(), name)
-			Expect(pod(ws.CustodianPodName(name))).To(BeNil(), name)
+			Expect(pod(custodianName(name))).To(BeNil(), name)
 		}
 	})
 
@@ -679,11 +682,11 @@ var _ = Describe("Workspace Controller", func() {
 				name += "-fail"
 			}
 			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
-			passUntil(lossy(name, isCustodian, fail), name, func() bool { return pod(ws.CustodianPodName(name)) != nil })
-			first := pod(ws.CustodianPodName(name))
+			passUntil(lossy(name, isCustodian, fail), name, func() bool { return pod(custodianName(name)) != nil })
+			first := pod(custodianName(name))
 			Expect(k8sClient.Delete(ctx, first, client.GracePeriodSeconds(0))).To(Succeed())
 			w := settle(name)
-			Expect(pod(ws.CustodianPodName(name))).To(BeNil(), "a second Custodian pod is made")
+			Expect(pod(custodianName(name))).To(BeNil(), "a second Custodian pod is made")
 			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
 			Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
 		})
@@ -694,7 +697,7 @@ var _ = Describe("Workspace Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 			settle(name)
-			setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+			setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
 			passUntil(lossy(name, isSandbox, fail), name, func() bool { return sandboxCR(name) != nil })
 			Expect(k8sClient.Delete(ctx, sandboxCR(name))).To(Succeed())
 			w := settle(name)
@@ -712,7 +715,19 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
 		w = settle(name)
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
-		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+		Expect(pod(custodianName(name))).To(BeNil())
+	})
+
+	It("gives the objects of a pair names that no Workspace object can have", func() {
+		By("a Workspace whose name ends as the operator's names of another pair once did")
+		ready("px-custodian")
+		w := ready("px")
+		Expect(w.Status.Custodian.Pod.Name).NotTo(Equal("px-custodian"))
+
+		By("the names of the Instance's own objects")
+		for _, name := range []string{"jr2", "jr2-instance-harness-0", "jr2-custodian-abcdefghijkl", "jr2-proxy-abcdefghijkl"} {
+			Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).NotTo(Succeed(), name)
+		}
 	})
 
 	It("refuses the valid pair id of another Workspace object, and its teardown deletes no pod of that pair", func() {
@@ -750,7 +765,7 @@ var _ = Describe("Workspace Controller", func() {
 		keys.err = errors.New("connection refused")
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		settle(name)
-		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
 		w := settle(name)
 		Expect(sandboxCR(name)).To(BeNil())
 		w.Status.Custodian.Keys = &jr2v1alpha1.CustodianKeys{Harness: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32)))}
@@ -780,8 +795,8 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(k8sClient.Create(ctx, newWorkspace(name, func(w *jr2v1alpha1.Workspace) {
 			w.Spec.ShutdownTime = metav1.NewTime(time.Now().Add(30 * time.Minute).Truncate(time.Second))
 		}))).To(Succeed())
-		Eventually(func() *corev1.Pod { return pod(ws.CustodianPodName(name)) }, 20*time.Second, 100*time.Millisecond).ShouldNot(BeNil())
-		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		Eventually(func() *corev1.Pod { return pod(custodianName(name)) }, 20*time.Second, 100*time.Millisecond).ShouldNot(BeNil())
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
 		Eventually(func() *unstructured.Unstructured { return sandboxCR(name) }, 20*time.Second, 100*time.Millisecond).ShouldNot(BeNil(),
 			"the Custodian pod's change woke the object, and its keys were read")
 		setStatus(agentSandbox(name), true, "10.244.0.8", nil)

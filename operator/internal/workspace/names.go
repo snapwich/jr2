@@ -73,13 +73,15 @@ const (
 )
 
 // Names of the objects of a pair. The Sandbox CR, and so its pod, has the Workspace object's name
-// (a DNS label of at most 63 characters). The Service's name must be a DNS label too, so it is made
-// from the pair's id.
-func CustodianPodName(ws string) string    { return ws + "-custodian" }
-func SandboxPolicyName(ws string) string   { return ws + "-sandbox" }
-func CustodianPolicyName(ws string) string { return ws + "-custodian" }
-func ProxyConfigName(ws string) string     { return ws + "-proxy" }
-func ServiceName(pair string) string       { return "jr2-custodian-" + pair }
+// (a DNS label of at most 63 characters). Each other object has a name made from the pair's id,
+// with the prefix `jr2-`, which no Workspace object's name can have (its CRD refuses it), so that
+// no Workspace object can take the name of an object of another pair or of the Instance
+// (ADR-0001). Each name is a DNS label.
+func CustodianPodName(pair string) string    { return "jr2-custodian-" + pair }
+func SandboxPolicyName(pair string) string   { return "jr2-sandbox-" + pair }
+func CustodianPolicyName(pair string) string { return "jr2-custodian-" + pair }
+func ProxyConfigName(pair string) string     { return "jr2-proxy-" + pair }
+func ServiceName(pair string) string         { return "jr2-custodian-" + pair }
 
 const pairAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 

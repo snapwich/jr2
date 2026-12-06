@@ -571,6 +571,9 @@ spec:
             <= 63
         - message: the name instance is the placement of the Instance Custodian (ADR-0058)
           rule: self.metadata.name != 'instance'
+        - message: the prefix jr2- is for the operator's objects of a pair and the
+            Instance's own objects (ADR-0001)
+          rule: self.metadata.name != 'jr2' && !self.metadata.name.startsWith('jr2-')
     served: true
     storage: true
     subresources:

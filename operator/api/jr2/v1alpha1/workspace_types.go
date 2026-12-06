@@ -315,6 +315,7 @@ type WorkspaceStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && self.metadata.name.size() <= 63",message="the name of a Workspace object is a DNS label of at most 63 characters: it is the name of its Sandbox CR and pod"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name != 'instance'",message="the name instance is the placement of the Instance Custodian (ADR-0058)"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'jr2' && !self.metadata.name.startsWith('jr2-')",message="the prefix jr2- is for the operator's objects of a pair and the Instance's own objects (ADR-0001)"
 
 // Workspace is a Workspace object: the Orchestrator's ask for one Sandbox and its Custodian
 // (ADR-0001). The operator composes from it the pair's NetworkPolicies and the Custodian's
