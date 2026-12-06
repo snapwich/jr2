@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -88,10 +89,6 @@ func newPodRig(t *testing.T, sandboxPath string) *podRig {
 		sandboxPath = hostPath
 	}
 	r.startGuest(r.addr, sandboxValue, spawner.Options{Env: []string{"PATH=" + sandboxPath}})
-	sandboxTmp := filepath.Join(r.pod.Root, "sandbox-tmp")
-	if err := os.Mkdir(sandboxTmp, 0o755); err != nil {
-		t.Fatal(err)
-	}
 
 	r.podDir = filepath.Join(t.TempDir(), "command-pod")
 	r.secret = filepath.Join(t.TempDir(), "secrets")
@@ -105,7 +102,7 @@ func newPodRig(t *testing.T, sandboxPath string) *podRig {
 	}
 	r.runner = &PodRunner{Guests: l,
 		Sandbox:     func(ctx context.Context) (*guestwire.Conn, error) { return l.Peer(ctx, sandboxValue) },
-		SandboxRoot: r.pod.Work, SandboxTmp: sandboxTmp, PodRoot: r.podDir,
+		SandboxRoot: r.pod.Work, PodRoot: r.podDir,
 		Secrets: map[string]string{"token": tokenValue}, Scrubber: scrub.New(map[string]string{"token": tokenValue})}
 	return r
 }
@@ -126,6 +123,31 @@ func (r *podRig) startGuest(addr, value string, opts spawner.Options) {
 // alone, and it reads its secret files.
 func (r *podRig) startCommandPod(addr, value string) {
 	r.startGuest(addr, value, spawner.Options{Env: []string{"PATH=" + hostPath}, SecretsDir: r.secret})
+}
+
+// snapshot is each path beneath root with its mode, size and mtime, one per line.
+func snapshot(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		size := info.Size()
+		if d.IsDir() {
+			size = 0
+		}
+		fmt.Fprintf(&b, "%s %v %d %d\n", p, info.Mode(), size, info.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
 }
 
 func newValue(t *testing.T) string {
@@ -176,6 +198,7 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 		t.Fatal(err)
 	}
 	r.pod.Plant()
+	before := snapshot(t, r.pod.Root)
 	value := newValue(t)
 	r.startCommandPod(r.addr, value)
 	req := r.start(value, time.Minute, "sh", "-c",
@@ -198,12 +221,13 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 	if !out.Command.Dirty {
 		t.Fatal("the Worktree held an uncommitted edit, and dirty is false")
 	}
-	// The bundle and its git folders are gone from both pods.
+	// The bundle and its git folder are gone from the pod, and nothing was written into the
+	// Sandbox: no file of its root was made, changed or removed (ADR-0068).
 	if _, err := os.Stat(filepath.Join(r.podDir, "in")); !os.IsNotExist(err) {
 		t.Fatalf("the Command pod's bundle folder is left: %v", err)
 	}
-	if left, _ := os.ReadDir(r.runner.SandboxTmp); len(left) != 0 {
-		t.Fatalf("the Sandbox's bundle folder is left: %v", left)
+	if after := snapshot(t, r.pod.Root); after != before {
+		t.Fatalf("the Sandbox's root changed:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 	if ran := r.pod.Ran(); len(ran) != 0 {
 		t.Fatalf("programs the Agent planted ran: %v", ran)
@@ -325,14 +349,15 @@ func TestAGuestAgentWithAWrongValueIsNotTheCommandPod(t *testing.T) {
 	}
 }
 
-// ADR-0068: a Sandbox that bundles another commit than the pinned one is refused: the bundle must
-// name exactly one ref, at the pin, and the command does not run.
+// ADR-0068: a Sandbox that packs another commit than the pinned one is refused: the Effector writes
+// the bundle's one ref, at the pin, so the pod's git finds no pin in the pack, and the command does
+// not run.
 func TestASandboxThatSendsAnotherCommitIsRefused(t *testing.T) {
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The Sandbox's PATH is its word: its "git" moves the bundle's ref to the commit before the pin.
+	// The Sandbox's PATH is its word: its "git" packs the commit before the pin.
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -340,8 +365,9 @@ func TestASandboxThatSendsAnotherCommitIsRefused(t *testing.T) {
 	r := newPodRig(t, bin+":"+hostPath)
 	other := r.pod.Commit("other", map[string]string{"a.txt": "other\n"})
 	r.pod.Commit("pinned", map[string]string{"a.txt": "pinned\n"})
-	script := "#!/bin/sh\n" + realGit + " \"$@\" || exit $?\n" +
-		"case \"$*\" in *update-ref*) exec " + realGit + " \"$1\" update-ref refs/heads/command " + other + ";; esac\n"
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *pack-objects*) cat >/dev/null; echo " + other + " | " + realGit + " \"$@\"; exit $?;; esac\n" +
+		"exec " + realGit + " \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +375,7 @@ func TestASandboxThatSendsAnotherCommitIsRefused(t *testing.T) {
 	r.startCommandPod(r.addr, value)
 	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
 	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
-		!strings.Contains(out.Command.Tail, "does not name exactly one ref at commit") {
+		!strings.Contains(out.Command.Tail, "the Sandbox's bundle does not hold commit") {
 		t.Fatalf("got %+v %+v", out, out.Command)
 	}
 	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {

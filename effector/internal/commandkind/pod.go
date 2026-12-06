@@ -12,13 +12,13 @@ package commandkind
 //     connection within the command's own timeout. At most MaxPods commands wait for or hold a pod
 //     at one time; one more could not start.
 //  2. The commit (the pin, read from the Sandbox's guest agent when the start came) goes from the
-//     Sandbox to the pod as a git bundle of its whole history, and never through the Repo cache.
-//     In the Sandbox: a git folder of its own in the Sandbox's TMPDIR, whose alternates are the
-//     Agent's objects, with one ref, `refs/heads/command`, at the pin; `git bundle create` of that
-//     ref. The Effector reads the bundle by the safe stream read and writes it into the pod by the
-//     safe stream write, a part at a time: it reads a part from the Sandbox only when the pod wrote
-//     all but a small window of what came before, so it never holds the bundle, and it counts the
-//     bytes against the bound of a Handoff, 1 GiB (ADR-0080). In the pod, as a nested Workspace's
+//     Sandbox to the pod as a git bundle of its whole history (carry), and never through the Repo
+//     cache. Nothing is written into the Sandbox: the Effector writes the bundle's header (one ref,
+//     `refs/heads/command`, at the pin) into the pod, then the pack that the Sandbox's git streams
+//     (`pack-objects --revs --stdout` of the pin) by the safe stream write, a part at a time: it
+//     reads the next part of the Sandbox's output only when the pod wrote all but a small window of
+//     what came before, so it never holds the bundle, and it counts the bytes against the bound of
+//     a Handoff, 1 GiB (ADR-0080). In the pod, as a nested Workspace's
 //     cut takes a Handoff (ADR-0080): the bundle must name exactly one ref, at the pin; it is
 //     unbundled into a git folder of its own whose alternates are the clone's objects; the clone
 //     fetches that ref over file:// with fetch.fsckObjects, so git checks each object that enters
@@ -39,11 +39,8 @@ package commandkind
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"strings"
 	"sync"
@@ -65,9 +62,6 @@ const DefaultMaxPods = 8
 // KillWait is how long the Effector waits for a command's exit after its SIGKILL.
 var KillWait = 10 * time.Second
 
-// SandboxTmp is the folder of the Sandbox where the bundle is made: its TMPDIR.
-const SandboxTmp = "/tmp"
-
 // PodRoot is the work folder of a Command pod, which the operator gives it writable: the checkout,
 // HOME, TMPDIR and the bundle's folder are in it.
 const PodRoot = "/work"
@@ -87,10 +81,9 @@ type PodRunner struct {
 	Guests *guestwire.Listener
 	// Sandbox gives the live connection of the Sandbox's guest agent.
 	Sandbox pushkind.Sandbox
-	// SandboxRoot is the Sandbox's work root ("" is /work), SandboxTmp its folder for the bundle
-	// ("" is SandboxTmp), PodRoot the Command pod's work folder ("" is PodRoot). Only tests, whose
-	// guest agents run on the test's host, set them.
-	SandboxRoot, SandboxTmp, PodRoot string
+	// SandboxRoot is the Sandbox's work root ("" is /work), PodRoot the Command pod's work folder
+	// ("" is PodRoot). Only tests, whose guest agents run on the test's host, set them.
+	SandboxRoot, PodRoot string
 	// Secrets are the secrets this Effector holds: a command may name only these. The Effector
 	// sends none of them; it holds them to scrub the output (ADR-0068).
 	Secrets  map[string]string
@@ -375,69 +368,41 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 	return ""
 }
 
-// carry makes the bundle of the pin in the Sandbox and writes it into the pod, as
-// <podRoot>/in/commit.bundle. It gives "" or the words of why it could not.
+// carry writes the bundle of the pin into the pod, as <podRoot>/in/commit.bundle, and writes
+// nothing into the Sandbox (ADR-0068). The bundle is git's v2 form: a header that the Effector
+// writes, with one ref, refs/heads/command, at the pin and no prerequisite, then the pack of the pin
+// and all that it reaches, which the Sandbox's git streams (`pack-objects --revs --stdout`, against
+// the Agent's own objects, under the clean config). `git bundle create` cannot serve: it writes a
+// file, and it names its tips by refs, where the pin is a commit id. The pack goes straight from
+// the Sandbox's connection into the pod's file: each part is written into the pod, which takes at
+// most a window that it did not write yet, before the Effector reads the next part of the Sandbox's
+// output. The spawn's output has no credit of its own, so this wait holds the Sandbox's connection:
+// while a part waits for the pod, no other call on that connection moves, at most until the
+// command's timeout. The bytes count against the bound of a Handoff. The Effector does not parse
+// the pack: the pod's git checks it. It gives "" or the words of why it could not.
 func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec, podRoot string) string {
-	tmp := or(r.SandboxTmp, SandboxTmp)
-	var b [12]byte
-	_, _ = rand.Read(b[:])
-	name := "jr2-command-" + hex.EncodeToString(b[:])
-	if err := sandbox.Mkdir(run, tmp, name); err != nil {
-		return failure(run, "the Sandbox's folder for the bundle could not be made", err)
-	}
-	defer func() {
-		// The folder goes whatever the run's end, with a time of its own.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(run), 30*time.Second)
-		defer cancel()
-		_ = sandbox.Remove(ctx, tmp, name)
-	}()
-	dir := path.Join(tmp, name)
-	own := path.Join(dir, "git")
-	if _, why := git(run, sandbox, "the Sandbox", guestwire.Git{Dir: dir,
-		Args: []string{"init", "-q", "--bare", "--template=", own}}); why != "" {
-		return why
-	}
-	if err := sandbox.Mkdir(run, dir, "git/objects/info"); err != nil {
-		return failure(run, "the Sandbox's folder for the bundle could not be made", err)
-	}
-	objects := path.Join(guestwire.In(r.SandboxRoot, spec.Repo.GitDir), "objects")
-	if err := writeSmall(run, sandbox, dir, "git/objects/info/alternates", objects+"\n"); err != nil {
-		return failure(run, "the Sandbox's folder for the bundle could not be made", err)
-	}
-	if _, why := git(run, sandbox, "the Sandbox", guestwire.Git{GitDir: own,
-		Args: []string{"update-ref", commandRef, spec.Pin}}); why != "" {
-		return "the Agent's repository does not hold commit " + spec.Pin + " (" + why + ")"
-	}
-	file := path.Join(dir, "commit.bundle")
-	if _, why := git(run, sandbox, "the Sandbox", guestwire.Git{GitDir: own,
-		Args: []string{"bundle", "create", "-q", file, commandRef}}); why != "" {
-		return "the Sandbox's git did not bundle commit " + spec.Pin + ": " + why
-	}
 	maxBundle := r.MaxBundle
 	if maxBundle <= 0 {
 		maxBundle = DefaultMaxBundle
 	}
 	tooLarge := fmt.Sprintf("the bundle of commit %s is more than %d bytes, the bound of a Handoff (ADR-0080)",
 		spec.Pin, maxBundle)
-	from, err := sandbox.OpenStream(run, dir, "commit.bundle", maxBundle)
-	if guestwire.Is(err, "ETOOLARGE") {
+	header := "# v2 git bundle\n" + spec.Pin + " " + commandRef + "\n\n"
+	if int64(len(header)) >= maxBundle {
 		return tooLarge
-	}
-	if err != nil {
-		return failure(run, "the Sandbox's bundle could not be read", err)
-	}
-	defer func() { _ = from.Close() }()
-	if from.Links != 1 {
-		return "the Sandbox's bundle has more than one link"
 	}
 	to, err := pod.CreateFile(run, podRoot, "in/commit.bundle", 0o600)
 	if err != nil {
 		return failure(run, "the Command pod's bundle could not be made", err)
 	}
-	// A pipe: one part of at most 64 KiB at a time, read from the Sandbox only when the pod took
-	// all but a window of what came before (FileWriter.Write waits for that).
-	buf := make([]byte, 64<<10)
-	if _, err := io.CopyBuffer(writerOnly{to}, readerOnly{from}, buf); err != nil {
+	if _, err := to.Write([]byte(header)); err != nil {
+		to.Cancel()
+		return failure(run, "the bundle could not be carried from the Sandbox to the Command pod", err)
+	}
+	exit, err := sandbox.RunGit(run, guestwire.Git{GitDir: guestwire.In(r.SandboxRoot, spec.Repo.GitDir),
+		Args:  []string{"pack-objects", "--revs", "--stdout", "-q"},
+		Stdin: []byte(spec.Pin + "\n"), Stdout: to, MaxStdout: maxBundle - int64(len(header))})
+	if err != nil {
 		to.Cancel()
 		var big *guestwire.ErrTooLarge
 		if errors.As(err, &big) {
@@ -445,20 +410,16 @@ func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spe
 		}
 		return failure(run, "the bundle could not be carried from the Sandbox to the Command pod", err)
 	}
+	if exit.Code != 0 || exit.Signal != "" {
+		to.Cancel()
+		return "the Agent's repository does not hold commit " + spec.Pin + ", or its git did not pack it: " +
+			guestwire.LastLine(exit.Stderr)
+	}
 	if err := to.Close(); err != nil {
 		return failure(run, "the Command pod's bundle could not be written", err)
 	}
 	return ""
 }
-
-// readerOnly and writerOnly hide every method but Read and Write, so io.CopyBuffer uses the buffer.
-type readerOnly struct{ r io.Reader }
-
-func (r readerOnly) Read(p []byte) (int, error) { return r.r.Read(p) }
-
-type writerOnly struct{ w io.Writer }
-
-func (w writerOnly) Write(p []byte) (int, error) { return w.w.Write(p) }
 
 // execute spawns the command in the pod's checkout and follows it to its outcome.
 func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spec *wire.CommandSpec) wire.Output {

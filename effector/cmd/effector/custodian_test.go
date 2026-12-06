@@ -64,12 +64,10 @@ func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 	must(t, os.MkdirAll(entry, 0o700))
 	must(t, os.WriteFile(filepath.Join(entry, "entry.json"), []byte(`{"match":"*","order":0,"push":["token"]}`), 0o400))
 	must(t, os.WriteFile(filepath.Join(entry, "password"), []byte("unused-token-value\n"), 0o400))
-	// A credentialed command's secret, and the Sandbox's TMPDIR and a Command pod's work folder, which
-	// the tests' guest agents have on the host.
+	// A credentialed command's secret, and a Command pod's work folder, which the tests' guest agent
+	// has on the host.
 	must(t, os.WriteFile(filepath.Join(dir, "secrets", "token"), []byte(commandToken+"\n"), 0o400))
-	for _, d := range []string{"sandbox-tmp", "command-pod"} {
-		must(t, os.MkdirAll(filepath.Join(p.Root, d), 0o755))
-	}
+	must(t, os.MkdirAll(filepath.Join(p.Root, "command-pod"), 0o755))
 	must(t, os.WriteFile(filepath.Join(own, "effector.json"), []byte(`{"version":1,"placement":"sandbox","targets":[]}`), 0o400))
 	orchPub, orchPriv, _ := ed25519.GenerateKey(rand.Reader)
 	e := &custodianEffector{out: &lockedBuffer{}, keys: freePort(t), health: freePort(t), orch: freePort(t),
@@ -78,7 +76,6 @@ func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 	cmd.Env = append(os.Environ(),
 		"JR2_EFFECTOR_TEST_MAIN=1",
 		"JR2_EFFECTOR_TEST_SANDBOX_ROOT="+p.Work,
-		"JR2_EFFECTOR_TEST_SANDBOX_TMP="+filepath.Join(p.Root, "sandbox-tmp"),
 		"JR2_EFFECTOR_TEST_COMMAND_POD_ROOT="+filepath.Join(p.Root, "command-pod"),
 		"JR2_PLACEMENT=ws-1",
 		"JR2_ORCHESTRATOR_KEY="+custodian.RawKey(orchPub),

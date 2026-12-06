@@ -63,9 +63,9 @@ import (
 // binary's tests set it, since their guest agent runs on the test's host.
 var sandboxRoot string
 
-// sandboxTmp and commandPodRoot are the Sandbox's folder for a command's bundle and a Command pod's
-// work folder: "" is their default (package commandkind). Only this binary's tests set them.
-var sandboxTmp, commandPodRoot string
+// commandPodRoot is a Command pod's work folder: "" is its default (package commandkind). Only this
+// binary's tests set it.
+var commandPodRoot string
 
 // runCustodian serves the Effector of a Custodian until SIGTERM, then drains.
 func runCustodian(logger *log.Logger, c *custodian.Env) error {
@@ -151,7 +151,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 			GitLFS: pushkind.DefaultGitLFS, Sandbox: sandbox,
 			SandboxRoot: sandboxRoot}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
-			SandboxTmp: sandboxTmp, PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
+			PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
 	}
 	opts := server.Options{PeerProved: true, Runner: runner, Scrubber: scrubber, Replica: replica, Log: logger}
 	if runner.Mac != nil {
