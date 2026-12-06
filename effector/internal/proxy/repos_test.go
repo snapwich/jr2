@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -475,6 +476,62 @@ func TestAPushIsRefusedWithTheReason(t *testing.T) {
 		t.Fatalf("a refused request reached the cache: %d then %d", n, got)
 	}
 	r.logHas(t, "reason=push", "status=403")
+}
+
+// A push, or a Git LFS route other than a download, is refused on a host of a Repo in every
+// spelling that a forge reads as the same path: `//` (nginx merges it), a trailing `/`, a `;param`,
+// a dot segment, and a path of no Repo of the Workspace. The host here is on the Egress list with
+// a granted secret, so a request that the refusal missed would reach the remote with the real
+// token (ADR-0053, ADR-0067).
+func TestAPushIsRefusedInEachSpelling(t *testing.T) {
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) {
+		cfg["repos"] = []map[string]any{{"slot": "app", "url": "https://git.test/acme/app.git"}}
+		cfg["_runRepos"] = []map[string]any{}
+	})
+	c := r.client(false)
+	auth := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("x:jr2-held-GIT_TOKEN"))}
+	oid := strings.Repeat("a", 64)
+	for _, u := range []string{
+		"/acme/app.git/git-receive-pack/",
+		"/acme/app.git//git-receive-pack",
+		"/acme/app.git/./git-receive-pack;x",
+		"/acme/app.git;x/git-receive-pack",
+		"/acme/app.git/info/refs/?service=git-receive-pack",
+		"/acme/app.git//info/refs?service=git-receive-pack",
+		"/acme/app.git/info/refs?service=git%2Dreceive-pack",
+		"/acme//app.git/git-receive-pack",
+		"/acme/other.git/git-receive-pack",
+		"/acme/other.git/info/refs?service=git-receive-pack",
+	} {
+		code, body, _ := r.do(c, "POST", "https://git.test"+u, auth)
+		if code != 403 || !strings.Contains(body, "a Machine's push() publishes a branch") {
+			t.Fatalf("%s: %d %s", u, code, body)
+		}
+	}
+	for _, u := range []string{
+		"/acme/app.git//info/lfs/objects/" + oid + "/verify",
+		"/acme/app.git/info/lfs;x/locks",
+		"/acme/other//info/lfs/objects/batch",
+		"/acme/other.git/info/lfs/objects/batch",
+	} {
+		code, body, _ := r.do(c, "POST", "https://git.test"+u, auth)
+		if code != 403 || !strings.Contains(body, "Git LFS downloads only") {
+			t.Fatalf("%s: %d %s", u, code, body)
+		}
+	}
+	if n := len(r.up.got()); n != 0 {
+		t.Fatalf("the remote got %d requests: %+v", n, r.up.got())
+	}
+	// A fetch in one of those spellings goes to the cache, in the canonical path.
+	r.cache.bare(t, "/acme/app")
+	code, _, _ := r.do(c, "GET", "https://git.test/acme//app.git/info/refs/?service=git-upload-pack",
+		map[string]string{"Git-Protocol": "version=2"})
+	if code != 200 || len(r.up.got()) != 0 {
+		t.Fatalf("the fetch: %d, the remote got %d", code, len(r.up.got()))
+	}
+	if got := r.cache.got(); len(got) != 1 || got[0].Path != "/acme/app.git/info/refs" {
+		t.Fatalf("the cache got %+v", got)
+	}
 }
 
 // The Sandbox's own Jr2-Repo-Url is removed: the cache gets the Repo of the path.

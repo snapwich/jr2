@@ -307,54 +307,100 @@ const (
 
 var lfsOID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// matchRepo finds the Repo whose path a request's normal path is under, on the host and port of
-// the connection, and the route. The match ignores case, because the forges do; a Repo whose
-// path matches exactly comes first. rest is the part after the Repo's path.
+// canonPath is the form of a request path that the routes of a Repo are matched on (ADR-0053): an
+// empty segment is removed (nginx merges `//`, so a forge reads `//` as `/`), a `;param` is
+// removed from each segment, and the case is lowered (the forges ignore it). So no spelling that a
+// forge reads as a push, or as a Git LFS route, comes past the refusal. p is cleanPath's result.
+func canonPath(p string) string { return strings.ToLower(canonExact(p)) }
+
+// pushOrLFS reads a canonical path and its raw query on a host of a Repo. It gives
+// routeReceivePack for any segment of git's push service or any query that names it, and
+// routeLFSOther for any path with a segment pair `info/lfs`, whatever the Repo of the path: such a
+// request never reaches the remote with a Repo's secret (ADR-0053, ADR-0067). Else routeNone.
+func pushOrLFS(canon, query string) repoRoute {
+	q := strings.ToLower(query)
+	if u, err := url.QueryUnescape(query); err == nil {
+		q += "&" + strings.ToLower(u)
+	}
+	if strings.Contains(canon, "receive-pack") || strings.Contains(q, "receive-pack") {
+		return routeReceivePack
+	}
+	if strings.Contains(canon+"/", "/info/lfs/") {
+		return routeLFSOther
+	}
+	return routeNone
+}
+
+// matchRepo finds the Repo whose path a request's path is under, on the host and port of the
+// connection, and the route. The match is on canonPath, so it ignores case, as the forges do. The
+// Repo of the longest path wins, and among paths of one length a match in the exact case, so the
+// order of the config never decides it. rest is the part after the Repo's path, in canonical form.
+// On a host of a Repo, a push or a Git LFS route that is not a download of a Repo is refused even
+// when no Repo matches (pushOrLFS).
 func (r *Rules) matchRepo(hp hostPort, path, query string) (*repo, repoRoute, string) {
+	list := r.repos[hp]
+	if len(list) == 0 {
+		return nil, routeNone, ""
+	}
+	canon := canonPath(path)
+	exactPath := canonExact(path)
 	var found *repo
 	var rest string
-	for _, rp := range r.repos[hp] {
-		for _, base := range []string{rp.path + ".git", rp.path} {
-			if len(path) < len(base) || !strings.EqualFold(path[:len(base)], base) {
+	bestLen, bestExact := -1, false
+	for _, rp := range list {
+		low := strings.ToLower(rp.path)
+		for _, base := range []string{low + ".git", low} {
+			if !strings.HasPrefix(canon, base) {
 				continue
 			}
-			tail := path[len(base):]
+			tail := canon[len(base):]
 			if tail != "" && tail[0] != '/' {
 				continue
 			}
-			exact := path[:len(base)] == base
-			if found == nil || exact {
-				found, rest = rp, tail
+			exact := strings.HasPrefix(exactPath, rp.path)
+			if len(base) > bestLen || (len(base) == bestLen && exact && !bestExact) {
+				found, rest, bestLen, bestExact = rp, tail, len(base), exact
 			}
 			break
 		}
 	}
+	guard := pushOrLFS(canon, query)
 	if found == nil {
+		if guard != routeNone {
+			// No Repo of the path: the first Repo of the host names the refusal.
+			return list[0], guard, ""
+		}
 		return nil, routeNone, ""
 	}
-	// git spells each route in lower case; a route in another case is read as git's, so that no
-	// spelling carries a push past the refusal.
-	low := strings.ToLower(rest)
 	q, qerr := url.ParseQuery(query)
 	switch {
-	case low == "/info/refs":
-		switch {
-		case strings.Contains(strings.ToLower(query), "receive-pack"):
-			return found, routeReceivePack, rest
-		case qerr == nil && len(q) == 1 && len(q["service"]) == 1 && q.Get("service") == "git-upload-pack":
+	case guard == routeReceivePack:
+		return found, routeReceivePack, rest
+	case rest == "/info/refs":
+		if qerr == nil && len(q) == 1 && len(q["service"]) == 1 && q.Get("service") == "git-upload-pack" {
 			return found, routeInfoRefs, "/info/refs"
 		}
 		return found, routeNone, rest
-	case low == "/git-upload-pack":
+	case rest == "/git-upload-pack":
 		return found, routeUploadPack, "/git-upload-pack"
-	case low == "/git-receive-pack":
-		return found, routeReceivePack, rest
-	case low == "/info/lfs/objects/batch":
+	case rest == "/info/lfs/objects/batch":
 		return found, routeLFSBatch, "/info/lfs/objects/batch"
-	case strings.HasPrefix(low, "/info/lfs/objects/") && lfsOID.MatchString(strings.TrimPrefix(low, "/info/lfs/objects/")):
-		return found, routeLFSObject, low
-	case strings.HasPrefix(low, "/info/lfs/"):
+	case strings.HasPrefix(rest, "/info/lfs/objects/") && lfsOID.MatchString(strings.TrimPrefix(rest, "/info/lfs/objects/")):
+		return found, routeLFSObject, rest
+	case guard == routeLFSOther:
 		return found, routeLFSOther, rest
 	}
 	return found, routeNone, rest
+}
+
+// canonExact is canonPath without the change of case, for the exact-case tie-break of matchRepo.
+func canonExact(p string) string {
+	var segs []string
+	for s := range strings.SplitSeq(p, "/") {
+		s, _, _ = strings.Cut(s, ";")
+		if s != "" {
+			segs = append(segs, s)
+		}
+	}
+	return "/" + strings.Join(segs, "/")
 }
