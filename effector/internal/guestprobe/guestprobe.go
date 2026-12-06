@@ -10,15 +10,25 @@
 //   - The guest agent is the command of its container, and the pod does not share its process
 //     namespace, so it is pid 1 there; no other process of the container is pid 1. Workspace code
 //     runs as the same uid as the guest agent, so the uid alone tells nothing: the pid does.
+//
 //   - A process of another pid namespace (the User Container, which shares the pod's network and so
 //     its abstract sockets) is not pid 1 in the probe's namespace: the kernel gives its pid as 0
 //     there.
+//
 //   - An abstract socket has no file, so no mount, no folder mode and no link can put another
 //     socket in its place. While the guest agent lives it holds the name; when it ends, every
 //     process of its pid namespace ends with it, and the container restarts.
 //
+//   - The guest agent makes itself not dumpable (PR_SET_DUMPABLE 0) before it binds the socket, so
+//     a process of the same uid cannot ptrace it, read its memory, or take its listening socket
+//     with pidfd_getfd, also on a guest kernel with no Yama or with ptrace_scope 0.
+//
 // So Workspace code can make the probe fail (it can end the guest agent, which ends its own
-// Sandbox's work), but it cannot make the probe pass.
+// Sandbox's work), but it cannot make the probe pass. This holds only while Workspace code is not
+// root with CAP_SYS_PTRACE in the guest. With Docker access (ADR-0085), the privileged dockerd
+// makes Workspace code root in the VM: there it can take the socket or write the guest agent's
+// memory, and so make the probe pass. ADR-0085 accepts this: the boundary is the VM, and the probe
+// is then a report of health, not a control.
 package guestprobe
 
 import (
