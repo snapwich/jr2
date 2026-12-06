@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
+	"github.com/snapwich/jr2/operator/internal/instancecache"
 	ws "github.com/snapwich/jr2/operator/internal/workspace"
 )
 
@@ -383,7 +384,13 @@ func runRepos(obj *jr2v1alpha1.Workspace, conv *ws.Converged) ([]ws.RepoEntry, s
 		if !ws.MatchCredential(id, conv.GitCredentials) {
 			return nil, fmt.Sprintf("repo slot %q: the url %q matches no entry of git.credentials (ADR-0051)", rs.Slot, rs.URL)
 		}
-		repos = append(repos, ws.RepoEntry{Slot: rs.Slot, URL: rs.URL, Identity: id})
+		// repos.json carries the identity that the cache derives, which `proxy` derives again and
+		// compares: a url that the cache cannot fetch is refused here, not skipped in `proxy`.
+		repo, err := instancecache.ParseRepo(rs.URL)
+		if err != nil {
+			return nil, fmt.Sprintf("repo slot %q: the Instance's Repo cache cannot fetch the url: %v", rs.Slot, err)
+		}
+		repos = append(repos, ws.RepoEntry{Slot: rs.Slot, URL: rs.URL, Identity: repo.Identity})
 	}
 	return repos, ""
 }

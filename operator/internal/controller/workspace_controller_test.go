@@ -594,6 +594,10 @@ var _ = Describe("Workspace Controller", func() {
 			"ws-repo-option": func(w *jr2v1alpha1.Workspace) {
 				w.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "-uhttps://github.com/acme/x"}}
 			},
+			// The orchestrator's identity takes it, and the cache does not: a credential in a url.
+			"ws-repo-password": func(w *jr2v1alpha1.Workspace) {
+				w.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "https://u:p@github.com/acme/app"}}
+			},
 		} {
 			Expect(k8sClient.Create(ctx, newWorkspace(name, edit))).To(Succeed())
 			w := settle(name)
