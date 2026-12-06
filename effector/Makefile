@@ -1,6 +1,8 @@
 # The Effector (ADR-0068): one static binary, `effector`, that the jr2-harness image carries at
 # /opt/jr2/bin/effector. A second static binary, `jr2-guest`, is the guest agent of a Sandbox
-# (ADR-0084): it links the spawner, the reaper and the memory guard alone, none of the Effector's kinds. The same toolchain and lint as operator/. It imports the standard library
+# (ADR-0084): it links the spawner, the reaper and the memory guard alone, none of the Effector's kinds. A third,
+# `jr2-proxy`, is the `proxy` container of a Custodian (ADR-0059, ADR-0084): it links the dial guard and package proxy
+# alone. The same toolchain and lint as operator/. It imports the standard library
 # alone, so nothing is downloaded and the Harness image's Go stage copies this directory only.
 
 # Pin the Go toolchain to the version go.mod declares, as operator/ does, so a build matches CI.
@@ -34,9 +36,10 @@ test: fmt vet ## Run the tests (loopback only; no docker, no cluster).
 	go test ./... -coverprofile cover.out
 
 .PHONY: build
-build: fmt vet ## Build the static binaries into bin/effector and bin/jr2-guest.
+build: fmt vet ## Build the static binaries into bin/effector, bin/jr2-guest and bin/jr2-proxy.
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/effector ./cmd/effector
 	CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/jr2-guest ./cmd/jr2-guest
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o bin/jr2-proxy ./cmd/jr2-proxy
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint.
