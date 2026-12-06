@@ -6624,8 +6624,12 @@ test("every text that says what jr2 up keeps of a valueFrom value names the dige
   );
   const flat = adr.replace(/\s+/g, " ");
   assert.match(flat, /keeps that length and a keyed digest of the value/);
-  // The ADR names the pod that the digest rolls. Behind the Fence the Instance Harness holds no value (ADR-0084).
-  assert.match(flat, /The digest rolls the Instance Effector/);
+  // The ADR names the pod that the digest rolls: the Instance Custodian, whose Effector holds the values (ADR-0031).
+  assert.match(
+    flat,
+    /Its template carries `jr2\.dev\/effector-digest`, an HMAC over every secret input of its Effector/,
+  );
+  assert.match(flat, /so an edit rolls it at the next `jr2 up`/);
 });
 
 test("a value edited in the user's Secret behind a valueFrom reaches the Custodian with no roll of the Instance Harness, and slot 0's Secret stays the same (ADR-0059, ADR-0084)", async () => {

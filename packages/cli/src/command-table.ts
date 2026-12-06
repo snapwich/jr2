@@ -366,7 +366,7 @@ const TABLE = [
       { kind: "result", form: "status <runId>" },
       { kind: "report", form: "bare status" },
     ],
-    adrs: ["0048", "0051", "0073"],
+    adrs: ["0051", "0073"],
   },
   {
     verb: "watch",
