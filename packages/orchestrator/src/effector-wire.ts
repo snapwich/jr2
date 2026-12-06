@@ -157,6 +157,12 @@ export const CommandStartShape = z.strictObject({
     env: z.record(z.string(), EnvRefShape),
     // The Effector's bound (wire.MaxCommandTail): it holds the tail's bytes while the command runs.
     tail: z.number().int().min(1).max(65536),
+    // The Command object's random value (ADR-0068): the Effector of a Sandbox's Custodian takes
+    // the guest agent that gives it as the Command pod. The Go side's rule (commandValue).
+    value: z
+      .string()
+      .regex(/^[A-Za-z0-9._~+/=-]{16,200}$/)
+      .optional(),
   }),
   timeoutMs: z.number().int(),
 });

@@ -475,6 +475,7 @@ export function commandStartOf(
   ref: RepoRef,
   branch: string,
   pin?: string,
+  value?: string,
 ): CommandStartRequest {
   return {
     kind: "command",
@@ -490,6 +491,7 @@ export function commandStartOf(
         ]),
       ),
       tail: parts.tail,
+      ...(value ? { value } : {}),
     },
     timeoutMs: parts.timeoutMs,
   };
