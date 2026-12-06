@@ -398,7 +398,9 @@ func (s *Server) handle(conn net.Conn, port int) {
 	switch {
 	case first[0] == 0x16 && port != 80:
 		s.handleTLS(conn, br, port)
-	case looksHTTP(br):
+	case port != 443 && looksHTTP(br):
+		// Port 443 carries TLS alone: plain HTTP there carries no name that TLS checked, and a
+		// Tunneled host would get bytes that it reads as TLS (ADR-0084).
 		_ = conn.SetReadDeadline(time.Time{})
 		s.httpL.hand(&taggedConn{Conn: replay(conn, nil, br), info: connInfo{port: port}})
 	case pr.raw != "":
@@ -407,9 +409,21 @@ func (s *Server) handle(conn net.Conn, port int) {
 	default:
 		s.log.Refuse("action", "refuse", "port", ps, "reason", "not-tls")
 		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		_, _ = io.WriteString(conn, "jr2 custodian: port "+ps+" carries TLS and HTTP only\n")
+		_, _ = io.WriteString(conn, "jr2 custodian: port "+ps+" carries "+carries(port)+" only\n")
 		_ = conn.Close()
 	}
+}
+
+// carries names what a port of the Sandbox carries (ADR-0084): 443 TLS, 80 HTTP, each other port
+// both (and its one raw host, if it has one).
+func carries(port int) string {
+	switch port {
+	case 443:
+		return "TLS"
+	case 80:
+		return "HTTP"
+	}
+	return "TLS and HTTP"
 }
 
 // looksHTTP says whether the first bytes are a method and a space.

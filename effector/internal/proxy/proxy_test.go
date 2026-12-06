@@ -270,10 +270,21 @@ func TestTLSRefusals(t *testing.T) {
 		t.Fatal("a ClientHello with no name passed")
 	}
 	// Bytes that are not TLS: a line of text, and no fallback.
-	if got := r.raw(r.srv.Addr("tls"), []byte("SSH-2.0-x\r\n"), 2*time.Second); !strings.Contains(got, "carries TLS and HTTP only") {
+	if got := r.raw(r.srv.Addr("tls"), []byte("SSH-2.0-x\r\n"), 2*time.Second); !strings.Contains(got, "port 443 carries TLS only") {
 		t.Fatalf("plain bytes on 443: %q", got)
 	}
 	r.logHas(t, "action=refuse port=443 reason=not-tls")
+	// Plain HTTP on 443 carries no name that TLS checked: closed too, for a Tunneled host also
+	// (ADR-0084: a connection on a port of TLS hosts that does not start with TLS is closed).
+	for _, host := range []string{"tunnel.test", "x.wild.test", "plain.test"} {
+		req := "GET /x HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n"
+		if got := r.raw(r.srv.Addr("tls"), []byte(req), 2*time.Second); !strings.HasPrefix(got, "jr2 custodian: port 443 carries TLS only") {
+			t.Fatalf("plain HTTP on 443 for %s: %q", host, got)
+		}
+	}
+	if strings.Contains(r.log.String(), "action=tunnel") {
+		t.Fatalf("plain HTTP on 443 was carried:\n%s", r.log.String())
+	}
 	// A ClientHello larger than the bound, and one that stops: closed, with no answer.
 	big := append([]byte{0x16, 0x03, 0x01, 0xff, 0xff}, make([]byte, MaxHelloBytes+100)...)
 	if got := r.raw(r.srv.Addr("tls"), big, 3*time.Second); got != "" {
@@ -327,7 +338,7 @@ func TestPlainHTTPByHostOnEachRequest(t *testing.T) {
 		}
 	}
 	r.logHas(t, "action=refuse target=api.test port=80 reason=intercept")
-	if got := r.raw(r.srv.Addr("http"), []byte("\x16\x03\x01junk"), 2*time.Second); !strings.Contains(got, "carries TLS and HTTP only") {
+	if got := r.raw(r.srv.Addr("http"), []byte("\x16\x03\x01junk"), 2*time.Second); !strings.Contains(got, "port 80 carries HTTP only") {
 		t.Fatalf("TLS bytes on 80: %q", got)
 	}
 }
