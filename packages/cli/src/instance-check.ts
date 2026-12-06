@@ -40,6 +40,7 @@ import {
   type PlacementRoute,
   type PlacementWalk,
   type ResolvedSize,
+  type CarriedSize,
 } from "@jr2/orchestrator/internal";
 import { activity, type Io } from "./output.ts";
 import { tscTypecheck } from "./typecheck.ts";
@@ -53,7 +54,7 @@ export type CheckedInstance = {
   /** The placement walk: what names each secret, and where each Harness pod goes. */
   placementWalk: PlacementWalk;
   /** The Size of each `workspace()`, resolved and split as the provision does it. */
-  sizes: Array<{ workflow: string; size: ResolvedSize }>;
+  sizes: Array<{ workflow: string; size: ResolvedSize; carried: CarriedSize }>;
   /** Each `workspace()` with Docker access (ADR-0085), in walk order: its Workflow, the `customize()`
    * route to its Machine, its access, and its Sandbox Image as it names one. */
   docker: Array<{
@@ -294,7 +295,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   // the provision will. A split that leaves the Harness below its floor is refused HERE, naming the
   // Machine and the number to change, rather than at the first provision of a run. The check
   // returns the resolved Sizes, and `jr2 up` uses them for its Sandbox-node warning.
-  const sizes: Array<{ workflow: string; size: ResolvedSize }> = [];
+  const sizes: CheckedInstance["sizes"] = [];
   const docker: CheckedInstance["docker"] = [];
   for (const w of workflows) {
     for (const carried of partsOf([w.machine]).sizes) {
@@ -315,7 +316,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       try {
         const size = resolveSize(resources, config.sandbox?.resources);
         splitSize(size, user, dockerResources);
-        sizes.push({ workflow: w.name, size });
+        sizes.push({ workflow: w.name, size, carried });
       } catch (e) {
         const where = onMachine(path);
         const fix =

@@ -1,0 +1,635 @@
+// The converged ConfigMap (ADR-0001, ADR-0069): the facts of one Assembly that the operator composes
+// each pair from. `jr2 up` writes it one time, as the immutable ConfigMap `jr2-converged-<assembly
+// hash>`, from the walk of the registered Machines and from what this converge computed. The
+// operator reads it by the Workspace object's two ids (the Assembly and the Workspace's id), so a
+// Workspace object names no image, no Secret, no Size and no host.
+//
+// The format is the operator's: `operator/internal/workspace/converged.go` and `facts.go` are the
+// contract, and the Go reader refuses an unknown field. The golden file
+// `operator/testdata/converged.cli.json` is what this module writes for one rich fixture Instance:
+// a test here fails when the writer's output differs from the file, and a Go test parses the file
+// and composes each pod of it. So the writer and the reader cannot drift apart unseen.
+//
+// What is in the ConfigMap: names, bindings, hosts and refs. Never a value, a key or a Stand-in's
+// value. The values go into the Secrets of `secretsOf`, one Secret for each container that holds
+// a value (ADR-0059, ADR-0068): `jr2-held-secrets-<key>` for `proxy`, `jr2-effector-<key>` for the
+// `effector` container. The Harness gets no Secret (ADR-0005).
+//
+// Pure, so that each fact and each refusal is tested with no cluster.
+
+import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+import {
+  assemblyWorkspaceId,
+  heldSecretsSecret,
+  isStdioServer,
+  matchCredential,
+  MODEL_KEYS,
+  PROVIDER_KEY_NAME,
+  repoIdentity,
+  type CarriedEffect,
+  type CarriedSize,
+  type EgressEntry as ConfigEgressEntry,
+  type HeldManifest,
+  type JR2Config,
+  type PlacementWalk,
+  type ResolvedSize,
+  type SandboxEffectorPlan,
+  type SecretPlacements,
+} from "@jr2/orchestrator/internal";
+
+/** The start of the name of a converged ConfigMap. */
+export const CONVERGED_PREFIX = "jr2-converged-";
+/** The one key of a converged ConfigMap. */
+export const CONVERGED_KEY = "converged.json";
+/** The version of the content that this writer writes, and the operator reads. */
+export const CONVERGED_VERSION = 1;
+/** The label of a converged ConfigMap: its Assembly's hash, so `jr2 up` finds the ones that it keeps. */
+export const LABEL_CONVERGED = "jr2.dev/converged";
+/** The bound of the content: a ConfigMap holds at most 1 MiB (`MaxConverged` of the operator). */
+export const MAX_CONVERGED = 1 << 20;
+
+/** The name of the converged ConfigMap of an Assembly. */
+export const convergedName = (assembly: string): string => `${CONVERGED_PREFIX}${assembly}`;
+
+/** The Secret of the literal Effect secrets of one Effector placement (ADR-0068): `jr2-effector-<key>`. */
+export const effectorSecretName = (key: string): string => `jr2-effector-${key}`;
+
+/** The label of a Secret that this module writes: the placement key that it is for, so a converge
+ * deletes the one that no kept Assembly names (ADR-0059, ADR-0068). */
+export const LABEL_PLACEMENT_SECRET = "jr2.dev/placement-secret";
+
+/** The ports of a Custodian that no Egress entry may name (ADR-0084): the resolver and the
+ * Custodian's own listeners. `proxy` refuses them too (`ReservedPorts` of effector/internal/proxy). */
+export const CUSTODIAN_PORTS: readonly number[] = [
+  53, 7443, 7444, 8079, 8080, 8081, 8082, 8083, 8443, 8444, 9080, 9081,
+];
+
+// --- the format (operator/internal/workspace/converged.go, facts.go) -------------------------------
+
+export type KitImage = { image: string; probe: string[] };
+export type EnvVar = { name: string; value: string };
+export type SecretFile = { name: string; secret: string; key: string };
+export type Split = { cpu?: string; memory?: string };
+
+export type EgressFact = { host: string; port?: number; intercept?: boolean; raw?: boolean };
+export type HeldFact = {
+  name: string;
+  secret: string;
+  key: string;
+  hosts?: string[];
+  headers?: string[];
+  paths?: string[];
+  basic?: boolean;
+  sandbox?: boolean;
+};
+export type ProxyTarget = { id: string; url: string; secrets?: string[] };
+export type BoundRepo = { slot: string; url: string; base?: string };
+export type EffectorTarget = { scheme: "http" | "https"; host: string; port: number; secrets?: string[] };
+export type CommandFacts = {
+  image: string;
+  fallbackUser?: boolean;
+  env?: EnvVar[];
+  secrets?: SecretFile[];
+  deadlineSeconds: number;
+};
+
+export type WorkspaceFacts = {
+  image: string;
+  size: { cpu: string; memory: string };
+  workGroup?: number;
+  fallbackUser?: boolean;
+  env?: EnvVar[];
+  user?: { image: string; split?: Split };
+  docker?: { split?: Split };
+  proxy: { egress?: EgressFact[]; held?: HeldFact[]; targets?: ProxyTarget[]; repos?: BoundRepo[] };
+  harness: { heldSecrets?: string[]; grantedSecrets?: string[]; projectContext?: "worktree" | "workspace" };
+  secrets: { effector?: SecretFile[]; push?: string[] };
+  effector: { targets?: EffectorTarget[] };
+  commands?: Record<string, CommandFacts>;
+};
+
+export type Converged = {
+  version: typeof CONVERGED_VERSION;
+  assembly: string;
+  kit: {
+    harness: KitImage;
+    proxy: KitImage;
+    effector: KitImage;
+    guest: { image: string; install: string[]; probe: string[] };
+    dockerd?: KitImage;
+  };
+  orchestrator: { address: string; podLabels: Record<string, string> };
+  isolation: { case: "vm" | "gvisor" | "node"; runtimeClass?: string };
+  placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
+  priorityClass: string;
+  trust?: string;
+  gitCredentials?: Array<{ match: string; push?: string }>;
+  clusterCidrs: string[];
+  harnessConfig?: Record<string, unknown>;
+  workspaces: Record<string, WorkspaceFacts>;
+};
+
+// --- the input ----------------------------------------------------------------------------------
+
+/** One Sandbox Image, resolved (ADR-0037): the ref, and whether the image declares no user. */
+export type ResolvedImageRef = { ref: string; fallbackUser: boolean };
+
+/** One Workspace as the walk read it: its Size, resolved, and its carried parts. */
+export type WalkedSize = { workflow: string; size: ResolvedSize; carried: CarriedSize };
+
+/** One Secret that `jr2 up` writes for one container: its name, its placement key, and its data
+ * (the values). Never in a ConfigMap and never in a log line. */
+export type ContainerSecret = {
+  name: string;
+  placement: string;
+  container: "proxy" | "effector";
+  data: Record<string, string>;
+};
+
+/** What the converged ConfigMap is made of. Each field is trusted: the person who wrote
+ * `jr2.config.ts` chose it, or `jr2 up` computed it. */
+export type ConvergedInput = {
+  assembly: string;
+  config: JR2Config;
+  walk: PlacementWalk;
+  sizes: readonly WalkedSize[];
+  /** Where each secret goes (`secretPlacementsOf`): each Harness pod's names, and each Effector's plan. */
+  placements: Pick<SecretPlacements, "sandbox" | "held">;
+  /** The Held secrets, normalized (`heldSecretsOf`): each one's binding, and the literal values by name. */
+  heldManifest: HeldManifest;
+  heldValues: Readonly<Record<string, string>>;
+  kit: {
+    harness: string;
+    proxy: string;
+    effector: string;
+    guest: string;
+    dockerd?: string;
+  };
+  /** The commands of each Kit image's container (`KIT_COMMANDS` of build.ts). */
+  commands: {
+    harness: { probe: readonly string[] };
+    proxy: { probe: readonly string[] };
+    effector: { probe: readonly string[] };
+    guest: { install: readonly string[]; probe: readonly string[] };
+    dockerd: { probe: readonly string[] };
+  };
+  /** The Sandbox Image that a `workspace()`'s `image` (absent: none named) resolves to. */
+  image: (image: string | undefined) => ResolvedImageRef;
+  orchestrator: { address: string; podLabels: Record<string, string> };
+  isolation: { case: "vm" | "gvisor" | "node"; runtimeClass?: string };
+  priorityClass: string;
+  /** The trust ConfigMap `jr2-ca`, when one is written (ADR-0020). */
+  trust?: string;
+  /** The push Secret of each `git.credentials` entry that has one, by its match (ADR-0051). */
+  pushSecrets: ReadonlyMap<string, string>;
+  clusterCidrs: readonly string[];
+  harnessConfig?: Record<string, unknown>;
+  /** The values of the literal Effect secrets of the `secrets` list, by name: host-side only. */
+  effectValues: Readonly<Record<string, string>>;
+};
+
+/** A refusal of `jr2 up` for the facts of one Workspace: the message names the Workflow and what to
+ * change. Thrown before anything is applied. */
+export class ConvergedRefusal extends Error {}
+
+// --- the Egress list (ADR-0084) --------------------------------------------------------------------
+
+/**
+ * One Workspace's Egress list in `proxy`'s format, or a refusal: an entry that is an address, an
+ * entry whose port is a port of the Custodian, an `intercept` that is not an exact name, and two
+ * hosts that speak neither TLS nor HTTP on one port (ADR-0084). The config's form states no protocol,
+ * so an exact name on a port other than 443 and 80, with no `intercept`, is the one host of its port
+ * that speaks neither TLS nor HTTP (`raw`): two of them on one port are refused, and each is named.
+ */
+export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: string): EgressFact[] {
+  const out: EgressFact[] = [];
+  const raw = new Map<number, string>();
+  for (const [i, entry] of entries.entries()) {
+    const at = `${where} at egress[${i}]`;
+    let host: string;
+    let port: number | undefined;
+    let intercept = false;
+    if (typeof entry === "string") {
+      const m = /^(.+?)(?::(\d{1,5}))?$/.exec(entry.trim());
+      host = (m?.[1] ?? entry).toLowerCase().replace(/\.$/, "");
+      port = m?.[2] !== undefined ? Number(m[2]) : undefined;
+    } else {
+      host = entry.host.toLowerCase().replace(/\.$/, "");
+      port = entry.port;
+      intercept = entry.intercept === true;
+    }
+    if (host === "" || /[\s/@[\]]/.test(host) || isIP(host) !== 0) {
+      throw new ConvergedRefusal(
+        `${at}: "${host}" is an address or not a host name — an address is never an entry: a Sandbox reaches a host by its name alone (ADR-0084)`,
+      );
+    }
+    if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
+      throw new ConvergedRefusal(`${at}: the port ${port} is not 1 to 65535 (ADR-0084)`);
+    }
+    if (port !== undefined && CUSTODIAN_PORTS.includes(port)) {
+      throw new ConvergedRefusal(
+        `${at}: the port ${port} is a port of the Custodian (${CUSTODIAN_PORTS.join(", ")}), so no host of the ` +
+          "Egress list can be reached on it (ADR-0084)",
+      );
+    }
+    const wildcard = host === "*" || host.startsWith("*.");
+    if (intercept && wildcard) {
+      throw new ConvergedRefusal(`${at}: "${host}" has intercept: true, which takes an exact name (ADR-0084)`);
+    }
+    const isRaw = !wildcard && !intercept && port !== undefined && port !== 443 && port !== 80;
+    if (isRaw) {
+      const other = raw.get(port!);
+      if (other !== undefined && other !== host) {
+        throw new ConvergedRefusal(
+          `${where}: the Egress list has two hosts on port ${port} that speak neither TLS nor HTTP, "${other}" and ` +
+            `"${host}": a port carries at most one such host, because only TLS and HTTP name their host in their ` +
+            "first bytes. Put one of them on another port (ADR-0084)",
+        );
+      }
+      raw.set(port!, host);
+    }
+    out.push({
+      host,
+      ...(port !== undefined ? { port } : {}),
+      ...(intercept ? { intercept } : {}),
+      ...(isRaw ? { raw: true } : {}),
+    });
+  }
+  return out;
+}
+
+// --- the facts ----------------------------------------------------------------------------------
+
+/** `host` for port 443, else `host:port`. */
+const hostText = (h: { host: string; port: number }): string => (h.port === 443 ? h.host : `${h.host}:${h.port}`);
+
+/** A quantity of cpu in Kubernetes' form: whole cores as a number, else millicores. */
+const cpuText = (millis: number): string => (millis % 1000 === 0 ? String(millis / 1000) : `${millis}m`);
+/** A quantity of memory in Kubernetes' form: the largest binary unit that divides it. */
+function memoryText(bytes: number): string {
+  for (const [unit, n] of [
+    ["Gi", 2 ** 30],
+    ["Mi", 2 ** 20],
+    ["Ki", 2 ** 10],
+  ] as const) {
+    if (bytes % n === 0) return `${bytes / n}${unit}`;
+  }
+  return String(bytes);
+}
+function splitOf(s: { limits: { cpu?: string | number; memory?: string | number } } | undefined): Split | undefined {
+  if (s === undefined) return undefined;
+  const out: Split = {
+    ...(s.limits.cpu !== undefined ? { cpu: String(s.limits.cpu) } : {}),
+    ...(s.limits.memory !== undefined ? { memory: String(s.limits.memory) } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The provider id of a model specifier: its part before the first `/`. */
+const providerOf = (model: string): string => {
+  const slash = model.indexOf("/");
+  return slash > 0 ? model.slice(0, slash) : model;
+};
+
+/**
+ * The Harness's target of one model provider (ADR-0059): `model-<provider id>`, at the custom
+ * provider's `baseUrl`, the `harness.catalog` gateway, or the one host that pi's catalog sends the
+ * provider's calls to. Undefined when jr2 knows no URL of the provider (a regional host, such as
+ * Bedrock's, with no gateway): a Turn of that provider then fails at `proxy`, with its words.
+ */
+function modelTarget(config: JR2Config, id: string, held: ReadonlySet<string>): ProxyTarget | undefined {
+  const custom = config.harness?.provider;
+  if (custom !== undefined && custom.id === id) {
+    return {
+      id: `model-${id}`,
+      url: custom.baseUrl,
+      ...(held.has(PROVIDER_KEY_NAME) ? { secrets: [PROVIDER_KEY_NAME] } : {}),
+    };
+  }
+  const keys = Object.keys(MODEL_KEYS).filter((n) => MODEL_KEYS[n]!.providers.includes(id));
+  const gateway = config.harness?.catalog?.[id]?.baseUrl;
+  const host = keys.map((n) => MODEL_KEYS[n]!.host).find((h) => h !== undefined);
+  const url = gateway ?? (host !== undefined ? `https://${host}` : undefined);
+  if (url === undefined) return undefined;
+  const secrets = keys.filter((n) => held.has(n));
+  return { id: `model-${id}`, url, ...(secrets.length ? { secrets } : {}) };
+}
+
+/** The literal and the referenced Effect secrets of one Effector placement, as files (ADR-0068). */
+function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): SecretFile[] {
+  if (plan === undefined) return [];
+  const out: SecretFile[] = [];
+  const add = (name: string, source: { kind: "literal" } | { kind: "secret"; secret: string; key: string }) => {
+    if (out.some((f) => f.name === name)) return;
+    out.push(
+      source.kind === "literal"
+        ? { name, secret: effectorSecretName(key), key: name }
+        : { name, secret: source.secret, key: source.key },
+    );
+  };
+  for (const s of plan.secrets) add(s.name, s.source);
+  // A secret of a file-body `http` that the old design held in the Custodian toward the Effect's
+  // target: the Effector is a container of the Custodian now, and calls the target itself, so it
+  // holds the value (ADR-0068).
+  for (const c of plan.custodian) add(c.name, c.binding.source);
+  return out;
+}
+
+/**
+ * The converged ConfigMap's content, and the Secret of each container that holds a value. Throws a
+ * {@link ConvergedRefusal} for a fact that an ADR refuses, before anything is applied.
+ */
+export function convergedOf(input: ConvergedInput): { converged: Converged; secrets: ContainerSecret[] } {
+  const { config } = input;
+  const workspaces: Record<string, WorkspaceFacts> = {};
+  const secrets: ContainerSecret[] = [];
+  const credentials = config.git?.credentials ?? [];
+  const pushOf = (url: string): string | undefined => {
+    let identity: string;
+    try {
+      identity = repoIdentity(url).identity;
+    } catch {
+      return undefined;
+    }
+    const entry = matchCredential(identity, credentials);
+    return entry !== undefined ? input.pushSecrets.get(entry.match) : undefined;
+  };
+
+  for (const ws of input.walk.workspaces) {
+    const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
+    const where = `workflow "${ws.workflow}"`;
+    if (workspaces[id] !== undefined) {
+      throw new ConvergedRefusal(
+        `${where}: two Workspaces have the id ${id} — a workspace() reached through another workspace()'s body has the ` +
+          "outer one's id; put the inner workspace() under a key of a plain Machine's `actors` (ADR-0059)",
+      );
+    }
+    const walked = input.sizes.find(
+      (s) => s.workflow === ws.workflow && JSON.stringify(s.carried.route) === JSON.stringify(ws.pod.route),
+    );
+    if (walked === undefined) throw new Error(`${where}: the walk has no Size for the Workspace ${id} — a jr2 defect`);
+    const { carried, size } = walked;
+
+    // The Docker access (ADR-0085): only a Sandbox on a kernel of its own.
+    if (carried.docker !== undefined && input.isolation.case !== "vm") {
+      throw new ConvergedRefusal(
+        `${where} has a workspace() with Docker access, and this Instance's Isolation case is ${input.isolation.case === "node" ? "the node's kernel" : "gVisor"}: ` +
+          'only a Sandbox in the VM case gets a Docker daemon (ADR-0085). Set `docker: "none"` on that workspace()',
+      );
+    }
+
+    // The Held secrets of the pod (ADR-0059): what `proxy` holds, by name and binding.
+    const names = input.placements.held.find((p) => p.pod === id)?.names ?? [];
+    const bindings = input.heldManifest.secrets.filter(
+      (b) => names.includes(b.name) && b.holder === undefined && b.push === undefined,
+    );
+    const granted = new Set(ws.pod.secrets);
+    const held: HeldFact[] = bindings.map((b) => ({
+      name: b.name,
+      ...(b.source.kind === "literal"
+        ? { secret: heldSecretsSecret(id), key: b.name }
+        : { secret: b.source.secret, key: b.source.key }),
+      ...(b.hosts.length ? { hosts: b.hosts.map(hostText) } : {}),
+      ...(b.headers.length ? { headers: [...b.headers] } : {}),
+      ...(b.paths?.length ? { paths: [...b.paths] } : {}),
+      ...(b.basic ? { basic: true } : {}),
+      ...(granted.has(b.name) ? { sandbox: true } : {}),
+    }));
+    const heldNames = new Set(held.map((h) => h.name));
+    for (const name of granted) {
+      if (!heldNames.has(name)) {
+        throw new ConvergedRefusal(
+          `${where}: its workspace() grants "${name}", which no Held secret of its Custodian holds (ADR-0059)`,
+        );
+      }
+    }
+    const literals = Object.fromEntries(
+      bindings.filter((b) => b.source.kind === "literal").map((b) => [b.name, input.heldValues[b.name]] as const),
+    );
+    for (const [name, value] of Object.entries(literals)) {
+      if (value === undefined) throw new Error(`${where}: the literal value of ${name} is not known — a jr2 defect`);
+    }
+    if (Object.keys(literals).length) {
+      secrets.push({
+        name: heldSecretsSecret(id),
+        placement: id,
+        container: "proxy",
+        data: literals as Record<string, string>,
+      });
+    }
+
+    // The Harness's targets (ADR-0059): each model provider of its Agents, and each remote MCP server.
+    const targets: ProxyTarget[] = [];
+    for (const provider of [...new Set(ws.pod.models.map(providerOf))].sort()) {
+      const t = modelTarget(config, provider, heldNames);
+      if (t !== undefined) targets.push(t);
+    }
+    for (const server of [...new Set((ws.pod.mcp ?? []).map((m) => m.entry.server))].sort()) {
+      const declared = config.mcp?.[server];
+      if (declared === undefined || isStdioServer(declared)) continue;
+      targets.push({
+        id: `mcp-${server}`,
+        url: declared.url,
+        ...(declared.secret !== undefined && heldNames.has(declared.secret) ? { secrets: [declared.secret] } : {}),
+      });
+    }
+    const harnessHeld = [...new Set(targets.flatMap((t) => t.secrets ?? []))];
+
+    // The Egress list (ADR-0084): the `workspace()`'s own, else the Instance's.
+    const egress = egressFactsOf(ws.pod.egress ?? config.egress ?? [], ws.pod.egress ? where : "jr2.config.ts");
+
+    // The bound Repos (ADR-0053): each Repo Slot whose url the Machine binds.
+    const repos: BoundRepo[] = Object.entries(ws.pod.bindings)
+      .filter((e): e is [string, string] => e[1] !== undefined)
+      .map(([slot, url]) => ({ slot, url }));
+    const push = [...new Set(repos.map((r) => pushOf(r.url)).filter((s): s is string => s !== undefined))];
+
+    // The Effector (ADR-0068): its Effect secrets as files, its targets, and the credentialed commands.
+    const plan = input.placements.sandbox.find((p) => p.pod === id);
+    const files = effectorFiles(plan, id);
+    const effectorLiterals: Record<string, string> = {};
+    for (const f of files) {
+      if (f.secret !== effectorSecretName(id)) continue;
+      const value = plan?.values[f.name] ?? plan?.custodianValues[f.name] ?? input.effectValues[f.name];
+      if (value === undefined)
+        throw new Error(`${where}: the literal value of the Effect secret ${f.name} is not known — a jr2 defect`);
+      effectorLiterals[f.name] = value;
+    }
+    if (Object.keys(effectorLiterals).length) {
+      secrets.push({ name: effectorSecretName(id), placement: id, container: "effector", data: effectorLiterals });
+    }
+    const image = input.image(carried.image);
+    const commands: Record<string, CommandFacts> = {};
+    for (const effect of ws.pod.effects as readonly CarriedEffect[]) {
+      if (effect.kind !== "command" || !effect.secrets?.length) continue;
+      const commandImage = ws.pod.effector?.image !== undefined ? input.image(ws.pod.effector.image) : image;
+      const named = new Set(effect.secrets);
+      for (const name of named) {
+        if (!files.some((f) => f.name === name)) {
+          throw new ConvergedRefusal(
+            `${where}: the command "${effect.name}" names the secret "${name}", which the secrets list does not hold (ADR-0068)`,
+          );
+        }
+      }
+      commands[effect.name] = {
+        image: commandImage.ref,
+        ...(commandImage.fallbackUser ? { fallbackUser: true } : {}),
+        secrets: files.filter((f) => named.has(f.name)),
+        // The pod's own deadline, above the command's timeout, so that the pod ends when no
+        // Orchestrator lives to delete it (ADR-0068).
+        deadlineSeconds: Math.ceil(effect.timeoutMs / 1000) + 300,
+      };
+    }
+
+    const user = carried.userImage !== undefined ? input.image(carried.userImage) : undefined;
+    workspaces[id] = {
+      image: image.ref,
+      size: { cpu: cpuText(size.cpu.millis), memory: memoryText(size.memory.bytes) },
+      ...(carried.workGroup !== undefined ? { workGroup: carried.workGroup } : {}),
+      ...(image.fallbackUser ? { fallbackUser: true } : {}),
+      // The Stand-in of each Held secret that the `workspace()` grants, as env of the Sandbox (ADR-0059).
+      ...(held.some((h) => h.sandbox)
+        ? { env: held.filter((h) => h.sandbox).map((h) => ({ name: h.name, value: `jr2-held-${h.name}` })) }
+        : {}),
+      ...(user !== undefined
+        ? { user: { image: user.ref, ...(splitOf(carried.user) ? { split: splitOf(carried.user)! } : {}) } }
+        : {}),
+      ...(carried.docker !== undefined
+        ? { docker: splitOf(carried.dockerResources) ? { split: splitOf(carried.dockerResources)! } : {} }
+        : {}),
+      proxy: {
+        ...(egress.length ? { egress } : {}),
+        ...(held.length ? { held } : {}),
+        ...(targets.length ? { targets } : {}),
+        ...(repos.length ? { repos } : {}),
+      },
+      harness: {
+        ...(harnessHeld.length ? { heldSecrets: harnessHeld } : {}),
+        ...(granted.size ? { grantedSecrets: [...granted] } : {}),
+        ...(carried.projectContext !== undefined ? { projectContext: carried.projectContext } : {}),
+      },
+      secrets: {
+        ...(files.length ? { effector: files } : {}),
+        ...(push.length ? { push } : {}),
+      },
+      effector: {
+        ...(plan?.targets.length
+          ? {
+              targets: plan.targets.map((t) => ({
+                scheme: t.scheme,
+                host: t.host,
+                port: t.port,
+                ...(t.secrets.length ? { secrets: [...t.secrets] } : {}),
+              })),
+            }
+          : {}),
+      },
+      ...(Object.keys(commands).length ? { commands } : {}),
+    };
+  }
+
+  const docker = Object.values(workspaces).some((w) => w.docker !== undefined);
+  if (docker && input.kit.dockerd === undefined)
+    throw new Error("a Workspace has Docker access and no dockerd image was resolved — a jr2 defect");
+  const converged: Converged = {
+    version: CONVERGED_VERSION,
+    assembly: input.assembly,
+    kit: {
+      harness: { image: input.kit.harness, probe: [...input.commands.harness.probe] },
+      proxy: { image: input.kit.proxy, probe: [...input.commands.proxy.probe] },
+      effector: { image: input.kit.effector, probe: [...input.commands.effector.probe] },
+      guest: {
+        image: input.kit.guest,
+        install: [...input.commands.guest.install],
+        probe: [...input.commands.guest.probe],
+      },
+      ...(docker ? { dockerd: { image: input.kit.dockerd!, probe: [...input.commands.dockerd.probe] } } : {}),
+    },
+    orchestrator: { address: input.orchestrator.address, podLabels: { ...input.orchestrator.podLabels } },
+    isolation: {
+      case: input.isolation.case,
+      ...(input.isolation.runtimeClass ? { runtimeClass: input.isolation.runtimeClass } : {}),
+    },
+    placement: {
+      ...(config.sandbox?.nodeSelector ? { nodeSelector: { ...config.sandbox.nodeSelector } } : {}),
+      ...(config.sandbox?.tolerations?.length ? { tolerations: [...config.sandbox.tolerations] } : {}),
+    },
+    priorityClass: input.priorityClass,
+    ...(input.trust !== undefined ? { trust: input.trust } : {}),
+    ...(credentials.length
+      ? {
+          gitCredentials: credentials.map((c) => ({
+            match: c.match,
+            ...(input.pushSecrets.get(c.match) !== undefined ? { push: input.pushSecrets.get(c.match)! } : {}),
+          })),
+        }
+      : {}),
+    clusterCidrs: [...input.clusterCidrs],
+    ...(input.harnessConfig !== undefined ? { harnessConfig: input.harnessConfig } : {}),
+    workspaces,
+  };
+  return { converged, secrets };
+}
+
+/** The content of a converged ConfigMap, as the operator reads it. Throws above its bound. */
+export function convergedJson(c: Converged): string {
+  const text = JSON.stringify(c);
+  if (Buffer.byteLength(text) > MAX_CONVERGED) {
+    throw new ConvergedRefusal(
+      `the facts of Assembly ${c.assembly} are ${Buffer.byteLength(text)} bytes, above the ${MAX_CONVERGED} that a ConfigMap holds (ADR-0001)`,
+    );
+  }
+  return text;
+}
+
+/** The immutable converged ConfigMap of an Assembly (ADR-0001, ADR-0069). */
+export function convergedConfigMap(opts: {
+  name: string;
+  namespace: string;
+  converged: Converged;
+}): Record<string, unknown> {
+  return {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: {
+      name: convergedName(opts.converged.assembly),
+      namespace: opts.namespace,
+      labels: {
+        "jr2.dev/instance": opts.name,
+        "app.kubernetes.io/managed-by": "jr2",
+        [LABEL_CONVERGED]: opts.converged.assembly,
+      },
+    },
+    immutable: true,
+    data: { [CONVERGED_KEY]: convergedJson(opts.converged) },
+  };
+}
+
+/** The Secret of one container (ADR-0059, ADR-0068): labeled with its placement key, so a converge
+ * deletes the one that no kept Assembly names. `data` goes base64, never `stringData` (ADR-0059's
+ * server-side apply). */
+export function containerSecretObject(opts: {
+  name: string;
+  namespace: string;
+  secret: ContainerSecret;
+}): Record<string, unknown> {
+  return {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name: opts.secret.name,
+      namespace: opts.namespace,
+      labels: {
+        "jr2.dev/instance": opts.name,
+        "app.kubernetes.io/managed-by": "jr2",
+        [LABEL_PLACEMENT_SECRET]: opts.secret.placement,
+      },
+    },
+    type: "Opaque",
+    data: Object.fromEntries(Object.entries(opts.secret.data).map(([k, v]) => [k, Buffer.from(v).toString("base64")])),
+  };
+}
+
+/** A digest of a text, short: for a label or an annotation that must change when the text does. */
+export const shortDigest = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);

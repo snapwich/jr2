@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 // The probe commands of the Kit images (build.ts KIT_COMMANDS, ADR-0063) against the start order of a
 // Custodian (ADR-0058): the operator makes the Sandbox, and so the guest agent, only after the
 // Custodian pod is Ready. So the probe of the `harness` container must pass while no guest agent has
@@ -39,13 +40,22 @@ test("the harness probe passes before the guest agent connects, because the Sand
   }
 });
 
-test("no probe names a port that no program serves: the Effector of a Custodian has no health port yet", () => {
-  assert.ok(!("effector" in KIT_COMMANDS), "a probe of the effector container comes with its health port");
-  for (const [name, c] of Object.entries(KIT_COMMANDS)) {
+test("no probe names a port that no program serves: the Effector's probe asks its health port 8083 on its loopback", async () => {
+  // effector/cmd/effector/custodian.go serves `/healthz` on 127.0.0.1:8083 (ADR-0063); the converged
+  // ConfigMap's `kit.effector.probe` is this command (operator/testdata/converged.json).
+  const src = await readFile(new URL("../../../effector/cmd/effector/custodian.go", import.meta.url), "utf8");
+  assert.match(src, /127\.0\.0\.1:8083\s+\/healthz/);
+  assert.deepEqual(
+    [...KIT_COMMANDS.effector.probe],
+    ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8083/healthz"],
+  );
+  for (const [name, c] of Object.entries(KIT_COMMANDS) as Array<[string, { probe: readonly string[] }]>) {
     for (const word of c.probe) {
       if (!word.startsWith("http://")) continue;
-      // The shared names of the Custodian's plain-HTTP listeners: the keys of each container.
-      assert.ok(["8080", "8081", "8082"].includes(new URL(word).port), `${name}: ${word}`);
+      // The shared names of the Custodian's plain-HTTP listeners: the keys of each container, and the
+      // Effector's health port on its loopback.
+      const allowed = name === "effector" ? ["8083"] : ["8080", "8081", "8082"];
+      assert.ok(allowed.includes(new URL(word).port), `${name}: ${word}`);
     }
   }
 });

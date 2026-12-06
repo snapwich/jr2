@@ -86,8 +86,7 @@ import {
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
   gitPushPlansOf,
-  gitPushTokenSecretName,
-  GIT_PUSH_TOKEN_KEY,
+  GIT_PUSH_KEYS,
   repoIdentity,
   type GitPushManifest,
   type SandboxEffectorPlan,
@@ -2110,15 +2109,11 @@ async function resolveGitPush(
       data["entry.json"] = Buffer.from(JSON.stringify({ ...json, push: entry.push })).toString("base64");
     }
     if (entry.push.length === 0) continue;
+    // The token itself is `password` (ADR-0068): the Effector of the Custodian mounts the push Secret at
+    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret, and no token
+    // Secret of its own is written: the Effector is no longer behind a Custodian that swaps it.
+    if (plan.token !== undefined) data[GIT_PUSH_KEYS.password] = Buffer.from(plan.token).toString("base64");
     out.secrets.push({ name: entry.secret, data });
-    // The token alone, in a Secret of its own: the Custodian's Role names it, and never the push
-    // Secret, which holds the ssh push key and the signing key (ADR-0068).
-    if (plan.token !== undefined) {
-      out.secrets.push({
-        name: gitPushTokenSecretName(entry.secret),
-        data: { [GIT_PUSH_TOKEN_KEY]: Buffer.from(plan.token).toString("base64") },
-      });
-    }
     out.manifest.entries.push(entry);
     activity(
       io,
