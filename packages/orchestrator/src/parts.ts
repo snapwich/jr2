@@ -572,6 +572,11 @@ export type CarriedSize = {
   /** Its Sandbox Effector's image as the `workspace()` names it (ADR-0068); absent when it names
    * none, and the Effector then runs the Sandbox Image. Judged as {@link CarriedSize.image} is. */
   effectorImage?: string;
+  /** The `workspace()`'s `workGroup`, the pod's `fsGroup` (ADR-0005); absent: the kit's. `jr2 up` writes it into
+   * the converged ConfigMap (ADR-0001). */
+  workGroup?: number;
+  /** The `workspace()`'s `projectContext` (ADR-0062); absent: the Harness's default. */
+  projectContext?: "worktree" | "workspace";
 };
 
 /** One Effect slot a Machine carries (ADR-0067), by its slot key and the `customize()` route to its
@@ -944,6 +949,8 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         ...(parts.image !== undefined ? { image: parts.image } : {}),
         ...(user.image !== undefined ? { userImage: user.image } : {}),
         ...(parts.effector?.image !== undefined ? { effectorImage: parts.effector.image } : {}),
+        ...(parts.workGroup !== undefined ? { workGroup: parts.workGroup } : {}),
+        ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
       });
     }
     const body = wrapperBodyOf(machine);

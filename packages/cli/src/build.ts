@@ -485,13 +485,13 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
  *             `sandbox` container's probe is jr2-probe's guest mode, which reads the pod's socket
  *             tables for the guest agent's connections (ADR-0063)
  *   dockerd   jr2-probe asks the daemon's `/_ping` on its socket (ADR-0085)
- *
- * No probe of the `effector` container is here: the converged ConfigMap has no entry for it yet, and
- * the Effector of a Custodian has no health port among the shared names. A probe comes with the port.
+ *   effector  jr2-probe asks the Effector's `/healthz` on its loopback, port 8083 (ADR-0063)
  */
 export const KIT_COMMANDS = {
   harness: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8080/keys"] },
   proxy: { probe: ["/jr2-proxy", "healthcheck"] },
+  // The Effector's health port, 8083 on its loopback (effector/cmd/effector, ADR-0063).
+  effector: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8083/healthz"] },
   guest: { install: ["/jr2-install"], probe: ["/opt/jr2/bin/jr2-probe", "guest"] },
   dockerd: { probe: ["/usr/local/bin/jr2-probe", "unix", "/var/run/docker.sock", "/_ping"] },
 } as const satisfies Partial<Record<KitImageName, { probe: readonly string[]; install?: readonly string[] }>>;

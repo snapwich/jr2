@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   kubeFloorRefusal,
   kubectlAdmin,
@@ -124,6 +126,7 @@ function mkKube(opts: {
     deleteManifest: async () => assert.fail("a diagnosis changes nothing"),
     waitRollout: async () => assert.fail("the wait already failed"),
     awaitPodEnd: async () => assert.fail("a diagnosis runs no pods") as never,
+    execIn: async () => assert.fail("a diagnosis runs no exec") as never,
     serverVersion: async () => assert.fail("a diagnosis reads no version") as never,
     dryRunCreate: async () => assert.fail("a diagnosis dry-runs nothing") as never,
     dryRunPatchStatus: async () => assert.fail("a diagnosis dry-runs no status write") as never,
@@ -729,6 +732,24 @@ test("splitSecrets: a manifest with no Secret, and one that is not JSON, pass as
 test("the one manifest jr2 up applies as YAML, the operator's, holds no Secret", async () => {
   const yaml = await readFile(new URL("../manifests/operator.yaml", import.meta.url), "utf8");
   assert.ok(!/^kind:\s*Secret\s*$/m.test(yaml), "a Secret there would be applied client-side");
+});
+
+test("the shipped operator manifest is the kustomize output of operator/config/default (`just operator-manifest`)", async (t) => {
+  // A Go change of a kind or of the operator's rights reaches jr2 up only through this file: a stale file installs a
+  // CRD and rights for a kind that nothing serves, and `jr2 down --all` deletes by it (ADR-0001).
+  const which = spawnSync("kubectl", ["version", "--client"], { encoding: "utf8" });
+  if (which.error !== undefined || which.status !== 0) {
+    t.skip("no kubectl on this host: the check needs `kubectl kustomize`");
+    return;
+  }
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const built = spawnSync("kubectl", ["kustomize", join(root, "operator/config/default")], {
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+  });
+  assert.equal(built.status, 0, built.stderr);
+  const shipped = await readFile(new URL("../manifests/operator.yaml", import.meta.url), "utf8");
+  assert.ok(shipped === built.stdout, "packages/cli/manifests/operator.yaml is stale: run `just operator-manifest`");
 });
 
 /** A shim `kubectl` that records each call's argv and stdin, then exits 0 — or 1 for the verb

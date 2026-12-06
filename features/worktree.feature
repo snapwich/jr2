@@ -42,16 +42,3 @@ Feature: Worktrees in a real pod
         | kill-cut     | a kill of the cut's processes, then the next cut repairs it                 |
         | kill-harness | a kill of the Harness, then the cut goes again under its id                 |
         | dead         | a dead remote, then a held name is cut `stale` and a new name is `refused` |
-
-  Rule: the measurements
-
-    Scenario Outline: concurrent coders on a large repo, a moving remote, the real coalescer (<coders>)
-      Given the kind instance is serving
-      When the Worktree load runs with <coders> coders for 90 seconds
-      Then the Worktree load is reported
-      And no fetch of the Worktree load failed
-
-      Examples:
-        | coders |
-        | 4      |
-        | 8      |

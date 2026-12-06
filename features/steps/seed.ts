@@ -29,6 +29,12 @@
 // authorizes, and a signing key — so the four `--parallel` workers that apply this manifest at
 // once never race to make them; a scenario reads them back (`seedKeys`) into its own namespace's
 // Secrets. They are test keys for a test remote, and nothing else trusts them.
+//
+// The seed's address is OUTSIDE the cluster's ranges (ADR-0051, ADR-0084): the Repo cache's policy and each
+// Custodian's `proxy` refuse the pod and Service ranges, as for any remote, so a seed on a pod address is a remote
+// that nothing of jr2 may reach. Its pod runs on the node's network (port 80 for HTTP, 22 for ssh), and its Service
+// is headless, so kube-dns answers the seed's name with the node's address. The node's ports are free on a kind node,
+// and `Recreate` lets a new pod take them only after the old one has given them back.
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -44,6 +50,8 @@ const exec = promisify(execFile);
 
 /** The seed Repo's url — the identity every kind workflow binds and the fence admits. */
 export const SEED_URL = "http://seed.jr2-e2e-seed.svc.cluster.local/app.git";
+/** The seed's namespace and its Service, for the check that its address is outside the cluster's ranges. */
+export const SEED_NAMESPACE = "jr2-e2e-seed";
 /** The seed's push remote (ADR-0067): `push.git`, the same content as `app.git`, over ssh. */
 export const PUSH_URL = "ssh://git@seed.jr2-e2e-seed.svc.cluster.local/srv/push.git";
 /** The seed's GPG push remote (ADR-0068): `gpg.git`, the same content, over ssh. Its own
@@ -56,7 +64,7 @@ const PUSH_HOST = "seed.jr2-e2e-seed.svc.cluster.local";
 // binds (the per-run Repo `jr2 gc` may evict, ADR-0051); and `missing.git`, which nothing serves
 // — the fence admits it and every clone fails with git's own words (ADR-0048).
 
-const NAMESPACE = "jr2-e2e-seed";
+const NAMESPACE = SEED_NAMESPACE;
 
 /** Pinned tags, all multi-arch: `docker manifest inspect` resolves each. */
 const GIT_IMAGE = "alpine/git:v2.47.2";
@@ -162,7 +170,7 @@ const SERVE_SSH = [
   "exec /usr/sbin/sshd -D -e -h /keys/host -o PasswordAuthentication=no -o PermitRootLogin=no -o AllowUsers=git",
 ].join(" && ");
 
-const MANIFEST = `
+export const MANIFEST = `
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -175,6 +183,8 @@ metadata:
   namespace: ${NAMESPACE}
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: seed
@@ -183,6 +193,7 @@ spec:
       labels:
         app: seed
     spec:
+      hostNetwork: true
       initContainers:
         - name: make-repo
           image: ${GIT_IMAGE}
@@ -242,6 +253,7 @@ metadata:
   name: seed
   namespace: ${NAMESPACE}
 spec:
+  clusterIP: None
   selector:
     app: seed
   ports:
@@ -305,6 +317,21 @@ async function seed(): Promise<void> {
   // so the workers that lose the race are told AlreadyExists — which is not a failure here: the
   // object exists, which is the whole ask of an `ensure`. The rollout wait below is the real
   // rendezvous, and it is idempotent for all four.
+  // A seed Service of an earlier run has a cluster address, which an apply cannot take away: it goes first.
+  const clusterIp = await exec("kubectl", [
+    "-n",
+    NAMESPACE,
+    "get",
+    "service",
+    "seed",
+    "-o",
+    "jsonpath={.spec.clusterIP}",
+  ])
+    .then((r) => r.stdout.trim())
+    .catch(() => "");
+  if (clusterIp !== "" && clusterIp !== "None") {
+    await kubectl(["-n", NAMESPACE, "delete", "service", "seed", "--ignore-not-found"]);
+  }
   await kubectl(["apply", "-f", "-"], MANIFEST, /* tolerate */ /AlreadyExists/);
   await kubectl(["--namespace", NAMESPACE, "rollout", "status", "deployment/seed", "--timeout=300s"]);
   await kubectl(["--namespace", NAMESPACE, "rollout", "status", "deployment/echo", "--timeout=300s"]);
@@ -485,40 +512,6 @@ export async function pushRemoteBranch(branch: string): Promise<string> {
     { asPushUser: true },
   );
   return out.trim();
-}
-
-/** `large.git` beside `app.git`, once per seed: thousands of files, commits and refs. A cluster's
- * furniture, as `app.git` is, and made here, because only the load needs it. Parallel workers can
- * each start a build, so each one builds under a temporary name and renames at the end: while a
- * build runs, `large.git` does not exist, and a worker that loses the rename removes its copy. */
-export async function ensureLargeSeed(): Promise<void> {
-  await inSeed(
-    [
-      `[ -e /srv/large.git/HEAD ] && exit 0`,
-      `t=/srv/.large-$$.git`,
-      `git init -q -b main --bare "$t"`,
-      `cd "$t"`,
-      `git config http.receivepack false`,
-      `awk 'BEGIN { for (c = 1; c <= 1500; c++) { print "commit refs/heads/main"; print "committer e <e@e> " 1700000000 + c " +0000"; print "data 1"; print "x"; for (f = 0; f < (c == 1 ? 20000 : 5); f++) { n = (c == 1 ? f : (c * 7 + f * 13) % 20000); print "M 100644 inline d" n % 200 "/f" n ".txt"; d = "line " c " " f; for (i = 0; i < 40; i++) d = d " pad"; print "data " length(d) + 1; print d; print "" } if (c % 2 == 0) { print "reset refs/heads/ref/" c; print "from refs/heads/main"; print "" } } }' | git -c safe.directory='*' fast-import --quiet`,
-      `git -c safe.directory='*' repack -adq`,
-      `git -c safe.directory='*' update-server-info`,
-      `cd /`,
-      `mv -T "$t" /srv/large.git || rm -rf "$t"`,
-    ].join("\n"),
-  );
-}
-
-/** One commit on `main` of `large.git`: the remote that moves under the load. */
-export async function moveLargeSeed(n: number): Promise<void> {
-  await inSeed(
-    [
-      `cd /srv/large.git`,
-      `t=$(git -c safe.directory='*' rev-parse 'refs/heads/main^{tree}')`,
-      `c=$(git -c safe.directory='*' -c user.email=e@e -c user.name=e commit-tree -m m${n} -p refs/heads/main $t)`,
-      `git -c safe.directory='*' update-ref refs/heads/main $c`,
-      `git -c safe.directory='*' update-server-info`,
-    ].join("\n"),
-  );
 }
 
 /** A repository of one scenario, beside `app.git`: `files` small files on `main`, and `branches`. It

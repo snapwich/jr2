@@ -199,6 +199,16 @@ export type KubeAdmin = {
    * ADR-0037's Kubernetes floor is judged against. THROWS when the server does not answer, like
    * `listJson`: a floor check that passed because it could not look is no check at all. */
   serverVersion(opts: { context?: string }): Promise<string>;
+  /** `kubectl exec <pod> -c <container> -- <argv>`: its output and exit code. The argv is jr2's, never the user's
+   * text; the output is the container's, so the caller reads it as hostile. THROWS when kubectl cannot run it. */
+  execIn(opts: {
+    namespace: string;
+    pod: string;
+    container: string;
+    argv: readonly string[];
+    timeoutSeconds: number;
+    context?: string;
+  }): Promise<{ code: number; stdout: string; stderr: string }>;
   /** `kubectl create --dry-run=server -o json -f -`: the object as admission would store it,
    * stored nowhere. THROWS on a refusal, with kubectl's reason. */
   dryRunCreate(opts: { manifest: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
@@ -659,6 +669,23 @@ export const kubectlAdmin: KubeAdmin = {
       return stdout;
     } catch {
       return ""; // "the container wrote nothing readable" IS the answer here — see the port's doc
+    }
+  },
+
+  async execIn({ namespace, pod, container, argv, timeoutSeconds, context }) {
+    try {
+      const { stdout, stderr } = await exec(
+        "kubectl",
+        [...ctxArgs(context), "exec", "-n", namespace, pod, "-c", container, "--", ...argv],
+        { timeout: timeoutSeconds * 1000, maxBuffer: 4 * 1024 * 1024 },
+      );
+      return { code: 0, stdout, stderr };
+    } catch (e) {
+      const err = e as { code?: unknown; stdout?: string; stderr?: string; killed?: boolean };
+      if (typeof err.code === "number" && !err.killed) {
+        return { code: err.code, stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
+      }
+      throw new Error(`kubectl exec in ${namespace}/${pod} (${container}) did not run: ${(e as Error).message}`);
     }
   },
 
@@ -1320,3 +1347,44 @@ export const kubectlKube: KubePort = {
     });
   },
 };
+
+/** Create the namespace `name` when the cluster has none of that name. It sets no label: a namespace of the cluster's
+ * (such as `jr2-system`) is not an Instance's. */
+export async function ensureNamespace(
+  kube: Pick<KubeAdmin, "getJson" | "create">,
+  name: string,
+  ctx: { context?: string },
+): Promise<void> {
+  if ((await kube.getJson({ kind: "namespace", name, ...ctx })) === undefined) {
+    await kube.create({
+      manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name } }),
+      ...ctx,
+    });
+  }
+}
+
+/** A ConfigMap as a read gives it. */
+export type ConfigMapObject = { metadata?: { name?: string }; data?: Record<string, string> };
+
+/**
+ * Read one ConfigMap by name: the object, `"missing"` when the namespace has none of that name, `{ forbidden }` when
+ * the API refused the read. Any other failure throws. (`getJson` reads each failure as absent.)
+ */
+export async function readConfigMap(
+  kube: Pick<KubeAdmin, "listJson">,
+  opts: { namespace: string; name: string; context?: string },
+): Promise<ConfigMapObject | "missing" | { forbidden: string }> {
+  try {
+    const items = await kube.listJson<ConfigMapObject>({
+      kind: "configmap",
+      fieldSelector: `metadata.name=${opts.name}`,
+      namespace: opts.namespace,
+      ...(opts.context !== undefined ? { context: opts.context } : {}),
+    });
+    return items[0] ?? "missing";
+  } catch (err) {
+    const text = err instanceof Error ? err.message : String(err);
+    if (/\bforbidden\b/i.test(text)) return { forbidden: text.split("\n")[0]!.trim() };
+    throw err;
+  }
+}

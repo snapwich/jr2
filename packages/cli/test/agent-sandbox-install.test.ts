@@ -113,7 +113,8 @@ test("the question lists what it installs, and a converge that finds each part a
   const first = describeAgentSandbox({ install: "install", pinned: m.version, policies: "install" })!;
   assert.match(first.join("\n"), /the namespace agent-sandbox-system/);
   assert.match(first.join("\n"), /The controller can make pods in each namespace of the cluster/);
-  assert.match(first.join("\n"), /jr2-sandbox-created-once and jr2-repo-gate/);
+  assert.match(first.join("\n"), /the ValidatingAdmissionPolicy jr2-sandbox-created-once/);
+  assert.doesNotMatch(first.join("\n"), /jr2-repo-gate/);
   assert.match(
     first.join("\n"),
     /keeps the CRD sandboxes\.agents\.x-k8s\.io and the controller while the cluster has a Sandbox of another owner/,

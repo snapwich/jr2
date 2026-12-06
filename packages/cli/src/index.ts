@@ -9,15 +9,7 @@ export { resolveRoot, resolveTarget } from "./instance.ts";
 export { assertKitVersion, checkKitVersion, resolvePackage, CLI_VERSION } from "./kit-version.ts";
 export type { Target, TargetOptions } from "./instance.ts";
 export { kubectlKube, kubectlAdmin } from "./kube.ts";
-// The removal of the read-only view of an Instance's Repo cache (ADR-0085): exported so that the e2e tiers, which
-// delete a scenario's namespace without `jr2 down`, remove the view on each node first.
-export { removeRepoView } from "./repo-view.ts";
 export { relayEntry } from "./workspaces.ts";
-// The rules of the Fence's admission policies in TypeScript, which the audit of `jr2 up` uses
-// (ADR-0084): exported so the @kind tier judges each row of its matrix with them and with the API
-// server, and the two cannot drift apart.
-export { attachmentGuardRefusal, podGuardRefusal } from "./fence-guard.ts";
-export type { GuardNamespace } from "./fence-guard.ts";
 export type { KubePort } from "./kube.ts";
 // The held-secret PKI (ADR-0059): what `jr2 up` issues the Custodian's leaves with — exported so a
 // test can issue its own fixtures the same way (the @kind tier's HTTPS model provider).

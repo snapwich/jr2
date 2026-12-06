@@ -29,8 +29,6 @@ test("the held Assemblies print one line each, the current one first and marked"
         { hash: "cccccccccccc", kitVersion: "0.3.0", runs: ["r2", "r3"] },
       ],
     },
-    dataPlane: false,
-    repos: [],
   });
   assert.deepEqual(lines(out), [
     "assembly: bbbbbbbbbbbb (kit v0.3.0, current), 0 live runs hold it",
@@ -46,8 +44,6 @@ test("the current Assembly prints even when no run holds it and `held` omits it"
       current: { hash: "bbbbbbbbbbbb", kitVersion: "0.3.0", workflows: ["ping"] },
       held: [],
     },
-    dataPlane: true,
-    repos: [],
   });
   assert.deepEqual(lines(out), ["assembly: bbbbbbbbbbbb (kit v0.3.0, current), 0 live runs hold it"]);
 });
@@ -60,8 +56,6 @@ test("with no current Assembly, the held ones still print after the `none` line"
       current: null,
       held: [{ hash: "aaaaaaaaaaaa", kitVersion: "0.3.0", runs: ["r1"] }],
     },
-    dataPlane: true,
-    repos: [],
   });
   assert.deepEqual(lines(out), [
     "assembly: none — `jr2 up` publishes",
@@ -72,8 +66,6 @@ test("with no current Assembly, the held ones still print after the `none` line"
 test("an Assembly answer that cannot be read is one line naming the reason", () => {
   const out = renderInstanceStatus({
     assembly: { error: "GET /assembly answered HTTP 500" },
-    dataPlane: true,
-    repos: [],
   });
   assert.deepEqual(lines(out), ["assembly: unknown — GET /assembly answered HTTP 500"]);
 });
@@ -233,4 +225,163 @@ test("`jr2 status <run>` prints one `worktree:` line per cut on stderr, and the 
   assert.equal(await main(["status", runId], io), 0);
   assert.deepEqual((JSON.parse(out.join("")) as { worktrees: unknown }).worktrees, worktrees);
   assert.match(err.join(""), /^worktree: \/work\/app\/fix \(app\), branch docs\/123$/m);
+});
+
+// --- bare `jr2 status`: the Instance, read with kube credentials (ADR-0009, ADR-0051, ADR-0085) --------
+
+/** A cluster of one Instance `inst` for bare status: what `getJson` finds by kind and name, and what the
+ * cache's `status` prints. */
+function instanceWorld(opts: {
+  found: Record<string, unknown>;
+  cacheOut?: string;
+  cacheCode?: number;
+  assembly?: unknown;
+}): {
+  io: Io;
+  out: () => string;
+  err: () => string;
+  execs: Array<{ pod: string; container: string; argv: readonly string[] }>;
+} {
+  const out: string[] = [];
+  const err: string[] = [];
+  const execs: Array<{ pod: string; container: string; argv: readonly string[] }> = [];
+  const refuse = (what: string) => async () => assert.fail(`bare status ${what}`) as never;
+  const kubeAdmin = {
+    context: async () => "kind-jr2",
+    getJson: async <T>(o: { kind: string; name: string; namespace?: string }): Promise<T | undefined> =>
+      opts.found[`${o.kind}/${o.namespace}/${o.name}`] as T | undefined,
+    execIn: async (o: { pod: string; container: string; argv: readonly string[] }) => {
+      execs.push({ pod: o.pod, container: o.container, argv: o.argv });
+      return { code: opts.cacheCode ?? 0, stdout: opts.cacheOut ?? "", stderr: "fatal: the cache broke\n" };
+    },
+    listJson: refuse("lists nothing"),
+    apply: refuse("applies nothing"),
+    create: refuse("creates nothing"),
+    replace: refuse("replaces nothing"),
+    deleteIf: refuse("deletes nothing"),
+    label: refuse("labels nothing"),
+    deleteObject: refuse("deletes nothing"),
+    deleteManifest: refuse("deletes nothing"),
+    waitRollout: refuse("waits for nothing"),
+    logs: refuse("reads no logs"),
+    awaitPodEnd: refuse("runs no pod"),
+    serverVersion: refuse("reads no version"),
+    dryRunCreate: refuse("dry-runs nothing"),
+    dryRunPatchStatus: refuse("dry-runs nothing"),
+  };
+  const io: Io = {
+    stdout: (x) => out.push(x),
+    stderr: (x) => err.push(x),
+    env: {},
+    cwd: "/",
+    kubeAdmin: kubeAdmin as unknown as NonNullable<Io["kubeAdmin"]>,
+    kube: {
+      currentContext: async () => "kind-jr2",
+      readSecret: async () => assert.fail("GET /assembly is open: bare status reads no token") as never,
+      selfSubject: async () => undefined,
+      portForward: async ({ service }) => {
+        assert.equal(service, "jr2-orchestrator");
+        return { url: "http://orchestrator.test", close: () => {} };
+      },
+    },
+    fetch: async (url) => {
+      assert.equal(new URL(url).pathname, "/assembly");
+      if (opts.assembly === undefined) throw new Error("connect ECONNREFUSED");
+      return Response.json(opts.assembly);
+    },
+  };
+  return { io, out: () => out.join(""), err: () => err.join(""), execs };
+}
+
+const ready = (version?: string) => ({
+  metadata: { name: "x", ...(version ? { labels: { "jr2.dev/version": version } } : {}) },
+  spec: { replicas: 1 },
+  status: { readyReplicas: 1 },
+});
+
+test("bare `jr2 status` reports the Isolation case, the operator, the Instance Custodian and each Repo of the cache, by kubectl exec of instance-cache status", async () => {
+  const w = instanceWorld({
+    found: {
+      "deployment/inst/jr2-orchestrator": {
+        metadata: {
+          name: "jr2-orchestrator",
+          annotations: { "jr2.dev/isolation": JSON.stringify({ case: "kata", runtimeClass: "jr2-kata" }) },
+        },
+      },
+      "deployment/jr2-system/jr2-controller-manager": ready("0.9.1"),
+      "statefulset/inst/jr2-instance-custodian": { ...ready(), status: { readyReplicas: 0 } },
+      "statefulset/inst/jr2-repo-cache": ready(),
+    },
+    cacheOut: [
+      JSON.stringify({
+        url: "https://github.com/acme/app.git",
+        identity: "github.com/acme/app",
+        bound: true,
+        lastFetched: "2026-12-01T00:00:00Z",
+        present: true,
+      }),
+      JSON.stringify({
+        url: "git@github.com:acme/priv.git",
+        identity: "github.com/acme/priv",
+        present: false,
+        lastError: "Permission denied (publickey).\u001b[2J",
+      }),
+      "not a line of the cache",
+      JSON.stringify({ url: "https://x.test/y.git", identity: "x.test/y", present: false }),
+    ].join("\n"),
+    assembly: { kitVersion: "0.9.1", current: { hash: "bbbbbbbbbbbb", kitVersion: "0.9.1", workflows: [] }, held: [] },
+  });
+  assert.equal(await main(["status", "-n", "inst"], w.io), 0);
+  assert.deepEqual(w.execs, [
+    { pod: "jr2-repo-cache-0", container: "cache", argv: ["/manager", "instance-cache", "status"] },
+  ]);
+  const out = w.out();
+  assert.match(out, /^assembly: bbbbbbbbbbbb \(kit v0\.9\.1, current\)/m);
+  assert.match(out, /^isolation: a kernel of its own, on RuntimeClass jr2-kata/m);
+  assert.match(out, /^operator: ready, v0\.9\.1$/m);
+  assert.match(out, /^instance custodian: not ready \(0\/1\)$/m);
+  assert.match(out, /^repo cache: 3 Repos$/m);
+  assert.match(
+    out,
+    /^ {2}repo github\.com\/acme\/app \(https:\/\/github\.com\/acme\/app\.git\) {2}bound: fetched 2026-12-01T00:00:00Z$/m,
+  );
+  assert.match(
+    out,
+    /^ {2}repo github\.com\/acme\/priv \(git@github\.com:acme\/priv\.git\): absent — Permission denied \(publickey\)\.�\[2J$/m,
+  );
+  assert.match(out, /^ {2}repo x\.test\/y \(https:\/\/x\.test\/y\.git\): known, not yet fetched$/m);
+  assert.doesNotMatch(out, /\u001b/, "no escape of the cache's output reaches the terminal");
+  assert.match(out, /^stale: an attach proceeds on what the cache holds; absent: a clone of it fails at provision\.$/m);
+  assert.match(w.err(), /→ context kind-jr2 \/ namespace inst/);
+});
+
+test("bare `jr2 status` reports what is not there and what was not reached, and exits 0: a report is not a failure of the asking", async () => {
+  const w = instanceWorld({ found: {} });
+  assert.equal(await main(["status", "-n", "inst"], w.io), 0);
+  assert.deepEqual(w.execs, [], "no cache, no exec");
+  const out = w.out();
+  assert.match(out, /^assembly: unknown — connect ECONNREFUSED$/m);
+  assert.match(out, /^isolation: unknown/m);
+  assert.match(out, /^operator: not installed in jr2-system/m);
+  assert.match(out, /^instance custodian: none/m);
+  assert.match(out, /^repo cache: none/m);
+
+  const broken = instanceWorld({ found: { "statefulset/inst/jr2-repo-cache": ready() }, cacheCode: 1 });
+  assert.equal(await main(["status", "-n", "inst", "--json"], broken.io), 0);
+  const report = JSON.parse(broken.out()) as { cluster: { repoCache: { error?: string } } };
+  assert.match(report.cluster.repoCache.error ?? "", /instance-cache status exited 1: fatal: the cache broke/);
+});
+
+test("bare `jr2 status --url` reads the Assembly alone: the cluster is read with kube credentials, never through the Orchestrator", async () => {
+  const out: string[] = [];
+  const io: Io = {
+    stdout: (x) => out.push(x),
+    stderr: () => {},
+    env: { JR2_URL: "http://remote.test" },
+    cwd: "/",
+    fetch: async () => Response.json({ kitVersion: "0.9.1", current: null, held: [] }),
+  };
+  assert.equal(await main(["status"], io), 0);
+  assert.match(out.join(""), /^assembly: none/m);
+  assert.match(out.join(""), /^cluster: not read — --url addresses the Orchestrator alone/m);
 });

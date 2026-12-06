@@ -45,10 +45,8 @@ import {
 } from "@jr2/orchestrator/internal";
 import {
   dropSeedRepo,
-  ensureLargeSeed,
   ensureSeed,
   gpgRemoteCommit,
-  moveLargeSeed,
   ownSeedRepo,
   pushRemoteBranch,
   pushRemoteTip,
@@ -4798,53 +4796,4 @@ When("the worktree scenario {string} runs", { timeout: 600_000 }, async function
 
 Then("the worktree scenario {string} held", function (this: E2EWorld, id: string) {
   assert.equal(this.worktreeHeld, id);
-});
-
-When(
-  "the Worktree load runs with {int} coders for {int} seconds",
-  { timeout: 900_000 },
-  async function (this: E2EWorld, coders: number, seconds: number): Promise<void> {
-    await ensureSeed();
-    await ensureLargeSeed();
-    // A CI runner (CI is set) cannot place wt-load's 4 cpu, so it runs the same load at the tier's Size.
-    await startWt(this, process.env.CI ? "wt-load-ci" : "wt-load", {
-      seconds: String(seconds),
-      coders: String(coders),
-    });
-    let moves = 0;
-    const moving = (async () => {
-      for (;;) {
-        const s = await wsStatus(this).catch(() => undefined);
-        if (s?.status && s.status !== "live" && s.status !== "active") return;
-        await moveLargeSeed(moves++);
-        await new Promise((r) => setTimeout(r, 2000));
-      }
-    })();
-    // The bound of the wait is the load's own: below the step's bound, above the load's seconds.
-    const settled = await waitSettled(this, 780_000);
-    await moving.catch(() => {});
-    const report = { moves, status: settled.status, output: settled.context };
-    this.worktreeLoad = report;
-    mkdirSync(".tmp", { recursive: true });
-    writeFileSync(`.tmp/worktree-load-${coders}-${seconds}.json`, JSON.stringify(report, null, 2));
-    console.log(JSON.stringify(report));
-  },
-);
-
-Then("the Worktree load is reported", function (this: E2EWorld) {
-  assert.ok(this.worktreeLoad);
-});
-
-// A fetch opens the node cache's `config` and `packed-refs`; on Kata the guest reads them over virtio-fs, where a
-// file that the node replaces by rename gives the reader ESTALE. The cache agent replaces neither file unless its
-// content must change (ADR-0085), so no fetch fails, in either Isolation case.
-Then("no fetch of the Worktree load failed", function (this: E2EWorld) {
-  const load = this.worktreeLoad as { output?: { output?: { outcome?: string; tail?: string } } } | undefined;
-  const command = load?.output?.output;
-  assert.equal(command?.outcome, "exited", JSON.stringify(load));
-  const report = JSON.parse(String(command?.tail).trim().split("\n").pop() ?? "{}") as {
-    fetches?: { ok: number; fail: number; reasons: Record<string, number> };
-  };
-  assert.ok(report.fetches && report.fetches.ok > 0, `the load ran no fetch: ${command?.tail}`);
-  assert.equal(report.fetches.fail, 0, `failed fetches: ${JSON.stringify(report.fetches.reasons)}`);
 });

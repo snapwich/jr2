@@ -26,7 +26,6 @@
 
 import { publishedKitRefs } from "./build.ts";
 import { OPERATOR_NAMESPACE } from "./deploy.ts";
-import { ensureNamespace } from "./fence.ts";
 import {
   convergeKata,
   describeKataInstall,
@@ -37,7 +36,7 @@ import {
   type KataManifest,
   type KataPlan,
 } from "./kata-install.ts";
-import type { KubeAdmin } from "./kube.ts";
+import { ensureNamespace, type KubeAdmin } from "./kube.ts";
 import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
 
 /** The RuntimeClass of the gVisor case (ADR-0085). jr2 never creates it. */

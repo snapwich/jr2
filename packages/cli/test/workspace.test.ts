@@ -1,6 +1,7 @@
-// `jr2 workspace ls | shell | forward | rm` (ADR-0009, ADR-0012, ADR-0021): over the Sandbox CRs and
-// kube alone, with a fake cluster. A handle is `<run-prefix>/<path>` or the CR's name; whether a run
-// holds a Sandbox is the Lease's hold mark, and a passed shutdown time is read on the server's clock.
+// `jr2 workspace ls | shell | forward | rm` (ADR-0009, ADR-0012, ADR-0021): over the Workspace objects
+// and kube alone, with a fake cluster. A handle is `<run-prefix>/<path>` or the object's name; whether
+// a run holds a Workspace is the Lease's hold mark, and a passed shutdown time is read on the server's
+// clock. Each object is hostile data: read by its shape, printed with no control character.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,17 +14,18 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { main } from "../src/cli.ts";
-import { SHELL_ENTRY, USER_SHELL, workspace } from "../src/commands/workspace.ts";
+import { USER_SHELL, workspace } from "../src/commands/workspace.ts";
 import type { Io } from "../src/output.ts";
 import {
   matchHandle,
-  phaseOf,
   rowOf,
+  rowsOf,
+  shellEntry,
   WorkspaceChangedError,
   relayEntry,
   type RelayConnection,
-  type SandboxCR,
   type WorkspaceKube,
+  type WorkspaceRow,
 } from "../src/workspaces.ts";
 import { workspaceLabel } from "@jr2/orchestrator/internal";
 
@@ -34,41 +36,59 @@ const RUN_B = "0b6c9999-1111-4222-8333-444455556666";
 /** The end that a Lease which renewed a minute ago set (ADR-0001). */
 const FRESH = "2026-11-06T12:29:00Z";
 
-function cr(
+type WorkspaceObject = {
+  metadata: Record<string, unknown> & { name: string; annotations?: Record<string, string> };
+  spec: Record<string, unknown>;
+  status?: Record<string, unknown>;
+};
+
+/** A Workspace object as the Orchestrator and the operator write it (workspace_types.go). */
+function ws(
   name: string,
   runId: string,
   path: string,
   notes: Record<string, string>,
   user = false,
   shutdownTime = FRESH,
-): SandboxCR {
+  status: Record<string, unknown> = {},
+): WorkspaceObject {
+  const containers = [
+    { name: "sandbox", ready: true, restarts: 0 },
+    ...(user ? [{ name: "user", ready: true, restarts: 0 }] : []),
+  ];
   return {
     metadata: {
       name,
+      uid: `uid-${name}`,
       resourceVersion: `rv-${name}`,
       creationTimestamp: "2026-11-06T11:00:00Z",
-      labels: { "jr2.dev/run": runId, "jr2.dev/workflow": "ticket", "jr2.dev/workspace": workspaceLabel(path) },
-      annotations: { "jr2.dev/workspace-path": path, ...notes },
+      labels: { "jr2.dev/run": runId, "jr2.dev/workspace": workspaceLabel(path) },
+      annotations: { ...notes },
     },
-    spec: {
-      shutdownTime,
-      podTemplate: { spec: { containers: [{ name: "harness" }, ...(user ? [{ name: "user" }] : [])] } },
-    },
-    status: { conditions: [{ type: "Ready", status: "True" }] },
+    spec: { assembly: "0123456789ab", workspace: "w1", run: runId, path, shutdownTime },
+    status: { phase: "Ready", sandbox: { name, pod: { name, ready: true, containers } }, ...status },
   };
 }
 
-const CRS = [
-  cr("ws-live", RUN_A, "ws", { "jr2.dev/hold": "held" }, true),
-  cr("ws-ended", RUN_B, "ws", { "jr2.dev/hold": "released" }),
-  cr("ws-lapsed", RUN_B, "review/ws", { "jr2.dev/hold": "held" }, false, "2026-11-06T11:59:00Z"),
-  cr("ws-nomark", RUN_B, "other", {}),
+const OBJECTS = [
+  ws("ws-live", RUN_A, "ws", { "jr2.dev/hold": "held" }, true),
+  ws("ws-ended", RUN_B, "ws", { "jr2.dev/hold": "released" }),
+  ws("ws-lapsed", RUN_B, "review/ws", { "jr2.dev/hold": "held" }, false, "2026-11-06T11:59:00Z"),
+  ws("ws-nomark", RUN_B, "other", {}),
 ];
+
+const row = (o: unknown): WorkspaceRow => {
+  const r = rowOf(o, NOW);
+  assert.ok(r, "the object reads as a row");
+  return r;
+};
 
 class FakeKube implements WorkspaceKube {
   deleted: string[] = [];
   /** The resourceVersion each delete named. */
   versions: Array<string | undefined> = [];
+  /** The uid each delete named. */
+  uids: Array<string | undefined> = [];
   /** A CR that a run placed again after `list`: its delete answers 409. */
   changed = new Set<string>();
   execs: Array<{ pod: string; container: string; argv: readonly string[]; tty: boolean }> = [];
@@ -80,12 +100,13 @@ class FakeKube implements WorkspaceKube {
     return "kind-jr2";
   }
   async list() {
-    return { items: CRS, serverNow: NOW };
+    return { items: OBJECTS as unknown[], serverNow: NOW };
   }
-  async delete(opts: { name: string; resourceVersion?: string }) {
+  async delete(opts: { name: string; uid?: string; resourceVersion?: string }) {
     if (this.changed.has(opts.name)) throw new WorkspaceChangedError(opts.name);
     this.deleted.push(opts.name);
     this.versions.push(opts.resourceVersion);
+    this.uids.push(opts.uid);
   }
   async exec(opts: { pod: string; container: string; argv: readonly string[]; tty: boolean }) {
     this.execs.push({ pod: opts.pod, container: opts.container, argv: opts.argv, tty: opts.tty });
@@ -146,14 +167,14 @@ test("the workspace label is a selector form of the path: legal characters, ≤6
 
 test("a row's hold: the mark, a passed shutdown time on the server's clock, or unknown", () => {
   assert.deepEqual(
-    CRS.map((c) => rowOf(c, NOW).hold),
+    OBJECTS.map((c) => row(c).hold),
     ["held", "released", "idle", "unknown"],
   );
-  assert.equal(rowOf(CRS[2]!, undefined).hold, "held", "no server clock: no shutdown time is read");
+  assert.equal(rowOf(OBJECTS[2]!, undefined)?.hold, "held", "no server clock: no shutdown time is read");
 });
 
-test("a handle: the CR's name, <name>.jr2, or <run-prefix>/<path>; a short prefix can match two", () => {
-  const rows = CRS.map((c) => rowOf(c, NOW));
+test("a handle: the object's name, <name>.jr2, or <run-prefix>/<path>; a short prefix can match two", () => {
+  const rows = rowsOf(OBJECTS, NOW);
   assert.deepEqual(
     matchHandle(rows, "ws-live").map((r) => r.name),
     ["ws-live"],
@@ -172,26 +193,46 @@ test("a handle: the CR's name, <name>.jr2, or <run-prefix>/<path>; a short prefi
   );
 });
 
-test("the phase: Lost by jr2's verdict on the CR, Terminating while deleted, Ready by agent-sandbox's Ready", () => {
-  const base = cr("ws-p", RUN_A, "ws", {});
-  assert.equal(phaseOf(base), "Ready");
-  assert.equal(phaseOf({ ...base, status: { conditions: [{ type: "Ready", status: "False" }] } }), "Pending");
-  assert.equal(phaseOf({ ...base, status: {} }), "Pending");
+test("the phase is the operator's: Lost with its reason, Refused with its message, Terminating while deleted, Pending when none is written", () => {
+  const base = ws("ws-p", RUN_A, "ws", {});
+  assert.equal(row(base).phase, "Ready");
+  assert.equal(row({ ...base, status: {} }).phase, "Pending");
+  assert.equal(row({ ...base, status: { phase: "Serving" } }).phase, "Pending", "a phase not of the CRD is none");
   assert.equal(
-    phaseOf({ ...base, metadata: { ...base.metadata, deletionTimestamp: "2026-11-06T11:59:00Z" } }),
+    row({ ...base, metadata: { ...base.metadata, deletionTimestamp: "2026-11-06T11:59:00Z" } }).phase,
     "Terminating",
   );
-  const lost = { "jr2.dev/lost": JSON.stringify({ reason: "PodDeleted", message: "pod ws-p was deleted" }) };
-  assert.equal(phaseOf(cr("ws-p", RUN_A, "ws", lost)), "Lost");
+  const lost = row({
+    ...base,
+    status: { phase: "Lost", lost: { pod: "sandbox", name: "ws-p", reason: "PodDeleted", at: "2026-11-06T11:59:00Z" } },
+  });
+  assert.deepEqual([lost.phase, lost.reason], ["Lost", "PodDeleted"]);
+  const refused = row({
+    ...base,
+    status: { phase: "Refused", message: "no Workspace w1 in jr2-converged-0123456789ab" },
+  });
+  assert.deepEqual([refused.phase, refused.reason], ["Refused", "no Workspace w1 in jr2-converged-0123456789ab"]);
 });
 
-test("a CR with no path prints <run-prefix>/<name>, and that handle names it", () => {
-  const old = cr("ws-old", RUN_A, "", {});
-  delete old.metadata.annotations!["jr2.dev/workspace-path"];
-  const row = rowOf(old, NOW);
-  assert.equal(row.handle, "0b6c2f1e/ws-old");
+test("an object is hostile data: a control character is not printed, a name that is not a DNS label is no row, and the status chooses no container", () => {
+  const evil = ws("ws-evil", RUN_A, "a\u001b[2Jb", {});
+  assert.equal(row(evil).path, "a\uFFFD[2Jb");
+  assert.equal(rowOf({ ...evil, metadata: { ...evil.metadata, name: "--context=other" } }, NOW), undefined);
+  assert.equal(rowOf({ ...evil, metadata: { ...evil.metadata, name: 7 } }, NOW), undefined);
+  assert.equal(rowOf("not an object", NOW), undefined);
+  // A status that names another Sandbox pod changes nothing: the pod is the object's own name.
+  const lying = row({ ...evil, status: { phase: "Ready", sandbox: { name: "ws-live" } } });
+  assert.equal(lying.name, "ws-evil");
+  assert.equal(lying.user, false, "a User Container is what the status's pod lists, not a name it gives");
+});
+
+test("an object with no path prints <run-prefix>/<name>, and that handle names it", () => {
+  const old = ws("ws-old", RUN_A, "", {});
+  delete old.spec["path"];
+  const r = row(old);
+  assert.equal(r.handle, "0b6c2f1e/ws-old");
   assert.deepEqual(
-    matchHandle([row, ...CRS.map((c) => rowOf(c, NOW))], row.handle).map((r) => r.name),
+    matchHandle([r, ...rowsOf(OBJECTS, NOW)], r.handle).map((x) => x.name),
     ["ws-old"],
   );
 });
@@ -201,9 +242,9 @@ test("jr2 workspace ls lists every Workspace with its run's hold; [run] keeps on
   const { io, out } = mkIo(kube);
   assert.equal(await main(["workspace", "ls", "-n", "inst"], io), 0);
   const lines = out().trim().split("\n");
-  assert.match(lines[0]!, /^WORKSPACE\s+SANDBOX\s+WORKFLOW\s+PHASE\s+AGE\s+RUN$/);
-  assert.match(out(), /0b6c2f1e\/ws\s+ws-live\s+ticket\s+Ready\s+60m\s+held/);
-  assert.match(out(), /0b6c9999\/review\/ws\s+ws-lapsed\s+ticket\s+Ready\s+60m\s+idle/);
+  assert.match(lines[0]!, /^WORKSPACE\s+NAME\s+PHASE\s+AGE\s+RUN$/);
+  assert.match(out(), /0b6c2f1e\/ws\s+ws-live\s+Ready\s+60m\s+held/);
+  assert.match(out(), /0b6c9999\/review\/ws\s+ws-lapsed\s+Ready\s+60m\s+idle/);
 
   const json = mkIo(kube);
   assert.equal(await main(["workspace", "ls", "0b6c2", "--json", "-n", "inst"], json.io), 0);
@@ -214,7 +255,7 @@ test("jr2 workspace ls lists every Workspace with its run's hold; [run] keeps on
   );
 });
 
-test("jr2 workspace rm removes a released or idle Sandbox, and refuses a held one: cancel the run first", async () => {
+test("jr2 workspace rm removes a released or idle Workspace, and refuses a held one: cancel the run first", async () => {
   const kube = new FakeKube();
   for (const handle of ["ws-ended", "ws-lapsed"]) {
     const { io } = mkIo(kube);
@@ -222,6 +263,7 @@ test("jr2 workspace rm removes a released or idle Sandbox, and refuses a held on
   }
   assert.deepEqual(kube.deleted, ["ws-ended", "ws-lapsed"]);
   assert.deepEqual(kube.versions, ["rv-ws-ended", "rv-ws-lapsed"], "each delete names the version it read");
+  assert.deepEqual(kube.uids, ["uid-ws-ended", "uid-ws-lapsed"], "and the object it read");
   for (const handle of ["0b6c2f/ws", "ws-nomark"]) {
     const { io, err } = mkIo(kube);
     assert.equal(await main(["workspace", "rm", handle, "-n", "inst"], io), 1);
@@ -234,7 +276,7 @@ test("jr2 workspace rm removes a released or idle Sandbox, and refuses a held on
   assert.match(err(), /"0b6c\/ws" names 2 Workspaces — give more of the run id:/);
 });
 
-test("jr2 workspace rm does not remove a Sandbox that changed after it was read: a run may hold it again", async () => {
+test("jr2 workspace rm does not remove a Workspace that changed after it was read: a run may hold it again", async () => {
   const kube = new FakeKube();
   kube.changed.add("ws-ended"); // a re-invoke placed the same name between the list and the delete
   const { io, err } = mkIo(kube);
@@ -243,18 +285,23 @@ test("jr2 workspace rm does not remove a Sandbox that changed after it was read:
   assert.deepEqual(kube.deleted, []);
 });
 
-test("jr2 workspace shell starts the shell entry in the Harness container; -- runs one command; --user is -c user", async () => {
+test("jr2 workspace shell runs the guest agent's own program in the sandbox container; -- runs one command; --user is -c user", async () => {
   const kube = new FakeKube();
   const { io } = mkIo(kube);
   assert.equal(await main(["workspace", "shell", "ws-live", "-n", "inst"], io), 0);
   assert.equal(await main(["workspace", "shell", "ws-live", "-n", "inst", "--", "git", "status"], io), 0);
   assert.equal(await main(["workspace", "shell", "ws-live", "--user", "-n", "inst"], io), 0);
   assert.deepEqual(kube.execs, [
-    { pod: "ws-live", container: "harness", argv: SHELL_ENTRY, tty: true },
-    { pod: "ws-live", container: "harness", argv: [...SHELL_ENTRY, "--", "git", "status"], tty: false },
+    { pod: "ws-live", container: "sandbox", argv: ["/opt/jr2/bin/jr2-guest", "shell"], tty: true },
+    {
+      pod: "ws-live",
+      container: "sandbox",
+      argv: ["/opt/jr2/bin/jr2-guest", "shell", "--", "git", "status"],
+      tty: false,
+    },
     { pod: "ws-live", container: "user", argv: USER_SHELL, tty: true },
   ]);
-  assert.match(SHELL_ENTRY.join(" "), /effector nocore --harness-env -- .*node .*workspace-shell-main\.ts$/);
+  assert.deepEqual(shellEntry([]), ["/opt/jr2/bin/jr2-guest", "shell"]);
 
   const none = mkIo(kube);
   assert.equal(await main(["workspace", "shell", "ws-ended", "--user", "-n", "inst"], none.io), 1);
@@ -308,9 +355,9 @@ test("jr2 workspace forward prints a local address, and carries each connection 
 
   // A relay that fails says why, and ends its local connection alone; the forward holds.
   const closed = new Promise<void>((r) => conns[0]!.socket.once("close", () => r()));
-  kube.relays[0]!.end(1, "effector relay: dial tcp 127.0.0.1:8080: connect: connection refused");
+  kube.relays[0]!.end(1, "jr2-guest relay: dial tcp 127.0.0.1:8080: connect: connection refused");
   await closed;
-  assert.match(err(), /a connection to 0b6c2f1e\/ws:8080 failed: effector relay: dial tcp .* connection refused/);
+  assert.match(err(), /a connection to 0b6c2f1e\/ws:8080 failed: jr2-guest relay: dial tcp .* connection refused/);
   conns[1]!.socket.write("+");
   await until("the other connections live on", () => conns[1]!.read() === "ping 1+");
 
@@ -394,7 +441,7 @@ test("jr2 workspace forward closes a local connection when its relay ends, also 
       await until("a relay", () => kube.relays.length === i + 1);
       const ended = new Promise<void>((r) => socket.once("end", () => r()));
       const closed = new Promise<void>((r) => socket.once("close", () => r()));
-      kube.relays[i]!.end(code, code ? "effector relay: dial tcp 127.0.0.1:8080: connect: connection refused" : "");
+      kube.relays[i]!.end(code, code ? "jr2-guest relay: dial tcp 127.0.0.1:8080: connect: connection refused" : "");
       await within(ended, 15_000, `relay ended ${code}: the client gets the end of the local connection`);
       // Nothing can carry a write now: the local end is closed, so the client gets a reset.
       const writes = setInterval(() => socket.write("late"), 20);
@@ -440,11 +487,11 @@ test("jr2 workspace forward --stdio ends its relay when stdout fails, as when ss
   }
 });
 
-/** A fake `kubectl` on PATH for the real binary: it lists one CR, and each exec writes its pid and
+/** A fake `kubectl` on PATH for the real binary: it lists one Workspace object, and each exec writes its pid and
  * argv to `execs`, then echoes stdin to stdout until it is ended, as a relay to an echo port. */
 async function fakeKubectl(dir: string): Promise<string> {
   const execs = join(dir, "execs");
-  const list = JSON.stringify({ items: [CRS[0]] });
+  const list = JSON.stringify({ items: [OBJECTS[0]] });
   await writeFile(
     join(dir, "kubectl"),
     `#!/bin/sh
@@ -492,7 +539,7 @@ for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"] as const) {
       const lines = (await readFile(execs, "utf8")).trim().split("\n");
       assert.equal(lines.length, 2, "one kubectl exec for each connection");
       for (const line of lines) {
-        assert.ok(line.endsWith(` exec -i -c harness ws-live -- ${relayEntry(8080).join(" ")}`), line);
+        assert.ok(line.endsWith(` exec -i -c sandbox ws-live -- ${relayEntry(8080).join(" ")}`), line);
       }
       child.kill(signal);
       assert.equal(await exited, 128 + osConstants.signals[signal], `the verb exits as ${signal} would have ended it`);
@@ -521,7 +568,7 @@ test("a SIGHUP to `workspace forward --stdio` (ssh ends its ProxyCommand so) end
     child.stdin.write("SSH-2.0-client\n");
     await until("stdin came back through the relay", () => out === "SSH-2.0-client\n");
     const line = (await readFile(execs, "utf8")).trim();
-    assert.ok(line.endsWith(` exec -i -c harness ws-live -- ${relayEntry(22).join(" ")}`), line);
+    assert.ok(line.endsWith(` exec -i -c sandbox ws-live -- ${relayEntry(22).join(" ")}`), line);
     child.kill("SIGHUP");
     assert.equal(await exited, 129, "the verb exits as SIGHUP would have ended it");
     assert.ok(await dead(Number(line.split(" ")[0])), "the kubectl exec ended with the verb");
@@ -534,7 +581,7 @@ test("`workspace forward --stdio` ends when its connection ends, also while stdi
   const dir = await mkdtemp(join(tmpdir(), "jr2-fwd-end-"));
   try {
     const execs = join(dir, "execs");
-    const list = JSON.stringify({ items: [CRS[0]] });
+    const list = JSON.stringify({ items: [OBJECTS[0]] });
     // The port answers and closes, as an sshd does at the end of a session.
     await writeFile(
       join(dir, "kubectl"),

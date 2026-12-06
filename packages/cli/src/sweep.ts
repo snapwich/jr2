@@ -3,10 +3,11 @@
 // and knows nothing about Kubernetes. This module is the other half: an image is needed iff a LIVE
 // ROOT names it, and every root is a Kubernetes object.
 //
-// The three roots, all read CLUSTER-WIDE (not "my namespace" — a ref another instance's map names
+// The roots, all read CLUSTER-WIDE (not "my namespace" — a ref another instance's map names
 // is not this instance's garbage):
-//   1. the `jr2-images` ConfigMap of every jr2 instance (namespaces labeled `jr2.dev/instance`) — what
-//      FUTURE Sandboxes will be provisioned with;
+//   1. the `jr2-images` ConfigMap of every jr2 instance (namespaces labeled `jr2.dev/instance`), and
+//      each converged ConfigMap `jr2-converged-<assembly>` there (ADR-0001, ADR-0069): what FUTURE
+//      pairs and Command pods of a held Assembly will be composed with;
 //   2. every Sandbox CR's `spec.image`, sidecar, init container and `image` volume in those
 //      namespaces — a parked Workspace must survive a pod restart, and `imagePullPolicy:
 //      IfNotPresent` cannot re-pull a local tag;
@@ -31,6 +32,7 @@
 // Re-introducing a name filter would resurrect the exact primitive this ADR deletes.
 
 import { IMAGES_CONFIGMAP, IMAGES_KEY } from "@jr2/orchestrator/internal";
+import { CONVERGED_KEY, CONVERGED_PREFIX, LABEL_CONVERGED } from "./converged.ts";
 import { formatBytes, mergeSweeps, sweepHost, sweepNodes, type BuildPort, type SweepResult } from "./build.ts";
 import { LABEL_INSTANCE, OPERATOR_NAMESPACE } from "./deploy.ts";
 import { isMissingResourceType, type KubeAdmin } from "./kube.ts";
@@ -99,6 +101,16 @@ export async function readRoots(kube: KubeAdmin, ctx: { context?: string } = {})
   for (const cm of maps) {
     if (!instanceNs.has(cm.metadata.namespace ?? "")) continue;
     for (const ref of imageMapRefs(cm)) keep.add(ref);
+  }
+  const converged = await kube.listJson<ConfigMapObject>({
+    kind: "configmap",
+    selector: LABEL_CONVERGED,
+    allNamespaces: true,
+    ...ctx,
+  });
+  for (const cm of converged) {
+    if (!instanceNs.has(cm.metadata.namespace ?? "") || !cm.metadata.name.startsWith(CONVERGED_PREFIX)) continue;
+    for (const ref of convergedRefs(cm)) keep.add(ref);
   }
 
   // 2. what each Sandbox CR's pod template names — the Sandbox Image AND each other container's
@@ -184,6 +196,34 @@ function imageMapRefs(cm: ConfigMapObject): string[] {
       }
     }
   }
+  return refs;
+}
+
+/** Every image ref that one converged ConfigMap names: the Kit images of a pair, and each Workspace's
+ * Sandbox Image, User Container and command images. Read as a tree: every string under a key `image`.
+ * A ConfigMap that does not parse is a FAILED root, as an image map is. */
+function convergedRefs(cm: ConfigMapObject): string[] {
+  const raw = cm.data?.[CONVERGED_KEY];
+  if (raw === undefined) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `the ConfigMap ${cm.metadata.name} in namespace "${cm.metadata.namespace}" is not JSON ` +
+        `(${err instanceof Error ? err.message : err}) — the sweep cannot tell what that Assembly still needs, ` +
+        "so it takes nothing. `jr2 up` in that instance makes it again.",
+    );
+  }
+  const refs: string[] = [];
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 8 || typeof v !== "object" || v === null) return;
+    for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
+      if (k === "image" && typeof child === "string") refs.push(child);
+      else walk(child, depth + 1);
+    }
+  };
+  walk(parsed, 0);
   return refs;
 }
 

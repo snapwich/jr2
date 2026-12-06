@@ -1,27 +1,22 @@
 // `jr2 up [--yes] [--force] [--skip-provider-preflight] [-n <ns>] [--context <ctx>]` (ADR-0019): idempotently converge the target
-// namespace to this instance — every layer, loudly narrated, safe to re-run. Layers in order: the
-// AGENTS.md block (ADR-0072: a file in the Instance folder, not the cluster) → typecheck → the
-// Machine walk → staging the Assembly (ADR-0069) → the Kubernetes floor (ADR-0037) → ownership →
-// image resolution → Kit images (the operator, the Harness, the Orchestrator) → Sandbox Images →
-// Secret (+ preflight of referenced Secrets) → the Custodian (ADR-0084: one pod on each Sandbox node
-// with its uplink and its resolver, on a VLAN range the Instance claims, converged when the Instance
-// has a Harness pod, and deleted when no Harness pod of the namespace is left; the range stays
-// claimed until `jr2 down`; then the probe of each Sandbox node) → the provider preflight (ADR-0019,
-// ADR-0059: one check pod on slot 1 of the Fence, which reads its own objects, through the
-// Custodian) → operator → git ssh keys → apply → rollout → the cache agent (ADR-0051: a DaemonSet
-// converged when a registered Machine composes a Sandbox, deleted when none does) → Instance
-// Harness (ADR-0031: on slot 0 of the Fence, converged by convention when a carried definition
-// declares `workspace: "none"`, deleted when none does) → Instance Effector → publishing the Assembly to the
-// running Orchestrator (ADR-0069) → a report of live workspaces still on an older image.
+// namespace to this instance — every layer, loudly narrated, safe to re-run, and with no change to a node: all that it
+// writes is an object of the Kubernetes API. Layers in order: the AGENTS.md block (ADR-0072: a file in the Instance
+// folder, not the cluster) → typecheck → the Machine walk → staging the Assembly (ADR-0069) → the Kubernetes floor
+// (ADR-0037) → ownership → the state volume → the nodes, and what the cluster has of Kata (read only, ADR-0085) →
+// first contact → the namespace → the admission policy of Docker access → the PriorityClasses → image resolution →
+// the operator image → the Isolation case (a node read and a trial pod on each Sandbox node; found and printed, never
+// installed: `jr2 cluster init` installs Kata, ADR-0085) → the other Kit images → Sandbox Images → Secrets (+
+// preflight of referenced Secrets) → [the provider preflight: a seam] → the namespace's NetworkPolicies of the Fence
+// (ADR-0084) → the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout →
+// [the Repo cache and the Instance Custodian: seams] → the Instance Effector → publishing the Assembly to the running
+// Orchestrator (ADR-0069) → a report of live workspaces still on an older image.
 //
 // The Assembly is staged EARLY and published LAST (ADR-0069). Early, so its refusals (a second copy
 // of a Kit package, a Kit version mismatch, a tree that names its staging path) come before any
 // cluster spend. Last, because the door's own checks are true only once the cluster work is done:
 // the image map holds every `file:` digest, the Secrets exist, and the Orchestrator runs the Kit
 // version the Assembly names. A Machine edit therefore rolls nothing: it is a new Assembly, not a
-// new pod template. The Orchestrator creates a Repo resource per
-// Repo the walk found bound, at boot and at each publish, and the cache agent clones it onto a node on first need
-// (ADR-0051); every provider a carried model names is preflighted from inside the cluster. A bound ssh url
+// new pod template. A bound ssh url
 // asks where its deploy key comes from (ADR-0047), and a converge that GENERATED one ends by saying
 // so — the key is dead until a human registers it.
 //
@@ -62,17 +57,14 @@
 // labeled objects found → converge silently (it's home); nothing → confirm first-time setup
 // (`--yes` for CI); objects labeled as a DIFFERENT instance → refuse.
 
-import { createHash, randomBytes } from "node:crypto";
-import { setTimeout as sleepMs } from "node:timers/promises";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { open, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   callerTokenDigest,
   callerTokenSecret,
   storedValueSha256,
-  custodianRef,
   defaultImageContext,
   heldSecretsOf,
   HELD_CA_SECRET,
@@ -81,22 +73,19 @@ import {
   ORCHESTRATOR_PORT,
   imageContextDigest,
   isSshUrl,
+  partsOf,
   loadConfig,
   doorCompat,
   matchCredential,
   packAssembly,
-  partsOf,
   DOCKERD_UIDS_TEXT,
   SANDBOX_PRIVILEGED_POLICY,
   isDockerdUser,
-  LABEL_EFFECTOR_POD,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
   gitPushPlansOf,
-  gitPushSecretName,
-  gitPushTokenSecretName,
-  GIT_PUSH_TOKEN_KEY,
+  GIT_PUSH_KEYS,
   repoIdentity,
   type GitPushManifest,
   type SandboxEffectorPlan,
@@ -105,7 +94,6 @@ import {
   isStdioServer,
   effectorKey,
   targetText,
-  harnessTokenDigest,
   formatCpu,
   formatMemory,
   type CarriedEffect,
@@ -120,6 +108,9 @@ import {
   type SandboxPlacement,
   type StandingView,
   workspaceHeldPod,
+  placementKey,
+  HARNESS_LISTENER_PORT,
+  gitTokenSecretName,
   type JR2Config,
   memoryBytes,
   cpuMillis,
@@ -127,33 +118,47 @@ import {
   egressText,
   fenceRangesOf,
   uncarriedHosts,
-  custodianDialToken,
-  CUSTODIAN_SERVICE,
-  FENCE_CONFIGMAP,
   CA_CONFIGMAP,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
-import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
+import { checkFence } from "../fence-check.ts";
 import {
-  caFits,
-  CHECK_POD_SLOT,
-  custodianSlotSecret,
-  fingerprint,
-  INSTANCE_HARNESS_SLOT,
-  issueCa,
-  issueLeaf,
-  leafFits,
-  leafStem,
-  leafTargets,
-  podFenceObjects,
-  readSlotSecret,
-  sandboxStandInSecret,
-  sandboxTrustConfigMap,
-  controlToken,
-  trustBundles,
-  type FenceRanges,
-  type Pem,
-} from "@jr2/orchestrator/internal";
+  EFFECTOR_KEY_FILE,
+  HARNESS_KEY_FILE,
+  INSTANCE_CUSTODIAN,
+  INSTANCE_CUSTODIAN_EFFECTOR_SECRET,
+  INSTANCE_CUSTODIAN_HARNESS_SECRET,
+  instanceCustodianHost,
+  instanceCustodianObjects,
+  newCustodianKey,
+  rawPublicKeyOf,
+} from "../instance-custodian.ts";
+import {
+  probeLines,
+  REPO_CACHE,
+  repoCacheConfigMap,
+  repoCacheObjects,
+  repoCacheProbeArgv,
+  type RepoCacheCredential,
+} from "../repo-cache.ts";
+import {
+  clusterCidrsOf,
+  containerSecretObject,
+  CONVERGED_KEY,
+  CONVERGED_PREFIX,
+  convergedConfigMap,
+  convergedJson,
+  convergedName,
+  convergedOf,
+  ConvergedRefusal,
+  heldPartOf,
+  LABEL_CONVERGED,
+  LABEL_PLACEMENT_SECRET,
+  type ConvergedInput,
+  type ResolvedImageRef,
+} from "../converged.ts";
+import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
+import { caFits, issueCa, issueLeaf, leafFits, trustBundles, type Pem } from "@jr2/orchestrator/internal";
 import {
   assertEmulation,
   buildSandboxImage,
@@ -167,9 +172,9 @@ import {
   pnpmDockerBuild,
   publishedKitRefs,
   sandboxImageTag,
+  KIT_COMMANDS,
   KIT_IMAGE_HOME,
   type BuildPort,
-  type ImageFiles,
   type KitImageName,
   type KitImageRefs,
 } from "../build.ts";
@@ -177,16 +182,9 @@ import {
   ANNOTATION_IMAGES,
   compareVersions,
   deployedIsolation,
-  INSTANCE_HARNESS_DRAIN_SECONDS,
-  INSTANCE_HARNESS_PODS_SERVICE,
-  INSTANCE_HARNESS_PVC,
-  INSTANCE_HARNESS_SERVICE,
-  instanceHarnessObjects,
-  instanceEffectorObjects,
   effectorDigest,
   storedValueDigest,
   effectorGraceSeconds,
-  INSTANCE_EFFECTOR,
   instanceObjects,
   KIT_POD_SIZES,
   KIT_VERSION,
@@ -198,25 +196,19 @@ import {
   operatorManifest,
   priorityClassNames,
   priorityClassObjects,
-  REPO_CACHE,
   STATE_PVC,
   stateVolumePlan,
   trustObject,
+  harnessConfigJson,
   LABEL_HELD_POD,
   type HeldObjects,
   type HeldPodObjects,
-  checkPodObjects,
-  LABEL_PROVIDER_PREFLIGHT,
-  checkPodObjectNames,
-  PROVIDER_PREFLIGHT,
-  CHECK_CONTAINER,
-  custodianObjects,
-  fenceConfigObject,
-  custodianValueSecrets,
+  namespacePolicies,
+  POLICY_CUSTODIAN_FROM_ORCHESTRATOR,
+  POLICY_DENY_CUSTODIAN,
+  POLICY_DENY_WORKSPACE_CODE,
+  POLICY_ORCHESTRATOR,
 } from "../deploy.ts";
-import { claimRange, ensureNamespace, makeSlotLive, type LiveKube } from "../fence.ts";
-import { checkFenceApi, FOREIGN_MULTUS_NOTE, fenceRefusal, probeFenceNodes } from "../fence-probe.ts";
-import { applyFenceGuard } from "../fence-guard.ts";
 import {
   agentSandboxManifest,
   agentSandboxQuestion,
@@ -224,13 +216,11 @@ import {
   installAgentSandbox,
   planAgentSandbox,
 } from "../agent-sandbox-install.ts";
-import { applySandboxPolicies, checkRepoGate } from "../sandbox-policies.ts";
+import { applySandboxPolicies } from "../sandbox-policies.ts";
 import { rootfulWarnings } from "../docker-access.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
-import { describeInstall, installFence, planFenceInstall } from "../fence-install.ts";
 import {
   convergeKata,
-  describeKataInstall,
   KATA_RUNTIME_CLASS,
   kataManifest,
   kataPodOverhead,
@@ -238,13 +228,10 @@ import {
   sandboxesOffKata,
   type IsolationCase,
 } from "../kata-install.ts";
-import { OLD_SANDBOX_CRD, removeOldSandboxKind } from "../old-sandbox-kind.ts";
-import { describeRepoView, removeRepoView, repoViewIsNew } from "../repo-view.ts";
 import { syncAgentsMd } from "../agents-md.ts";
 import { planCallerTokens } from "../caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
 import { resolvePackage } from "../kit-version.ts";
-import { effectorImagePaths, effectorImageRefusal, STOCK_HARNESS_IMAGE, type PushForm } from "../effector-image.ts";
 import {
   kubeFloorRefusal,
   podResourcesProbe,
@@ -259,7 +246,6 @@ import {
   type PodEnd,
   type RolloutTarget,
 } from "../kube.ts";
-import { awaitCacheAgent } from "../landlock.ts";
 import { anyNodeHolds, buildNodes, sandboxNodes, withKataNodes, type NodeObject } from "../nodes.ts";
 import { activity, chooseOrBail, confirmOrBail, promptLine, readSecretInput, type Io } from "../output.ts";
 import { kindCluster, sweepImages } from "../sweep.ts";
@@ -458,36 +444,22 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
   if (volumePlan.line) activity(io, volumePlan.line);
 
-  // --- the Fence's prerequisites (ADR-0084, ADR-0019): read now, installed after the question ----
-  // An Instance with a Harness pod (a Sandbox, or the Instance Harness) is on the Fence. Its
-  // prerequisites are jr2's two admission policies, which keep a pod of another namespace off the
-  // Instance's attachments; Multus; and the DaemonSet jr2-fence-node, which puts the CNI plugins
-  // bridge, static and tuning on each node and loads the rule table there. `jr2 up` installs each one
-  // that the cluster lacks, with kubectl, on any cluster, and uses a Multus of another owner as it
-  // is. The read refuses, before anything is applied, a Cilium that removes each other CNI
-  // configuration. The Sandbox nodes come from the same read of the nodes as the platforms below.
-  const fenced = carried.composesSandbox || carried.instanceHarness !== undefined;
+  // --- the nodes (ADR-0045, ADR-0052, ADR-0085): one read for the platforms and the Sandbox nodes --------
+  // `jr2 up` changes no node (ADR-0019): it reads the nodes, and later finds the Isolation case on the Sandbox nodes
+  // with a short pod and a trial pod, each of which only reads.
   const allNodes =
-    config.platforms === undefined || fenced ? await kube.listJson<NodeObject>({ kind: "node", ...ctx }) : [];
-  const fenceRead = sandboxNodes(allNodes, config.sandbox);
-  const fenceNodes = fenceRead.nodes;
-  const fencePlan = fenced ? await planFenceInstall(kube, { nodes: fenceNodes, ...ctx }) : undefined;
-  for (const note of fencePlan?.notes ?? []) activity(io, note);
-  // The first time a converge installs something on the cluster, it lists what, and asks in the
-  // first-contact question when there is one: one question, one `--yes`.
-  const fenceList = fencePlan !== undefined ? describeInstall(fencePlan) : undefined;
+    config.platforms === undefined || carried.composesSandbox
+      ? await kube.listJson<NodeObject>({ kind: "node", ...ctx })
+      : [];
+  const sandboxRead = sandboxNodes(allNodes, config.sandbox);
+  const sandboxNodeList = sandboxRead.nodes;
   // The kernel boundary (ADR-0085), when a Machine has a Sandbox: what the cluster has of Kata, read from the API
-  // only. A Kata of another owner with no handler of jr2's refuses here. The install of Kata, and the read-only view
-  // of the Repo cache the first time that this Instance gets it, are parts of the same question.
-  // With no Sandbox node right now there is nothing to read: the warning below names why, and the case is found at
-  // the converge that has one.
-  const kata = carried.composesSandbox && fenceNodes.length > 0 ? await kataManifest() : undefined;
-  const kataPlan = kata !== undefined ? await planKata(kube, { nodes: fenceNodes, manifest: kata, ...ctx }) : undefined;
-  const kataList = kataPlan !== undefined ? describeKataInstall(kataPlan, kata!) : undefined;
-  const viewList =
-    carried.composesSandbox && (!ns || !owner || (await repoViewIsNew(kube, { namespace, ...ctx })))
-      ? describeRepoView(namespace)
-      : undefined;
+  // only. A Kata of another owner with no handler of jr2's refuses here. `jr2 up` installs no Kata: the plan of `jr2 up`
+  // asks nothing (`jr2 cluster init` installs it). With no Sandbox node right now there is nothing to read: the warning
+  // below names why, and the case is found at the converge that has one.
+  const kata = carried.composesSandbox && sandboxNodeList.length > 0 ? await kataManifest() : undefined;
+  const kataPlan =
+    kata !== undefined ? await planKata(kube, { nodes: sandboxNodeList, manifest: kata, ...ctx }) : undefined;
   // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
   // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
   // jr2 writes refuses here. Its install, and the policies, are parts of the same question.
@@ -500,39 +472,17 @@ export async function up(args: string[], io: Io): Promise<number> {
   const dockerList =
     docker.length > 0 && (await planDockerGuard(kube, ctx)) === "install" ? describeDockerGuard() : undefined;
 
-  if (
-    !ns ||
-    !owner ||
-    fenceList !== undefined ||
-    kataList !== undefined ||
-    viewList !== undefined ||
-    sandboxList !== undefined ||
-    dockerList !== undefined
-  ) {
-    for (const line of [
-      ...(fenceList ?? []),
-      ...(kataList ?? []),
-      ...(viewList ?? []),
-      ...(sandboxList ?? []),
-      ...(dockerList ?? []),
-    ]) {
-      activity(io, line);
-    }
-    const fenceAsk = "install the Fence's prerequisites in the list above";
+  if (!ns || !owner || sandboxList !== undefined || dockerList !== undefined) {
+    for (const line of [...(sandboxList ?? []), ...(dockerList ?? [])]) activity(io, line);
     const what = [
       ...(!ns ? [`create namespace "${namespace}"`] : !owner ? [`adopt existing namespace "${namespace}"`] : []),
-      ...(fenceList !== undefined ? [fenceAsk] : []),
-      ...(kataList !== undefined ? ["install Kata on each Sandbox node with KVM in the list above"] : []),
-      ...(viewList !== undefined && ns && owner ? ["add the privileged init container of the Repo cache above"] : []),
       ...(sandboxList !== undefined && sandboxPlan !== undefined ? [agentSandboxQuestion(sandboxPlan)] : []),
       ...(dockerList !== undefined ? ["apply the admission policy of Docker access above"] : []),
     ].join("; ");
     const question =
       !ns || !owner
         ? `first contact: deploy instance "${name}" to context ${context} (${what})?`
-        : kataList === undefined && viewList === undefined && sandboxList === undefined && dockerList === undefined
-          ? `first setup of the Fence on context ${context}: ${what}?`
-          : `setup on context ${context}: ${what}?`;
+        : `setup on context ${context}: ${what}?`;
     const ok = values.yes === true || (await confirmOrBail(io, question));
     if (!ok) {
       activity(io, "aborted — nothing was changed");
@@ -564,13 +514,20 @@ export async function up(args: string[], io: Io): Promise<number> {
     activity(io, `warning: could not confirm pod-level resources on ${context}: ${(e as Error).message}`);
   }
 
-  // The admission policies of the Fence (ADR-0084), before the first pod of the Instance and before
-  // any attachment of the Fence. Each converge applies them, so a newer Kit applies its version; one
-  // that the cluster refuses stops the converge here.
-  if (fencePlan !== undefined) await applyFenceGuard(kube, { ...ctx, log: (line) => activity(io, line) });
-  // The admission policy of Docker access (ADR-0085), with the Fence's, before the first pod of the Instance: a
-  // privileged container of a Sandbox runs only on jr2's RuntimeClass. One that the cluster refuses stops here.
+  // The admission policy of Docker access (ADR-0085), before the first pod of the Instance: a privileged container of
+  // a Sandbox runs only on jr2's RuntimeClass. One that the cluster refuses stops here.
   if (docker.length > 0) await applyDockerGuard(kube, { ...ctx, log: (line) => activity(io, line) });
+
+  // --- priority (per-cluster, shared, ADR-0060) --------------------------------------------------
+  // The two PriorityClasses, beside the CRDs and before anything that names them: a pod whose class
+  // does not exist is refused at admission. Unconditional on `operator.manage` — the Instance's own
+  // pods name them too — and skipped per key the Instance's `priorityClasses` names.
+  const classes = priorityClassObjects(config.priorityClasses);
+  for (const manifest of classes) await kube.apply({ manifest, ...ctx });
+  const named = Object.entries(config.priorityClasses ?? {}).filter(([, v]) => v !== undefined);
+  if (named.length) {
+    activity(io, `priority: the Instance's own — ${named.map(([tier, cls]) => `${tier} "${cls}"`).join(", ")}`);
+  }
 
   // --- image resolution (ADR-0038): decide every ref BEFORE any layer spends a build -----------
   const registry = config.registry;
@@ -633,20 +590,27 @@ export async function up(args: string[], io: Io): Promise<number> {
   const refs: KitImageRefs = kitRoot
     ? await kitImageRefs(kitRoot, { platforms, registry })
     : publishedKitRefs(config.kitRegistry);
-  // The Docker daemon's Kit image comes too when a registered Machine has Docker access (ADR-0085).
-  const kitImages =
-    docker.length > 0 ? "Harness, operator, Orchestrator and Docker daemon" : "Harness, operator and Orchestrator";
+  // Which Kit images this converge deploys (ADR-0038): each one that a pod of this Instance runs. The Orchestrator,
+  // always. The operator, unless `operator.manage: false` and no Machine has a Workspace (its image also reads each
+  // Sandbox node and runs the trial pod of the Isolation case, ADR-0085). The three containers of a Custodian, for an
+  // Instance with a Harness pod: a Workspace's Custodian, or the Instance Custodian. The guest agent, the stock
+  // Sandbox Image and the Repo cache, for an Instance with a Workspace. The Docker daemon, for a Machine with Docker
+  // access.
+  const harnessPod = carried.composesSandbox || carried.instanceHarness !== undefined;
+  const kitDeployed: KitImageName[] = [
+    "orchestrator",
+    ...(config.operator?.manage !== false || carried.composesSandbox ? (["operator"] as const) : []),
+    ...(harnessPod ? (["harness", "proxy", "effector"] as const) : []),
+    ...(carried.composesSandbox ? (["guest", "sandbox", "repo-cache"] as const) : []),
+    ...(docker.length > 0 ? (["dockerd"] as const) : []),
+  ];
   activity(
     io,
     kitRoot
-      ? `images: kit checkout at ${kitRoot} — building the ${kitImages} from source`
-      : `images: installed kit — the published v${KIT_VERSION} ${kitImages}, pulled from ` +
+      ? `images: kit checkout at ${kitRoot} — building the Kit images ${kitDeployed.join(", ")} from source`
+      : `images: installed kit — the published v${KIT_VERSION} Kit images ${kitDeployed.join(", ")}, pulled from ` +
           `${config.kitRegistry ? `${config.kitRegistry} (kitRegistry)` : KIT_IMAGE_HOME}`,
   );
-  // The Custodian's image is deployed and never built, in either world (ADR-0038, ADR-0059): the
-  // pinned upstream Envoy, re-homed onto `kitRegistry` like a Kit image when one is set.
-  const custodianImage = custodianRef(config.kitRegistry);
-  activity(io, `custodian image: ${custodianImage} (pinned, deployed — never built)`);
 
   // Read the Orchestrator Deployment ONCE: it carries the convergence record — the previous
   // name→ref map (an annotation, ADR-0038), the Orchestrator's own Kit ref included (ADR-0069).
@@ -654,11 +618,15 @@ export async function up(args: string[], io: Io): Promise<number> {
   const previous = previousImages(orch);
   const converged: ConvergedImages = {
     harness: refs.harness,
-    custodian: custodianImage,
+    // The door reads the image map with a `custodian` ref (ADR-0069's check of a `file:` digest): the network
+    // container of a Custodian is now `proxy` (ADR-0059), so the key names its ref. The operator takes every Kit ref
+    // from the converged ConfigMap (part 2), never from this map.
+    custodian: refs.proxy,
     orchestrator: refs.orchestrator,
     sandbox: {},
     sandboxUser: {},
     sandboxUserContext: {},
+    kit: {},
   };
 
   // ONE transport branch for every image (ADR-0038), so Kit images and Sandbox Images cannot
@@ -744,8 +712,10 @@ export async function up(args: string[], io: Io): Promise<number> {
    * Installed from npm there is nothing to build: the published tag is the answer. */
   const ensureKitImage = async (which: KitImageName): Promise<string> => {
     const ref = refs[which];
+    converged.kit![which] = ref;
     if (!kitRoot) return ref;
-    if ((previous as Partial<Record<KitImageName, string>> | undefined)?.[which] === ref && values.force !== true) {
+    const recorded = previous?.kit?.[which] ?? (previous as Partial<Record<KitImageName, string>> | undefined)?.[which];
+    if (recorded === ref && values.force !== true) {
       // A claim about the CLUSTER'S RECORD, not the node's disk: a `docker rmi` or a `kind load`
       // that never happened leaves a ref recorded but absent, which surfaces as ImagePullBackOff.
       // `--force` is the way back. The record is never audited against the disk (ADR-0041) — it
@@ -770,51 +740,24 @@ export async function up(args: string[], io: Io): Promise<number> {
     return ref;
   };
 
-  // --- priority (per-cluster, shared, ADR-0060) --------------------------------------------------
-  // The two PriorityClasses, beside the CRDs and before anything that names them: a pod whose class
-  // does not exist is refused at admission. Unconditional on `operator.manage` — the Instance's own
-  // pods name them too — and skipped per key the Instance's `priorityClasses` names.
-  const classes = priorityClassObjects(config.priorityClasses);
-  for (const manifest of classes) await kube.apply({ manifest, ...ctx });
-  const named = Object.entries(config.priorityClasses ?? {}).filter(([, v]) => v !== undefined);
-  if (named.length) {
-    activity(io, `priority: the Instance's own — ${named.map(([tier, cls]) => `${tier} "${cls}"`).join(", ")}`);
-  }
-
   // --- operator (per-cluster, shared) ------------------------------------------------------------
-  // The operator IMAGE is resolved whenever anything this converge deploys runs it: the operator
-  // layer itself, or the data plane's cache agent, which is the same binary (`/manager repo-cache`,
-  // ADR-0051) and rides the instance's namespace even when the controller loop is somebody else's.
-  // And the DaemonSet jr2-fence-node runs it (ADR-0084): an Instance with a Harness pod resolves it too.
-  const operatorImage = config.operator?.manage === false && !fenced ? undefined : await ensureKitImage("operator");
+  // The operator IMAGE is resolved whenever anything this converge deploys runs it: the operator layer itself, or the
+  // short pods that read each Sandbox node and try jr2's RuntimeClass there (ADR-0085). Applied after the provider
+  // preflight (below): the operator is the cluster's, and a converge whose provider check fails must not have changed
+  // it.
+  const operatorImage = kitDeployed.includes("operator") ? await ensureKitImage("operator") : undefined;
   if (operatorImage !== undefined) converged.operator = operatorImage;
-  // Applied after the provider preflight (below): the operator is the cluster's, and a converge
-  // whose provider check fails must not have changed it.
 
-  // --- the Fence's prerequisites (ADR-0084): installed now that the operator image is delivered --
-  // Before the Custodian, whose pods need both: the DaemonSet jr2-fence-node first (the plugins and
-  // the rule table on each node, and the checks of each node), and then Multus. The DaemonSet is in
-  // the operator's namespace, which this converge may be the first to need. A node that the
-  // DaemonSet refuses stops the converge here, after these applies: they stay (ADR-0019).
-  if (fencePlan !== undefined) {
-    await ensureNamespace(kube, OPERATOR_NAMESPACE, ctx);
-    await installFence(kube, fencePlan, {
-      image: operatorImage!,
-      nodes: fenceNodes.map((n) => n.metadata.name),
-      ...ctx,
-      log: (line) => activity(io, line),
-    });
-  }
-
-  // --- the kernel boundary (ADR-0085): the Isolation case, and Kata where a Sandbox node has KVM ---------------
-  // A short pod reads each Sandbox node (KVM, and the vsock listeners); Kata goes on each node with KVM and no Kata;
-  // a pod on jr2's RuntimeClass checks it on each node that has it. The case is printed at each converge.
+  // --- the kernel boundary (ADR-0085): the Isolation case, found and never installed ---------------------------------
+  // A short pod reads each Sandbox node (KVM, /dev/shm and the vsock listeners), and a trial pod on jr2's RuntimeClass
+  // checks Kata on each node that has it. `jr2 up` installs no Kata: a node with KVM and no Kata is left out of the case,
+  // and the line names `jr2 cluster init`. The case is printed at each converge.
   let isolation: IsolationCase | undefined;
   if (kataPlan !== undefined) {
     isolation = await convergeKata(kube, kataPlan, {
       manifest: kata!,
-      nodes: fenceNodes,
-      others: fenceRead.excluded.flatMap((e) => {
+      nodes: sandboxNodeList,
+      others: sandboxRead.excluded.flatMap((e) => {
         const node = allNodes.find((n) => n.metadata.name === e.name);
         return node ? [{ node, why: e.reason }] : [];
       }),
@@ -864,9 +807,8 @@ export async function up(args: string[], io: Io): Promise<number> {
         " (ADR-0085)",
     );
   }
-  // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods behind the Fence that
-  // are regular containers (the Instance Harness, the check pod), the Custodian, the Fence's probe and the cache agent
-  // select them as jr2's RuntimeClass does, by kata-deploy's node label.
+  // In the Kata case the Sandbox nodes are the nodes where jr2's Kata runs (ADR-0085): the pods that stand for a
+  // Sandbox's placement select them as jr2's RuntimeClass does, by kata-deploy's node label.
   const sandboxPlacement = isolation?.case === "kata" ? withKataNodes(config.sandbox) : config.sandbox;
   // Docker access needs a Sandbox on a kernel of its own (ADR-0085): its daemon's container is privileged, which on
   // the node's kernel is root on the node. Each such Machine is refused by name, never given less in silence.
@@ -970,17 +912,15 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
 
   // --- the kit's own runtime images (ADR-0038) ---------------------------------------------------
-  // Built here rather than lazily beside its consumers. The Harness is the injection source
-  // (ADR-0037): every Sandbox mounts this exact ref as an `image` volume, its `/opt/jr2` read-only
-  // at `/opt/jr2` in the Sandbox Image. It is not a hash input for a Sandbox Image — the runtime rides
-  // the pod's volume, so a kit edit re-images future pods and re-tags nothing of the user's.
-  await ensureKitImage("harness");
-  // The Orchestrator is a Kit image too (ADR-0069): the engine and its closure, nothing of this
-  // Instance. A Machine edit moves the Assembly, never this ref, so it never rolls the pod.
-  await ensureKitImage("orchestrator");
-  // The Docker daemon's Kit image (ADR-0085), only when a registered Machine has Docker access: the map names it,
-  // and a provision of such a Workspace mounts nothing else for its daemon.
-  if (docker.length > 0) converged.dockerd = await ensureKitImage("dockerd");
+  // Each Kit image of the list above but the operator, which is resolved before the trial pods that run it. The
+  // Orchestrator is a Kit image too (ADR-0069): the engine and its closure, nothing of this Instance. A Machine edit
+  // moves the Assembly, never this ref, so it never rolls the pod. The Docker daemon's ref rides the map, and a
+  // provision of such a Workspace mounts nothing else for its daemon (ADR-0085).
+  for (const which of kitDeployed) {
+    if (which === "operator") continue;
+    const ref = await ensureKitImage(which);
+    if (which === "dockerd") converged.dockerd = ref;
+  }
 
   // --- Sandbox Images (ADR-0037/0049): the contexts the Machines carry, plus `images/default` -----
   // Gated on the data-plane switch (ADR-0012/0031/0051): an instance none of whose Machines
@@ -1254,43 +1194,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     // Every bound Agent's model, and every model an Open body allows a Chart's own Agents (ADR-0070).
     models: carried.models,
     caBundle: caPem,
-    fenced,
   });
 
-  // --- what each Sandbox Effector's image owes its pushes (ADR-0068) ------------------------
-  // Before anything is applied, the Custodian too: an image that lacks a push form's tools, or the passwd entry ssh
-  // needs, is refused here with the fix, not at the first push in a pod.
-  await checkEffectorImages(
-    (ref, paths) => onHost(ref, () => build.imageFiles(ref, platforms, paths)),
-    config,
-    placements.sandbox,
-    converged,
-    contextDigests,
-  );
-
-  // --- the Fence's range (ADR-0084), before the check pod that is on it, and the Orchestrator ------
-  // An Instance with a Harness pod (a Sandbox, or the Instance Harness) has a Custodian; an Instance
-  // with none, such as one whose runs have no Agent, claims no VLAN range. A Custodian that a
-  // converge keeps for a Harness pod that is left keeps its range, and the Orchestrator still dials
-  // through it.
-  const custodianLeft =
-    !fenced && (await kube.getJson({ kind: "daemonset", name: CUSTODIAN_SERVICE, namespace, ...ctx }))
-      ? await harnessPodsLeft(kube, namespace, ctx)
-      : undefined;
-  let fenceRange: number | undefined;
-  if (fenced) {
-    // The prerequisites that `jr2 up` installed or found above, as the API shows them now: without
-    // them the Custodian's attachments cannot be applied and its pods do not start. And the guard: the
-    // server-side dry runs that jr2's admission policies must deny, before the first attachment.
-    await checkFenceApi(kube, {
-      nodes: fenceNodes.map((n) => n.metadata.name),
-      multus: fencePlan!.multus,
-      namespace,
-      ...ctx,
-    });
-  }
-  // The admission policy of Docker access (ADR-0085), in the Kata case, before the Custodian as the Fence's guard is:
-  // the namespace admits a privileged container on jr2's RuntimeClass, and jr2's policy denies one without it.
+  // The admission policy of Docker access (ADR-0085), in the Kata case, before any pod of a pair: the namespace admits
+  // a privileged container on jr2's RuntimeClass, and jr2's policy denies one without it.
   // One line when it passes, as each layer says what it proved (ADR-0019).
   if (docker.length > 0 && isolation?.case === "kata") {
     await checkDockerGuard(kube, { namespace, ...ctx });
@@ -1300,161 +1207,171 @@ export async function up(args: string[], io: Io): Promise<number> {
         `${KATA_RUNTIME_CLASS} was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)`,
     );
   }
-  if (fenced || custodianLeft !== undefined) {
-    fenceRange = await claimRange(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
+  // --- the converged facts (ADR-0001, ADR-0059, ADR-0068, ADR-0084): computed here, applied with the Instance -------
+  // The facts of each Workspace in the operator's format, and the Secret of each container that holds a value. The
+  // refusals that read no cluster (an Egress entry, a command's secret) ran in the Instance check, before anything was
+  // built or applied; the one that needs the Isolation case (Docker access outside the VM case) is here, after the
+  // trial pod, before anything of the Instance is written. The push Secrets are known after their resolution below,
+  // and the ConfigMap is computed again then with them; nothing else in it changes.
+  let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
+  let convergedClusterCidrs: string[] = [];
+  // The cluster's ranges (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them.
+  // The Instance Custodian is needed for a Menu-only Agent's Harness, and for an Effect placed in the Instance Effector or
+  // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031, ADR-0068).
+  const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
+  if (carried.composesSandbox || instanceCustodian) {
+    try {
+      const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
+      const nodes = allNodes.length > 0 ? allNodes : await kube.listJson<NodeObject>({ kind: "node", ...ctx });
+      convergedClusterCidrs = clusterCidrsOf(nodes as never, serviceCidrs);
+    } catch (err) {
+      if (!(err instanceof ConvergedRefusal)) throw err;
+      activity(io, `refusing: ${err.message}`);
+      return 1;
+    }
   }
-
-  // --- the Custodian (ADR-0084): its uplink and its resolver, on each Sandbox node ----------------
-  // An Instance with a Harness pod (a Sandbox, or the Instance Harness) has it; an Instance with
-  // none, such as one whose runs have no Agent, installs nothing and claims no VLAN range. Before the
-  // provider preflight (ADR-0019): the check pod is a Harness pod on the Fence, and reaches a
-  // provider only through the Custodian, as a Turn does.
-  if (fenced && fenceRange !== undefined) {
-    const range = fenceRange;
-    activity(io, `custodian: converging on each Sandbox node (VLAN range ${range})`);
-    await kube.apply({
-      manifest: custodianObjects({
-        name,
-        namespace,
-        range,
-        ranges: fenceRangesOf(config.fence),
-        orchestratorImage: refs.orchestrator,
-        envoyImage: custodianImage,
-        dialToken: custodianDialToken(Buffer.from(signingKey, "base64")),
-        valueSecrets: custodianValueSecrets(held.objects, pushTokenSecrets(config, placements.sandbox, io.env)),
-        upstreamTrust: trustBundles("", caPem).upstream,
-        ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
-        ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-      }),
-      // Server-side: the ConfigMap carries every root certificate, past client-side apply's
-      // annotation.
-      serverSide: true,
-      warn: (line) => activity(io, line),
-      ...ctx,
+  if (carried.composesSandbox) {
+    const clusterCidrs = convergedClusterCidrs;
+    const builtKeyOf = (url: string): string | undefined => {
+      const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
+      return dir && contextDigests.get(dir);
+    };
+    const imageOf = (image: string | undefined): ResolvedImageRef => {
+      const key = image === undefined ? "default" : builtKeyOf(image);
+      if (key !== undefined && converged.sandbox[key] !== undefined) {
+        return { ref: converged.sandbox[key]!, fallbackUser: converged.sandboxUser[key] === "" };
+      }
+      // The stock Sandbox Image declares `USER 1000` (deploy/sandbox/Dockerfile); a registry ref's `USER` is not read
+      // (ADR-0037).
+      return { ref: image ?? refs.sandbox, fallbackUser: false };
+    };
+    const effectValues = Object.fromEntries(
+      (config.secrets ?? []).flatMap((e) => (e.value !== undefined ? [[e.name, e.value] as const] : [])),
+    );
+    const caseOf = isolation ?? keptIsolation;
+    convergedInputOf = (pushSecrets) => ({
+      assembly: assembly.hash,
+      config: { ...config, sandbox: sandboxPlacement },
+      walk: placementWalk,
+      sizes,
+      placements,
+      heldManifest: held.manifest,
+      heldValues: held.values,
+      kit: {
+        harness: refs.harness,
+        proxy: refs.proxy,
+        effector: refs.effector,
+        guest: refs.guest,
+        ...(converged.dockerd !== undefined ? { dockerd: converged.dockerd } : {}),
+      },
+      commands: KIT_COMMANDS,
+      image: imageOf,
+      orchestrator: {
+        // The listener for Harnesses (ADR-0058), never the API port: each Harness dials it with mutual TLS.
+        address: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${HARNESS_LISTENER_PORT}`,
+        podLabels: { app: ORCHESTRATOR_SERVICE, [LABEL_INSTANCE]: name },
+      },
+      isolation: caseOf?.case === "kata" ? { case: "vm", runtimeClass: caseOf.runtimeClass } : { case: "node" },
+      priorityClass: priorityClassNames(config.priorityClasses).sandbox,
+      ...(caPem !== undefined ? { trust: CA_CONFIGMAP } : {}),
+      pushSecrets,
+      clusterCidrs,
+      harnessConfig: JSON.parse(harnessConfigJson(config.harness, config.mcp)) as Record<string, unknown>,
+      effectValues,
     });
     try {
-      await awaitRollout(kube, {
-        kind: "daemonset",
-        name: CUSTODIAN_SERVICE,
-        namespace,
-        selector: `app=${CUSTODIAN_SERVICE}`,
-        ...ctx,
-      });
+      const { converged: facts } = convergedOf(convergedInputOf(new Map()));
+      convergedJson(facts);
+      activity(
+        io,
+        `converged: ${Object.keys(facts.workspaces).length} Workspace(s) of Assembly ${assembly.hash}; the cluster's ` +
+          `ranges ${clusterCidrs.join(", ")}`,
+      );
     } catch (err) {
-      // With no Multus, the Custodian's pod has no uplink `net1`, and its rollout fails with no
-      // word about Multus.
-      if (fencePlan!.multus !== "foreign" || !(err instanceof Error)) throw err;
-      throw new Error(`${err.message}\n\n${FOREIGN_MULTUS_NOTE}`);
-    }
-    await verifyRunningImage(io, kube, {
-      layer: "custodian",
-      namespace,
-      selector: `app=${CUSTODIAN_SERVICE}`,
-      image: refs.orchestrator,
-      container: "control",
-      ...ctx,
-    });
-    // Then what only a pod on each node shows: the bridge and its VLANs.
-    const gaps = await probeFenceNodes(kube, {
-      name,
-      namespace,
-      range,
-      ranges: fenceRangesOf(config.fence),
-      image: refs.orchestrator,
-      ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
-      // In the Kata case the probe is a pod on jr2's RuntimeClass, as a Sandbox is (ADR-0085): it proves
-      // Multus and the Fence for a pod in a VM.
-      ...(isolation?.case === "kata" ? { runtimeClassName: isolation.runtimeClass } : {}),
-      ...ctx,
-      log: (line) => activity(io, line),
-    });
-    if (gaps.length > 0) throw fenceRefusal(gaps, fencePlan!.multus);
-    activity(
-      io,
-      "fence: verified on each Sandbox node — a pod on the Fence has its slot's address, the Custodian answers its " +
-        "DNS query, and only the Custodian answers its dials to the API Service's address and to the node's kubelet port",
-    );
-  } else if (await kube.getJson({ kind: "daemonset", name: CUSTODIAN_SERVICE, namespace, ...ctx })) {
-    // A Custodian of a converge that had a Harness pod. Its range stays claimed until `jr2 down`
-    // (ADR-0084): a pod of the Instance can still be on a VLAN of it. The Custodian goes only when no
-    // Harness pod of the namespace is left: no Sandbox (a held run keeps its own, ADR-0069) and no
-    // Instance Harness pod (its layer below deletes it, and it drains). Else a later converge
-    // deletes it.
-    const left = custodianLeft;
-    if (left !== undefined) {
-      activity(io, `custodian: kept — ${left} still on the Fence; a later \`jr2 up\` deletes it`);
-    } else {
-      activity(io, "custodian: none (no Harness pod) — deleting the Custodian");
-      await kube.deleteManifest({
-        manifest: custodianObjects({
-          name,
-          namespace,
-          range: 0,
-          ranges: fenceRangesOf(config.fence),
-          orchestratorImage: refs.orchestrator,
-          envoyImage: custodianImage,
-          dialToken: "",
-          valueSecrets: [],
-          upstreamTrust: "",
-        }),
-        ...ctx,
-      });
-      await kube.deleteObject({ kind: "configmap", name: FENCE_CONFIGMAP, namespace, ...ctx });
+      if (!(err instanceof ConvergedRefusal)) throw err;
+      activity(io, `refusing: ${err.message}`);
+      return 1;
     }
   }
 
-  // --- provider preflight (ADR-0019, ADR-0059): through the Custodian, FROM INSIDE the cluster ---
-  // BEFORE anything else the Instance or the cluster reads is written — the operator, a deploy key,
-  // the trust, the held objects, the instance List: the check pod has its own copies of what it
-  // reads, from the values on this host. So a check that fails leaves the Orchestrator, the
-  // Instance's pods, its Assembly and the operator as they were. The namespace, the PriorityClasses,
-  // the delivered images, the VLAN range and the Custodian come first, because the check pod needs
-  // them (ADR-0084).
+  // --- provider preflight (ADR-0019, ADR-0059) -----------------------------------------------------
+  // SEAM (part 2): the check pod is made as a Custodian is made, a `proxy` container and a check container, and it
+  // runs here, before anything that the Instance or the cluster reads is written. The check pod of the old design was
+  // on slot 1 of the Fence's VLANs, through the Instance's Envoy Custodian, which this Kit does not deploy, so this
+  // converge checks no model and no MCP server's list. It says so in one line, as `--skip-provider-preflight` does
+  // (ADR-0019: the skip is never silent).
   const checkPods = checkPodsOf({ ...config, sandbox: sandboxPlacement }, placementWalk, held.objects.pods);
-  const custom = config.harness?.provider;
-  if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
+  const unchecked = [
+    ...new Set(checkPods.flatMap((p) => p.providers.flatMap((v) => v.models))),
+    ...new Set(checkPods.flatMap((p) => p.mcp.map((m) => `mcp server ${m.server}`))),
+  ];
+  if (unchecked.length > 0) {
     activity(
       io,
-      `provider: ${custom.baseUrl} configured, but no carried Agent names a "${custom.id}/…" model — skipped`,
+      `warning: provider preflight: not run${values["skip-provider-preflight"] === true ? " (--skip-provider-preflight)" : ""}` +
+        ` — this converge checks none of ${unchecked.join(", ")}; a model that does not work fails in a run, as agent.fault`,
     );
   }
-  // Each Agent's allowlist of each remote MCP server it names (ADR-0079): the check pods list the
-  // servers' tools, and each list is held to these.
-  const mcpUses: McpUse[] = workflows.flatMap((w) =>
-    partsOf([w.machine]).mcpAgents.flatMap((a) =>
-      a.mcp.flatMap((e) => {
-        const server = config.mcp?.[e.server];
-        if (server === undefined || isStdioServer(server)) return [];
-        return [{ workflow: w.name, slot: a.slot, server: e.server, tools: e.tools ?? "*" }];
-      }),
-    ),
+
+  // --- the Fence (ADR-0084): the namespace's policies, before the first pod of any pair ------------
+  // Each pod that runs Workspace code gets no traffic, and each Custodian no connection in, but what the
+  // policies of its pair admit; the operator writes those. So a Sandbox or a Command pod whose pair policy
+  // is not there yet reaches nothing. Applied at each converge, after every refusal of the Instance's own inputs
+  // (a converge that is refused writes nothing of the Instance) and before the operator and the instance List, so
+  // they are in force before any pod that they select can start. `jr2 up` installs no CNI.
+  activity(
+    io,
+    `fence: applying the namespace's NetworkPolicies ${POLICY_DENY_WORKSPACE_CODE}, ${POLICY_DENY_CUSTODIAN}, ` +
+      `${POLICY_CUSTODIAN_FROM_ORCHESTRATOR} and ${POLICY_ORCHESTRATOR}`,
   );
-  await preflightProviders(io, kube, {
-    checkPods,
-    skip: values["skip-provider-preflight"] === true,
-    name,
-    namespace,
-    ctx,
-    harnessImage: refs.harness,
-    harness: config.harness,
-    caBundle: caPem,
-    values: Object.assign({}, ...held.objects.pods.map((p) => p.values)) as Record<string, string>,
-    leaves: held.objects.leaves,
-    bundles: held.bundles,
-    ranges: fenceRangesOf(config.fence),
-    harnessEnvData,
-    priorityClassName: priorityClassNames(config.priorityClasses).sandbox,
-    signingKey: Buffer.from(signingKey, "base64"),
-    ...(config.mcp ? { mcp: config.mcp } : {}),
-    mcpUses,
-  });
+  await kube.apply({ manifest: namespacePolicies({ name, namespace }), ...ctx });
+  // The check of the Fence (ADR-0084): a short pod of the role `sandbox`, where a Sandbox runs, dials each target that
+  // the ADR lists, and one answer refuses the converge, naming the CNI. After the trial pod of the Isolation case
+  // (ADR-0085), so the pod runs on jr2's RuntimeClass in the VM case. It has no Custodian beside it yet (fence-check.ts
+  // says what that leaves unchecked).
+  if (carried.composesSandbox) {
+    const caseNow = isolation ?? keptIsolation;
+    const fence = await checkFence(kube, {
+      namespace,
+      instance: name,
+      image: refs.harness,
+      ...(caseNow?.case === "kata" ? { runtimeClass: caseNow.runtimeClass } : {}),
+      ...(sandboxPlacement !== undefined ? { placement: sandboxPlacement } : {}),
+      ...ctx,
+    });
+    if (fence.holds === true) {
+      activity(
+        io,
+        `fence: holds — a pod of the role sandbox reached none of ${fence.seen.length} targets ` +
+          "(the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP) (ADR-0084)",
+      );
+    } else if (fence.holds === false) {
+      activity(
+        io,
+        `refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default ` +
+          `deny, reached ${fence.answered.map((a) => `${a.name} (${a.how})`).join(", ")}. The cluster's CNI ` +
+          `(${fence.cni}) does not enforce the namespace's NetworkPolicies, so a Sandbox would reach the network ` +
+          "(ADR-0084). Run jr2 on a cluster whose CNI enforces NetworkPolicy.",
+      );
+      return 1;
+    } else {
+      activity(
+        io,
+        `refusing: the check of the Fence did not run to its end: ${fence.why}. jr2 does not converge a Sandbox ` +
+          "while the Fence is not shown to hold (ADR-0084).",
+      );
+      return 1;
+    }
+  }
 
   // --- operator (per-cluster, shared): after the provider preflight ------------------------------
   if (config.operator?.manage === false) {
     activity(
       io,
       "operator: skipped (operator.manage: false — run the controller loop yourself)" +
-        (operatorImage !== undefined ? `; its image ${operatorImage} still runs as the cache agent` : ""),
+        (operatorImage !== undefined
+          ? `; its image ${operatorImage} still reads the Sandbox nodes and runs the trial pods (ADR-0085)`
+          : ""),
     );
   } else {
     const image = operatorImage!;
@@ -1497,15 +1414,12 @@ export async function up(args: string[], io: Io): Promise<number> {
         image,
         ...ctx,
       });
-      // The operator serves the Repo kind alone; jr2's Sandbox kind of before agent-sandbox goes once it is empty.
-      await removeOldSandboxKind(kube, { ...ctx, log: (line) => activity(io, line) });
     }
   }
 
   // --- the lifecycle controller (ADR-0001, ADR-0019): after the provider preflight, with the operator -------------
-  // agent-sandbox, which jr2 installs or uses as another owner's, and jr2's two admission policies beside it: one that
-  // refuses a second pod for a Sandbox (ADR-0021), and one that limits the cache agent's right on pods/status
-  // (ADR-0051). Each converge applies the policies, so a newer Kit applies its version.
+  // agent-sandbox, which jr2 installs or uses as another owner's, and jr2's admission policy beside it, which refuses a
+  // second pod for a Sandbox (ADR-0021). Each converge applies the policy, so a newer Kit applies its version.
   if (sandboxPlan !== undefined) {
     await installAgentSandbox(kube, sandboxPlan, {
       manifest: sandboxManifest!,
@@ -1538,35 +1452,30 @@ export async function up(args: string[], io: Io): Promise<number> {
   // --- dispatch preflight (ADR-0071): each foreign target's door, from the host ------------------
   await preflightDispatch(io, carried.effects);
 
-  // --- the proof of jr2-repo-gate (ADR-0019, ADR-0051): before the cache agent's Role gets its right ----------------
-  // The instance List below gives the cache agent's Role `patch` on pods/status. jr2-repo-gate must be in force first:
-  // a ServiceAccount of jr2's with the same right and no pod that runs dry-runs a write that sets a label on the
-  // proof's own pod, which is not a Sandbox pod and never runs, and the policy must deny it. So the proof needs no
-  // Sandbox node (ADR-0052) and no pod of the Custodian. Else the converge stops here, and jr2 removes the cache
-  // agent's Role, so that no running agent keeps the right with no limit.
-  if (sandboxPlan !== undefined) {
-    await checkRepoGate(kube, { namespace, ...ctx });
-    activity(
-      io,
-      "agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition " +
-        "was denied (ADR-0051)",
-    );
-  }
-
   // --- apply + rollout ---------------------------------------------------------------------------
   // The trust ConfigMap first, and server-side: every pod that mounts it must find it. With no
   // `caBundle` no pod mounts it, and a `jr2-ca` that an earlier converge applied goes (ADR-0020).
   const trust = trustObject({ name, namespace, caBundle: caPem });
   if (trust) await kube.apply({ manifest: trust, serverSide: true, ...ctx });
   else await kube.deleteObject({ kind: "configmap", name: CA_CONFIGMAP, namespace, ...ctx });
-  // What the Orchestrator reads for each Sandbox's trust files on the Fence (ADR-0020), also
-  // server-side, before the Orchestrator that mounts it.
-  if (fenceRange !== undefined) {
-    await kube.apply({
-      manifest: fenceConfigObject({ name, namespace, upstream: trustBundles("", caPem).upstream, caBundle: caPem }),
-      serverSide: true,
-      ...ctx,
-    });
+  // The Instance Custodian's keys (ADR-0058): made at its first converge and kept, so a converge that changes nothing
+  // of it rolls nothing. The Orchestrator pins the Harness's public key.
+  let custodianKeys: { harness: string; effector: string } | undefined;
+  if (instanceCustodian) {
+    const read = async (secret: string, key: string): Promise<string | undefined> => {
+      const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
+        kind: "secret",
+        name: secret,
+        namespace,
+        ...ctx,
+      });
+      const b64 = found?.data?.[key];
+      return b64 === undefined ? undefined : Buffer.from(b64, "base64").toString("utf8");
+    };
+    custodianKeys = {
+      harness: (await read(INSTANCE_CUSTODIAN_HARNESS_SECRET, HARNESS_KEY_FILE)) ?? newCustodianKey(),
+      effector: (await read(INSTANCE_CUSTODIAN_EFFECTOR_SECRET, EFFECTOR_KEY_FILE)) ?? newCustodianKey(),
+    };
   }
   const instanceList = instanceObjects({
     name,
@@ -1580,13 +1489,37 @@ export async function up(args: string[], io: Io): Promise<number> {
     harness: config.harness,
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
+    // The Secret of each Workspace's `proxy` is the converged facts' (below), and the Instance Custodian's is its
+    // own: each one has one writer.
+    convergedPods: new Set([
+      ...(convergedInputOf !== undefined
+        ? placementWalk.workspaces.map((w) => workspaceHeldPod({ workflow: w.workflow, route: w.pod.route }))
+        : []),
+      ...(custodianKeys !== undefined ? ["instance"] : []),
+    ]),
+    // The Instance Custodian's Harness, only when a Menu-only Agent's Turn runs there: an https URL, as the
+    // Orchestrator's Harness client takes it (ADR-0058).
+    ...(custodianKeys !== undefined && carried.instanceHarness !== undefined
+      ? {
+          instanceHarness: {
+            address: `https://${instanceCustodianHost(namespace)}:8443`,
+            key: rawPublicKeyOf(custodianKeys.harness),
+          },
+        }
+      : {}),
+    // Its Effector, only when an Effect is placed there or a Hook needs it (ADR-0068).
+    ...(custodianKeys !== undefined && placements.instance !== undefined
+      ? {
+          instanceEffector: {
+            address: `${instanceCustodianHost(namespace)}:8444`,
+            key: rawPublicKeyOf(custodianKeys.effector),
+          },
+        }
+      : {}),
     imageRefs: converged,
-    repoCache: carried.composesSandbox ? { image: operatorImage!, placement: sandboxPlacement } : undefined,
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-    sandboxEffectors: placements.sandbox,
     gitPush,
     gitClone,
-    ...(fenceRange !== undefined ? { fence: { range: fenceRange, ranges: fenceRangesOf(config.fence) } } : {}),
     ...(isolation !== undefined
       ? {
           isolation:
@@ -1600,30 +1533,6 @@ export async function up(args: string[], io: Io): Promise<number> {
   });
   activity(io, `orchestrator: applying (image ${refs.orchestrator})`);
   await kube.apply({ manifest: instanceList, warn: (line) => activity(io, line), ...ctx });
-  // jr2 makes two NetworkPolicies now: the Custodian's and the Instance Effector's (ADR-0084,
-  // ADR-0068). A Harness pod is on the Fence and has no address on the cluster's network, so each
-  // other policy that jr2 made for this Instance before the Fence goes on an upgrade. A Sandbox made
-  // before the Fence (no `spec.network`) is on the cluster's network until it goes, so the two
-  // Sandbox policies stay while one exists, and a later converge deletes them.
-  const keptPolicies = new Set([CUSTODIAN_SERVICE, INSTANCE_EFFECTOR]);
-  const offFence = await sandboxesOffTheFence(kube, namespace, ctx);
-  if (offFence.length > 0) {
-    for (const policy of SANDBOX_POLICIES_BEFORE_THE_FENCE) keptPolicies.add(policy);
-    activity(
-      io,
-      `${offFence.length} Sandbox(es) made before the Fence (${offFence.join(", ")}) keep their NetworkPolicies ` +
-        "until they go; the next `jr2 up` after that deletes the policies",
-    );
-  }
-  for (const policy of await kube.listJson<KubeObject>({
-    kind: "networkpolicy",
-    selector: `${LABEL_INSTANCE}=${name},app.kubernetes.io/managed-by=jr2`,
-    namespace,
-    ...ctx,
-  })) {
-    if (keptPolicies.has(policy.metadata.name)) continue;
-    await kube.deleteObject({ kind: "networkpolicy", name: policy.metadata.name, namespace, ...ctx });
-  }
   // After the apply, so the line names a value that exists. It works only when the Orchestrator has
   // loaded its digest, which the publish below waits for (ADR-0078); `converged` says so.
   for (const n of callerTokens.made) {
@@ -1662,18 +1571,6 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (pushSecrets.has(secret.metadata.name)) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  // A Workspace whose body no longer places an Effect in its Sandbox Effector loses its Secret;
-  // its manifest went with the ConfigMap's data above, so the next provision adds no container.
-  const effectorPods = new Set(placements.sandbox.map((p) => p.pod));
-  for (const secret of await kube.listJson<KubeObject>({
-    kind: "secret",
-    selector: LABEL_EFFECTOR_POD,
-    namespace,
-    ...ctx,
-  })) {
-    if (effectorPods.has(secret.metadata.labels?.[LABEL_EFFECTOR_POD] ?? "")) continue;
-    await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
-  }
   // A pod's literal values go when it holds none any more, or when the pod is gone; with no secret
   // held anywhere, the leaves go too. The CA stays (`jr2-held-ca`), so a later converge that holds
   // one again issues leaves under the same CA.
@@ -1685,6 +1582,70 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
   if (!held.objects.ca) {
     await kube.deleteObject({ kind: "secret", name: HELD_TLS_SECRET, namespace, ...ctx });
+  }
+
+  // --- the converged ConfigMap and the containers' Secrets (ADR-0001, ADR-0059, ADR-0068) --------------------------
+  // The Secrets first: the operator mounts each one that the ConfigMap names. The ConfigMap is immutable, and its name
+  // is the Assembly's: a ConfigMap of this name with other facts (a change of jr2.config.ts with no change of a
+  // Machine) is made again. A Secret that no kept ConfigMap names goes.
+  if (convergedInputOf !== undefined) {
+    const pushByMatch = new Map(gitPush.manifest.entries.map((e) => [e.match, e.secret] as const));
+    const { converged: facts, secrets: containerSecrets } = convergedOf(convergedInputOf(pushByMatch));
+    if (containerSecrets.length > 0) {
+      await kube.apply({
+        manifest: JSON.stringify({
+          apiVersion: "v1",
+          kind: "List",
+          items: containerSecrets.map((secret) => containerSecretObject({ name, namespace, secret })),
+        }),
+        warn: (line) => activity(io, line),
+        ...ctx,
+      });
+    }
+    const cmName = convergedName(assembly.hash);
+    const cm = convergedConfigMap({ name, namespace, converged: facts });
+    const text = (cm.data as Record<string, string>)[CONVERGED_KEY];
+    const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
+      kind: "configmap",
+      name: cmName,
+      namespace,
+      ...ctx,
+    });
+    if (found?.data?.[CONVERGED_KEY] !== text) {
+      if (found !== undefined) {
+        activity(io, `converged: ${cmName} holds other facts of the same Assembly; making it again`);
+        await kube.deleteObject({ kind: "configmap", name: cmName, namespace, wait: true, ...ctx });
+      }
+      if ((await kube.create({ manifest: JSON.stringify(cm), ...ctx })) === "exists") {
+        throw new Error(`${cmName} was made again by another writer while this converge made it; run jr2 up again`);
+      }
+    }
+    activity(io, `converged: ${cmName} (${containerSecrets.length} container Secret(s))`);
+    const kept = new Set<string>();
+    for (const c of await kube.listJson<KubeObject & { data?: Record<string, string> }>({
+      kind: "configmap",
+      selector: LABEL_CONVERGED,
+      namespace,
+      ...ctx,
+    })) {
+      if (!c.metadata.name.startsWith(CONVERGED_PREFIX)) continue;
+      try {
+        const ws = (JSON.parse(c.data?.[CONVERGED_KEY] ?? "{}") as { workspaces?: Record<string, unknown> }).workspaces;
+        for (const id of Object.keys(ws ?? {})) kept.add(id);
+      } catch {
+        // A ConfigMap that does not parse keeps nothing; the operator refuses it too.
+      }
+    }
+    for (const id of Object.keys(facts.workspaces)) kept.add(id);
+    for (const secret of await kube.listJson<KubeObject>({
+      kind: "secret",
+      selector: LABEL_PLACEMENT_SECRET,
+      namespace,
+      ...ctx,
+    })) {
+      if (kept.has(secret.metadata.labels?.[LABEL_PLACEMENT_SECRET] ?? "")) continue;
+      await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
+    }
   }
 
   activity(io, "orchestrator: waiting for rollout");
@@ -1702,70 +1663,96 @@ export async function up(args: string[], io: Io): Promise<number> {
     ...ctx,
   });
 
-  // --- the cache agent (ADR-0051): the data plane's node half, converged with the same switch ---
-  // Applied in the List above whenever a registered Machine composes a Sandbox; waited on and
-  // verified here like every other layer, because a DaemonSet that never scheduled (a Pod Security
-  // admission that forbids its root seat, an image the nodes cannot pull) is a data plane every
-  // provision will park on. No Machine composing a Sandbox → nothing to cache, and a DaemonSet left
-  // over from a Machine that dropped its `workspace()` is deleted with its RBAC: the layer
-  // converges toward the Machines like the Instance Harness does.
+  // --- the Repo cache (ADR-0051, ADR-0084) -----------------------------------------------------------------------
+  // The Instance's cache, one pod with a volume (`jr2-repo-cache`), for an Instance whose Machines compose a Sandbox.
+  // Its objects are the operator's for the same Shape (repo-cache.ts). Its config names each entry's clone Secrets,
+  // never a value. Then each Repo that a registered Machine binds is stated to it with `probe`, by `kubectl exec`
+  // with the rights of the person who runs `jr2 up`: the cache clones only a stated Repo, and a Repo it cannot reach
+  // is said here, not at the first run. `jr2 up` writes nothing on a node (ADR-0019).
   if (carried.composesSandbox) {
-    // The agent is also the Landlock detector (ADR-0077): on a Sandbox node without Landlock it
-    // exits at start with the reason, and the converge refuses, naming each such node.
-    activity(io, "repo cache: waiting for the cache agent on every Sandbox node");
-    const cacheTarget: RolloutTarget = {
-      kind: "daemonset",
-      name: REPO_CACHE,
-      namespace,
-      selector: `app=${REPO_CACHE}`,
-      ...ctx,
-    };
-    await awaitCacheAgent(kube, cacheTarget, () => awaitRollout(kube, cacheTarget));
-    await verifyRunningImage(io, kube, {
-      layer: "repo cache",
-      namespace,
-      selector: `app=${REPO_CACHE}`,
-      image: operatorImage!,
-      container: "agent",
+    const cacheLabels = { "app.kubernetes.io/part-of": "jr2", [LABEL_INSTANCE]: name };
+    const written = new Set(gitClone.map((c) => c.name));
+    const credentials: RepoCacheCredential[] = (config.git?.credentials ?? []).map((e) => ({
+      match: e.match,
+      ...(written.has(gitTokenSecretName(e.match)) ? { tokenSecret: gitTokenSecretName(e.match) } : {}),
+      ...(e.sshKey !== undefined ? { sshSecret: e.sshKey } : {}),
+    }));
+    const credentialSecrets = [
+      ...new Set(credentials.flatMap((c) => [c.tokenSecret, c.sshSecret].filter((n): n is string => !!n))),
+    ];
+    activity(io, `repo cache: applying ${REPO_CACHE} (image ${refs["repo-cache"]})`);
+    await kube.apply({
+      manifest: JSON.stringify({
+        apiVersion: "v1",
+        kind: "List",
+        items: [
+          repoCacheConfigMap({ namespace, labels: cacheLabels, credentials }),
+          ...repoCacheObjects({
+            namespace,
+            image: refs["repo-cache"],
+            labels: cacheLabels,
+            credentialSecrets,
+            clusterCidrs: convergedClusterCidrs,
+          }),
+        ],
+      }),
       ...ctx,
     });
-  } else {
-    // The Repo resources are NOT deleted here: eviction is reachability plus age (ADR-0051), and
-    // the Assembly this converge publishes binds nothing, so the Orchestrator's Repo pass at that
-    // publish unlabels every one of them (server.ts, ADR-0069) and `jr2 gc` takes them at the TTL. The bare clones under
-    // `/var/lib/jr2/<ns>/repos` outlive the agent that would evict them — inert, like the ones
-    // `jr2 down` leaves (down.ts), and swept by the agent's own walk if a `workspace()` ever
-    // returns here.
-    // A Sandbox of the namespace (a held run keeps its own, ADR-0069) fetches through the cache agent on its node
-    // (ADR-0053) and mounts its Repo from the view, so the agent stays, as the Custodian does, while one is left.
-    const left = await sandboxesLeft(kube, namespace, ctx);
-    if (left > 0) {
-      activity(
-        io,
-        `repo cache: kept — ${left} Sandbox${left === 1 ? " still uses" : "es still use"} it; a later \`jr2 up\` deletes it`,
-      );
-    } else {
-      // The read-only view of the cache goes first, from each node (ADR-0085): the DaemonSet's removal form.
-      await removeRepoView(kube, { namespace, ...ctx, log: (line) => activity(io, line) });
-      for (const kind of ["daemonset", "rolebinding", "role", "serviceaccount"]) {
-        await kube.deleteObject({ kind, name: REPO_CACHE, namespace, ...ctx });
+    await kube.waitRollout({ kind: "statefulset", name: REPO_CACHE, namespace, timeoutSeconds: 300, ...ctx });
+    const bound = [
+      ...new Set(
+        placementWalk.workspaces.flatMap((w) =>
+          Object.values(w.pod.bindings).filter((u): u is string => typeof u === "string"),
+        ),
+      ),
+    ].sort();
+    if (bound.length > 0) {
+      const res = await kube.execIn({
+        namespace,
+        pod: `${REPO_CACHE}-0`,
+        container: "cache",
+        argv: repoCacheProbeArgv(bound),
+        timeoutSeconds: 300,
+        ...ctx,
+      });
+      const lines = probeLines(res.stdout);
+      const unreached = bound.filter((url) => lines.find((l) => l.url === url)?.ok !== true);
+      for (const url of bound) {
+        const line = lines.find((l) => l.url === url);
+        if (line?.ok) activity(io, `repo cache: ${url} reaches`);
+        else {
+          activity(
+            io,
+            `warning: repo cache: ${url} does not reach: ${line?.error ?? `no answer (exit ${res.code})`} — a run that ` +
+              "clones it fails at provision until it reaches and jr2 up runs again (ADR-0051)",
+          );
+        }
+      }
+      // Each one fails: said loudly, because then no run of this Instance that clones can start. The cache's policy
+      // refuses the cluster's pod and Service ranges, as each Custodian does (ADR-0084), so a remote served from a
+      // pod or a ClusterIP Service of this cluster never reaches.
+      if (unreached.length === bound.length) {
+        activity(
+          io,
+          `warning: repo cache: no bound Repo reaches the Repo cache (${unreached.length} of ${bound.length} do not) — ` +
+            "every run that clones fails at provision. A remote whose address is in the cluster's pod or Service " +
+            `ranges (${convergedClusterCidrs.join(", ")}) never reaches: the cache's policy refuses them (ADR-0051, ADR-0084)`,
+        );
       }
     }
   }
 
-  // --- Instance Harness (ADR-0031): converged by convention, never by config ---------------------
-  // The scan is the Machine walk above, and it is DEFINITION-level (the line ADR-0018 drew:
-  // workflow internals are not statically recoverable) — a carried-but-never-invoked `"none"`
-  // Agent over-deploys, erring toward "the convention works when you need it". No `"none"`
-  // definitions → nothing, and a stale StatefulSet from a definition that dropped its `"none"` is
-  // deleted with its conversations: the layer converges toward the Machines like every other layer
-  // converges toward the config.
-  const menuOnly = [...new Set(agents.filter((a) => a.definition.workspace === "none").map((a) => a.name))];
-  // A Chart wrapper whose Open body allows "none" needs it too: a Chart's own Agent may be Menu-only (ADR-0070).
-  const noneWrappers = workflows
-    .filter((w) => partsOf([w.machine]).openBodies.some((b) => b.declaration.allows.workspace.includes("none")))
-    .map((w) => w.name);
-  if (carried.instanceHarness !== undefined) {
+  // --- the Instance Custodian (ADR-0031, ADR-0058, ADR-0059, ADR-0068) ----------------------------------------------
+  // A Menu-only Agent's Turn runs on the Instance Custodian's Harness, which is converged here when a carried definition
+  // declares `workspace: "none"`, or a Chart wrapper's Open body allows it (ADR-0070). Its `proxy` holds the model and
+  // MCP keys of those Agents alone. Its `effector` container is the Instance Effector: an `http` Effect with no Worktree
+  // file, an `mcp` Effect, a `mac` Hook's check and a Hook kind's follow-up run there, with the secrets they name.
+  if (custodianKeys !== undefined) {
+    const menuOnly = [...new Set(agents.filter((a) => a.definition.workspace === "none").map((a) => a.name))];
+    // A Chart wrapper whose Open body allows "none" needs it too: a Chart's own Agent may be Menu-only (ADR-0070).
+    const noneWrappers = workflows
+      .filter((w) => partsOf([w.machine]).openBodies.some((b) => b.declaration.allows.workspace.includes("none")))
+      .map((w) => w.name);
     const why = [
       ...(menuOnly.length
         ? [`${menuOnly.join(", ")} declare${menuOnly.length === 1 ? "s" : ""} workspace: "none"`]
@@ -1776,204 +1763,101 @@ export async function up(args: string[], io: Io): Promise<number> {
           ]
         : []),
     ];
-    activity(io, `instance harness: converging (${why.join("; ")})`);
-    const harnessImage = refs.harness;
-    const instance = instanceHeld(held.objects);
-    const signing = Buffer.from(signingKey, "base64");
-    if (fenceRange === undefined || held.objects.ca === undefined || held.bundles === undefined) {
-      throw new Error("jr2 up converges the Instance Harness with no Fence range or CA — a jr2 defect");
-    }
-    const ranges = fenceRangesOf(config.fence);
-    // Slot 0's objects (ADR-0084): its rules, with its control token signed for the placement's
-    // name, so it speaks only for the Turns hosted there (ADR-0076), its secret Stand-ins, minted
-    // here as the pod's maker, and the leaves of the Instance's CA; its trust files; its Stand-ins.
-    // The placeholder table of the slot Secret before stays, append-only: the running pod has
-    // looked up names with it.
-    const before = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
-      kind: "secret",
-      name: custodianSlotSecret(INSTANCE_HARNESS_SLOT),
-      namespace,
-      ...ctx,
-    });
-    let placeholders;
-    try {
-      placeholders = before?.data ? readSlotSecret(before.data).spec.placeholders : undefined;
-    } catch {
-      placeholders = undefined;
-    }
-    const trust = {
-      extra: held.bundles.extra,
-      bundle: held.bundles.bundle,
-      ...(caPem !== undefined ? { ca: caPem } : {}),
-    };
-    const fence = podFenceObjects({
-      namespace,
-      pod: INSTANCE_HARNESS_SERVICE,
-      slot: INSTANCE_HARNESS_SLOT,
-      manifest: instance.manifest,
-      heldPod: INSTANCE_HARNESS_HELD_POD,
-      controlToken: controlToken(signing, INSTANCE_HARNESS_SERVICE),
-      placement: INSTANCE_HARNESS_SERVICE,
-      leaves: held.objects.leaves,
-      trust,
-      ...(placeholders ? { placeholders } : {}),
-      ranges,
-      signingKey: signing,
-      labels: { [LABEL_INSTANCE]: name, "app.kubernetes.io/managed-by": "jr2" },
-    });
-    // Server-side: the trust files carry every root, past client-side apply's annotation.
-    await kube.apply({
-      manifest: JSON.stringify({
-        apiVersion: "v1",
-        kind: "List",
-        items: [fence.slotSecret, fence.trust, fence.standIns],
-      }),
-      serverSide: true,
-      warn: (line) => activity(io, line),
-      ...ctx,
-    });
-    // The rules are live on each Custodian pod before the pod starts, and before a new version of
-    // them is relied on by a pod that runs (ADR-0084).
-    const version = await makeSlotLive(liveKube(io, kube), {
-      namespace,
-      slot: INSTANCE_HARNESS_SLOT,
-      dialToken: custodianDialToken(signing),
-      ...ctx,
-    });
-    activity(
-      io,
-      `instance harness: Fence slot ${INSTANCE_HARNESS_SLOT} ` +
-        (version !== undefined ? `live at version ${version}` : "written (no Custodian pod runs to ask)"),
-    );
-    await kube.apply({
-      manifest: instanceHarnessObjects({
-        name,
-        namespace,
-        harnessImage,
-        held: instance.manifest,
-        ranges,
-        trustDigest: trustDigest(trust),
-        harness: config.harness,
-        ...(config.mcp ? { mcp: config.mcp } : {}),
-        caBundle: caPem !== undefined,
-        // The wire's gate (ADR-0058): the digest of the bearer the Orchestrator derives for this
-        // placement from the kept key — the same shape it stamps onto every Sandbox at provision.
-        bearerSha256: harnessTokenDigest(signing, INSTANCE_HARNESS_SERVICE),
-        ...(sandboxPlacement ? { placement: sandboxPlacement } : {}),
-        ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-      }),
-      ...ctx,
-    });
-    // What the pod had before the Fence (ADR-0084): the ClusterIP Service that the Orchestrator
-    // dialed, and the objects of a Custodian in the pod. No Service routes to it now.
-    await kube.deleteObject({ kind: "service", name: INSTANCE_HARNESS_SERVICE, namespace, ...ctx });
-    for (const old of BEFORE_THE_FENCE) await kube.deleteObject({ ...old, namespace, ...ctx });
-    await awaitRollout(kube, {
-      kind: "statefulset",
-      name: INSTANCE_HARNESS_SERVICE,
-      namespace,
-      selector: `app=${INSTANCE_HARNESS_SERVICE}`,
-      // A rollout waits out the old pod's drain (ADR-0031): up to a Turn's worst case, then the
-      // new pod's start.
-      timeoutSeconds: INSTANCE_HARNESS_DRAIN_SECONDS + 180,
-      ...ctx,
-    });
-    await verifyRunningImage(io, kube, {
-      layer: "instance harness",
-      namespace,
-      selector: `app=${INSTANCE_HARNESS_SERVICE}`,
-      image: harnessImage,
-      container: "harness",
-      ...ctx,
-    });
-  } else {
-    await kube.deleteObject({ kind: "statefulset", name: INSTANCE_HARNESS_SERVICE, namespace, ...ctx });
-    // The claim's retention policy deletes it with the StatefulSet; deleted here too, so the
-    // conversations go even from a StatefulSet the controller never got to.
-    await kube.deleteObject({ kind: "persistentvolumeclaim", name: INSTANCE_HARNESS_PVC, namespace, ...ctx });
-    await kube.deleteObject({ kind: "service", name: INSTANCE_HARNESS_SERVICE, namespace, ...ctx });
-    await kube.deleteObject({ kind: "service", name: INSTANCE_HARNESS_PODS_SERVICE, namespace, ...ctx });
-    for (const old of BEFORE_THE_FENCE) await kube.deleteObject({ ...old, namespace, ...ctx });
-    // Slot 0's objects go when no pod of it is left: a pod that drains keeps its Menu and its model
-    // through the Custodian to the end (ADR-0031), and a later converge deletes them.
-    const draining = await kube.listJson({
-      kind: "pod",
-      selector: `app=${INSTANCE_HARNESS_SERVICE}`,
-      namespace,
-      ...ctx,
-    });
-    if (draining.length > 0) {
+    const effectorPlan = placements.instance;
+    if (effectorPlan !== undefined) {
+      const names = effectorPlan.secrets.map((s) => `\`${s.name}\``).join(", ") || "none";
+      const serves = [...effectorPlan.effects, ...effectorPlan.hooks.map((h) => `hook ${h}`)].join(", ");
+      why.push(`the Instance Effector serves ${serves}`);
       activity(
         io,
-        `instance harness: Fence slot ${INSTANCE_HARNESS_SLOT} kept while its pod drains; a later \`jr2 up\` deletes it`,
+        `instance effector: converging (${serves}; secrets ${names}; grace ${effectorGraceSeconds(effectorPlan)}s)`,
       );
     } else {
-      await kube.deleteObject({ kind: "secret", name: custodianSlotSecret(INSTANCE_HARNESS_SLOT), namespace, ...ctx });
-      await kube.deleteObject({
-        kind: "configmap",
-        name: sandboxTrustConfigMap(INSTANCE_HARNESS_SERVICE),
-        namespace,
-        ...ctx,
-      });
-      await kube.deleteObject({
-        kind: "secret",
-        name: sandboxStandInSecret(INSTANCE_HARNESS_SERVICE),
-        namespace,
+      activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
+    }
+    activity(io, `instance custodian: needed (${why.join("; ")})`);
+    const part = heldPartOf(
+      { config, placements, heldManifest: held.manifest, heldValues: held.values },
+      {
+        pod: "instance",
+        where: "the Instance Custodian",
+        granted: [],
+        models: [...(carried.instanceHarness?.models ?? [])],
+        mcp: [...(placementWalk.instanceHarness?.servers ?? [])],
+      },
+    );
+    const signing = Buffer.from(signingKey, "base64");
+    const orchestratorKey = placementKey(signing, "instance").publicKey;
+    const harnessJson = harnessConfigJson(config.harness, config.mcp);
+    const custodianInput = {
+      name,
+      namespace,
+      images: { harness: refs.harness, proxy: refs.proxy, effector: refs.effector },
+      probes: {
+        harness: KIT_COMMANDS.harness.probe,
+        proxy: KIT_COMMANDS.proxy.probe,
+        effector: KIT_COMMANDS.effector.probe,
+      },
+      orchestratorKey,
+      orchestratorAddress: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${HARNESS_LISTENER_PORT}`,
+      keys: custodianKeys,
+      proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
+      harnessJson,
+      ...(effectorPlan !== undefined
+        ? {
+            effector: effectorPlan,
+            graceSeconds: effectorGraceSeconds(effectorPlan),
+            effectorDigest: effectorDigest(signing, effectorPlan, rawPublicKeyOf(custodianKeys.effector), valueDigest),
+          }
+        : {}),
+      clusterCidrs: convergedClusterCidrs,
+      trust: caPem !== undefined,
+      priorityClass: priorityClassNames(config.priorityClasses).control,
+    };
+    // The pod reads each input once at its start: a digest of them, keyed, so that a value changed rolls it and the
+    // annotation tells nothing of a value.
+    const literalDigests = Object.entries({ ...(part.secret?.data ?? {}), ...(placements.instance?.values ?? {}) })
+      .map(([k, v]) => `${k}=${createHmac("sha256", signing).update(v).digest("hex")}`)
+      .sort();
+    const refDigests = part.held
+      .filter((h) => h.secret !== part.secret?.name)
+      .map((h) => valueDigest(h.secret, h.key) ?? "")
+      .concat(
+        (placements.instance?.secrets ?? []).flatMap((s) =>
+          s.source.kind === "secret" ? [valueDigest(s.source.secret, s.source.key) ?? ""] : [],
+        ),
+      );
+    const digest = createHmac("sha256", signing)
+      .update(JSON.stringify([custodianInput, literalDigests, refDigests]))
+      .digest("hex")
+      .slice(0, 32);
+    if (part.secret !== undefined) {
+      await kube.apply({
+        manifest: JSON.stringify(containerSecretObject({ name, namespace, secret: part.secret })),
+        warn: (line) => activity(io, line),
         ...ctx,
       });
     }
-  }
-
-  // --- Instance Effector (ADR-0068): converged when an Effect is placed there or a Hook needs it,
-  // absent otherwise ---
-  // The placement is read off the Machines and the Hooks: an `http` Effect runs there, a `mac`
-  // Hook's check and a Hook kind's follow-up too. Its objects carry only the secrets those name,
-  // and the placement's key, derived from the kept signing key — the key the Orchestrator derives
-  // again to sign every call and verify every answer.
-  const effectorPlan = placements.instance;
-  if (effectorPlan) {
-    const names = effectorPlan.secrets.map((s) => `\`${s.name}\``).join(", ") || "none";
-    const serves = [...effectorPlan.effects, ...effectorPlan.hooks.map((h) => `hook ${h}`)].join(", ");
     activity(
       io,
-      `instance effector: converging (${serves}; secrets ${names}; grace ${effectorGraceSeconds(effectorPlan)}s)`,
+      `instance custodian: applying ${INSTANCE_CUSTODIAN} (proxy holds ${part.held.map((h) => h.name).join(", ") || "nothing"})`,
     );
-    const signing = Buffer.from(signingKey, "base64");
-    const key = effectorKey(signing, "instance");
     await kube.apply({
-      manifest: instanceEffectorObjects({
-        name,
-        namespace,
-        harnessImage: refs.harness,
-        plan: effectorPlan,
-        key,
-        digest: effectorDigest(signing, effectorPlan, key, valueDigest),
-        caBundle: caPem !== undefined,
-        ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-      }),
+      manifest: instanceCustodianObjects({ ...custodianInput, digest }),
       warn: (line) => activity(io, line),
       ...ctx,
     });
-    await awaitRollout(kube, {
-      name: INSTANCE_EFFECTOR,
-      namespace,
-      selector: `app=${INSTANCE_EFFECTOR}`,
-      // A rollout waits out the old replica's drain: the longest Effect, and its read.
-      timeoutSeconds: effectorGraceSeconds(effectorPlan) + 180,
-      ...ctx,
-    });
-    await verifyRunningImage(io, kube, {
-      layer: "instance effector",
-      namespace,
-      selector: `app=${INSTANCE_EFFECTOR}`,
-      image: refs.harness,
-      container: "effector",
-      ...ctx,
-    });
+    await kube.waitRollout({ kind: "statefulset", name: INSTANCE_CUSTODIAN, namespace, timeoutSeconds: 300, ...ctx });
   } else {
     activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
-    for (const kind of ["deployment", "service", "networkpolicy", "secret"]) {
-      await kube.deleteObject({ kind, name: INSTANCE_EFFECTOR, namespace, ...ctx });
+    for (const [kind, n] of [
+      ["statefulset", INSTANCE_CUSTODIAN],
+      ["service", INSTANCE_CUSTODIAN],
+      ["configmap", INSTANCE_CUSTODIAN],
+      ["secret", INSTANCE_CUSTODIAN_HARNESS_SECRET],
+      ["secret", INSTANCE_CUSTODIAN_EFFECTOR_SECRET],
+    ] as const) {
+      await kube.deleteObject({ kind, name: n, namespace, ...ctx });
     }
   }
 
@@ -2002,14 +1886,6 @@ export async function up(args: string[], io: Io): Promise<number> {
   return 0;
 }
 
-/** The Instance Harness's objects of the time before the Fence (ADR-0084): its Custodian's rendered
- * files, and its credentials Secret, which held its control token. `jr2 up` deletes them on an
- * upgraded Instance. */
-const BEFORE_THE_FENCE = [
-  { kind: "configmap", name: "jr2-held-custodian" },
-  { kind: "secret", name: `${INSTANCE_HARNESS_SERVICE}-token` },
-] as const;
-
 /**
  * Every image ref one converge resolved. The Orchestrator reads `harness`/`custodian`/`sandbox` from
  * the mounted map (`ImageRefs`); `operator` and `orchestrator` ride the same JSON because the record `jr2 up` diffs
@@ -2033,6 +1909,10 @@ const BEFORE_THE_FENCE = [
 type ConvergedImages = ImageRefs & {
   operator?: string;
   orchestrator?: string;
+  /** Each Kit image this converge deploys, by its name (ADR-0038): the record that a later converge's build skip reads,
+   * and a root of the sweep (ADR-0039), which keeps each ref a nested object of the map names. The top-level keys
+   * stay for their readers: the Orchestrator reads `harness` and `custodian`. */
+  kit?: Partial<Record<KitImageName, string>>;
   sandboxUser: Record<string, string>;
   sandboxUserContext: Record<string, string>;
 };
@@ -2059,6 +1939,7 @@ function mapRefs(map: Partial<ConvergedImages>): string[] {
     map.operator,
     map.orchestrator,
     map.dockerd,
+    ...Object.values(map.kit ?? {}),
     ...Object.values(map.sandbox ?? {}),
   ].filter((ref): ref is string => typeof ref === "string");
 }
@@ -2285,12 +2166,14 @@ async function resolveHeld(
     models: string[];
     /** The user's `caBundle` (ADR-0020): trusted upstream, and by the Harness beside the jr2 CA. */
     caBundle?: string;
-    /** The Instance has a Harness pod that `jr2 up` makes on the Fence (the Instance Harness, a check
-     * pod): its Custodian ends TLS at jr2's own name with a leaf of the Instance's CA, so the CA
-     * exists whether or not a secret is held (ADR-0084). */
-    fenced?: boolean;
   },
-): Promise<{ objects: HeldObjects; bundles?: { extra: string; bundle: string; upstream: string } }> {
+): Promise<{
+  objects: HeldObjects;
+  bundles?: { extra: string; bundle: string; upstream: string };
+  /** The normalized Held secrets and their literal values: the converged ConfigMap's source. */
+  manifest: HeldManifest;
+  values: Record<string, string>;
+}> {
   const { config, namespace, ctx } = opts;
   type Data = KubeObject & { data?: Record<string, string> };
   const decode = (data: Record<string, string> | undefined, key: string): string | undefined =>
@@ -2326,7 +2209,7 @@ async function resolveHeld(
     ]);
     return { pod: plan.pod, manifest: own, values: literals };
   });
-  if (manifest.secrets.length === 0 && opts.fenced !== true) return { objects: { pods, leaves: {} } };
+  if (manifest.secrets.length === 0) return { objects: { pods, leaves: {} }, manifest, values };
   for (const s of manifest.secrets) {
     const where = s.hosts.map((h) => (h.port === 443 ? h.host : `${h.host}:${h.port}`)).join(", ");
     const source = s.source.kind === "literal" ? "literal" : `secret ${s.source.secret}/${s.source.key}`;
@@ -2349,31 +2232,7 @@ async function resolveHeld(
     leaves[stem] = leafFits(existing, ca, host) ? existing : issueLeaf(ca, host);
   };
   for (const s of manifest.secrets) for (const h of s.hosts) leafOf(h.host, h.leaf);
-  // On the Fence, each TLS target of a pod: jr2's own name and each Intercepted rule, so that the
-  // Instance Harness and the check pod, whose Custodian slots `jr2 up` writes, have a leaf of each
-  // (ADR-0084). A Sandbox gets leaves of its own CA at provision.
-  if (opts.fenced === true) {
-    for (const p of pods) for (const t of leafTargets(p.manifest)) leafOf(t.host, leafStem(t.host, t.port));
-  }
-  return { objects: { pods, ca, leaves }, bundles: trustBundles(ca.cert, opts.caBundle) };
-}
-
-/**
- * The token Secrets that the Custodian may read (ADR-0068): the one of each `git.credentials` entry
- * whose token is set, when a Workspace pushes. Any of them can be the entry that a slot's url
- * matches at provision, a per-run url included, so the Role names each one. Never a push Secret:
- * it holds the ssh push key and the signing key.
- */
-function pushTokenSecrets(
-  config: JR2Config,
-  sandbox: readonly SandboxEffectorPlan[],
-  env: Record<string, string | undefined>,
-): string[] {
-  if (!sandbox.some((p) => p.pushes.length > 0)) return [];
-  return (config.git?.credentials ?? []).flatMap((entry) => {
-    const token = entry.push ? ("token" in entry.push ? entry.push.token : undefined) : entry.token;
-    return token !== undefined && env[token] ? [gitPushTokenSecretName(gitPushSecretName(entry.match))] : [];
-  });
+  return { objects: { pods, ca, leaves }, bundles: trustBundles(ca.cert, opts.caBundle), manifest, values };
 }
 
 /**
@@ -2406,82 +2265,12 @@ export function envFromHeldRefusal(
   return undefined;
 }
 
-/** The Instance Harness's held objects — the walk always places it when it converges. */
-function instanceHeld(held: HeldObjects): HeldPodObjects {
-  const pod = held.pods.find((p) => p.pod === INSTANCE_HARNESS_HELD_POD);
-  if (!pod) throw new Error("jr2 up placed no held secrets for the Instance Harness it converges — a jr2 defect");
-  return pod;
-}
-
-/** The Instance Harness's `jr2.dev/held-digest` (ADR-0020, ADR-0084): a digest of its trust files,
- * which the Harness reads once, at start, so a new CA or a new `caBundle` rolls the pod. Nothing else
- * of what the Custodian holds for it is an input: the Custodian takes a changed held value, leaf or
- * Egress list live, through slot 0's Secret, with no roll (ADR-0059). Exported for its test. */
-export function trustDigest(trust: { extra: string; bundle: string; ca?: string }): string {
-  return createHash("sha256")
-    .update(JSON.stringify([trust.extra, trust.bundle, trust.ca ?? null]))
-    .digest("base64url")
-    .slice(0, 32);
-}
-
 /** The one delivery failure that is a configuration error rather than a docker one (ADR-0019). */
 function undeliverable(context: string): Error {
   return new Error(
     `context ${context} is not a kind cluster and no \`registry\` is configured — ` +
       `set \`registry\` in jr2.config.ts (from env) so the image can be pushed (ADR-0019)`,
   );
-}
-
-/**
- * What still runs on the Fence in `namespace` with no Harness pod in the walk (ADR-0084): the count
- * of its Sandboxes and whether its Instance Harness pod is there, as words, or `undefined` when
- * neither is. A Sandbox kind that the cluster does not know counts as no Sandbox.
- */
-async function harnessPodsLeft(
-  kube: KubeAdmin,
-  namespace: string,
-  ctx: { context?: string },
-): Promise<string | undefined> {
-  const sandboxes = await sandboxesLeft(kube, namespace, ctx);
-  const harness = await kube.listJson({ kind: "pod", selector: `app=${INSTANCE_HARNESS_SERVICE}`, namespace, ...ctx });
-  const parts = [
-    ...(sandboxes > 0 ? [`${sandboxes} Sandbox${sandboxes === 1 ? "" : "es"}`] : []),
-    ...(harness.length > 0 ? ["the Instance Harness pod"] : []),
-  ];
-  return parts.length > 0 ? parts.join(" and ") : undefined;
-}
-
-/** The count of the namespace's Sandboxes of agent-sandbox. A Sandbox kind that the cluster does not know counts as no
- * Sandbox; another failed read throws. */
-async function sandboxesLeft(kube: KubeAdmin, namespace: string, ctx: { context?: string }): Promise<number> {
-  try {
-    return (await kube.listJson({ kind: "sandboxes.agents.x-k8s.io", namespace, ...ctx })).length;
-  } catch (err) {
-    if (!/doesn't have a resource type/.test((err as Error).message)) throw err;
-    return 0;
-  }
-}
-
-/** The NetworkPolicies that selected each Sandbox pod before the Fence (ADR-0084). */
-const SANDBOX_POLICIES_BEFORE_THE_FENCE = ["jr2-sandbox-ingress", "jr2-sandbox-egress"];
-
-/**
- * The names of the namespace's Sandboxes that are not on the Fence: a CR of jr2's Sandbox kind of
- * before agent-sandbox with no `spec.network`, which only an Orchestrator of before the Fence made
- * (ADR-0084). A Sandbox kind that the cluster does not know counts as no Sandbox.
- */
-async function sandboxesOffTheFence(kube: KubeAdmin, namespace: string, ctx: { context?: string }): Promise<string[]> {
-  try {
-    const sandboxes = await kube.listJson<{ metadata: { name: string }; spec?: { network?: unknown } }>({
-      kind: OLD_SANDBOX_CRD,
-      namespace,
-      ...ctx,
-    });
-    return sandboxes.filter((s) => s.spec?.network === undefined).map((s) => s.metadata.name);
-  } catch (err) {
-    if (isMissingResourceType(err)) return [];
-    throw err;
-  }
 }
 
 /**
@@ -2697,15 +2486,11 @@ async function resolveGitPush(
       data["entry.json"] = Buffer.from(JSON.stringify({ ...json, push: entry.push })).toString("base64");
     }
     if (entry.push.length === 0) continue;
+    // The token itself is `password` (ADR-0068): the Effector of the Custodian mounts the push Secret at
+    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret, and no token
+    // Secret of its own is written: the Effector is no longer behind a Custodian that swaps it.
+    if (plan.token !== undefined) data[GIT_PUSH_KEYS.password] = Buffer.from(plan.token).toString("base64");
     out.secrets.push({ name: entry.secret, data });
-    // The token alone, in a Secret of its own: the Custodian's Role names it, and never the push
-    // Secret, which holds the ssh push key and the signing key (ADR-0068).
-    if (plan.token !== undefined) {
-      out.secrets.push({
-        name: gitPushTokenSecretName(entry.secret),
-        data: { [GIT_PUSH_TOKEN_KEY]: Buffer.from(plan.token).toString("base64") },
-      });
-    }
     out.manifest.entries.push(entry);
     activity(
       io,
@@ -2732,73 +2517,6 @@ async function resolveGitPush(
     }
   }
   return out;
-}
-
-/**
- * What each Workspace's Sandbox Effector image owes its pushes (ADR-0068), read off the image
- * this converge built — its effector image, else its Sandbox Image — by the push forms `jr2 up` can
- * see: a slot the Machine binds (its url's scheme, its entry's `sign`), never one the run or a
- * `customize()` binds, whose url is the provision's. The stock Harness image — the fallback when the
- * Workspace names no image and there is no `images/default` — is the kit's, so what it holds is
- * known, not read (STOCK_HARNESS_IMAGE). An author's image `jr2 up` did not build (a registry ref)
- * is not read, as its `USER` is not.
- */
-async function checkEffectorImages(
-  /** {@link BuildPort.imageFiles} for a ref this converge resolved — rebuilt if a sweep took it. */
-  imageFiles: (ref: string, paths: readonly string[]) => Promise<ImageFiles>,
-  config: JR2Config,
-  sandbox: readonly SandboxEffectorPlan[],
-  converged: ConvergedImages,
-  /** Each `file:` context's key in the map: the digest of its staged copy (ADR-0069). */
-  contextDigests: ReadonlyMap<string, string>,
-): Promise<void> {
-  const list = config.git?.credentials ?? [];
-  for (const plan of sandbox) {
-    const forms: Array<{ form: PushForm; push: string }> = [];
-    for (const push of plan.pushes) {
-      if (push.url === undefined || push.match === undefined) continue;
-      const what = `the push of Repo Slot "${push.slot}" (${push.url})`;
-      if (isSshUrl(push.url)) forms.push({ form: "ssh-transport", push: what });
-      const sign = push.sign ? list.find((e) => e.match === push.match)?.sign : undefined;
-      if (sign) forms.push({ form: "gpgKey" in sign ? "gpg-sign" : "ssh-sign", push: what });
-    }
-    if (forms.length === 0) continue;
-    const image = plan.image ?? plan.sandboxImage;
-    let key = "default";
-    if (image !== undefined) {
-      if (!image.startsWith("file:")) continue;
-      // A Workspace's image is a context the walk carried, so it was keyed with the Assembly.
-      const digest = contextDigests.get(fileURLToPath(image));
-      if (digest === undefined) continue;
-      key = digest;
-    }
-    const ref = converged.sandbox[key];
-    if (ref === undefined) {
-      if (image !== undefined) continue;
-      // No image named and no images/default: the Effector runs in the stock Harness image.
-      const refusal = effectorImageRefusal({
-        label: plan.label,
-        ref: converged.harness,
-        user: STOCK_HARNESS_IMAGE.user,
-        forms,
-        present: new Set(STOCK_HARNESS_IMAGE.present),
-        passwd: STOCK_HARNESS_IMAGE.passwd,
-        stock: true,
-      });
-      if (refusal) throw new Error(refusal);
-      continue;
-    }
-    const files = await imageFiles(ref, effectorImagePaths(forms.map((f) => f.form)));
-    const refusal = effectorImageRefusal({
-      label: plan.label,
-      ref,
-      user: converged.sandboxUser[key] ?? "",
-      forms,
-      present: new Set(files.present),
-      passwd: files.passwd,
-    });
-    if (refusal) throw new Error(refusal);
-  }
 }
 
 /** Where the git ssh key comes from — the three sources ADR-0047 offers, as a pick. */
@@ -3393,281 +3111,6 @@ export const CHECK_MODEL_SECONDS = 360;
 /** Each MCP server's bound in the pod: its own budget in the check (`PREFLIGHT_MCP_BUDGET_SECONDS`
  * in `preflight-line.ts`, which a test holds this to). Exported for that test. */
 export const CHECK_MCP_SECONDS = 60;
-const CHECK_RUN_MARGIN_SECONDS = 30;
-/** A leftover a run left with no pod, older than this, is a dead run's, not a live one's. */
-const CHECK_LEFTOVER_SECONDS = 3600;
-
-/**
- * The provider preflight (ADR-0019, ADR-0059): each check pod of `checkPodsOf`, one at a time — a
- * one-shot Harness-shaped pod, a Custodian that holds the providers' keys and the stock Harness
- * image's `provider-preflight.ts` — that demands one tool call of each model, on the path a Turn takes. So no
- * egress to the provider's host, a missing, wrong or empty key, a model no endpoint serves, and a
- * gateway that does not answer each fail HERE. Every check pod runs, a pod that cannot be applied
- * included, and every failure is in one error. A provider still busy after the retries, and a
- * model that answered but did not call a tool it was not forced to, are warnings (ADR-0064).
- *
- * Each pod reads its own objects (`checkPodObjects`), written from `values`, `leaves`, `trust`
- * and `harnessEnvData` — what the apply would write — and named for this run (`<run>-<n>`), so two
- * converges in one namespace never read or delete each other's. The ones of an earlier run of this
- * Instance that did not end go first (`removeCheckLeftovers`). A failed cleanup is a warning and
- * never hides the check's own answer.
- */
-async function preflightProviders(
-  io: Io,
-  kube: KubeAdmin,
-  opts: {
-    checkPods: CheckPod[];
-    /** `--skip-provider-preflight`: no check pod runs, and one warning line says so. */
-    skip: boolean;
-    name: string;
-    namespace: string;
-    ctx: { context?: string };
-    harnessImage: string;
-    harness?: JR2Config["harness"];
-    /** The user's `caBundle` (ADR-0020). */
-    caBundle?: string;
-    values: Record<string, string>;
-    /** The leaves of the Instance's CA, by file stem: one for each TLS target of the check pod. */
-    leaves: Record<string, Pem>;
-    /** The trust files of a Harness pod under the Instance's CA (`trustBundles`). */
-    bundles?: { extra: string; bundle: string };
-    /** The Instance's two Fence ranges: the check pod is on slot 1 (ADR-0084). */
-    ranges: FenceRanges;
-    harnessEnvData: Record<string, string>;
-    priorityClassName: string;
-    /** The signing key, for the check pod's own Stand-ins (ADR-0019, ADR-0059) and the dial token. */
-    signingKey: Buffer;
-    /** The config's `mcp` block, for the check pod's harness config (ADR-0079). */
-    mcp?: JR2Config["mcp"];
-    /** Each Agent's allowlist of each remote server it names: what each listing is held to. */
-    mcpUses: readonly McpUse[];
-  },
-): Promise<void> {
-  const { namespace, ctx } = opts;
-  // First, and with no check to run too: the leftovers of an earlier run can hold a key.
-  await removeCheckLeftovers(io, kube, opts.name, namespace, ctx);
-  if (opts.skip) {
-    // Never silent: a converge that checked nothing must not read as one that checked. A model that
-    // two check pods would check is named once.
-    const models = [...new Set(opts.checkPods.flatMap((p) => p.providers.flatMap((v) => v.models)))];
-    const servers = [...new Set(opts.checkPods.flatMap((p) => p.mcp.map((m) => m.server)))].sort();
-    activity(
-      io,
-      "warning: provider: preflight skipped (--skip-provider-preflight) — " +
-        (models.length ? `these models were not checked: ${models.join(", ")}` : "no model was checked") +
-        (servers.length ? `; these MCP servers' tool lists were not checked: ${servers.join(", ")}` : ""),
-    );
-    return;
-  }
-  if (!opts.checkPods.length) return;
-  if (opts.bundles === undefined)
-    throw new Error("the provider preflight has no trust files of the Instance's CA — a jr2 defect");
-  const bundles = opts.bundles;
-  const run = randomBytes(4).toString("hex");
-  const custodians = liveKube(io, kube);
-  const faults: string[] = [];
-  /** An MCP result already said: two check pods can list one server, and say it once. */
-  const saidMcp = new Set<string>();
-  for (const [n, checkPod] of opts.checkPods.entries()) {
-    const object = `${PROVIDER_PREFLIGHT}-${run}-${n}`;
-    const models = checkPod.providers.flatMap((p) => p.models);
-    const servers = checkPod.mcp.map((m) => m.server);
-    /** The models whose result is already said, while the pod ran, and what it was: a final log
-     * read that comes back empty must not turn a result already said into "not checked". */
-    const said = new Set<string>();
-    const live = new Map<string, CheckVerdict>();
-    let lastLive = "";
-    for (const p of checkPod.providers) {
-      // No held key is not no credential: a credential that pi reads from `harness.env` (an AWS
-      // role for Bedrock, say) reaches the check as it reaches a Turn.
-      const why = p.custom
-        ? "harness.provider has no apiKey"
-        : `no Harness pod there holds a key of "${p.id}"; a credential in harness.env still reaches it`;
-      const holds = p.keys.length
-        ? `through the Custodian, which holds ${p.keys.join(", ")} for ${p.hosts.join(", ")}`
-        : `with no held key (${why}), through the Custodian, as a Turn calls it`;
-      activity(io, `provider: checking ${p.models.join(", ")} on ${checkPod.where}, ${holds}`);
-    }
-    for (const m of checkPod.mcp) {
-      const holds = m.secret
-        ? `through the Custodian, which holds ${m.secret}, with its Stand-in`
-        : "with no credential, through the Custodian";
-      activity(io, `mcp: listing the tools of "${m.server}" at ${m.url} on ${checkPod.where}, ${holds}`);
-    }
-    activity(
-      io,
-      `provider: the check pod has up to ${CHECK_START_SECONDS / 60} min to start, then up to ` +
-        (models.length
-          ? `${CHECK_MODEL_SECONDS / 60} min for ${models.length === 1 ? "its model" : `each of its ${models.length} models`}`
-          : "") +
-        (models.length && servers.length ? " and " : "") +
-        (servers.length
-          ? `${CHECK_MCP_SECONDS / 60} min for ${servers.length === 1 ? "its MCP server" : `each of its ${servers.length} MCP servers`}`
-          : ""),
-    );
-    const runSeconds =
-      CHECK_MODEL_SECONDS * models.length + CHECK_MCP_SECONDS * servers.length + CHECK_RUN_MARGIN_SECONDS;
-    // Built before the apply: a fault in jr2 here is jr2's, never the cluster's refusal.
-    // Slot 1's objects (ADR-0084): its rules, with the copy of the literal values of the keys it
-    // holds, a control token the Orchestrator never signed (the check reads no Menu) and secret
-    // Stand-ins minted for this pod alone (ADR-0019, ADR-0076); its trust files; its Stand-ins.
-    const fence = podFenceObjects({
-      namespace,
-      pod: object,
-      slot: CHECK_POD_SLOT,
-      manifest: checkPod.manifest,
-      heldPod: object,
-      values: opts.values,
-      controlToken: randomBytes(24).toString("hex"),
-      placement: object,
-      leaves: opts.leaves,
-      trust: { ...bundles, ...(opts.caBundle !== undefined ? { ca: opts.caBundle } : {}) },
-      ranges: opts.ranges,
-      signingKey: opts.signingKey,
-      labels: {
-        [LABEL_INSTANCE]: opts.name,
-        "app.kubernetes.io/managed-by": "jr2",
-        [LABEL_PROVIDER_PREFLIGHT]: run,
-      },
-    });
-    const manifest = checkPodObjects({
-      name: opts.name,
-      namespace,
-      object,
-      run,
-      harnessImage: opts.harnessImage,
-      held: checkPod.manifest,
-      ranges: opts.ranges,
-      harnessEnvData: opts.harnessEnvData,
-      models,
-      servers,
-      ...(opts.mcp ? { mcp: opts.mcp } : {}),
-      ...(checkPod.placement ? { placement: checkPod.placement } : {}),
-      priorityClassName: opts.priorityClassName,
-      ...(opts.harness ? { harness: opts.harness } : {}),
-      caBundle: opts.caBundle !== undefined,
-      deadlineSeconds: CHECK_START_SECONDS + runSeconds + 60,
-    });
-    let end: PodEnd | undefined;
-    let refused: string | undefined;
-    try {
-      // Server-side: the trust files carry every root, past client-side apply's annotation. The
-      // slot's rules first, and live on each Custodian pod, before the pod that they are for.
-      await applyFirstContact(kube, {
-        manifest: JSON.stringify({
-          apiVersion: "v1",
-          kind: "List",
-          items: [fence.slotSecret, fence.trust, fence.standIns],
-        }),
-        serverSide: true,
-        warn: (line) => activity(io, line),
-        ...ctx,
-      });
-    } catch (err) {
-      refused = `the cluster refused the check pod's objects: ${errText(err)}`;
-    }
-    if (refused === undefined) {
-      try {
-        await makeSlotLive(custodians, {
-          namespace,
-          slot: CHECK_POD_SLOT,
-          dialToken: custodianDialToken(opts.signingKey),
-          ...ctx,
-        });
-      } catch (err) {
-        refused = `the check pod's rules are not live: ${errText(err)}`;
-      }
-    }
-    try {
-      if (refused === undefined) {
-        await applyFirstContact(kube, { manifest, serverSide: true, warn: (line) => activity(io, line), ...ctx });
-      }
-    } catch (err) {
-      // A quota, a Pod Security level or a webhook that refuses the pod: this check pod's fault alone.
-      refused = `the cluster refused the check pod's objects: ${errText(err)}`;
-    }
-    try {
-      if (refused === undefined) {
-        end = await kube.awaitPodEnd({
-          namespace,
-          name: object,
-          container: CHECK_CONTAINER,
-          startSeconds: CHECK_START_SECONDS,
-          runSeconds,
-          onPending: (line) => activity(io, `provider: the check pod is not running yet — ${line}`),
-          // Each model's result as it arrives: a check of several slow models is not silence.
-          onLog: (log: string) => {
-            lastLive = log;
-            for (const [model, verdict] of checkVerdicts(log)) {
-              live.set(model, verdict);
-              if (said.has(model) || verdict.kind === "fault") continue;
-              said.add(model);
-              sayVerdict(io, model, verdict);
-            }
-          },
-          ...ctx,
-        });
-      }
-    } finally {
-      await removeCheckPod(io, kube, object, namespace, ctx);
-    }
-    // Then the slot: its Secret holds the copy of the literal values (ADR-0019). The Custodian drops
-    // the slot's rules when it next reads the slots.
-    try {
-      await kube.deleteObject({ kind: "secret", name: custodianSlotSecret(CHECK_POD_SLOT), namespace, ...ctx });
-    } catch (err) {
-      activity(
-        io,
-        `warning: provider: the check pod's slot Secret was not deleted (${errText(err)}) — the next \`jr2 up\` removes it`,
-      );
-    }
-    // The last log read while the pod ran stands in for an empty final read.
-    const output = end?.output || lastLive;
-    const verdicts = checkVerdicts(output);
-    const started = checkStarts(output);
-    for (const p of checkPod.providers) {
-      for (const model of p.models) {
-        const verdict = verdicts.get(model) ?? live.get(model);
-        if (verdict && verdict.kind !== "fault") {
-          if (!said.has(model)) sayVerdict(io, model, verdict);
-          continue;
-        }
-        const pod = () => podFault(end!, checkPod, opts);
-        const why =
-          verdict?.reason ??
-          refused ??
-          (started.has(model)
-            ? `the check pod stopped while it checked this model: ${pod()}`
-            : `not checked: the check pod stopped before it reached this model: ${pod()}`);
-        faults.push(providerFault(p, model, checkPod.where, why, true));
-      }
-    }
-    const listings = mcpCheckVerdicts(output);
-    const startedMcp = mcpCheckStarts(output);
-    for (const m of checkPod.mcp) {
-      const verdict = listings.get(m.server);
-      const lines = verdict
-        ? mcpVerdictLines(m, verdict, opts.mcpUses, checkPod.where)
-        : {
-            faults: [
-              `mcp: "${m.server}" at ${m.url} was not checked on ${checkPod.where}: ` +
-                (refused ??
-                  (startedMcp.has(m.server)
-                    ? `the check pod stopped while it listed this server: ${podFault(end!, checkPod, opts)}`
-                    : `the check pod stopped before it reached this server: ${podFault(end!, checkPod, opts)}`)),
-            ],
-            said: [],
-          };
-      for (const line of lines.said) {
-        if (saidMcp.has(line)) continue;
-        saidMcp.add(line);
-        activity(io, line);
-      }
-      for (const fault of lines.faults) if (!faults.includes(fault)) faults.push(fault);
-    }
-  }
-  if (faults.length) throw new Error(faults.join("\n"));
-}
 
 /** One Agent's use of one remote MCP server, as the walk read it: the allowlist, or `"*"`. */
 export type McpUse = { workflow: string; slot: string; server: string; tools: readonly string[] | "*" };
@@ -3776,108 +3219,9 @@ export function mcpVerdictLines(
   };
 }
 
-/** How long the first apply in a new namespace waits for its `default` ServiceAccount: the
- * controller makes it a moment after the namespace, and until then a pod is refused. */
-const FIRST_CONTACT_TRIES = 10;
-const FIRST_CONTACT_PAUSE_MS = 1000;
-
-/** `kube.apply`, tried again while the namespace has no `default` ServiceAccount yet. Any other
- * refusal is the answer. */
-async function applyFirstContact(kube: KubeAdmin, opts: Parameters<KubeAdmin["apply"]>[0]): Promise<void> {
-  for (let n = 1; ; n++) {
-    try {
-      return await kube.apply(opts);
-    } catch (err) {
-      if (n >= FIRST_CONTACT_TRIES || !/serviceaccount "default" not found/i.test(errText(err))) throw err;
-      await sleepMs(FIRST_CONTACT_PAUSE_MS);
-    }
-  }
-}
-
-/** The Custodian pods as `makeSlotLive` reaches them: the converge's API reads, a port-forward to one
- * pod (`io.kube`), and `io.fetch` over it. */
-function liveKube(io: Io, kube: KubeAdmin): LiveKube {
-  const port = io.kube ?? kubectlKube;
-  return {
-    listJson: (o) => kube.listJson(o),
-    portForward: (o) => port.portForward(o),
-    fetch: (url, init) => (io.fetch ?? globalThis.fetch)(url, init),
-  };
-}
-
 /** How long after it ended an earlier run's check pod is left alone: that run may still be reading
  * its log. Exported for its test. */
 export const CHECK_ENDED_MARGIN_SECONDS = 600;
-
-/**
- * The leftovers of earlier runs of THIS Instance (`preflightProviders`), by label: a check pod
- * past its `activeDeadlineSeconds` and `CHECK_ENDED_MARGIN_SECONDS`, in any phase; a check pod that
- * ended more than `CHECK_ENDED_MARGIN_SECONDS` ago; each with its objects; and each object whose
- * pod is gone and that is older than any check pod lives. A live pod, a pod that ended a short time
- * ago and another Instance's objects stay. Every failure here is a warning.
- */
-async function removeCheckLeftovers(
-  io: Io,
-  kube: KubeAdmin,
-  name: string,
-  namespace: string,
-  ctx: { context?: string },
-) {
-  const selector = `${LABEL_PROVIDER_PREFLIGHT},${LABEL_INSTANCE}=${name}`;
-  const since = (at: string | undefined) => (Date.now() - Date.parse(at ?? "")) / 1000;
-  try {
-    type CheckObject = KubeObject & {
-      metadata: { creationTimestamp?: string };
-      spec?: { activeDeadlineSeconds?: number };
-      status?: {
-        phase?: string;
-        containerStatuses?: Array<{ name?: string; state?: { terminated?: { finishedAt?: string } } }>;
-      };
-    };
-    const pods = await kube.listJson<CheckObject>({ kind: "pod", selector, namespace, ...ctx });
-    const named = new Set(pods.map((p) => p.metadata.name));
-    for (const p of pods) {
-      // Past its deadline and the margin, in any phase: a pod no node took has no start time, so
-      // the kubelet never applies `activeDeadlineSeconds` to it, and its Secret holds a key.
-      const deadline = (p.spec?.activeDeadlineSeconds ?? 0) + CHECK_ENDED_MARGIN_SECONDS;
-      if (since(p.metadata.creationTimestamp) > deadline) {
-        await removeCheckPod(io, kube, p.metadata.name, namespace, ctx);
-        continue;
-      }
-      if (!["Succeeded", "Failed"].includes(p.status?.phase ?? "")) continue;
-      // The check container, or `probe` in a pod that an older `jr2 up` made: the label finds both.
-      const finished = p.status?.containerStatuses?.find((c) => c.name === CHECK_CONTAINER || c.name === "probe")?.state
-        ?.terminated?.finishedAt;
-      if (!(since(finished ?? p.metadata.creationTimestamp) > CHECK_ENDED_MARGIN_SECONDS)) continue;
-      await removeCheckPod(io, kube, p.metadata.name, namespace, ctx);
-    }
-    for (const kind of ["configmap", "secret", "networkpolicy"]) {
-      for (const o of await kube.listJson<CheckObject>({ kind, selector, namespace, ...ctx })) {
-        const owner = o.metadata.name.replace(/-(ca|tls|env|trust|standins)$/, "");
-        if (named.has(owner) || !(since(o.metadata.creationTimestamp) > CHECK_LEFTOVER_SECONDS)) continue;
-        await kube.deleteObject({ kind, name: o.metadata.name, namespace, wait: false, ...ctx });
-      }
-    }
-  } catch (err) {
-    activity(io, `warning: provider: the leftovers of an earlier preflight were not removed (${errText(err)})`);
-  }
-}
-
-/** One check pod's objects, deleted; a failure is a warning, so it hides no check's answer. */
-async function removeCheckPod(io: Io, kube: KubeAdmin, object: string, namespace: string, ctx: { context?: string }) {
-  for (const { kind, name } of checkPodObjectNames(object)) {
-    try {
-      await kube.deleteObject({ kind, name, namespace, wait: false, ...ctx });
-    } catch (err) {
-      activity(
-        io,
-        `warning: provider: ${kind} ${name} was not deleted (${errText(err)}) — the next \`jr2 up\` removes it`,
-      );
-    }
-  }
-}
-
-const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** A fault in which the provider refused the key or its rights: a 401 or a 403, in the words the
  * apis use. The provider answered, so the key is the likely cause, and the egress is not. */
@@ -3887,19 +3231,6 @@ export function refusedKey(fault: string): boolean {
 
 /** One model's result line (`preflight-line.ts` in `@jr2/harness`). */
 type CheckVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
-
-/** One model's result that does not fail the converge, said as it comes. */
-function sayVerdict(
-  io: Io,
-  model: string,
-  verdict: { kind: "ok" } | { kind: "busy" | "warn" | "fault"; reason: string },
-) {
-  if (verdict.kind === "ok") activity(io, `provider: ${model} reachable, and it completed a tool call`);
-  else if (verdict.kind === "busy") {
-    activity(io, `warning: provider: ${model} answered with the key, but is busy — ${verdict.reason} (ADR-0064)`);
-  } else if (verdict.kind === "warn")
-    activity(io, `warning: provider: ${model} answered with the key — ${verdict.reason}`);
-}
 
 /** The models whose check began (`start` lines, `preflight-line.ts`): a model with a start and no
  * verdict was on when the pod stopped; a model with neither was never reached. */
@@ -3970,66 +3301,6 @@ export function podFault(end: PodEnd, checkPod: Pick<CheckPod, "where">, images:
   }
   const tail = end.output.trim().split("\n").filter(Boolean).slice(-5).join("; ");
   return `the check pod ended ${end.phase} before it checked this one${said} — it said: ${tail}`;
-}
-
-/** One model's preflight failure: the model, the host, and the likely causes. */
-function providerFault(p: CheckedProvider, model: string, where: string, fault: string, custodian: boolean): string {
-  const hosts = p.hosts.join(", ") || `the host of "${p.id}"`;
-  // A model that loads on first use (Ollama, a large vLLM model) can take longer than the bound.
-  // Only where jr2 cannot know the endpoint: the custom provider, or a gateway.
-  const slow =
-    (p.custom || p.gateway) && /no answer in \d+ s|no verdict in \d+ s|time ran out/.test(fault)
-      ? "  - a model that loads on first use can take longer than the check waits: run `jr2 up` again once it has loaded\n"
-      : "";
-  // The Custodian's 502 names a failed TLS handshake (ADR-0059): then the TLS of the host is the
-  // likely cause, and comes first.
-  const tls = tlsCauses(fault);
-  if (p.custom) {
-    // The custom provider's own causes (ADR-0018): an endpoint jr2 knows nothing about but its url.
-    return (
-      `provider preflight failed for model "${model}" against ${hosts} (from a pod on ${where}, as a Turn calls it): ` +
-      `${fault}\n` +
-      slow +
-      tls +
-      // A refused key: the endpoint answered, so the key comes first and the reach is not it.
-      (refusedKey(fault)
-        ? (p.keys.length
-            ? `  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.apiKey)\n`
-            : "  - the endpoint wants a key: set harness.provider.apiKey\n") +
-          "  - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)"
-        : "  - localhost never works from a pod; use a LAN address\n" +
-          "  - the model id must be exactly what the endpoint serves (vLLM: GET /v1/models)\n" +
-          "  - vLLM needs --enable-auto-tool-choice and a matching --tool-call-parser\n" +
-          '  - stop reason "length" means the model ran out of tokens before the call (a thinking model reasons first)' +
-          (p.keys.length ? `\n  - the held secret ${p.keys.join(" or ")} may be wrong (harness.provider.apiKey)` : ""))
-    );
-  }
-  const key = p.keys.length
-    ? `  - the held secret ${p.keys.join(" or ")} may be empty, wrong, or without access to this model (\`secrets\` in jr2.config.ts)\n`
-    : `  - no Harness pod on ${where} holds a key of "${p.id}": add its key to \`secrets\`` +
-      (Object.keys(MODEL_KEYS).some((n) => MODEL_KEYS[n]!.providers.includes(p.id))
-        ? ` (${Object.keys(MODEL_KEYS)
-            .filter((n) => MODEL_KEYS[n]!.providers.includes(p.id))
-            .join(" or ")}), or set in harness.env the credential that pi reads for it\n`
-        : `, or set in harness.env the credential that pi reads for it; jr2 knows no key name of "${p.id}" ` +
-          "(when pi does not know the id either, the line above says that it resolves to nothing)\n");
-  // The likely cause first: a provider that refused the key answered, so the egress is not it.
-  const egress = `  - the pods may have no egress to ${hosts} (a NetworkPolicy, a firewall, no route out of the cluster)\n`;
-  const causes = refusedKey(fault) ? key : egress + key;
-  return (
-    `provider preflight failed for model "${model}" toward ${hosts} (from a pod on ${where}, ` +
-    `${custodian ? "through a Custodian" : "direct"}, ` +
-    `as a Turn calls it): ${fault}\n` +
-    slow +
-    tls +
-    causes +
-    (p.gateway
-      ? `  - harness.catalog.${p.id}.baseUrl (${p.gateway}) may not answer, or may not serve "${model.slice(p.id.length + 1)}" ` +
-        "(a LiteLLM model_name alias)\n"
-      : "") +
-    // The certificate's cause, first, already names harness.caBundle.
-    (tls === CERTIFICATE_CAUSE ? "" : "  - a private CA on that path must be in harness.caBundle\n")
-  ).replace(/\n$/, "");
 }
 
 /** The cause of a certificate that the Custodian does not trust (ADR-0059). */

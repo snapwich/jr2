@@ -50,6 +50,7 @@ function mkKube(listing: Listing): KubeAdmin & { queries: string[] } {
     waitRollout: async () => assert.fail("the sweep waits for nothing"),
     logs: async () => assert.fail("the sweep reads no logs") as never,
     awaitPodEnd: async () => assert.fail("the sweep runs no check pod") as never,
+    execIn: async () => assert.fail("the sweep runs no exec") as never,
     serverVersion: async () => assert.fail("the sweep reads no version") as never,
     dryRunCreate: async () => assert.fail("the sweep dry-runs nothing") as never,
     dryRunPatchStatus: async () => assert.fail("the sweep dry-runs no status write") as never,
@@ -141,6 +142,7 @@ test("the keep set is the union of the three roots, across every instance on the
   assert.deepEqual(kube.queries, [
     "namespace -l jr2.dev/instance",
     "configmap -A",
+    "configmap -l jr2.dev/converged -A",
     "sandboxes.agents.x-k8s.io -A",
     "pod -A",
   ]);
