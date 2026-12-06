@@ -149,8 +149,8 @@ jobs:
 
       # The runner is cold and the tier is parallel: four workers' first converges built every image
       # four times over and all four timed out (v0.1.1's run). One scenario first, serially, spends
-      # each build once; the recipe says why. Each shard is a cold runner, so each warms. The warm
-      # scenario has a Sandbox, so its converge also installs Kata on the node (ADR-0085).
+      # each build once; the recipe says why. Each shard is a cold runner, so each warms. Kata is on
+      # the node already: `just e2e-kind-up` above ran `jr2 cluster init` (ADR-0085).
       - name: Warm the Kit images
         run: just e2e-kind-warm
 

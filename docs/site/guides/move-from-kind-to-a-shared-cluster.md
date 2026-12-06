@@ -34,19 +34,17 @@ below explains one field. Set only the fields that your cluster needs.
 - A container runtime that mounts image volumes, such as containerd 2.1 or later, or CRI-O 1.31 or later. `jr2 up` does
   not check the runtime. With an older runtime, the first Sandbox fails, and its pod events give the cause.
 - KVM on the nodes, so that each Sandbox runs on a kernel of its own: metal nodes, or nodes with nested virtualization.
-  `jr2 up` installs Kata on each [Sandbox node](../reference/glossary.md#sandbox-node) that has KVM, after it asks. See
-  [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes). With no KVM on any Sandbox node, each Sandbox shares the
-  kernel of its node, and `jr2 up` prints a warning at each converge.
-- Landlock ABI 3 or later in the kernel that runs the code of each Sandbox. When the Sandbox runs on a kernel of its
-  own, the kernel of its VM has it. At each converge, `jr2 up` runs a short pod on jr2's RuntimeClass on each Sandbox
-  node, and reads the kernel of the VM. It refuses a node where that kernel has no Landlock, or only ABI 1 or 2. Else
-  the kernel of each Sandbox node needs it: Linux 6.2 or later, with `landlock` in its list of security modules. A
-  distribution kernel can have it at an older version: the check, not the version, decides. The
-  [Harness](../reference/glossary.md#harness) confines each program of an [Agent](../reference/glossary.md#agent) with
-  it. Then the Repo cache agent on each Sandbox node checks it, and `jr2 up` refuses to converge while a Sandbox node
-  has no Landlock. It names each such node. To keep a node out, use `sandbox.nodeSelector` or a taint (see
-  [Choose the Sandbox nodes](#choose-the-sandbox-nodes)). A node that joins later and has no Landlock gets no working
-  Sandbox: its Harness does not start.
+  [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on each node that has KVM, after it asks;
+  `jr2 up` installs no Kata. See [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes). With no KVM on any Sandbox
+  node, each Sandbox shares the kernel of its node, and `jr2 up` prints a warning at each converge.
+- Landlock ABI 3 or later in the kernel that runs the code of each Sandbox, when the Sandbox shares the kernel of its
+  node. When the Sandbox runs on a kernel of its own, jr2 checks no Landlock in the kernel of its VM. Else the kernel of
+  each Sandbox node needs it: Linux 6.2 or later, with `landlock` in its list of security modules. A distribution kernel
+  can have it at an older version: the check, not the version, decides. The [Harness](../reference/glossary.md#harness)
+  confines each program of an [Agent](../reference/glossary.md#agent) with it. Then the Repo cache agent on each Sandbox
+  node checks it, and `jr2 up` refuses to converge while a Sandbox node has no Landlock. It names each such node. To
+  keep a node out, use `sandbox.nodeSelector` or a taint (see [Choose the Sandbox nodes](#choose-the-sandbox-nodes)). A
+  node that joins later and has no Landlock gets no working Sandbox: its Harness does not start.
 - The three prerequisites of the [Fence](../reference/glossary.md#fence): two admission policies of jr2, Multus, and the
   DaemonSet of jr2 that loads a rule table into each node and puts the CNI plugins `bridge`, `static` and `tuning`
   there. `jr2 up` installs each one that the cluster lacks, after it asks. See
@@ -233,28 +231,31 @@ A Multus can run plugins from a folder other than `/opt/cni/bin` (its `binDir`).
 
 ### Kata on the Sandbox nodes
 
-A Sandbox runs on a kernel of its own in a Kata Containers VM. When a Machine of the Instance has a Sandbox and a
-Sandbox node has KVM but no Kata with jr2's handler, `jr2 up` installs Kata 4.3.1 on each such node, with kubectl, from
-the kata-deploy manifest that the CLI ships. It runs one Job on each such node, once. Before it installs, it lists each
-part: in the namespace `kube-system`, the dispatcher Job with its objects and the node Jobs; `/opt/kata`, a line and a
-drop-in in the configuration of containerd, files in `/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net`
-and `vhost_vsock` that the install loads, empty folders `/etc/crio` and `/run/lock` on a node that has none, the empty
-file `/run/lock/kata-deploy.lock`, the labels and the annotation `kata-deploy-job-dispatcher/finished-at` that
-kata-deploy puts on the node, jr2's RuntimeClass `kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the
-namespace `default`. The install restarts containerd on each such node. Kata's runtime makes the folders `/run/kata` and
-`/run/kata-containers` at the first pod on `kata-jr2`. In `/run/kata-containers/shared/direct-volumes` it writes one
-folder of about 4 KiB for each block-plain emptyDir of each pod on `kata-jr2`: two to five for each Sandbox, and one for
-the trial pod of each `jr2 up`. It does not remove them when the pod ends, so they stay until the node restarts. A later
-`jr2 up` that finds Kata asks nothing.
+A Sandbox runs on a kernel of its own in a Kata Containers VM. `jr2 up` installs no Kata and changes no node for Kata.
+Run [`jr2 cluster init`](../reference/cli.md#cluster-init) one time against the cluster: it reads no Instance, and its
+nodes are each node that is not cordoned, with or without a taint. When a node has KVM but no Kata with jr2's handler,
+it installs Kata 4.3.1 on each such node, with kubectl, from the kata-deploy manifest that the CLI ships. It runs one
+Job on each such node, once. Before it installs, it lists each part: in the namespace `kube-system`, the dispatcher Job
+with its objects and the node Jobs; `/opt/kata`, a line and a drop-in in the configuration of containerd, files in
+`/etc/modules-load.d` and the kernel modules `vhost`, `vhost_net` and `vhost_vsock` that the install loads, empty
+folders `/etc/crio` and `/run/lock` on a node that has none, the empty file `/run/lock/kata-deploy.lock`, the labels and
+the annotation `kata-deploy-job-dispatcher/finished-at` that kata-deploy puts on the node, jr2's RuntimeClass
+`kata-jr2`, the cluster RBAC, and a Role and a RoleBinding in the namespace `default`. The install restarts containerd
+on each such node. Kata's runtime makes the folders `/run/kata` and `/run/kata-containers` at the first pod on
+`kata-jr2`. In `/run/kata-containers/shared/direct-volumes` it writes one folder of about 4 KiB for each block-plain
+emptyDir of each pod on `kata-jr2`: two to five for each Sandbox, and one for the trial pod of each `jr2 up` and
+`jr2 cluster init`. It does not remove them when the pod ends, so they stay until the node restarts. A later
+`jr2 cluster init` that finds Kata asks nothing, and says so in one line.
 
-The question comes before `jr2 up` reads the nodes, so it lists the install for each Sandbox node that has no Kata.
-After the question, a short pod in `jr2-system` reads each Sandbox node: whether `/dev/kvm` is the KVM device, the size
-of `/dev/shm`, and the vsock listeners on the network of the node. The pod has no privilege. It is on the network of the
+The question comes before `jr2 cluster init` reads the nodes, so it lists the install for each node that has no Kata.
+After the question, a short pod in `jr2-system` reads each node: whether `/dev/kvm` is the KVM device, the size of
+`/dev/shm`, and the vsock listeners on the network of the node. The pod has no privilege. It is on the network of the
 node and reads the `/dev` of the node, read-only, and it stops after the read. On a node whose kernel has vsock, the
 read of the vsock listeners makes the kernel load the module `vsock_diag`, as `ss -A vsock` does. The module stays
 loaded until the node restarts. The question names it. A Pod Security level or a policy that refuses such a pod in
-`jr2-system` stops the converge. `jr2 up` installs Kata only on the nodes that have KVM. It records each node with no
-KVM in the ConfigMap `jr2-system/jr2-kata-nodes`, so that a later `jr2 up` does not ask again for that node.
+`jr2-system` stops the command. `jr2 cluster init` installs Kata only on the nodes that have KVM. It records each node
+with no KVM in the ConfigMap `jr2-system/jr2-kata-nodes`, so that a later read does not ask again for that node.
+`jr2 up` reads each Sandbox node in the same way at each converge, and installs nothing.
 
 For each Instance, `jr2 up` also lists one privileged part, also when no node has KVM: an init container of the
 DaemonSet of the Repo cache. On each Sandbox node, it makes a read-only bind mount of the cache folder of the Instance,
@@ -262,13 +263,15 @@ and then it stops. The mount stays until you remove the Instance.
 
 The Sandboxes then run only on the Sandbox nodes that have Kata, and so do the Instance Harness, the pod that checks the
 models and the Custodian, because they are behind the Fence, and the check of the Fence runs on Kata. `jr2 up` names
-each node that it leaves out, and why. A node that joins later has no Kata until the next `jr2 up`, and no Sandbox runs
-there until then. A new run of the provisioning of a node can write the configuration of containerd again, and remove
-the line of kata-deploy. The node keeps the label of Kata. Then a Sandbox on that node fails until the next `jr2 up`.
-When the status of the node lists the runtime handlers of containerd and not `kata-jr2`, the next `jr2 up` asks, and
-installs Kata on that node again. When containerd lists no runtime handlers in the status of the node, `jr2 up` refuses
-the node. Then remove the label `katacontainers.io/kata-runtime` from the node
-(`kubectl label node <node> katacontainers.io/kata-runtime-`), and the next `jr2 up` asks to install Kata there again.
+each node that it leaves out, and why. A node that has KVM and no Kata is left out, and its line names
+`jr2 cluster init`. A node that joins later has no Kata until the next `jr2 cluster init`, and no Sandbox runs there
+until then. A new run of the provisioning of a node can write the configuration of containerd again, and remove the line
+of kata-deploy. The node keeps the label of Kata. Then a Sandbox on that node fails until the next `jr2 cluster init`.
+When the status of the node lists the runtime handlers of containerd and not `kata-jr2`, `jr2 up` leaves the node out,
+and the next `jr2 cluster init` asks, and installs Kata on that node again. When containerd lists no runtime handlers in
+the status of the node, `jr2 up` refuses the node. Then remove the label `katacontainers.io/kata-runtime` from the node
+(`kubectl label node <node> katacontainers.io/kata-runtime-`), and the next `jr2 cluster init` asks to install Kata
+there again.
 
 `jr2 up` refuses to converge in these cases, and names the node, the cause and the fix:
 
@@ -298,14 +301,14 @@ reach.
 The VM of each Sandbox costs memory and cpu on its node, on top of its Size. The RuntimeClass states this cost as its
 overhead, so the scheduler and a quota count it.
 
-`jr2 down --all` removes the Kata that jr2 installed, with its RuntimeClass and its node labels, and restarts containerd
-on each such node once more. The cleanup of kata-deploy 4.3.1 leaves an empty line `imports = []` in the configuration
-of containerd, the empty folders `/opt/kata`, `/etc/crio` and `/run/lock`, the empty file `/run/lock/kata-deploy.lock`,
-and the modules `vhost`, `vhost_net` and `vhost_vsock`, which stay loaded until the node restarts. The empty folder
-`/run/kata` that Kata's runtime made also stays, and so do the folders that it wrote in
-`/run/kata-containers/shared/direct-volumes`, until the node restarts. The module `vsock_diag`, which the read of the
-node loads, also stays loaded until the node restarts. When the cleanup does not pass, the RuntimeClass and the other
-objects of the install stay, and a later `jr2 down --all` runs the cleanup again.
+`jr2 down --all` removes no Kata. `jr2 cluster remove` removes the Kata that jr2 installed, with its RuntimeClass and
+its node labels, after it asks, and restarts containerd on each such node once more. The cleanup of kata-deploy 4.3.1
+leaves an empty line `imports = []` in the configuration of containerd, the empty folders `/opt/kata`, `/etc/crio` and
+`/run/lock`, the empty file `/run/lock/kata-deploy.lock`, and the modules `vhost`, `vhost_net` and `vhost_vsock`, which
+stay loaded until the node restarts. The empty folder `/run/kata` that Kata's runtime made also stays, and so do the
+folders that it wrote in `/run/kata-containers/shared/direct-volumes`, until the node restarts. The module `vsock_diag`,
+which the read of the node loads, also stays loaded until the node restarts. When the cleanup does not pass, the
+RuntimeClass and the other objects of the install stay, and a later `jr2 cluster remove` runs the cleanup again.
 
 ### agent-sandbox
 
@@ -401,8 +404,8 @@ credentials on the nodes or with anonymous pulls.
 
 The [Kit images](../reference/glossary.md#kit-image) do not go to `registry`. The image of the Orchestrator is one of
 them. The nodes pull them from `ghcr.io/snapwich`, the Envoy image of the Custodian from `docker.io`, and the controller
-of agent-sandbox from `registry.k8s.io`. When `jr2 up` installs Kata, the nodes also pull the images of kata-deploy from
-`ghcr.io/kata-containers` and `quay.io`. When the nodes cannot reach those registries, see
+of agent-sandbox from `registry.k8s.io`. When `jr2 cluster init` installs Kata, the nodes also pull the images of
+kata-deploy from `ghcr.io/kata-containers` and `quay.io`. When the nodes cannot reach those registries, see
 [Mirror the Kit images](mirror-the-kit-images.md).
 
 `jr2 up` also checks each model that an Agent names, from a pod in the cluster. That pod uses the Harness Kit image, so

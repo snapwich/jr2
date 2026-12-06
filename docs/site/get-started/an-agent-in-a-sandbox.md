@@ -158,14 +158,14 @@ converged — `jr2 run <workflow>` when ready
 [Sandbox Image](../reference/glossary.md#sandbox-image) from `images/default/Dockerfile`, and loads it into the kind
 cluster. If you did not bind an Open part, `jr2 up` stops and prints the `customize()` line that binds it.
 
-This `jr2 up` also installs Kata Containers on the kind node when the node has KVM, so that each Sandbox runs on a
-kernel of its own. It adds a privileged init container to the Repo cache, which makes a read-only view of the cache on
-the node for the Sandboxes. It also installs agent-sandbox, the controller that makes the pod of each Sandbox, and two
-admission policies of jr2 beside it: one refuses a second pod for a Sandbox, and one limits what the Repo cache can
-change on a pod. It lists each part that it installs in this order, and asks you first. Type `y` to install. The install
-of Kata restarts the container runtime of the node once. Each `jr2 up` prints the
+This `jr2 up` installs no Kata Containers: `jr2 cluster init` installed them on the kind node in [Install](install.md),
+when the node has KVM, so that each Sandbox runs on a kernel of its own. This `jr2 up` adds a privileged init container
+to the Repo cache, which makes a read-only view of the cache on the node for the Sandboxes. It also installs
+agent-sandbox, the controller that makes the pod of each Sandbox, and two admission policies of jr2 beside it: one
+refuses a second pod for a Sandbox, and one limits what the Repo cache can change on a pod. It lists each part that it
+installs in this order, and asks you first. Type `y` to install. Each `jr2 up` prints the
 [Isolation case](../reference/glossary.md#isolation-case) of the Instance. When the node has no KVM, each Sandbox uses
-the kernel of the node, and the line is a warning.
+the kernel of the node, and the line is a warning. When the node has KVM and no Kata, the line names `jr2 cluster init`.
 
 ## Start the run
 

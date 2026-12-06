@@ -1,61 +1,40 @@
 #!/bin/sh
-# The start of the container `dockerd` of a Sandbox with Docker access (ADR-0085). Its one argument
-# is the Docker access: `rootless` (the default) or `rootful`.
+# The start of the container `dockerd` of a Sandbox with Docker access (ADR-0085). It takes no
+# argument.
 #
-# It runs as root, privileged in the guest of the Sandbox's VM. The daemon listens on the pod's
-# loopback alone, `127.0.0.1:2375`, with no TLS. Docker's data is on `/var/lib/jr2-docker`, an
-# emptyDir of this container alone, which is a block device of the guest. A line says when the
-# daemon first answers, from the container's start.
+# It runs as root, privileged in the guest of the Sandbox's VM, and starts Docker's daemon as root
+# there. The daemon listens on Docker's own socket, /var/run/docker.sock, and on nothing else: no
+# TCP listener, so no DOCKER_HOST is needed and a tool finds the daemon where it looks for it. The
+# socket belongs to the pod's work group, the group of /work (the pod's fsGroup, ADR-0005), so each
+# program of the Agent can use it. Docker's data is on /var/lib/jr2-docker, an emptyDir of this
+# container alone, which is a block device of the guest: the kernel's overlay works there.
 #
-# Rootless: it makes the device `/dev/net/tun`, which the rootless network (slirp4netns) needs, and
-# adds the daemon's user: uid 2375, which no seat of jr2 uses, with the pod's work group (the group
-# of `/work`) as its primary group, so that a file that a container of the daemon writes on `/work`
-# is the work group's and the Harness can change it. Its subordinate range, 100000 to 165535, holds
-# the other uids of its containers. Each of these uids is the daemon's: no other container of the
-# pod may run as one, and jr2 refuses a pod where one does. The numbers are also in
-# `packages/orchestrator/src/docker.ts` (`DOCKERD_UID`, `DOCKERD_SUBUIDS`), and a unit test compares
-# them. Then it starts Docker's own rootless start script as that user, with its own process
-# namespace.
-#
-# Rootful: the daemon runs as root in the guest, with its data in `/var/lib/jr2-docker/root`.
-#
-# The line's timer below is a child of this script, so process 1 of the container must reap it when
-# it ends. In each path, process 1 of the container is one `docker-init` (tini), and only one:
-#
-# - Rootful: the image's `dockerd-entrypoint.sh` takes this script's place and execs `docker-init --
-#   dockerd` itself (through `dind`, which execs too). jr2 adds no `docker-init` there: a second one
-#   is not process 1, and it logs a warning that it cannot reap.
-# - Rootless: the image's start of the daemon execs `rootlesskit` in this script's place, and
-#   rootlesskit reaps no process that it did not start: the timer stayed as a zombie. So jr2 execs
-#   `docker-init -- su …`, and docker-init is process 1. Rootlesskit runs the daemon in a process
-#   namespace of its own (`--pidns`), where its own child is process 1 and reaps (`--reaper`, on with
-#   `--pidns`). The image's entry script puts the image's `docker-init` there too, which is not process
-#   1 in that namespace: with `TINI_SUBREAPER` it reaps what is below it and logs no warning that it
-#   cannot.
+# A line says when the daemon first answers, from the container's start: the time a Workspace waits
+# for Docker. Process 1 of the container is one `docker-init` (tini): the image's entry script execs
+# it (through `dind`), and it reaps the timer below.
 set -eu
 
-access=${1:-rootless}
-uid=2375
-subuid_first=100000
-subuid_count=65536
+socket=/var/run/docker.sock
 data=/var/lib/jr2-docker
 start=$(date +%s)
 log() { echo "jr2-dockerd: $*"; }
 
-case "$access" in
-rootless | rootful) ;;
-*)
-  log "the Docker access is rootless or rootful (got $access)"
+if [ "$#" -ne 0 ]; then
+  log "takes no argument (got $*)"
   exit 2
-  ;;
-esac
+fi
+if ! group=$(stat -c %g /work 2>/dev/null); then
+  log "/work is not mounted: the socket's group is the group of /work (ADR-0085)"
+  exit 2
+fi
 
-# Say when the daemon first answers: the time a Workspace waits for Docker.
+mkdir -p "$(dirname "$socket")" "$data"
+
 (
   i=0
   while [ "$i" -lt 1200 ]; do
-    if docker --host tcp://127.0.0.1:2375 version >/dev/null 2>&1; then
-      log "the daemon answers on 127.0.0.1:2375, $(($(date +%s) - start)) s after the start"
+    if /usr/local/bin/jr2-probe unix "$socket" /_ping >/dev/null 2>&1; then
+      log "the daemon answers on $socket, $(($(date +%s) - start)) s after the start"
       exit 0
     fi
     i=$((i + 1))
@@ -64,33 +43,5 @@ esac
   log "the daemon did not answer in 300 s"
 ) &
 
-if [ "$access" = rootful ]; then
-  log "start: rootful, as root, kernel $(uname -r)"
-  mkdir -p "$data/root"
-  exec dockerd-entrypoint.sh dockerd --host=tcp://127.0.0.1:2375 --tls=false --data-root="$data/root"
-fi
-
-group=$(stat -c %g /work)
-log "start: rootless, uid $uid, work group $group, kernel $(uname -r)"
-
-mkdir -p /dev/net
-[ -e /dev/net/tun ] || mknod /dev/net/tun c 10 200
-chmod 0666 /dev/net/tun
-
-# The daemon's user, once for the life of the container's file system. Its subordinate range maps
-# the uids of the daemon's containers but root, which is the daemon's own uid.
-if ! grep -q '^jr2d:' /etc/passwd; then
-  grep -q "^[^:]*:[^:]*:$group:" /etc/group || echo "jr2work:x:$group:" >>/etc/group
-  echo "jr2d:x:$uid:$group:jr2 Docker daemon:$data:/bin/sh" >>/etc/passwd
-  echo "jr2d:$subuid_first:$subuid_count" >>/etc/subuid
-  echo "jr2d:$subuid_first:$subuid_count" >>/etc/subgid
-fi
-
-mkdir -p "$data/.local/share/docker" "$data/.config/docker" "/run/user/$uid"
-chown "$uid:$group" "$data" "$data/.local" "$data/.local/share" "$data/.local/share/docker" "$data/.config" \
-  "$data/.config/docker"
-mountpoint -q "/run/user/$uid" || mount -t tmpfs -o "mode=0700,uid=$uid,gid=$group" tmpfs "/run/user/$uid"
-
-exec docker-init -- su jr2d -s /bin/sh -c "export HOME=$data XDG_RUNTIME_DIR=/run/user/$uid PATH=$PATH TINI_SUBREAPER=1 \
-DOCKERD_ROOTLESS_ROOTLESSKIT_FLAGS='--pidns -p 127.0.0.1:2375:2375/tcp'; \
-exec dockerd-entrypoint.sh dockerd --host=unix:///run/user/$uid/docker.sock --host=tcp://127.0.0.1:2375 --tls=false"
+log "start: as root, socket $socket of group $group, kernel $(uname -r)"
+exec dockerd-entrypoint.sh dockerd --host="unix://$socket" --group="$group" --data-root="$data"

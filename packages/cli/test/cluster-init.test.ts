@@ -1,0 +1,242 @@
+// `jr2 cluster init` (ADR-0085, ADR-0019): the plan for each case, against the facts of fake nodes, with no cluster.
+// The install itself, the node read and the trial pod are the steps of kata-install.ts, which kata-install.test.ts
+// covers with `install: true`.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  clusterInit,
+  clusterInitOutcome,
+  clusterInitPlan,
+  clusterNodes,
+  GVISOR_RUNTIME_CLASS,
+  type ClusterInitFacts,
+} from "../src/cluster-init.ts";
+import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
+import type { KubeAdmin } from "../src/kube.ts";
+import type { NodeObject } from "../src/nodes.ts";
+import { COMMANDS, commandNamed } from "../src/command-table.ts";
+
+const none: ClusterInitFacts["kata"] = {
+  owner: "none",
+  current: false,
+  kataNodes: [],
+  noHandler: [],
+  unread: [],
+  noKvm: [],
+  asks: false,
+};
+
+test("the VM case on a cluster with no Kata: it asks, with the list of each part, and names each node that it leaves out", () => {
+  const plan = clusterInitPlan({
+    kata: { ...none, unread: ["a", "b"], asks: true },
+    excluded: [{ name: "cp", reason: "tainted node-role.kubernetes.io/control-plane:NoSchedule" }],
+    gvisor: false,
+    install: ["kata: jr2 cluster init installs Kata Containers …", "  - in the namespace kube-system: …"],
+  });
+  assert.equal(plan.kind, "ask");
+  assert.deepEqual(plan.lines, [
+    "kata: jr2 cluster init installs Kata Containers …",
+    "  - in the namespace kube-system: …",
+    "  left out: cp (tainted node-role.kubernetes.io/control-plane:NoSchedule)",
+  ]);
+});
+
+test("a second run with nothing to change says so in one line and changes nothing", () => {
+  const plan = clusterInitPlan({
+    kata: { ...none, owner: "jr2", current: true, kataNodes: ["a"], noKvm: [{ node: "b", why: "no /dev/kvm" }] },
+    excluded: [],
+    gvisor: false,
+  });
+  assert.equal(plan.kind, "done");
+  assert.deepEqual(plan.lines, [
+    `cluster init: nothing to change — jr2's Kata is on a, with the RuntimeClass ${KATA_RUNTIME_CLASS}`,
+    "  left out: b (no /dev/kvm)",
+  ]);
+});
+
+test("a Kata of another owner with jr2's RuntimeClass is used as it is, and never changed", () => {
+  const plan = clusterInitPlan({ kata: { ...none, owner: "foreign", kataNodes: ["a"] }, excluded: [], gvisor: false });
+  assert.equal(plan.kind, "done");
+  assert.match(plan.lines[0]!, /a Kata Containers of another owner .* jr2 never changes it/);
+});
+
+test("no node with KVM is a refusal that names each node; jr2 installs no gVisor, and says only the case that jr2 up finds now", () => {
+  const facts = (gvisor: boolean): ClusterInitFacts => ({
+    kata: { ...none, noKvm: [{ node: "a", why: "the node has no /dev/kvm" }] },
+    excluded: [],
+    gvisor,
+  });
+  const plain = clusterInitPlan(facts(false));
+  assert.equal(plain.kind, "refuse");
+  assert.match(plain.lines[0]!, /^cluster init: no node has KVM/);
+  assert.equal(plain.lines[1], "  a: the node has no /dev/kvm");
+  assert.match(plain.lines.join("\n"), /jr2 installs no gVisor \(ADR-0010\)/);
+  assert.match(plain.lines.join("\n"), /the node's-kernel case/);
+  const gv = clusterInitPlan(facts(true));
+  assert.equal(gv.kind, "refuse");
+  // jr2 up finds no gVisor case yet (ADR-0085's trial of it is not built), so the line names none.
+  assert.match(
+    gv.lines.join("\n"),
+    new RegExp(
+      `serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}, and jr2 does not change it\\. jr2 up does not use it yet`,
+    ),
+  );
+  assert.match(gv.lines.join("\n"), /the node's-kernel case/);
+  assert.doesNotMatch(gv.lines.join("\n"), /finds the gVisor case/);
+  // The same refusal after the read, when the read found no KVM.
+  const after = clusterInitOutcome({ case: "node", nodes: [{ node: "a", why: "the node has no /dev/kvm" }] }, false);
+  assert.equal(after.code, 1);
+  assert.deepEqual(after.lines, plain.lines);
+});
+
+test("a cluster whose each node is cordoned is a refusal, and each node is named", () => {
+  const plan = clusterInitPlan({ kata: none, excluded: [{ name: "old", reason: "cordoned" }], gvisor: false });
+  assert.equal(plan.kind, "refuse");
+  assert.match(plan.lines[0]!, /each node of the cluster is cordoned/);
+  assert.deepEqual(plan.lines.slice(1), ["  left out: old (cordoned)"]);
+});
+
+test("the VM case after the install names its nodes and the command that removes it", () => {
+  const out = clusterInitOutcome(
+    { case: "kata", runtimeClass: KATA_RUNTIME_CLASS, nodes: ["a", "b"], left: [] },
+    false,
+  );
+  assert.equal(out.code, 0);
+  assert.match(
+    out.lines[0]!,
+    /the VM case — jr2's Kata, with the RuntimeClass kata-jr2, on a, b\. .*jr2 cluster remove/,
+  );
+});
+
+/** A cluster that the API alone describes: nodes, RuntimeClasses, and no record of jr2's. Each write throws. */
+function fakeKube(nodes: NodeObject[], classes: Array<Record<string, any>>) {
+  const writes: string[] = [];
+  const write = async (what: string) => {
+    writes.push(what);
+    throw new Error(`a write: ${what}`);
+  };
+  const kube = {
+    context: async () => "kind-test",
+    listJson: async (opts: { kind: string }) =>
+      (opts.kind === "node" ? nodes : opts.kind === "runtimeclass" ? classes : []) as any,
+    getJson: async () => undefined,
+    apply: async () => write("apply"),
+    create: async () => write("create"),
+    replace: async () => write("replace"),
+    deleteObject: async () => write("delete"),
+    deleteIf: async () => write("delete"),
+    logs: async () => "",
+  } as unknown as KubeAdmin;
+  return { kube, writes };
+}
+
+test("jr2 cluster init on a cluster where it has nothing to change asks nothing and writes nothing", async () => {
+  const m = await kataManifest();
+  const { kube, writes } = fakeKube(
+    [
+      { metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } },
+      { metadata: { name: "cp" }, spec: { unschedulable: true } },
+    ] as NodeObject[],
+    [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
+  );
+  const lines: string[] = [];
+  const asked: string[] = [];
+  const code = await clusterInit(kube, {
+    manifest: m,
+    confirm: async (q) => {
+      asked.push(q);
+      return true;
+    },
+    log: (l) => lines.push(l),
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(asked, []);
+  assert.deepEqual(writes, []);
+  assert.match(lines[0]!, /^cluster init: nothing to change — jr2's Kata is on a/);
+  assert.match(lines[1]!, /^ {2}left out: cp \(cordoned/);
+});
+
+test("jr2 cluster init reads a tainted node, because an Instance may put its Sandboxes there (ADR-0052)", async () => {
+  const m = await kataManifest();
+  const pool = { key: "jr2.dev/sandbox", value: "true", effect: "NoSchedule" };
+  const { kube, writes } = fakeKube(
+    [{ metadata: { name: "sandbox-pool-1" }, spec: { taints: [pool] } }] as NodeObject[],
+    [],
+  );
+  const lines: string[] = [];
+  const asked: Array<readonly string[]> = [];
+  const code = await clusterInit(kube, {
+    manifest: m,
+    confirm: async (_q, l) => {
+      asked.push(l);
+      return false;
+    },
+    log: (l) => lines.push(l),
+  });
+  // It asks to install on the tainted node, and leaves out no node.
+  assert.equal(asked.length, 1);
+  assert.doesNotMatch(asked[0]!.join("\n"), /left out/);
+  assert.doesNotMatch(asked[0]!.join("\n"), /sandbox\.tolerations/);
+  assert.deepEqual(writes, []);
+  assert.equal(code, 1);
+  assert.deepEqual(lines, ["cluster init: aborted — nothing was changed"]);
+  // A cordoned node is still left out, and its reason names no setting of an Instance.
+  const { nodes, excluded } = clusterNodes([
+    { metadata: { name: "a" }, spec: { taints: [pool] } },
+    { metadata: { name: "b" }, spec: { unschedulable: true } },
+  ]);
+  assert.deepEqual(
+    nodes.map((n) => n.metadata.name),
+    ["a"],
+  );
+  assert.deepEqual(excluded, [{ name: "b", reason: "cordoned (spec.unschedulable)" }]);
+});
+
+test("jr2 cluster init asks before it writes, and a no writes nothing", async () => {
+  const m = await kataManifest();
+  const { kube, writes } = fakeKube([{ metadata: { name: "a" } }] as NodeObject[], []);
+  const lines: string[] = [];
+  const asked: Array<{ q: string; lines: readonly string[] }> = [];
+  const code = await clusterInit(kube, {
+    manifest: m,
+    confirm: async (q, l) => {
+      asked.push({ q, lines: l });
+      return false;
+    },
+    log: (l) => lines.push(l),
+  });
+  assert.equal(code, 1);
+  assert.equal(asked.length, 1);
+  assert.match(
+    asked[0]!.q,
+    /install Kata Containers .* on each node with KVM in the list above, and restart containerd/,
+  );
+  assert.match(asked[0]!.lines.join("\n"), /kata: jr2 cluster init installs Kata Containers/);
+  assert.match(asked[0]!.lines.join("\n"), /jr2 cluster remove removes it/);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(lines, ["cluster init: aborted — nothing was changed"]);
+});
+
+test("jr2 cluster init and jr2 cluster remove are in the command table, with ADR-0085", () => {
+  for (const name of ["cluster init", "cluster remove"] as const) {
+    const c = commandNamed(name);
+    assert.ok(c.adrs.includes("0085"), name);
+    assert.deepEqual(
+      c.flags.map((f) => f.name),
+      ["yes", "kit-registry", "context"],
+    );
+  }
+  assert.equal(COMMANDS.filter((c) => c.verb === "cluster").length, 2);
+});
+
+test("the bring-up of the @kind tier runs jr2 cluster init after it makes the cluster, so the tier runs in the VM case (ADR-0010)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const justfile = await readFile(new URL("../../../justfile", import.meta.url), "utf8");
+  const recipe = /^e2e-kind-up:\n((?: {4}.*\n)+)/m.exec(justfile)?.[1] ?? "";
+  const lines = recipe.split("\n").map((l) => l.trim());
+  const create = lines.findIndex((l) => l.includes("kind create cluster"));
+  const init = lines.findIndex((l) => /packages\/cli\/bin\/jr2\.js cluster init --yes --context kind-/.test(l));
+  assert.ok(create >= 0, "the recipe makes the cluster");
+  assert.ok(init > create, "the recipe runs jr2 cluster init after it makes the cluster");
+});

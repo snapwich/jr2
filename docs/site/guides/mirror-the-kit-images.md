@@ -9,10 +9,10 @@ An installed Kit builds none of its own images. The nodes pull the [Kit images](
 `jr2-harness`, `jr2-operator` and `jr2-orchestrator` from `ghcr.io/snapwich`, and `jr2-dockerd` when a Workspace has
 [Docker access](../reference/glossary.md#docker-access). They pull the
 [Pinned images](../reference/glossary.md#pinned-image) from the registries of their owners: the Envoy image of the
-[Custodian](../reference/glossary.md#custodian), from `docker.io`, the images of kata-deploy, which `jr2 up` runs to
-install Kata Containers on a node that has KVM, and the image of the agent-sandbox controller, from `registry.k8s.io`,
-which makes the pod of each Sandbox. Mirror these images when the nodes cannot reach those registries, or when the
-cluster pulls from one registry only.
+[Custodian](../reference/glossary.md#custodian), from `docker.io`, the images of kata-deploy, which `jr2 cluster init`
+runs to install Kata Containers on a node that has KVM, and the image of the agent-sandbox controller, from
+`registry.k8s.io`, which makes the pod of each Sandbox. Mirror these images when the nodes cannot reach those
+registries, or when the cluster pulls from one registry only.
 
 `jr2 up` also checks each model that an [Agent](../reference/glossary.md#agent) names, from a pod in the cluster. That
 pod uses the Harness Kit image and the Envoy image, so the nodes also pull the images of that pod from the mirror.

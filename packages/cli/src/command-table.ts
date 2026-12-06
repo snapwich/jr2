@@ -260,6 +260,53 @@ const TABLE = [
     adrs: ["0039", "0051"],
   },
   {
+    verb: "cluster",
+    sub: "init",
+    args: [],
+    flags: [
+      { name: "yes", description: "do not ask for confirmation (for CI)" },
+      {
+        name: "kit-registry",
+        value: "registry",
+        description: "the registry of the kit images and of kata-deploy's images, as `kitRegistry` names it",
+      },
+      CONTEXT_FLAG,
+    ],
+    env: [],
+    summary:
+      "install Kata Containers with jr2's handler on each node with KVM, so that each Sandbox has a kernel of its own",
+    lines: [
+      "the one jr2 command that installs on a node: jr2 up changes no node",
+      "lists each part before it asks; containerd restarts on each node where it installs",
+      "with nothing to change, it says so in one line and changes nothing",
+      "refuses when no node has KVM; jr2 installs no gVisor, and a RuntimeClass gvisor of the cluster's owner gives the gVisor case",
+      "a cordoned or tainted node is left out, and named",
+    ],
+    output: ACTIVITY,
+    adrs: ["0085", "0019", "0010"],
+  },
+  {
+    verb: "cluster",
+    sub: "remove",
+    args: [],
+    flags: [
+      { name: "yes", description: "do not ask for confirmation (for CI)" },
+      {
+        name: "kit-registry",
+        value: "registry",
+        description: "the registry of kata-deploy's images, as `kitRegistry` names it",
+      },
+      CONTEXT_FLAG,
+    ],
+    env: [],
+    summary: "remove the Kata Containers that jr2 cluster init installed",
+    lines: [
+      "kata-deploy's cleanup: containerd restarts once more on each such node, and the question lists what stays",
+    ],
+    output: ACTIVITY,
+    adrs: ["0085", "0019"],
+  },
+  {
     verb: "kit",
     sub: "push",
     args: [{ name: "registry", description: "the registry to mirror into, as `kitRegistry` names it" }],
@@ -267,7 +314,7 @@ const TABLE = [
     env: [],
     summary: "mirror the published kit images into a registry",
     lines: [
-      `the v${KIT_VERSION} kit images (harness, operator, orchestrator, dockerd) and the pinned images of Envoy, kata-deploy and agent-sandbox, each from its own home`,
+      `the v${KIT_VERSION} kit images (orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, dockerd) and the pinned images of Envoy, kata-deploy and agent-sandbox, each from its own home`,
     ],
     output: RESULT,
     adrs: ["0044", "0059", "0069"],

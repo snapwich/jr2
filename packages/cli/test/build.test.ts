@@ -34,6 +34,8 @@ import {
   sweepHost,
   sweepNodes,
   KIT_IMAGE_HOME,
+  KIT_IMAGES,
+  EFFECTOR_MODULE,
   SUPPORTED_PLATFORMS,
   type BuildPort,
   type BuildRequest,
@@ -97,17 +99,16 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "deploy/harness/Dockerfile": "FROM node:24-slim\n",
     "operator/Dockerfile": "FROM golang:1.23\n",
     "operator/main.go": "package main\n",
-    // The Harness image builds `jr2-upload-pack` and `jr2-lfs` out of the operator module too (ADR-0053), so its
-    // address covers these and a checkout without them is not one either image can be built from.
     "operator/go.mod": "module github.com/snapwich/jr2/operator\n",
     "operator/go.sum": "",
-    "operator/cmd/jr2-upload-pack/main.go": "package main\n",
-    "operator/internal/uploadpack/uploadpack.go": "package uploadpack\n",
-    "operator/cmd/jr2-lfs/main.go": "package main\n",
-    "operator/internal/lfstransfer/lfstransfer.go": "package lfstransfer\n",
-    // And the Effector (ADR-0068), on /opt/jr2 beside it.
+    // jr2's own Go programs (the effector module): the Effector, the guest agent, `proxy`, the
+    // probe and the install.
     "effector/go.mod": "module github.com/snapwich/jr2/effector\n",
     "effector/cmd/effector/main.go": "package main\n",
+    "effector/cmd/jr2-guest/main.go": "package main\n",
+    "effector/cmd/jr2-proxy/main.go": "package main\n",
+    "effector/cmd/jr2-probe/main.go": "package main\n",
+    "effector/cmd/jr2-install/main.go": "package main\n",
     "effector/internal/wire/wire.go": "package wire\n",
     "packages/harness/package.json": `{"name":"@jr2/harness"}`,
     "packages/harness/src/main.ts": harnessSrc,
@@ -119,11 +120,105 @@ function kitFiles(harnessSrc: string, protocolSrc = "export const v = 1;\n"): Re
     "packages/orchestrator/src/index.ts": "export {};\n",
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     "packages/agent-protocol/src/index.ts": protocolSrc,
-    // The Docker daemon's Kit image (ADR-0085): its own folder, and nothing else.
-    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind-rootless\n",
+    // The Docker daemon's Kit image (ADR-0085).
+    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
     "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
+    // The other folders of the set (ADR-0038).
+    "deploy/proxy/Dockerfile": "FROM scratch\n",
+    "deploy/effector/Dockerfile": "FROM alpine:3.21\n",
+    "deploy/guest/Dockerfile": "FROM scratch\n",
+    "deploy/guest/gitconfig": "[user]\n",
+    "deploy/sandbox/Dockerfile": "FROM node:24-slim\n",
+    "deploy/repo-cache/Dockerfile": "FROM alpine:3.21\n",
   };
 }
+
+/** The whole set of ADR-0038, by name. */
+const ALL_KIT_IMAGES = [
+  "dockerd",
+  "effector",
+  "guest",
+  "harness",
+  "operator",
+  "orchestrator",
+  "proxy",
+  "repo-cache",
+  "sandbox",
+] as const;
+
+/** The images that build from the Go module `effector/`. */
+const GO_IMAGES = ["dockerd", "effector", "guest", "harness", "proxy"];
+
+/** Which refs an edit moved, by name, sorted. */
+function moved(before: Record<string, string>, after: Record<string, string>): string[] {
+  return Object.keys(before)
+    .filter((k) => before[k] !== after[k])
+    .sort();
+}
+
+test("an edit moves exactly the Kit refs of the images that are built from it (ADR-0038)", async () => {
+  // Each row: a file, and the images whose bytes it can change. An image that the edit cannot reach
+  // keeps its tag, so a converge spends no build and no delivery on it.
+  const base = kitFiles("export const x = 1;\n");
+  const before = await kitImageRefs(await mkTree(base), { platforms: AMD64 });
+  const rows: Array<[string, string[]]> = [
+    // Each image that builds from the Go module `effector/` hashes the whole module (ADR-0038:
+    // over-hash deliberately), so an edit anywhere in it, a new folder too, moves each of them.
+    ["effector/cmd/jr2-probe/main.go", GO_IMAGES],
+    ["effector/internal/wire/wire.go", GO_IMAGES],
+    ["effector/cmd/jr2-proxy/main.go", GO_IMAGES],
+    ["effector/cmd/effector/main.go", GO_IMAGES],
+    ["effector/cmd/jr2-guest/main.go", GO_IMAGES],
+    ["effector/cmd/jr2-install/main.go", GO_IMAGES],
+    ["effector/cmd/a-new-program/main.go", GO_IMAGES],
+    // `effector/bin` is the linter and the local build, which the kit root's .dockerignore drops.
+    ["effector/bin/golangci-lint", []],
+    ["deploy/guest/gitconfig", ["guest"]],
+    ["deploy/sandbox/Dockerfile", ["sandbox"]],
+    // The cache is the operator's binary (`/manager instance-cache`, ADR-0051).
+    ["operator/main.go", ["operator", "repo-cache"]],
+    ["deploy/repo-cache/Dockerfile", ["repo-cache"]],
+    ["packages/harness/src/main.ts", ["harness"]],
+  ];
+  for (const [path, images] of rows) {
+    const after = await kitImageRefs(await mkTree({ ...base, [path]: `${base[path] ?? ""}// edit\n` }), {
+      platforms: AMD64,
+    });
+    assert.deepEqual(moved(before, after), images, `an edit to ${path}`);
+  }
+});
+
+test("each COPY of each Kit Dockerfile is a path that its image's address covers (ADR-0038)", async () => {
+  const root = new URL("../../../", import.meta.url).pathname;
+  for (const [name, image] of Object.entries(KIT_IMAGES)) {
+    const text = await readFile(join(root, image.dockerfile), "utf8");
+    // A COPY or ADD from the context: not one `--from` a stage or an image. Its last word is the target.
+    for (const m of text.replace(/\\\n/g, " ").matchAll(/^\s*(?:COPY|ADD)\s+(.+)$/gim)) {
+      const words = m[1]!.trim().split(/\s+/);
+      if (words.some((w) => w.startsWith("--from="))) continue;
+      const paths = words.filter((w) => !w.startsWith("--")).slice(0, -1);
+      for (const p of paths) {
+        const path = join(image.context, p).replace(/\/+$/, "");
+        const sources = image.goModule ? [...image.sources, EFFECTOR_MODULE] : image.sources;
+        const covered = sources.some((src) => path === src || path.startsWith(`${src}/`));
+        assert.ok(
+          covered,
+          `${name}: ${image.dockerfile} copies ${path}, which ${JSON.stringify(sources)} do not cover`,
+        );
+      }
+    }
+  }
+});
+
+test("the stock Sandbox Image's context is its own folder alone, as a built Sandbox Image's is (ADR-0037)", async () => {
+  const kit = await mkTree(kitFiles("export const x = 1;\n"));
+  const refs = await kitImageRefs(kit, { platforms: AMD64 });
+  const build = kitImageBuild(kit, "sandbox", refs.sandbox, AMD64);
+  assert.equal(build.context, join(kit, "deploy", "sandbox"));
+  assert.equal(build.dockerfile, join(kit, "deploy", "sandbox", "Dockerfile"));
+  // The cache builds from `operator/`, so the operator's .dockerignore governs its context.
+  assert.equal(kitImageBuild(kit, "repo-cache", refs["repo-cache"], AMD64).context, join(kit, "operator"));
+});
 
 test("an edit to the Docker daemon's folder moves only its ref, and no other image's (ADR-0085)", async () => {
   const base = kitFiles("export const x = 1;\n");
@@ -133,7 +228,7 @@ test("an edit to the Docker daemon's folder moves only its ref, and no other ima
   });
   assert.match(before.dockerd, /^jr2-dockerd:[0-9a-f]+-amd64$/);
   assert.notEqual(after.dockerd, before.dockerd);
-  for (const other of ["harness", "operator", "orchestrator"] as const) assert.equal(after[other], before[other]);
+  assert.deepEqual(moved(before, after), ["dockerd"]);
 });
 
 test("installed from npm, the Kit images resolve to the published <kitversion> tags at the canonical home", () => {
@@ -141,24 +236,22 @@ test("installed from npm, the Kit images resolve to the published <kitversion> t
   // as the not-a-kit-checkout branch — and as the last leg of ADR-0037's Sandbox Image chain. The
   // home is BAKED (ADR-0044): a bare `jr2-harness:0.0.0` resolves to `docker.io/library/`, where
   // nothing is, so the zero-plumbing `npm i -g @jr2/cli && jr2 init && jr2 up` needs a real host here.
-  assert.deepEqual(publishedKitRefs(), {
-    harness: `${KIT_IMAGE_HOME}/jr2-harness:${KIT_VERSION}`,
-    operator: `${KIT_IMAGE_HOME}/jr2-operator:${KIT_VERSION}`,
-    orchestrator: `${KIT_IMAGE_HOME}/jr2-orchestrator:${KIT_VERSION}`,
-    dockerd: `${KIT_IMAGE_HOME}/jr2-dockerd:${KIT_VERSION}`,
-  });
+  const published = publishedKitRefs();
+  assert.deepEqual(Object.keys(published).sort(), [...ALL_KIT_IMAGES]);
+  for (const [name, ref] of Object.entries(published)) {
+    assert.equal(ref, `${KIT_IMAGE_HOME}/jr2-${name}:${KIT_VERSION}`);
+  }
   assert.equal(KIT_IMAGE_HOME, "ghcr.io/snapwich");
 });
 
 test("kitRegistry re-homes the published refs — the same tags, a self-hosted mirror (ADR-0044)", () => {
   // REPLACES the home rather than nesting under it: a mirror holds the same tags under its
   // own name, seeded deliberately by `jr2 kit push`, never by a converge.
-  assert.deepEqual(publishedKitRefs("zot.example.test"), {
-    harness: `zot.example.test/jr2-harness:${KIT_VERSION}`,
-    operator: `zot.example.test/jr2-operator:${KIT_VERSION}`,
-    orchestrator: `zot.example.test/jr2-orchestrator:${KIT_VERSION}`,
-    dockerd: `zot.example.test/jr2-dockerd:${KIT_VERSION}`,
-  });
+  const mirrored = publishedKitRefs("zot.example.test");
+  assert.deepEqual(Object.keys(mirrored).sort(), [...ALL_KIT_IMAGES]);
+  for (const [name, ref] of Object.entries(mirrored)) {
+    assert.equal(ref, `zot.example.test/jr2-${name}:${KIT_VERSION}`);
+  }
   // The version is the CLI's own either way: re-homing says where the tags live, not which ones.
   assert.ok(Object.values(publishedKitRefs("localhost:5000/jr2")).every((r) => r.endsWith(`:${KIT_VERSION}`)));
 });
@@ -199,11 +292,7 @@ test("a CLI installed under node_modules is never a checkout, even inside one", 
 test("each kit image addresses its own sources and platform set; the registry prefixes a built ref", async () => {
   const kit = await mkTree(kitFiles("export const x = 1;\n"));
   const refs = await kitImageRefs(kit, { platforms: AMD64 });
-  assert.deepEqual(
-    Object.keys(refs).sort(),
-    ["dockerd", "harness", "operator", "orchestrator"],
-    "every Kit image has a ref",
-  );
+  assert.deepEqual(Object.keys(refs).sort(), [...ALL_KIT_IMAGES], "every Kit image has a ref");
   for (const [name, ref] of Object.entries(refs)) {
     // `<hash>-<arch>` (ADR-0045): the bytes are a function of (inputs × platform), so the address
     // says which — a tag that named only the inputs delivered an amd64 image to an arm64 cluster.

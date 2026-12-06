@@ -745,7 +745,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   const ensureKitImage = async (which: KitImageName): Promise<string> => {
     const ref = refs[which];
     if (!kitRoot) return ref;
-    if (previous?.[which] === ref && values.force !== true) {
+    if ((previous as Partial<Record<KitImageName, string>> | undefined)?.[which] === ref && values.force !== true) {
       // A claim about the CLUSTER'S RECORD, not the node's disk: a `docker rmi` or a `kind load`
       // that never happened leaves a ref recorded but absent, which surfaces as ImagePullBackOff.
       // `--force` is the way back. The record is never audited against the disk (ADR-0041) — it

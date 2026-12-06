@@ -183,7 +183,7 @@ test("the output section's verb lists are computed: each entry is named once, se
   );
   assert.match(
     help,
-    /activity verbs \(init, check, up, down, gc, send, steer <runId> <agent> <text>, caller rotate, workspace shell, workspace rm\)/,
+    /activity verbs \(init, check, up, down, gc, cluster init, cluster remove, send, steer <runId> <agent> <text>, caller rotate, workspace shell, workspace rm\)/,
   );
   assert.match(help, /value verbs \(caller token, workspace forward, completion\)/);
 });
