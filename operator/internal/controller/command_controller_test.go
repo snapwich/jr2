@@ -63,8 +63,8 @@ var _ = Describe("Command Controller", func() {
 		if err := k8sClient.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
-		// `jr2 up` installs the RuntimeClass of the Isolation case (ADR-0085).
-		rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata-jr2"}, Handler: "kata"}
+		// `jr2 up` installs the RuntimeClass of the Isolation case, with jr2's handler (ADR-0085).
+		rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}, Handler: ws.HandlerVM}
 		if err := k8sClient.Create(ctx, rc); err != nil && !apierrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
@@ -214,6 +214,51 @@ var _ = Describe("Command Controller", func() {
 		}
 		return m
 	}
+
+	It("makes a Command pod that meets Pod Security restricted, in a namespace that enforces it", func() {
+		// The test's own stand-in for agent-sandbox's pod is no pod of jr2's, so the level is set
+		// after it.
+		readyWS("ws-cmd-psa")
+		var nsObj corev1.Namespace
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ns}, &nsObj)).To(Succeed())
+		nsObj.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
+		nsObj.Labels["pod-security.kubernetes.io/enforce-version"] = "latest"
+		Expect(k8sClient.Update(ctx, &nsObj)).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-psa", "ws-cmd-psa", "deploy"))).To(Succeed())
+		c := settle("cmd-psa")
+		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandPending), c.Status.Message)
+		Expect(commandPods()).To(HaveLen(1), "the API server admitted the Command pod")
+	})
+
+	It("puts a Command pod on the RuntimeClass of the gVisor case, and refuses a Command while that RuntimeClass is gone", func() {
+		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
+		b, err := os.ReadFile("../../testdata/converged.json")
+		Expect(err).NotTo(HaveOccurred())
+		data := strings.Replace(string(b), `"isolation": { "case": "vm", "runtimeClass": "kata-jr2" }`, `"isolation": { "case": "gvisor", "runtimeClass": "gvisor" }`, 1)
+		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns},
+			Immutable:  ptr.To(true),
+			Data:       map[string]string{ws.ConvergedKey: data},
+		})).To(Succeed())
+		gv := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassGVis}, Handler: "runsc"}
+		if err := k8sClient.Create(ctx, gv); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		readyWS("ws-cmd-gvisor")
+		Expect(k8sClient.Create(ctx, newCommand("cmd-gvisor", "ws-cmd-gvisor", "deploy"))).To(Succeed())
+		settle("cmd-gvisor")
+		pods := commandPods()
+		Expect(pods).To(HaveLen(1))
+		Expect(*pods[0].Spec.RuntimeClassName).To(Equal("gvisor"))
+
+		By("the RuntimeClass is gone: the next Command is refused, and no pod runs on the node's kernel in its place")
+		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassGVis}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-gvisor-2", "ws-cmd-gvisor", "deploy"))).To(Succeed())
+		c := settle("cmd-gvisor-2")
+		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
+		Expect(c.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass gvisor"))
+		Expect(commandPods()).To(HaveLen(1))
+	})
 
 	It("makes one Command pod from the converged ConfigMap, behind the Fence of its Workspace, and copies its state", func() {
 		w := readyWS("ws-cmd")

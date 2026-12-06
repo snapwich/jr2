@@ -28,6 +28,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -243,6 +244,11 @@ var _ = Describe("Workspace Controller", func() {
 		// `jr2 up` makes the class (ADR-0060); the API server refuses a pod that names one it lacks.
 		pc := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: "jr2-sandbox"}, Value: 1000}
 		if err := k8sClient.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		// `jr2 up` installs the RuntimeClass of the Isolation case, with jr2's handler (ADR-0085).
+		rc := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}, Handler: ws.HandlerVM}
+		if err := k8sClient.Create(ctx, rc); err != nil && !apierrors.IsAlreadyExists(err) {
 			Expect(err).NotTo(HaveOccurred())
 		}
 		clock = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -825,5 +831,116 @@ var _ = Describe("Workspace Controller", func() {
 		setStatus(agentSandbox(name), true, "10.244.0.8", nil)
 		Eventually(func() jr2v1alpha1.WorkspacePhase { return get(name).Status.Phase }, 20*time.Second, 100*time.Millisecond).
 			Should(Equal(jr2v1alpha1.PhaseReady), "the Sandbox pod's change woke the object")
+	})
+
+	// isolation writes the converged ConfigMap again, in the given Isolation case.
+	isolation := func(iso string) {
+		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
+		converged(func(s string) string {
+			return strings.Replace(s, `"isolation": { "case": "vm", "runtimeClass": "kata-jr2" }`, `"isolation": `+iso, 1)
+		})
+	}
+	review := func(w *jr2v1alpha1.Workspace) { w.Spec.Workspace, w.Spec.Path = "review", "review" }
+	template := func(name string) *corev1.PodTemplateSpec {
+		cr := sandboxCR(name)
+		Expect(cr).NotTo(BeNil())
+		raw, _, _ := unstructured.NestedMap(cr.Object, "spec", "podTemplate")
+		var t corev1.PodTemplateSpec
+		Expect(runtimeConvert(raw, &t)).To(Succeed())
+		return &t
+	}
+	// toPending brings an object to its Sandbox CR: the Custodian pod Ready and its keys read.
+	toCR := func(name string, edit func(*jr2v1alpha1.Workspace)) {
+		Expect(k8sClient.Create(ctx, newWorkspace(name, edit))).To(Succeed())
+		settle(name)
+		setStatus(pod(custodianName(name)), true, "10.244.0.7", nil)
+		settle(name)
+	}
+
+	It("gives a Workspace with Docker access in the VM case the dockerd container, on jr2's RuntimeClass", func() {
+		const name = "ws-docker"
+		toCR(name, review)
+		t := template(name)
+		Expect(*t.Spec.RuntimeClassName).To(Equal("kata-jr2"))
+		Expect(t.Spec.Containers).To(HaveLen(2))
+		d := t.Spec.Containers[1]
+		Expect(d.Name).To(Equal("dockerd"))
+		Expect(d.Image).To(ContainSubstring("jr2-dockerd"))
+		Expect(*d.SecurityContext.Privileged).To(BeTrue())
+		Expect(*d.SecurityContext.RunAsUser).To(BeZero())
+		Expect(d.Env).To(BeEmpty())
+		Expect(t.Spec.Resources).NotTo(BeNil(), "a daemon with no share shares the pod's budget")
+		Expect(*t.Spec.Containers[0].SecurityContext.RunAsNonRoot).To(BeTrue())
+		Expect(t.Spec.Containers[0].SecurityContext.Privileged).To(BeNil())
+		Expect(pod(custodianName(name)).Spec.RuntimeClassName).To(BeNil(), "a Custodian runs on the node's own runtime")
+	})
+
+	for _, iso := range []string{`{ "case": "gvisor", "runtimeClass": "gvisor" }`, `{ "case": "node" }`} {
+		It("refuses a Workspace with Docker access outside the VM case, and makes nothing for it: "+iso, func() {
+			// The gVisor case needs its RuntimeClass, so the refusal is Docker's, not the class's.
+			gv := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassGVis}, Handler: "runsc"}
+			if err := k8sClient.Create(ctx, gv); err != nil && !apierrors.IsAlreadyExists(err) {
+				Expect(err).NotTo(HaveOccurred())
+			}
+			isolation(iso)
+			const name = "ws-docker-refused"
+			Expect(k8sClient.Create(ctx, newWorkspace(name, review))).To(Succeed())
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+			Expect(w.Status.Message).To(ContainSubstring("only a Sandbox in the VM case can have Docker access"))
+			Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+			var pols networkingv1.NetworkPolicyList
+			Expect(k8sClient.List(ctx, &pols, client.InNamespace(ns))).To(Succeed())
+			Expect(pols.Items).To(BeEmpty())
+
+			By("the same Workspace's coder, with no Docker access, is composed in that case")
+			toCR("ws-no-docker", nil)
+			t := template("ws-no-docker")
+			if strings.Contains(iso, "gvisor") {
+				Expect(*t.Spec.RuntimeClassName).To(Equal("gvisor"))
+			} else {
+				Expect(t.Spec.RuntimeClassName).To(BeNil(), "the node's-kernel case names no RuntimeClass")
+			}
+			for _, c := range t.Spec.Containers {
+				Expect(c.SecurityContext.Privileged).To(BeNil(), c.Name)
+				Expect(c.SecurityContext.Capabilities.Add).To(BeEmpty(), c.Name)
+			}
+		})
+	}
+
+	It("refuses a Workspace while the cluster has no RuntimeClass of its case, and never falls back to the node's kernel", func() {
+		isolation(`{ "case": "gvisor", "runtimeClass": "gvisor" }`)
+		var gv nodev1.RuntimeClass
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: ws.RuntimeClassGVis}, &gv); err == nil {
+			Expect(k8sClient.Delete(ctx, &gv)).To(Succeed())
+		}
+		const name = "ws-no-class"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+		Expect(w.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass gvisor"))
+		Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+	})
+
+	It("composes pods that meet Pod Security restricted in a namespace that enforces it, but for the Docker daemon", func() {
+		var nsObj corev1.Namespace
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ns}, &nsObj)).To(Succeed())
+		nsObj.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
+		nsObj.Labels["pod-security.kubernetes.io/enforce-version"] = "latest"
+		Expect(k8sClient.Update(ctx, &nsObj)).To(Succeed())
+		toCR("ws-psa", nil)
+		toCR("ws-psa-docker", review)
+		Expect(pod(custodianName("ws-psa"))).NotTo(BeNil(), "the API server admitted the Custodian pod")
+		// The Sandbox's pod, as agent-sandbox makes it from the template, in a dry run.
+		asPod := func(name string) *corev1.Pod {
+			t := template(name)
+			return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: t.Labels}, Spec: t.Spec}
+		}
+		Expect(k8sClient.Create(ctx, asPod("ws-psa"), client.DryRunAll)).To(Succeed(), "the Sandbox pod with a User Container")
+		err := k8sClient.Create(ctx, asPod("ws-psa-docker"), client.DryRunAll)
+		Expect(err).To(HaveOccurred(), "Pod Security restricted refuses the Docker daemon's container")
+		Expect(err.Error()).To(ContainSubstring("privileged"))
+		Expect(err.Error()).To(ContainSubstring(`container "dockerd"`))
+		Expect(err.Error()).NotTo(ContainSubstring(`"sandbox"`), "only dockerd fails the level")
 	})
 })
