@@ -63,11 +63,23 @@ COPY --chmod=a+rX packages/harness/package.json ./package.json
 RUN node -e 'const f="package.json",j=JSON.parse(require("fs").readFileSync(f));delete j.devDependencies;require("fs").writeFileSync(f,JSON.stringify(j,null,2))' \
  && npm install --no-audit --no-fund --omit=dev
 
-# The image itself: Node's runtime, without npm, corepack or yarn, which the Harness never runs.
-FROM node:24-slim
-RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
-      /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* \
- && ! command -v git
+# The root of the image: node and the libraries that it links, and nothing else of Debian. The
+# Harness reads what the model and the Sandbox answer (ADR-0005), so a fault in node must find no
+# shell, no package tool and no setuid file in the container that holds the Harness's wire key and
+# its Stand-ins. `ldd` names the libraries of THIS arch; ld.so.cache finds them at their paths.
+FROM node:24-slim AS rootfs
+RUN set -eux; \
+    mkdir -p /out/usr/local/bin /out/etc /out/tmp /out/run/jr2; \
+    cp /usr/local/bin/node /out/usr/local/bin/node; \
+    for lib in $(ldd /usr/local/bin/node | grep -o '/[^ ]*'); do cp -L --parents "$lib" /out/; done; \
+    cp /etc/ld.so.cache /out/etc/ld.so.cache; \
+    printf 'root:x:0:0::/:/nonexistent\nnonroot:x:65532:65532::/run/jr2/home:/nonexistent\n' > /out/etc/passwd; \
+    printf 'root:x:0:\nnonroot:x:65532:\n' > /out/etc/group; \
+    chmod 1777 /out/tmp
+
+# The image itself, on `scratch`: Node's runtime alone, with tini as process 1 and jr2's probe.
+FROM scratch
+COPY --from=rootfs /out/ /
 COPY --from=tini /out-tini /usr/local/bin/tini
 COPY --from=go --chmod=0755 /out/jr2-probe /usr/local/bin/jr2-probe
 WORKDIR /opt/jr2-harness
@@ -76,7 +88,11 @@ COPY --from=deps /opt/jr2-harness/node_modules ./node_modules
 # Node 24 strips the types natively: @jr2/harness ships as source, with no build step (ADR-0010).
 # `a+rX`: the modes come from the CHECKOUT, whose umask may be 077.
 COPY --chmod=a+rX packages/harness/src ./src
-ENV NODE_ENV=production HOME=/run/jr2/home TMPDIR=/tmp
+ENV NODE_ENV=production HOME=/run/jr2/home TMPDIR=/tmp PATH=/usr/local/bin
+# The check of the image, with no shell (exec form): image-check.cjs, mounted for this step alone
+# and never a file of the image (it says what it checks).
+RUN --mount=type=bind,source=deploy/harness/image-check.cjs,target=/tmp/image-check.cjs \
+    ["/usr/local/bin/node", "/tmp/image-check.cjs"]
 USER 65532:65532
 # tini is process 1 and the Harness its one child. --disable-sigusr1 keeps SIGUSR1 from opening
 # Node's inspector.
