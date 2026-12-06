@@ -81,7 +81,7 @@ func (s *Server) startRound(r Repo, rd *round) {
 	s.asks.running[r.Key] = rd
 	delete(s.asks.next, r.Key)
 	s.wg.Go(func() {
-		rd.err = s.fetchRound(r)
+		rd.err = s.safely(func() error { return s.fetchRound(r) })
 		close(rd.done)
 		s.asks.mu.Lock()
 		delete(s.asks.running, r.Key)
@@ -90,4 +90,17 @@ func (s *Server) startRound(r Repo, rd *round) {
 		}
 		s.asks.mu.Unlock()
 	})
+}
+
+// safely runs f and turns a panic into an error, so that a round or an LFS
+// ask that fails in an unforeseen way ends its waiters and leaves the cache
+// serving.
+func (s *Server) safely(f func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			s.log("a fetch panicked: %v", v)
+			err = fmt.Errorf("the cache failed: %v", v)
+		}
+	}()
+	return f()
 }

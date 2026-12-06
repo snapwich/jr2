@@ -457,3 +457,29 @@ func TestTheLFSIndexKeepsAPointerThatAForcePushLeft(t *testing.T) {
 		t.Fatalf("the object of a commit that a force push left gave %d %s", code, body)
 	}
 }
+
+// TestAnObjectTheServerCannotGiveIsAskedForOnceAMinute: a committed pointer
+// whose object the remote's LFS server does not hold gets 502 with git-lfs's
+// reason, and the asks that follow within lfsRetry get the same answer with
+// no request to the server.
+func TestAnObjectTheServerCannotGiveIsAskedForOnceAMinute(t *testing.T) {
+	requireLFS(t)
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	oid := strings.Repeat("ab", 32)
+	write(t, filepath.Join(work, "gone.bin"), fmt.Appendf(nil, "%s\noid sha256:%s\nsize 10\n", lfsPointerVersion, oid))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a pointer whose object is gone")
+	run(t, work, "push", "-q", "origin", "main")
+	run(t, "", "ls-remote", w.route("org/app"))
+	body := fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":10}]}`, oid)
+	for i := range 3 {
+		code, out := w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType, body, nil)
+		if code != 200 || !strings.Contains(out, `"code":502`) {
+			t.Fatalf("ask %d gave %d %s", i, code, out)
+		}
+	}
+	if n := w.remote.count("/info/lfs/objects/batch"); n != 1 {
+		t.Fatalf("three asks made %d batches to the server, want 1", n)
+	}
+}

@@ -234,19 +234,43 @@ type lfsFlight struct {
 }
 
 type lfsFlights struct {
-	mu sync.Mutex
-	m  map[string]*lfsFlight
+	mu     sync.Mutex
+	m      map[string]*lfsFlight
+	failed map[string]lfsFailure
 }
+
+// lfsFailure is an object that the server could not give, and when.
+type lfsFailure struct {
+	reason string
+	at     time.Time
+}
+
+// lfsRetry is how long the cache answers with the last failure of an
+// object before it asks the server again.
+const lfsRetry = time.Minute
+
+// maxLFSFailures bounds the failures that the cache keeps; past it, they are
+// forgotten, which costs only a request to the server.
+const maxLFSFailures = 10000
 
 // getLFS gets the objects from the Repo's LFS server, each once however many
 // asks want it at the same time, within LFSBudget, and gives the reason for
 // each object that it could not get.
 func (s *Server) getLFS(repo Repo, base string, objs []lfsObject) map[string]string {
+	out := map[string]string{}
 	var mine []lfsObject
 	waits := map[string]*lfsFlight{}
 	s.lfs.mu.Lock()
 	for _, o := range objs {
 		k := repo.Key + "/" + o.OID
+		// An object that the server could not give a moment ago is not
+		// asked for again before lfsRetry: each ask of a Sandbox would
+		// otherwise be a request to the server.
+		if fail, ok := s.lfs.failed[k]; ok && s.now().Sub(fail.at) < lfsRetry {
+			out[o.OID] = fail.reason
+			continue
+		}
+		delete(s.lfs.failed, k)
 		if f := s.lfs.m[k]; f != nil {
 			waits[o.OID] = f
 			continue
@@ -259,7 +283,15 @@ func (s *Server) getLFS(repo Repo, base string, objs []lfsObject) map[string]str
 	s.lfs.mu.Unlock()
 	if len(mine) > 0 {
 		s.wg.Go(func() {
-			reason := s.fetchLFS(repo, base, mine)
+			var reason string
+			if err := s.safely(func() error {
+				if r := s.fetchLFS(repo, base, mine); r != "" {
+					return errors.New(r)
+				}
+				return nil
+			}); err != nil {
+				reason = err.Error()
+			}
 			s.lfs.mu.Lock()
 			for _, o := range mine {
 				f := s.lfs.m[repo.Key+"/"+o.OID]
@@ -271,12 +303,17 @@ func (s *Server) getLFS(repo Repo, base string, objs []lfsObject) map[string]str
 				} else {
 					f.err = reason
 				}
+				if f.err != "" {
+					if len(s.lfs.failed) >= maxLFSFailures {
+						clear(s.lfs.failed)
+					}
+					s.lfs.failed[repo.Key+"/"+o.OID] = lfsFailure{reason: f.err, at: s.now()}
+				}
 				close(f.done)
 			}
 			s.lfs.mu.Unlock()
 		})
 	}
-	out := map[string]string{}
 	timer := time.NewTimer(s.opts.Limits.LFSBudget)
 	defer timer.Stop()
 	for oid, f := range waits {

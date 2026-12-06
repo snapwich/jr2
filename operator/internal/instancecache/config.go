@@ -117,7 +117,9 @@ func (s *Server) credentialEnv(r Repo) ([]string, error) {
 		return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false"), nil
 	}
 	switch r.Scheme {
-	case schemeHTTPS, schemeHTTP:
+	case schemeHTTPS:
+		// A token goes over https alone: over http it would be the token
+		// in the clear. An http url is fetched with no credential.
 		if entry.TokenSecret == "" {
 			break
 		}

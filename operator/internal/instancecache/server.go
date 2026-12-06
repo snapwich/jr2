@@ -172,7 +172,7 @@ func NewServer(o Options) (*Server, error) {
 		remoteSlots: make(chan struct{}, max(o.Limits.RemoteFetchesAtOnce, 1)),
 		total:       make(chan struct{}, max(o.Limits.Total, 1)),
 		callers:     newCallers(o.Limits),
-		lfs:         lfsFlights{m: map[string]*lfsFlight{}},
+		lfs:         lfsFlights{m: map[string]*lfsFlight{}, failed: map[string]lfsFailure{}},
 		indexes:     map[string]*lfsIndex{},
 		stale:       map[string]string{},
 	}

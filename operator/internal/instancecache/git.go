@@ -89,9 +89,17 @@ func (s *Server) git(ctx context.Context, dir string, env []string, args ...stri
 // cut is the last errorTextLimit bytes of a text on one line: git puts the
 // cause at the end.
 func cut(text string) string {
+	// A remote writes this text, and the cache sends it to a Sandbox's
+	// terminal: no control character and no escape goes through.
+	text = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return ' '
+		}
+		return r
+	}, text)
 	text = strings.Join(strings.Fields(text), " ")
 	if len(text) > errorTextLimit {
-		text = "…" + text[len(text)-errorTextLimit:]
+		text = "..." + strings.ToValidUTF8(text[len(text)-errorTextLimit:], "")
 	}
 	return text
 }
