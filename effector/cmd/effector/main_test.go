@@ -53,6 +53,8 @@ func TestMain(m *testing.M) {
 		os.Args = os.Args[:1]
 		// The tests' remotes are local paths.
 		allowLocalRemotes = true
+		// The tests' guest agent runs on the host: the Sandbox's work root is the test's.
+		sandboxRoot = os.Getenv("JR2_EFFECTOR_TEST_SANDBOX_ROOT")
 		// A node whose kernel cannot confine a child, for the probe's tests.
 		if os.Getenv("JR2_EFFECTOR_TEST_NO_LANDLOCK") == "1" {
 			confine.SetProbe(func() (int, error) { return 0, syscall.EOPNOTSUPP })

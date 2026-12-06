@@ -86,7 +86,7 @@ func (r *Runner) Missing(req *wire.StartRequest) string {
 		}
 		return ""
 	}
-	if req.Body != nil && req.Body.File != nil && r.HTTP.WorkRoot == "" {
+	if req.Body != nil && req.Body.File != nil && !r.HTTP.FileBodies() {
 		return "a file body, which runs in a Sandbox Effector"
 	}
 	return r.HTTP.Missing(req)
@@ -99,7 +99,11 @@ func (r *Runner) Missing(req *wire.StartRequest) string {
 func (r *Runner) Pin(req *wire.StartRequest) string {
 	switch {
 	case req.Push != nil && r.Push != nil:
-		if req.Push.Pin == "" {
+		if req.Push.Pin == "" && r.Push.Sandbox != nil {
+			// The Effector of a Sandbox's Custodian asks the Sandbox's guest agent, bounded by
+			// pushkind.PinTimeout (ADR-0068).
+			req.Push.Pin, _ = r.Push.PinFromSandbox(context.Background(), req.Push.Repo, req.Push.Branch)
+		} else if req.Push.Pin == "" {
 			req.Push.Pin, _ = pushkind.Pin(r.Push.WorkRoot, req.Push.Repo, req.Push.Branch)
 		}
 		return req.Push.Pin

@@ -1,7 +1,8 @@
 // The Effector (ADR-0068): jr2's own process, which runs for a Machine the Effects that hold an
-// Effect secret. A container becomes an Effector by running /opt/jr2/bin/effector as its command:
-// the Instance Effector in the jr2-harness Kit image, a Sandbox Effector in the author's image
-// (the Sandbox Image by default) beside the Agent in its Sandbox pod.
+// Effect secret. With JR2_PLACEMENT set it is the `effector` container of a Custodian, with mutual
+// TLS to the Orchestrator and a connection from the Sandbox's guest agent (custodian.go). Without
+// it, it is the old composition below: the Instance Effector in the jr2-harness Kit image, a
+// Sandbox Effector in the author's image beside the Agent in its Sandbox pod, with signed requests.
 //
 // Its env names only where its own mount holds things — never a value:
 //
@@ -74,6 +75,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/commandkind"
 	"github.com/snapwich/jr2/effector/internal/confine"
+	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/dispatchkind"
 	"github.com/snapwich/jr2/effector/internal/httpkind"
 	"github.com/snapwich/jr2/effector/internal/kinds"
@@ -163,6 +165,14 @@ func run(logger *log.Logger) error {
 	// Before any Effect: a descendant whose parent ends is then this process's, never init's.
 	if err := reaper.SetSubreaper(); err != nil {
 		return fmt.Errorf("the Effector cannot be its children's subreaper: %w", err)
+	}
+	// The `effector` container of a Custodian (ADR-0068): mutual TLS, and no signed request.
+	cust, err := custodian.EnvOf(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if cust != nil {
+		return runCustodian(logger, cust)
 	}
 	port := env("JR2_EFFECTOR_PORT", "8082")
 	rawKey, err := os.ReadFile(env("JR2_EFFECTOR_KEY", "/run/jr2/effector/key"))

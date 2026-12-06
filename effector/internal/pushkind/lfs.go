@@ -113,7 +113,11 @@ func (c *call) uploadLFS(ctx context.Context, published string, held []string) *
 		return nil
 	}
 	for _, o := range need {
-		if err := c.stageLFS(o); err != nil {
+		stage := func() error { return c.stageLFS(o) }
+		if c.r.Sandbox != nil {
+			stage = func() error { return c.stageLFSFromSandbox(ctx, o) }
+		}
+		if err := stage(); err != nil {
 			return ptr(rejected(stageUpload, err.Error()+"; nothing was pushed", ""))
 		}
 	}
@@ -394,9 +398,16 @@ func (c *call) lfsEndpoint(ctx context.Context) (string, error) {
 	if name == "" {
 		name = "HEAD"
 	}
-	cache := filepath.Join(c.r.ReposRoot, c.spec.Repo.Cache)
-	out, err := gitclean.Exec(ctx, c.repo, nil, "git", "--git-dir="+cache, "rev-parse", "--verify", "--quiet",
-		"--end-of-options", name+"^{commit}")
+	var out []byte
+	var err error
+	if c.r.Sandbox != nil {
+		// No node cache: the base that the push fetched from the remote (guest.go).
+		out, err = c.repo.Git(ctx, nil, "rev-parse", "--verify", "--quiet", "refs/jr2/base^{commit}")
+	} else {
+		cache := filepath.Join(c.r.ReposRoot, c.spec.Repo.Cache)
+		out, err = gitclean.Exec(ctx, c.repo, nil, "git", "--git-dir="+cache, "rev-parse", "--verify", "--quiet",
+			"--end-of-options", name+"^{commit}")
+	}
 	commit := strings.TrimSpace(string(out))
 	if err != nil || !gitclean.IsSha(commit) {
 		if c.spec.Base == "" {
