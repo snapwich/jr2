@@ -24,6 +24,7 @@
 // `resolveAccepts` reads them off the invoking Machine below and a nested Machine's names are
 // never the root's problem.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { getStateNodes } from "xstate";
 import type { ActorSystem, AnyActorRef, AnyEventObject, AnyMachineSnapshot, AnyStateMachine } from "xstate";
 import { SENDER_KEY, type EventDef, type Sender } from "@jr2/agent-protocol";
@@ -635,6 +636,13 @@ export type RunBinding = {
    * is sent — which only a Harness that checks nothing accepts.
    */
   harnessBearer?: (placement: string) => string;
+  /**
+   * How the Orchestrator dials the Harness of a placement in a Custodian (ADR-0058): the
+   * placement's derived key and the Harness's public key. Given for a placement, the Agent's wire
+   * goes over mutual TLS and sends no bearer. Absent, or undefined for a placement, the old path.
+   * `placement` is the name the registration records (`jr2-instance-harness` for the Instance).
+   */
+  harnessPinned?: (placement: string) => HarnessPinned | undefined;
   /**
    * Where an Effector placement is, and the key its wire is signed with (ADR-0068): the Instance
    * Effector's Service and `effectorKey(signingKey, "instance")`, closed over by the host. An http

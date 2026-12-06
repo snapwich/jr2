@@ -23,6 +23,9 @@ import { imageContextDigest } from "../src/images.ts";
 import { dialFetch } from "../src/dial.ts";
 import { kubeClient } from "../src/kube-client.ts";
 import { repoKey } from "../src/repo-identity.ts";
+import { makeKeyCert } from "../src/key-cert.ts";
+import { placementKey } from "../src/placement-key.ts";
+import { json, pinnedHarness } from "./_pinned-harness.ts";
 import type { PlacementRoute } from "../src/parts.ts";
 import {
   kubeSandbox as kubePort,
@@ -2574,6 +2577,45 @@ test("attach is the Harness's POST /attach at the Sandbox's endpoint, with the H
   assert.deepEqual(c.api.writes, [], "the attach writes nothing to the cluster");
 });
 
+test("attach goes on the mutual TLS of a Harness in a Custodian, with no bearer, when it is given one (ADR-0058, ADR-0063)", async () => {
+  const c = readySandbox("sb-3");
+  // No `harnessFetch` of the test: the real pinned dial, to a Harness that serves only behind it.
+  const { harnessFetch: _old, ...exec } = c.exec;
+  const own = makeKeyCert();
+  const harness = pinnedHarness(own, placementKey(provisionable.signingKey, "sb-3").publicKey, (req, res) => {
+    const body = JSON.parse(req.body.toString()) as AttachRequest;
+    json(res, 200, {
+      repos: Object.fromEntries(body.slots.map((s) => [s.slot, `/work/${s.slot}`])),
+      bases: Object.fromEntries(body.slots.map((s) => [s.slot, "main"])),
+    });
+  });
+  const port = kubeSandbox({ ...provisionable, ...exec });
+  const pinned = {
+    own: placementKey(provisionable.signingKey, "sb-3"),
+    harnessKey: own.publicKey,
+    connect: harness.connect,
+  };
+  const out = await port.attach({ name: "sb-3", repos: [{ slot: "app", url: APP_URL }] }, { harness: pinned });
+  assert.deepEqual(out.repos, { app: "/work/app" });
+  assert.deepEqual(
+    harness.requests.map((r) => `${r.method} ${r.url}`),
+    ["POST /attach"],
+  );
+  assert.equal(harness.requests[0]!.authorization, undefined, "the key is the credential: no bearer");
+
+  // A Harness that proves another key: refused at once, not sent again for the attach window.
+  const other = kubeSandbox({ ...provisionable, ...exec });
+  const before = harness.connections();
+  await assert.rejects(
+    other.attach(
+      { name: "sb-3", repos: [{ slot: "app", url: APP_URL }] },
+      { harness: { ...pinned, harnessKey: makeKeyCert().publicKey } },
+    ),
+    /refused on its key/,
+  );
+  assert.equal(harness.connections() - before, 1, "a refused key is not sent again");
+});
+
 test("attach re-sends a request that never reached the Harness — Ready is not routable (ADR-0042)", async () => {
   const c = readySandbox("sb-r");
   let refusals = 2;
@@ -2888,7 +2930,7 @@ test("a split below the Harness floor fails the provision by name, with NOTHING 
   assert.deepEqual(calls, [], "no Secret, no CR");
 });
 
-test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector's, and ADR-0058 says who writes each (ADR-0058, ADR-0068)", async () => {
+test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector's, and ADR-0058 names each placement (ADR-0058, ADR-0068)", async () => {
   // The provision writes `effectorKey(signing key, <Sandbox name>)` (the test of the effector
   // container above); a Sandbox name always starts `ws-`, so none derives the Instance
   // Effector's `effectorKey(signing key, "instance")`.
@@ -2897,7 +2939,10 @@ test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector
   assert.ok(name.startsWith("ws-") && name !== "instance");
   assert.notEqual(effectorKey(signing, name), effectorKey(signing, "instance"));
   // ADR-0058 is the ADR of the keys derived from the signing key: it names both placements, and
-  // the Orchestrator, not jr2 up, as the writer of a Sandbox Effector's key.
+  // no Workspace object takes the name of the Instance's. (The rewrite of ADR-0058 for the
+  // Custodian removed the sentence that the Orchestrator writes a Sandbox Effector's key into
+  // `<sandbox>-effector`: a placement's key is now derived and public, in no Secret. The code
+  // of that Secret is the old path until the Effector moves to the Custodian.)
   const adr = (
     await readFile(
       new URL("../../../docs/adr/0058-a-harness-answers-the-orchestrator-alone.md", import.meta.url),
@@ -2906,11 +2951,7 @@ test("a Sandbox Effector's key is its Sandbox's own, never the Instance Effector
   ).replace(/\s+/g, " ");
   assert.match(
     adr,
-    /`placement` is `instance` for the Instance Effector and the Sandbox's name for a Sandbox Effector/,
-  );
-  assert.match(
-    adr,
-    /The Orchestrator writes a Sandbox Effector's at provision[^.]*`<sandbox>-effector`, a Secret the Sandbox CR owns/,
+    /`placement` is the name of the Sandbox's Workspace object, or `instance` for the Instance Custodian; no Workspace object has the name `instance`/,
   );
   assert.equal(sandboxEffectorKeySecret("ws-a-b"), "ws-a-b-effector");
 });

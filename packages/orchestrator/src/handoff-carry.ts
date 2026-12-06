@@ -1,7 +1,7 @@
 // The carry of a Handoff (ADR-0080): the Orchestrator takes the files of a Handoff from the source
 // Workspace's Harness and gives them to the child's Harness, before the child's cut starts.
 //
-// Two legs of the Harness wire, each behind the Harness bearer (ADR-0058), and no route that faces
+// Two legs of the Harness wire, each on its mutual TLS or behind the Harness bearer (ADR-0058), and no route that faces
 // a Sandbox. `POST /handoff` on the source asks for the bundle of the ledger row's head and its Git
 // LFS objects, as one stream of frames (`HandoffFrame`). `PUT /handoffs/<id>` on the child sends
 // them on, under the cut's Effect id, as frames that this module writes itself. The two legs are
@@ -39,6 +39,7 @@
 import { fenceRouted } from "./custodian-client.ts";
 import { dialFetch, neverDelivered, transportDetail } from "./dial.ts";
 import type { HandoffCarrier, HandoffSource } from "./handoff.ts";
+import { harnessTransport, harnessWireOf } from "./harness-transport.ts";
 import {
   HANDOFF_CONTENT_TYPE,
   HANDOFF_DEADLINE_MS,
@@ -102,6 +103,22 @@ type Carried = Awaited<ReturnType<HandoffCarrier>>;
 /** The Orchestrator's carrier of a Handoff's files: the transport of `worktree()` (ADR-0080). */
 export function handoffCarrier(options: CarryOptions = {}): HandoffCarrier {
   const fetchImpl = options.fetch ?? fenceRouted((options.dial ?? dialFetch)(HANDOFF_DIAL));
+  // Each leg on its Harness's wire (ADR-0058): the mutual TLS for a Harness in a Custodian, with the
+  // carry's idle bound; otherwise the bearer, on `fetchImpl`.
+  const legOf =
+    (args: Parameters<HandoffCarrier>[0]): LegOf =>
+    (side) => {
+      const wire = harnessTransport(
+        side.endpoint,
+        {
+          ...harnessWireOf(args.bearer(side.sandbox), args.pinned?.(side.sandbox)),
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+        },
+        fetchImpl,
+        { idleMs: HANDOFF_IDLE_MS },
+      );
+      return { base: wire.baseUrl.replace(/\/+$/, ""), fetch: wire.fetch, auth: wire.auth };
+    };
   const bounds = {
     maxBytes: options.maxBytes ?? HANDOFF_MAX_BYTES,
     maxObjects: options.maxObjects ?? HANDOFF_MAX_OBJECTS,
@@ -118,7 +135,7 @@ export function handoffCarrier(options: CarryOptions = {}): HandoffCarrier {
       for (let attempt = 0; ; attempt++) {
         let result: Carried | { retry: string };
         try {
-          result = await carryOnce(fetchImpl, bounds, { ...args, signal });
+          result = await carryOnce(legOf(args), bounds, { ...args, signal });
         } catch (err) {
           if (late.signal.aborted && !args.signal.aborted) return pastTime;
           throw err;
@@ -146,20 +163,29 @@ const refusedFor = (source: HandoffSource, reason: string): Carried => ({
   reason: `the Handoff of ${source.path} at ${source.head}: ${reason}`,
 });
 
+/** How one leg reaches a Harness: its base URL with no trailing `/`, its `fetch`, its headers. */
+type LegOf = (side: { endpoint: string; sandbox: string }) => {
+  base: string;
+  fetch: typeof globalThis.fetch;
+  auth: Record<string, string>;
+};
+
 /** One carry. `retry`: no connection to a Harness opened, so nothing was read or sent. */
 async function carryOnce(
-  fetchImpl: typeof globalThis.fetch,
+  legOf: LegOf,
   bounds: Bounds,
   args: Parameters<HandoffCarrier>[0],
 ): Promise<Carried | { retry: string }> {
   const { maxBytes } = bounds;
   const { source, from, target, signal } = args;
   const ask: HandoffRequest = { path: source.path, head: source.head };
+  const fromLeg = legOf(from);
+  const toLeg = legOf(target);
   let answer: Response;
   try {
-    answer = await fetchImpl(`${from.endpoint}/handoff`, {
+    answer = await fromLeg.fetch(`${fromLeg.base}/handoff`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...bearerOf(args.bearer(from.sandbox)) },
+      headers: { "content-type": "application/json", ...fromLeg.auth },
       body: JSON.stringify(ask),
       signal,
     });
@@ -208,9 +234,9 @@ async function carryOnce(
     );
     let landed: Response;
     try {
-      landed = await fetchImpl(`${target.endpoint}/handoffs/${encodeURIComponent(args.effect)}`, {
+      landed = await toLeg.fetch(`${toLeg.base}/handoffs/${encodeURIComponent(args.effect)}`, {
         method: "PUT",
-        headers: { "content-type": HANDOFF_CONTENT_TYPE, ...bearerOf(args.bearer(target.sandbox)) },
+        headers: { "content-type": HANDOFF_CONTENT_TYPE, ...toLeg.auth },
         body,
         signal,
         // The global fetch needs it for a streamed body; `dialFetch` streams any ReadableStream.
@@ -447,9 +473,6 @@ function frameOf(line: string): HandoffFrame | undefined {
       return undefined;
   }
 }
-
-const bearerOf = (token: string | undefined): Record<string, string> =>
-  token ? { authorization: `Bearer ${token}` } : {};
 
 const mediaType = (value: string | null): string => (value ?? "").split(";")[0]!.trim().toLowerCase();
 

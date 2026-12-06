@@ -6,6 +6,7 @@
 // a mock FlueClient: it records admissions and settles (so the ledger and restore can be checked).
 
 import { test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import assert from "node:assert/strict";
 import { assign, fromPromise, setup } from "xstate";
 import { z } from "zod";
@@ -1667,6 +1668,24 @@ test("after restore, the live set names the conversations live runs hold on the 
     [[]],
   );
   await other.close();
+});
+
+test("the live set goes on the Instance Harness's mutual TLS when the host has a pinned config for it (ADR-0058)", async () => {
+  const given: Array<{ bearer: string | undefined; pinned: unknown }> = [];
+  const pinned = { own: placementKey(Buffer.alloc(32, 1), "instance"), harnessKey: "" };
+  const host = new RunHost({
+    store: await mkStore(),
+    instanceHarness: "http://harness.invalid",
+    harnessBearer: (placement) => `bearer-for-${placement}`,
+    harnessPinned: (placement) => (placement === "jr2-instance-harness" ? pinned : undefined),
+    liveSet: (_endpoint, bearer, p) => {
+      given.push({ bearer, pinned: p });
+      return async () => ({ freed: 0 });
+    },
+  });
+  assert.equal(given.length, 1);
+  assert.equal(given[0]!.pinned, pinned, "the live set's factory is given the Instance Harness's pinned config");
+  await host.close();
 });
 
 test("a run restore left live to retry still holds its conversations: the live set names them (ADR-0030, ADR-0031)", async () => {

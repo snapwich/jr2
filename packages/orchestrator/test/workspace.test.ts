@@ -5,6 +5,7 @@
 // cluster itself is e2e-tier.
 
 import { mock, test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { z } from "zod";
@@ -126,6 +127,8 @@ class FakeSandbox implements SandboxPort {
   routes: PlacementRoute[] = [];
   /** What each attach was asked to attach — the persisted bindings, as the port sees them. */
   attached: Array<Array<{ slot: string; url: string; ref?: string }>> = [];
+  /** The pinned config of the Harness that each attach was given (ADR-0058), or undefined. */
+  attachedOn: unknown[] = [];
 
   async place(req: PlaceRequest, opts: { onWait: (wait: PlacingWait) => void; signal?: AbortSignal }): Promise<void> {
     this.calls.push(`place:${req.name}`);
@@ -162,10 +165,11 @@ class FakeSandbox implements SandboxPort {
       name: string;
       repos: Array<{ slot: string; url: string; ref?: string }>;
     },
-    _opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; harness?: unknown },
   ): Promise<{ repos: Record<string, string> }> {
     this.calls.push(`attach:${req.name}`);
     this.attached.push(req.repos);
+    this.attachedOn.push(opts?.harness);
     return { repos: Object.fromEntries(req.repos.map((r) => [r.slot, `/work/${r.slot}`])) };
   }
   async renew(name: string): Promise<void> {
@@ -362,6 +366,28 @@ const slotlessBody = jr2Setup({
     lost: { type: "final" },
   },
   output: ({ event }) => (event as { output?: unknown }).output,
+});
+
+test("the attach is given the Sandbox Harness's mutual TLS when the host has a pinned config for it (ADR-0058)", async () => {
+  const sandbox = new FakeSandbox();
+  const pinnedFor = new Map<string, unknown>();
+  const host = new RunHost({
+    store: await mkStore(),
+    sandbox,
+    harnessPinned: (placement) => {
+      const pinned = { own: placementKey(Buffer.alloc(32, 1), placement), harnessKey: "" };
+      pinnedFor.set(placement, pinned);
+      return pinned;
+    },
+  });
+  host.register(wsDef());
+  const { runId } = await host.start("ws");
+  await waitFor(() => host.gates(runId).length === 1);
+  const name = [...sandbox.provisioned.keys()][0]!;
+  assert.equal(sandbox.attachedOn.length, 1);
+  assert.equal(sandbox.attachedOn[0], pinnedFor.get(name), "the pinned config of THIS Sandbox's Harness");
+  host.sendToGate(runId, "hold", { type: "approve" });
+  await waitFor(() => host.status(runId) === undefined);
 });
 
 test("no Repo Slot: place with no Repo, no attach, the body gets { repos: {} } and no branch (ADR-0051)", async () => {

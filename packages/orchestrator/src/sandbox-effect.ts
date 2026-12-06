@@ -941,7 +941,11 @@ export function pushWith<const O extends PushOptions>(
   const parts = pushParts(options);
   const repoOf = (ambient: AmbientHandles, slot: string) => slotOf("push", slot, parts.slot, ambient);
   const syncOf = (ctx: KindContext) =>
-    syncPorts(ctx.ambient.endpoint, ctx.binding?.harnessBearer?.(ctx.ambient.sandbox));
+    syncPorts(
+      ctx.ambient.endpoint,
+      ctx.binding?.harnessBearer?.(ctx.ambient.sandbox),
+      ctx.binding?.harnessPinned?.(ctx.ambient.sandbox),
+    );
   const worktreeOf = (input: unknown) => (input as { worktree?: unknown } | undefined)?.worktree;
   /** The target of this push: the cut's row. `refuse` has run, so a build finds one; a restored push
    * finds it too, because a row outlives the restart. */

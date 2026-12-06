@@ -24,6 +24,9 @@
 // `input.endpoint`). The host injects NOTHING into workflow machines; `WorkflowDef.provide`
 // remains a seam for tests, not a wiring obligation.
 
+import { harnessListener, type HarnessKeys } from "./harness-listener.ts";
+import { INSTANCE_HARNESS_SERVICE } from "./names.ts";
+import { INSTANCE_PLACEMENT, isPlacement, placementKey } from "./placement-key.ts";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import type { JR2Config } from "./config.ts";
 import { loadConfig, retainMs, STATE_VOLUME_DEFAULT } from "./config.ts";
@@ -64,6 +67,7 @@ import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush } from "./harness-client.ts";
+import { harnessWireOf } from "./harness-transport.ts";
 import { createApp } from "./http.ts";
 import type { FetchAnswer, LfsAnswer, LfsAsk } from "./repo-fetch.ts";
 import type { RepoStatus } from "./repos.ts";
@@ -166,6 +170,16 @@ export type InstanceOptions = {
   /** The Instance Effector's headless Service, `host:port` (ADR-0068) — where an http Effect is sent.
    * The entrypoint derives it from the pod's namespace; absent, an http Effect faults pointedly. */
   instanceEffector?: string;
+  /**
+   * The public key of each placement's Harness in a Custodian (ADR-0058): a seam, read for each
+   * connection. Later it reads the status of the Workspace object, and the Instance's config for
+   * `instance`. Given, the Agent's wire to such a Harness is mutual TLS (`harness-client.ts`), and
+   * the listener for Harnesses serves (`harnessListenerPort`). Absent, the old path alone.
+   */
+  harnessKeys?: HarnessKeys;
+  /** The port of the listener for Harnesses (ADR-0058): `HARNESS_LISTENER_PORT`, 9443, in a pod.
+   * Only with `harnessKeys`. Default 0, a port the kernel gives. */
+  harnessListenerPort?: number;
   /** A Sandbox Effector's address, `host:port`, by its Sandbox's name (ADR-0068) — where a push, an
    * file-body http or a credentialed command is sent. On the Fence it is the Sandbox's slot address, port 8082,
    * reached through the Custodian pod on its node (ADR-0084); absent, those Effects fault pointedly. */
@@ -253,6 +267,8 @@ export type RunningInstance = {
    * only the next `start` sees the new code (ADR-0009).
    */
   admit: AssemblyDoor["admit"];
+  /** The address of the listener for Harnesses (ADR-0058), when `harnessKeys` was given. */
+  harnessListener?: AddressInfo;
   /** Stop the HTTP server and close the store. */
   close: () => Promise<void>;
 };
@@ -356,6 +372,22 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     instanceHarness: opts.instanceHarness,
     ...(opts.orchestratorName !== undefined ? { orchestratorName: opts.orchestratorName } : {}),
     harnessBearer: (placement) => harnessToken(signingKey, placement),
+    // A Harness in a Custodian is dialed with mutual TLS (ADR-0058): the placement's derived key,
+    // and the Harness's key that the seam gives. The registration records the Instance Harness's
+    // Service name for `instance`.
+    ...(opts.harnessKeys
+      ? {
+          harnessPinned: (recorded: string) => {
+            const placement = recorded === INSTANCE_HARNESS_SERVICE ? INSTANCE_PLACEMENT : recorded;
+            if (!isPlacement(placement)) return undefined;
+            const keys = opts.harnessKeys!;
+            return {
+              own: placementKey(signingKey, placement),
+              harnessKey: async () => (await keys(placement)) ?? "",
+            };
+          },
+        }
+      : {}),
     // The Effectors (ADR-0068): each placement's Service, and the key its wire is signed with —
     // derived from the signing key as the Harness bearer is, so nothing is stored. The Instance
     // Effector's key is `effectorKey(signingKey, "instance")`; a Sandbox Effector's is its Sandbox's
@@ -367,10 +399,10 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     // bearing that Workspace's Harness bearer (ADR-0058) — never the Instance token, which would
     // otherwise pass through a process the Agent executes code beside. The wire push is here and
     // the fire-and-forget is the host's, so a Harness that refuses (or is gone) costs a log line.
-    echo: (endpoint, bearer) => createEchoPush({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    echo: (endpoint, bearer, pinned) => createEchoPush({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
     // The live-set statement (ADR-0031): the host tells the Instance Harness which conversations
     // its live runs hold, and the Harness frees the rest. Stated only when the host knows one.
-    liveSet: (endpoint, bearer) => createLiveSetPush({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    liveSet: (endpoint, bearer, pinned) => createLiveSetPush({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
     // A run left `live` to be retried is otherwise unexplained — the announce line names it, this
     // says why (ADR-0030). stderr, because it is a fault, not the boot's structured result.
     onRestoreError: (runId, err) =>
@@ -697,6 +729,12 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
   const port = await new Promise<number>((resolve) => {
     server.once("listening", () => resolve((server.address() as AddressInfo).port));
   });
+  // The listener for Harnesses (ADR-0058): mutual TLS, the agent routes alone, each as the
+  // placement's Harness.
+  const forHarnesses = opts.harnessKeys
+    ? harnessListener({ signingKey, harnessKeys: opts.harnessKeys, fetch: (request) => app.fetch(request) })
+    : undefined;
+  const harnessAddress = forHarnesses ? await forHarnesses.listen(opts.harnessListenerPort ?? 0, hostname) : undefined;
 
   return {
     host,
@@ -730,6 +768,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     waiting,
     collected,
     admit: door.admit,
+    ...(harnessAddress ? { harnessListener: harnessAddress } : {}),
     close: async () => {
       // Before `server.close()`, not after: it waits for in-flight requests, and an observation
       // feed is in-flight until its watcher goes away. `host.close()` is what makes them go away.
@@ -739,6 +778,7 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
       if (guarder) clearInterval(guarder);
       await host.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await forHarnesses?.close();
       await store.close();
       conversations.close();
     },

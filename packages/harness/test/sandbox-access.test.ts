@@ -21,7 +21,11 @@ const ALLOWED: Readonly<Record<string, string>> = {
   "transcript.ts": "the Harness's own files: the conversations' transcripts, under JR2_CONVERSATIONS_DIR",
   "pod-kills.ts": "the Harness's own files: memory-kills.jsonl beside the conversations",
   "module-paths-guard.ts": "the Harness's own files: /dev/termination-log of its own container",
-  "main.ts": "the Harness's own files: /dev/termination-log of its own container",
+  "pod-main.ts": "the Harness's own files: /dev/termination-log of its own container",
+  "custodian-main.ts":
+    "the Harness's own files: /dev/termination-log and its output folder in its own container (a Custodian, ADR-0076)",
+  "custodian-wire.ts":
+    "the Harness's own files: its key pair in JR2_KEY_DIR, a memory volume of its container (ADR-0058)",
   "output-folder.ts":
     "the Harness's own files: its output folder, where pi writes a long output before it is copied into the Sandbox",
   "startup.ts":

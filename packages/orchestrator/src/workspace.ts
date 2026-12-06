@@ -74,6 +74,7 @@ import {
   type SandboxParts,
   type WrapperActors,
 } from "./parts.ts";
+import type { HarnessPinned } from "./harness-transport.ts";
 import { actorPath, runBindingOf, type AnyActorSystem } from "./registration.ts";
 import { assertSize, assertUserSeat, userSeatOf, type Size, type UserContainer } from "./size.ts";
 import { assertDockerAccess, dockerSeatOf, type DockerDaemon } from "./docker.ts";
@@ -374,10 +375,12 @@ export interface SandboxPort {
    * cache (the `default/` checkout). A Machine cuts each Worktree (ADR-0075). Resolves with the
    * folder of each slot; `stale` names the slots whose cache could not be fetched before this
    * attach, with git's own error (ADR-0051: freshness degrades, absence does not). `signal` ends
-   * the attach early, rejecting with its reason, and closes its request to the Harness. */
+   * the attach early, rejecting with its reason, and closes its request to the Harness. `harness`,
+   * given, is the mutual TLS of the Sandbox's Harness in a Custodian: the attach goes over it and
+   * sends no bearer (ADR-0058). */
   attach(
     req: { name: string; repos: Array<{ slot: string; url: string; ref?: string }> },
-    opts?: { signal?: AbortSignal },
+    opts?: { signal?: AbortSignal; harness?: HarnessPinned },
   ): Promise<{
     repos: Record<string, string>;
     bases?: Record<string, string>;
@@ -1628,7 +1631,12 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
     signal.addEventListener("abort", onAbort, { once: true });
     let out: Awaited<ReturnType<typeof port.attach>>;
     try {
-      const attaching = port.attach({ name, repos: attachedRepos(input.bindings) }, { signal: ended.signal });
+      // The Harness's wire of this placement (ADR-0058): its mutual TLS when the seam has it.
+      const harness = runBindingOf(system).harnessPinned?.(name);
+      const attaching = port.attach(
+        { name, repos: attachedRepos(input.bindings) },
+        { signal: ended.signal, ...(harness ? { harness } : {}) },
+      );
       attaching.catch(() => {});
       out = await Promise.race([attaching, loss]);
     } finally {

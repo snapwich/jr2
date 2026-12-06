@@ -11,6 +11,9 @@ import type { AddressInfo } from "node:net";
 import { makeKeyCert } from "../src/key-cert.ts";
 
 test("the certificate parses, carries the key, and its own key signed it", () => {
+  // The issuer is the name of the anchor that a peer makes from the pinned key (`anchorFor`), so
+  // that OpenSSL can refuse another key in the handshake. Before the mutual TLS of ADR-0058 the
+  // issuer was the subject, CN=jr2.
   const kc = makeKeyCert();
   const cert = new X509Certificate(kc.certPem);
   assert.equal(cert.publicKey.asymmetricKeyType, "ed25519");
@@ -20,7 +23,7 @@ test("the certificate parses, carries the key, and its own key signed it", () =>
   assert.ok(cert.verify(cert.publicKey), "self-signed");
   assert.ok(cert.checkPrivateKey(kc.privateKey));
   assert.equal(cert.subject, "CN=jr2");
-  assert.equal(cert.issuer, "CN=jr2");
+  assert.equal(cert.issuer, "CN=jr2 key");
   // Two calls give two keys and two serials.
   const other = makeKeyCert();
   assert.notEqual(other.publicKey, kc.publicKey);

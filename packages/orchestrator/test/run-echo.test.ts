@@ -7,6 +7,7 @@
 // the outbox alone: a status is a level, so a slow Harness is sent the latest one, not the queue.
 
 import { test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import assert from "node:assert/strict";
 import { emit } from "xstate";
 import type { EchoEvent } from "../src/wire.ts";
@@ -288,6 +289,37 @@ test("the echo bears its Workspace's Harness bearer — derived for that pod, ne
   // The endpoint is `http://<sandbox name>.test` (EchoSandbox), so the name is read back off it.
   const name = new URL(sandbox.endpointOf(runId)!).hostname.replace(/\.test$/, "");
   assert.ok(pushes.every((p) => p.bearer === `bearer-for:${name}`));
+  await host.stop(runId);
+});
+
+test("the echo goes on its Workspace's mutual TLS when the host has a pinned config for it (ADR-0058)", async () => {
+  const client = new MockFlueClient();
+  const given: Array<{ bearer: string | undefined; pinned: unknown }> = [];
+  const factory = (_endpoint: string, bearer: string | undefined, pinned?: unknown) => {
+    given.push({ bearer, pinned });
+    return async () => {};
+  };
+  const sandbox = new EchoSandbox();
+  const pinnedFor = (placement: string) => ({ own: placementKey(Buffer.alloc(32, 1), placement), harnessKey: "" });
+  const host = new RunHost({
+    store: await mkStore(),
+    sandbox,
+    echo: factory,
+    harnessBearer: (placement) => `bearer-for:${placement}`,
+    harnessPinned: pinnedFor,
+  });
+  host.register(echoDef(client));
+  const { runId } = await host.start("echoed");
+  await waitFor(() => given.length > 0);
+  const name = new URL(sandbox.endpointOf(runId)!).hostname.replace(/\.test$/, "");
+  assert.ok(given.length > 0);
+  for (const g of given) {
+    assert.equal(
+      (g.pinned as { own?: { publicKey?: string } } | undefined)?.own?.publicKey,
+      placementKey(Buffer.alloc(32, 1), name).publicKey,
+      "the echo factory is given the placement's pinned config",
+    );
+  }
   await host.stop(runId);
 });
 

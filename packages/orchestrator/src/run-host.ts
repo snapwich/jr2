@@ -19,6 +19,7 @@
 // persisted — so the snapshot is JSON-safe and restore re-attaches by rewriting the child's
 // persisted input (drop `prompt`, set `attach` from the ledger) rather than re-POSTing the prompt.
 
+import type { HarnessPinned } from "./harness-client.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -1123,6 +1124,10 @@ export type RunHostOptions = {
    * signing key. Handed to every run's binding, and to the echo pusher below. Absent, no Harness
    * call bears one: only the stub Harness answers such a host. */
   harnessBearer?: (placement: string) => string;
+  /** How a Harness in a Custodian is dialed, with mutual TLS (ADR-0058) — `startInstance` closes
+   * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding.
+   * Absent, or undefined for a placement, the old path (the bearer). */
+  harnessPinned?: (placement: string) => HarnessPinned | undefined;
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
@@ -1136,17 +1141,27 @@ export type RunHostOptions = {
   /**
    * Build the run-narrative echo pusher for one Workspace's Harness (ADR-0023) — the seam a fake
    * echo server rides in tests; `startInstance` binds the real wire push (harness-client.ts).
-   * `bearer` is that Workspace's Harness bearer (ADR-0058), when the host derives one. Absent = no
+   * `bearer` is that Workspace's Harness bearer (ADR-0058), when the host derives one; `pinned` is
+   * the mutual TLS of its Harness in a Custodian, which replaces the bearer when given. Absent = no
    * echo: a host without it runs identically, because the echo is a courtesy view of the feed,
    * never a dependency of the run.
    */
-  echo?: (endpoint: string, bearer: string | undefined) => (events: EchoEvent[]) => Promise<void>;
+  echo?: (
+    endpoint: string,
+    bearer: string | undefined,
+    pinned?: HarnessPinned,
+  ) => (events: EchoEvent[]) => Promise<void>;
   /**
    * Build the live-set statement to the Instance Harness (ADR-0031) — the seam a fake rides in
    * tests; `startInstance` binds the real wire push (harness-client.ts). `bearer` is the Instance
-   * Harness's (ADR-0058). Absent, or with no `instanceHarness`, nothing is stated.
+   * Harness's (ADR-0058), and `pinned` its mutual TLS, which replaces the bearer when given. Absent,
+   * or with no `instanceHarness`, nothing is stated.
    */
-  liveSet?: (endpoint: string, bearer: string | undefined) => (live: LiveConversation[]) => Promise<unknown>;
+  liveSet?: (
+    endpoint: string,
+    bearer: string | undefined,
+    pinned?: HarnessPinned,
+  ) => (live: LiveConversation[]) => Promise<unknown>;
   /** How often the live set is stated, before jitter. Default: the Lease's cadence (ADR-0021).
    * Tests shrink it. */
   liveSetIntervalMs?: number;
@@ -1389,6 +1404,7 @@ export class RunHost {
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
   private readonly harnessBearer?: (placement: string) => string;
+  private readonly harnessPinned?: (placement: string) => HarnessPinned | undefined;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
   private readonly unrunnableChart?: (name: string) => string | undefined;
   /**
@@ -1401,10 +1417,7 @@ export class RunHost {
    * same Workflow with the same key before the first has spawned its run answers the first's run,
    * never a second. */
   private readonly dispatching = new Map<string, Promise<DispatchedRun>>();
-  private readonly echoFactory?: (
-    endpoint: string,
-    bearer: string | undefined,
-  ) => (events: EchoEvent[]) => Promise<void>;
+  private readonly echoFactory?: RunHostOptions["echo"];
   private readonly liveSetPush?: (live: LiveConversation[]) => Promise<unknown>;
   private readonly liveSetIntervalMs: number;
   private readonly now: () => number;
@@ -1483,12 +1496,17 @@ export class RunHost {
     this.instanceHarness = opts.instanceHarness;
     this.orchestratorName = opts.orchestratorName;
     this.harnessBearer = opts.harnessBearer;
+    this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
     this.unrunnableChart = opts.unrunnableChart;
     this.echoFactory = opts.echo;
     this.liveSetPush =
       opts.instanceHarness && opts.liveSet
-        ? opts.liveSet(opts.instanceHarness, opts.harnessBearer?.(INSTANCE_HARNESS_SERVICE))
+        ? opts.liveSet(
+            opts.instanceHarness,
+            opts.harnessBearer?.(INSTANCE_HARNESS_SERVICE),
+            opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE),
+          )
         : undefined;
     this.liveSetIntervalMs = opts.liveSetIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
@@ -4090,7 +4108,8 @@ export class RunHost {
     const factory = this.echoFactory;
     if (!run || !factory) return () => {};
     let reported = false;
-    const enqueue = echoOutbox(factory(endpoint, this.harnessBearer?.(placement)), (err) => {
+    const push = factory(endpoint, this.harnessBearer?.(placement), this.harnessPinned?.(placement));
+    const enqueue = echoOutbox(push, (err) => {
       // Log-and-continue, ONCE per attachment — an unreachable Harness must not turn every
       // transition into an error line, and must not surface anywhere a run could trip on.
       if (reported) return;
@@ -4203,6 +4222,7 @@ export class RunHost {
       deleteSandbox: (name, after) => this.deleteStopped(record.runId, name, { binding, after }),
       instanceHarness: this.instanceHarness,
       ...(this.harnessBearer ? { harnessBearer: this.harnessBearer } : {}),
+      ...(this.harnessPinned ? { harnessPinned: this.harnessPinned } : {}),
       ...(this.effector ? { effector: this.effector } : {}),
       // The admission ledger's write half (ADR-0016): the Agent's Actor reports the durable handle the
       // moment the Harness admits it, and the ledger hits the store in the same RunBlob save. An
