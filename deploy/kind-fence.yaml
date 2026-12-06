@@ -1,5 +1,5 @@
 # Local kind cluster for jr2 with three nodes (`just fence-kind-up`), so that a test can put two Sandboxes of one
-# Instance on two nodes. `jr2 up` installs the Fence's prerequisites (ADR-0084) and Kata (ADR-0085). As in
+# Instance on two nodes. `jr2 up` installs nothing on a node (ADR-0084); `jr2 cluster init` installs Kata (ADR-0085). As in
 # deploy/kind.yaml, nothing here is bound to an Instance (ADR-0019), and each node has the two settings that Kata needs
 # on a kind node (the host's /dev/shm, the cgroupfs driver; see deploy/kind.yaml). deploy/kind.yaml (one node) stays
 # for CI.

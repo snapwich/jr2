@@ -1,7 +1,7 @@
 # Local kind cluster for jr2 (`just kind-up` / `just e2e-kind-up`). Nothing is
 # baked for any instance (ADR-0019): no mounts of an Instance, no instance binding. `jr2 up` converges
-# everything an instance needs into it, the Fence's prerequisites and Kata too, which it installs on
-# any cluster (ADR-0084, ADR-0085).
+# everything an instance needs into it, as objects of the Kubernetes API only: the Fence is NetworkPolicies, which
+# kindnet enforces (ADR-0084), and `jr2 cluster init` installs Kata (ADR-0085).
 #
 # Two settings of the node, the same as in the kind config file that the install page gives
 # (docs/site/examples/get-started/install/kind-jr2.yaml), let a Sandbox run on a kernel of its own
