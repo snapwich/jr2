@@ -3,16 +3,18 @@
 // `kata-jr2` with it. `jr2 up` changes no node: it uses what the cluster has, and finds the Isolation case at each
 // converge. `jr2 cluster remove` removes what this command installed.
 //
-// The command has no Instance: it reads no `jr2.config.ts`, and its nodes are each schedulable node with no taint,
-// as the Sandbox nodes of an Instance with no `sandbox` setting are (ADR-0052). A cordoned or tainted node is named
-// and left out. The cases, by the facts of the nodes:
+// The command has no Instance: it reads no `jr2.config.ts`, so it cannot know which nodes an Instance's
+// `sandbox.tolerations` let in (ADR-0052). Its nodes are each node that is not cordoned, with or without a taint, so
+// that a tainted pool of Sandbox nodes gets Kata too. Its short pods (the node read, the trial) and kata-deploy's Jobs
+// tolerate each taint. A cordoned node is named and left out. The cases, by the facts of the nodes:
 //
 //   the VM case     a node has KVM: Kata goes on each node with KVM and no Kata of jr2's, and a trial pod on
 //                   `kata-jr2` checks each node that has it. A second run with nothing to change says so in one line
 //                   and changes nothing.
 //   no KVM          no node has KVM: a refusal that names each node and why. jr2 installs no gVisor (ADR-0010,
-//                   ADR-0085): the gVisor case is a node that serves a RuntimeClass `gvisor` of its owner, and the
-//                   refusal says whether the cluster has one, and so which case `jr2 up` finds.
+//                   ADR-0085). The refusal says whether the cluster serves a RuntimeClass `gvisor`, and says only
+//                   what `jr2 up` does now: it finds no gVisor case yet, so a Sandbox there shares the node's
+//                   kernel.
 //   unknown KVM     a node whose KVM jr2 cannot read: a refusal, because a fact that jr2 cannot read is never
 //                   taken for "no KVM".
 //   another owner   a Kata of another owner with jr2's RuntimeClass: jr2 never changes it, and uses it as it is;
@@ -36,7 +38,7 @@ import {
   type KataPlan,
 } from "./kata-install.ts";
 import type { KubeAdmin } from "./kube.ts";
-import { sandboxNodes, type Excluded, type NodeObject } from "./nodes.ts";
+import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
 
 /** The RuntimeClass of the gVisor case (ADR-0085). jr2 never creates it. */
 export const GVISOR_RUNTIME_CLASS = "gvisor";
@@ -52,9 +54,9 @@ export type ClusterInitPlan =
 
 /** The facts that the plan reads. */
 export type ClusterInitFacts = {
-  /** What the cluster has of Kata, over the schedulable nodes with no taint (`planKata` with `install`). */
+  /** What the cluster has of Kata, over the nodes that are not cordoned (`planKata` with `install`). */
   kata: Pick<KataPlan, "owner" | "current" | "kataNodes" | "noHandler" | "unread" | "noKvm" | "asks">;
-  /** The nodes that the command leaves out, each with why: cordoned, or tainted. */
+  /** The nodes that the command leaves out, each with why: cordoned. */
   excluded: readonly Excluded[];
   /** The cluster has a RuntimeClass `gvisor`. */
   gvisor: boolean;
@@ -73,12 +75,20 @@ export function noKvmLines(nodes: ReadonlyArray<{ node: string; why: string }>, 
       "(ADR-0085):",
     ...nodes.map((n) => `  ${n.node}: ${n.why}`),
     gvisor
-      ? `The cluster serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}: jr2 up finds the gVisor case, where each Sandbox ` +
-        "has gVisor's kernel, a process on the node. jr2 does not change that RuntimeClass."
-      : `jr2 installs no gVisor (ADR-0010). For the gVisor case, the owner of the cluster installs gVisor with a ` +
-        `RuntimeClass ${GVISOR_RUNTIME_CLASS}; with neither, jr2 up finds the node's-kernel case, with no kernel boundary.`,
+      ? `The cluster serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}, and jr2 does not change it. jr2 up does not use ` +
+        "it yet: it finds the node's-kernel case, where each Sandbox shares the kernel of its node, with no kernel " +
+        "boundary."
+      : "jr2 installs no gVisor (ADR-0010). jr2 up finds the node's-kernel case, where each Sandbox shares the kernel " +
+        "of its node, with no kernel boundary.",
     "For the VM case, give a node KVM (a /dev/kvm that is the KVM device, 10:232), then run jr2 cluster init again.",
   ];
+}
+
+/** The nodes of the command: each node that is not cordoned, whatever its taints. An Instance can tolerate any taint
+ * (`sandbox.tolerations`, ADR-0052), and this command reads no Instance, so it tolerates each taint, as its pods do.
+ * The reason of a left-out node names no setting of an Instance. */
+export function clusterNodes(all: readonly NodeObject[]): SandboxNodes {
+  return sandboxNodes(all, { tolerations: [{ operator: "Exists" }] });
 }
 
 /** What the command does before it reads a node. */
@@ -118,7 +128,7 @@ export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
   return {
     kind: "refuse",
     lines: [
-      "cluster init: the cluster has no schedulable node with no taint, so there is no node to read or to change",
+      "cluster init: each node of the cluster is cordoned, so there is no node to read or to change",
       ...excludedLines(facts.excluded),
     ],
   };
@@ -158,7 +168,7 @@ export async function clusterInit(
 ): Promise<number> {
   const ctx = opts.context ? { context: opts.context } : {};
   const all = await kube.listJson<NodeObject>({ kind: "node", ...ctx });
-  const { nodes, excluded } = sandboxNodes(all, undefined);
+  const { nodes, excluded } = clusterNodes(all);
   const manifest = opts.manifest ?? (await kataManifest());
   // A Kata of another owner with no RuntimeClass kata-jr2 throws its refusal here, before anything is applied.
   const kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });

@@ -8,6 +8,7 @@ import {
   clusterInit,
   clusterInitOutcome,
   clusterInitPlan,
+  clusterNodes,
   GVISOR_RUNTIME_CLASS,
   type ClusterInitFacts,
 } from "../src/cluster-init.ts";
@@ -60,7 +61,7 @@ test("a Kata of another owner with jr2's RuntimeClass is used as it is, and neve
   assert.match(plan.lines[0]!, /a Kata Containers of another owner .* jr2 never changes it/);
 });
 
-test("no node with KVM is a refusal that names each node; jr2 installs no gVisor, and says which case jr2 up finds", () => {
+test("no node with KVM is a refusal that names each node; jr2 installs no gVisor, and says only the case that jr2 up finds now", () => {
   const facts = (gvisor: boolean): ClusterInitFacts => ({
     kata: { ...none, noKvm: [{ node: "a", why: "the node has no /dev/kvm" }] },
     excluded: [],
@@ -74,19 +75,25 @@ test("no node with KVM is a refusal that names each node; jr2 installs no gVisor
   assert.match(plain.lines.join("\n"), /the node's-kernel case/);
   const gv = clusterInitPlan(facts(true));
   assert.equal(gv.kind, "refuse");
+  // jr2 up finds no gVisor case yet (ADR-0085's trial of it is not built), so the line names none.
   assert.match(
     gv.lines.join("\n"),
-    new RegExp(`serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}: jr2 up finds the gVisor case`),
+    new RegExp(
+      `serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}, and jr2 does not change it\\. jr2 up does not use it yet`,
+    ),
   );
+  assert.match(gv.lines.join("\n"), /the node's-kernel case/);
+  assert.doesNotMatch(gv.lines.join("\n"), /finds the gVisor case/);
   // The same refusal after the read, when the read found no KVM.
   const after = clusterInitOutcome({ case: "node", nodes: [{ node: "a", why: "the node has no /dev/kvm" }] }, false);
   assert.equal(after.code, 1);
   assert.deepEqual(after.lines, plain.lines);
 });
 
-test("no schedulable node with no taint is a refusal, and each node is named", () => {
+test("a cluster whose each node is cordoned is a refusal, and each node is named", () => {
   const plan = clusterInitPlan({ kata: none, excluded: [{ name: "old", reason: "cordoned" }], gvisor: false });
   assert.equal(plan.kind, "refuse");
+  assert.match(plan.lines[0]!, /each node of the cluster is cordoned/);
   assert.deepEqual(plan.lines.slice(1), ["  left out: old (cordoned)"]);
 });
 
@@ -129,7 +136,7 @@ test("jr2 cluster init on a cluster where it has nothing to change asks nothing 
   const { kube, writes } = fakeKube(
     [
       { metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } },
-      { metadata: { name: "cp" }, spec: { taints: [{ key: "x", effect: "NoSchedule" }] } },
+      { metadata: { name: "cp" }, spec: { unschedulable: true } },
     ] as NodeObject[],
     [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
   );
@@ -147,7 +154,43 @@ test("jr2 cluster init on a cluster where it has nothing to change asks nothing 
   assert.deepEqual(asked, []);
   assert.deepEqual(writes, []);
   assert.match(lines[0]!, /^cluster init: nothing to change — jr2's Kata is on a/);
-  assert.match(lines[1]!, /^ {2}left out: cp \(/);
+  assert.match(lines[1]!, /^ {2}left out: cp \(cordoned/);
+});
+
+test("jr2 cluster init reads a tainted node, because an Instance may put its Sandboxes there (ADR-0052)", async () => {
+  const m = await kataManifest();
+  const pool = { key: "jr2.dev/sandbox", value: "true", effect: "NoSchedule" };
+  const { kube, writes } = fakeKube(
+    [{ metadata: { name: "sandbox-pool-1" }, spec: { taints: [pool] } }] as NodeObject[],
+    [],
+  );
+  const lines: string[] = [];
+  const asked: Array<readonly string[]> = [];
+  const code = await clusterInit(kube, {
+    manifest: m,
+    confirm: async (_q, l) => {
+      asked.push(l);
+      return false;
+    },
+    log: (l) => lines.push(l),
+  });
+  // It asks to install on the tainted node, and leaves out no node.
+  assert.equal(asked.length, 1);
+  assert.doesNotMatch(asked[0]!.join("\n"), /left out/);
+  assert.doesNotMatch(asked[0]!.join("\n"), /sandbox\.tolerations/);
+  assert.deepEqual(writes, []);
+  assert.equal(code, 1);
+  assert.deepEqual(lines, ["cluster init: aborted — nothing was changed"]);
+  // A cordoned node is still left out, and its reason names no setting of an Instance.
+  const { nodes, excluded } = clusterNodes([
+    { metadata: { name: "a" }, spec: { taints: [pool] } },
+    { metadata: { name: "b" }, spec: { unschedulable: true } },
+  ]);
+  assert.deepEqual(
+    nodes.map((n) => n.metadata.name),
+    ["a"],
+  );
+  assert.deepEqual(excluded, [{ name: "b", reason: "cordoned (spec.unschedulable)" }]);
 });
 
 test("jr2 cluster init asks before it writes, and a no writes nothing", async () => {
