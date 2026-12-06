@@ -635,3 +635,45 @@ func TestAnLFSBatchEndsWithinItsBudget(t *testing.T) {
 		t.Fatalf("the batch gave %d %s", code, body)
 	}
 }
+
+// TestWhatTheCacheDownloadsForARepoIsBounded: the finding of the red team. A
+// remote could send a pack of any size, and a pointer's size set what
+// git-lfs downloaded, into the one volume of every Repo. Now a clone past the
+// Repo's bound is stopped and leaves nothing, and a pointer past the bound of
+// one LFS object is refused before any request.
+func TestWhatTheCacheDownloadsForARepoIsBounded(t *testing.T) {
+	requireLFS(t)
+	w := newWorld(t, func(o *Options) {
+		o.Limits.MaxRepoBytes = 512 << 10
+		o.Limits.MaxLFSObject = 1000
+	})
+	_, work := w.remote.repo("org/big")
+	write(t, filepath.Join(work, "big.dat"), randomBytes(t, 4<<20))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a pack past the bound")
+	run(t, work, "push", "-q", "origin", "main")
+	out, err := tryGit("", nil, "ls-remote", w.route("org/big"))
+	if err == nil || !strings.Contains(out, "bound") {
+		t.Fatalf("a clone past the Repo's bound gave %v\n%s", err, out)
+	}
+	if k := w.repoOf("org/big").Key; w.cache.present(k) || dirBytes(w.cache.repoDir(k)) != 0 {
+		t.Fatal("a clone past the bound left a Repo in the cache")
+	}
+
+	_, work = w.remote.repo("org/app")
+	pointer, oid := w.remote.putLFS(randomBytes(t, 3000))
+	write(t, filepath.Join(work, "data.bin"), []byte(pointer))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "an LFS object past the bound")
+	run(t, work, "push", "-q", "origin", "main")
+	run(t, "", "ls-remote", w.route("org/app"))
+	before := w.remote.total()
+	code, body := w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+		fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":3000}]}`, oid), nil)
+	if code != 200 || !strings.Contains(body, `"code":502`) || !strings.Contains(body, "bound") {
+		t.Fatalf("a pointer past the bound gave %d %s", code, body)
+	}
+	if n := w.remote.total() - before; n != 0 {
+		t.Fatalf("a pointer past the bound made %d requests", n)
+	}
+}

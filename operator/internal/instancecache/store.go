@@ -262,7 +262,7 @@ func (s *Server) ensureConfig(ctx context.Context, dir, key string, want []strin
 // clone makes the Repo's bare repository: an empty one, pinned before its
 // first fetch, HEAD set to the remote's default branch, then the fetch. The
 // mark brackets the clone, so a crash leaves a folder that is never served.
-func (s *Server) clone(ctx context.Context, r Repo, env []string) error {
+func (s *Server) clone(ctx context.Context, r Repo, env []string, check func() error) error {
 	dir := s.repoDir(r.Key)
 	mark := dir + cloningExt
 	if err := os.WriteFile(mark, nil, 0o600); err != nil {
@@ -287,7 +287,11 @@ func (s *Server) clone(ctx context.Context, r Repo, env []string) error {
 			return fail(err)
 		}
 	}
-	if err := s.fetchRemote(ctx, dir, env); err != nil {
+	err := s.fetchRemote(ctx, dir, env)
+	if berr := check(); berr != nil {
+		err = berr
+	}
+	if err != nil {
 		return fail(err)
 	}
 	if err := os.Remove(mark); err != nil {
@@ -404,10 +408,21 @@ func (s *Server) fetchLocked(ctx context.Context, r Repo) error {
 	defer done()
 	dir := s.repoDir(r.Key)
 	if !s.present(r.Key) {
-		return s.clone(ctx, r, env)
+		ctx, check := s.bounded(ctx, dir)
+		return s.clone(ctx, r, env, check)
+	}
+	// A Repo past its bound keeps what it holds (ADR-0004) and is fetched
+	// no more; the cache serves it as it is, with the reason.
+	if err := s.overBound(dir); err != nil {
+		return err
 	}
 	if err := s.pin(ctx, dir, r); err != nil {
 		return err
 	}
-	return s.fetchRemote(ctx, dir, env)
+	ctx, check := s.bounded(ctx, dir)
+	err = s.fetchRemote(ctx, dir, env)
+	if berr := check(); berr != nil {
+		return berr
+	}
+	return err
 }

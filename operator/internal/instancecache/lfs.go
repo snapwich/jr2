@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -147,14 +148,22 @@ func (s *Server) serveLFSBatch(w http.ResponseWriter, r *http.Request, repo Repo
 		idx = s.loadIndex(repo.Key)
 	}
 	var due []lfsObject
+	failed := map[string]string{}
+	maxObject := s.opts.Limits.MaxLFSObject
 	for _, o := range req.Objects {
 		if held && idx.holds(o.OID, o.Size) && !s.holdsLFS(repo.Key, o) && !slices.Contains(due, o) {
+			// A pointer's size is the word of who can push: the cache asks
+			// for no object past its bound.
+			if maxObject > 0 && o.Size > maxObject {
+				failed[o.OID] = fmt.Sprintf("the object's size of %d bytes is past the cache's bound of %d for one "+
+					"LFS object", o.Size, maxObject)
+				continue
+			}
 			due = append(due, o)
 		}
 	}
-	failed := map[string]string{}
 	if len(due) > 0 {
-		failed = s.getLFS(repo, r.Header.Get(HeaderBase), due)
+		maps.Copy(failed, s.getLFS(repo, r.Header.Get(HeaderBase), due))
 	}
 	ans := lfsBatchAnswer{Transfer: "basic", HashAlgo: "sha256"}
 	for _, o := range req.Objects {
@@ -373,6 +382,17 @@ func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
 	}
 	defer release()
 	dir := s.repoDir(repo.Key)
+	var want int64
+	for _, o := range objs {
+		want += o.Size
+	}
+	if err := s.overBound(dir); err != nil {
+		return err.Error()
+	}
+	if l := s.opts.Limits.MaxRepoBytes; l > 0 && dirBytes(dir)+want > l {
+		return fmt.Sprintf("the objects of %d bytes would take the Repo past the cache's bound of %d for one Repo",
+			want, l)
+	}
 	endpoint, err := s.lfsEndpoint(ctx, dir, repo, base)
 	if err != nil {
 		return err.Error()
@@ -435,6 +455,10 @@ func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
 	if err != nil {
 		return commit
 	}
+	// git-lfs downloads into lfs/tmp; a download that it did not end,
+	// as one that the bound stopped, must not stay there and count.
+	defer func() { _ = os.RemoveAll(filepath.Join(dir, "lfs", "tmp")) }()
+	ctx, check := s.bounded(ctx, dir)
 	out, err = s.git(ctx, dir, env,
 		"-c", "lfs.url="+endpoint,
 		"-c", "http.followRedirects=false",
@@ -443,6 +467,9 @@ func (s *Server) fetchLFS(repo Repo, base string, objs []lfsObject) string {
 		"-c", "lfs.fetchinclude=",
 		"-c", "lfs.fetchexclude=",
 		"lfs", "fetch", "origin", commit)
+	if berr := check(); berr != nil {
+		return berr.Error()
+	}
 	if err != nil {
 		return cut(out)
 	}

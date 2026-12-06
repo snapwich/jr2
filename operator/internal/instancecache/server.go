@@ -73,6 +73,16 @@ type Limits struct {
 	// LFSBudget bounds the cache's download of the objects of one batch
 	// from the Repo's LFS server.
 	LFSBudget time.Duration
+	// MaxRepoBytes bounds the size of one Repo's folder: its bare
+	// repository and its LFS objects. A fetch or an LFS ask that passes it
+	// is stopped, and a Repo past it is fetched no more.
+	MaxRepoBytes int64
+	// MaxLFSObject bounds the size of one LFS object that the cache asks
+	// a server for; a pointer above it is refused before the ask.
+	MaxLFSObject int64
+	// MinFreeBytes is the free space of the cache's volume that a remote
+	// operation leaves; one that would go below it is stopped.
+	MinFreeBytes int64
 	// RemoteFetchesAtOnce is how many Repos the cache fetches at once
 	// (ADR-0051: four, a kit value). It is the count of each of two pools:
 	// one for the Repos whose host the config names exactly, one for the
@@ -104,6 +114,9 @@ func DefaultLimits() Limits {
 		CloneTimeout:        20 * time.Minute,
 		LFSBudget:           5 * time.Minute,
 		RemoteFetchesAtOnce: 4,
+		MaxRepoBytes:        5 << 30,
+		MaxLFSObject:        2 << 30,
+		MinFreeBytes:        1 << 30,
 	}
 }
 
