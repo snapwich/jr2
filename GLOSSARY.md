@@ -371,7 +371,9 @@ _Avoid_: connector, plugin, integration, extension, tools (unqualified)
 The isolated pod in which an Agent works, with a filesystem of its own, a network whose only exit is the Custodian, and a
 kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host resources:
 no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its files and
-have free rein in it, and jr2 trusts nothing that a Sandbox puts out.
+have free rein in it, and jr2 trusts nothing that a Sandbox puts out. From the inside, a Sandbox behaves like an
+ordinary Linux host; enforcement stays outside it so an Agent works on its task rather than debugging or probing its
+environment.
 _Avoid_: worker pod, container, VM, microVM
 
 **Harness**:
