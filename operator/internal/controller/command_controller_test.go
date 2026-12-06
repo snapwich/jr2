@@ -499,6 +499,129 @@ var _ = Describe("Command Controller", func() {
 		Expect(commandPods()).To(BeEmpty())
 	})
 
+	It("refuses a Command while its Workspace object, Custodian pod or Service is not the recorded one, and makes nothing", func() {
+		// Each guard stops a confused deputy or a race: a Command pod is made only beside the
+		// Custodian that its Workspace object controls and records (ADR-0001, ADR-0068, ADR-0084).
+		custodianOf := func(w *jr2v1alpha1.Workspace) *corev1.Pod { return pod(ws.CustodianPodName(w.Status.Pair)) }
+		svcKey := func(w *jr2v1alpha1.Workspace) types.NamespacedName {
+			return types.NamespacedName{Namespace: ns, Name: ws.ServiceName(w.Status.Pair)}
+		}
+		writeStatus := func(w *jr2v1alpha1.Workspace, edit func(*jr2v1alpha1.WorkspaceStatus)) {
+			edit(&w.Status)
+			Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
+		}
+		const hold = "test.jr2.dev/hold"
+		var held []client.Object
+		cases := []struct {
+			name    string
+			prepare func(w *jr2v1alpha1.Workspace)
+			created func(c *jr2v1alpha1.Command)
+			want    string
+		}{
+			{name: "deleting", want: "is being deleted", prepare: func(w *jr2v1alpha1.Workspace) {
+				// A release that races the create: the object has a deletionTimestamp and its
+				// status is still Ready.
+				w.Finalizers = append(w.Finalizers, hold)
+				Expect(k8sClient.Update(ctx, w)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, w)).To(Succeed())
+				Expect(getWS(w.Name).DeletionTimestamp).NotTo(BeNil())
+				Expect(getWS(w.Name).Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+				held = append(held, getWS(w.Name))
+			}},
+			{name: "forged-pair", want: "pair id that is not its own", prepare: func(w *jr2v1alpha1.Workspace) {
+				writeStatus(w, func(s *jr2v1alpha1.WorkspaceStatus) { s.Pair = ws.PairID("another-uid") })
+			}},
+			{name: "no-custodian", want: "records no Custodian", prepare: func(w *jr2v1alpha1.Workspace) {
+				writeStatus(w, func(s *jr2v1alpha1.WorkspaceStatus) { s.Custodian = nil })
+			}},
+			{name: "forged-custodian-uid", want: "is not the recorded pod", prepare: func(w *jr2v1alpha1.Workspace) {
+				writeStatus(w, func(s *jr2v1alpha1.WorkspaceStatus) { s.Custodian.Pod.UID = "00000000-0000-0000-0000-000000000000" })
+			}},
+			{name: "custodian-deleted", want: "is not the recorded pod", prepare: func(w *jr2v1alpha1.Workspace) {
+				Expect(k8sClient.Delete(ctx, custodianOf(w), client.GracePeriodSeconds(0))).To(Succeed())
+				Expect(custodianOf(w)).To(BeNil())
+			}},
+			{name: "custodian-replaced", want: "is not the recorded pod", prepare: func(w *jr2v1alpha1.Workspace) {
+				// Another pod of the same name, owned by the same Workspace object, with the same
+				// address: only its UID differs from the record.
+				old := custodianOf(w)
+				Expect(k8sClient.Delete(ctx, old, client.GracePeriodSeconds(0))).To(Succeed())
+				p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: old.Name, Namespace: ns, Labels: old.Labels,
+					OwnerReferences: old.OwnerReferences}, Spec: old.Spec}
+				Expect(k8sClient.Create(ctx, p)).To(Succeed())
+				setStatus(p, corev1.PodRunning, true, old.Status.PodIP, nil)
+				Expect(string(custodianOf(w).UID)).NotTo(Equal(w.Status.Custodian.Pod.UID))
+			}},
+			{name: "custodian-terminating", want: "is not the recorded pod", prepare: func(w *jr2v1alpha1.Workspace) {
+				p := custodianOf(w)
+				p.Finalizers = append(p.Finalizers, hold)
+				Expect(k8sClient.Update(ctx, p)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+				Expect(custodianOf(w).DeletionTimestamp).NotTo(BeNil())
+				held = append(held, custodianOf(w))
+			}},
+			{name: "service-gone", want: "Service of the Workspace object", prepare: func(w *jr2v1alpha1.Workspace) {
+				Expect(k8sClient.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: svcKey(w).Name, Namespace: ns}})).To(Succeed())
+			}},
+			{name: "service-other-controller", want: "is not the Workspace object's, or has no address", prepare: func(w *jr2v1alpha1.Workspace) {
+				var svc corev1.Service
+				Expect(k8sClient.Get(ctx, svcKey(w), &svc)).To(Succeed())
+				svc.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "u", Controller: ptr.To(true)}}
+				Expect(k8sClient.Update(ctx, &svc)).To(Succeed())
+			}},
+			{name: "service-headless", want: "is not the Workspace object's, or has no address", prepare: func(w *jr2v1alpha1.Workspace) {
+				// The ClusterIP is fixed at create, so the Service is made again with none.
+				var svc corev1.Service
+				Expect(k8sClient.Get(ctx, svcKey(w), &svc)).To(Succeed())
+				Expect(k8sClient.Delete(ctx, &svc)).To(Succeed())
+				spec := *svc.Spec.DeepCopy()
+				spec.ClusterIP, spec.ClusterIPs = corev1.ClusterIPNone, nil
+				Expect(k8sClient.Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: svc.Name, Namespace: ns,
+					Labels: svc.Labels, OwnerReferences: svc.OwnerReferences}, Spec: spec})).To(Succeed())
+			}},
+			{name: "pod-squatted", want: "not owned by this Command", created: func(c *jr2v1alpha1.Command) {
+				// A pod under the Command pod's name, made before the operator's create, and owned
+				// by no Command object.
+				Expect(k8sClient.Create(ctx, &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{Name: ws.CommandPodName(string(c.UID)), Namespace: ns},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "img"}}},
+				})).To(Succeed())
+			}},
+		}
+		for _, tc := range cases {
+			wsName, cmdName := "ws-g-"+tc.name, "cmd-g-"+tc.name
+			w := readyWS(wsName)
+			if tc.prepare != nil {
+				tc.prepare(getWS(w.Name))
+			}
+			keys.mu.Lock()
+			reads := keys.calls
+			keys.mu.Unlock()
+			Expect(k8sClient.Create(ctx, newCommand(cmdName, wsName, "deploy"))).To(Succeed(), tc.name)
+			if tc.created != nil {
+				tc.created(getCmd(cmdName))
+			}
+			c := settle(cmdName)
+			Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused), tc.name+": "+c.Status.Message)
+			Expect(c.Status.Message).To(ContainSubstring(tc.want), tc.name)
+			Expect(c.Status.Pod).To(BeNil(), tc.name)
+			Expect(commandPods()).To(BeEmpty(), tc.name)
+			if tc.created != nil {
+				squat := pod(ws.CommandPodName(string(c.UID)))
+				Expect(squat).NotTo(BeNil(), "the pod that is not the Command's is untouched")
+				Expect(squat.OwnerReferences).To(BeEmpty(), "the operator does not take a pod that it did not make")
+			}
+			keys.mu.Lock()
+			Expect(keys.calls).To(Equal(reads), tc.name+": the Command reconciler read no keys")
+			keys.mu.Unlock()
+		}
+		for _, o := range held {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			o.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, o)).To(Succeed())
+		}
+	})
+
 	It("refuses a Command whose Workspace's status holds keys that its Custodian pod does not publish", func() {
 		w := readyWS("ws-forged")
 		w.Status.Custodian.Keys.Effector = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32)))
