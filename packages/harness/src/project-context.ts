@@ -33,6 +33,12 @@
 // to the bound (`contextBound`), and drops the rest. The walk reads the folders above in the domain,
 // which can read them anyway, and their text goes nowhere.
 //
+// With a guest agent (ADR-0084) there is no child: no program of jr2's but the guest agent is in
+// the Sandbox. Then the Harness reads the project context ITSELF, through the guest agent, as data
+// (`project-context-guest.ts`): the same files in the same order, the image user's context from
+// `~/.pi/agent` in the Sandbox's HOME, each path as it is in the Sandbox, at most 256 KiB in all.
+// The mount and its checks below are the confined child's alone.
+//
 // It is loaded once for each conversation and folder, at the first Submission there, and kept in
 // memory, so the system prompt is the same bytes on each later Submission and the provider's
 // prefix cache holds (ADR-0029). A Harness restart loads it again.
@@ -41,6 +47,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HARNESS_HOME, harnessRules, runIn, USER_CONTEXT_DIR, type ChildPolicy } from "./children.ts";
+import { loadThroughGuest } from "./project-context-guest.ts";
 import type { AgentDefinition } from "./spec.ts";
 
 /** The child's entry, beside this module: `/opt/jr2/src/project-context-main.ts` in a pod. */
@@ -277,9 +284,30 @@ export function gitConfigEnv(env: Readonly<Record<string, string | undefined>>):
   return out;
 }
 
+/** git's env in the Sandbox for the reads through the guest agent: the Agents' PATH (the image's),
+ * their git config names, and no replace ref. */
+export function guestGitEnv(env: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  return {
+    PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    LC_ALL: "C",
+    GIT_TERMINAL_PROMPT: "0",
+    ...gitConfigEnv(env),
+    GIT_NO_REPLACE_OBJECTS: "1",
+  };
+}
+
+/** The image user's folder in the Sandbox, as the guest agent reads it (ADR-0062): `~/.pi/agent`
+ * in the Agents' HOME, or none when HOME is not an absolute path. */
+export function sandboxUserDir(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const home = env.HOME;
+  if (home === undefined || !home.startsWith("/")) return undefined;
+  return join(normalize(home), ".pi", "agent");
+}
+
 export type LoadOptions = {
   signal?: AbortSignal;
-  /** The child's entry. Default {@link PROJECT_CONTEXT_ENTRY}; a test names another. */
+  /** The child's entry. Default {@link PROJECT_CONTEXT_ENTRY}; a test names another. The confined
+   * child's path alone: with a guest agent there is no child. */
   entry?: string;
   timeoutMs?: number;
   maxBytes?: number;
@@ -287,8 +315,10 @@ export type LoadOptions = {
   scope?: ContextScope;
   /** Where the Repo Slots are. Default `/work` (ADR-0075); a test names its own folder. */
   workRoot?: string;
-  /** The image user's context mount ({@link userContextMount}), or none. */
-  userContext?: UserContextMount;
+  /** The image user's context mount ({@link userContextMount}), or none. With a guest agent, the
+   * folder that it names is read through the guest agent; with none named, `~/.pi/agent` in the
+   * Agents' HOME ({@link sandboxUserDir}). */
+  userContext?: Pick<UserContextMount, "dir"> & Partial<UserContextMount>;
 };
 
 /**
@@ -307,6 +337,20 @@ export async function loadProjectContext(
   opts: LoadOptions = {},
 ): Promise<ProjectContext | { fault: string } | "aborted"> {
   const maxBytes = opts.maxBytes ?? PROJECT_CONTEXT_MAX_BYTES;
+  const workRoot = opts.workRoot ?? WORK_ROOT;
+  if (!children.spawner.ownFiles) {
+    // The guest agent's Sandbox: no child, the Harness reads (ADR-0062, ADR-0084).
+    const at = normalize(cwd).replace(/(.)\/+$/, "$1");
+    return loadThroughGuest(children, {
+      cwd: at,
+      bound: contextBound(at, opts.scope ?? "worktree", workRoot),
+      userDir: opts.userContext?.dir ?? sandboxUserDir(children.env),
+      maxBytes,
+      timeoutMs: opts.timeoutMs ?? PROJECT_CONTEXT_TIMEOUT_MS,
+      gitEnv: guestGitEnv(children.env),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    });
+  }
   const userDir = opts.userContext?.dir;
   const child = [process.execPath, opts.entry ?? PROJECT_CONTEXT_ENTRY, cwd, ...(userDir ? [userDir] : [])];
   let argv = child;
@@ -345,7 +389,6 @@ export async function loadProjectContext(
   }
   const parsed = parseProjectContext(r.stdout);
   if ("fault" in parsed) return parsed;
-  const workRoot = opts.workRoot ?? WORK_ROOT;
   return withinBound(parsed, cwd, contextBound(cwd, opts.scope ?? "worktree", workRoot), userDir);
 }
 
@@ -371,7 +414,8 @@ export function projectContexts(
     if (loaded === "aborted") return "";
     let text = "";
     if ("fault" in loaded) {
-      log(`jr2 harness: no project context from ${cwd}: the child that loads it failed: ${loaded.fault} (ADR-0062)`);
+      const who = children.spawner.ownFiles ? "the child that loads it" : "its read through the guest agent";
+      log(`jr2 harness: no project context from ${cwd}: ${who} failed: ${loaded.fault} (ADR-0062)`);
     } else {
       text = projectContextText(loaded);
     }

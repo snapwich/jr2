@@ -29,6 +29,7 @@
 //	{"op":"stat","id":ID,"path":ABS}               follows links
 //	{"op":"lstat","id":ID,"path":ABS}              does not follow a link
 //	{"op":"readdir","id":ID,"path":ABS}            the names in a folder
+//	{"op":"readdir","id":ID,"path":ABS,"max":N}    a folder with more than N names answers ETOOLARGE
 //	{"op":"unlink","id":ID,"path":ABS}             removes one name; never a folder, never what a link names
 //	{"op":"env","id":ID}                           the serving process's own start env (below)
 //
@@ -79,6 +80,7 @@
 // bounded list while no connection is live. The guest agent sends a kill before it ends the
 // processes of that kill, so the Harness reads it before their exit frames.
 //
+// `readdir` with `max` answers ETOOLARGE for a folder with more than `max` names, and sends none.
 // `read` with `max` reads at most `max` bytes: a file that is longer answers `error` with the code
 // ETOOLARGE, which is no errno, and nothing more of the file is read or sent. `lstat` answers a link
 // as the kind `link`, with its own size and mtime, and the text that it holds as `target`.
@@ -522,9 +524,9 @@ func (s *spawner) handle(f *inFrame) {
 			}
 		}
 		maxBytes := int64(-1)
-		if f.Op == opRead && f.Max != nil {
+		if (f.Op == opRead || f.Op == opReaddir) && f.Max != nil {
 			if *f.Max < 0 {
-				s.fail(id, "EINVAL", fmt.Sprintf("read: max %d is less than 0", *f.Max))
+				s.fail(id, "EINVAL", fmt.Sprintf("%s: max %d is less than 0", f.Op, *f.Max))
 				return
 			}
 			maxBytes = *f.Max
@@ -1204,6 +1206,11 @@ func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 		entries, err := os.ReadDir(path)
 		if err != nil {
 			s.fail(id, errnoName(err), err.Error())
+			return
+		}
+		if maxBytes >= 0 && int64(len(entries)) > maxBytes {
+			s.fail(id, codeTooLarge, fmt.Sprintf("readdir %s: the folder has %d names, more than the max of %d",
+				path, len(entries), maxBytes))
 			return
 		}
 		names := make([]string, len(entries))

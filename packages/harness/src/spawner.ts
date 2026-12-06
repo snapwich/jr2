@@ -543,8 +543,12 @@ export class Spawner implements FileOps {
     return this.#fileOp("lstat", path) as Promise<LstatAnswer>;
   }
 
-  readdir(path: string): Promise<string[]> {
-    return this.#fileOp("readdir", path) as Promise<string[]>;
+  /** The names in a folder, sorted. With `max`, a folder with more names fails with `TOO_LARGE`. */
+  readdir(path: string, opts: { max?: number } = {}): Promise<string[]> {
+    if (opts.max !== undefined && !isCount(opts.max)) {
+      return Promise.reject(new FileOpError("EINVAL", `readdir ${path}: max ${opts.max} is no count`, path));
+    }
+    return this.#fileOp("readdir", path, undefined, opts.max) as Promise<string[]>;
   }
 
   unlink(path: string): Promise<void> {
@@ -1069,10 +1073,14 @@ export class Spawner implements FileOps {
         return;
       }
       if (f.code === TOO_LARGE) {
-        if (call.kind !== "read" || call.max === undefined)
+        if ((call.kind !== "read" && call.kind !== "readdir") || call.max === undefined)
           return this.#broken(live, "ETOOLARGE for no read with a max");
         this.#settle(live, f.id);
-        call.reject(new FileOpError(TOO_LARGE, tooLargeWords(call.path, call.max), call.path));
+        const words =
+          call.kind === "read"
+            ? tooLargeWords(call.path, call.max)
+            : `readdir ${call.path}: the folder has more than ${call.max} names`;
+        call.reject(new FileOpError(TOO_LARGE, words, call.path));
         return;
       }
       this.#settle(live, f.id);
@@ -1136,7 +1144,7 @@ export class Spawner implements FileOps {
       // Each name is one entry of one folder: never empty, `.` or `..`, and with no `/` or NUL, so
       // a join with the folder names a path in it and nowhere else.
       const names = f.names;
-      if (!Array.isArray(names) || !names.every(isEntryName)) {
+      if (!Array.isArray(names) || (call.max !== undefined && names.length > call.max) || !names.every(isEntryName)) {
         return this.#broken(live, "a readdir answer with wrong names");
       }
       this.#settle(live, f.id);

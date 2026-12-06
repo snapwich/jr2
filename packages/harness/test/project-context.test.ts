@@ -416,7 +416,10 @@ test("loadProjectContext: with no git on the child's PATH, a file in a folder un
   writeFileSync(join(work, "CLAUDE.md"), "The Workspace's rules.\n");
   const children = testChildren({ work });
   const noGit = mkdtempSync(join(tmpdir(), "jr2-no-git-"));
+  // With a guest agent there is no child: the Harness's own reads ask git on the Agents' PATH.
+  const noGitChildren = GUEST_MODE ? testChildren({ work, env: { PATH: noGit } }) : undefined;
   const at = async (cwd: string): Promise<ProjectContext> => {
+    if (noGitChildren !== undefined) return loaded(await loadProjectContext(noGitChildren, cwd, { workRoot: work }));
     const r = await runIn(children, [process.execPath, PROJECT_CONTEXT_ENTRY, cwd], {
       cwd,
       env: { HOME: HARNESS_HOME, [CONTEXT_GIT_ENV]: JSON.stringify({ PATH: noGit }) },
@@ -537,6 +540,14 @@ test("loadProjectContext: a child that fails, writes too much, writes no JSON or
     return r.fault;
   };
   assert.match(fault(await loadProjectContext(children, dir, { maxBytes: 1024 })), /more than 1024 bytes/);
+  const ac = new AbortController();
+  ac.abort();
+  assert.equal(await loadProjectContext(children, dir, { signal: ac.signal }), "aborted");
+  if (GUEST_MODE) {
+    // With a guest agent there is no child to fail (ADR-0062): the Harness's own read has a time.
+    assert.match(fault(await loadProjectContext(children, dir, { timeoutMs: 1 })), /longer than 1 ms/);
+    return;
+  }
   const bin = mkdtempSync(join(tmpdir(), "jr2-pc-entry-"));
   const entry = (name: string, body: string) => {
     writeFileSync(join(bin, name), body);
@@ -561,9 +572,6 @@ test("loadProjectContext: a child that fails, writes too much, writes no JSON or
     ),
     /SIGTERM|exited|timed out/,
   );
-  const ac = new AbortController();
-  ac.abort();
-  assert.equal(await loadProjectContext(children, dir, { signal: ac.signal }), "aborted");
 });
 
 test("projectContexts: each folder loads once, so a later change of AGENTS.md does not move the text; a failure is said once", async () => {
@@ -577,15 +585,23 @@ test("projectContexts: each folder loads once, so a later change of AGENTS.md do
   writeFileSync(join(dir, "AGENTS.md"), "Second rules.\n");
   assert.equal(await of(dir, signal), first, "byte-equal on the next Submission");
 
-  const failing = projectContexts(testChildren({ work }), (line) => lines.push(line), {
-    entry: join(work, "no-such-entry.mjs"),
-  });
+  // A failure: the child's entry is not there; with a guest agent, which has no child, a bound that
+  // the file passes.
+  const failing = projectContexts(
+    testChildren({ work }),
+    (line) => lines.push(line),
+    GUEST_MODE ? { maxBytes: 4 } : { entry: join(work, "no-such-entry.mjs") },
+  );
   assert.equal(await failing(dir, signal), "");
   assert.equal(await failing(dir, signal), "");
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(
     lines[0]!,
-    new RegExp(`^jr2 harness: no project context from ${dir}: the child that loads it failed: it exited 1`),
+    GUEST_MODE
+      ? new RegExp(
+          `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
+        )
+      : new RegExp(`^jr2 harness: no project context from ${dir}: the child that loads it failed: it exited 1`),
   );
   assert.match(lines[0]!, /\(ADR-0062\)$/);
 });
@@ -645,7 +661,7 @@ test(
   },
 );
 
-test("projectContexts: with no announced mount, a ~/.pi/agent in the domain's HOME is never read", async () => {
+test("projectContexts: with no announced mount, a ~/.pi/agent in the domain's HOME is never read; with a guest agent it is the image user's context, read first (ADR-0062)", async () => {
   const { root, work, dir } = worktree();
   const home = join(root, "home", "u");
   mkdirSync(join(home, ".pi", "agent"), { recursive: true });
@@ -654,6 +670,13 @@ test("projectContexts: with no announced mount, a ~/.pi/agent in the domain's HO
   const of = projectContexts(testChildren({ work, home }), () => assert.fail("no line"), { workRoot: work });
   const text = await of(dir, new AbortController().signal);
   assert.match(text, /The repo's rules\./);
+  if (GUEST_MODE) {
+    // ADR-0062: the Harness reads `~/.pi/agent` in the Sandbox's HOME through the guest agent, and
+    // accepts that each Agent of the Sandbox writes it. It is first, at its path in the Sandbox.
+    assert.ok(text.indexOf("An Agent wrote this.") < text.indexOf("The repo's rules."), text);
+    assert.ok(text.includes(`<project_instructions path="${join(home, ".pi", "agent", "AGENTS.md")}">`), text);
+    return;
+  }
   assert.doesNotMatch(text, /An Agent wrote this/);
 });
 

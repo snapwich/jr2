@@ -143,6 +143,17 @@ test("rename and remove stay beneath the root and follow no link", async () => {
   await assert.rejects(spawner.mkdir(root, "../x"), { code: "EINVAL" });
 });
 
+test("readdir with a max: a folder with more names fails with TOO_LARGE", async () => {
+  const root = realTemp("jr2-safe-");
+  for (const n of ["a", "b", "c"]) writeFileSync(join(root, n), "");
+  assert.deepEqual(await spawner.readdir(root, { max: 3 }), ["a", "b", "c"]);
+  await assert.rejects(spawner.readdir(root, { max: 2 }), (err: FileOpError) => {
+    assert.equal(err.code, TOO_LARGE);
+    assert.match(err.message, /more than 2 names/);
+    return true;
+  });
+});
+
 // ─── a serving side that breaks the contract ────────────────────────────────
 
 type Sent = Record<string, unknown> & { op: string; id?: string };
@@ -343,6 +354,15 @@ test("a stream write sends only a window ahead of the counts it was answered", a
   assert.equal(w.sent.at(-1)!.op, "close");
   w.push({ id, op: "ok", bytes: 1024 * 1024 });
   assert.equal(await done, 1024 * 1024);
+});
+
+test("a readdir answer with more names than its max ends the channel", async () => {
+  const w = wire();
+  const names = w.spawner.readdir("/d", { max: 1 });
+  assert.deepEqual(w.sent[0], { op: "readdir", id: w.sent[0]!.id, path: "/d", max: 1 });
+  w.push({ id: w.sent[0]!.id, op: "ok", names: ["a", "b"] });
+  await assert.rejects(names, SpawnerGoneError);
+  assert.match(w.lines.join("\n"), /a readdir answer with wrong names/);
 });
 
 test("a stream that the guest agent does not serve in its time fails, and the connection ends", async () => {

@@ -34,8 +34,9 @@ const ALLOWED: Readonly<Record<string, string>> = {
     "waits for step 2b: the guard of the confined child and of the Instance Harness, each in its own container; with a guest agent the guest agent guards the Sandbox's cgroup (Go, ADR-0061) and this module is not used",
   // What must move into the guest agent, or to the Harness's side.
   "project-context.ts":
-    "waits for step 2b: the user-context mount checks (stat, mountinfo, lstat): into the guest agent, with the loader",
-  "project-context-main.ts": "waits for step 2b: a Node child in the Sandbox that walks AGENTS.md and skills",
+    "waits for step 2b: the confined child's path alone, the user-context mount checks (stat, mountinfo, lstat); with a guest agent the Harness reads the project context through the guest agent (project-context-guest.ts, ADR-0062)",
+  "project-context-main.ts":
+    "waits for step 2b: the confined child's loader, a Node child that walks AGENTS.md and skills; with a guest agent no child runs (ADR-0062)",
   "cut.ts": "waits for step 2b: the cut, a Node program that runs in the Sandbox (git, flock, fs)",
   "handoff-bundle-main.ts": "waits for step 2b: a Node child in the Sandbox that makes a Handoff bundle",
   "handoff-land-main.ts": "waits for step 2b: a Node child in the Sandbox that lands a Handoff's files",

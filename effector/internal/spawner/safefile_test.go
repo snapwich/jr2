@@ -583,3 +583,22 @@ func TestNoOpenat2IsARefusalInWords(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// `readdir` with `max`: a folder with more names answers ETOOLARGE and sends none of them.
+func TestReaddirWithMax(t *testing.T) {
+	h := start(t, nil)
+	dir := realTemp(t)
+	for _, n := range []string{"a", "b", "c"} {
+		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.send(map[string]any{"op": "readdir", "id": "fits", "path": dir, "max": 3})
+	if f := h.next("fits"); f["op"] != "ok" || fmt.Sprint(f["names"]) != "[a b c]" {
+		t.Fatalf("%v", f)
+	}
+	h.send(map[string]any{"op": "readdir", "id": "over", "path": dir, "max": 2})
+	if f := h.next("over"); f["op"] != "error" || f["code"] != "ETOOLARGE" || f["names"] != nil {
+		t.Fatalf("%v", f)
+	}
+}
