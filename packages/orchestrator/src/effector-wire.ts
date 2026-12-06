@@ -155,7 +155,8 @@ export const CommandStartShape = z.strictObject({
     pin: z.string().optional(),
     argv: z.array(z.string()).min(1),
     env: z.record(z.string(), EnvRefShape),
-    tail: z.number().int(),
+    // The Effector's bound (wire.MaxCommandTail): it holds the tail's bytes while the command runs.
+    tail: z.number().int().min(1).max(65536),
   }),
   timeoutMs: z.number().int(),
 });

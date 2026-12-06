@@ -968,14 +968,19 @@ func (c *CommandSpec) validate() error {
 			return fmt.Errorf("command.env.%s names %q, which is no secret name", name, ref.Secret)
 		}
 	}
-	if c.Tail <= 0 {
-		return errors.New("command.tail is not positive")
+	if c.Tail <= 0 || c.Tail > MaxCommandTail {
+		return fmt.Errorf("command.tail is not 1 to %d characters", MaxCommandTail)
 	}
 	if c.Value != "" && !commandValue.MatchString(c.Value) {
 		return errors.New("command.value is not 16 to 200 characters of [A-Za-z0-9._~+/=-]")
 	}
 	return nil
 }
+
+// MaxCommandTail is the most characters that a command's tail may keep. The Effector holds the
+// bytes of the tail in memory while the command runs (4 bytes for each character at most), and the
+// output is the Command pod's, so the bound is the wire's, not the author's alone (ADR-0067).
+const MaxCommandTail = 64 << 10
 
 // commandValue is what a Command object's value may hold: what a guest agent's hello may give
 // (package guest), and long enough that no pod guesses it.

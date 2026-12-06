@@ -475,7 +475,7 @@ func (r *PodRunner) execute(outer, run context.Context, pod *guestwire.Conn, spe
 		Cwd:       path.Join(podRoot, "checkout"),
 	}
 	// Scrubbed as it streams, across the parts' borders, BEFORE it is cut to its tail (ADR-0068).
-	tail := &tailBuffer{limit: 4 * spec.Tail, scrub: r.Scrubber.Stream()}
+	tail := newTailBuffer(spec.Tail, r.Scrubber.Stream())
 	proc, err := pod.Start(run, spawn, func(_ string, data []byte) { _, _ = tail.Write(data) })
 	if err != nil {
 		if errors.Is(err, guestwire.ErrClosed) || run.Err() != nil {

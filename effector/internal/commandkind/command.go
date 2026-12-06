@@ -231,7 +231,7 @@ func execute(ctx context.Context, confiner string, rules confine.Rules, argv []s
 	cmd := exec.Command(confiner, reaper.KeepArgs(confiner, confined)...)
 	cmd.Dir = dir
 	cmd.Env = env
-	stream := &tailBuffer{limit: 4 * tailLen, scrub: scrubber.Stream()}
+	stream := newTailBuffer(tailLen, scrubber.Stream())
 	cmd.Stdout, cmd.Stderr = stream, stream
 	cmd.WaitDelay = time.Second
 	report, status, err := os.Pipe()
@@ -370,9 +370,25 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// newTailBuffer keeps the bytes of the last n characters of a stream: at most 4 bytes each in
+// UTF-8. The wire bounds n (wire.MaxCommandTail), so the product cannot overflow; a bound out of
+// range is a defect, and keeps nothing, never all (ADR-0067).
+func newTailBuffer(n int, s *scrub.Stream) *tailBuffer {
+	limit := 0
+	if n > 0 && n <= wire.MaxCommandTail {
+		limit = 4 * n
+	}
+	return &tailBuffer{limit: limit, scrub: s}
+}
+
 func (t *tailBuffer) keep(p []byte) {
+	if t.limit <= 0 {
+		// A defect of jr2: no bound is never "keep all" of a stream that a pod writes.
+		t.buf = nil
+		return
+	}
 	t.buf = append(t.buf, p...)
-	if over := len(t.buf) - t.limit; t.limit > 0 && over > 0 {
+	if over := len(t.buf) - t.limit; over > 0 {
 		t.buf = t.buf[over:]
 	}
 }
