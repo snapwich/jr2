@@ -229,3 +229,14 @@ test("jr2 cluster init and jr2 cluster remove are in the command table, with ADR
   }
   assert.equal(COMMANDS.filter((c) => c.verb === "cluster").length, 2);
 });
+
+test("the bring-up of the @kind tier runs jr2 cluster init after it makes the cluster, so the tier runs in the VM case (ADR-0010)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const justfile = await readFile(new URL("../../../justfile", import.meta.url), "utf8");
+  const recipe = /^e2e-kind-up:\n((?: {4}.*\n)+)/m.exec(justfile)?.[1] ?? "";
+  const lines = recipe.split("\n").map((l) => l.trim());
+  const create = lines.findIndex((l) => l.includes("kind create cluster"));
+  const init = lines.findIndex((l) => /packages\/cli\/bin\/jr2\.js cluster init --yes --context kind-/.test(l));
+  assert.ok(create >= 0, "the recipe makes the cluster");
+  assert.ok(init > create, "the recipe runs jr2 cluster init after it makes the cluster");
+});
