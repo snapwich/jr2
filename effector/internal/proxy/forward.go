@@ -46,6 +46,12 @@ type call struct {
 	exact  bool
 	// harness says that the Harness's listener made the call. With exact, it chooses the pool.
 	harness bool
+	// cache says that the call goes to the Instance's cache, for the Repo repo (ADR-0053). turn is
+	// the connection's fetch turn, for a git-upload-pack; turnHeld says that the answer holds it.
+	cache    bool
+	repo     *repo
+	turn     *connTurn
+	turnHeld bool
 
 	mu      sync.Mutex
 	sent    bool
@@ -274,6 +280,16 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hp := hostPort{info.name, info.port}
+	if s.serveRepo(w, r, label, port, hp, p) {
+		return
+	}
+	if len(s.rules.repos[hp]) > 0 && !s.rules.open[hp] && len(s.rules.bound[hp]) == 0 {
+		// The host is an Intercepted host for its Repos alone: no entry and no granted secret
+		// permits it (ADR-0053).
+		s.refuse(w, label, port, http.StatusForbidden, "not-listed",
+			label+" is reached only for a fetch of a Repo of the Workspace; it is not on the Egress list")
+		return
+	}
 	c := &call{label: label, scheme: schemeHTTPS, host: info.name, port: info.port, path: p, query: r.URL.RawQuery,
 		exact: true}
 	if !s.check(w, r, gate{label: label, port: port, bound: s.rules.bound[hp], open: s.rules.open[hp], path: p}, c) {
@@ -287,6 +303,10 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	raw := r.RequestURI
 	rest := strings.TrimPrefix(raw, "/")
+	if path, _, _ := strings.Cut(raw, "?"); path == RouteFetches {
+		s.serveFetches(w, r)
+		return
+	}
 	id, after, _ := strings.Cut(rest, "/")
 	id, _, _ = strings.Cut(id, "?")
 	t := s.rules.targets[id]
@@ -367,12 +387,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, c *call, action
 	}
 	ctx := httptrace.WithClientTrace(context.WithValue(r.Context(), callKey{}, c), trace)
 	s.proxy.ServeHTTP(w, r.WithContext(ctx))
+	if c.turnHeld {
+		s.turns.give(c.turn, c.repo, s.opts.TurnIdle)
+	}
 	c.mu.Lock()
 	status := c.status
 	c.mu.Unlock()
 	kv := []string{"action", action, "target", c.label, "method", r.Method, "status", strconv.Itoa(status)}
 	if action == "intercept" {
 		kv = append(kv, "secret", strings.Join(c.secrets, ","))
+	}
+	if c.repo != nil {
+		kv = append(kv, "repo", c.repo.slot)
 	}
 	s.log.Line(kv...)
 }
@@ -402,6 +428,10 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 		ModifyResponse: func(res *http.Response) error {
 			c := res.Request.Context().Value(callKey{}).(*call)
 			c.setStatus(res.StatusCode)
+			if c.cache {
+				s.cacheAnswer(res, c)
+				return nil
+			}
 			if c.scheme == schemeHTTPS || c.path != "" {
 				// A client of an Intercepted host does not try QUIC (ADR-0084).
 				res.Header.Del("Alt-Svc")
@@ -500,11 +530,24 @@ func plainReason(err error) string {
 // a private address, also on a connection that the Harness's exact target opened). The Harness has
 // a pool of its own also so that the Sandbox cannot fill the connections to the Harness's model.
 type pools struct {
-	harness, exact, wild *http.Transport
+	harness, exact, wild, cache *http.Transport
 }
 
 func (s *Server) newPools() *pools {
-	return &pools{harness: s.newTransport(true), exact: s.newTransport(true), wild: s.newTransport(false)}
+	cache := s.newTransport(true)
+	// The cache is one Service of the cluster, named in the config: its address is in a cluster
+	// CIDR, which an exact dial passes. Its port is the config's own, never the UpstreamPort
+	// seam's. One Sandbox opens at most 16 connections to it.
+	cache.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		h := s.rules.cache
+		c, err := s.guard.Dial(ctx, s.opts.Lookup, h.host, h.port, true)
+		if err != nil {
+			return nil, err
+		}
+		return newIdle(c, s.opts.IdleTimeout), nil
+	}
+	cache.MaxConnsPerHost = 16
+	return &pools{harness: s.newTransport(true), exact: s.newTransport(true), wild: s.newTransport(false), cache: cache}
 }
 
 func (p *pools) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -512,6 +555,8 @@ func (p *pools) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case c == nil:
 		return nil, errors.New("a call with no context")
+	case c.cache:
+		return p.cache.RoundTrip(r)
 	case c.harness:
 		return p.harness.RoundTrip(r)
 	case c.exact:
@@ -524,6 +569,7 @@ func (p *pools) CloseIdleConnections() {
 	p.harness.CloseIdleConnections()
 	p.exact.CloseIdleConnections()
 	p.wild.CloseIdleConnections()
+	p.cache.CloseIdleConnections()
 }
 
 // newTransport is one pool. Its dial guard verdict is the pool's own exact, never the call's, so a

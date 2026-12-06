@@ -16,7 +16,47 @@
 //   - HTTP on 80 (and on each other port of the list) by the `Host` header of each request.
 //   - The Harness's listener on loopback (`listen.harness`): plain HTTP, the path `/<id>/<rest>`
 //     names a target of `targets` by its id, and `proxy` makes the call to that target's URL.
+//   - On the Harness's listener, `GET /_jr2/fetches`: the freshness of each Repo's fetches (below).
+//     A target's id never starts with `_`, so no target has this path.
 //   - `GET /keys` on `listen.keys` (`{"ca":"<PEM>"}`), and `GET /healthz` on `listen.health`.
+//
+// # A Repo's fetch (ADR-0053, ADR-0075)
+//
+// The Repos of the Workspace are the config's `repos` (the bound Repos) and the file `repos.json`
+// in the folder of the config file (the per-run Repos, which the operator writes from the
+// Workspace object: `[{"slot":"lib","url":"…","identity":"host/path"}]`; absent is none). Each
+// Repo's host is an Intercepted host, on the port of its url when the url is https, else on 443.
+// On a Repo's path (`/<path>` or `/<path>.git`, the path of the identity that the cache derives;
+// case is ignored), on that host:
+//
+//   - `GET …/info/refs?service=git-upload-pack`, `POST …/git-upload-pack`,
+//     `POST …/info/lfs/objects/batch` and `GET …/info/lfs/objects/<oid>` go to the cache
+//     (`cache`), on the path `/<path>.git/…`. The cache gets git's and git-lfs's own headers
+//     (Git-Protocol, Content-Type, Content-Encoding, Accept, Accept-Encoding, User-Agent) and
+//     `Jr2-Repo-Url` (the Repo's url) and `Jr2-Repo-Base` (its `base`, when set), and no other
+//     header of the Sandbox: no credential and no `Jr2-` header.
+//   - git's push service (`…/git-receive-pack`, `…/info/refs?service=git-receive-pack`) gets 403
+//     with the reason, and so does each other `…/info/lfs/` route.
+//   - Each other request follows the Egress list: it reaches the host only when an entry or a
+//     granted secret names it, else 403.
+//
+// `proxy` removes each `Jr2-` header of the cache's answer. When the answer carries
+// `Jr2-Freshness`, it keeps the result for the Repo: a count of the asks and the last 16 results.
+// `GET /_jr2/fetches` gives them, in the order of `repos`, then of repos.json:
+//
+//	{"repos":[{"slot":"app","url":"https://github.com/acme/app.git","identity":"github.com/acme/app",
+//	  "count":7,"results":[{"seq":7,"at":"2026-12-05T09:31:02Z","freshness":"stale",
+//	  "lastFetched":"2026-12-05T09:30:00Z","reason":"<git's error, decoded, at most 1024 bytes>",
+//	  "status":200}]}]}
+//
+// `seq` numbers the asks of one Repo from 1, so a reader that took `count` before its fetch reads
+// the results of its fetch as those with a greater `seq`. An answer with no valid `Jr2-Freshness`
+// (the cache did not ask the remote, or no answer came) is no result.
+//
+// The fetch turn: `proxy` carries the answers of one `git-upload-pack` connection of a Repo at a
+// time. A connection takes the turn when the cache's first answer to it came, and keeps it while
+// its next answers come; it gives it back when it closes, or 2 s after its last answer ended. An
+// answer of another connection waits at most 30 s for the turn, then goes on.
 //
 // # The config
 //
@@ -64,7 +104,13 @@
 //	  ],
 //	  "roots": "/etc/jr2/ca/roots.crt",    // optional: the roots; default the system's roots
 //	  "caBundle": "/etc/jr2/ca/extra.crt", // optional: the user's caBundle, added to the roots
-//	  "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/12"]  // refused by the dial guard as private
+//	  "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/12"], // refused by the dial guard as private
+//	  "cache": "jr2-repo-cache.jr2.svc.cluster.local:8080", // the Instance's cache: the full name
+//	                                // of its Service (no search list applies) or an address; port
+//	                                // default 8080. Absent: a Repo's fetch gets 502.
+//	  "repos": [                    // the bound Repos of the Workspace (ADR-0053)
+//	    {"slot": "app", "url": "https://github.com/acme/app.git", "base": "main"} // base optional
+//	  ]
 //	}
 //
 // The Stand-in of a secret is `jr2-held-<name>`. The Intercepted hosts of the ports of the Sandbox
@@ -125,6 +171,10 @@ type Config struct {
 	Roots        string   `json:"roots"`
 	CABundle     string   `json:"caBundle"`
 	ClusterCIDRs []string `json:"clusterCidrs"`
+	// Repos are the bound Repos of the Workspace (ADR-0053).
+	Repos []RepoConfig `json:"repos"`
+	// Cache is the Instance's cache: host or host:port of the Service `jr2-repo-cache`.
+	Cache string `json:"cache"`
 }
 
 // Listen holds each listen address.
@@ -179,7 +229,20 @@ func Load(path string) (*Rules, error) {
 	if n > MaxConfigBytes {
 		return nil, fmt.Errorf("the config %s is larger than %d bytes", path, MaxConfigBytes)
 	}
-	return Parse(buf[:n])
+	r, err := Parse(buf[:n])
+	if err != nil {
+		return nil, err
+	}
+	runRepos, err := readRunRepos(path)
+	if err != nil {
+		return nil, err
+	}
+	if runRepos != nil {
+		if err := r.AddRunRepos(runRepos, r.skipped); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
 
 func readFull(f *os.File, buf []byte) (int, error) {
@@ -276,6 +339,7 @@ func (c *Config) rules() (*Rules, error) {
 		open:       map[hostPort]bool{},
 		targets:    map[string]*target{},
 		interceptN: map[string]bool{},
+		repos:      map[hostPort][]*repo{},
 	}
 	switch c.Role {
 	case "", "sandbox":
@@ -317,6 +381,17 @@ func (c *Config) rules() (*Rules, error) {
 		if err := r.addTarget(i, t); err != nil {
 			return nil, err
 		}
+	}
+	cache, err := cacheAddr(c.Cache)
+	if err != nil {
+		return nil, fmt.Errorf("cache: %q: %v", c.Cache, err)
+	}
+	if cache.host != "" && !r.sandbox {
+		return nil, errors.New("cache: the Instance Custodian has no Sandbox, so no fetch")
+	}
+	r.cache = cache
+	if err := r.addBoundRepos(c.Repos); err != nil {
+		return nil, err
 	}
 	// The ports of the Sandbox: 80 and 443, each port of an entry, and each port of a bound host.
 	if r.sandbox {
@@ -547,8 +622,8 @@ func (r *Rules) addEntry(i int, e Entry) error {
 
 func (r *Rules) addTarget(i int, t Target) error {
 	where := fmt.Sprintf("targets[%d]", i)
-	if t.ID == "" || len(t.ID) > 64 || strings.ContainsAny(t.ID, "/?#%") {
-		return fmt.Errorf("%s: id %q is empty or holds / ? # %%", where, t.ID)
+	if t.ID == "" || len(t.ID) > 64 || strings.ContainsAny(t.ID, "/?#%") || strings.HasPrefix(t.ID, "_") {
+		return fmt.Errorf("%s: id %q is empty, starts with _ (jr2's own routes) or holds / ? # %%", where, t.ID)
 	}
 	if _, dup := r.targets[t.ID]; dup {
 		return fmt.Errorf("%s: id %q is there twice", where, t.ID)

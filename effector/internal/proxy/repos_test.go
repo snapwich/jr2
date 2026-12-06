@@ -1,0 +1,889 @@
+package proxy
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cgi"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The tests of a Repo's fetch through `proxy` (ADR-0053, ADR-0075). The cache is a stand-in, not
+// operator/internal/instancecache itself: that package is internal to the operator's Go module,
+// which this module cannot import, and its server refuses a caller on loopback. The stand-in does
+// what doc.go of instancecache states for each request that these tests make: it reads the Repo
+// from Jr2-Repo-Url, refuses a path that is not that Repo's (404), a push (403), an LFS route other
+// than the batch and the download (403) and a protocol other than v2 (400), serves git's fetch with
+// the real `git http-backend`, and writes Jr2-Freshness, Jr2-Last-Fetched and Jr2-Stale-Reason
+// (percent-encoded) on each answer to an `ls-refs`, before the first body byte.
+
+type cacheSeen struct {
+	Method, Path, Query string
+	Header              http.Header
+	LsRefs              bool
+}
+
+type fakeCache struct {
+	t    *testing.T
+	root string // GIT_PROJECT_ROOT: <root>/<identity path>.git is each bare repository
+	l    net.Listener
+
+	mu          sync.Mutex
+	seen        []cacheSeen
+	stale       string // "" answers fresh; else the reason of a stale answer
+	lastFetched string
+	hold        chan struct{} // when set, the next upload-pack answer waits on it after its headers
+	held        chan struct{} // closed when that answer sent its headers
+}
+
+func newFakeCache(t *testing.T) *fakeCache {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	backend, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Skip("git --exec-path failed")
+	}
+	f := &fakeCache{t: t, root: t.TempDir(), lastFetched: "2026-12-05T09:30:00Z"}
+	h := &cgi.Handler{
+		Path: filepath.Join(strings.TrimSpace(string(backend)), "git-http-backend"),
+		Env:  []string{"GIT_PROJECT_ROOT=" + f.root, "GIT_HTTP_EXPORT_ALL=1", "HOME=" + f.root},
+	}
+	if _, err := os.Stat(h.Path); err != nil {
+		t.Skip("git-http-backend is not installed")
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.l = l
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(w, r, h) })}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return f
+}
+
+func (f *fakeCache) addr() string { return f.l.Addr().String() }
+
+func (f *fakeCache) got() []cacheSeen {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]cacheSeen(nil), f.seen...)
+}
+
+func (f *fakeCache) serve(w http.ResponseWriter, r *http.Request, backend http.Handler) {
+	var body []byte
+	if r.Body != nil {
+		body, _ = io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	}
+	plain := body
+	if r.Header.Get("Content-Encoding") == "gzip" {
+		if zr, err := gzip.NewReader(bytes.NewReader(body)); err == nil {
+			plain, _ = io.ReadAll(zr)
+		}
+	}
+	lsRefs := bytes.Contains(plain, []byte("command=ls-refs"))
+	f.mu.Lock()
+	f.seen = append(f.seen, cacheSeen{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), LsRefs: lsRefs})
+	stale, last, hold, held := f.stale, f.lastFetched, f.hold, f.held
+	f.mu.Unlock()
+
+	rp, err := parseRepo(r.Header.Get(HeaderRepoURL))
+	if err != nil {
+		http.Error(w, "jr2: the Repo's url: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, rp.path+".git")
+	if !ok {
+		rest, ok = strings.CutPrefix(r.URL.Path, rp.path)
+	}
+	if !ok {
+		http.Error(w, "jr2: the path does not name the Repo that the request states", http.StatusNotFound)
+		return
+	}
+	switch {
+	case rest == "/git-receive-pack" || (rest == "/info/refs" && r.URL.Query().Get("service") == "git-receive-pack"):
+		http.Error(w, "jr2: a push from a Sandbox is refused", http.StatusForbidden)
+		return
+	case rest == "/info/lfs/objects/batch":
+		w.Header().Set("Content-Type", "application/vnd.git-lfs+json")
+		_, _ = io.WriteString(w, `{"objects":[]}`)
+		return
+	case strings.HasPrefix(rest, "/info/lfs/objects/"):
+		http.Error(w, "jr2: no such object", http.StatusNotFound)
+		return
+	case strings.HasPrefix(rest, "/info/lfs/"):
+		http.Error(w, "jr2: downloads only", http.StatusForbidden)
+		return
+	case rest != "/info/refs" && rest != "/git-upload-pack":
+		http.NotFound(w, r)
+		return
+	}
+	if !strings.Contains(r.Header.Get("Git-Protocol"), "version=2") {
+		http.Error(w, "jr2: the cache speaks git's protocol v2 alone", http.StatusBadRequest)
+		return
+	}
+	if lsRefs {
+		if stale == "" {
+			w.Header().Set(HeaderFreshness, "fresh")
+		} else {
+			w.Header().Set(HeaderFreshness, "stale")
+			w.Header().Set(HeaderStaleReason, encodeReason(stale))
+		}
+		w.Header().Set(HeaderLastFetched, last)
+	}
+	// The real backend gets the path of the Repo's folder under the root.
+	r.URL.Path = rp.path + ".git" + rest
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	r.ContentLength = int64(len(body))
+	r.Header.Del("Transfer-Encoding")
+	if hold != nil && rest == "/git-upload-pack" {
+		f.mu.Lock()
+		f.hold = nil
+		f.mu.Unlock()
+		hw := &holdWriter{ResponseWriter: w, hold: hold, held: held}
+		backend.ServeHTTP(hw, r)
+		return
+	}
+	backend.ServeHTTP(w, r)
+}
+
+// holdWriter sends the answer's headers and its first bytes, then waits.
+type holdWriter struct {
+	http.ResponseWriter
+	hold, held chan struct{}
+	once       sync.Once
+}
+
+func (h *holdWriter) Write(p []byte) (int, error) {
+	n, err := h.ResponseWriter.Write(p)
+	h.once.Do(func() {
+		h.ResponseWriter.(http.Flusher).Flush()
+		close(h.held)
+		<-h.hold
+	})
+	return n, err
+}
+
+// encodeReason is the cache's encoding of Jr2-Stale-Reason: each byte outside 0x20-0x7E, and each
+// `%`, as `%XX`.
+func encodeReason(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		if c < 0x20 || c > 0x7e || c == '%' {
+			fmt.Fprintf(&b, "%%%02X", c)
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// git runs git with no config of the host's, and fails the test on an error.
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := gitOut(dir, args...)
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func gitOut(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	home := filepath.Join(os.TempDir(), "jr2-proxy-test-home")
+	_ = os.MkdirAll(home, 0o700)
+	cmd.Env = append(os.Environ(), "HOME="+home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t",
+		"GIT_COMMITTER_EMAIL=t@t", "GIT_ASKPASS=/bin/false")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// bare makes the bare repository of a Repo path in the cache, with one commit on main, and gives
+// a work tree that pushes to it.
+func (f *fakeCache) bare(t *testing.T, path string) string {
+	t.Helper()
+	dir := filepath.Join(f.root, path+".git")
+	runGit(t, f.root, "init", "-q", "--bare", "-b", "main", dir)
+	work := t.TempDir()
+	runGit(t, work, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("one\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "add", "a.txt")
+	runGit(t, work, "commit", "-q", "-m", "one")
+	runGit(t, work, "push", "-q", dir, "main")
+	return work
+}
+
+// repoRig is a `proxy` with Repos of git.repo.test and the stand-in cache.
+type repoRig struct {
+	*rig
+	cache *fakeCache
+	caPEM string
+}
+
+func newRepoRig(t *testing.T, mutate func(cfg map[string]any, o *Options)) *repoRig {
+	t.Helper()
+	fc := newFakeCache(t)
+	r := newRig(t, func(cfg map[string]any, o *Options) {
+		cfg["cache"] = fc.addr()
+		cfg["repos"] = []map[string]any{
+			{"slot": "app", "url": "https://git.repo.test/acme/app.git", "base": "main"},
+		}
+		cfg["_runRepos"] = []map[string]any{
+			{"slot": "lib", "url": "git@git.repo.test:acme/lib.git", "identity": "git.repo.test/acme/lib"},
+		}
+		if mutate != nil {
+			mutate(cfg, o)
+		}
+	})
+	ca := filepath.Join(t.TempDir(), "sandbox-ca.pem")
+	if err := os.WriteFile(ca, r.srv.CA().CertPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &repoRig{rig: r, cache: fc, caPEM: ca}
+}
+
+// gitArgs are the options of a git in the Sandbox: the name git.repo.test resolves to the TLS port
+// of `proxy`, as the Fence and the resolver make it in a pod, and the Host header has no port.
+func (r *repoRig) gitArgs(extra ...string) []string {
+	_, p, _ := net.SplitHostPort(r.srv.Addr("tls"))
+	args := []string{
+		"-c", "http.sslCAInfo=" + r.caPEM,
+		"-c", "http.curloptResolve=git.repo.test:" + p + ":127.0.0.1",
+		"-c", "http.version=HTTP/1.1",
+		"-c", "protocol.version=2",
+		"-c", "http.extraHeader=Host: git.repo.test",
+		// A hostile Sandbox: a Repo url of its own choice, and a credential, on each request.
+		"-c", "http.extraHeader=Jr2-Repo-Url: https://git.repo.test/acme/other.git",
+		"-c", "http.extraHeader=Jr2-Freshness: fresh",
+		"-c", "http.extraHeader=Authorization: Bearer jr2-held-GIT_TOKEN",
+	}
+	return append(args, extra...)
+}
+
+func (r *repoRig) url(path string) string {
+	_, p, _ := net.SplitHostPort(r.srv.Addr("tls"))
+	return "https://git.repo.test:" + p + path
+}
+
+func (r *repoRig) fetches(t *testing.T) map[string]RepoFetches {
+	t.Helper()
+	res, err := http.Get("http://" + r.srv.Addr("harness") + RouteFetches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	var out struct {
+		Repos []RepoFetches `json:"repos"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]RepoFetches{}
+	for _, rf := range out.Repos {
+		m[rf.Slot] = rf
+	}
+	return m
+}
+
+// lsRefs is the body of git's `ls-refs` command in protocol v2.
+const lsRefs = "0014command=ls-refs\n00010009peel\n0000"
+
+func TestRepoCloneAndFetchGoToTheCache(t *testing.T) {
+	r := newRepoRig(t, nil)
+	work := r.cache.bare(t, "/acme/app")
+	dir := filepath.Join(t.TempDir(), "app")
+	runGit(t, "", append(r.gitArgs(), "clone", "-q", r.url("/acme/app.git"), dir)...)
+	if b, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(b) != "one\n" {
+		t.Fatalf("the clone holds %q, %v", b, err)
+	}
+	// A new commit on the remote: the fetch gets it.
+	if err := os.WriteFile(filepath.Join(work, "a.txt"), []byte("two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, work, "commit", "-q", "-am", "two")
+	runGit(t, work, "push", "-q", filepath.Join(r.cache.root, "acme/app.git"), "main")
+	runGit(t, dir, append(r.gitArgs(), "fetch", "-q", "origin")...)
+	if got := strings.TrimSpace(runGit(t, dir, "log", "-1", "--format=%s", "origin/main")); got != "two" {
+		t.Fatalf("origin/main is %q after the fetch", got)
+	}
+	seen := r.cache.got()
+	if len(seen) < 4 {
+		t.Fatalf("the cache saw %d requests", len(seen))
+	}
+	for _, s := range seen {
+		if s.Header.Get(HeaderRepoURL) != "https://git.repo.test/acme/app.git" || s.Header.Get(HeaderRepoBase) != "main" {
+			t.Fatalf("the cache saw the Repo %q, base %q", s.Header.Get(HeaderRepoURL), s.Header.Get(HeaderRepoBase))
+		}
+		if len(s.Header.Values(HeaderRepoURL)) != 1 || s.Header.Get(HeaderFreshness) != "" || s.Header.Get("Authorization") != "" {
+			t.Fatalf("a header of the Sandbox reached the cache: %v", s.Header)
+		}
+		if !strings.HasPrefix(s.Path, "/acme/app.git/") {
+			t.Fatalf("the cache saw the path %q", s.Path)
+		}
+	}
+	f := r.fetches(t)["app"]
+	if f.Count < 2 || f.Identity != "git.repo.test/acme/app" || f.URL != "https://git.repo.test/acme/app.git" {
+		t.Fatalf("the fetches of app: %+v", f)
+	}
+	last := f.Results[len(f.Results)-1]
+	if last.Freshness != "fresh" || last.LastFetched != "2026-12-05T09:30:00Z" || last.Seq != f.Count || last.Status != 200 {
+		t.Fatalf("the last result: %+v", last)
+	}
+	r.logHas(t, "action=cache", "repo=app", "status=200")
+}
+
+// A per-run Repo (repos.json) is a Repo of the Workspace as a bound one is, with no base.
+func TestARunRepoIsFetchedThroughTheCache(t *testing.T) {
+	r := newRepoRig(t, nil)
+	r.cache.bare(t, "/acme/lib")
+	dir := filepath.Join(t.TempDir(), "lib")
+	runGit(t, "", append(r.gitArgs(), "clone", "-q", r.url("/acme/lib"), dir)...)
+	for _, s := range r.cache.got() {
+		if s.Header.Get(HeaderRepoURL) != "git@git.repo.test:acme/lib.git" || len(s.Header.Values(HeaderRepoBase)) != 0 {
+			t.Fatalf("the cache saw %v", s.Header)
+		}
+	}
+	if f := r.fetches(t)["lib"]; f.Count == 0 {
+		t.Fatalf("no result for lib: %+v", f)
+	}
+}
+
+// A fetch in a clone that holds every ref sends `ls-refs` alone. A stale answer to it is the only
+// word of a failed remote fetch: `proxy` keeps it, and the Sandbox sees none of the headers.
+func TestAStaleLsRefsIsKeptAndNotShown(t *testing.T) {
+	r := newRepoRig(t, nil)
+	r.cache.bare(t, "/acme/app")
+	dir := filepath.Join(t.TempDir(), "app")
+	runGit(t, "", append(r.gitArgs(), "clone", "-q", r.url("/acme/app.git"), dir)...)
+	before := r.fetches(t)["app"].Count
+	r.cache.mu.Lock()
+	r.cache.stale = "fatal: unable to access 'https://git.repo.test/acme/app.git/': Could not resolve host\n\x1b[31m100%"
+	r.cache.lastFetched = "2026-12-04T08:00:00Z"
+	r.cache.mu.Unlock()
+	out := runGit(t, dir, append(r.gitArgs(), "fetch", "origin")...)
+	if strings.Contains(out, "jr2") {
+		t.Fatalf("git printed a word of jr2's: %s", out)
+	}
+	var sentLs int
+	for _, s := range r.cache.got() {
+		if s.LsRefs {
+			sentLs++
+		}
+	}
+	f := r.fetches(t)["app"]
+	if f.Count != before+1 {
+		t.Fatalf("count %d after %d", f.Count, before)
+	}
+	last := f.Results[len(f.Results)-1]
+	if last.Freshness != "stale" || last.LastFetched != "2026-12-04T08:00:00Z" || last.Seq != before+1 ||
+		last.Reason != "fatal: unable to access 'https://git.repo.test/acme/app.git/': Could not resolve host[31m100%" {
+		t.Fatalf("the stale result: %+v", last)
+	}
+	// The answer that the Sandbox gets has no Jr2- header.
+	c := r.client(false)
+	req, _ := http.NewRequest("POST", "https://git.repo.test/acme/app.git/git-upload-pack", strings.NewReader(lsRefs))
+	req.Header.Set("Git-Protocol", "version=2")
+	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("ls-refs: %d", res.StatusCode)
+	}
+	for k := range res.Header {
+		if strings.HasPrefix(strings.ToLower(k), "jr2-") {
+			t.Fatalf("the Sandbox got %s", k)
+		}
+	}
+	if n := r.fetches(t)["app"].Count; n != before+2 {
+		t.Fatalf("count %d", n)
+	}
+}
+
+// Only the last 16 results are kept; the count goes on.
+func TestTheResultsAreBounded(t *testing.T) {
+	r := newRepoRig(t, nil)
+	r.cache.bare(t, "/acme/app")
+	c := r.client(false)
+	for range 20 {
+		req, _ := http.NewRequest("POST", "https://git.repo.test/acme/app/git-upload-pack", strings.NewReader(lsRefs))
+		req.Header.Set("Git-Protocol", "version=2")
+		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+	}
+	f := r.fetches(t)["app"]
+	if f.Count != 20 || len(f.Results) != FetchResults || f.Results[0].Seq != 5 || f.Results[15].Seq != 20 {
+		t.Fatalf("count %d, %d results, first %d", f.Count, len(f.Results), f.Results[0].Seq)
+	}
+}
+
+func TestAPushIsRefusedWithTheReason(t *testing.T) {
+	r := newRepoRig(t, nil)
+	r.cache.bare(t, "/acme/app")
+	dir := filepath.Join(t.TempDir(), "app")
+	runGit(t, "", append(r.gitArgs(), "clone", "-q", r.url("/acme/app.git"), dir)...)
+	runGit(t, dir, "commit", "-q", "--allow-empty", "-m", "mine")
+	if out, err := gitOut(dir, append(r.gitArgs(), "push", "origin", "HEAD:main")...); err == nil {
+		t.Fatalf("the push passed: %s", out)
+	}
+	n := len(r.cache.got())
+	c := r.client(false)
+	for _, u := range []string{
+		"https://git.repo.test/acme/app.git/git-receive-pack",
+		"https://git.repo.test/Acme/App.git/Git-Receive-Pack",
+		"https://git.repo.test/acme/app/info/refs?service=git-receive-pack",
+		"https://git.repo.test/acme/app/info/refs?x=1&service=git-receive-pack",
+	} {
+		code, body, _ := r.do(c, "POST", u, nil)
+		if code != 403 || !strings.Contains(body, "a Machine's push() publishes a branch") {
+			t.Fatalf("%s: %d %s", u, code, body)
+		}
+	}
+	// An LFS upload, and the locks, are refused too.
+	for _, u := range []string{
+		"https://git.repo.test/acme/app.git/info/lfs/objects/" + strings.Repeat("a", 64) + "/verify",
+		"https://git.repo.test/acme/app.git/info/lfs/locks/verify",
+	} {
+		if code, _, _ := r.do(c, "POST", u, nil); code != 403 {
+			t.Fatalf("%s: %d", u, code)
+		}
+	}
+	if got := len(r.cache.got()); got != n {
+		t.Fatalf("a refused request reached the cache: %d then %d", n, got)
+	}
+	r.logHas(t, "reason=push", "status=403")
+}
+
+// The Sandbox's own Jr2-Repo-Url is removed: the cache gets the Repo of the path.
+func TestASandboxCannotNameAnotherRepo(t *testing.T) {
+	r := newRepoRig(t, nil)
+	r.cache.bare(t, "/acme/app")
+	c := r.client(true)
+	code, _, _ := r.do(c, "GET", "https://git.repo.test/acme/app.git/info/refs?service=git-upload-pack", map[string]string{
+		"Git-Protocol": "version=2", HeaderRepoURL: "https://evil.test/acme/app.git", HeaderRepoBase: "--upload-pack=x",
+		"Jr2-Other": "1", "X-Api-Key": "jr2-held-API_KEY", "Cookie": "a=b",
+	})
+	if code != 200 {
+		t.Fatalf("info/refs: %d", code)
+	}
+	s := r.cache.got()[0]
+	if s.Header.Get(HeaderRepoURL) != "https://git.repo.test/acme/app.git" || s.Header.Get(HeaderRepoBase) != "main" ||
+		s.Header.Get("Jr2-Other") != "" || s.Header.Get("X-Api-Key") != "" || s.Header.Get("Cookie") != "" ||
+		s.Query != "service=git-upload-pack" {
+		t.Fatalf("the cache saw %+v", s)
+	}
+}
+
+// A path of a Repo that is not the Workspace's does not reach the cache. The host is an
+// Intercepted host for its Repos alone, so the request is refused.
+func TestAnotherRepoOfTheHostDoesNotReachTheCache(t *testing.T) {
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) {
+		cfg["_runRepos"] = []map[string]any{
+			{"slot": "lib", "url": "git@git.repo.test:acme/lib.git", "identity": "git.repo.test/acme/lib"},
+			{"slot": "bad", "url": "/srv/local/repo", "identity": "/srv/local/repo"},
+			{"slot": "lie", "url": "https://git.repo.test/acme/x", "identity": "git.repo.test/acme/other"},
+			{"slot": "addr", "url": "https://10.0.0.1/acme/x", "identity": "10.0.0.1/acme/x"},
+		}
+	})
+	c := r.client(false)
+	for _, u := range []string{
+		"https://git.repo.test/acme/other.git/info/refs?service=git-upload-pack",
+		"https://git.repo.test/acme/x.git/info/refs?service=git-upload-pack",
+		"https://git.repo.test/acme/application.git/info/refs?service=git-upload-pack",
+		"https://git.repo.test/acme/app.git/info/refs",
+		"https://git.repo.test/acme/app.git/HEAD",
+		"https://git.repo.test/acme/app.git/info/refs?service=git-upload-pack&x=1",
+	} {
+		code, body, _ := r.do(c, "GET", u, map[string]string{"Git-Protocol": "version=2"})
+		if code != 403 || !strings.Contains(body, "not on the Egress list") {
+			t.Fatalf("%s: %d %s", u, code, body)
+		}
+	}
+	if n := len(r.cache.got()); n != 0 {
+		t.Fatalf("the cache got %d requests", n)
+	}
+	r.logHas(t, "action=refuse", "repo=bad", "reason=repo-url")
+	r.logHas(t, "repo=lie", "reason=repo-url")
+	r.logHas(t, "repo=addr", "reason=repo-url")
+	if _, ok := r.fetches(t)["lie"]; ok {
+		t.Fatal("a Repo whose identity is a lie is kept")
+	}
+}
+
+// Each other request to a Repo's host follows the Egress list: with an entry, it reaches the host,
+// with its credential headers removed.
+func TestOtherRequestsToARepoHostFollowTheList(t *testing.T) {
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) {
+		cfg["repos"] = []map[string]any{{"slot": "app", "url": "https://tunnel.test/acme/app.git"}}
+		delete(cfg, "_runRepos")
+	})
+	r.cache.bare(t, "/acme/app")
+	c := r.client(false)
+	if code, body, _ := r.do(c, "GET", "https://tunnel.test/api/x", map[string]string{"Authorization": "Bearer t"}); code != 200 || body != "ok" {
+		t.Fatalf("a request off the Repo's path: %d %s", code, body)
+	}
+	if got := r.up.last(t); got.Path != "/api/x" || got.Header.Get("Authorization") != "" {
+		t.Fatalf("the host saw %+v", got)
+	}
+	if code, _, _ := r.do(c, "GET", "https://tunnel.test/acme/app.git/info/refs?service=git-upload-pack", map[string]string{"Git-Protocol": "version=2"}); code != 200 {
+		t.Fatalf("info/refs: %d", code)
+	}
+	if n := len(r.cache.got()); n != 1 {
+		t.Fatalf("the cache got %d requests", n)
+	}
+	// The Repo's host is now intercepted: the Sandbox's TLS ends at `proxy`, and plain HTTP to it
+	// is refused.
+	if code, _, _ := r.do(r.client(false), "GET", "http://tunnel.test/x", nil); code != 403 {
+		t.Fatalf("plain HTTP to a Repo's host: %d", code)
+	}
+}
+
+func TestLFSDownloadGoesToTheCache(t *testing.T) {
+	r := newRepoRig(t, nil)
+	c := r.client(false)
+	req, _ := http.NewRequest("POST", "https://git.repo.test/acme/app.git/info/lfs/objects/batch",
+		strings.NewReader(`{"operation":"download","objects":[]}`))
+	req.Header.Set("Accept", "application/vnd.git-lfs+json")
+	req.Header.Set("Content-Type", "application/vnd.git-lfs+json")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 200 || string(b) != `{"objects":[]}` {
+		t.Fatalf("batch: %d %s", res.StatusCode, b)
+	}
+	oid := strings.Repeat("ab", 32)
+	if code, _, _ := r.do(c, "GET", "https://git.repo.test/acme/app.git/info/lfs/objects/"+oid, nil); code != 404 {
+		t.Fatalf("download: %d", code)
+	}
+	seen := r.cache.got()
+	if len(seen) != 2 || seen[0].Path != "/acme/app.git/info/lfs/objects/batch" || seen[1].Path != "/acme/app.git/info/lfs/objects/"+oid ||
+		seen[0].Header.Get("Accept") != "application/vnd.git-lfs+json" {
+		t.Fatalf("the cache saw %+v", seen)
+	}
+	// A batch by GET is no route of the cache.
+	if code, _, _ := r.do(c, "GET", "https://git.repo.test/acme/app.git/info/lfs/objects/batch", nil); code != 405 {
+		t.Fatalf("GET batch: %d", code)
+	}
+}
+
+func TestACacheThatIsDownGives502WithTheReason(t *testing.T) {
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) {
+		l, _ := net.Listen("tcp", "127.0.0.1:0")
+		cfg["cache"] = l.Addr().String()
+		_ = l.Close()
+	})
+	code, body, _ := r.do(r.client(false), "GET", "https://git.repo.test/acme/app.git/info/refs?service=git-upload-pack", nil)
+	if code != 502 || !strings.Contains(body, "jr2-repo-cache could not be reached") {
+		t.Fatalf("%d %s", code, body)
+	}
+	if f := r.fetches(t)["app"]; f.Count != 0 {
+		t.Fatalf("a result with no answer: %+v", f)
+	}
+	// With no cache in the config, a fetch has no way.
+	r2 := newRepoRig(t, func(cfg map[string]any, _ *Options) { delete(cfg, "cache") })
+	code, body, _ = r2.do(r2.client(false), "GET", "https://git.repo.test/acme/app.git/info/refs?service=git-upload-pack", nil)
+	if code != 502 || !strings.Contains(body, "cache is not in the config") {
+		t.Fatalf("%d %s", code, body)
+	}
+}
+
+// Two fetches of one Repo take turns (ADR-0075): the second answer waits until the first
+// connection's answer ended and its turn went back.
+func TestTwoFetchesOfARepoTakeTurns(t *testing.T) {
+	r := newRepoRig(t, func(_ map[string]any, o *Options) {
+		o.TurnIdle = 200 * time.Millisecond
+		o.TurnWait = 20 * time.Second
+	})
+	r.cache.bare(t, "/acme/app")
+	hold, held := make(chan struct{}), make(chan struct{})
+	r.cache.mu.Lock()
+	r.cache.hold, r.cache.held = hold, held
+	r.cache.mu.Unlock()
+	post := func(done chan<- time.Time) {
+		c := r.client(false)
+		req, _ := http.NewRequest("POST", "https://git.repo.test/acme/app.git/git-upload-pack", strings.NewReader(lsRefs))
+		req.Header.Set("Git-Protocol", "version=2")
+		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		res, err := c.Do(req)
+		if err != nil {
+			t.Error(err)
+			done <- time.Now()
+			return
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		done <- time.Now()
+	}
+	first, second := make(chan time.Time, 1), make(chan time.Time, 1)
+	go post(first)
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first answer did not start")
+	}
+	go post(second)
+	// The cache answers the second at once; `proxy` holds it in line.
+	deadline := time.Now().Add(10 * time.Second)
+	for len(r.cache.got()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-second:
+		t.Fatal("the second fetch did not wait for the first")
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(hold)
+	end1 := <-first
+	var end2 time.Time
+	select {
+	case end2 = <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second fetch never got its turn")
+	}
+	if end2.Before(end1) {
+		t.Fatal("the second answer ended before the first")
+	}
+}
+
+// The turn only helps: a fetch that waited TurnWait goes on.
+func TestATurnWaitsAtMostItsBound(t *testing.T) {
+	r := newRepoRig(t, func(_ map[string]any, o *Options) { o.TurnWait = 300 * time.Millisecond })
+	r.cache.bare(t, "/acme/app")
+	hold, held := make(chan struct{}), make(chan struct{})
+	defer close(hold)
+	r.cache.mu.Lock()
+	r.cache.hold, r.cache.held = hold, held
+	r.cache.mu.Unlock()
+	go func() {
+		c := r.client(false)
+		req, _ := http.NewRequest("POST", "https://git.repo.test/acme/app.git/git-upload-pack", strings.NewReader(lsRefs))
+		req.Header.Set("Git-Protocol", "version=2")
+		req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+		if res, err := c.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
+		}
+	}()
+	select {
+	case <-held:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first answer did not start")
+	}
+	start := time.Now()
+	c := r.client(false)
+	req, _ := http.NewRequest("POST", "https://git.repo.test/acme/app.git/git-upload-pack", strings.NewReader(lsRefs))
+	req.Header.Set("Git-Protocol", "version=2")
+	req.Header.Set("Content-Type", "application/x-git-upload-pack-request")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 200 || time.Since(start) < 250*time.Millisecond || time.Since(start) > 8*time.Second {
+		t.Fatalf("status %d after %s", res.StatusCode, time.Since(start))
+	}
+}
+
+// One connection keeps its turn from its `ls-refs` to its `fetch`, and gives it back when it
+// closes.
+func TestAConnectionKeepsItsTurnUntilItCloses(t *testing.T) {
+	var tu turns
+	rp := &repo{}
+	a, b := &connTurn{}, &connTurn{}
+	ctx := t.Context()
+	if !tu.take(ctx, a, rp, time.Second, time.Hour) {
+		t.Fatal("a did not take the turn")
+	}
+	tu.give(a, rp, time.Hour)
+	if !tu.take(ctx, a, rp, 10*time.Millisecond, time.Hour) {
+		t.Fatal("a lost its own turn")
+	}
+	tu.give(a, rp, time.Hour)
+	if tu.take(ctx, b, rp, 50*time.Millisecond, time.Hour) {
+		t.Fatal("b took a turn that a holds")
+	}
+	a.close()
+	if !tu.take(ctx, b, rp, time.Second, time.Hour) {
+		t.Fatal("b did not take the turn after a closed")
+	}
+	tu.give(b, rp, 10*time.Millisecond)
+	if tu.take(ctx, a, rp, time.Second, time.Hour) {
+		t.Fatal("a closed connection took a turn")
+	}
+	c := &connTurn{}
+	if !tu.take(ctx, c, rp, time.Second, time.Hour) {
+		t.Fatal("the idle turn of b did not go back")
+	}
+}
+
+func TestTheFetchesRoute(t *testing.T) {
+	r := newRepoRig(t, nil)
+	h := "http://" + r.srv.Addr("harness")
+	res, err := http.Get(h + RouteFetches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	want := `{"repos":[{"slot":"app","url":"https://git.repo.test/acme/app.git","identity":"git.repo.test/acme/app","count":0,"results":[]},` +
+		`{"slot":"lib","url":"git@git.repo.test:acme/lib.git","identity":"git.repo.test/acme/lib","count":0,"results":[]}]}` + "\n"
+	if res.StatusCode != 200 || string(b) != want || res.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("%d %s", res.StatusCode, b)
+	}
+	if res, err := http.Post(h+RouteFetches, "text/plain", nil); err != nil || res.StatusCode != 405 {
+		t.Fatalf("POST: %v", err)
+	}
+	// The route is not reached on a port of the Sandbox.
+	if code, _, _ := r.do(r.client(false), "GET", "https://git.repo.test"+RouteFetches, nil); code != 403 {
+		t.Fatalf("the route on the Sandbox's port: %d", code)
+	}
+}
+
+// parseRepo derives the identity that instancecache's ParseRepo derives (its identity_test.go).
+func TestParseRepoAgreesWithTheCache(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://github.com/acme/app.git":       "github.com/acme/app",
+		"https://GitHub.com/acme/App":           "github.com/acme/App",
+		"https://github.com:443/acme/app.git/":  "github.com/acme/app",
+		"https://git.corp:8443/team/repo.git":   "git.corp:8443/team/repo",
+		"ssh://git@github.com:22/acme/app.git":  "github.com/acme/app",
+		"git@github.com:acme/app.git":           "github.com/acme/app",
+		"git+ssh://git@github.com/acme/app.git": "github.com/acme/app",
+		"https://github.com/acme//./app.git":    "github.com/acme/app",
+		"http://git.corp/acme/app":              "git.corp/acme/app",
+	} {
+		rp, err := parseRepo(raw)
+		if err != nil || rp.identity != want {
+			t.Fatalf("%s: %v %v", raw, rp, err)
+		}
+	}
+	if rp, _ := parseRepo("https://git.corp:8443/team/repo.git"); rp.hp != (hostPort{"git.corp", 8443}) {
+		t.Fatalf("an https port: %+v", rp.hp)
+	}
+	if rp, _ := parseRepo("ssh://git@git.corp:2222/team/repo.git"); rp.hp != (hostPort{"git.corp", 443}) {
+		t.Fatalf("an ssh port: %+v", rp.hp)
+	}
+	for _, bad := range []string{"", "/srv/repo", "file:///srv/repo", "git://host/r", "-u", "https://h/a/../b",
+		"https://h/a%2fb", "https://u:p@h/r", "https://h/r?x=1", "https://127.1/r", "https://localhost/r",
+		"https://h/r b", "https://h/", "https://h/ré", "https://h/" + strings.Repeat("a", 600)} {
+		if _, err := parseRepo(bad); err == nil {
+			t.Fatalf("%q passed", bad)
+		}
+	}
+}
+
+func TestReadFreshnessIsBounded(t *testing.T) {
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	h := http.Header{}
+	if _, ok := readFreshness(h, 200, now); ok {
+		t.Fatal("no header is a result")
+	}
+	h.Set(HeaderFreshness, "maybe")
+	if _, ok := readFreshness(h, 200, now); ok {
+		t.Fatal("a wrong freshness is a result")
+	}
+	h.Set(HeaderFreshness, "stale")
+	h.Set(HeaderLastFetched, "yesterday")
+	h.Set(HeaderStaleReason, "a%0Ab%ZZ"+strings.Repeat("x", 10000)+"cause")
+	res, ok := readFreshness(h, 503, now)
+	if !ok || res.LastFetched != "" || res.Status != 503 || len(res.Reason) > maxReason ||
+		!strings.HasPrefix(res.Reason, "...") || !strings.HasSuffix(res.Reason, "cause") || strings.ContainsAny(res.Reason, "\n") {
+		t.Fatalf("%+v", res)
+	}
+	h.Set(HeaderStaleReason, "%E2%9C%93 ok%0D%0A")
+	if res, _ := readFreshness(h, 200, now); res.Reason != "✓ ok" {
+		t.Fatalf("%q", res.Reason)
+	}
+	if got := cleanText(strings.Repeat("✓", 600), 100); len(got) > 100 || !strings.HasPrefix(got, "...✓") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestRepoConfigIsChecked(t *testing.T) {
+	base := func(extra string) string {
+		if extra == "" {
+			return `{"address":"10.96.4.17"}`
+		}
+		return `{"address":"10.96.4.17",` + extra + `}`
+	}
+	for name, cfg := range map[string]string{
+		"a bad url":            base(`"repos":[{"slot":"a","url":"/srv/x"}]`),
+		"a bad slot":           base(`"repos":[{"slot":"-a","url":"https://h.test/x"}]`),
+		"a bad base":           base(`"repos":[{"slot":"a","url":"https://h.test/x","base":"--upload-pack=x"}]`),
+		"a base with ..":       base(`"repos":[{"slot":"a","url":"https://h.test/x","base":"a..b"}]`),
+		"a reserved port":      base(`"repos":[{"slot":"a","url":"https://h.test:8443/x"}]`),
+		"an unknown field":     base(`"repos":[{"slot":"a","url":"https://h.test/x","key":"k"}]`),
+		"a bad cache":          base(`"cache":"http://x"`),
+		"a target id with _":   base(`"targets":[{"id":"_jr2","url":"https://m.test"}]`),
+		"a cache on instance":  `{"role":"instance","cache":"c.test"}`,
+		"a raw host as a Repo": base(`"egress":[{"host":"h.test","port":2222,"raw":true}],"repos":[{"slot":"a","url":"https://h.test:2222/x"}]`),
+	} {
+		if _, err := Parse([]byte(cfg)); err == nil {
+			t.Fatalf("%s passed", name)
+		}
+	}
+	r, err := Parse([]byte(base(`"cache":"jr2-repo-cache.jr2.svc.cluster.local","repos":[{"slot":"a","url":"https://h.test:2443/x"}]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.cache != (hostPort{"jr2-repo-cache.jr2.svc.cluster.local", DefaultCachePort}) || r.portAddr[2443] != ":2443" || !r.Resolves("h.test") {
+		t.Fatalf("%+v %v", r.cache, r.portAddr)
+	}
+	for name, data := range map[string]string{
+		"not a list":       `{"slot":"a"}`,
+		"an unknown field": `[{"slot":"a","url":"https://h.test/x","identity":"h.test/x","base":"main"}]`,
+		"two values":       `[] []`,
+		"a bad slot":       `[{"slot":"../x","url":"https://h.test/x","identity":"h.test/x"}]`,
+		"too many":         "[" + strings.Repeat(`{"slot":"a","url":"https://h.test/x","identity":"h.test/x"},`, MaxRepos) + `{"slot":"a","url":"https://h.test/x","identity":"h.test/x"}]`,
+		"too large":        strings.Repeat(" ", MaxReposBytes+1) + "[]",
+	} {
+		r, _ := Parse([]byte(base("")))
+		if err := r.AddRunRepos([]byte(data), nil); err == nil {
+			t.Fatalf("%s passed", name)
+		}
+	}
+	// Load reads repos.json beside the config.
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "proxy.json")
+	_ = os.WriteFile(cfgPath, []byte(base("")), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, ReposFile), []byte(`[{"slot":"a","url":"https://h.test/x.git","identity":"h.test/x"}]`), 0o600)
+	lr, err := Load(cfgPath)
+	if err != nil || len(lr.repoList) != 1 || !lr.interceptN["h.test"] {
+		t.Fatalf("Load: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(dir, ReposFile), []byte(`nope`), 0o600)
+	if _, err := Load(cfgPath); err == nil {
+		t.Fatal("a bad repos.json passed")
+	}
+	_ = os.Remove(filepath.Join(dir, ReposFile))
+	if _, err := Load(cfgPath); err != nil {
+		t.Fatalf("no repos.json: %v", err)
+	}
+}

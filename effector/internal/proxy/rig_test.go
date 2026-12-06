@@ -331,10 +331,19 @@ func newRig(t *testing.T, mutate func(cfg map[string]any, o *Options)) *rig {
 	if mutate != nil {
 		mutate(cfgMap, &o)
 	}
+	// "_runRepos" is not a field of the config: it is the content of repos.json (repos_test.go).
+	runRepos, hasRun := cfgMap["_runRepos"]
+	delete(cfgMap, "_runRepos")
 	data, _ := json.Marshal(cfgMap)
 	rules, err := Parse(data)
 	if err != nil {
 		t.Fatalf("config: %v", err)
+	}
+	if hasRun {
+		b, _ := json.Marshal(runRepos)
+		if err := rules.AddRunRepos(b, rules.skipped); err != nil {
+			t.Fatalf("repos.json: %v", err)
+		}
 	}
 	srv, err := New(rules, o)
 	if err != nil {
