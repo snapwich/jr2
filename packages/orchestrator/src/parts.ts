@@ -112,7 +112,7 @@ export { open } from "./open.ts";
  * ```
  *
  * @see docs/concepts/workspaces.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 // What a Repo Slot resolves to (GLOSSARY.md "Binding").
 export type Binding = {
@@ -175,7 +175,7 @@ export type Binding = {
  * @see docs/concepts/workspaces.md
  * @see docs/guides/bind-open-parts.md
  * @see docs/guides/give-the-cluster-git-credentials.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 export type RepoSlot<TInput = unknown> =
   | typeof open

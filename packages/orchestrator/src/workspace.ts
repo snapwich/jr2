@@ -247,7 +247,7 @@ type SlotHandles<TSlots extends string> = {
  * @see docs/concepts/workspaces.md
  * @see docs/guides/write-a-workflow.md
  * @see docs/reference/decisions/0012-workspace-wrapper-machine.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 export type Workspaced<TInput, TSlots extends string> = WithoutEmptyIndex<TInput> & {
   workspace: WorkspaceHandles<TSlots>;
@@ -1141,7 +1141,7 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * @see docs/guides/size-a-workspace.md
  * @see docs/guides/add-tools-to-the-sandbox.md
  * @see docs/reference/decisions/0012-workspace-wrapper-machine.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 // `TSlots` defaults to `never`: with `repos` left out there is nothing to infer it from, and the
 // Workspace has no Repo Slot (ADR-0051). The no-slot options are a union member, not overloads of

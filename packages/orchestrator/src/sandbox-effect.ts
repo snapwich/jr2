@@ -1298,7 +1298,7 @@ export function credentialedCommandWith(
  * @see docs/concepts/effects.md
  * @see docs/guides/give-the-cluster-git-credentials.md
  * @see docs/reference/decisions/0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md
- * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md
+ * @see docs/reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md
  */
 export function push<const O extends PushOptions>(options?: O): EffectLogic<PushInput<O>, PushOutput> {
   // After an Orchestrator restart, a push is sent again with only the commit its intent row holds
