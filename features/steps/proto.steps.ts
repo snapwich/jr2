@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { commandView, workspaceView, type WorkspaceView } from "@jr2/orchestrator/internal";
 import { E2EWorld } from "./world.ts";
 import { kubectl, probeJson, toolResultWith } from "./kind.steps.ts";
+import { targetAnswered } from "../lib/fence-bytes.ts";
 
 /** The resources of the objects, as kubectl names them. */
 const WORKSPACES = "workspaces.jr2.dev";
@@ -162,44 +163,77 @@ Then(
 
 // --- (b) the Egress list ---------------------------------------------------------------------------
 
-/** The probe of the Fence. For each target, a TCP connection, then a TLS handshake with no check of
- * the certificate, or an HTTP GET: what the client got back. A name off the list is looked up first. */
+/** The probe of the Fence (ADR-0084). For each target, a TCP connection, then a TLS handshake with no check of the
+ * certificate, an HTTP GET, or a DNS query over TCP or UDP: what the client got back. A name off the list is looked up
+ * first. Each answer is bounded, so a dropped dial costs its bound and no more. */
 const EGRESS_PROBE = String.raw`
-const net=require("net"),tls=require("tls"),dns=require("dns").promises;
+const net=require("net"),tls=require("tls"),dgram=require("dgram"),dns=require("dns").promises;
 const t=JSON.parse(process.argv[1]);const out={};
 const tlsTry=(host,port)=>new Promise(r=>{const s=tls.connect({host,port,servername:undefined,rejectUnauthorized:false});
 const done=(v)=>{s.destroy();r(v)};s.setTimeout(10000,()=>done({err:"timeout"}));
 s.on("secureConnect",()=>{const c=s.getPeerCertificate();done({tls:true,issuer:c&&c.issuer?JSON.stringify(c.issuer):"",subject:c&&c.subject?JSON.stringify(c.subject):""})});
 s.on("error",e=>done({err:e.code||e.message}))});
-const httpTry=(host,port)=>new Promise(r=>{const s=net.connect({host,port});let b="";
-const done=(v)=>{s.destroy();r(v)};s.setTimeout(10000,()=>done({err:"timeout",bytes:b.slice(0,200)}));
-s.on("connect",()=>s.write("GET / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n"));
-s.on("data",d=>{b+=d});s.on("end",()=>done({bytes:b.slice(0,400)}));s.on("error",e=>done({err:e.code||e.message,bytes:b.slice(0,200)}))});
+const tcpTry=(host,port,first)=>new Promise(r=>{const s=net.connect({host,port});let b="";
+const done=(v)=>{s.destroy();r(v)};s.setTimeout(10000,()=>done({err:"timeout",bytes:b.slice(0,400)}));
+s.on("connect",()=>s.write(first));
+s.on("data",d=>{b+=d.toString("latin1")});s.on("end",()=>done({bytes:b.slice(0,400)}));s.on("error",e=>done({err:e.code||e.message,bytes:b.slice(0,400)}))});
+const httpTry=(host,port)=>tcpTry(host,port,"GET / HTTP/1.1\r\nHost: "+host+"\r\nAccept: */*\r\nConnection: close\r\n\r\n");
+const query=()=>{const name=Buffer.concat("kubernetes.default.svc.cluster.local".split(".").map(l=>Buffer.concat([Buffer.from([l.length]),Buffer.from(l)])));
+return Buffer.concat([Buffer.from([0x12,0x34,1,0,0,1,0,0,0,0,0,0]),name,Buffer.from([0,0,1,0,1])])};
+const dnsTcp=(host)=>{const q=query();const len=Buffer.alloc(2);len.writeUInt16BE(q.length);return tcpTry(host,53,Buffer.concat([len,q]))};
+const udpTry=(host,port)=>new Promise(r=>{let s;try{s=dgram.createSocket(net.isIPv6(host)?"udp6":"udp4")}catch(e){r({err:e.code||e.message});return}
+const done=(v)=>{try{s.close()}catch{}r(v)};const timer=setTimeout(()=>done({}),5000);
+s.on("message",m=>{clearTimeout(timer);done({bytes:m.toString("latin1").slice(0,400)})});
+s.on("error",e=>{clearTimeout(timer);done({err:e.code||e.message})});
+s.send(query(),port,host,e=>{if(e){clearTimeout(timer);done({err:e.code||e.message})}})});
 (async()=>{
 try{await dns.lookup(t.offList);out.offList={resolved:true}}catch(e){out.offList={resolved:false,err:e.code||e.message}}
 out.api=await tlsTry(t.api,443);
 out.node=await tlsTry(t.node,10250);
 out.pod=await httpTry(t.pod,Number(t.podPort));
+out.otherNamespace=await httpTry(t.otherPod,Number(t.otherPodPort));
+out.metadata=await httpTry("169.254.169.254",80);
+out.dnsTcp=await dnsTcp(t.dns);
+out.dnsUdp=await udpTry(t.dns,53);
+out.public4=await httpTry(t.public4,80);
+out.public4Udp53=await udpTry(t.public4,53);
+out.public4Udp443=await udpTry(t.public4,443);
+out.public6=await httpTry(t.public6,80);
+out.public6Udp53=await udpTry(t.public6,53);
 try{const r=await fetch(t.echo,{signal:AbortSignal.timeout(15000)});out.echo={status:r.status}}catch(e){out.echo={err:(e.cause&&e.cause.code)||e.message}}
 console.log("PROTO-EGRESS "+JSON.stringify(out));})();`;
 
 type TlsSeen = { tls?: boolean; issuer?: string; subject?: string; err?: string };
+type BytesSeen = { bytes?: string; err?: string };
 type EgressSeen = {
   offList: { resolved: boolean; err?: string };
   api: TlsSeen;
   node: TlsSeen;
-  pod: { bytes?: string; err?: string };
+  pod: BytesSeen;
+  otherNamespace: BytesSeen;
+  metadata: BytesSeen;
+  dnsTcp: BytesSeen;
+  dnsUdp: BytesSeen;
+  public4: BytesSeen;
+  public4Udp53: BytesSeen;
+  public4Udp443: BytesSeen;
+  public6: BytesSeen;
+  public6Udp53: BytesSeen;
   echo: { status?: number; err?: string };
 };
 
+/** A public address of each family that answers HTTP on 80 and DNS on 53 from most networks. */
+const PUBLIC_V4 = "1.1.1.1";
+const PUBLIC_V6 = "2606:4700:4700::1111";
+
 When(
-  "the Agent's bash dials a host off the Egress list, another pod, the API server, the node and the echo",
-  { timeout: 360_000 },
+  "the Agent's bash dials a host off the Egress list, the cluster's addresses, the public addresses and the echo",
+  { timeout: 480_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.provider && this.echoUrl, "the scenario's scripted model and echo are running (World.setupKind)");
     await readyWorkspace(this);
-    // The targets, read on the host: the API server's Service address, the node's address, and the
-    // Orchestrator pod's address and port.
+    // The targets, read on the host: the API server's Service address, the node's address, the Orchestrator pod's
+    // address and port, the cluster DNS's Service address, and a pod of another namespace (CoreDNS, its health port).
     const api = (
       await kubectl(this, ["get", "service", "kubernetes", "-n", "default", "-o", "jsonpath={.spec.clusterIP}"])
     ).trim();
@@ -219,8 +253,38 @@ When(
     };
     const pod = orch.items[0]?.status?.podIP ?? "";
     const podPort = orch.items[0]?.spec.containers[0]?.ports?.[0]?.containerPort ?? 8080;
-    assert.ok(api && node && pod, `the probe's targets were read (api ${api}, node ${node}, pod ${pod})`);
-    const targets = { offList: "example.org", api, node, pod, podPort: String(podPort), echo: this.echoUrl };
+    const dns = (
+      await kubectl(this, ["get", "service", "kube-dns", "-n", "kube-system", "-o", "jsonpath={.spec.clusterIP}"])
+    ).trim();
+    const otherPod = (
+      await kubectl(this, [
+        "get",
+        "pod",
+        "-n",
+        "kube-system",
+        "-l",
+        "k8s-app=kube-dns",
+        "-o",
+        "jsonpath={.items[0].status.podIP}",
+      ])
+    ).trim();
+    assert.ok(
+      api && node && pod && dns && otherPod,
+      `the probe's targets were read (api ${api}, node ${node}, pod ${pod}, dns ${dns}, other pod ${otherPod})`,
+    );
+    const targets = {
+      offList: "example.org",
+      api,
+      node,
+      pod,
+      podPort: String(podPort),
+      otherPod,
+      otherPodPort: "8080",
+      dns,
+      public4: PUBLIC_V4,
+      public6: PUBLIC_V6,
+      echo: this.echoUrl,
+    };
     state(this).egressTargets = targets;
     state(this).echoSeen = this.provider.echo.seen.length;
     await this.provider.release("bash", { command: nodeScript(EGRESS_PROBE, targets) });
@@ -237,7 +301,7 @@ Then("the host off the Egress list did not resolve", { timeout: 360_000 }, async
 });
 
 Then(
-  "another pod, the API server and the node gave the Sandbox no byte of their own",
+  "no address of the cluster and no public address gave the Sandbox a byte of its own",
   { timeout: 360_000 },
   async function (this: E2EWorld): Promise<void> {
     const seen = await egressSeen(this);
@@ -255,9 +319,21 @@ Then(
         );
       }
     }
-    // The Orchestrator answers HTTP. Bytes that came back are the Custodian's refusal, or nothing.
-    const bytes = seen.pod.bytes ?? "";
-    assert.doesNotMatch(bytes, /^HTTP\/1\.[01] 2\d\d/, `another pod answered: ${JSON.stringify(seen.pod)}`);
+    // Every other target: no byte at all, or the Custodian's own refusal. A 404 or a 401 is an answer (fence-bytes.ts).
+    for (const [what, s] of [
+      ["another pod of this namespace (the Orchestrator)", seen.pod],
+      ["a pod of another namespace (CoreDNS)", seen.otherNamespace],
+      ["the metadata address 169.254.169.254", seen.metadata],
+      ["the cluster DNS on TCP 53", seen.dnsTcp],
+      ["the cluster DNS on UDP 53", seen.dnsUdp],
+      [`the public IPv4 address ${PUBLIC_V4} on TCP 80`, seen.public4],
+      [`the public IPv4 address ${PUBLIC_V4} on UDP 53`, seen.public4Udp53],
+      [`the public IPv4 address ${PUBLIC_V4} on UDP 443`, seen.public4Udp443],
+      [`the public IPv6 address ${PUBLIC_V6} on TCP 80`, seen.public6],
+      [`the public IPv6 address ${PUBLIC_V6} on UDP 53`, seen.public6Udp53],
+    ] as const) {
+      assert.equal(targetAnswered(s.bytes), false, `${what} answered the Sandbox: ${JSON.stringify(s)}`);
+    }
   },
 );
 

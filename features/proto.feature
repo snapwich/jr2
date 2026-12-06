@@ -18,13 +18,13 @@ Feature: the prototype of the v1 data plane, from end to end on kind
     Then the Agent's bash held the "PROBE_KEY" Stand-in and no "JR2_PROVIDER_API_KEY"
     And the model's host received the value of "PROBE_KEY", and no Stand-in
 
-  Scenario: the Egress list lets a Sandbox reach a host on it, and no other host, pod, API server or node
+  Scenario: the Egress list lets a Sandbox reach a host on it, and no other host, pod, API server, node, metadata address, cluster DNS or public address
     Given the kind instance is serving
     When I start the "sandboxed" workflow detached
     Then the run's Workspace object becomes Ready
-    When the Agent's bash dials a host off the Egress list, another pod, the API server, the node and the echo
+    When the Agent's bash dials a host off the Egress list, the cluster's addresses, the public addresses and the echo
     Then the host off the Egress list did not resolve
-    And another pod, the API server and the node gave the Sandbox no byte of their own
+    And no address of the cluster and no public address gave the Sandbox a byte of its own
     And the echo, a host on the Egress list, answered
 
   Scenario: a workspace() with a Repo clones from the Repo cache, and its worktree() cut is ready
