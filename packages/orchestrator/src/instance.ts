@@ -847,6 +847,9 @@ async function importMachine(name: string, file: string): Promise<AnyStateMachin
 export type SandboxCustodians = {
   custodianAddress(name: string): string | undefined;
   effectorKey(name: string): string | undefined;
+  /** Whether the host has read the statuses yet. False: no address and no key is known, and none is
+   * missing (ADR-0021: unknown is never loss). Absent: always known. */
+  known?(): boolean;
 };
 
 /**
@@ -873,6 +876,13 @@ export function effectorTarget(
   const service = `${name}:${EFFECTOR_TLS_PORT}`;
   if (!isPlacement(name) || name === INSTANCE_PLACEMENT) {
     return { placement: "sandbox", service, missing: `${JSON.stringify(name)} is not a Workspace object's name` };
+  }
+  if (custodians.known?.() === false) {
+    return {
+      placement: "sandbox",
+      service,
+      unknown: `the Orchestrator has not read the status of the Workspace object "${name}" yet (ADR-0021)`,
+    };
   }
   if (custodians.custodianAddress(name) === undefined) {
     return {

@@ -1051,7 +1051,8 @@ export type EffectorPlacement = "instance" | { sandbox: string };
  * the mutual TLS to the Custodian's address with the key that the status of the Workspace object
  * gives (ADR-0058), and no signing key. `missing`: the host knows the placement, and the status
  * gives no address or no Effector key for it now, so nothing can be sent: the Effect faults, with
- * no retry (ADR-0067: "no Effector to send to").
+ * no retry (ADR-0067: "no Effector to send to"). `unknown`: the host has not read the status yet,
+ * so nothing is missing: the Effect asks again, under a bound (ADR-0021).
  */
 export type EffectorTarget = {
   placement: "instance" | "sandbox";
@@ -1059,6 +1060,7 @@ export type EffectorTarget = {
   key?: Buffer | string;
   transport?: EffectorTransport;
   missing?: string;
+  unknown?: string;
 };
 /** The client of a target: over its own transport when it has one, else signed to its Service. */
 export const effectorClientOf = (target: EffectorTarget): EffectorPort =>

@@ -11,7 +11,10 @@ import { kubeClient } from "../src/kube-client.ts";
 import { makeKeyCert } from "../src/key-cert.ts";
 import { placementKey } from "../src/placement-key.ts";
 import { workspaceHeldPod } from "../src/held-secrets.ts";
-import { harnessUrlOf, kubeWorkspaces, type KubeWorkspacesOptions } from "../src/workspace-kube.ts";
+import { neverDelivered } from "../src/dial.ts";
+import { effectorTarget } from "../src/instance.ts";
+import { isKeyRefusal, pinnedFetch } from "../src/pinned-tls.ts";
+import { harnessUrlOf, KeyUnknown, kubeWorkspaces, type KubeWorkspacesOptions } from "../src/workspace-kube.ts";
 import { MAX_STATUS_TEXT, statusText, workspaceObject, workspaceView } from "../src/workspace-object.ts";
 import type { Continuity, HarnessRestarts, PlaceRequest, PlacingWait } from "../src/workspace.ts";
 import { fakeKube, type FakeKube } from "./_fake-kube.ts";
@@ -631,6 +634,98 @@ test("a new object of the same name is a new pair: its keys are trusted, not tak
     await placed(api, port, readyStatus({ harness: next.publicKey, custodianUid: "uid-c2" }));
     assert.deepEqual(await port.provision(NAME), { endpoint: "https://10.96.0.12:8443" });
     assert.equal(await port.harnessKeys(NAME), next.publicKey);
+  } finally {
+    port.stop();
+  }
+});
+
+test("a restarted Orchestrator pins the identity again from a status that says Pending after Ready (ADR-0021, ADR-0058)", async () => {
+  const { api, port } = cluster();
+  const client = kubeClient({ baseUrl: "https://kube.test", fetch: api.fetch, token: async () => api.token });
+  const again = kubeWorkspaces({ namespace: "jr2-test", client, signingKey: KEY, log: () => {} });
+  try {
+    await placed(api, port);
+    await port.provision(NAME);
+    // The `harness` container restarts: the operator writes Pending, with the same UIDs, address and keys.
+    const pending = readyStatus();
+    (pending as { phase: string }).phase = "Pending";
+    (pending.custodian.pod as { ready: boolean }).ready = false;
+    api.setStatus("workspaces", NAME, pending);
+    await until(() => api.object("workspaces", NAME).status.phase === "Pending");
+    assert.equal(await port.harnessKeys(NAME), HARNESS.publicKey, "the pin holds through Pending");
+    port.stop();
+    // A restart: a new port on the same cluster, with no pin in memory.
+    assert.equal(await again.harnessKeys(NAME), HARNESS.publicKey);
+    assert.equal(again.effectorKey(NAME), EFFECTOR.publicKey);
+    assert.equal(again.custodianAddress(NAME), "10.96.0.12");
+    assert.equal(effectorTarget({ sandbox: NAME }, { sandboxCustodians: again }, KEY)?.missing, undefined);
+    // The pin is the one of that status: another key after it is not trusted.
+    api.setStatus("workspaces", NAME, readyStatus({ harness: makeKeyCert().publicKey }));
+    await until(() => api.object("workspaces", NAME).status.phase === "Ready");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(await again.harnessKeys(NAME), undefined, "a changed key after the pin");
+  } finally {
+    port.stop();
+    again.stop();
+  }
+});
+
+test("a key read before the watch's first list is not known yet: an error before the connection, never a key refusal (ADR-0021, ADR-0058)", async () => {
+  const { api, port } = cluster({ keySyncMs: 100 });
+  try {
+    await placed(api, port);
+    await port.provision(NAME);
+    port.stop();
+    // A restart while the API server answers no list.
+    let down = true;
+    api.refuse((call) =>
+      down && call.method === "GET" && call.target === "workspaces"
+        ? api.status(503, "ServiceUnavailable", "hiccup")
+        : undefined,
+    );
+    const client = kubeClient({ baseUrl: "https://kube.test", fetch: api.fetch, token: async () => api.token });
+    const again = kubeWorkspaces({ namespace: "jr2-test", client, signingKey: KEY, keySyncMs: 100, log: () => {} });
+    try {
+      again.start();
+      const err = await Promise.resolve()
+        .then(() => again.harnessKeys(NAME))
+        .then(
+          () => assert.fail("a key before the first list"),
+          (e: unknown) => e,
+        );
+      assert.ok(err instanceof KeyUnknown);
+      assert.equal(isKeyRefusal(err), false);
+      assert.equal(neverDelivered(err), true, "a wire sends it again");
+      // Through the mutual TLS of the Harness's wire: a transport error before any connection.
+      let dialed = false;
+      const wire = pinnedFetch({
+        own: placementKey(KEY, NAME),
+        peerKey: again.harnessPinned(NAME).harnessKey as () => Promise<string>,
+        connect: () => {
+          dialed = true;
+          throw new Error("no dial");
+        },
+      });
+      const fetchErr = await wire(harnessUrlOf("10.96.0.12")).then(
+        () => assert.fail("a fetch with no known key"),
+        (e: unknown) => e,
+      );
+      assert.equal(isKeyRefusal(fetchErr), false, "not a refused key: no SettlementFault");
+      assert.equal(neverDelivered(fetchErr), true);
+      assert.equal(dialed, false);
+      // The Effector's target is not known either, and is not missing.
+      assert.equal(again.known(), false);
+      const target = effectorTarget({ sandbox: NAME }, { sandboxCustodians: again }, KEY);
+      assert.equal(target?.missing, undefined);
+      assert.match(target?.unknown ?? "", /has not read the status/);
+      // The list comes: the key is known.
+      down = false;
+      await until(() => again.known());
+      assert.equal(await again.harnessKeys(NAME), HARNESS.publicKey);
+      assert.equal(effectorTarget({ sandbox: NAME }, { sandboxCustodians: again }, KEY)?.unknown, undefined);
+    } finally {
+      again.stop();
+    }
   } finally {
     port.stop();
   }

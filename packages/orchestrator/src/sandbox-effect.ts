@@ -121,6 +121,9 @@ const DEFAULT_PUSH_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_TAIL = 4096;
 const RETRY_MAX_MS = 10_000;
+/** How long an Effect waits for a host that has not read the status of its Workspace object yet. */
+const UNKNOWN_TARGET_MS = 60_000;
+const UNKNOWN_TARGET_STEP_MS = 500;
 
 /** The real port factory: the Effector of a Sandbox's Custodian, on the target's own transport
  * (the mutual TLS of the placement, ADR-0058). */
@@ -674,7 +677,20 @@ async function drive<I, O>(
         "workspace() — invoke it from a Workspace's body (ADR-0067)",
     );
   }
-  const target = binding?.effector?.({ sandbox: ambient.sandbox });
+  let target = binding?.effector?.({ sandbox: ambient.sandbox });
+  // A host that has not read the status yet (a restart, a slow first list) knows no address and no
+  // key, and none is missing: ask again, under a bound (ADR-0021: unknown is never loss).
+  for (const until = Date.now() + UNKNOWN_TARGET_MS; target?.unknown !== undefined && Date.now() < until; ) {
+    await sleep(UNKNOWN_TARGET_STEP_MS, signal);
+    if (signal.aborted) return;
+    target = binding?.effector?.({ sandbox: ambient.sandbox });
+  }
+  if (target?.unknown !== undefined) {
+    throw new Error(
+      `${spec.kind} "${slot}" runs in the Effector of the Custodian of Sandbox "${ambient.sandbox}", and ` +
+        `${target.unknown} after ${Math.round(UNKNOWN_TARGET_MS / 1000)}s; nothing was sent (ADR-0021, ADR-0068)`,
+    );
+  }
   if (!target) {
     throw new Error(
       `${spec.kind} "${slot}" runs in the Effector of the Custodian of Sandbox "${ambient.sandbox}", and this Orchestrator ` +

@@ -13,9 +13,15 @@
 //   destroy    delete the object; its delete waits for its pods (ADR-0021).
 //
 // A key of a pair does not change while the pair lives (ADR-0058): the operator reads the keys one
-// time, and a Custodian pod that is gone is never made again. So the first identity that the status
-// shows at `Ready` is pinned for the name, and a status that later shows another key, address or
-// pod UID is not trusted: the seam gives no key for it, and Continuity says the Workspace is Lost.
+// time, before the first `Ready`, and a Custodian pod that is gone is never made again. So the first
+// whole identity that the status shows, in any phase but Lost or Refused, is pinned for the name. A
+// status that later shows another key, address or pod UID is not trusted: the seam gives no key for
+// it, and Continuity says the Workspace is Lost. The pin is in memory: a restarted Orchestrator pins
+// again from the status, also while the operator writes `Pending` for a pod that is not Ready.
+//
+// No key and a key that is not known YET are not the same (ADR-0021: unknown is never loss). Before
+// the watch's first list, the seam knows nothing: a key read then rejects with `KeyUnknown`, an error
+// before any connection, which each wire sends again; it is never a key refusal.
 
 import { matchCredential, type GitCredential } from "./config.ts";
 import { neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
@@ -63,7 +69,22 @@ const KEY_SYNC_MS = 4_000;
 /** How long `destroy` waits for the object to go (its delete waits for its pods). */
 const DESTROY_WAIT_MS = 60_000;
 
-/** The identity of a pair that the Orchestrator trusts once it saw it `Ready` (ADR-0021, ADR-0058). */
+/** A key read before the watch's first list: the seam does not know the key yet (ADR-0021). It is
+ * an error before any connection (`syscall: "connect"`), so a wire sends again and never takes it for
+ * a refused key (ADR-0058). */
+export class KeyUnknown extends Error {
+  readonly code = "JR2_KEY_UNKNOWN";
+  readonly syscall = "connect";
+  constructor(placement: string) {
+    super(
+      `the Harness's key of the placement "${placement}" is not known yet: the watch of the Workspace objects ` +
+        "has not listed them (ADR-0021)",
+    );
+    this.name = "KeyUnknown";
+  }
+}
+
+/** The identity of a pair that the Orchestrator trusts once the status showed it whole (ADR-0021, ADR-0058). */
 type Identity = {
   /** The UID of the Workspace object: a new object of the same name is a new pair. */
   objectUid: string | undefined;
@@ -95,6 +116,9 @@ export type KubeWorkspacesOptions = {
   /** The budget of `provision`, from its call: the pair's start after both pods have a node.
    * Default 120s. */
   readyTimeoutMs?: number;
+  /** How long a key read waits for the watch's first list before it rejects with `KeyUnknown`.
+   * Default 4s. */
+  keySyncMs?: number;
   /** How long an attach sends again a request that never reached the Harness. Default 90s. */
   attachWindowMs?: number;
   /** The Instance Harness's public key (ADR-0058), for the placement `instance`; absent, the seam
@@ -119,6 +143,9 @@ export type KubeWorkspacesPort = SandboxPort & {
   effectorKey(name: string): string | undefined;
   /** The Custodian's address, from the status, once the pair was Ready. */
   custodianAddress(name: string): string | undefined;
+  /** Whether the watch has listed the Workspace objects: before that, no address and no key is
+   * known, and none is missing (ADR-0021). */
+  known(): boolean;
   /** Start the watch now: its first list is the restore reconcile (ADR-0012). */
   start(): void;
   /** Stop the watch, if it started. */
@@ -239,11 +266,12 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
   const leaseIntervalMs = opts.leaseIntervalMs ?? 5 * 60_000;
   const readyTimeoutMs = opts.readyTimeoutMs ?? 120_000;
   const attachWindowMs = opts.attachWindowMs ?? ATTACH_WINDOW_MS;
+  const keySyncMs = opts.keySyncMs ?? KEY_SYNC_MS;
   const shutdownTime = (): string => new Date(Date.now() + shutdownAfterMs).toISOString();
   let watch: WorkspaceWatch | undefined = opts.watch;
   const workspaces = () => (watch ??= watchWorkspaces(kube, { namespace: ns, log }));
 
-  /** The identity pinned for each name at its first `Ready` (ADR-0058). */
+  /** The identity pinned for each name: the first whole one that its status showed (ADR-0058). */
   const pinned = new Map<string, Identity>();
   /** The pinned identity of the object that the view is of: a pin of an object of the same name that
    * is gone is dropped, because a new object is a new pair. */
@@ -258,7 +286,10 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
   };
 
   /** The identity of a name that the Orchestrator may trust now, or undefined. It pins the first
-   * whole identity of a `Ready` status; after that, a view that differs gives none. */
+   * whole identity of a status that is not Lost or Refused, in any other phase: the operator writes
+   * the keys and the UIDs one time, so a `Pending` after `Ready` (a pod of the pair that is not
+   * Ready now) shows the same identity, also to a restarted Orchestrator. After the pin, a view that
+   * differs gives none. Only `Ready` means serving: `provision` waits for it. */
   const trusted = (name: string, view: WorkspaceView | undefined): Identity | undefined => {
     const known = pinOf(name, view);
     if (view === undefined || view.phase === "Lost" || view.phase === "Refused") return undefined;
@@ -270,7 +301,6 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       }
       return known;
     }
-    if (view.phase !== "Ready") return undefined;
     const seen = identityIn(view);
     if (seen !== undefined) pinned.set(name, { ...seen });
     return seen;
@@ -359,7 +389,8 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
   };
 
   /** The Harness's wire of a placement (ADR-0058): its derived key pair, and the key that the status
-   * gives, read for each connection. No key is a key refusal: a fault, not a retry. */
+   * gives, read for each connection. No key is a key refusal: a fault, not a retry. A key that is not
+   * known yet (`KeyUnknown`) is an error before the connection, which the wire sends again. */
   const harnessPinned = (name: string): HarnessPinned => ({
     own: placementKey(opts.signingKey, name),
     harnessKey: async () => (await harnessKeys(name)) ?? "",
@@ -369,8 +400,14 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
   const harnessKeys: HarnessKeys = async (placement) => {
     if (placement === INSTANCE_PLACEMENT) return opts.instanceHarnessKey;
     const w = workspaces();
-    // Bounded: a key read waits for the first list at most KEY_SYNC_MS, and then has no key.
-    if (!w.isSynced) await Promise.race([w.synced(), sleep(KEY_SYNC_MS).catch(() => {})]);
+    // Bounded: a key read waits for the first list at most KEY_SYNC_MS. With no list yet, the key is
+    // not known: that is not "no key", which is a refusal (ADR-0021, ADR-0058).
+    if (!w.isSynced) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([w.synced(), new Promise<void>((resolve) => (timer = setTimeout(resolve, keySyncMs)))]);
+      clearTimeout(timer);
+    }
+    if (!w.isSynced) throw new KeyUnknown(placement);
     return trusted(placement, w.get(placement))?.harnessKey;
   };
 
@@ -495,6 +532,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
     harnessPinned,
     effectorKey: (name) => trusted(name, workspaces().get(name))?.effectorKey,
     custodianAddress: (name) => trusted(name, workspaces().get(name))?.address,
+    known: () => workspaces().isSynced,
     leaseIntervalMs,
 
     async place(req, { onWait, signal }) {

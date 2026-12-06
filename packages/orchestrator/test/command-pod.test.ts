@@ -226,6 +226,34 @@ test("no Effector key in the status: the Effect faults at once, with no connecti
   assert.equal(pods.created.length, 0, "no Command object");
 });
 
+test("a host that has not read the status yet (a restart, a slow first list): the Effect waits for it, and then runs; it does not fault (ADR-0021)", async () => {
+  const own = makeKeyCert();
+  const outcome: { value?: unknown } = {};
+  const effector = tlsEffector(own, outcome);
+  const pods = new FakeCommandPods();
+  let known = false;
+  const opts = {
+    sandboxCustodians: {
+      custodianAddress: (name: string) => (known && name === WORKSPACE ? ADDRESS : undefined),
+      effectorKey: (name: string) => (known && name === WORKSPACE ? own.publicKey : undefined),
+      known: () => known,
+    },
+    effectorConnect: () => effector.connect(),
+  };
+  const r = await run(credentialed(sandboxEffectorPort), {
+    effector: (p) => effectorTarget(p, opts, SIGNING),
+    commandPods: pods,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(r.host.status(r.runId)?.value, "running", "no fault while the status is not read");
+  assert.equal(pods.created.length, 0, "nothing was written before the status was read");
+  known = true;
+  await waitFor(() => effector.requests.some((q) => q.method === "POST"));
+  outcome.value = { outcome: "exited", code: 0, tail: "applied\n" };
+  await waitFor(() => r.host.status(r.runId)?.value === "done");
+  assert.equal(r.ctx().result?.outcome, "exited");
+});
+
 test("an Effector key in the status that the peer does not prove: the Effect settles unknown, not run again, and its Command object goes", async () => {
   const real = makeKeyCert();
   const effector = tlsEffector(real, {});
