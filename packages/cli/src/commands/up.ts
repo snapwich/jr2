@@ -81,7 +81,6 @@ import {
   DOCKERD_UIDS_TEXT,
   SANDBOX_PRIVILEGED_POLICY,
   isDockerdUser,
-  LABEL_EFFECTOR_POD,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
@@ -1469,7 +1468,6 @@ export async function up(args: string[], io: Io): Promise<number> {
       : {}),
     imageRefs: converged,
     ...(config.priorityClasses ? { priorityClasses: config.priorityClasses } : {}),
-    sandboxEffectors: placements.sandbox,
     gitPush,
     gitClone,
     ...(isolation !== undefined
@@ -1521,18 +1519,6 @@ export async function up(args: string[], io: Io): Promise<number> {
     ...ctx,
   })) {
     if (pushSecrets.has(secret.metadata.name)) continue;
-    await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
-  }
-  // A Workspace whose body no longer places an Effect in its Sandbox Effector loses its Secret;
-  // its manifest went with the ConfigMap's data above, so the next provision adds no container.
-  const effectorPods = new Set(placements.sandbox.map((p) => p.pod));
-  for (const secret of await kube.listJson<KubeObject>({
-    kind: "secret",
-    selector: LABEL_EFFECTOR_POD,
-    namespace,
-    ...ctx,
-  })) {
-    if (effectorPods.has(secret.metadata.labels?.[LABEL_EFFECTOR_POD] ?? "")) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
   // A pod's literal values go when it holds none any more, or when the pod is gone; with no secret

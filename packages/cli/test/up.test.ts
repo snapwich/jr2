@@ -4777,8 +4777,7 @@ test("jr2-held grows by one manifest per Workspace — 40 Workspaces stay under 
   assert.equal(fortyOne.text.length - forty.text.length, entry);
 });
 
-test("a Workspace's Sandbox Effector: its manifest rides jr2-held with names only; its Secret holds its literals and effector.json (ADR-0068)", () => {
-  const pod = workspaceHeldPod({ workflow: "ticket", route: [] });
+test("the push manifest rides jr2-held with names only, and each entry's push Secret is labeled (ADR-0051)", () => {
   const list = JSON.parse(
     instanceObjects({
       name: "myinst",
@@ -4788,24 +4787,6 @@ test("a Workspace's Sandbox Effector: its manifest rides jr2-held with names onl
       harnessEnvData: {},
       held: { pods: [], leaves: {} },
       imageRefs: {},
-      sandboxEffectors: [
-        {
-          placement: "sandbox",
-          pod,
-          label: 'Workspace of workflow "ticket"',
-          secrets: [
-            { name: "aws", source: { kind: "literal" } },
-            { name: "kube", source: { kind: "secret", secret: "team", key: "kubeconfig" } },
-          ],
-          values: { aws: "aws-secret-value-0123" },
-          targets: [],
-          pushes: [{ slot: "app", sign: true, url: "https://github.com/acme/app.git", match: "*" }],
-          commands: true,
-          custodian: [],
-          custodianValues: {},
-          effects: ["ticket/deploy", "ticket/publish"],
-        },
-      ],
       gitPush: {
         secrets: [
           {
@@ -4821,38 +4802,16 @@ test("a Workspace's Sandbox Effector: its manifest rides jr2-held with names onl
     }),
   ) as { items: Array<Record<string, any>> };
   const cm = list.items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-  const manifest = JSON.parse(cm.data[`effector-${pod}.json`]);
-  assert.deepEqual(manifest, {
-    version: 1,
-    secret: `jr2-effector-${pod}`,
-    sources: [
-      { secret: { name: `jr2-effector-${pod}`, items: [{ key: "secret.aws", path: "aws" }] } },
-      { secret: { name: "team", items: [{ key: "kubeconfig", path: "kube" }] } },
-    ],
-    // Its pushes by Repo Slot (ADR-0051): the provision matches each url and names the entry's Secret.
-    pushes: [{ slot: "app", sign: true }],
-  });
   // The push manifest: names only.
   assert.deepEqual(JSON.parse(cm.data["git-push.json"]), {
     version: 1,
     entries: [{ match: "*", order: 0, secret: "jr2-git-push-0a1b2c3d", push: ["token"], sign: "ssh" }],
   });
-  assert.ok(!JSON.stringify(cm).includes("aws-secret-value") && !JSON.stringify(cm).includes("ghp_token"), "no value");
-  const secret = list.items.find((i) => i.kind === "Secret" && i.metadata.name === `jr2-effector-${pod}`)!;
-  assert.equal(secret.metadata.labels["jr2.dev/effector-pod"], pod);
-  assert.equal(secret.stringData["secret.aws"], "aws-secret-value-0123");
-  assert.ok(!JSON.stringify(secret).includes("ghp_token"), "no push token in the Workspace's Secret");
-  assert.deepEqual(JSON.parse(secret.stringData["effector.json"]), {
-    version: 1,
-    placement: "sandbox",
-    targets: [],
-    commands: true,
-  });
+  assert.ok(!JSON.stringify(cm).includes("ghp_token"), "no value");
   // The entry's own push Secret, labeled so a stale one is found.
   const push = list.items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-git-push-0a1b2c3d")!;
   assert.equal(push.metadata.labels["jr2.dev/git-push"], "true");
   assert.equal(Buffer.from(push.data.password, "base64").toString(), "ghp_token_value_0123");
-  assert.equal("kube" in secret.stringData || "secret.kube" in secret.stringData, false, "a valueFrom is never copied");
 });
 
 test("no ADR, glossary entry or source says `jr2 up` reads `.env` into the Orchestrator's Secret (ADR-0068)", async () => {
@@ -5079,7 +5038,7 @@ test("jr2 up refuses, before it applies anything, a token over http, and a token
   );
 });
 
-test("a Workspace that no longer places an Effect in its Sandbox Effector loses its Secret; one that does keeps it (ADR-0068)", async () => {
+test("the Effector of a Workspace's Custodian has one Secret, which the converged facts write; a Workspace that no kept ConfigMap names loses it (ADR-0068)", async () => {
   const root = await mkInstance(
     `export default { name: "myinst", secrets: [{ name: "aws", value: "aws-secret-value-0123" }] };\n`,
   );
@@ -5103,17 +5062,23 @@ test("a Workspace that no longer places an Effect in its Sandbox Effector loses 
     .flatMap(
       (m) => ((JSON.parse(m) as { items?: Array<Record<string, any>> }).items ?? []) as Array<Record<string, any>>,
     );
-  const own = items.find((i) => i.kind === "Secret" && String(i.metadata.name).startsWith("jr2-effector-"))!;
-  assert.ok(own, "the Workspace's Effector Secret");
-  const pod = own.metadata.labels["jr2.dev/effector-pod"] as string;
-  // A bearer of a file-body http is the Custodian's (ADR-0068): its value is in the pod's held
-  // values, bound toward the Effect's host; the Effector's own Secret holds none of it, and its
-  // manifest names the Stand-in to project.
-  assert.ok(!JSON.stringify(own).includes(Buffer.from("aws-secret-value-0123").toString("base64")));
-  assert.ok(!JSON.stringify(own).includes("aws-secret-value-0123"));
-  // The value's Secret for the Custodian (`jr2-held-secrets-<pod>`) was written with the Envoy Custodian's objects; the
-  // Workspace Secret that carries it now is part 2. No applied object of this converge holds the value.
-  assert.ok(!items.some((i) => JSON.stringify(i).includes("aws-secret-value-0123")));
+  // The Effector's Secret has one writer, the converged facts (`jr2-effector-<Workspace id>`, labeled with the
+  // Workspace id): the old Sandbox Effector's Secret of the same name, with other keys, is not applied before it.
+  assert.deepEqual(
+    items.filter((i) => i.metadata?.labels?.["jr2.dev/effector-pod"] !== undefined).map((i) => i.metadata.name),
+    [],
+    "no Secret of the old Sandbox Effector",
+  );
+  assert.ok(
+    !items.some((i) => JSON.stringify(i).includes("aws-secret-value-0123")),
+    "no applied object holds the value",
+  );
+  assert.ok(
+    !items.some((i) => i.kind === "ConfigMap" && Object.keys(i.data ?? {}).some((k) => k.startsWith("effector-"))),
+  );
+  // A bearer of a file-body http is the Custodian's (ADR-0068): its value is in the pod's held values, bound toward
+  // the Effect's host.
+  const pod = workspaceHeldPod({ workflow: "deploy", route: [] });
   const heldMap = appliedObjects(first).get("ConfigMap/jr2-held")!;
   const manifest = JSON.parse(heldMap.data[`held-${pod}.json`]) as {
     secrets: Array<{ name: string; holder?: string; hosts: Array<{ host: string; port: number }>; headers: string[] }>;
@@ -5122,21 +5087,18 @@ test("a Workspace that no longer places an Effect in its Sandbox Effector loses 
     manifest.secrets.map((b) => [b.name, b.holder, b.hosts.map((h) => `${h.host}:${h.port}`), b.headers]),
     [["effector_aws", "effector", ["files.example.com:443"], ["authorization"]]],
   );
-  assert.deepEqual(JSON.parse(heldMap.data[`effector-${pod}.json`]).standIns, [
-    { name: "aws", binding: "effector_aws" },
-  ]);
   assert.match(first.err.join("\n"), /holds no Effect secret; the Custodian holds aws for it/);
 
+  // A Secret of a Workspace that no kept converged ConfigMap names goes; the one of a kept Workspace stays.
+  const kept = items.find((i) => i.kind === "Secret" && i.metadata?.labels?.["jr2.dev/placement-secret"] !== undefined);
   const w = mkWorld(root);
-  w.kube.set("myinst", "secret", own.metadata.name, {
-    metadata: { name: own.metadata.name, labels: { "jr2.dev/effector-pod": pod } },
-  });
+  if (kept) w.kube.set("myinst", "secret", kept.metadata.name, { metadata: kept.metadata });
   w.kube.set("myinst", "secret", "jr2-effector-gone", {
-    metadata: { name: "jr2-effector-gone", labels: { "jr2.dev/effector-pod": "gone" } },
+    metadata: { name: "jr2-effector-gone", labels: { "jr2.dev/placement-secret": "gone" } },
   });
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(w.kube.deleted.includes("myinst/secret/jr2-effector-gone"), "the stale Workspace's Secret goes");
-  assert.ok(!w.kube.deleted.includes(`myinst/secret/${own.metadata.name}`), "the placing Workspace's stays");
+  if (kept) assert.ok(!w.kube.deleted.includes(`myinst/secret/${kept.metadata.name}`), "the kept Workspace's stays");
 });
 
 test("the Orchestrator's Role writes no Service: a pod on the Fence has none (ADR-0068, ADR-0084)", async () => {

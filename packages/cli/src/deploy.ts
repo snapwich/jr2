@@ -48,10 +48,6 @@ import {
   STATE_VOLUME_DEFAULT,
   memoryBytes,
   type EffectorPlan,
-  type SandboxEffectorPlan,
-  effectorManifestKey,
-  LABEL_EFFECTOR_POD,
-  sandboxEffectorObjectsOf,
   GIT_PUSH_MANIFEST_KEY,
   LABEL_GIT_PUSH,
   GIT_CLONE_MANIFEST_KEY,
@@ -570,9 +566,6 @@ export function instanceObjects(opts: {
   imageRefs: Record<string, unknown>;
   /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
   priorityClasses?: PriorityClasses;
-  /** Each Workspace's Sandbox Effector (ADR-0068): its manifest rides `jr2-held`, its
-   * `jr2-effector-<pod>` Secret holds its literals and `effector.json`. */
-  sandboxEffectors?: readonly SandboxEffectorPlan[];
   /** Each `git.credentials` entry's push Secret and the manifest the provision reads (ADR-0051). */
   gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }>; manifest: GitPushManifest };
   /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the cache agent spends. The
@@ -585,7 +578,6 @@ export function instanceObjects(opts: {
 }): string {
   const labels = { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" };
   const priority = priorityClassNames(opts.priorityClasses);
-  const effectors = (opts.sandboxEffectors ?? []).map((plan) => ({ plan, ...sandboxEffectorObjectsOf(plan) }));
   const meta = (name: string, extra: Record<string, string> = {}): KubeManifest => ({
     name,
     namespace: opts.namespace,
@@ -661,11 +653,6 @@ export function instanceObjects(opts: {
       metadata: meta(HELD_CONFIGMAP),
       data: {
         ...Object.fromEntries(opts.held.pods.map((p) => [heldManifestKey(p.pod), JSON.stringify(p.manifest, null, 2)])),
-        // Each Sandbox Effector's manifest (ADR-0068): the sources of its secrets mount, by name.
-        // The provision adds the container only for a pod whose manifest is here.
-        ...Object.fromEntries(
-          effectors.map((e) => [effectorManifestKey(e.plan.pod), JSON.stringify(e.manifest, null, 2)]),
-        ),
         // The push manifest (ADR-0051): which entries have a push Secret, and what each can spend.
         // Names only; the provision names the matched entry's Secret on the Sandbox CR.
         ...(opts.gitPush?.manifest.entries.length
@@ -709,18 +696,8 @@ export function instanceObjects(opts: {
       }),
     ),
     ...heldSecretObjects(opts.held, meta, opts.convergedPods),
-    // Each Sandbox Effector's own Secret (ADR-0068): the literals its Effects name and
-    // `effector.json`. A `valueFrom` stays in the user's Secret, projected by reference at
-    // provision.
-    ...effectors.map(
-      (e): KubeManifest => ({
-        apiVersion: "v1",
-        kind: "Secret",
-        metadata: meta(e.secret.name, { [LABEL_EFFECTOR_POD]: e.plan.pod }),
-        type: "Opaque",
-        stringData: e.secret.stringData,
-      }),
-    ),
+    // The Effector of each Workspace's Custodian has one Secret, `jr2-effector-<Workspace id>`, and the converged
+    // facts write it (converged.ts): one writer, so no apply takes away a key that the operator mounts (ADR-0068).
     {
       apiVersion: "v1",
       kind: "Secret",
