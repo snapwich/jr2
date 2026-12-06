@@ -38,7 +38,7 @@ import {
   up,
 } from "../src/commands/up.ts";
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
-import { instanceObjects, stateVolumePlan, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
+import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
@@ -3337,10 +3337,12 @@ test("caBundle: the PEM rides a jr2-ca ConfigMap; a missing file fails loudly", 
   assert.equal(await up(["--yes"], w.io), 0);
 
   // A ConfigMap, not a Secret — CA certs are public data (ADR-0020). Its own manifest, applied
-  // server-side and FIRST, and it holds the caBundle alone: a held secret adds nothing to it.
+  // server-side and FIRST, and it holds the caBundle and the roots with the caBundle: a held secret adds nothing to it.
   const cm = JSON.parse(w.kube.applied[w.kube.applied.findIndex((m) => m.includes(`"name":"jr2-ca"`))]!);
   assert.equal(cm.kind, "ConfigMap");
-  assert.deepEqual(cm.data, { "ca.crt": pem });
+  assert.deepEqual(Object.keys(cm.data).sort(), ["ca.crt", "roots.crt"]);
+  assert.equal(cm.data["ca.crt"], pem);
+  assert.ok(cm.data["roots.crt"].endsWith(pem), "roots.crt ends with the caBundle");
   assert.ok(!w.kube.deleted.includes("myinst/configmap/jr2-ca"));
   assert.ok(
     w.kube.applied.findIndex((m) => m.includes(`"name":"jr2-ca"`)) < w.kube.applied.findIndex(isInstanceList),
@@ -6317,4 +6319,18 @@ test("jr2 up checks the Fence with a pod of the role sandbox, and refuses, namin
     /refusing: the Fence does not hold: .*reached the API server's Service 10\.96\.0\.1:443 \(connected\)\. The cluster's CNI \(.+\) does not enforce/,
   );
   assert.ok(!open.kube.applied.some(isInstanceList), "the Instance is not applied");
+});
+
+test("the trust ConfigMap holds ca.crt and roots.crt, the roots and the caBundle, because proxy and the Effector read their roots from roots.crt (ADR-0020)", () => {
+  // proxy of the Instance Custodian stopped with `roots: /etc/jr2/ca/roots.crt holds no PEM certificate` when the
+  // ConfigMap held only ca.crt.
+  const ca = "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----";
+  const root = "-----BEGIN CERTIFICATE-----\nROOT\n-----END CERTIFICATE-----\n";
+  const cm = JSON.parse(trustObject({ name: "i", namespace: "ns", caBundle: ca, roots: [root] })!);
+  assert.equal(cm.metadata.name, "jr2-ca");
+  assert.equal(cm.data["ca.crt"], ca);
+  assert.equal(cm.data["roots.crt"], `${root}${ca}\n`);
+  const host = JSON.parse(trustObject({ name: "i", namespace: "ns", caBundle: ca })!);
+  assert.ok((host.data["roots.crt"].match(/BEGIN CERTIFICATE/g) ?? []).length > 50, "the roots of this Node");
+  assert.equal(trustObject({ name: "i", namespace: "ns" }), undefined);
 });

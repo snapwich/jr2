@@ -5,6 +5,7 @@
 
 import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
 import {
   CALLER_DIGESTS_KEY,
@@ -922,12 +923,21 @@ function heldSecretObjects(
 }
 
 /**
- * The trust ConfigMap (ADR-0020): the user's `caBundle` as `ca.crt`, which the Instance Effector and
- * each Harness pod read. Its own manifest, apart from the List, and `jr2 up` applies it server-side.
- * Undefined when there is no `caBundle`: then `jr2 up` deletes it.
+ * The trust ConfigMap (ADR-0020): the user's `caBundle` as `ca.crt`, and `roots.crt`, the roots (the Mozilla roots of
+ * the Node that runs `jr2 up`) and the `caBundle`, which `proxy` and the Effector verify their upstreams against and a
+ * Sandbox's init container writes into its `bundle.crt`. Its own manifest, apart from the List, and `jr2 up` applies it
+ * server-side, so its size has no limit of an annotation. Undefined when there is no `caBundle`: then `jr2 up` deletes
+ * it.
  */
-export function trustObject(opts: { name: string; namespace: string; caBundle?: string }): string | undefined {
+export function trustObject(opts: {
+  name: string;
+  namespace: string;
+  caBundle?: string;
+  roots?: readonly string[];
+}): string | undefined {
   if (opts.caBundle === undefined) return undefined;
+  const pem = (s: string): string => (s.endsWith("\n") ? s : `${s}\n`);
+  const roots = [...(opts.roots ?? tls.rootCertificates), opts.caBundle].map(pem).join("");
   return JSON.stringify({
     apiVersion: "v1",
     kind: "ConfigMap",
@@ -936,7 +946,7 @@ export function trustObject(opts: { name: string; namespace: string; caBundle?: 
       namespace: opts.namespace,
       labels: { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" },
     },
-    data: { "ca.crt": opts.caBundle },
+    data: { "ca.crt": opts.caBundle, "roots.crt": roots },
   });
 }
 
