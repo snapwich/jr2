@@ -142,9 +142,9 @@ export default defineConfig({
   //   - the seed's ssh port, for a per-run Repo over ssh (the handoff and LFS push scenarios): its
   //     url is run input, so no binding names it when `jr2 up` derives the list;
   //   - the seed's LFS server, which the Sandbox Effector's push uploads to, with no credential;
-  //   - the unbound echo, by its address and port, as an author permits a host with no name: a
-  //     Stand-in sent there arrives as it left (ADR-0059). Its url rides env like the provider's;
-  //     in-cluster it reads empty, and the entry is left out.
+  //   - the unbound echo, by the name of its Service in the scenario's namespace (an entry is never
+  //     an address): a Stand-in sent there arrives as it left (ADR-0059). Its url rides env like the
+  //     provider's; in-cluster it reads empty, and the entry is left out.
   egress: [
     "seed.jr2-e2e-seed.svc.cluster.local:22",
     "lfs.jr2-e2e-seed.svc.cluster.local:80",

@@ -240,8 +240,9 @@ Feature: a workspace() run drives a real Sandbox on kind
   Rule: an Agent's MCP tools and an mcp Effect reach the server with the value, and the Harness holds only Stand-ins
     ADR-0079, ADR-0059. The fake MCP server runs on the host, over HTTPS under the tier's CA, and
     the kind config declares it two times, as `lookup-a` and `lookup-b`, each with its own key. It
-    has no name: its url names the host's address and port, so a Sandbox's Custodian intercepts an
-    address, with a leaf for that address, and the bound host needs no entry (ADR-0084).
+    has a name, the `mcp` Service of the scenario's namespace, whose one endpoint is the host, so a
+    Sandbox's Custodian intercepts that name, with a leaf for it, and the bound host needs no entry
+    (ADR-0084).
     Both keys are bound to one host in one header, so the Custodian chooses each value by the
     Stand-in that a request carries. Every converge lists the tools from a check pod, through its
     Custodian, and holds each Agent's allowlist to the live list (ADR-0019). The `tooled` Agent, in a
@@ -725,8 +726,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     key it can take away. The Harness holds a secret Stand-in, as a file under /run/jr2 that no
     confined child reads and in no env; the Custodian, outside the pod on the Sandbox's node, swaps
     it for the key toward the provider's host alone. What the Agent can take out of the pod is worth
-    nothing outside it. The unbound echo is at an address with no name, and the instance's Egress
-    list names that address and its port, so the Custodian carries its TLS untouched.
+    nothing outside it. The unbound echo has the name of the `echo` Service of the scenario's
+    namespace, and the instance's Egress list names it, so the Custodian carries its TLS untouched.
 
     Scenario: the provider receives the key, and the Harness container holds only the stand-in
       Given the kind instance is serving
