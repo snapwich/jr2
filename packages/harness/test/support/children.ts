@@ -87,6 +87,15 @@ export function testGuestTransport(): GuestTransport {
   }).transport;
 }
 
+/**
+ * The env that gives a test's guest agent a socket name of its own for its probe (ADR-0063). The
+ * name is the network namespace's, and each guest agent of a test runs in the host's, so two guest
+ * agents with the one name of a pod could not both start.
+ */
+export function guestProbeEnv(): Record<string, string> {
+  return { JR2_GUEST_PROBE: `@jr2/test-guest-${randomBytes(12).toString("hex")}` };
+}
+
 /** A guest agent started by `command`, with `env` and its config, and its transport. `exited`
  * settles with what the started program said when it ends. */
 function startGuest(
@@ -116,6 +125,7 @@ function startGuest(
         JR2_GUEST_HARNESS: `127.0.0.1:${port}`,
         JR2_GUEST_HARNESS_KEY: keyCert.publicKey,
         JR2_GUEST_VALUE: value,
+        ...guestProbeEnv(),
       },
       stdio: ["ignore", "ignore", "pipe"],
     });

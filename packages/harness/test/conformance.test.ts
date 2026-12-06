@@ -165,7 +165,7 @@ const printed = new Map<string, string>();
 /** The would-be-fatal noise a clean turn end must not produce (ADR-0026). */
 const rejections: unknown[] = [];
 let stderrText = "";
-let restoreStderr: () => void;
+let restoreStderr: () => void = () => {};
 /** A Harness whose domain is a guest agent on files of its own (ADR-0084): `apartChildren`. */
 let apart: Apart;
 let apartApp: Hono;
@@ -302,15 +302,17 @@ before(async () => {
 });
 
 after(async () => {
-  apart?.close();
+  // A `before` that failed part way started only some of these. Each line closes what is there: a
+  // throw here would leave a server open, and the file would then never end.
+  (apart as Apart | undefined)?.close();
   process.off("unhandledRejection", onRejection);
   restoreStderr();
   // Client sockets first: the fake's close would otherwise wait out a keep-alive on sockets
   // nothing will reuse.
   await severKeepAliveSockets();
-  await sandbox.close();
-  await provider.close();
-  await anthropicGateway.close();
+  await (sandbox as FakeSandbox | undefined)?.close();
+  await (provider as FakeProvider | undefined)?.close();
+  await (anthropicGateway as AnthropicGateway | undefined)?.close();
 });
 
 function conversationPath(iid: string, agent = AGENT): string {

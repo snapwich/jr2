@@ -6220,14 +6220,6 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
   }
 });
 
-/** The names that `jr2 up` sets on the Orchestrator for a reader that the orch track has not written yet. Each one is
- * named in the track's report. The test below fails when one gets a reader, so that the name leaves this list. */
-const ORCHESTRATOR_ENV_AWAITING_READER = new Set([
-  // The Instance Effector's key: the Orchestrator still dials the Instance Effector on the old signed wire
-  // (instance.ts `effectorTarget`, `createMacClient`), not the mutual TLS of ADR-0058.
-  "JR2_INSTANCE_EFFECTOR_KEY",
-]);
-
 test("every env name that jr2 up sets on the Orchestrator's container has a reader in the Orchestrator's source (ADR-0058)", async () => {
   const list = JSON.parse(
     instanceObjects({
@@ -6255,11 +6247,7 @@ test("every env name that jr2 up sets on the Orchestrator's container has a read
   for (const name of names) {
     if (node.has(name)) continue;
     const read = new RegExp(`env\\.${name}\\b|env\\[["']${name}["']\\]`).test(source);
-    if (ORCHESTRATOR_ENV_AWAITING_READER.has(name)) {
-      assert.equal(read, false, `${name} has a reader now: take it out of ORCHESTRATOR_ENV_AWAITING_READER`);
-    } else {
-      assert.ok(read, `the Orchestrator's source reads no ${name}, which jr2 up sets`);
-    }
+    assert.ok(read, `the Orchestrator's source reads no ${name}, which jr2 up sets`);
   }
 });
 

@@ -47,6 +47,25 @@ import (
 // the network namespace's (the pod's).
 const Name = "@jr2/guest-agent"
 
+// EnvName is the env name of another socket name for the guest agent: a seam for a test, which runs
+// many guest agents in one network namespace, where one name serves one of them. A pod does not
+// set it. The probe does not read it: it asks Name always, so a Sandbox Image that sets it gets a
+// Sandbox that is never Ready, and nothing more.
+const EnvName = "JR2_GUEST_PROBE"
+
+// NameFrom gives the socket name that the guest agent binds: Name, or the value of EnvName, which
+// must be an abstract name ("@" and one byte or more), so that no file can stand for the socket.
+func NameFrom(getenv func(string) string) (string, error) {
+	name := getenv(EnvName)
+	if name == "" {
+		return Name, nil
+	}
+	if len(name) < 2 || name[0] != '@' {
+		return "", fmt.Errorf("%s must be an abstract socket name, `@` and a name: got %q", EnvName, name)
+	}
+	return name, nil
+}
+
 // Ready is the answer of a guest agent that holds each connection that it dials.
 const Ready = "ready"
 

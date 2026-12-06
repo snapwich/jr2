@@ -152,17 +152,19 @@ Then("the run does not appear in the runs list", function (this: E2EWorld): void
   assert.ok(!list.some((r) => r.runId === this.runId), `the run is not listed: ${JSON.stringify(list)}`);
 });
 
-/** A deployed Orchestrator always wires its data plane (ADR-0069); a host-booted one has none, and
- * says so rather than listing zero Repos. */
-Then("it reports no data plane", async function (this: E2EWorld): Promise<void> {
+/** The cluster's half of the Instance's status is read with kube credentials (ADR-0009). A status that
+ * addresses the Orchestrator by its URL, as each scenario of this tier does, reads the Orchestrator
+ * alone, and says so: it does not print an empty cluster. */
+Then("it reports that the cluster was not read", async function (this: E2EWorld): Promise<void> {
   assert.equal(this.last?.code, 0, `jr2 status failed: ${this.last?.stderr}`);
-  const report = this.resultJson<{ dataPlane: boolean; repos: unknown[] }>();
-  assert.equal(report.dataPlane, false, "a host-booted Orchestrator runs outside any cluster");
-  assert.deepEqual(report.repos, [], "and there are no Repo resources to report");
-  // And the table, the form without `--json`: the answer is spelled out, not left as an empty list.
+  const report = this.resultJson<{ assembly?: unknown; cluster?: { notRead?: string } }>();
+  assert.ok(report.assembly !== undefined, "the Orchestrator's half is there");
+  assert.match(report.cluster?.notRead ?? "", /kube credentials/, "the report says why the cluster is not there");
+  // And the lines, the form without `--json`: the answer is in words.
   const table = await this.runCli(["status"]);
   assert.equal(table.code, 0, `jr2 status failed: ${table.stderr}`);
-  assert.match(table.stdout, /^data plane: none — /m, "the table says so in words");
+  assert.match(table.stdout, /^cluster: not read — /m, "the lines say so in words");
+
   assert.doesNotMatch(table.stdout, /^\{/, "a report verb prints no JSON without --json");
 });
 

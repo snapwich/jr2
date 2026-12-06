@@ -21,7 +21,7 @@ import {
 } from "../src/guest-listener.ts";
 import { makeKeyCert } from "../src/key-cert.ts";
 import { Spawner, SpawnerGoneError } from "../src/spawner.ts";
-import { testGuestBinary } from "./support/children.ts";
+import { guestProbeEnv, testGuestBinary } from "./support/children.ts";
 
 const VALUE = "the-value-of-this-sandbox";
 
@@ -277,7 +277,12 @@ test("the real guest agent with another pinned key never connects, and says why"
   const { l, port, got } = await listener();
   const other = makeKeyCert();
   const guest = spawn(testGuestBinary(), [], {
-    env: { JR2_GUEST_HARNESS: `127.0.0.1:${port}`, JR2_GUEST_HARNESS_KEY: other.publicKey, JR2_GUEST_VALUE: VALUE },
+    env: {
+      ...guestProbeEnv(),
+      JR2_GUEST_HARNESS: `127.0.0.1:${port}`,
+      JR2_GUEST_HARNESS_KEY: other.publicKey,
+      JR2_GUEST_VALUE: VALUE,
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let said = "";
@@ -291,7 +296,12 @@ test("the real guest agent with another pinned key never connects, and says why"
 
 test("the real guest agent with a config that is wrong exits 1 with one line", async () => {
   const guest = spawn(testGuestBinary(), [], {
-    env: { JR2_GUEST_HARNESS: "127.0.0.1:1", JR2_GUEST_HARNESS_KEY: "short", JR2_GUEST_VALUE: VALUE },
+    env: {
+      ...guestProbeEnv(),
+      JR2_GUEST_HARNESS: "127.0.0.1:1",
+      JR2_GUEST_HARNESS_KEY: "short",
+      JR2_GUEST_VALUE: VALUE,
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let said = "";

@@ -18,7 +18,7 @@ import { connect as tlsConnect } from "node:tls";
 import { KEY_FILE } from "../src/custodian-wire.ts";
 import { keyCertOf, makeKeyCert } from "../src/key-cert.ts";
 import { isKeyRefusal, pinnedFetch } from "../src/pinned-tls.ts";
-import { testGuestBinary } from "./support/children.ts";
+import { guestProbeEnv, testGuestBinary } from "./support/children.ts";
 
 const HARNESS_DIR = new URL("..", import.meta.url).pathname;
 const live = new Set<ChildProcess>();
@@ -241,6 +241,7 @@ test("a Sandbox's Harness: its key and /keys first, then the guest agent, then 8
       FROM_THE_GUEST: "the Sandbox's env",
       JR2_GUEST_CGROUP: join(guard, "cgroup"),
       JR2_GUEST_SHM: join(guard, "shm"),
+      ...guestProbeEnv(),
       JR2_GUEST_HARNESS: `127.0.0.1:${guestPort}`,
       JR2_GUEST_HARNESS_KEY: key,
       JR2_GUEST_VALUE: value,

@@ -51,7 +51,12 @@ func run() int {
 	}
 	// The probe's socket, bound before any program starts (package guestprobe, ADR-0063): the
 	// probe believes only pid 1 of this container, which is this process.
-	status, err := guestprobe.Listen(guestprobe.Name)
+	probeName, err := guestprobe.NameFrom(os.Getenv)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
+		return 1
+	}
+	status, err := guestprobe.Listen(probeName)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v: another process of the pod holds it, so the probe "+
 			"could never pass (ADR-0063)\n", err)

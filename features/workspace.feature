@@ -6,13 +6,14 @@ Feature: workspace() runs need the instance's cluster
   run there must fail loudly and pointedly (a durable fault on the run, naming the fix), never
   hang. The happy path (a real Sandbox on kind) is the @kind tier.
 
-  Rule: the data plane exists exactly when the Orchestrator runs in a cluster
+    Rule: a status that addresses the Orchestrator by its URL reads no cluster
 
-    Scenario: a host-booted instance reports no data plane
+    Scenario: the status of a host-booted instance says that the cluster was not read
       Given a fresh instance
       And the orchestrator is serving
       When I ask for the instance's status
-      Then it reports no data plane
+      Then it reports that the cluster was not read
+
 
   Rule: without a cluster, a workspace() run faults pointedly
 

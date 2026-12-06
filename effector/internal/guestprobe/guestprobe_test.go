@@ -231,3 +231,27 @@ func TestAFloodDoesNotHoldTheAnswer(t *testing.T) {
 		t.Fatalf("the answer is not one bounded line: %d bytes", n)
 	}
 }
+
+// The guest agent's socket name is Name unless a test gives another abstract name. A name that is
+// not abstract is refused, since a file could then stand for the socket.
+func TestNameFrom(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == EnvName {
+				return v
+			}
+			return ""
+		}
+	}
+	if got, err := NameFrom(env("")); err != nil || got != Name {
+		t.Fatalf("with no env: %q, %v", got, err)
+	}
+	if got, err := NameFrom(env("@jr2/test-1")); err != nil || got != "@jr2/test-1" {
+		t.Fatalf("with an abstract name: %q, %v", got, err)
+	}
+	for _, bad := range []string{"@", "/tmp/guest.sock", "guest"} {
+		if got, err := NameFrom(env(bad)); err == nil {
+			t.Errorf("%q was taken as %q", bad, got)
+		}
+	}
+}
