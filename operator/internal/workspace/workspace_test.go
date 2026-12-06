@@ -310,6 +310,15 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 	if s.Resources != nil {
 		t.Fatal("a User Container with a whole split needs no pod-level resources")
 	}
+	// Guaranteed: each container, the init container too, has request = limit for cpu and memory.
+	for _, c := range append(append([]corev1.Container{}, s.InitContainers...), s.Containers...) {
+		for _, res := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+			req, lim := c.Resources.Requests[res], c.Resources.Limits[res]
+			if req.IsZero() || !req.Equal(lim) {
+				t.Fatalf("%s: %s request %s and limit %s: the pod is not Guaranteed", c.Name, res, req.String(), lim.String())
+			}
+		}
+	}
 	if s.DNSPolicy != corev1.DNSNone || s.DNSConfig.Nameservers[0] != "10.96.0.12" || len(s.DNSConfig.Searches) != 0 {
 		t.Fatalf("dns: %+v", s.DNSConfig)
 	}

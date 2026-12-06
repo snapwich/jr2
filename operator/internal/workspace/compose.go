@@ -277,6 +277,11 @@ func kitResources(cpu, memory string) corev1.ResourceRequirements {
 	}
 }
 
+func guaranteed(cpu, memory string) corev1.ResourceRequirements {
+	r := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	return corev1.ResourceRequirements{Requests: r, Limits: r.DeepCopy()}
+}
+
 // CustodianPod is the Custodian pod (ADR-0005): `harness` and `proxy`, each with only its own
 // mounts, on the node's own runtime and with no placement of `sandbox.*` (ADR-0052).
 func CustodianPod(in Input) (*corev1.Pod, error) {
@@ -511,7 +516,9 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 			{Name: volOptJr2, MountPath: OptJr2},
 			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
-		Resources:                kitResources("50m", "64Mi"),
+		// Request = limit for cpu and memory too, so the pod stays Guaranteed (ADR-0060). The
+		// files that it writes to the memory volume are charged to it while it runs.
+		Resources:                guaranteed("100m", "128Mi"),
 		SecurityContext:          restricted(true),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
