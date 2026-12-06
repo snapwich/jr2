@@ -1513,10 +1513,12 @@ test("a guard kill reaches each conversation that was there for it once, and non
 function endedSandbox() {
   let seen: HarnessRestarts = { restartCount: 0 };
   const asked: Array<{ name: string; since: Date }> = [];
+  const listeners = new Set<(seen: HarnessRestarts) => void>();
   const port = {
     harnessRestarts: (_name: string, listener: (seen: HarnessRestarts) => void) => {
+      listeners.add(listener);
       queueMicrotask(() => listener(seen));
-      return () => {};
+      return () => listeners.delete(listener);
     },
     // As kubeWorkspaces' memoryFault: the `sandbox` container's last end alone.
     memoryFault: async (name: string, since: Date) => {
@@ -1537,13 +1539,19 @@ function endedSandbox() {
     harnessEnd(lastTerminated: HarnessRestarts["lastTerminated"]) {
       seen = { ...seen, restartCount: seen.restartCount + 1, lastTerminated };
     },
+    /** The `sandbox` container ends while a Turn listens: the watch tells each listener. */
+    endHeard(sandboxLastTerminated: HarnessRestarts["sandboxLastTerminated"]) {
+      seen = { ...seen, sandboxLastTerminated };
+      for (const listener of listeners) listener(seen);
+    },
   };
 }
 
 test("a kernel kill while no Turn ran is told to the next Turn in that Workspace — once, across Orchestrator restarts (ADR-0061, ADR-0062)", async () => {
   const store = await mkStore();
   const sandbox = endedSandbox();
-  const notice = { kind: "memory-limit", scope: "workspace", limit: "1920Mi" };
+  // A restart of the Sandbox's container, with the memory cause: the end was OOMKilled.
+  const notice = { kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "1920Mi" };
   const noticesOf = async (runId: string) =>
     ((await blobOf(store, runId)).notices ?? {}) as { pending?: unknown[]; seen?: unknown[] };
   const clientsA = new Map<string, MockFlueClient>();
@@ -1622,6 +1630,68 @@ test("a memory kill of the Harness's own container while no Turn ran is no notic
   await waitFor(() => flue.admits.length === 2);
   assert.deepEqual(flue.notices[1], [], "the Agents' processes did not pass the Sandbox's Size");
   assert.equal(sandbox.asked.length, 0, "and the Sandbox is not asked");
+  await host.stop(runId);
+});
+
+test("a restart of the Sandbox's container during an open Turn is told at its next step boundary, once (ADR-0061, layer 5)", async () => {
+  const store = await mkStore();
+  const sandbox = endedSandbox();
+  const clients = new Map<string, MockFlueClient>();
+  const host = new RunHost({ store, sandbox: sandbox.port });
+  host.register(threeTurnsDef(clients, () => []));
+  const { runId, instanceId } = await host.start("three", { sandbox: "ws-1" });
+  const flue = clients.get(instanceId)!;
+  await waitFor(() => flue.settled.length === 1);
+  const open = flue.admits[0]!.instanceId;
+  assert.deepEqual(await host.boundaryNotices(open), [], "no end yet: nothing at the step boundary");
+
+  // The Turn is open and its model works. The kernel kills the Sandbox's container: the Harness, in
+  // the Custodian, lives, and no Turn faults.
+  const finishedAt = new Date().toISOString();
+  sandbox.endHeard({ reason: "OOMKilled", exitCode: 137, finishedAt });
+  await tick();
+  const read = await host.boundaryNotices(open);
+  assert.deepEqual(
+    read.map((r) => r.notice),
+    [{ kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "1920Mi" }],
+    "the next step boundary of the open Turn carries it, not only the next admission",
+  );
+  assert.deepEqual(await host.boundaryNotices(open), [], "one end is told once");
+  assert.equal(flue.admits.length, 1, "no admission was needed");
+  await host.stop(runId);
+});
+
+test("a restart of the Sandbox's container that is not OOMKilled (on Kata, a kill of the guest agent: Error, 137) is told with no cause (ADR-0061, layer 5)", async () => {
+  const store = await mkStore();
+  const sandbox = endedSandbox();
+  const clients = new Map<string, MockFlueClient>();
+  const host = new RunHost({ store, sandbox: sandbox.port });
+  host.register(threeTurnsDef(clients, () => []));
+  const { runId, instanceId } = await host.start("three", { sandbox: "ws-1" });
+  const flue = clients.get(instanceId)!;
+  await waitFor(() => flue.settled.length === 1);
+  const open = flue.admits[0]!.instanceId;
+  sandbox.endHeard({ reason: "Error", exitCode: 137, finishedAt: new Date().toISOString() });
+  await tick();
+  assert.deepEqual(
+    (await host.boundaryNotices(open)).map((r) => r.notice),
+    [{ kind: "sandbox-restart", scope: "workspace" }],
+    "each process ended, and the notice names no cause",
+  );
+  assert.equal(sandbox.asked.length, 0, "no memory kill is asked of an end that is not OOMKilled");
+  // A later end of another kind, after an OOMKilled end that no read told, is still told: as one
+  // restart with no cause (ADR-0061: the status keeps the last end alone).
+  sandbox.end({ reason: "OOMKilled", exitCode: 137, finishedAt: new Date(Date.now() + 1000).toISOString() });
+  sandbox.endHeard({ reason: "Error", exitCode: 137, finishedAt: new Date(Date.now() + 2000).toISOString() });
+  await tick();
+  assert.deepEqual(
+    (await host.boundaryNotices(open)).map((r) => r.notice),
+    [{ kind: "sandbox-restart", scope: "workspace" }],
+  );
+  // An end whose time is not a time is hostile data: no notice.
+  sandbox.endHeard({ reason: "Error", exitCode: 137, finishedAt: "not a time" });
+  await tick();
+  assert.deepEqual(await host.boundaryNotices(open), []);
   await host.stop(runId);
 });
 

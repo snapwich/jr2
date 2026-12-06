@@ -968,31 +968,43 @@ export function agentActorWith(
     // processes it started in this Turn died — and after the newest kill its own `bash` call
     // answered, whose answer said all its processes died. Those stay pending for the next Turn.
     // Only when the first read failed is the Turn's start time the mark, held against `at`.
-    // A kernel kill (ADR-0061, layer 5) ends the Sandbox's container: the guest agent ends with it,
-    // and the kubelet starts it again. The Harness is in the Custodian and lives, so no list of its
-    // guard keeps the kill and no Turn faults on it. But the Workspace object's status keeps the
-    // `sandbox` container's last end, and the watch keeps it until the next end. So before each
-    // admission into the Workspace — the next Turn, or the next step of an open Turn (a wake, a
-    // nudge) — a last end `OOMKilled` raises the notice, keyed by that end as the fault keys it: one
-    // notice for one kill, whichever path saw it first, and none again after a restart of either
-    // side. It names no Turn: the end cannot say whose Turn it was. A watch that has not listed yet
-    // says nothing; the next admission asks again. Not after a restart of the Harness that this
-    // Turn's watch saw: the Turn faults on it, or is re-admitted, and the fault's notice names this
-    // Turn's Agent — a raise here would take its source first.
+    // A restart of the Sandbox's container (ADR-0061, layer 5): a kernel kill of the container, or
+    // a kill of the guest agent, which on Kata the kubelet reports as `Error`, exit 137. The guest
+    // agent ends with the container, and the kubelet starts it again. The Harness is in the
+    // Custodian and lives, so no list of its guard keeps the end and no Turn faults on it. But the
+    // Workspace object's status keeps the `sandbox` container's last end, and the watch keeps it
+    // until the next end. So before each admission into the Workspace, and at each step boundary of
+    // the open Turn (`readBoundary`), a new last end raises the notice: each process ended, and only
+    // `/work` and the volumes stayed. The memory cause and the limit are said only for an end
+    // `OOMKilled`; another end says no cause. Keyed by the end's `finishedAt`, as the fault keys a
+    // memory kill: one notice for one end, whichever path saw it first, and none again after a
+    // restart of either side. It names no Turn: the end cannot say whose Turn it was. A watch that
+    // has not listed yet says nothing; the next read asks again. Not after a restart of the Harness
+    // that this Turn's watch saw: the Turn faults on it, or is re-admitted, and the fault's notice
+    // names this Turn's Agent — a raise here would take its source first. The status is hostile
+    // data, so an end whose `finishedAt` is not a time is none.
+    let toldEnd: string | undefined;
     const hearKernelKill = async (): Promise<void> => {
-      if (restarted !== undefined) return;
+      if (restarted !== undefined || noticeWorkspace === undefined) return;
       const last = heardRestarts?.sandboxLastTerminated;
-      if (noticeWorkspace === undefined || last?.reason !== OOM_KILLED || last.finishedAt === undefined) return;
-      const kill = await binding.sandbox
-        ?.memoryFault(noticeWorkspace, new Date(last.finishedAt))
-        .catch(() => undefined);
-      if (kill?.at === undefined) return;
+      const at = last?.finishedAt;
+      if (at === undefined || at === toldEnd || at.length > 64 || !Number.isFinite(Date.parse(at))) return;
+      toldEnd = at;
+      let limit: string | undefined;
+      if (last?.reason === OOM_KILLED) {
+        const kill = await binding.sandbox?.memoryFault(noticeWorkspace, new Date(at)).catch(() => undefined);
+        if (kill?.at === at) limit = kill.limit;
+      }
       binding.raiseNotice?.(
-        memoryLimit({ limit: kill.limit }),
+        {
+          kind: "sandbox-restart",
+          scope: "workspace",
+          ...(last?.reason === OOM_KILLED ? { cause: "memory", ...(limit === undefined ? {} : { limit }) } : {}),
+        },
         noticeWorkspace,
-        kernelSource(noticeWorkspace, kill.at),
+        kernelSource(noticeWorkspace, at),
         [],
-        { at: kill.at },
+        { at },
       );
     };
     let killMark = input.attach?.killMark;
@@ -1073,6 +1085,10 @@ export function agentActorWith(
     // one is among them, the list is read first, and a read that could not tell takes no guard kill.
     const readBoundary = async (iid: string): Promise<Array<{ id: string; notice: LedgerBody }>> => {
       if (stopped || iid !== currentIid || binding.takeNotices === undefined) return [];
+      // A restart of the Sandbox's container since the last read is told at this step boundary too
+      // (ADR-0061, layer 5), not only at the next admission.
+      await hearKernelKill();
+      if (stopped || iid !== currentIid) return [];
       const scope: NoticeScope = { ...noticeScope, taker: iid };
       if (noticeWorkspace !== undefined) {
         const guard = guardSource(noticeWorkspace, "");

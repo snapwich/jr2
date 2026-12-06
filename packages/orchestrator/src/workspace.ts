@@ -434,9 +434,9 @@ export interface SandboxPort {
    * `OOMKilled` at or after `since`, the kill — its fault reason, starting with the fixed prefix
    * `memory limit`, and the data the next Turn's notice is made of (ADR-0062) — else undefined.
    * Asked when a Turn faults on a lost conversation; it may wait a moment for the kubelet's word,
-   * which can trail the restart. Asked too before an admission into the Workspace whose watch shows
-   * a last end `OOMKilled` of the Sandbox's container (`sandboxLastTerminated`), with `since` that
-   * end: a kill while no Turn ran, or while a Turn ran and the Harness lived (ADR-0062).
+   * which can trail the restart. Asked too, for the limit that the notice of a restart names, when
+   * the watch shows a new last end `OOMKilled` of the Sandbox's container (`sandboxLastTerminated`),
+   * with `since` that end (ADR-0061, layer 5; ADR-0062).
    * A backend that cannot see the container answers undefined, and every lost conversation stays
    * lost — never an optional method (ADR-0021).
    */

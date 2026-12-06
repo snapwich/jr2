@@ -21,6 +21,7 @@ import {
   steeringText,
   turnPart,
 } from "../src/briefing.ts";
+import { isNotice } from "../src/notices.ts";
 
 const GI = 1024 ** 3;
 const INSTRUCTIONS = "You review diffs.";
@@ -214,6 +215,37 @@ test("a guard kill while no Submission ran names no Turn and says nothing of whe
     /Notice: the Sandbox's processes were killed at its memory limit \(peak 1\.9Gi of 2Gi\); \/dev\/shm was cleared\. Anything that was running in the Sandbox at that time is gone\./,
   );
   assert.doesNotMatch(part, /during|while/);
+});
+
+test("a restart of the Sandbox's container says what ended and what stayed, and a cause only when the end was OOMKilled (ADR-0061, layer 5)", () => {
+  const part = (notice: Record<string, unknown>) =>
+    turnPart({
+      workspace: "write",
+      cwd: "/work",
+      allowed: [],
+      notices: [{ kind: "sandbox-restart", scope: "workspace", ...notice } as never],
+    });
+  const kept =
+    "Each process that ran in the Sandbox ended\\. Each file outside \\/work and the Sandbox's other volumes is as the image has it, so a package that was installed there is gone\\.";
+  assert.match(
+    part({ cause: "memory", limit: "2Gi" }),
+    new RegExp(
+      `Notice: the Sandbox's container restarted: its processes passed its memory limit of 2Gi, and the kernel killed the container\\. ${kept}`,
+    ),
+  );
+  assert.match(part({ cause: "memory" }), /passed its memory limit, and the kernel killed/);
+  const none = part({});
+  assert.match(none, new RegExp(`Notice: the Sandbox's container restarted, and jr2 cannot say why\\. ${kept}`));
+  assert.doesNotMatch(none, /memory/);
+});
+
+test("a restart notice is worded only with the facts it can say: a limit only with the memory cause", () => {
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace" }), true);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: "2Gi" }), true);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", limit: "2Gi" }), false);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", cause: "disk" }), false);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "conversation" }), false);
+  assert.equal(isNotice({ kind: "sandbox-restart", scope: "workspace", cause: "memory", limit: 2 }), false);
 });
 
 test("a Chart pick's briefing is said right before the Allowed picks, only on a Turn that may make it (ADR-0070)", () => {

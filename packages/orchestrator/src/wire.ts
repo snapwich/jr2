@@ -126,6 +126,21 @@ export type MemoryLimitNotice = {
   cause?: KillCause;
 };
 
+/** The Sandbox's container ended and the kubelet started it again (ADR-0061, layer 5): each
+ * process in it ended, and each file outside `/work` and the Sandbox's other volumes is as the image
+ * has it. The Harness is in the Custodian and lived, so this is a notice and no fault. `cause`
+ * `"memory"` only when the container's last end was `OOMKilled`, with the container's `limit` when
+ * it is known; absent, jr2 cannot say why (on Kata, a kill of the guest agent ends `Error`, exit
+ * 137). Workspace scope: the open Turn at its next step boundary, and the next Turn of any Agent in
+ * that Workspace. */
+export type SandboxRestartNotice = {
+  kind: "sandbox-restart";
+  scope: "workspace";
+  cause?: "memory";
+  /** Only with `cause`. */
+  limit?: string;
+};
+
 /** This conversation is new; earlier context is gone. Conversation scope: that Agent's next
  * continued Turn. `reason` says why — the fault that burned the last one, or that the Harness no
  * longer holds it. */
@@ -162,7 +177,7 @@ export type PickAnswerNotice = {
   stopped?: true;
 };
 
-export type Notice = MemoryLimitNotice | ConversationNewNotice | PickAnswerNotice;
+export type Notice = MemoryLimitNotice | SandboxRestartNotice | ConversationNewNotice | PickAnswerNotice;
 
 // ---- Steering messages (ADR-0002, ADR-0062) ----------------------------------------------------
 // Free text to one Agent slot, with its author. Not a notice: a notice is a fact with no author,
