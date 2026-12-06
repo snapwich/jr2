@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -145,15 +146,50 @@ func (s *Server) updateState(r Repo, change func(*State)) {
 	defer s.stateMu.Unlock()
 	st, ok := s.readState(r.Key)
 	if !ok {
+		// The first url that the cache admits is the one that it fetches
+		// from, until `jr2 up` states a bound one (Probe). A later caller's
+		// spelling never changes it (fixedURL).
 		st = State{Repo: r}
 	}
-	// The url of the last caller is the one that the next fetch uses. Two
-	// spellings of one Repo are one identity, so the key does not move.
-	st.Repo = r
 	change(&st)
 	if err := s.writeState(st); err != nil {
 		s.log("write the state of %s: %v", r.Key, err)
 	}
+}
+
+// fixedURL is the Repo as the cache fetches it: the url that `jr2 up` bound,
+// else the first url that the cache admitted. Two spellings of one identity
+// share one cache (ADR-0051), so the url of a later caller must not change
+// the transport or the credential of every later fetch of the Repo: a
+// spelling with another scheme or another user is refused, and one with the
+// same scheme and user is fetched by the fixed url. reason is "" when the
+// caller's url may use the Repo.
+func (s *Server) fixedURL(r Repo) (Repo, string) {
+	st, ok := s.readState(r.Key)
+	if !ok || st.URL == "" || st.URL == r.URL {
+		return r, ""
+	}
+	if st.Scheme != r.Scheme || urlUser(st.URL) != urlUser(r.URL) {
+		return r, fmt.Sprintf("the cache fetches %s by an %s url with another user or scheme; "+
+			"a url with a scheme or a user of its own is refused, so that it cannot change the transport "+
+			"or the credential of the shared cache (ADR-0051)", r.Identity, st.Scheme)
+	}
+	return st.Repo, ""
+}
+
+// urlUser is the user that a Repo's url names, "" for none.
+func urlUser(raw string) string {
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.User == nil {
+			return ""
+		}
+		return u.User.Username()
+	}
+	if m := scpStyle.FindStringSubmatch(raw); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // present reports a Repo whose clone is done.
@@ -309,6 +345,11 @@ func (s *Server) fetchRound(r Repo) error {
 		return fmt.Errorf("lock the Repo: %v", err)
 	}
 	defer unlock()
+	// The round fetches by the Repo's fixed url, whatever spelling the ask
+	// that started it used.
+	if st, ok := s.readState(r.Key); ok && st.URL != "" && st.Identity == r.Identity {
+		r = st.Repo
+	}
 	started := s.now()
 	s.updateState(r, func(st *State) { st.LastAttempt = &started })
 	err = s.fetchLocked(ctx, r)

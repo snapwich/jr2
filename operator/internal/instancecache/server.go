@@ -278,6 +278,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "jr2: "+reason, http.StatusForbidden)
 		return
 	}
+	repo, reason := s.fixedURL(repo)
+	if reason != "" {
+		http.Error(w, "jr2: "+reason, http.StatusForbidden)
+		return
+	}
 	rt, oid, ok := routeOf(r.URL.Path, r.URL.RawPath, repo)
 	if !ok {
 		http.Error(w, "jr2: the path does not name the Repo that the request states", http.StatusNotFound)

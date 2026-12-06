@@ -483,3 +483,58 @@ func TestAnObjectTheServerCannotGiveIsAskedForOnceAMinute(t *testing.T) {
 		t.Fatalf("three asks made %d batches to the server, want 1", n)
 	}
 }
+
+// TestTheURLThatTheCacheFetchesARepoByIsFixed: the finding of the red team.
+// Two spellings of one identity share one cache, and the url of the last
+// caller was the url of every later fetch: a per-run url with an ssh scheme
+// and another user changed the cache's remote for every Workspace of the
+// Repo. Now the first admitted url, or the bound one, is fixed; a spelling
+// with another scheme or user is refused; one with the same scheme and user
+// is fetched by the fixed url.
+func TestTheURLThatTheCacheFetchesARepoByIsFixed(t *testing.T) {
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "a.txt"), []byte("a\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a")
+	run(t, work, "push", "-q", "origin", "main")
+	run(t, "", "ls-remote", w.route("org/app"))
+	first := w.remote.url("org/app")
+	dir := w.cache.repoDir(w.repoOf("org/app").Key)
+	originURL := func() string { return run(t, dir, "config", "remote.origin.url") }
+	if originURL() != first {
+		t.Fatalf("the cache's remote is %s, want %s", originURL(), first)
+	}
+	host := strings.TrimPrefix(w.remote.srv.URL, "http://")
+	lsRefs := v2("ls-refs", []string{"agent=t"}, "ref-prefix refs/heads/")
+	for _, other := range []string{"ssh://evil@" + host + "/org/app.git", "ssh://" + host + "/org/app.git",
+		"http://evil@" + host + "/org/app.git"} {
+		code, body := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{HeaderToken: testToken,
+			HeaderRepo: other, "Git-Protocol": "version=2", "Content-Type": "application/x-git-upload-pack-request"}, lsRefs)
+		if code != 403 || !strings.Contains(body, "scheme or a user") {
+			t.Fatalf("the spelling %s gave %d %s", other, code, body)
+		}
+		if originURL() != first {
+			t.Fatalf("the spelling %s changed the cache's remote to %s", other, originURL())
+		}
+	}
+	// The same scheme and user, without `.git`: served, by the fixed url.
+	code, body := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{HeaderToken: testToken,
+		HeaderRepo: "http://" + host + "/org/app", "Git-Protocol": "version=2",
+		"Content-Type": "application/x-git-upload-pack-request"}, lsRefs)
+	if code != 200 || !strings.Contains(body, "refs/heads/main") || originURL() != first {
+		t.Fatalf("a spelling without .git gave %d %s, and the remote %s", code, body, originURL())
+	}
+	if st, _ := w.cache.readState(w.repoOf("org/app").Key); st.URL != first {
+		t.Fatalf("the state's url is %s, want %s", st.URL, first)
+	}
+	// A url that `jr2 up` binds is the one that the cache fetches by.
+	bound := "http://" + host + "/org/app"
+	if res := w.cache.Probe(bound); !res.OK {
+		t.Fatalf("the probe: %+v", res)
+	}
+	run(t, "", "ls-remote", w.route("org/app"))
+	if originURL() != bound {
+		t.Fatalf("after the probe the cache's remote is %s, want %s", originURL(), bound)
+	}
+}
