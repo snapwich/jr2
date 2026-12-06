@@ -42,6 +42,16 @@ pure code in `internal/workspace/compose.go`.
 - `testdata/repo-cache.objects.json` is the cache's StatefulSet, Service and NetworkPolicy for one fixed Shape
   (`internal/instancecache`). `go test ./internal/... -args -update` writes the operator's golden files again.
 
+## The old design that stays for now
+
+`jr2 up` and the tests of `packages/cli`, `packages/harness` and `packages/orchestrator` still use parts of the old
+design, so they stay in this module until those packages stop using them: the `Repo` kind of `core.jr2.dev` and its
+controller, the node cache agent (`internal/repocache`, `/manager repo-cache`), its read-only view
+(`internal/repoview`, `/manager repo-view`), the Repo gate (`internal/repogate`), the Sandbox's fetch programs
+(`internal/uploadpack`, `internal/lfstransfer`, `cmd/jr2-upload-pack`, `cmd/jr2-lfs`), and the image's git, git-lfs,
+ssh, nft and CNI plugins (the DaemonSet `jr2-fence-node`). The manager refuses a first argument that is not a flag and
+not one of its subcommands (exit 2), so a stale subcommand never starts a manager.
+
 ## Local dev loop
 
 Requires `kind`, `kubebuilder`, `kubectl`, Docker, Go 1.26+.

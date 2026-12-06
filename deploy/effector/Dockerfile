@@ -31,7 +31,7 @@ RUN set -eux; \
     GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'
 
 # git-lfs: the same version and sha256 as each other Kit image that carries it
-# (operator/internal/instancecache/lfspin_test.go compares them).
+# (operator/internal/repocache/lfspin_test.go compares them).
 FROM --platform=$BUILDPLATFORM golang:1.26 AS vendor
 ARG TARGETARCH
 ARG GIT_LFS_VERSION=3.8.1

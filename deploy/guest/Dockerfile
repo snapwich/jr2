@@ -66,7 +66,7 @@ RUN set -eux; \
     mkdir -p /out; \
     install -m 0755 "/tmp/ripgrep-${RG_VERSION}-${rg_arch}/rg" /out/rg
 # git-lfs: the same version and sha256 as each other Kit image that carries it
-# (operator/internal/instancecache/lfspin_test.go compares them).
+# (operator/internal/repocache/lfspin_test.go compares them).
 RUN set -eux; \
     case "${TARGETARCH}" in \
       amd64) lfs_sha='e72cf723a4a660438862282e8aecf3885fc8123e88bfcad534cf6b941a354b75' ;; \

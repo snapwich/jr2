@@ -42,6 +42,24 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - core.jr2.dev
+  resources:
+  - repos
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - core.jr2.dev
+  resources:
+  - repos/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - jr2.dev
   resources:
   - commands

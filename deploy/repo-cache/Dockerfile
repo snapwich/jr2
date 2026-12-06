@@ -19,7 +19,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 # git-lfs: the same version and sha256 as each other Kit image that carries it
-# (operator/internal/instancecache/lfspin_test.go compares them).
+# (operator/internal/repocache/lfspin_test.go compares them).
 ARG GIT_LFS_VERSION=3.8.1
 RUN set -eux; \
     case "${TARGETARCH}" in \

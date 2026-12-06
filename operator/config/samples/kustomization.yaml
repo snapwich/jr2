@@ -1,5 +1,6 @@
 ## Append samples of your project ##
 resources:
+- core_v1alpha1_repo.yaml
 - jr2_v1alpha1_workspace.yaml
 - jr2_v1alpha1_command.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples
