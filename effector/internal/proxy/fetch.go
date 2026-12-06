@@ -177,7 +177,7 @@ func (s *Server) serveRepo(w http.ResponseWriter, r *http.Request, label, port s
 	}
 	want := map[repoRoute]string{routeInfoRefs: http.MethodGet, routeUploadPack: http.MethodPost,
 		routeLFSBatch: http.MethodPost, routeLFSObject: http.MethodGet}[rt]
-	if r.Method != want && !(r.Method == http.MethodHead && want == http.MethodGet) {
+	if r.Method != want && (r.Method != http.MethodHead || want != http.MethodGet) {
 		s.refuse(w, label, port, http.StatusMethodNotAllowed, "method", "this route of a Repo takes "+want)
 		return true
 	}
@@ -225,7 +225,7 @@ func (s *Server) cacheAnswer(res *http.Response, c *call) {
 		}
 	}
 	if c.turn != nil {
-		c.turnHeld = s.turns.take(res.Request.Context(), c.turn, c.repo, s.opts.TurnWait, s.opts.TurnIdle)
+		c.turnHeld = s.turns.take(res.Request.Context(), c.turn, c.repo, s.opts.TurnWait)
 	}
 }
 
@@ -297,7 +297,7 @@ type hold struct {
 // take gives the connection the Repo's turn, or counts one more open answer under the turn that
 // it holds. It waits at most wait. It gives true when the caller must call give at the end of the
 // answer.
-func (t *turns) take(ctx context.Context, ct *connTurn, rp *repo, wait, idle time.Duration) bool {
+func (t *turns) take(ctx context.Context, ct *connTurn, rp *repo, wait time.Duration) bool {
 	ct.mu.Lock()
 	if ct.closed {
 		ct.mu.Unlock()

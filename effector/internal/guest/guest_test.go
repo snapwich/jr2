@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -196,13 +197,14 @@ func TestTheGuestAgentSaysItsHelloAndServesEachOp(t *testing.T) {
 	if frames[0]["op"] != "started" {
 		t.Fatalf("spawn: %v", frames)
 	}
-	var out string
+	var outB strings.Builder
 	for _, f := range frames {
 		if f["op"] == "out" {
 			b, _ := base64.StdEncoding.DecodeString(f["data"].(string))
-			out += string(b)
+			outB.Write(b)
 		}
 	}
+	out := outB.String()
 	last := frames[len(frames)-1]
 	if out != "hi\n" || last["op"] != "exit" || last["code"] != float64(3) {
 		t.Fatalf("spawn: out %q, last %v", out, last)
@@ -311,10 +313,7 @@ func TestTheConfigIsCheckedAtStart(t *testing.T) {
 		"a value with a quote": {EnvValue, `a"b`},
 		"a value too long":     {EnvValue, strings.Repeat("a", 201)},
 	} {
-		env := map[string]string{}
-		for k, v := range good {
-			env[k] = v
-		}
+		env := maps.Clone(good)
 		env[change[0]] = change[1]
 		_, err := ConfigFromEnv(func(k string) string { return env[k] })
 		if err == nil || strings.Contains(err.Error(), "\n") {

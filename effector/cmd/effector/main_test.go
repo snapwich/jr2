@@ -423,7 +423,7 @@ func TestAnInstanceEffectorWithoutItsGivenKeyEndsBeforeItListens(t *testing.T) {
 	if entries, _ := os.ReadDir(keyDir); len(entries) != 0 {
 		t.Fatalf("the Instance Effector made a key: %v", entries)
 	}
-	for _, port := range strings.Split(ports, ",") {
+	for port := range strings.SplitSeq(ports, ",") {
 		if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
 			_ = c.Close()
 			t.Fatalf("something answers on the Effector's port %s", port)

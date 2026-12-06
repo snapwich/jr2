@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -75,12 +76,8 @@ func systemFile(git GitRun) string {
 		return strings.TrimSpace(out)
 	}
 	out, code, ok = git("--exec-path")
-	if ok && code == 0 {
-		for _, p := range prefixUsrExecPaths {
-			if strings.TrimSpace(out) == p {
-				return imageGitConfig
-			}
-		}
+	if ok && code == 0 && slices.Contains(prefixUsrExecPaths, strings.TrimSpace(out)) {
+		return imageGitConfig
 	}
 	return ""
 }

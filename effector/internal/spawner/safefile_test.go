@@ -304,9 +304,7 @@ func TestAStreamReadRefusesALinkSwappedInDuringTheWalk(t *testing.T) {
 	}
 	var stop atomic.Bool
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		link := filepath.Join(dir, "a-link")
 		held := filepath.Join(dir, "a-held")
 		for !stop.Load() {
@@ -318,7 +316,7 @@ func TestAStreamReadRefusesALinkSwappedInDuringTheWalk(t *testing.T) {
 			_ = os.Remove(real)
 			_ = os.Rename(held, real)
 		}
-	}()
+	})
 	plain, refusals := 0, 0
 	for i := range 300 {
 		r := readStreamAll(t, h, "race-"+strconv.Itoa(i), dir, "a/f", 100, 100, 0)

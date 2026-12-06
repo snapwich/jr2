@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -193,8 +192,7 @@ func TestTheEffectorOfACustodianPushesThroughTheSandboxsGuestAgent(t *testing.T)
 	}
 
 	// The Sandbox's guest agent, which pins the Effector's key, and a second one with another value.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	for _, value := range []string{"not-the-value", guestValue} {
 		go guest.RunEffector(ctx, guest.Config{Effector: "127.0.0.1:" + e.guest, EffectorKey: e.pub, Value: value},
 			spawner.Options{}, io.Discard)
@@ -234,8 +232,7 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	must(t, os.MkdirAll(secrets, 0o755))
 	must(t, os.WriteFile(filepath.Join(secrets, "token"), []byte(commandToken+"\n"), 0o400))
 	const commandValue = "command-value-0123456789"
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	addr := "127.0.0.1:" + e.guest
 	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, Value: guestValue},
 		spawner.Options{}, io.Discard)

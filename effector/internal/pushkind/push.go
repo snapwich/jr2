@@ -241,7 +241,8 @@ func (c *call) run(ctx context.Context) wire.Output {
 		if err := c.importFromSandbox(ctx, sha, have, deadline); err != nil {
 			return rejected("import", err.Error(), "")
 		}
-	} else if err := repo.Import(ctx, filepath.Join(r.WorkRoot, spec.Repo.GitDir, "objects"), sha, have, deadline); err != nil {
+	} else if err := repo.Import(ctx, filepath.Join(r.WorkRoot, spec.Repo.GitDir, "objects"), sha, have,
+		deadline); err != nil {
 		return rejected("import", err.Error(), "")
 	}
 
