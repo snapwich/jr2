@@ -107,11 +107,13 @@ and that holds when Workspace code is root in the Sandbox.
   privilege, and a Custodian for it. From that pod, a dial to the cloud metadata address, to the API Service, to a
   public IPv4 address and a public IPv6 address, and a UDP packet to ports 53 and 443 of a public address, must each get
   no answer. A lookup of a permitted name must get the Custodian's address, and a TLS connection to that name must reach
-  the Custodian. The pod's program is jr2's own, it needs nothing of an image, and it starts in milliseconds: it dials
-  each target from its first instant and again and again for some seconds, so a policy that the CNI enforces only after
-  a time fails the check at each converge, not at some. A cluster whose CNI enforces no NetworkPolicy, or enforces it
-  late, fails the first part, and the refusal names the CNI as the likely cause. The pod has no privilege, so the check
-  does not test a forged source address (below).
+  the Custodian. The pod's program is jr2's own, static, and it starts in milliseconds: it dials each target from its
+  first instant, again each 50 ms for 5 seconds, and one last time. A target that answered at any time fails the check,
+  so the check sees a policy that the CNI enforces late, as far as that time is longer than the start of the pod's first
+  program. On kindnet, with the pod on Kata, the program started 58 to 158 ms before that time ended, and the check
+  refused 6 converges of 6 (2026-12-06): the margin is small, and a pod that starts more slowly can pass. A cluster
+  whose CNI enforces no NetworkPolicy, or enforces it late, fails the first part, and the refusal names the CNI as the
+  likely cause. The pod has no privilege, so the check does not test a forged source address (below).
 - **The Fence trusts the cluster's CNI, and the people who can change it.** jr2 trusts each person who can change a
   NetworkPolicy or a pod's labels in the Instance's namespace, who can create a pod there (a pod with a pair's label is
   admitted to that pair's Custodian), or who can change the CNI or a node. jr2 does not trust a person who can create
