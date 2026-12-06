@@ -9,7 +9,6 @@ package instancecache
 import (
 	"maps"
 	"strconv"
-	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -57,13 +56,6 @@ type Shape struct {
 	// Custodians of the Instance (ADR-0084). The operator sets the label on
 	// each Custodian pod that it makes.
 	Callers map[string]string
-	// ClusterCIDRs are the pod and Service ranges of the cluster. The
-	// cache's egress excludes them, with the link-local range, so a url
-	// whose name resolves to an address of the cluster does not reach it.
-	ClusterCIDRs []string
-	// RemotePorts are the ports of the remotes that the cache may reach;
-	// empty is 22, 80 and 443.
-	RemotePorts []int32
 }
 
 // CallerLabel is the label that selects the Custodians of an Instance, as
@@ -198,80 +190,29 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 // networkPolicy admits the Custodians of the Instance on the cache's port,
 // and nothing else (ADR-0051, ADR-0084). It is the gate of who calls the
 // cache: the cache checks no token, and `jr2 up` refuses a cluster whose CNI
-// does not enforce a NetworkPolicy (ADR-0084). Its egress is DNS and the remotes'
-// ports on addresses outside the cluster and outside the link-local range.
-// It does not exclude the private ranges: a company's git host has a private
-// address, and a policy cannot decide by name. The cache's dial guard
-// decides it (guard.go): a private address only for a host that the config
-// names exactly, as the Custodian's guard does (ADR-0059). The policy is the
-// second barrier for the cluster's own ranges and the link-local one; the
-// pod's loopback is the guard's alone.
+// does not enforce a NetworkPolicy (ADR-0084). It has no egress rule, so the
+// cache's egress is open on the network, as a Custodian's is: a policy cannot
+// decide by name, and a rule for an address range does not mean the same on
+// each CNI (on Cilium an ipBlock matches no node and no pod of the cluster),
+// so a remote at a private address would be reachable on one CNI and not on
+// another. The cache's dial guard decides each address (guard.go): a private
+// address only for a host that the config names exactly, as the Custodian's
+// guard does (ADR-0059).
 func networkPolicy(sh Shape, meta metav1.ObjectMeta, selector *metav1.LabelSelector) *networkingv1.NetworkPolicy {
 	callers := sh.Callers
 	if len(callers) == 0 {
 		callers = map[string]string{CallerLabel: CallerRole}
 	}
-	tcp, udp := ptr.To(corev1.ProtocolTCP), ptr.To(corev1.ProtocolUDP)
-	ports := sh.RemotePorts
-	if len(ports) == 0 {
-		ports = []int32{22, 80, 443}
-	}
-	remotePorts := make([]networkingv1.NetworkPolicyPort, 0, len(ports))
-	for _, p := range ports {
-		remotePorts = append(remotePorts, networkingv1.NetworkPolicyPort{Protocol: tcp, Port: ptr.To(intstr.FromInt32(p))})
-	}
-	except4 := append([]string{"169.254.0.0/16", "127.0.0.0/8", "0.0.0.0/8"}, ipv4(sh.ClusterCIDRs)...)
-	except6 := append([]string{"fe80::/10", "::1/128"}, ipv6(sh.ClusterCIDRs)...)
 	return &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: meta,
 		Spec: networkingv1.NetworkPolicySpec{
 			PodSelector: *selector,
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: callers}}},
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: tcp, Port: ptr.To(intstr.FromInt32(Port))}},
+				Ports: []networkingv1.NetworkPolicyPort{{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(Port))}},
 			}},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					To: []networkingv1.NetworkPolicyPeer{{
-						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{
-							"kubernetes.io/metadata.name": "kube-system"}},
-						PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"k8s-app": "kube-dns"}},
-					}},
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: udp, Port: ptr.To(intstr.FromInt32(53))},
-						{Protocol: tcp, Port: ptr.To(intstr.FromInt32(53))},
-					},
-				},
-				{
-					To: []networkingv1.NetworkPolicyPeer{
-						{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0", Except: except4}},
-						{IPBlock: &networkingv1.IPBlock{CIDR: "::/0", Except: except6}},
-					},
-					Ports: remotePorts,
-				},
-			},
 		},
 	}
-}
-
-func ipv4(cidrs []string) []string {
-	var out []string
-	for _, c := range cidrs {
-		if !strings.Contains(c, ":") {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func ipv6(cidrs []string) []string {
-	var out []string
-	for _, c := range cidrs {
-		if strings.Contains(c, ":") {
-			out = append(out, c)
-		}
-	}
-	return out
 }

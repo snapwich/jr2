@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 )
 
 // TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode: the cache is
@@ -19,8 +20,7 @@ import (
 // (ADR-0051), and its policy admits the Custodians alone (ADR-0084).
 func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	sts, svc, np := Objects(Shape{Namespace: "jr2-x", Image: "img", ConfigMap: "jr2-repo-cache",
-		CredentialSecrets: []string{"jr2-git-0a1b2c3d", "jr2-git-ssh"},
-		ClusterCIDRs:      []string{"10.244.0.0/16", "10.96.0.0/12", "fd00::/64"}})
+		CredentialSecrets: []string{"jr2-git-0a1b2c3d", "jr2-git-ssh"}})
 	pod := sts.Spec.Template.Spec
 	if *pod.AutomountServiceAccountToken || pod.HostNetwork || pod.HostPID || pod.HostIPC {
 		t.Fatal("the pod reaches the API server or the node")
@@ -59,13 +59,10 @@ func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) { /
 		in[0].From[0].IPBlock != nil || len(in[0].Ports) != 1 || in[0].Ports[0].Port.IntVal != Port {
 		t.Fatalf("the ingress admits more than the Custodians of the Instance: %+v", in)
 	}
-	block := np.Spec.Egress[1].To[0].IPBlock
-	for _, c := range []string{"169.254.0.0/16", "10.244.0.0/16", "10.96.0.0/12"} {
-		if !slices.Contains(block.Except, c) {
-			t.Fatalf("the egress does not exclude %s: %v", c, block.Except)
-		}
-	}
-	if !slices.Contains(np.Spec.Egress[1].To[1].IPBlock.Except, "fd00::/64") {
-		t.Fatal("the egress does not exclude the cluster's IPv6 range")
+	// No egress rule: the cache's egress is open, as a Custodian's is, and its
+	// dial guard decides each address (ADR-0051, ADR-0084). A rule for an
+	// address range does not mean the same on each CNI.
+	if len(np.Spec.Egress) != 0 || !slices.Equal(np.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
+		t.Fatalf("the policy governs the cache's egress: %v %+v", np.Spec.PolicyTypes, np.Spec.Egress)
 	}
 }

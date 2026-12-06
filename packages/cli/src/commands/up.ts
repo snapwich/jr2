@@ -1687,7 +1687,6 @@ export async function up(args: string[], io: Io): Promise<number> {
             image: refs["repo-cache"],
             labels: cacheLabels,
             credentialSecrets,
-            clusterCidrs: convergedClusterCidrs,
           }),
         ],
       }),
@@ -1723,15 +1722,16 @@ export async function up(args: string[], io: Io): Promise<number> {
           );
         }
       }
-      // Each one fails: said loudly, because then no run of this Instance that clones can start. The cache's policy
-      // refuses the cluster's pod and Service ranges, as each Custodian does (ADR-0084), so a remote served from a
-      // pod or a ClusterIP Service of this cluster never reaches.
+      // Each one fails: said loudly, because then no run of this Instance that clones can start. The cache's egress is
+      // open on the network, and its dial guard refuses a private address, such as one of the cluster's pod or Service
+      // ranges, for a host that the config does not name exactly, as each Custodian's does (ADR-0051, ADR-0059).
       if (unreached.length === bound.length) {
         activity(
           io,
           `warning: repo cache: no bound Repo reaches the Repo cache (${unreached.length} of ${bound.length} do not) — ` +
-            "every run that clones fails at provision. A remote whose address is in the cluster's pod or Service " +
-            `ranges (${convergedClusterCidrs.join(", ")}) never reaches: the cache's policy refuses them (ADR-0051, ADR-0084)`,
+            "every run that clones fails at provision. A remote at a private address, such as one of the cluster's pod or " +
+            `Service ranges (${convergedClusterCidrs.join(", ")}), reaches only when the config names its host exactly: ` +
+            "the cache's dial guard refuses each other private address (ADR-0051, ADR-0059)",
         );
       }
     }

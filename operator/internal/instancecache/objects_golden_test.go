@@ -23,9 +23,8 @@ var update = flag.Bool("update", false, "write the golden files of this package 
 // `demo` in the namespace `jr2-demo`, the published image of the cache, a volume of 20Gi on the
 // cluster's default class, the cache's config in the ConfigMap `jr2-repo-cache`, one clone Secret
 // for an https token (`jr2-git-<hash of match>`, packages/orchestrator/src/config.ts) and one for an
-// ssh key (`jr2-git-ssh`, the scaffold's), the ranges of a kind cluster in both families, the
-// default callers (each pod with `jr2.dev/role: custodian`) and the default remote ports (22, 80,
-// 443). A test of `packages/cli` compares what `jr2 up` applies for this Shape to the same file, so
+// ssh key (`jr2-git-ssh`, the scaffold's) and the default callers (each pod with
+// `jr2.dev/role: custodian`). A test of `packages/cli` compares what `jr2 up` applies for this Shape to the same file, so
 // the two writers cannot drift apart unseen.
 func goldenShape() Shape {
 	return Shape{
@@ -35,7 +34,6 @@ func goldenShape() Shape {
 		Storage:           resource.MustParse("20Gi"),
 		ConfigMap:         "jr2-repo-cache",
 		CredentialSecrets: []string{"jr2-git-0123abcd", "jr2-git-ssh"},
-		ClusterCIDRs:      []string{"10.244.0.0/16", "10.96.0.0/16", "fd00:10:244::/56", "fd00:10:96::/112"},
 	}
 }
 

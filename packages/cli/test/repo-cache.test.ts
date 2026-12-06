@@ -15,7 +15,6 @@ test("the cache's objects for the golden Shape are operator/testdata/repo-cache.
     labels: { "app.kubernetes.io/part-of": "jr2", "jr2.dev/instance": "demo" },
     storage: "20Gi",
     credentialSecrets: ["jr2-git-0123abcd", "jr2-git-ssh"],
-    clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16", "fd00:10:244::/56", "fd00:10:96::/112"],
   });
   const want = JSON.parse(
     await readFile(new URL("../../../operator/testdata/repo-cache.objects.json", import.meta.url), "utf8"),

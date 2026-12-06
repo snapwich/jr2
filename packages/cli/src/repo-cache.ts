@@ -1,6 +1,7 @@
 // The Instance's Repo cache (ADR-0051, ADR-0053, ADR-0084): one pod with a volume, the StatefulSet
 // `jr2-repo-cache`, its Service on port 8080 with no token, and its NetworkPolicy, which admits the
-// Custodians of the Instance alone and lets the cache reach the remotes and nothing of the cluster.
+// Custodians of the Instance alone and has no egress rule: the cache's egress is open, as a Custodian's
+// is, and its dial guard decides each address (operator/internal/instancecache/guard.go).
 // `jr2 up` applies these objects when a registered Machine composes a Sandbox with a Repo Slot.
 //
 // The objects are the operator's `instancecache.Objects` for the same Shape: the golden file
@@ -10,8 +11,6 @@
 //
 // The cache has no Role, and the Orchestrator has no way to it (ADR-0051). `jr2 up` states each bound
 // Repo to it with `probe`, by `kubectl exec`, with the rights of the person who runs `jr2 up`.
-
-import { isIP } from "node:net";
 
 /** The name of the cache's StatefulSet, Service, NetworkPolicy and ConfigMap. */
 export const REPO_CACHE = "jr2-repo-cache";
@@ -35,10 +34,6 @@ export type RepoCacheShape = {
   storageClass?: string;
   /** The clone Secrets of `git.credentials`, each mounted at `/var/run/jr2/git/<name>`. */
   credentialSecrets: readonly string[];
-  /** The pod and Service ranges of the cluster: the cache's egress excludes them. */
-  clusterCidrs: readonly string[];
-  /** The ports of the remotes; default 22, 80 and 443. */
-  remotePorts?: readonly number[];
 };
 
 /** One entry of the cache's config (`config.json`): a match and the names of its clone Secrets. */
@@ -144,34 +139,14 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
       selector: OWN,
     },
   };
-  const v4 = sh.clusterCidrs.filter((c) => isIP(c.split("/")[0]!) === 4);
-  const v6 = sh.clusterCidrs.filter((c) => isIP(c.split("/")[0]!) === 6);
+  // No egress rule: a policy cannot decide by name, and a rule for an address range does not mean the same on each
+  // CNI (on Cilium an ipBlock matches no node and no pod of the cluster), so the cache's dial guard decides (ADR-0051,
+  // ADR-0084).
   const policy = {
     apiVersion: "networking.k8s.io/v1",
     kind: "NetworkPolicy",
     metadata: meta,
     spec: {
-      egress: [
-        {
-          ports: [
-            { port: 53, protocol: "UDP" },
-            { port: 53, protocol: "TCP" },
-          ],
-          to: [
-            {
-              namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } },
-              podSelector: { matchLabels: { "k8s-app": "kube-dns" } },
-            },
-          ],
-        },
-        {
-          ports: (sh.remotePorts ?? [22, 80, 443]).map((port) => ({ port, protocol: "TCP" })),
-          to: [
-            { ipBlock: { cidr: "0.0.0.0/0", except: ["169.254.0.0/16", "127.0.0.0/8", "0.0.0.0/8", ...v4] } },
-            { ipBlock: { cidr: "::/0", except: ["fe80::/10", "::1/128", ...v6] } },
-          ],
-        },
-      ],
       // The Custodians of the Instance alone: the operator gives each Custodian pod this label (ADR-0084).
       ingress: [
         {
@@ -180,7 +155,7 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
         },
       ],
       podSelector: { matchLabels: OWN },
-      policyTypes: ["Ingress", "Egress"],
+      policyTypes: ["Ingress"],
     },
   };
   return [statefulSet, service, policy];
