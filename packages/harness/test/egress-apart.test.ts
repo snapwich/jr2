@@ -112,6 +112,8 @@ before(async () => {
   hostGit(seed, "commit", "-qm", "two");
   remote("app");
   hostGit(seed, "push", "-q", join(remotes, "app.git"), "main", "develop");
+  remote("late");
+  hostGit(seed, "push", "-q", join(remotes, "late.git"), "main");
 
   // `media`: its base holds a Git LFS file whose object the cache gives; `broken`: one that it cannot.
   for (const [name, give] of [
@@ -133,6 +135,7 @@ before(async () => {
 
   fake = await fakeProxy(remotes, [
     { slot: "app", name: "app" },
+    { slot: "late", name: "late" },
     { slot: "media", name: "media" },
     { slot: "broken", name: "broken" },
   ]);
@@ -149,7 +152,13 @@ after(async () => {
 const attach = () =>
   attacher({
     children,
-    paths: { workRoot: a.work, network: true, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
+    paths: {
+      workRoot: a.work,
+      network: true,
+      cloneUrl: (s) => fake.repoUrl(s.slot),
+      gitLfs: GIT_LFS,
+      fetches: fetchesReaderOf(fake.url),
+    },
     log: () => {},
   });
 
@@ -215,6 +224,33 @@ test("an attach whose base names a large file that the cache cannot get fails, n
       /asset\.dat/.test(err.message) &&
       /large file/.test(err.message),
   );
+});
+
+test("an attach whose clone the cache served stale goes on, and names the slot with the cache's word (ADR-0051, ADR-0053)", async () => {
+  const slot = { slot: "late", url: "https://example.test/late.git", identity: "example.test/late", key: "k-l" };
+  fake.mode = "stale";
+  try {
+    const res = await attach()({ slots: [slot] });
+    assert.equal(res.bases.late, "main", "the attach went on, on the objects the cache holds");
+    assert.match(res.stale?.late ?? "", /^jr2: remote fetch failed \(fatal: unable to access/);
+    assert.match(res.stale?.late ?? "", /serving the cache as of 2026-12-05T09:30:00Z/);
+    assert.equal(await inGuest(["cat", join(a.work, "late", "default", "b.txt")]), "b");
+    // A second attach finds the clone: it fetches nothing, so it says nothing of freshness.
+    const again = await attach()({ slots: [slot] });
+    assert.equal(again.stale, undefined);
+    // The cache gave no word on a clone: stale too, since nothing confirmed what it holds.
+    await inGuest(["rm", "-rf", join(a.work, "late")]);
+    fake.mode = "none";
+    const none = await attach()({ slots: [slot] });
+    assert.match(none.stale?.late ?? "", /the cache gave no word on this fetch/);
+    // A fresh word: no stale.
+    await inGuest(["rm", "-rf", join(a.work, "late")]);
+    fake.mode = "fresh";
+    const fresh = await attach()({ slots: [slot] });
+    assert.equal(fresh.stale, undefined);
+  } finally {
+    fake.mode = "fresh";
+  }
 });
 
 test("an attach of a url that the cache would refuse fails before any clone, naming the slot", async () => {

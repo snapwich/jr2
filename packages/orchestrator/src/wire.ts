@@ -321,9 +321,14 @@ export type AttachSlot = { slot: string; url: string; identity: string; key: str
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness is the cache agent's verdict on the pod, which the Orchestrator
- * reads itself — never the Harness's to report. */
-export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
+ * `default/` holds. `stale` names each slot whose clone the Instance's cache served without a
+ * remote fetch that passed, with ADR-0053's warning, which the Harness read at `proxy` (ADR-0051:
+ * freshness degrades, absence does not). Absent when none is. */
+export type AttachResponse = {
+  repos: Record<string, string>;
+  bases: Record<string, string>;
+  stale?: Record<string, string>;
+};
 
 /** What a failed attach answers: 400 for a body that is not an `AttachRequest`, 500 when a step
  * failed — `slot` names the Repo Slot, and `error` carries the step and git's own stderr. */

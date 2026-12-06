@@ -692,7 +692,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         attachOpts?.harness ?? harnessPinned(req.name),
         attachOpts?.signal,
       );
-      return { repos: out.repos, bases: out.bases };
+      return { repos: out.repos, bases: out.bases, ...(out.stale ? { stale: out.stale } : {}) };
     },
 
     renew,
@@ -818,7 +818,7 @@ function attachAnswer(text: string): AttachResponse | undefined {
     return undefined;
   }
   if (typeof raw !== "object" || raw === null) return undefined;
-  const { repos, bases } = raw as { repos?: unknown; bases?: unknown };
+  const { repos, bases, stale } = raw as { repos?: unknown; bases?: unknown; stale?: unknown };
   const strings = (v: unknown): Record<string, string> | undefined => {
     if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
     const out: Record<string, string> = {};
@@ -830,7 +830,16 @@ function attachAnswer(text: string): AttachResponse | undefined {
   };
   const r = strings(repos);
   const b = bases === undefined ? {} : strings(bases);
-  return r === undefined || b === undefined ? undefined : { repos: r, bases: b };
+  if (r === undefined || b === undefined) return undefined;
+  // The warnings are the Sandbox's word (git's error, through the Harness): a slot of the answer's
+  // own, each cut to ADR-0053's 1 KiB with no control character, since the Orchestrator logs them.
+  const s = stale === undefined ? {} : strings(stale);
+  if (s === undefined) return undefined;
+  const warned = Object.entries(s)
+    .filter(([slot]) => Object.hasOwn(r, slot))
+    // eslint-disable-next-line no-control-regex
+    .map(([slot, text]) => [slot, text.replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 1024)] as const);
+  return { repos: r, bases: b, ...(warned.length > 0 ? { stale: Object.fromEntries(warned) } : {}) };
 }
 
 /** A refusal of the create that names the fix: a cluster with no Workspace kind has no operator. */

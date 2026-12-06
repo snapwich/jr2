@@ -38,6 +38,7 @@ import {
   type NetGit,
   type NetLfs,
 } from "./repo-network.ts";
+import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
 import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
 
 /** Where the attach reads and writes, as the Orchestrator composes the pod (ADR-0004, ADR-0037,
@@ -61,6 +62,10 @@ export type NetworkAttachPaths = {
   network: true;
   cloneUrl?: (s: AttachSlot) => string;
   gitLfs?: string;
+  /** `proxy`'s record of what the Instance's cache said of each fetch (ADR-0053), read before and
+   * after a clone: its word on the clone's asks is the attach's freshness. Absent: no word is read,
+   * and no slot is called stale. */
+  fetches?: FetchesReader;
 };
 
 /** The Custodian's paths: the Sandbox's `/work`, over the network. */
@@ -198,6 +203,12 @@ async function attach(req: AttachRequest, paths: AttachPaths, env: Env): Promise
  *   4. The base's large files by `<git-lfs> fetch origin <commit>` (`askLfs`), then `default/` on
  *      the base, one time, as the attach off a cache does (`placeDefault`).
  *
+ * Freshness (ADR-0051, ADR-0053): the attach reads `proxy`'s count of the Repo's asks before its
+ * clone and the cache's word after it, as a cut reads them for its fetch. A clone that the cache
+ * served with no remote fetch that passed (`stale`), or of which the cache gave no word, goes on,
+ * on the objects that the cache holds, and its slot is in the answer's `stale` with ADR-0053's
+ * warning. An attach that finds the clone made does no fetch, and says nothing of freshness.
+ *
  * A clone that a kill left before `default/` was placed or checked out holds no work, so it goes,
  * and the attach clones again. Each step runs in the Sandbox, through the guest agent.
  */
@@ -217,6 +228,7 @@ async function attachNetwork(
   const gitLfs = paths.gitLfs ?? GUEST_GIT_LFS;
   const repos: Record<string, string> = {};
   const bases: Record<string, string> = {};
+  const stale: Record<string, string> = {};
   let acl = true;
   for (const s of req.slots) {
     let url: string;
@@ -238,6 +250,7 @@ async function attachNetwork(
       await run("remove a clone that a kill cut short", s.slot, "rm", ["-rf", "--", dflt], net);
     }
     if (!(await exists(net, `${dflt}/.git`))) {
+      const word = paths.fetches ? await freshnessOf(paths.fetches, s.slot, url) : undefined;
       await runGit(
         "git clone",
         s.slot,
@@ -252,6 +265,11 @@ async function attachNetwork(
         ],
         net,
       );
+      const warned = await word?.();
+      if (warned !== undefined) {
+        stale[s.slot] = warned;
+        log(`jr2 attach: slot "${s.slot}": ${warned}`);
+      }
     }
     await removeStaleConfigLock(dflt, s.slot, net);
     if (!(await holds(dflt, "remote.origin.url", url, net))) {
@@ -271,7 +289,43 @@ async function attachNetwork(
       net,
     );
   }
-  return { repos, bases };
+  return { repos, bases, ...(Object.keys(stale).length > 0 ? { stale } : {}) };
+}
+
+/**
+ * The cache's word on one clone (ADR-0053): `proxy`'s count of the Repo's asks is read now, before
+ * the clone, and the answer reads the results after it, by ADR-0053's rule (`staleOf`): undefined
+ * when each ask of the clone was `fresh`, else the warning. A record that cannot be read is stale
+ * too: nothing confirmed what the clone holds. The Repo is found by the identity of `url`, else by
+ * the slot.
+ */
+async function freshnessOf(
+  fetches: FetchesReader,
+  slot: string,
+  url: string,
+): Promise<() => Promise<string | undefined>> {
+  let identity: string | undefined;
+  try {
+    identity = httpsUrlOf(url)
+      .replace(/^https:\/\//, "")
+      .replace(/\.git$/, "");
+  } catch {
+    identity = undefined;
+  }
+  const entry = async (): Promise<RepoFetches | undefined | string> => {
+    try {
+      return repoOf(await fetches(), slot, identity);
+    } catch (err) {
+      return `the record of the fetches cannot be read at proxy: ${(err as Error).message.slice(0, 200)}`;
+    }
+  };
+  const before = await entry();
+  return async () => {
+    if (typeof before === "string") return staleWarning(`no count of asks before the clone: ${before}`);
+    const after = await entry();
+    if (typeof after === "string") return staleWarning(after);
+    return staleOf(before?.count ?? 0, after);
+  };
 }
 
 /** git in `cwd`, in the domain, as a {@link NetGit}. A run that its time bound ends says so. */

@@ -216,7 +216,11 @@ const harnessWire = harnessServer({
   ...(guard ? { memoryKills: (listener) => guard.onKill(listener), memoryTold: (teller) => guard.onTold(teller) } : {}),
   ...(children && landing
     ? {
-        attach: attacher({ children, paths: CUSTODIAN_ATTACH_PATHS, log: (line) => console.error(line) }),
+        attach: attacher({
+          children,
+          paths: { ...CUSTODIAN_ATTACH_PATHS, fetches: fetchesReaderOf(loopback) },
+          log: (line) => console.error(line),
+        }),
         sync: syncer({ children }),
         handoff: (req) => bundleHandoff(children!, req),
         land: (id, body) => landing.land(id, body),

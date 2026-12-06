@@ -632,6 +632,29 @@ test("huge strings and control characters in the status are cut to the bound and
   }
 });
 
+test("an attach's stale slots reach the port, each a slot of the answer, cut and with no control character (ADR-0051, ADR-0053)", async () => {
+  const pins = placementKey(KEY, NAME).publicKey;
+  const warning = "jr2: remote fetch failed (fatal: x\u001b[31m); serving the cache as of 2026-12-05T09:30:00Z";
+  const harness = pinnedHarness(HARNESS, pins, (_r, res) =>
+    json(res, 200, {
+      repos: { app: "/work/app" },
+      bases: { app: "main" },
+      stale: { app: warning + "x".repeat(4000), other: "a slot that the attach did not answer" },
+    }),
+  );
+  const { api, port } = cluster({ connect: harness.connect });
+  try {
+    await placed(api, port);
+    await port.provision(NAME);
+    const out = await port.attach({ name: NAME, repos: [{ slot: "app", url: "https://github.com/acme/app.git" }] });
+    assert.deepEqual(Object.keys(out.stale ?? {}), ["app"]);
+    assert.equal(out.stale!.app!.length, 1024);
+    assert.ok(out.stale!.app!.startsWith("jr2: remote fetch failed (fatal: x [31m); serving the cache as of"));
+  } finally {
+    port.stop();
+  }
+});
+
 test("the Harness's key of the status reaches the mutual TLS of the attach: no bearer, and another key is refused (ADR-0058)", async () => {
   const pins = placementKey(KEY, NAME).publicKey;
   const harness = pinnedHarness(HARNESS, pins, (r, res) =>

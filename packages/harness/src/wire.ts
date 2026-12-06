@@ -392,9 +392,14 @@ export type AttachSlot = {
 export type AttachRequest = { slots: AttachSlot[] };
 
 /** What `POST /attach` answers (200): the folder of each slot, and the base that each slot's
- * `default/` holds. Freshness (`stale`) is not here: it is the Repo readiness gate's verdict on the pod,
- * which the Orchestrator reads itself. */
-export type AttachResponse = { repos: Record<string, string>; bases: Record<string, string> };
+ * `default/` holds. `stale` names each slot whose clone the Instance's cache served without a
+ * remote fetch that passed, with ADR-0053's warning (git's error and the time of the cache's last
+ * fetch): the attach goes on, on the objects the cache holds (ADR-0051). Absent when none is. */
+export type AttachResponse = {
+  repos: Record<string, string>;
+  bases: Record<string, string>;
+  stale?: Record<string, string>;
+};
 
 /** What a failed attach answers: 400 for a body that is not an `AttachRequest`, 500 when a step
  * failed — `slot` names the Repo Slot, and `error` carries the step and git's own stderr. */

@@ -377,10 +377,11 @@ export interface SandboxPort {
    * rejects naming why.
    */
   provision(name: string): Promise<{ endpoint: string }>;
-  /** Post-Ready attach (ADR-0004): per slot, `git clone --shared` off the node's read-only
-   * cache (the `default/` checkout). A Machine cuts each Worktree (ADR-0075). Resolves with the
-   * folder of each slot; `stale` names the slots whose cache could not be fetched before this
-   * attach, with git's own error (ADR-0051: freshness degrades, absence does not). `signal` ends
+  /** Post-Ready attach (ADR-0004): per slot, a clone of the Repo through `proxy` and the
+   * Instance's cache (the `default/` checkout, ADR-0053). A Machine cuts each Worktree (ADR-0075).
+   * Resolves with the folder of each slot; `stale` names the slots whose clone the cache served
+   * with no remote fetch that passed, with git's own error (ADR-0051: freshness degrades, absence
+   * does not). `signal` ends
    * the attach early, rejecting with its reason, and closes its request to the Harness. `harness`,
    * given, is the mutual TLS of the Sandbox's Harness in a Custodian: the attach goes over it and
    * sends no bearer (ADR-0058). */
@@ -1650,11 +1651,10 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
       unsubscribe();
       signal.removeEventListener("abort", onAbort);
     }
-    // Announced, never persisted (ADR-0051): a stale cache is a degraded attach the run proceeds
-    // through on the objects the node holds. The pod cannot heal it — the worktree's `origin`
-    // fetches from the cache, not the remote (ADR-0005: the pod holds no credential) — so stale
-    // lasts until the cache agent's next successful fetch lands in place, which the Agent's own
-    // `git fetch` then picks up. It is a notice, not a fact of the run.
+    // Announced, never persisted (ADR-0051): a stale clone is a degraded attach that the run
+    // proceeds through on the objects that the Instance's cache holds. It lasts until the next
+    // fetch that anyone in the Sandbox runs: `origin` asks the cache, and the cache asks the remote
+    // (ADR-0053). It is a notice, not a fact of the run.
     for (const [slot, error] of Object.entries(out.stale ?? {})) {
       console.error(`workspace ${name}: Repo Slot "${slot}" attached from a stale cache — ${error}`);
     }
