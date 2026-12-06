@@ -34,12 +34,19 @@
 // each file op has a time (`fileOpMs`): a guest agent that does not answer fails that call, and the
 // connection ends, because the two sides no longer agree on what is open.
 //
+// The safe file ops (ADR-0076) name a root and a path beneath it, and the serving side opens the
+// path with openat2 beneath the root: no link, no `..`, no other mount (the contract's words). A
+// stream read is a CREDIT WINDOW: the client gives credit as its reader takes the bytes, and a part
+// beyond the credit, or beyond the read's `max`, is a broken contract. A stream write sends only a
+// window ahead of the counts of bytes that the serving side says it wrote.
+//
 // The guest agent also sends events, frames with no id that answer no call: its memory kills
 // (ADR-0061). A transport whose client takes them (`onEvent`) gives each one to it, which checks it;
 // on the confined child's channel a frame with no id still breaks the channel.
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
+import { Readable, Writable } from "node:stream";
 
 /** How a spawned process ended: its own exit, never a code that it did not give. */
 export type SpawnExit = { code: number | null; signal: NodeJS.Signals | null };
@@ -109,6 +116,25 @@ export type LstatAnswer = {
   mtimeMs: number;
   target?: string;
 };
+
+/** What a stream read says first: the file's size and its count of links (ADR-0076). A file with
+ * more than one link is the caller's to judge. */
+export type StreamOpened = { size: number; links: number };
+
+/** A stream read of one file (`Spawner.readStream`). */
+export interface ReadStream {
+  /** The first answer. Rejects with `FileOpError` (a refusal, in words) or `SpawnerGoneError`. */
+  readonly opened: Promise<StreamOpened>;
+  /** The bytes. It ends after the last part, or is destroyed with the error. Destroy it to cancel. */
+  readonly body: Readable;
+}
+
+/** The most bytes of one data frame of a stream read (the contract's). */
+export const STREAM_PART = 64 * 1024;
+/** The default credit window of a stream read, and the default window of a stream write. */
+export const STREAM_WINDOW = 1024 * 1024;
+/** The most bytes of one chunk of a stream write that the client sends. The contract takes 1 MiB. */
+const WRITE_CHUNK = 256 * 1024;
 
 /** What a `stat` answers. It follows links. */
 export type StatAnswer = {
@@ -278,7 +304,53 @@ type FileCall = {
   /** The time limit of the call (`fileOpMs`). */
   timer?: ReturnType<typeof setTimeout>;
 };
-type Call = SpawnCall | FileCall;
+/** A safe op that answers one `ok` with no fields: mkdir, rename, remove. */
+type SafeCall = {
+  kind: "mkdir" | "rename" | "remove";
+  path: string;
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
+};
+/** A stream read: its state on the client's side. */
+type ReadCall = {
+  kind: "stream-read";
+  path: string;
+  max: number;
+  window: number;
+  /** Bytes of credit given, and bytes received. */
+  granted: number;
+  received: number;
+  opened: boolean;
+  /** The client asked for a cancel: the answer is ECANCELED, and then the call is done. */
+  cancelling: boolean;
+  resolveOpened: (o: StreamOpened) => void;
+  rejectOpened: (err: Error) => void;
+  body: Readable;
+  timer?: ReturnType<typeof setTimeout>;
+};
+/** A stream write: its state on the client's side. */
+type WriteCall = {
+  kind: "stream-write";
+  path: string;
+  window: number;
+  opened: boolean;
+  sent: number;
+  acked: number;
+  closing: boolean;
+  /** The writer's side: its body, and its `done`. */
+  body: Writable;
+  resolveDone: (n: number) => void;
+  rejectDone: (err: Error) => void;
+  /** Who waits: the open, a window that has room, the close. */
+  onOpened?: (err?: Error) => void;
+  onRoom?: (err?: Error) => void;
+  onClosed?: (err: Error | undefined, bytes?: number) => void;
+  failed?: Error;
+  timer?: ReturnType<typeof setTimeout>;
+};
+type Call = SpawnCall | FileCall | SafeCall | ReadCall | WriteCall;
+type TimedCall = FileCall | SafeCall | ReadCall | WriteCall;
 
 /** One channel and the calls open on it. */
 type Live = {
@@ -488,6 +560,219 @@ export class Spawner implements FileOps {
     return this.#fileOp("env", "") as Promise<Record<string, string>>;
   }
 
+  /** Make the folder `path` beneath `root`, and each missing folder above it, by the safe open
+   * (ADR-0076): a part that is there must be a folder, not a link. */
+  mkdir(root: string, path: string): Promise<void> {
+    return this.#safeOp("mkdir", { root, path }, `${root}/${path}`) as Promise<void>;
+  }
+
+  /** Move `from` to `to`, both beneath `root`, by the safe open (ADR-0076). A link moves as the
+   * link. With `noReplace`, a name at `to` fails with EEXIST. */
+  rename(root: string, from: string, to: string, opts: { noReplace?: boolean } = {}): Promise<void> {
+    return this.#safeOp(
+      "rename",
+      { root, from, to, ...(opts.noReplace ? { noReplace: true } : {}) },
+      `${root}/${from}`,
+    ) as Promise<void>;
+  }
+
+  /** Remove `path` beneath `root`: a file, a link (never what it names), or a folder with all that
+   * it holds, by the safe open (ADR-0076). */
+  remove(root: string, path: string): Promise<void> {
+    return this.#safeOp("remove", { root, path }, `${root}/${path}`) as Promise<void>;
+  }
+
+  /**
+   * Read the regular file `path` beneath `root` as a stream, by the safe open (ADR-0076): no link
+   * at any part, no `..`, no other mount, no FIFO, no device, no folder. At most `max` bytes: a
+   * larger file fails with `TOO_LARGE`. The flow is a credit window of `window` bytes (default
+   * `STREAM_WINDOW`): the client gives credit as `body` is read, so a reader that does not read
+   * holds at most two windows (what waits in `body`, and the credit out). A part beyond the credit or beyond `max` breaks the contract.
+   */
+  readStream(root: string, path: string, opts: { max: number; window?: number }): ReadStream {
+    const live = this.#ensure();
+    const id = this.#nextId();
+    const window = opts.window ?? STREAM_WINDOW;
+    const where = `${root}/${path}`;
+    let resolveOpened!: (o: StreamOpened) => void;
+    let rejectOpened!: (err: Error) => void;
+    const opened = new Promise<StreamOpened>((resolve, reject) => {
+      resolveOpened = resolve;
+      rejectOpened = reject;
+    });
+    opened.catch(() => {});
+    const call: ReadCall = {
+      kind: "stream-read",
+      path: where,
+      max: opts.max,
+      window,
+      granted: 0,
+      received: 0,
+      opened: false,
+      cancelling: false,
+      resolveOpened,
+      rejectOpened,
+      body: undefined as unknown as Readable,
+    };
+    call.body = new Readable({
+      highWaterMark: Math.max(1, Math.min(window, STREAM_WINDOW)),
+      read: () => this.#credit(live, id, call),
+      destroy: (err, cb) => {
+        this.#cancelStream(live, id, call);
+        cb(err);
+      },
+    });
+    call.body.on("error", () => {});
+    const fail = (err: Error): ReadStream => {
+      rejectOpened(err);
+      call.body.destroy(err);
+      return { opened, body: call.body };
+    };
+    if (!isCount(opts.max) || !isCount(window) || window > MAX_CREDIT) {
+      return fail(
+        new FileOpError("EINVAL", `stream-read ${where}: max ${opts.max} or window ${window} is no count`, where),
+      );
+    }
+    if (live === undefined) return fail(new SpawnerGoneError("the spawner is closed"));
+    live.calls.set(id, call);
+    call.granted = window;
+    this.#hold(live);
+    this.#arm(live, id, call);
+    this.sendOn(live, { op: "stream-read", id, root, path, max: opts.max, window });
+    return { opened, body: call.body };
+  }
+
+  /** The whole regular file `path` beneath `root`, by `readStream`, with what it said first. */
+  async readFile(
+    root: string,
+    path: string,
+    opts: { max: number; signal?: AbortSignal },
+  ): Promise<StreamOpened & { data: Buffer }> {
+    const { opened, body } = this.readStream(root, path, {
+      max: opts.max,
+      window: Math.min(STREAM_WINDOW, opts.max + 1),
+    });
+    const onAbort = () => body.destroy(Object.assign(new Error("The operation was aborted"), { name: "AbortError" }));
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      if (opts.signal?.aborted) onAbort();
+      const info = await opened;
+      const parts: Buffer[] = [];
+      for await (const part of body) parts.push(part as Buffer);
+      return { ...info, data: Buffer.concat(parts) };
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
+   * Make the NEW file `path` beneath `root` and write it as a stream, by the safe open (ADR-0076):
+   * a name that is there (a link among them) fails with EEXIST. `body` sends at most `window`
+   * bytes (default `STREAM_WINDOW`) ahead of the counts that the serving side says it wrote; its
+   * end closes the file. `done` settles with the count of bytes written. A body destroyed before
+   * its end cancels the write, and the serving side removes the file.
+   */
+  writeStream(
+    root: string,
+    path: string,
+    opts: { mode?: number; window?: number } = {},
+  ): { body: Writable; done: Promise<number> } {
+    const live = this.#ensure();
+    const id = this.#nextId();
+    const where = `${root}/${path}`;
+    const window = opts.window ?? STREAM_WINDOW;
+    let resolveDone!: (n: number) => void;
+    let rejectDone!: (err: Error) => void;
+    const done = new Promise<number>((resolve, reject) => {
+      resolveDone = resolve;
+      rejectDone = reject;
+    });
+    done.catch(() => {});
+    const call: WriteCall = {
+      kind: "stream-write",
+      path: where,
+      window,
+      opened: false,
+      sent: 0,
+      acked: 0,
+      closing: false,
+      body: undefined as unknown as Writable,
+      resolveDone,
+      rejectDone,
+    };
+    const body = new Writable({
+      highWaterMark: WRITE_CHUNK,
+      construct: (cb) => {
+        if (call.failed) return cb(call.failed);
+        if (call.opened) return cb();
+        call.onOpened = (err) => {
+          call.onOpened = undefined;
+          cb(err);
+        };
+      },
+      write: (chunk: Buffer, _enc, cb) =>
+        void this.#writeChunks(live, id, call, chunk).then(
+          () => cb(),
+          (err: Error) => cb(err),
+        ),
+      final: (cb) => {
+        if (call.failed) return cb(call.failed);
+        call.closing = true;
+        call.onClosed = (err, bytes) => {
+          call.onClosed = undefined;
+          if (err) {
+            rejectDone(err);
+            return cb(err);
+          }
+          resolveDone(bytes!);
+          cb();
+        };
+        if (live !== undefined) this.#arm(live, id, call);
+        this.sendOn(live, { op: "close", id });
+      },
+      destroy: (err, cb) => {
+        if (err) rejectDone(err);
+        this.#cancelStream(live, id, call);
+        if (!call.failed)
+          rejectDone(new FileOpError("ECANCELED", `stream-write ${where}: the write was cancelled`, where));
+        cb(err);
+      },
+    });
+    call.body = body;
+    body.on("error", () => {});
+    const mode = opts.mode;
+    if (
+      !isCount(window) ||
+      window < 1 ||
+      (mode !== undefined && !(Number.isInteger(mode) && mode >= 0 && mode <= 0o777))
+    ) {
+      const err = new FileOpError("EINVAL", `stream-write ${where}: mode ${mode} or window ${window} is wrong`, where);
+      call.failed = err;
+      rejectDone(err);
+      body.destroy(err);
+      return { body, done };
+    }
+    if (live === undefined) {
+      const err = new SpawnerGoneError("the spawner is closed");
+      call.failed = err;
+      rejectDone(err);
+      body.destroy(err);
+      return { body, done };
+    }
+    live.calls.set(id, call);
+    this.#hold(live);
+    this.#arm(live, id, call);
+    this.sendOn(live, { op: "stream-write", id, root, path, ...(mode !== undefined ? { mode } : {}) });
+    return { body, done };
+  }
+
+  /** Make the NEW file `path` beneath `root` with `data`, by `writeStream`: the count of bytes. */
+  async writeFile(root: string, path: string, data: Buffer | string, opts: { mode?: number } = {}): Promise<number> {
+    const { body, done } = this.writeStream(root, path, opts);
+    body.end(typeof data === "string" ? Buffer.from(data) : data);
+    return done;
+  }
+
   /** End the channel: the spawner exits, and none starts again. Its processes run on. */
   close(): void {
     this.#closed = true;
@@ -534,14 +819,116 @@ export class Spawner implements FileOps {
     });
   }
 
+  #safeOp(kind: SafeCall["kind"], fields: Record<string, unknown>, where: string): Promise<unknown> {
+    const live = this.#ensure();
+    if (live === undefined) return Promise.reject(new SpawnerGoneError("the spawner is closed"));
+    const id = this.#nextId();
+    return new Promise((resolve, reject) => {
+      const call: SafeCall = { kind, path: where, resolve, reject };
+      live.calls.set(id, call);
+      this.#arm(live, id, call);
+      this.#hold(live);
+      this.sendOn(live, { op: kind, id, ...fields });
+    });
+  }
+
+  /** Start (again) the time limit of a call that waits for an answer (`fileOpMs`). */
+  #arm(live: Live, id: string, call: TimedCall): void {
+    if (call.timer !== undefined) clearTimeout(call.timer);
+    call.timer = undefined;
+    const ms = this.#transport.fileOpMs;
+    if (ms === undefined) return;
+    call.timer = setTimeout(() => this.#late(live, id, call, ms), ms);
+    call.timer.unref?.();
+  }
+
+  /** Stop the time limit of a call that waits for nothing now: a stream whose reader reads nothing. */
+  #disarm(call: TimedCall): void {
+    if (call.timer !== undefined) clearTimeout(call.timer);
+    call.timer = undefined;
+  }
+
+  /** Give a stream read more credit, up to its window, when less than half of it is left. */
+  #credit(live: Live | undefined, id: string, call: ReadCall): void {
+    if (live === undefined || live.dead || live.calls.get(id) !== call || call.cancelling) return;
+    // The body asks for more only while it holds less than one window (its high-water mark), so the
+    // client holds at most two windows: the bytes that wait for the reader, and the credit out.
+    // Credit goes when half of the window is used, and never past it. A body that asks and gets no
+    // credit now asks again at its next part, which the credit out brings.
+    const left = call.granted - call.received;
+    if (left * 2 > call.window) return;
+    const give = call.window - left;
+    call.granted += give;
+    this.#arm(live, id, call);
+    this.sendOn(live, { op: "credit", id, bytes: give });
+  }
+
+  /** Ask the serving side to end a stream that is open. The call stays open until its answer. */
+  #cancelStream(live: Live | undefined, id: string, call: ReadCall | WriteCall): void {
+    if (live === undefined || live.dead || live.calls.get(id) !== call) return;
+    if (call.kind === "stream-read") {
+      if (call.cancelling) return;
+      call.cancelling = true;
+    } else {
+      if (call.failed !== undefined) return;
+      call.failed = new FileOpError("ECANCELED", `stream-write ${call.path}: the write was cancelled`, call.path);
+    }
+    this.#arm(live, id, call);
+    this.sendOn(live, { op: "cancel", id });
+  }
+
+  /** Send `chunk` in parts, each only when the window has room for it. */
+  async #writeChunks(live: Live | undefined, id: string, call: WriteCall, chunk: Buffer): Promise<void> {
+    for (let at = 0; at < chunk.length; at += WRITE_CHUNK) {
+      const part = chunk.subarray(at, at + WRITE_CHUNK);
+      while (
+        call.failed === undefined &&
+        call.sent > call.acked &&
+        call.sent - call.acked + part.length > call.window
+      ) {
+        await new Promise<void>((resolve) => {
+          call.onRoom = () => {
+            call.onRoom = undefined;
+            resolve();
+          };
+        });
+      }
+      if (call.failed !== undefined) throw call.failed;
+      if (live === undefined) throw new SpawnerGoneError("the spawner is closed");
+      call.sent += part.length;
+      this.#arm(live, id, call);
+      this.sendOn(live, { op: "chunk", id, data: part.toString("base64") });
+    }
+  }
+
+  /** Fail one call that is not a spawn with `err`, each in its own way. */
+  #failCall(call: TimedCall, err: Error): void {
+    this.#disarm(call);
+    if (call.kind === "stream-read") {
+      if (!call.opened) call.rejectOpened(err);
+      if (!call.body.destroyed) call.body.destroy(err);
+      return;
+    }
+    if (call.kind === "stream-write") {
+      call.failed ??= err;
+      call.rejectDone(err);
+      call.onOpened?.(err);
+      call.onRoom?.(err);
+      call.onClosed?.(err);
+      if (!call.body.destroyed) call.body.destroy(err);
+      return;
+    }
+    call.reject(err);
+  }
+
   /** A file op that had no answer in its time: it fails with words that say so, and the channel
    * ends, because the two sides no longer agree on which calls are open. */
-  #late(live: Live, id: string, call: FileCall, ms: number): void {
+  #late(live: Live, id: string, call: TimedCall, ms: number): void {
     if (live.dead || live.calls.get(id) !== call) return;
     const what = call.kind === "env" ? "the env" : `the ${call.kind} of ${call.path}`;
     const why = `the guest agent did not answer ${what} in ${ms / 1000} s`;
     this.#settle(live, id);
-    call.reject(new SpawnerGoneError(`${why}; the connection is ended (ADR-0084)`));
+    this.#failCall(call, new SpawnerGoneError(`${why}; the connection is ended (ADR-0084)`));
     this.#log(`jr2 harness: ${why}: the connection is ended, and its open calls fail (ADR-0084)`);
     this.#gone(live, why);
     live.channel.kill();
@@ -607,12 +994,11 @@ export class Spawner implements FileOps {
     live.calls.clear();
     this.#hold(live);
     for (const call of calls) {
-      if (call.kind !== "spawn" && call.timer !== undefined) clearTimeout(call.timer);
       if (call.kind === "spawn") {
         const ran = call.state === "running" ? "; the process may still run" : "";
         call.proc.fail(new SpawnerGoneError(`${why} before the answer came${ran}`));
       } else {
-        call.reject(new SpawnerGoneError(`${why} before the ${call.kind} of ${call.path} was answered`));
+        this.#failCall(call, new SpawnerGoneError(`${why} before the ${call.kind} of ${call.path} was answered`));
       }
     }
   }
@@ -669,6 +1055,8 @@ export class Spawner implements FileOps {
     if (typeof f.id !== "string") return this.#broken(live, "a frame with no id");
     const call = live.calls.get(f.id);
     if (call === undefined) return this.#broken(live, "a frame for no open call");
+    if (call.kind === "stream-read") return this.#onReadFrame(live, f.id, call, f);
+    if (call.kind === "stream-write") return this.#onWriteFrame(live, f.id, call, f);
     const op = f.op;
     if (op === "error") {
       if (typeof f.code !== "string" || !ERRNO.test(f.code) || typeof f.message !== "string") {
@@ -725,7 +1113,13 @@ export class Spawner implements FileOps {
       } satisfies LstatAnswer);
       return;
     }
-    if (call.kind === "write" || call.kind === "unlink") {
+    if (
+      call.kind === "write" ||
+      call.kind === "unlink" ||
+      call.kind === "mkdir" ||
+      call.kind === "rename" ||
+      call.kind === "remove"
+    ) {
       this.#settle(live, f.id);
       call.resolve(undefined);
       return;
@@ -762,6 +1156,109 @@ export class Spawner implements FileOps {
     }
     this.#settle(live, f.id);
     call.resolve({ kind, size: f.size, mtimeMs: f.mtimeMs, realpath: f.realpath } satisfies StatAnswer);
+  }
+
+  /** The error of an error frame, or the words of a frame that has wrong fields. */
+  #errorOf(call: ReadCall | WriteCall, f: Record<string, unknown>): FileOpError | string {
+    if (typeof f.code !== "string" || !ERRNO.test(f.code) || typeof f.message !== "string") {
+      return "an error frame with wrong fields";
+    }
+    if (f.code === TOO_LARGE) {
+      if (call.kind !== "stream-read") return "ETOOLARGE for no read with a max";
+      return new FileOpError(TOO_LARGE, tooLargeWords(call.path, call.max), call.path);
+    }
+    return new FileOpError(f.code, f.message.slice(0, 4096), call.path);
+  }
+
+  /** A frame of a stream read: `opened`, then `data` within the credit and the max, then `end` with
+   * the count of bytes sent; or `error` at any point. */
+  #onReadFrame(live: Live, id: string, call: ReadCall, f: Record<string, unknown>): void {
+    switch (f.op) {
+      case "error": {
+        const err = this.#errorOf(call, f);
+        if (typeof err === "string") return this.#broken(live, err);
+        this.#settle(live, id);
+        if (call.cancelling && err.code === "ECANCELED") {
+          if (!call.opened) call.rejectOpened(err);
+          return;
+        }
+        this.#failCall(call, err);
+        return;
+      }
+      case "opened": {
+        if (call.opened || !isCount(f.size) || !isCount(f.links) || f.size > call.max) {
+          return this.#broken(live, "an opened frame out of order or with wrong fields");
+        }
+        call.opened = true;
+        call.resolveOpened({ size: f.size, links: f.links });
+        if (call.granted === call.received) this.#disarm(call);
+        return;
+      }
+      case "data": {
+        if (!call.opened || typeof f.data !== "string" || !BASE64.test(f.data)) {
+          return this.#broken(live, "a data frame out of order or with wrong fields");
+        }
+        const bytes = Buffer.from(f.data, "base64");
+        if (bytes.length === 0 || bytes.length > STREAM_PART) return this.#broken(live, "a data frame of a wrong size");
+        if (call.received + bytes.length > call.granted)
+          return this.#broken(live, "more bytes than the credit it was given");
+        if (call.received + bytes.length > call.max) return this.#broken(live, "more bytes than the read's max");
+        call.received += bytes.length;
+        if (call.granted === call.received && !call.cancelling) this.#disarm(call);
+        else this.#arm(live, id, call);
+        if (!call.cancelling && !call.body.destroyed) call.body.push(bytes);
+        return;
+      }
+      case "end": {
+        if (!call.opened || f.bytes !== call.received)
+          return this.#broken(live, "an end frame out of order or with a wrong count");
+        this.#settle(live, id);
+        if (!call.cancelling && !call.body.destroyed) call.body.push(null);
+        return;
+      }
+      default:
+        return this.#broken(live, `a ${String(f.op).slice(0, 20)} frame for a stream read`);
+    }
+  }
+
+  /** A frame of a stream write: `opened`, then a `wrote` for each chunk with the count in all, then
+   * `ok` with the count after the close; or `error` at any point. */
+  #onWriteFrame(live: Live, id: string, call: WriteCall, f: Record<string, unknown>): void {
+    switch (f.op) {
+      case "error": {
+        const err = this.#errorOf(call, f);
+        if (typeof err === "string") return this.#broken(live, err);
+        this.#settle(live, id);
+        this.#failCall(call, err);
+        return;
+      }
+      case "opened": {
+        if (call.opened) return this.#broken(live, "a second opened frame for a stream write");
+        call.opened = true;
+        if (call.sent === call.acked && !call.closing) this.#disarm(call);
+        call.onOpened?.();
+        return;
+      }
+      case "wrote": {
+        if (!call.opened || !isCount(f.bytes) || f.bytes <= call.acked || f.bytes > call.sent) {
+          return this.#broken(live, "a wrote frame out of order or with a wrong count");
+        }
+        call.acked = f.bytes;
+        if (call.acked === call.sent && !call.closing) this.#disarm(call);
+        else this.#arm(live, id, call);
+        call.onRoom?.();
+        return;
+      }
+      case "ok": {
+        if (!call.closing || f.bytes !== call.sent)
+          return this.#broken(live, "an ok frame before the close or with a wrong count");
+        this.#settle(live, id);
+        call.onClosed?.(undefined, call.sent);
+        return;
+      }
+      default:
+        return this.#broken(live, `a ${String(f.op).slice(0, 20)} frame for a stream write`);
+    }
   }
 
   #onSpawnFrame(live: Live, id: string, call: SpawnCall, f: Record<string, unknown>): void {
@@ -922,6 +1419,9 @@ function isStartEnv(v: unknown): v is Record<string, string> {
   }
   return true;
 }
+
+/** The most credit that one frame gives (the contract's 1 GiB). */
+const MAX_CREDIT = 1024 * 1024 * 1024;
 
 /** The longest link target that an `lstat` answers: Linux's PATH_MAX. */
 const MAX_LINK_TARGET = 4096;
