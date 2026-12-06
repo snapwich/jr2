@@ -159,9 +159,12 @@ var DefaultHeaders = []string{"authorization", "x-api-key", "x-goog-api-key", "a
 var CredentialHeaders = append(slices.Clone(DefaultHeaders), "proxy-authorization")
 
 // ReservedPorts are the ports of the Custodian's other containers and of `proxy`'s own listeners
-// (ADR-0058, ADR-0084). The containers of a pod share its network, so an entry of the Egress list
-// on one of them could not have a listener of `proxy`.
-var ReservedPorts = []int{7443, 7444, 8080, 8081, 8443, 8444, 9080, 9081}
+// (ADR-0058, ADR-0084): the guest agent's 7443 and 7444, the Orchestrator's 8443 and 8444, the
+// keys of `harness`, `proxy` and `effector` on 8080, 8081 and 8082, the Harness's health on 8079,
+// and `proxy`'s 9080 and 9081. The containers of a pod share its network, so an entry of the
+// Egress list, or a Repo, on one of them could not have a listener of `proxy`, and would race the
+// other container's listener.
+var ReservedPorts = []int{7443, 7444, 8079, 8080, 8081, 8082, 8443, 8444, 9080, 9081}
 
 // Config is the file of JR2_PROXY_CONFIG.
 type Config struct {

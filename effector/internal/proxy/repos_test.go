@@ -976,6 +976,33 @@ func TestRepoConfigIsChecked(t *testing.T) {
 			t.Fatalf("%s passed", name)
 		}
 	}
+	// A port of a Custodian container is never a Repo's port, and a per-run Repo (Machine data)
+	// opens no port: its https port is 443 or a port that the config already opens (ADR-0053).
+	for _, p := range []int{8079, 8082} {
+		if _, err := Parse([]byte(base(fmt.Sprintf(`"repos":[{"slot":"a","url":"https://h.test:%d/x"}]`, p)))); err == nil {
+			t.Fatalf("a bound Repo on %d passed", p)
+		}
+	}
+	pr, err := Parse([]byte(base(`"egress":[{"host":"other.test","port":2443}]`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused []string
+	runs := `[{"slot":"a","url":"https://h.test:8082/x","identity":"h.test:8082/x"},` +
+		`{"slot":"b","url":"https://h.test:8079/x","identity":"h.test:8079/x"},` +
+		`{"slot":"c","url":"https://h.test:2222/x","identity":"h.test:2222/x"},` +
+		`{"slot":"d","url":"https://h.test:2443/x","identity":"h.test:2443/x"}]`
+	if err := pr.AddRunRepos([]byte(runs), func(kv ...string) { refused = append(refused, kv[3]) }); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(refused, ",") != "a,b,c" || len(pr.repoList) != 1 || pr.repoList[0].slot != "d" {
+		t.Fatalf("refused %v, kept %d", refused, len(pr.repoList))
+	}
+	for _, p := range pr.Ports() {
+		if p != 80 && p != 443 && p != 2443 {
+			t.Fatalf("a per-run Repo opened port %d: %v", p, pr.Ports())
+		}
+	}
 	// Load reads repos.json beside the config.
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "proxy.json")

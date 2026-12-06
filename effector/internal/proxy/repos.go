@@ -258,6 +258,11 @@ func (r *Rules) AddRunRepos(data []byte, logLine func(kv ...string)) error {
 		if err == nil && rp.identity != e.Identity {
 			err = errors.New("its identity is not the one that proxy derives from its url")
 		}
+		if err == nil && rp.hp.port != 443 && r.entries[rp.hp.port] == nil {
+			// The Fence opens to the Sandbox only the ports of the converged facts, so a Repo on
+			// another port cannot be reached, and `proxy` opens no port for Machine data.
+			err = fmt.Errorf("its port %d is not 443 and not a port of the Egress list or of a bound Repo", rp.hp.port)
+		}
 		if err == nil {
 			err = r.overlaps(rp)
 		}
