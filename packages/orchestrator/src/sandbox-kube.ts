@@ -103,6 +103,8 @@ import {
 } from "./sandbox-fence.ts";
 import { readHeldManifest, workspaceHeldPod, type HeldManifest } from "./held-secrets.ts";
 import { markHarnessEnv } from "./harness-env.ts";
+import { harnessTransport, type HarnessPinned } from "./harness-transport.ts";
+import { isKeyRefusal } from "./pinned-tls.ts";
 import {
   effectorManifestKey,
   readSandboxEffectorManifest,
@@ -1666,13 +1668,22 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
     endpoint: string,
     body: AttachRequest,
     signal?: AbortSignal,
+    pinned?: HarnessPinned,
   ): Promise<AttachResponse> => {
-    if (!opts.signingKey) throw new Error("kubeSandbox: the attach needs a signingKey for the Harness bearer");
-    const url = new URL("/attach", endpoint).toString();
-    const headers = {
-      "content-type": "application/json",
-      authorization: `Bearer ${harnessToken(opts.signingKey, name)}`,
-    };
+    // The Harness's wire (ADR-0058): its mutual TLS, with no bearer, for a Harness in a Custodian;
+    // otherwise the bearer, through the old Custodian.
+    if (!pinned && !opts.signingKey) {
+      throw new Error("kubeSandbox: the attach needs a signingKey for the Harness bearer");
+    }
+    const wire = harnessTransport(
+      endpoint,
+      pinned
+        ? { pinned, ...(opts.harnessFetch ? { fetch: opts.harnessFetch } : {}) }
+        : { token: harnessToken(opts.signingKey!, name) },
+      harnessFetch,
+    );
+    const url = new URL("/attach", wire.baseUrl).toString();
+    const headers = { "content-type": "application/json", ...wire.auth };
     const startedAt = Date.now();
     // The routability line's duration is on the monotonic clock: a step of the wall clock must not
     // make it negative (ADR-0042).
@@ -1687,7 +1698,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       attempts += 1;
       let res: Response;
       try {
-        res = await harnessFetch(url, {
+        res = await wire.fetch(url, {
           method: "POST",
           headers,
           body: JSON.stringify(body),
@@ -1696,6 +1707,12 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
       } catch (err) {
         // The caller gave up (the Sandbox was lost under the attach): its reason, never a retry.
         if (signal?.aborted) throw err;
+        // A refused key is refused on each retry (ADR-0058): a fault now, not a wait.
+        if (isKeyRefusal(err)) {
+          throw new Error(`Sandbox "${name}": the attach was refused on its key: ${transportDetail(err)} (ADR-0058)`, {
+            cause: err,
+          });
+        }
         // Ready is not routable (ADR-0042): the EndpointSlice behind the Service is programmed after
         // the pod passes its probe, and the attach is now the first thing that dials it. After an
         // answer, a fault is a Harness that restarted: the next request attaches again.
@@ -2068,7 +2085,7 @@ export function kubeSandbox(opts: KubeSandboxOptions = {}): KubeSandboxPort {
           return { slot: r.slot, url: r.url, identity, key, ...(r.ref !== undefined ? { ref: r.ref } : {}) };
         }),
       };
-      const { repos, bases } = await postAttach(req.name, endpoint, body, opts?.signal);
+      const { repos, bases } = await postAttach(req.name, endpoint, body, opts?.signal, opts?.harness);
       const stale = staleSlots(req.repos, staleByName.get(req.name));
       return { repos, bases, ...(stale ? { stale } : {}) };
     },

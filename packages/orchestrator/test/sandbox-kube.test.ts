@@ -23,6 +23,9 @@ import { imageContextDigest } from "../src/images.ts";
 import { dialFetch } from "../src/dial.ts";
 import { kubeClient } from "../src/kube-client.ts";
 import { repoKey } from "../src/repo-identity.ts";
+import { makeKeyCert } from "../src/key-cert.ts";
+import { placementKey } from "../src/placement-key.ts";
+import { json, pinnedHarness } from "./_pinned-harness.ts";
 import type { PlacementRoute } from "../src/parts.ts";
 import {
   kubeSandbox as kubePort,
@@ -2572,6 +2575,45 @@ test("attach is the Harness's POST /attach at the Sandbox's endpoint, with the H
   assert.deepEqual(out.repos, { app: "/work/app", infra: "/work/infra" }, "the Harness's paths");
   assert.deepEqual(out.bases, { app: "main", infra: "release/2" }, "the Harness's bases");
   assert.deepEqual(c.api.writes, [], "the attach writes nothing to the cluster");
+});
+
+test("attach goes on the mutual TLS of a Harness in a Custodian, with no bearer, when it is given one (ADR-0058, ADR-0063)", async () => {
+  const c = readySandbox("sb-3");
+  // No `harnessFetch` of the test: the real pinned dial, to a Harness that serves only behind it.
+  const { harnessFetch: _old, ...exec } = c.exec;
+  const own = makeKeyCert();
+  const harness = pinnedHarness(own, placementKey(provisionable.signingKey, "sb-3").publicKey, (req, res) => {
+    const body = JSON.parse(req.body.toString()) as AttachRequest;
+    json(res, 200, {
+      repos: Object.fromEntries(body.slots.map((s) => [s.slot, `/work/${s.slot}`])),
+      bases: Object.fromEntries(body.slots.map((s) => [s.slot, "main"])),
+    });
+  });
+  const port = kubeSandbox({ ...provisionable, ...exec });
+  const pinned = {
+    own: placementKey(provisionable.signingKey, "sb-3"),
+    harnessKey: own.publicKey,
+    connect: harness.connect,
+  };
+  const out = await port.attach({ name: "sb-3", repos: [{ slot: "app", url: APP_URL }] }, { harness: pinned });
+  assert.deepEqual(out.repos, { app: "/work/app" });
+  assert.deepEqual(
+    harness.requests.map((r) => `${r.method} ${r.url}`),
+    ["POST /attach"],
+  );
+  assert.equal(harness.requests[0]!.authorization, undefined, "the key is the credential: no bearer");
+
+  // A Harness that proves another key: refused at once, not sent again for the attach window.
+  const other = kubeSandbox({ ...provisionable, ...exec });
+  const before = harness.connections();
+  await assert.rejects(
+    other.attach(
+      { name: "sb-3", repos: [{ slot: "app", url: APP_URL }] },
+      { harness: { ...pinned, harnessKey: makeKeyCert().publicKey } },
+    ),
+    /refused on its key/,
+  );
+  assert.equal(harness.connections() - before, 1, "a refused key is not sent again");
 });
 
 test("attach re-sends a request that never reached the Harness — Ready is not routable (ADR-0042)", async () => {

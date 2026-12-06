@@ -41,6 +41,7 @@ import { ambientHandlesFor, enclosingHandlesFor, type AmbientHandles } from "./a
 import { boundRun, type AnyActorSystem } from "./registration.ts";
 import type { HttpMethod, HttpOutput, McpOutput, TextPart, WireAuth } from "./effector-wire.ts";
 import type { ExecOutcome, ExecRead, ExecRequest, SyncAnswer } from "./wire.ts";
+import type { HarnessPinned } from "./harness-transport.ts";
 import { bindOpenSecretIn, type EffectorPortFactory, type OpenSecretIn } from "./http-effect.ts";
 import { commandEnvParts, credentialedCommandWith, sandboxEffectorPort, type CommandEnv } from "./sandbox-effect.ts";
 import { open } from "./open.ts";
@@ -848,7 +849,9 @@ export interface ExecPort {
   kill(id: string): Promise<void>;
   forget(id: string): Promise<void>;
 }
-export type ExecPortFactory = (endpoint: string, bearer?: string) => ExecPort;
+/** An exec port for one Workspace's Harness: on its mutual TLS when `pinned` is given, otherwise
+ * with its bearer (ADR-0058). */
+export type ExecPortFactory = (endpoint: string, bearer?: string, pinned?: HarnessPinned) => ExecPort;
 
 // --- The actor logic ----------------------------------------------------------------------------
 
@@ -1311,7 +1314,11 @@ async function drive<I, O>(
   if (row?.state === "intent" && row.kind === "command" && "endpoint" in row) {
     // In flight at an Orchestrator restart: re-attach by id, or settle `unknown`. Never run again,
     // unless the kit marked it: a cut goes on below, under the same id.
-    const port = portFactory(row.endpoint, binding?.harnessBearer?.(row.placement));
+    const port = portFactory(
+      row.endpoint,
+      binding?.harnessBearer?.(row.placement),
+      binding?.harnessPinned?.(row.placement),
+    );
     run.port = port;
     run.started = true;
     const first = await retrying(() => port.read(id, undefined, signal), signal);
@@ -1398,7 +1405,11 @@ async function drive<I, O>(
     timeoutMs: parts.timeoutMs,
     tail: parts.tail,
   };
-  const port = portFactory(ambient.endpoint, binding?.harnessBearer?.(ambient.sandbox));
+  const port = portFactory(
+    ambient.endpoint,
+    binding?.harnessBearer?.(ambient.sandbox),
+    binding?.harnessPinned?.(ambient.sandbox),
+  );
   run.port = port;
   // Write-ahead: the intent row is saved, with the snapshot that holds this child, BEFORE the
   // request leaves. A restart after this line re-attaches; before it, nothing was sent.
@@ -1438,6 +1449,7 @@ async function drive<I, O>(
         from: { endpoint: from.endpoint, sandbox: from.sandbox },
         target: { endpoint: ambient.endpoint, sandbox: ambient.sandbox },
         bearer: (sandbox) => binding?.harnessBearer?.(sandbox),
+        pinned: (sandbox) => binding?.harnessPinned?.(sandbox),
         signal,
       });
     } catch (err) {

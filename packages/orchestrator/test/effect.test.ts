@@ -28,6 +28,7 @@ import { RunHost, type RunFeedEvent, type WorkflowDef } from "../src/run-host.ts
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { execsPort, fakeWorkspace, FakeHarnessExec, handles } from "./_effects.ts";
+import { placementKey } from "../src/placement-key.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 
 const go = defineEvent({ name: "go", input: z.object({ filter: z.string() }) });
@@ -152,6 +153,28 @@ test("a command runs in its Workspace's Harness: argv filled by name, one argume
   // The feed carries the start, the stream, and the output.
   const lines = rig.feed.filter((e) => e.kind === "effect").map((e) => (e as { stage: string }).stage);
   assert.deepEqual(lines, ["started", "output", "settled"]);
+});
+
+test("a command goes on its Workspace Harness's mutual TLS when the host has a pinned config for the placement (ADR-0058)", async () => {
+  const fake = new FakeHarnessExec();
+  const given: Array<{ bearer?: string; pinned?: unknown }> = [];
+  const factory: ExecPortFactory = (endpoint, bearer, pinned) => {
+    given.push({ ...(bearer ? { bearer } : {}), ...(pinned ? { pinned } : {}) });
+    return fake.port(endpoint, bearer);
+  };
+  const pinned = { own: placementKey(Buffer.alloc(32, 1), "ws-1"), harnessKey: "" };
+  const host = new RunHost({
+    store: await mkStore(),
+    harnessBearer: (placement) => `bearer-for-${placement}`,
+    harnessPinned: (placement) => (placement === "ws-1" ? pinned : undefined),
+  });
+  host.register(defOf(factory));
+  const { runId } = await host.start("fx");
+  host.sendToGate(runId, "start", { type: "go", filter: "unit" });
+  await waitFor(() => fake.starts.length === 1);
+  assert.equal(given.length, 1);
+  assert.equal(given[0]!.pinned, pinned, "the exec port is given the placement's pinned config");
+  await host.stop(runId);
 });
 
 test("write-ahead: the intent row is on disk, with the snapshot that holds the Effect, before the call leaves", async () => {

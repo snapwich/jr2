@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { Duration, EffectLogic, ExecPortFactory, LaterOutcome, Unknown } from "./effect.ts";
 import { commandWith } from "./effect.ts";
 import { createExecPort } from "./harness-client.ts";
+import { harnessWireOf } from "./harness-transport.ts";
 import type { Handoff, HandoffCarrier } from "./handoff.ts";
 import { handoffCarrier } from "./handoff-carry.ts";
 
@@ -287,7 +288,7 @@ export function worktreeWith(
  */
 export function worktree(options: WorktreeOptions = {}): EffectLogic<WorktreeInput, WorktreeOutput> {
   return worktreeWith(
-    (endpoint, bearer) => createExecPort({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    (endpoint, bearer, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
     options,
     handoffCarrier(),
   );

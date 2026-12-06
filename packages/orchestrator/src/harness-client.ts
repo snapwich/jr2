@@ -40,8 +40,8 @@
 import { agentActorWith } from "./actor.ts";
 import { fenceRouted, routedFetch } from "./custodian-client.ts";
 import { dialFetch, neverDelivered, routabilityLine, transportCode, transportDetail } from "./dial.ts";
-import type { KeyCert } from "./key-cert.ts";
-import { isKeyRefusal, pinnedFetch } from "./pinned-tls.ts";
+import { isKeyRefusal } from "./pinned-tls.ts";
+import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type {
   AgentAdmission,
   AgentAdmitOptions,
@@ -201,39 +201,7 @@ export type HarnessClientOptions = {
   log?: (line: string) => void;
 };
 
-/** The port of a Harness in a Custodian where the Orchestrator dials it, with mutual TLS (ADR-0058). */
-export const HARNESS_TLS_PORT = 8443;
-
-/** How the Orchestrator dials a Harness in a Custodian (ADR-0058). */
-export type HarnessPinned = {
-  /** The placement's key pair (`placementKey`): the client certificate. */
-  own: KeyCert;
-  /** The public key of the placement's Harness, raw 32 bytes, base64: the only key accepted. A
-   * function is read for each connection (a seam: later the status of the Workspace object). */
-  harnessKey: string | (() => string | Promise<string>);
-  /** Makes the TCP connection. Injectable for socket-free tests. */
-  connect?: (host: string, port: number) => import("node:stream").Duplex;
-};
-
-/** A `fetch` to a Harness over the mutual TLS of ADR-0058: one connection for each request. */
-export function harnessFetch(pinned: HarnessPinned): typeof globalThis.fetch {
-  return pinnedFetch({
-    own: pinned.own,
-    // No key, or a value that is no key, is a `KeyRefusal` of `pinnedFetch`: a fault, not a retry.
-    peerKey: pinned.harnessKey,
-    ...(pinned.connect ? { connect: pinned.connect } : {}),
-  });
-}
-
-/** The URL of a Harness in a Custodian: `https:` on `HARNESS_TLS_PORT`. A Harness's address that
- * is given as `http:` is the same host. */
-export function harnessTlsUrl(baseUrl: string): string {
-  const url = new URL(baseUrl);
-  if (url.protocol === "https:") return url.toString();
-  url.protocol = "https:";
-  url.port = String(HARNESS_TLS_PORT);
-  return url.toString();
-}
+export { HARNESS_TLS_PORT, harnessFetch, harnessTlsUrl, type HarnessPinned } from "./harness-transport.ts";
 
 /** A Submission that settled `failed`/`ended`/`aborted` — or whose conversation the Harness no
  * longer has (404) — surfaced to the actor as an `agent.fault` while it still waits on the Turn.
@@ -369,16 +337,17 @@ function isTimeout(reason: unknown): boolean {
 /** Build the real wire client from connection options. */
 export function createHarnessClient(options: HarnessClientOptions): HarnessClient {
   const pinned = options.pinned;
-  const baseUrl = pinned ? harnessTlsUrl(options.baseUrl) : options.baseUrl;
-  // The new path dials the Harness itself, with its key (ADR-0058); the old one goes through the
-  // old Custodian.
-  const fetchImpl = options.fetch ?? (pinned ? harnessFetch(pinned) : routedFetch);
+  // The new path dials the Harness itself, with its key and no bearer (ADR-0058); the old one goes
+  // through the old Custodian, with the bearer.
+  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  const baseUrl = wire.baseUrl;
+  const fetchImpl = wire.fetch;
   const admitFetch = options.fetch ?? (pinned ? fetchImpl : fenceRouted(dialFetch()));
   const backoffInitialMs = options.backoffInitialMs ?? 250;
   const backoffMaxMs = options.backoffMaxMs ?? 5_000;
   const admitWindowMs = options.admitWindowMs ?? 90_000;
   const log = options.log ?? ((line: string) => console.warn(line));
-  const authorization: Record<string, string> = options.token ? { authorization: `Bearer ${options.token}` } : {};
+  const authorization: Record<string, string> = wire.auth;
 
   const conversationUrl = (agentName: string, instanceId: string) =>
     new URL(`/agents/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId)}`, baseUrl).toString();
@@ -801,27 +770,24 @@ export function createHarnessAgentRunClient(options: HarnessClientOptions): Agen
  * that as log-and-continue — fire-and-forget lives in the tee (run-host.ts), not here, so a test
  * can still assert a push failed.
  */
-export function createEchoPush(options: {
-  baseUrl: string;
-  /** The Workspace's Harness bearer (ADR-0058). Absent only against the stub Harness. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): (events: EchoEvent[]) => Promise<void> {
-  const fetchImpl = options.fetch ?? routedFetch;
+export function createEchoPush(
+  options: {
+    baseUrl: string;
+  } & HarnessWire,
+): (events: EchoEvent[]) => Promise<void> {
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
+  // only against the stub Harness). The default `fetch` of the old path is `routedFetch`.
+  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  const fetchImpl = wire.fetch;
   return async (events) => {
-    const url = new URL("/echo", options.baseUrl).toString();
+    const url = new URL("/echo", wire.baseUrl).toString();
     // The echo is log-only, un-retried, and fires at workspace attach — which makes it the FIRST
     // thing to touch a Sandbox's Service and therefore jr2's earliest witness that the Service is
     // not routable yet (ADR-0042). It is only a witness if it says what went wrong: bare
     // `fetch failed` in the pod log is what let that condition hide.
     const res = await fetchImpl(url, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-      },
+      headers: { "content-type": "application/json", ...wire.auth },
       body: JSON.stringify({ events }),
     }).catch((err: unknown) => {
       throw new Error(`harness echo to ${url} failed: ${transportDetail(err)}`, { cause: err });
@@ -840,23 +806,20 @@ export function createEchoPush(options: {
  * conversation not named. The whole set every time — level-triggered, so a missed statement costs
  * nothing and the next one says it all again. Un-retried, like the echo: the caller is a timer.
  */
-export function createLiveSetPush(options: {
-  baseUrl: string;
-  /** The Instance Harness's bearer (ADR-0058). Absent only against the stub Harness. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): (live: LiveConversation[]) => Promise<LiveSetResponse> {
-  const fetchImpl = options.fetch ?? routedFetch;
+export function createLiveSetPush(
+  options: {
+    baseUrl: string;
+  } & HarnessWire,
+): (live: LiveConversation[]) => Promise<LiveSetResponse> {
+  // The Instance Harness's wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
+  // only against the stub Harness). The default `fetch` of the old path is `routedFetch`.
+  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  const fetchImpl = wire.fetch;
   return async (live) => {
-    const url = new URL("/agents", options.baseUrl).toString();
+    const url = new URL("/agents", wire.baseUrl).toString();
     const res = await fetchImpl(url, {
       method: "PUT",
-      headers: {
-        "content-type": "application/json",
-        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-      },
+      headers: { "content-type": "application/json", ...wire.auth },
       body: JSON.stringify({ live } satisfies LiveSetRequest),
     }).catch((err: unknown) => {
       throw new Error(`live-set statement to ${url} failed: ${transportDetail(err)}`, { cause: err });
@@ -1021,7 +984,7 @@ export function agent(declaration: AgentDeclaration): AgentLogic {
       createHarnessAgentRunClient({
         baseUrl: endpoint,
         // The mutual TLS of ADR-0058 carries no bearer; the old path carries one.
-        ...(pinned ? { pinned } : bearer ? { token: bearer } : {}),
+        ...harnessWireOf(bearer, pinned),
       }),
     declaration,
   );
@@ -1036,20 +999,17 @@ export function agent(declaration: AgentDeclaration): AgentLogic {
  * twice. A read's transport failure or 5xx rejects, and the Effect asks again; a 404 on a read is
  * an exec the Harness does not know (it restarted); any other 4xx is a jr2 defect, never retried.
  */
-export function createExecPort(options: {
-  baseUrl: string;
-  /** The Workspace's Harness bearer (ADR-0058). Absent only against a Harness that checks nothing. */
-  token?: string;
-  /** Injectable for socket-free tests. Default: `routedFetch` (through the Custodian to a slot
-   * address, ADR-0084). */
-  fetch?: typeof fetch;
-}): ExecPort {
-  const fetchImpl = options.fetch ?? routedFetch;
-  const headers = {
-    "content-type": "application/json",
-    ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
-  };
-  const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, options.baseUrl);
+export function createExecPort(
+  options: {
+    baseUrl: string;
+  } & HarnessWire,
+): ExecPort {
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
+  // only against a Harness that checks nothing). The default `fetch` of the old path is `routedFetch`.
+  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  const fetchImpl = wire.fetch;
+  const headers = { "content-type": "application/json", ...wire.auth };
+  const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, wire.baseUrl);
   const call = async (target: URL, init: RequestInit): Promise<Response> =>
     fetchImpl(target.toString(), { ...init, headers }).catch((err: unknown) => {
       throw new Error(`harness exec ${init.method ?? "GET"} ${target.pathname} failed: ${transportDetail(err)}`, {
@@ -1283,7 +1243,7 @@ export function command(
   //
   // An Open argv (ADR-0054) is the composer's to bind with `customize()`; see open-effect.ts.
   return commandWith(
-    (endpoint, bearer) => createExecPort({ baseUrl: endpoint, ...(bearer ? { token: bearer } : {}) }),
+    (endpoint, bearer, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
     argv as readonly (string | Arg)[],
     options,
   );

@@ -4,6 +4,7 @@
 // row keeps, and the restore rule per kind.
 
 import { test } from "node:test";
+import { placementKey } from "../src/placement-key.ts";
 import assert from "node:assert/strict";
 import { assign } from "xstate";
 import { z } from "zod";
@@ -143,6 +144,35 @@ class FakeSync {
     },
   });
 }
+
+test("a push's sync goes on its Workspace Harness's mutual TLS when the host has a pinned config for the placement (ADR-0058)", async () => {
+  const fake = new FakeEffector(["sandbox"]);
+  const given: unknown[] = [];
+  const syncs = new FakeSync();
+  const factory: SyncPortFactory = (endpoint, bearer, pinned) => {
+    given.push(pinned);
+    return syncs.factory(endpoint, bearer);
+  };
+  const pinned = { own: placementKey(Buffer.alloc(32, 1), "ws-1"), harnessKey: "" };
+  const host = new RunHost({
+    store: await mkStore(),
+    ...target,
+    harnessPinned: (placement) => (placement === "ws-1" ? pinned : undefined),
+  });
+  host.register({
+    name: "fx",
+    machine: machineOf(pushWith(port(fake), { sign: true }, factory) as AnyEffect),
+    provide: () => ({}),
+  });
+  const { runId } = await host.start("fx");
+  host.sendToGate(runId, "start", { type: "go" });
+  await waitFor(() => fake.starts.length === 1);
+  fake.settle(pushed("b".repeat(40)));
+  await waitFor(() => host.status(runId)?.value === "done");
+  assert.equal(syncs.calls.length, 1);
+  assert.deepEqual(given, [pinned], "the sync port is given the placement's pinned config");
+  await host.stop(runId);
+});
 
 test("a push: the start names the Workspace's repositories and Binding; the pinned commit goes to the intent row; the bundle never reaches the Machine", async () => {
   const fake = new FakeEffector(["sandbox"]);

@@ -1141,17 +1141,27 @@ export type RunHostOptions = {
   /**
    * Build the run-narrative echo pusher for one Workspace's Harness (ADR-0023) — the seam a fake
    * echo server rides in tests; `startInstance` binds the real wire push (harness-client.ts).
-   * `bearer` is that Workspace's Harness bearer (ADR-0058), when the host derives one. Absent = no
+   * `bearer` is that Workspace's Harness bearer (ADR-0058), when the host derives one; `pinned` is
+   * the mutual TLS of its Harness in a Custodian, which replaces the bearer when given. Absent = no
    * echo: a host without it runs identically, because the echo is a courtesy view of the feed,
    * never a dependency of the run.
    */
-  echo?: (endpoint: string, bearer: string | undefined) => (events: EchoEvent[]) => Promise<void>;
+  echo?: (
+    endpoint: string,
+    bearer: string | undefined,
+    pinned?: HarnessPinned,
+  ) => (events: EchoEvent[]) => Promise<void>;
   /**
    * Build the live-set statement to the Instance Harness (ADR-0031) — the seam a fake rides in
    * tests; `startInstance` binds the real wire push (harness-client.ts). `bearer` is the Instance
-   * Harness's (ADR-0058). Absent, or with no `instanceHarness`, nothing is stated.
+   * Harness's (ADR-0058), and `pinned` its mutual TLS, which replaces the bearer when given. Absent,
+   * or with no `instanceHarness`, nothing is stated.
    */
-  liveSet?: (endpoint: string, bearer: string | undefined) => (live: LiveConversation[]) => Promise<unknown>;
+  liveSet?: (
+    endpoint: string,
+    bearer: string | undefined,
+    pinned?: HarnessPinned,
+  ) => (live: LiveConversation[]) => Promise<unknown>;
   /** How often the live set is stated, before jitter. Default: the Lease's cadence (ADR-0021).
    * Tests shrink it. */
   liveSetIntervalMs?: number;
@@ -1407,10 +1417,7 @@ export class RunHost {
    * same Workflow with the same key before the first has spawned its run answers the first's run,
    * never a second. */
   private readonly dispatching = new Map<string, Promise<DispatchedRun>>();
-  private readonly echoFactory?: (
-    endpoint: string,
-    bearer: string | undefined,
-  ) => (events: EchoEvent[]) => Promise<void>;
+  private readonly echoFactory?: RunHostOptions["echo"];
   private readonly liveSetPush?: (live: LiveConversation[]) => Promise<unknown>;
   private readonly liveSetIntervalMs: number;
   private readonly now: () => number;
@@ -1495,7 +1502,11 @@ export class RunHost {
     this.echoFactory = opts.echo;
     this.liveSetPush =
       opts.instanceHarness && opts.liveSet
-        ? opts.liveSet(opts.instanceHarness, opts.harnessBearer?.(INSTANCE_HARNESS_SERVICE))
+        ? opts.liveSet(
+            opts.instanceHarness,
+            opts.harnessBearer?.(INSTANCE_HARNESS_SERVICE),
+            opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE),
+          )
         : undefined;
     this.liveSetIntervalMs = opts.liveSetIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
@@ -4097,7 +4108,8 @@ export class RunHost {
     const factory = this.echoFactory;
     if (!run || !factory) return () => {};
     let reported = false;
-    const enqueue = echoOutbox(factory(endpoint, this.harnessBearer?.(placement)), (err) => {
+    const push = factory(endpoint, this.harnessBearer?.(placement), this.harnessPinned?.(placement));
+    const enqueue = echoOutbox(push, (err) => {
       // Log-and-continue, ONCE per attachment — an unreachable Harness must not turn every
       // transition into an error line, and must not surface anywhere a run could trip on.
       if (reported) return;
