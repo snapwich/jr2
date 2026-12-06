@@ -6,13 +6,29 @@ view of the cache, the DaemonSet `jr2-fence-node` and `jr2 up`'s reads of a Sand
 (kubebuilder / controller-runtime). See [ADR-0001](../docs/adr/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md) and
 [ADR-0051](../docs/adr/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md).
 
-- **Group/Version:** `core.jr2.dev/v1alpha1`; **Kind:** `Repo`
+- **Group/Version:** `core.jr2.dev/v1alpha1`, **Kind:** `Repo`; `jr2.dev/v1alpha1`, **Kind:** `Workspace`
 - **Module:** `github.com/snapwich/jr2/operator`
 
-A Sandbox is agent-sandbox's `Sandbox` (`agents.x-k8s.io`), not a kind of this module: the Orchestrator composes its pod
-template, agent-sandbox makes the pod, and the Orchestrator judges the pod from its Pod watch (ADR-0001, ADR-0063). The
-operator's controller reads no pod and makes none; the cache agent reads the pods of its node and writes their
-Repo gate.
+A Sandbox is agent-sandbox's `Sandbox` (`agents.x-k8s.io`), not a kind of this module: the operator composes its pod
+template from a Workspace object, agent-sandbox makes the pod, and the operator judges the pod and writes the verdict
+into the Workspace object's status, which the Orchestrator watches (ADR-0001, ADR-0063). The cache agent reads the pods
+of its node and writes their Repo gate.
+
+## The Workspace object (ADR-0001)
+
+A `Workspace` (`jr2.dev/v1alpha1`, `workspaces.jr2.dev`) is the Orchestrator's ask for one Sandbox and its Custodian.
+It states only what differs from run to run: `assembly`, `workspace`, `run`, `path`, `repos`, `shutdownTime`,
+`publicKey` and `value`. Each field but `shutdownTime` is fixed at create. The facts of the Machine come from the
+converged ConfigMap `jr2-converged-<assembly>` (key `converged.json`; the Go types are in
+`internal/workspace/converged.go`, and `testdata/converged.json` is a complete example), which the operator reads by
+name past its cache.
+
+`WorkspaceReconciler` (`internal/controller/workspace_controller.go`) composes the pair in three steps: the two
+NetworkPolicies and the Custodian's Service, selected by one random pair id (`jr2.dev/pair`); the pair's ConfigMap of
+`proxy`'s config and the Custodian pod (`harness`, `proxy`); and, after the Custodian pod is Ready and the operator has
+read `GET :8080/keys` and `GET :8081/keys` at the pod's address, agent-sandbox's `Sandbox` CR. It makes each pod one
+time, judges `Lost` by UID (ADR-0021), and copies the pods' facts into the status (ADR-0063). The composition itself is
+pure code in `internal/workspace/compose.go`.
 
 ## The Repo CRD (ADR-0051)
 

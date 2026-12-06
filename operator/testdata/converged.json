@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "assembly": "0123456789ab",
+  "kit": {
+    "harness": {
+      "image": "ghcr.io/snapwich/jr2-harness:0.10.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "probe": ["/opt/jr2-kit/bin/jr2-probe", "http://127.0.0.1:8090/healthz"]
+    },
+    "proxy": {
+      "image": "ghcr.io/snapwich/jr2-proxy:0.10.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "probe": ["/jr2-probe", "http://127.0.0.1:8091/healthz"]
+    },
+    "guest": {
+      "image": "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "install": ["/jr2-install"],
+      "probe": ["/opt/jr2/bin/jr2-guest-probe"]
+    }
+  },
+  "orchestrator": {
+    "address": "jr2-orchestrator.jr2-demo.svc.cluster.local:9443",
+    "podLabels": { "app": "jr2-orchestrator", "jr2.dev/instance": "demo" }
+  },
+  "isolation": { "case": "vm", "runtimeClass": "kata-jr2" },
+  "placement": {
+    "nodeSelector": { "kubernetes.io/arch": "amd64" },
+    "tolerations": [{ "key": "jr2.dev/sandbox", "operator": "Exists", "effect": "NoSchedule" }]
+  },
+  "priorityClass": "jr2-sandbox",
+  "trust": "jr2-ca",
+  "gitCredentials": [{ "match": "github.com/acme/" }, { "match": "gitlab.example.com/" }],
+  "workspaces": {
+    "ticket/coder": {
+      "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": { "cpu": "2", "memory": "3Gi" },
+      "workGroup": 2000,
+      "fallbackUser": true,
+      "env": [{ "name": "GITHUB_TOKEN", "value": "jr2-standin-7f3c1a" }],
+      "user": {
+        "image": "registry.local/jr2-demo/user-sshd@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "split": { "cpu": "500m", "memory": "512Mi" }
+      },
+      "proxy": {
+        "egress": ["registry.npmjs.org", { "host": "api.github.com", "intercept": true }],
+        "held": [{ "name": "GITHUB_TOKEN", "secret": "jr2-held-github", "key": "token", "hosts": ["api.github.com"] }]
+      },
+      "secrets": { "proxy": ["jr2-held-github"], "effector": ["jr2-git-push-acme"] }
+    },
+    "review": {
+      "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "size": { "cpu": "1", "memory": "2Gi" },
+      "proxy": { "egress": [] }
+    }
+  }
+}

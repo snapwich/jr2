@@ -15,6 +15,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -25,11 +26,13 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
 	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
 	"github.com/snapwich/jr2/operator/internal/controller"
 	"github.com/snapwich/jr2/operator/internal/nodefacts"
 	"github.com/snapwich/jr2/operator/internal/repocache"
 	"github.com/snapwich/jr2/operator/internal/repoview"
+	"github.com/snapwich/jr2/operator/internal/workspace"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -49,6 +52,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
 	utilruntime.Must(corev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(jr2v1alpha1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -80,6 +84,11 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
+	var operatorNamespace, operatorLabels string
+	flag.StringVar(&operatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "jr2-system"),
+		"The namespace of the operator's own pods, which each Custodian's NetworkPolicy admits to its key ports (ADR-0084).")
+	flag.StringVar(&operatorLabels, "operator-pod-labels", "control-plane=controller-manager",
+		"The labels of the operator's own pods, as k=v,k=v (ADR-0084).")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -185,6 +194,9 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "2f738fb7.jr2.dev",
+		// The cache holds the Workspace objects whole, and only the pods, Services,
+		// NetworkPolicies, ConfigMaps and Sandbox CRs of a pair (ADR-0001).
+		Cache: controller.CacheOptions(),
 		// LeaderElectionReleaseOnCancel defines if the leader should step down voluntarily
 		// when the Manager ends. This requires the binary to immediately end when the
 		// Manager is stopped, otherwise, this setting is unsafe. Setting this significantly
@@ -209,6 +221,21 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "repo")
 		os.Exit(1)
 	}
+	peerLabels, err := labels.ConvertSelectorToLabelsMap(operatorLabels)
+	if err != nil || len(peerLabels) == 0 {
+		setupLog.Error(err, "--operator-pod-labels is not k=v,k=v", "value", operatorLabels)
+		os.Exit(1)
+	}
+	if err := (&controller.WorkspaceReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		Keys:      workspace.NewHTTPKeyReader(),
+		Operator:  workspace.Peer{Namespace: operatorNamespace, Labels: peerLabels},
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "workspace")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -225,4 +252,12 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// envOr is the value of an env variable, or def when it is not set.
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
 }
