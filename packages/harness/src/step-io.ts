@@ -83,7 +83,12 @@ export interface StepIO {
   /** Make `path` a NEW file, and write it as a stream: a name that is there fails. `window`: the
    * most bytes sent ahead of the counts that the guest agent says it wrote. */
   openWrite(path: string, mode?: number, window?: number): StepWrite;
-  /** Run `work` under the cut's lock of `clone`: one cut of a clone at a time. */
+  /** Run `work` under the cut's lock of `clone`: one cut of a clone at a time. The lock goes when
+   * `work` settles, never at the stop alone: each wait of a step ends soon after the
+   * stop (a program gets SIGKILL, and its exit comes) or within the guest agent's time of one call
+   * (`fileOpMs`), and a program of the step that the connection's end cut off is ended by the guest
+   * agent before the next connection (`tied`). So a lock that
+   * went at the stop could let the next cut run beside the ops of this one that are still open. */
   lock<T>(clone: string, work: () => Promise<T>): Promise<T>;
 }
 
@@ -300,7 +305,11 @@ function runGuest(spawner: Spawner, r: StepRun, signal: AbortSignal | undefined)
     let errLen = 0;
     let over = false;
     const proc = spawner.spawn(
-      { argv: r.argv, env, cwd: r.cwd, stdin: r.stdin !== undefined },
+      // Tied: when the guest agent's connection ends during the step, the guest agent kills this
+      // program's process group and reaps it before it dials again. The step then throws, and its
+      // lock of the clone goes (`lock`), but each later op of the clone needs the next connection,
+      // so the next step never runs beside this program (ADR-0075, ADR-0076).
+      { argv: r.argv, env, cwd: r.cwd, stdin: r.stdin !== undefined, tied: true },
       {
         onStdout: (chunk) => {
           if (over) return;

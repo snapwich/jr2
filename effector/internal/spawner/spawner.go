@@ -18,6 +18,7 @@
 //	{"op":"spawn","id":ID,"argv":[...],"env":{NAME:VALUE},"cwd":PATH,"stdin":BOOL}
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
 //	{"op":"spawn",...,"oomScoreAdj":N}             -1000 to 1000: the child's oom_score_adj (below)
+//	{"op":"spawn",...,"tied":true}                 ends with the channel (below)
 //	{"op":"stdin","id":ID,"data":B64}
 //	{"op":"stdin-end","id":ID}
 //	{"op":"signal","id":ID,"signal":"SIGTERM"}     to the process group of spawn ID
@@ -153,7 +154,12 @@
 // with an ID and an unknown op or wrong fields answers `error` with code EINVAL.
 //
 // When the channel ends, the spawner ends. The processes that it started run on, each in its own
-// process group.
+// process group, but a spawn with `tied`: the spawner kills its process group (SIGKILL) and waits
+// until its process is reaped, at most TiedReap, before it returns. A step of the Harness (the cut,
+// ADR-0075) spawns each git with `tied`, and the Harness holds the cut's lock of a clone in its own
+// memory: when the connection ends during a step, the step's git is gone before the guest agent
+// dials again, so the next step of that clone, which needs the next connection, never runs beside
+// it (ADR-0076).
 //
 // The guest agent (package guest, ADR-0084) serves the same frames on a TLS connection that it
 // opens to the Harness, with ServeWith: one Serve for each connection.
@@ -178,6 +184,10 @@ import (
 	"time"
 	"unsafe"
 )
+
+// TiedReap is the most time that the end of a channel waits for the processes of its tied spawns to
+// be reaped, after their SIGKILL. A process in an uninterruptible wait (a hung disk) can take longer.
+var TiedReap = 10 * time.Second
 
 // GraceAfterExit is how long a spawn's pipes may stay quiet after its process ended before the
 // spawner sends `exit`: the Harness's own grace (shell.ts, EXIT_STDIO_GRACE_MS).
@@ -223,6 +233,8 @@ type inFrame struct {
 	Cols   int               `json:"cols"`
 	// OomScoreAdj is a spawn's oom_score_adj, or nil: the child keeps the value that it inherits.
 	OomScoreAdj *int `json:"oomScoreAdj"`
+	// Tied: the spawn's process group is killed when the channel ends (endTied).
+	Tied bool `json:"tied"`
 	// Max is the most bytes that a `read` or a `stream-read` reads, or nil: no bound (`read` alone).
 	Max *int64 `json:"max"`
 	// Root is the folder beneath which a safe file op works (safefile.go).
@@ -347,6 +359,10 @@ type proc struct {
 	// ctl is the write end of a pipe that wakes readOutput at each `pause` and `resume`, or -1: not
 	// open yet, or closed. Under spawner.mu.
 	ctl int
+	// tied: the end of the channel kills the process group (`tied`). reaped is closed when the
+	// process's exit status is taken.
+	tied   bool
+	reaped chan struct{}
 }
 
 // Serve runs the channel until it ends. It is Main without the checks of the files, for a test.
@@ -363,6 +379,8 @@ func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int 
 	// A stream that is open when the channel ends stops: a read sends no more, and a write removes
 	// the file that it made.
 	defer s.stopStreams()
+	// A tied spawn ends with the channel, and is reaped before this returns.
+	defer s.endTied()
 	if opts.Attach != nil {
 		detach := opts.Attach(s.send)
 		defer detach()
@@ -593,7 +611,7 @@ func (s *spawner) spawn(id string, f *inFrame) {
 		return
 	}
 	// Held from here, so a second spawn with this id is refused while this one starts.
-	p := &proc{tty: -1, ctl: -1}
+	p := &proc{tty: -1, ctl: -1, tied: f.Tied, reaped: make(chan struct{})}
 	s.procs[id] = p
 	s.mu.Unlock()
 	if err := s.start(id, p, f); err != nil {
@@ -818,6 +836,7 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 	s.mu.Unlock()
 	go func() {
 		state, _ := s.waitProc(cmd.Process)
+		close(p.reaped)
 		// Write the wake first: the loop closes the pipe after it receives the state.
 		if wake[1] >= 0 {
 			_, _ = syscall.Write(wake[1], []byte{1})
@@ -863,6 +882,35 @@ func (s *spawner) relay(id string, p *proc, cmd *exec.Cmd, outR, errR *os.File) 
 			delete(s.procs, id)
 		}
 	})
+}
+
+// endTied kills the process group of each tied spawn whose process has not been reaped, and waits
+// until each is reaped, at most TiedReap in all. The serving loop has ended, so no spawn starts
+// during it.
+func (s *spawner) endTied() {
+	s.mu.Lock()
+	var wait []chan struct{}
+	for _, p := range s.procs {
+		if !p.tied || p.pgid <= 0 {
+			continue
+		}
+		select {
+		case <-p.reaped:
+			continue
+		default:
+		}
+		_ = syscall.Kill(-p.pgid, syscall.SIGKILL)
+		wait = append(wait, p.reaped)
+	}
+	s.mu.Unlock()
+	deadline := time.After(TiedReap)
+	for _, c := range wait {
+		select {
+		case <-c:
+		case <-deadline:
+			return
+		}
+	}
 }
 
 // readOutput reads a spawn's two pipes in one loop and sends each chunk, until both pipes end or

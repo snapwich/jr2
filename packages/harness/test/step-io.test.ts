@@ -94,3 +94,17 @@ test("a write of a step whose connection ends while it waits for room ends the w
   assert.equal(r, "threw");
   assert.equal(w.killed(), 1);
 });
+
+test("each program of a step is tied: the guest agent ends it with the connection, before it dials again", async () => {
+  const w = wire();
+  const io = guestStepIO(w.children);
+  const run = io.run({ argv: ["git", "status"], cwd: "/work", env: { PATH: "/usr/bin" }, maxOut: 1024 });
+  const spawn = w.sent.find((f) => f.op === "spawn")!;
+  assert.equal(spawn.tied, true);
+  w.push({ id: spawn.id, op: "started", pid: 7 });
+  w.push({ id: spawn.id, op: "exit", code: 0, signal: null });
+  assert.equal((await run).code, 0);
+  // A spawn that is not a step's is not tied: an Agent's process runs on (ADR-0076).
+  w.spawner.spawn({ argv: ["sleep", "1"], env: {}, cwd: "/" }, { onStdout: () => {}, onStderr: () => {} });
+  assert.equal(w.sent.filter((f) => f.op === "spawn").at(-1)!.tied, undefined);
+});

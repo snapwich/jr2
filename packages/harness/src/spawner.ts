@@ -177,6 +177,10 @@ export type SpawnRequest = {
    * controlling terminal, in a session of its own: a person's shell (`workspace-shell.ts`). Its
    * output comes to `onStdout`, and `write` types on it. */
   tty?: { rows: number; cols: number };
+  /** The process group ends with the connection: the guest agent kills it (SIGKILL) and reaps its
+   * process before it dials again (the contract's `tied`). A step's git (step-io.ts) is tied, so
+   * no git of a step runs on beside the next step of its clone (ADR-0075, ADR-0076). */
+  tied?: boolean;
 };
 
 /** A started process. Its output comes to the handlers; `exited` settles once, last. */
@@ -524,6 +528,7 @@ export class Spawner implements FileOps {
       stdin: req.stdin === true,
       ...(req.oomScoreAdj !== undefined ? { oomScoreAdj: req.oomScoreAdj } : {}),
       ...(req.tty ? { tty: { rows: req.tty.rows, cols: req.tty.cols } } : {}),
+      ...(req.tied === true ? { tied: true } : {}),
     });
     return proc;
   }
