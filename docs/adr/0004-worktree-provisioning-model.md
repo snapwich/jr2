@@ -40,11 +40,12 @@ them) run past a loose-object threshold, which prunes unreachable objects. Enfor
   is `rm -rf` territory.
 - **Maintenance that deletes no object is allowed, and it is the cache's** (scaling review R13, 2026-09-30). A cache
   that is only ever fetched accumulates a pack per fetch until every object lookup opens thousands of packs. So the
-  cache consolidates once loose objects or packs pass a count: `git repack -a -d -k` (one pack holding EVERY object,
-  unreachable ones included — `-k` is the invariant, spelled as a flag) and `git commit-graph write`. Git is built for
-  readers under a repack — an open pack stays readable after its unlink, a missed object re-scans the pack list, and a
-  commit-graph that git cannot open is skipped — so a fetch that the cache serves during the repack sees no absent
-  object. The rule for anyone who edits that command: no `--prune`, no `gc`, and `gc.pruneExpire=never` stays.
+  cache consolidates once loose objects or packs pass a count: `git repack -a -d -k --write-bitmap-index` (one pack
+  holding EVERY object, unreachable ones included — `-k` is the invariant, spelled as a flag — with a bitmap, so that
+  the cache makes a clone's pack from the pack it holds) and `git commit-graph write`. Git is built for readers under a
+  repack — an open pack stays readable after its unlink, a missed object re-scans the pack list, and a commit-graph that
+  git cannot open is skipped — so a fetch that the cache serves during the repack sees no absent object. The rule for
+  anyone who edits that command: no `--prune`, no `gc`, and `gc.pruneExpire=never` stays.
 - **Eviction is deletion of a whole Repo's cache**, never of objects inside one (ADR-0051).
 
 ## Where setup runs

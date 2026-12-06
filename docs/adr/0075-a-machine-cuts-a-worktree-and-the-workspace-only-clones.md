@@ -53,8 +53,9 @@ worktree({ expect: "existing" }); // refuse a branch that does not exist, and ma
   that a cut already made needs no fetch, and `found` is `held`. A detached cut says `commit`. A cut at a Handoff says
   `handoff`; it takes the commit from the parent Sandbox and checks the Handoff against the run's ledger
   ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)).
-- **A failed fetch degrades.** `stale` carries ADR-0053's warning, and the cut uses what the clone holds. A name that
-  the clone does not hold is `refused`, because the remote cannot confirm that it is new.
+- **A failed fetch degrades.** `stale` carries ADR-0053's warning, which the Harness takes from what the cache told
+  `proxy` and not from git's output, and the cut uses what the clone holds. A name that the clone does not hold is
+  `refused`, because the remote cannot confirm that it is new.
 - **`expect` is static**, so a Chart cannot change it. The string can grow. A boolean cannot, and its absent value and
   its `false` would mean different things.
 - **A cut runs on the `command` machinery**: a step of the Harness, which runs each git command and each file operation

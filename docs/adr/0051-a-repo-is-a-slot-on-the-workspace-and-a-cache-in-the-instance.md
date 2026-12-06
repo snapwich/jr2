@@ -94,28 +94,28 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   last segment, at most 16 characters, a dash, and the first 32 hex digits (128 bits) of the identity's sha256, at most
   49 characters in all. No one can find two identities with one key, and a per-run url is the Agent's text, so a shorter
   hash is a way into another Repo's cache: with 32 bits, a search found a url of an attacker's repository with the key
-  of a private one in seconds. The cache derives the key from the identity that a Custodian states, and takes no key
-  from a caller.
+  of a private one in seconds. A Custodian states the Repo's url, the cache derives the identity and the key from it,
+  and it takes no key from a caller.
 - **The Instance keeps one bare cache of each Repo, in a pod of its own.** The cache is `jr2-repo-cache`: one pod with a
   volume, which `jr2 up` deploys only when a registered Machine composes a Sandbox with a Repo Slot. It runs jr2's code
   and git, with no privilege, and no Sandbox mounts it. Its NetworkPolicy admits the Custodians of its Instance and
-  nothing else ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). It clones a Repo the first time
-  that a Sandbox needs it, fetches it on demand
+  nothing else ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and that policy is the gate: the
+  cache takes no token from a caller. It clones a Repo the first time that a Sandbox needs it, fetches it on demand
   ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), and consolidates its
   packs without deleting an object ([ADR-0004](0004-worktree-provisioning-model.md)): a clone can ask for an object of
   an old commit later (below). It works per Repo, four at once (a kit value), so one Repo's cold clone never holds
   another's fetch, and every cache speaks git protocol v2, so a fetch advertises only the refs it asks for.
 - **A Sandbox clones over the network, and takes no blob above 1 MiB that it does not check out.** The attach is the
   Harness's step, through the guest agent: `git clone` of the Repo's own https url into `/work/<slot>/default`, which
-  the Sandbox's `proxy` sends to the cache (ADR-0053). The clone starts from a bundle that the cache keeps ready, and it
-  filters blobs (`--filter=blob:limit=1m`): it holds the whole history of commits, trees and each blob up to 1 MiB, and
-  of a larger blob only the versions that a checkout needs. Git fetches another large blob from the cache when a command
-  first reads it. So `git log -p` and `git blame` of source files need no fetch, and a Repo with large files in its
-  history does not fill `/work`. A slot can state `clone: "full"`. Measured on one host (2026-12-05), with a bare
-  repository of 331.5 MiB that holds 160 versions of a 2 MiB file and 2,000 source files: the filtered clone took 1.66 s
-  and its `.git` held 0.6 MiB, and a `git blame` of a file with 160 versions took 0.03 s; a clone with no blob
-  (`--filter=blob:none`) took 1.97 s and that `git blame` 22 s, because it fetched 160 times; a full clone took 12.89 s
-  and held 320.7 MiB; and a `git clone --shared` from a local cache took 1.15 s.
+  the Sandbox's `proxy` sends to the cache (ADR-0053). The clone filters blobs (`--filter=blob:limit=1m`): it holds the
+  whole history of commits, trees and each blob up to 1 MiB, and of a larger blob only the versions that a checkout
+  needs. Git fetches another large blob from the cache when a command first reads it. So `git log -p` and `git blame` of
+  source files need no fetch, and a Repo with large files in its history does not fill `/work`. A slot can state
+  `clone: "full"`. Measured on one host (2026-12-05), with a bare repository of 331.5 MiB that holds 160 versions of a 2
+  MiB file and 2,000 source files: the filtered clone took 1.66 s and its `.git` held 0.6 MiB, and a `git blame` of a
+  file with 160 versions took 0.03 s; a clone with no blob (`--filter=blob:none`) took 1.97 s and that `git blame` 22 s,
+  because it fetched 160 times; a full clone took 12.89 s and held 320.7 MiB; and a `git clone --shared` from a local
+  cache took 1.15 s.
 - **No object names a Repo, and `jr2 up` probes the bound ones.** The cache learns of a Repo from the first fetch that a
   Custodian sends for it. So that a statically known repository is KNOWN before a run can ask, `jr2 up` tells the cache
   each bound identity of the registered Machines, after it applies the cache, and the cache probes each one
@@ -211,12 +211,24 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   executes in holds a credential (ADR-0005), and the same failure lets that fetch fall through to the cache's objects
   with a warning. A clone that fails on a cold cache fails that provision pointedly, naming the repository and git's
   error.
-- **Eviction is reachability plus age.** The cache records each Repo's last attach. `jr2 gc` tells the cache to remove a
-  Repo that no Machine of a held Assembly binds (the current one's, and every one a live run holds,
-  [ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) and that no run has
-  attached within its TTL.
+- **Eviction is reachability plus age.** The cache records when a Sandbox last asked it for each Repo. An attach and a
+  later fetch are the same request to the cache, so each of them counts. `jr2 gc` tells the cache to remove a Repo that
+  no Machine of a held Assembly binds (the current one's, and every one a live run holds,
+  [ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) and that no Sandbox has
+  asked for within its TTL.
 
 ## Considered options
+
+- **A token that each Custodian sends to the cache**, beside the NetworkPolicy. Rejected: it is one secret in every
+  Custodian of the Instance, the same bytes on each call and in clear text on the pod network, which is the bearer that
+  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md) rejects, and a `proxy` holds only the Held secrets of its
+  own Workspace (ADR-0005). It adds nothing where the policy holds, and `jr2 up` refuses a cluster whose CNI enforces no
+  NetworkPolicy (ADR-0084): where the policy fails, the Fence has failed too.
+- **A bundle that the cache keeps ready, for a clone to start from** (git's `bundle-uri`). Rejected: measured on a
+  repository of 331.5 MiB, a clone with `--filter=blob:limit=1m` and no bundle took 1.66 s, and a clone with no blobs
+  that started from a bundle took 1.97 s. The bundle's url would also need a path of jr2's own on the Repo's host, for
+  `proxy` to send to the cache. The cache's repack writes a bitmap ([ADR-0004](0004-worktree-provisioning-model.md)),
+  which is what makes its pack cheap to serve.
 
 - **Image volumes** (each repository generation packed as an OCI artifact, mounted by kubelet): gives per-node cache,
   scheduling, and GC for free, and immutability makes the gc invariant structural. Rejected: a refresh is a new layer
@@ -235,7 +247,7 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   read-write, so the source needed a read-only bind that a privileged init container made, and a guest read the cache
   over virtio-fs, where a rename on the node made a fetch fail. A container that Docker starts needed the cache at the
   same path. One cache that Sandboxes reach through their Custodians needs none of this; a clone then copies its
-  objects, which the bundle and the filter keep small.
+  objects, which the filter keeps small.
 - **Urls from a per-run function of the `workspace()`, not the slot** (the shape before this decision, with a url in
   place of a name). Rejected: the walk cannot see inside a function, so a bound repository would be invisible to
   `jr2 up` and to prewarm, and `customize` would have nothing to bind.

@@ -25,7 +25,9 @@ Sandbox hold Stand-ins.
     `workspace()`'s `secrets` list grants, and no other. A model key's Stand-in that arrives there is not swapped,
     unless the author grants that key.
   - A listener on the pod's loopback serves the Harness alone (below). It swaps the Stand-ins of the model keys and of
-    the MCP servers' secrets of the Agents whose Turns run in that Harness.
+    the MCP servers' secrets of the Agents whose Turns run in that Harness. It also tells the Harness what the
+    Instance's cache said of each fetch of a Repo
+    ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)).
 
   So Workspace code that knows the Stand-in of a model key gains nothing by it. A call that code in `/work` makes to a
   model is then outside each Turn's Settlement, the usage that jr2 records

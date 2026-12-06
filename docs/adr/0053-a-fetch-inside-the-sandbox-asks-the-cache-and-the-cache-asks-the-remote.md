@@ -15,10 +15,10 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
   Intercepted host of its Sandbox ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
   `proxy` knows the Repos of its Workspace. A request for git's fetch service on the path of one of them
   (`…/info/refs?service=git-upload-pack` and `…/git-upload-pack`) does not go to the host: `proxy` sends it to the
-  Instance's cache, with the Repo's identity. So `git fetch`, `git pull`, `git ls-remote origin` and
-  `git fetch --dry-run` all pass through it, and every fetch inside a Sandbox is a fetch of the remote's now. Nothing
-  else in git talks to a remote, so `status`, `log` and `rebase` stay local. No program of jr2's is on this path in the
-  Sandbox.
+  Instance's cache, with the Repo's url, and it removes each header of jr2's name (`Jr2-…`) that the Sandbox sent. So
+  `git fetch`, `git pull`, `git ls-remote origin` and `git fetch --dry-run` all pass through it, and every fetch inside
+  a Sandbox is a fetch of the remote's now. Nothing else in git talks to a remote, so `status`, `log` and `rebase` stay
+  local. No program of jr2's is on this path in the Sandbox.
 - **The fetch is the ask.** When the cache gets a fetch for a Repo, it fetches that Repo from its remote first, then
   answers from the bare cache. The ask is a coalescer: however many fetches are in flight before one lands, the remote
   is fetched once, and a remote fetch that started before an ask does not satisfy it. What the caller sees is a fetch on
@@ -36,13 +36,19 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
   a request there only when an entry or a granted secret permits the host, and it removes each credential header that is
   not the product of a swap (ADR-0059). So `gh` works with a token that the Workspace grants, through its Stand-in.
 - **Freshness degrades, absence does not, and the caller is told.** A remote fetch that fails or outruns the cache's
-  budget lets the cache answer from the objects that it holds, ADR-0051's stance for attach, and adds one line to the
-  fetch's progress channel, which git prints:
-  `remote: warning: jr2: remote fetch failed (<git's error>); serving the cache as of <lastFetched>`. A cut reads that
-  line too: its output carries the line in `stale`, and the cut uses what the clone holds. A branch name that the clone
-  does not hold is then `refused`, because the remote cannot confirm that it is new
-  ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). A `git ls-remote` gets the cache's refs
-  and no line, because that answer has no progress channel.
+  budget lets the cache answer from the objects that it holds, ADR-0051's stance for attach. The cache says the result
+  of each ask in headers of its answer: `Jr2-Freshness` (`fresh` or `stale`), `Jr2-Last-Fetched` (the time of the last
+  remote fetch that passed) and, when stale, `Jr2-Stale-Reason` (git's error). `proxy` removes them from the answer to
+  the Sandbox. For each Repo it keeps a count of the asks and the result of each of the last 16, and the Harness reads
+  them on the pod's loopback ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the
+  attach and a cut know the result of a fetch from the cache's own word, and read nothing that git prints. A cut reads
+  the count before its fetch and the results after it. When one of them is `stale`, or when none came, its output
+  carries the warning in `stale`: `jr2: remote fetch failed (<git's error>); serving the cache as of <lastFetched>`. The
+  cut then uses what the clone holds, and a branch name that the clone does not hold is `refused`, because the remote
+  cannot confirm that it is new ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)). For a
+  person or an Agent at a shell, the cache also adds that warning as one line to a fetch's progress channel, which git
+  prints after `remote: warning:`. Git opens that channel only when a fetch asks for objects. So a `git fetch` in a
+  clone that holds every ref of the cache, and a `git ls-remote`, get the cache's refs and no line.
 - **One fetch at a time in a clone.** All Worktrees of a clone share `refs/remotes/origin/*`, and git updates a ref only
   if it still holds the value that the fetch read. So two fetches that overlap on a moved remote can fail with
   `cannot lock ref`. The failure does no harm, but it costs a Turn. So `proxy` carries one fetch of a Repo at a time for
@@ -88,6 +94,10 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
   with a credential route in every seat, and a folder of the node in each Sandbox (ADR-0051). And `git remote -v` then
   shows a command, so a tool that reads the repository from `origin`, as `gh` does, finds none.
 - **A name of jr2's own as `origin`.** Rejected for the same last reason.
+- **The line on the progress channel as the only word of a stale answer**, which a cut read from git's output. Rejected:
+  in git's protocol v2 a fetch first lists the refs, and that answer has no progress channel. When the clone holds every
+  ref that the cache holds, which is the case against a remote that is down, git asks for no object and the channel
+  never opens. So the cut got no line, and made a new branch that the remote had not confirmed.
 - **Fail the fetch when the remote fails.** Rejected: attach chose availability (ADR-0051), and the Agent's `git fetch`
   would be less reliable than the cache that serves it.
 
