@@ -6,8 +6,9 @@
 # there. The daemon listens on Docker's own socket, /var/run/docker.sock, and on nothing else: no
 # TCP listener, so no DOCKER_HOST is needed and a tool finds the daemon where it looks for it. The
 # socket belongs to the pod's work group, the group of /work (the pod's fsGroup, ADR-0005), so each
-# program of the Agent can use it. Docker's data is on /var/lib/jr2-docker, an emptyDir of this
-# container alone, which is a block device of the guest: the kernel's overlay works there.
+# program of the Agent can use it. Docker's data is in its default folder, /var/lib/docker, where the
+# operator mounts an emptyDir of this container alone, which is a block device of the guest: the
+# kernel's overlay works there, and on the guest's virtio-fs root it does not (ADR-0085).
 #
 # A line says when the daemon first answers, from the container's start: the time a Workspace waits
 # for Docker. Process 1 of the container is one `docker-init` (tini): the image's entry script execs
@@ -15,7 +16,6 @@
 set -eu
 
 socket=/var/run/docker.sock
-data=/var/lib/jr2-docker
 start=$(date +%s)
 log() { echo "jr2-dockerd: $*"; }
 
@@ -28,7 +28,7 @@ if ! group=$(stat -c %g /work 2>/dev/null); then
   exit 2
 fi
 
-mkdir -p "$(dirname "$socket")" "$data"
+mkdir -p "$(dirname "$socket")"
 
 (
   i=0
@@ -44,4 +44,4 @@ mkdir -p "$(dirname "$socket")" "$data"
 ) &
 
 log "start: as root, socket $socket of group $group, kernel $(uname -r)"
-exec dockerd-entrypoint.sh dockerd --host="unix://$socket" --group="$group" --data-root="$data"
+exec dockerd-entrypoint.sh dockerd --host="unix://$socket" --group="$group"

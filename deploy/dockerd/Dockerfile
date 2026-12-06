@@ -7,7 +7,7 @@
 # The container is privileged in the guest of the Sandbox's VM, and the daemon runs as root there
 # (ADR-0085). It listens on Docker's own socket, /var/run/docker.sock, in a folder that the
 # container of the Sandbox Image mounts too, and the socket belongs to the pod's work group: the
-# group of /work. It has no TCP listener. Its data is on /var/lib/jr2-docker, an emptyDir of this
+# group of /work. It has no TCP listener. Its data is in /var/lib/docker, an emptyDir of this
 # container alone, which is a block device of the guest.
 #
 # Its exec probe asks the daemon: `/usr/local/bin/jr2-probe unix /var/run/docker.sock /_ping`

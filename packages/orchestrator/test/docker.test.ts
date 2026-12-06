@@ -34,11 +34,12 @@ test("the start script of jr2-dockerd starts one rootful daemon on Docker's sock
     .split("\n")
     .filter((line) => /^\s*exec /.test(line))
     .map((line) => line.trim());
-  assert.deepEqual(execs, [
-    'exec dockerd-entrypoint.sh dockerd --host="unix://$socket" --group="$group" --data-root="$data"',
-  ]);
+  assert.deepEqual(execs, ['exec dockerd-entrypoint.sh dockerd --host="unix://$socket" --group="$group"']);
   assert.match(script, /^socket=\/var\/run\/docker\.sock$/m);
-  assert.match(script, /^data=\/var\/lib\/jr2-docker$/m);
+  // Docker's data is in its default folder, /var/lib/docker, where the operator mounts the block device of the guest
+  // (DockerDataDir, operator/internal/workspace): a --data-root elsewhere put it on the guest's virtio-fs root, and
+  // the kernel's overlay refused each container there with EINVAL.
+  assert.doesNotMatch(script, /--data-root/);
   assert.match(script, /group=\$\(stat -c %g \/work/, "the socket's group is the group of /work");
   const code = script
     .split("\n")

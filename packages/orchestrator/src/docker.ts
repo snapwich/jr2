@@ -118,9 +118,6 @@ export function isDockerdUid(uid: number): boolean {
   return uid === DOCKERD_UID || (uid >= DOCKERD_SUBUIDS.first && uid <= DOCKERD_SUBUID_LAST);
 }
 
-/** Where the daemon's container mounts its own emptyDir for Docker's data. */
-export const DOCKER_DATA_MOUNT = "/var/lib/jr2-docker";
-
 /** The pod volume of Docker's data. */
 export const DOCKER_DATA_VOLUME = "docker-data";
 
