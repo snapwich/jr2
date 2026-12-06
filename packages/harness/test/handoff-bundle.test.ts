@@ -125,11 +125,14 @@ function gitWrapper(t: TestContext, body: string): string {
   return `${dir}:${process.env.PATH ?? "/usr/bin:/bin"}`;
 }
 
-/** The world's coder Worktree, with the step's git at `path`. */
+/** The world's coder Worktree, with the step's git first on `path`: the PATH of the step's program,
+ * and, with a guest agent, the git that the step is given in place of the image's (a seam: jr2
+ * finds the image's git in the system folders, never on the Agents' PATH, ADR-0037). */
 function takeWith(t: TestContext, w: ReturnType<typeof world>, path: string, head = w.head) {
   const children = testChildren({ work: w.work, env: { PATH: path } });
   t.after(() => children.spawner.close());
-  return collect(bundleHandoff(children, { path: w.coder, head }, { workRoot: w.work }));
+  const git = { git: `${path.split(":")[0]!}/git`, path };
+  return collect(bundleHandoff(children, { path: w.coder, head }, { workRoot: w.work, git }));
 }
 
 /** The objects that a bundle's pack holds, unbundled into a folder of the test's own whose

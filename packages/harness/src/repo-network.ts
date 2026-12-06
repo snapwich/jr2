@@ -1,8 +1,10 @@
 // A clone over the Sandbox's network (ADR-0051, ADR-0053, ADR-0075): what the attach and the cut of
-// a Harness in a Custodian share. git is the image's own, found on its PATH. git-lfs is jr2's
-// static one beside the guest agent (`/opt/jr2/bin/git-lfs`, ADR-0037), always by its absolute
-// path: an Agent that writes a folder early on the PATH must not choose the program that a
-// checkout's filter or a hook runs. Each request goes through the Sandbox's resolver and the Fence
+// a Harness in a Custodian share. git is the image's own, found in the system folders and started
+// by its absolute path (`findImageGit`). git-lfs is jr2's static one beside the guest agent
+// (`/opt/jr2/bin/git-lfs`, ADR-0037), also by its absolute path. Each process of this work gets a
+// PATH that jr2 fixes: that git's folder, then the system folders. So an Agent that writes a folder
+// early on the Sandbox's PATH chooses no program that the attach, the cut, a checkout's filter or
+// git-lfs's own git calls run. Each request goes through the Sandbox's resolver and the Fence
 // to `proxy`, which sends a Repo's fetch to the Instance's cache.
 //
 //   - `origin` is the Repo's own https url (`httpsUrlOf`): `https://<host>[:<port>]/<path>.git`,
@@ -115,6 +117,44 @@ export const lfsUrlOf = (origin: string): string => `${origin.replace(/\/+$/, ""
 
 /** jr2's static git-lfs in a Sandbox: copied beside the guest agent by the init container (ADR-0037). */
 export const GUEST_GIT_LFS = "/opt/jr2/bin/git-lfs";
+
+/**
+ * The system folders of a Sandbox Image, in the order of the usual default PATH. ADR-0037's floor
+ * is `git` on the system PATH. No Agent can write these folders unless it runs as root, and then it
+ * can change each program of the image anyway. A folder that the image adds to its PATH, such as
+ * `/go/bin` (mode 1777 in the official golang images) or `~/.local/bin`, is not one of them.
+ */
+export const SYSTEM_PATH = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"] as const;
+
+/** The image's git, by its absolute path, and the PATH of each process of jr2's git work: that
+ * git's folder, then the system folders. git-lfs and git's own helpers find `git` on this PATH. */
+export type ImageGit = { git: string; path: string };
+
+/** Run a program in the Sandbox with this env; its exit code and stdout. */
+export type ProbeRun = (
+  argv: readonly string[],
+  env: Record<string, string>,
+) => Promise<{ code: number | null; out: string }>;
+
+/**
+ * Find the image's git in the system folders (ADR-0037), never on the Sandbox's PATH: a folder that
+ * an Agent can write early on that PATH must not choose the program that jr2's attach and cut run,
+ * nor the `git` that git-lfs runs for each of its git calls (ADR-0053). The probe is `command -v git`
+ * of `/bin/sh` with the system folders alone as its PATH; its answer is the Sandbox's data, so only
+ * `<a system folder>/git` is taken. Throws, naming the floor, when no git is there.
+ */
+export async function findImageGit(run: ProbeRun): Promise<ImageGit> {
+  const system = SYSTEM_PATH.join(":");
+  const r = await run(["/bin/sh", "-c", "command -v git"], { PATH: system, LC_ALL: "C" });
+  const found = r.code === 0 ? r.out.trim() : "";
+  const folder = SYSTEM_PATH.find((d) => found === `${d}/git`);
+  if (folder === undefined) {
+    throw new Error(
+      `the Sandbox Image has no git in its system folders (${system}): ADR-0037's floor is git on the system PATH`,
+    );
+  }
+  return { git: found, path: [folder, ...SYSTEM_PATH.filter((d) => d !== folder)].join(":") };
+}
 
 /** A path that a filter's command or a hook names with no quote: an absolute path of plain characters. */
 const PLAIN_PATH = /^\/[A-Za-z0-9._/-]+$/;

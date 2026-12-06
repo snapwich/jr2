@@ -35,6 +35,8 @@ import {
   lfsFilter,
   lfsHookText,
   lfsUrlOf,
+  findImageGit,
+  type ImageGit,
   type NetGit,
   type NetLfs,
 } from "./repo-network.ts";
@@ -223,7 +225,22 @@ async function attachNetwork(
       "the attach names no Repo Slot — nothing to attach (a Workspace with no Repo Slot skips the attach, ADR-0051)",
     );
   }
-  const net: Env = { children: env.children, env: { ...env.env, GIT_TERMINAL_PROMPT: "0" } };
+  // The image's git by its absolute path, and a PATH that jr2 fixes, for each step of the attach
+  // and for git-lfs's own git calls (ADR-0037, ADR-0053): no folder that an Agent can write.
+  let image: ImageGit;
+  try {
+    image = await findImageGit(async (argv, probeEnv) => {
+      const r = await runIn(env.children, argv, { cwd: "/", env: probeEnv, maxBuffer: 4096 });
+      return { code: r.code, out: r.stdout };
+    });
+  } catch (err) {
+    throw new AttachFault(`the attach failed: ${(err as Error).message}`);
+  }
+  const net: Env = {
+    children: env.children,
+    env: { ...env.env, PATH: image.path, GIT_TERMINAL_PROMPT: "0" },
+    git: image.git,
+  };
   const bundle = await workBundle(paths.workRoot, net, log);
   const gitLfs = paths.gitLfs ?? GUEST_GIT_LFS;
   const repos: Record<string, string> = {};
@@ -332,7 +349,7 @@ async function freshnessOf(
 function netGit(env: Env, cwd: string): NetGit {
   return async (args, opts = {}) => {
     const started = Date.now();
-    const r = await runIn(env.children, ["git", ...(cwd === "/" ? [] : ["-C", cwd]), ...args], {
+    const r = await runIn(env.children, [env.git ?? "git", ...(cwd === "/" ? [] : ["-C", cwd]), ...args], {
       cwd: "/",
       env: env.env,
       // latin1 keeps each byte: `cat-file --batch` is read by its byte counts.
@@ -782,11 +799,14 @@ async function run(step: string, slot: string | undefined, file: string, args: s
 
 type ExecResult = RunResult;
 
-/** How a step starts: the domain, and the env the step runs with. */
-type Env = { children: ChildPolicy; env: NodeJS.ProcessEnv };
+/** How a step starts: the domain, and the env the step runs with. `git`: the image's git by its
+ * absolute path (`findImageGit`), which a step that names `git` runs; absent, `git` on the PATH
+ * (the attach off a mounted cache). */
+type Env = { children: ChildPolicy; env: NodeJS.ProcessEnv; git?: string };
 
 function exec(file: string, args: string[], env: Env, cwd = "/"): Promise<ExecResult> {
   // From `/`: each step names its paths, and the Harness's own folder is no repository of the step's.
   // jr2-lfs is the exception: it reads the clone that it runs in.
-  return runIn(env.children, [file, ...args], { cwd, env: env.env, maxBuffer: 8 * 1024 * 1024 });
+  const program = file === "git" && env.git !== undefined ? env.git : file;
+  return runIn(env.children, [program, ...args], { cwd, env: env.env, maxBuffer: 8 * 1024 * 1024 });
 }

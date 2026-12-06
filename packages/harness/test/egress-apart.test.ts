@@ -11,7 +11,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AttachFault, attacher } from "../src/attach.ts";
@@ -34,6 +34,18 @@ const shadowMark = join(shadow, "ran");
 mkdirSync(join(shadow, "bin"));
 writeFileSync(join(shadow, "bin", "git-lfs"), `#!/bin/sh\necho "$@" >> '${shadowMark}'\nexit 97\n`);
 chmodSync(join(shadow, "bin", "git-lfs"), 0o755);
+/** The host's git, which stands for the image's git in a system folder. */
+const HOST_GIT = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+/** A fake `git` in the same folder: it leaves a mark, then runs the real git, so an Agent's own
+ * call still works. jr2's attach and cut, and the git calls of the git-lfs that they start, must
+ * never run it (ADR-0037, ADR-0053). */
+const shadowGitMark = join(shadow, "git-ran");
+writeFileSync(
+  join(shadow, "bin", "git"),
+  // An Agent's own call (`inGuest`, marked) may run it: the PATH is the Agent's choice.
+  `#!/bin/sh\n[ -n "$JR2_TEST_AGENT" ] || echo "$@" >> '${shadowGitMark}'\nexec '${HOST_GIT}' "$@"\n`,
+);
+chmodSync(join(shadow, "bin", "git"), 0o755);
 
 let a: Apart;
 let children: ChildPolicy;
@@ -75,8 +87,10 @@ function remote(name: string): string {
   return bare;
 }
 
+/** A process of an Agent: the Agents' env, marked so that the checks of jr2's own processes leave
+ * it out. */
 const inGuest = async (argv: string[], cwd = a.root): Promise<string> => {
-  const r = await runIn(children, argv, { cwd, timeoutMs: 30_000 });
+  const r = await runIn(children, argv, { cwd, timeoutMs: 30_000, env: { ...children.env, JR2_TEST_AGENT: "1" } });
   assert.equal(r.code, 0, `${argv.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
@@ -185,7 +199,10 @@ test("the attach clones the Repo's own url over the network, filtered, and place
   assert.equal(await git("branch", "--show-current"), "main");
   assert.equal(await inGuest(["cat", join(dflt, "b.txt")]), "b");
   assert.equal((await inGuest(["wc", "-c", join(dflt, "big.bin")])).split(" ")[0], "1200000", "the checkout got it");
-  const r = await runIn(children, ["git", "-C", dflt, "config", "--get-all", "remote.origin.pushurl"], { cwd: "/" });
+  const r = await runIn(children, ["git", "-C", dflt, "config", "--get-all", "remote.origin.pushurl"], {
+    cwd: "/",
+    env: { ...children.env, JR2_TEST_AGENT: "1" },
+  });
   assert.notEqual(r.code, 0, "no push url: a push from a seat gets proxy's 403 (ADR-0005)");
   assert.equal(await git("config", "lfs.url"), `${fake.repoUrl("app")}/info/lfs`, "git-lfs asks at origin's path");
   assert.equal(await git("config", "filter.lfs.process"), `${GIT_LFS} filter-process`, "git-lfs by its path");
@@ -402,6 +419,26 @@ test("a fake git-lfs early on the Agents' PATH is not run by an attach, a cut or
     "the tests above ran git-lfs",
   );
   assert.equal(existsSync(shadowMark), false, "the fake git-lfs on the PATH ran");
+  // Nor the fake git: jr2 starts the image's git by its absolute path, and each process of its
+  // work, git-lfs too, has a PATH that jr2 fixes (ADR-0037).
+  assert.equal(
+    existsSync(shadowGitMark),
+    false,
+    `the fake git on the PATH ran: ${existsSync(shadowGitMark) ? readFileSync(shadowGitMark, "utf8").slice(0, 400) : ""}`,
+  );
+  const jr2s = seen.filter(({ env }) => env.JR2_TEST_AGENT === undefined);
+  const gitRuns = jr2s.filter(({ argv }) => argv[0]!.endsWith("/git") || argv[0] === "git");
+  assert.ok(gitRuns.length > 0);
+  assert.deepEqual(
+    gitRuns.filter(({ argv }) => argv[0] !== HOST_GIT).map(({ argv }) => argv[0]),
+    [],
+    "jr2 starts git by its absolute path",
+  );
+  assert.deepEqual(
+    jr2s.filter(({ env }) => env.PATH?.includes(shadow)).map(({ argv }) => argv.slice(0, 3)),
+    [],
+    "no process of jr2's work has the Agents' PATH",
+  );
   // And a git of an Agent in the clone that the attach wrote smudges by the same path.
   const dflt = join(a.work, "media", "default");
   await inGuest(["rm", "-f", join(dflt, "asset.dat")]);

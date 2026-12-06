@@ -67,12 +67,15 @@ import { localStepIO } from "./step-io-local.ts";
 import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
 import {
   askLfs,
+  findImageGit,
   GUEST_GIT_LFS,
   httpsUrlOf,
   lfsFilter,
   prefetchBlobs,
+  type ImageGit,
   type NetGit,
   type NetLfs,
+  type ProbeRun,
 } from "./repo-network.ts";
 
 /** The input of one cut. `id` is the Effect's id. `base` is where a new branch starts with no `from`:
@@ -126,6 +129,9 @@ export type CutPaths = {
    * fetch (`proxy`'s loopback route). git is the image's, on its PATH; git-lfs is jr2's static one
    * at `gitLfs`, by its absolute path (ADR-0037, ADR-0053). `jr2Lfs` is not read. */
   egress?: CutEgress;
+  /** The image's git by its absolute path and the PATH that jr2 fixes (`findImageGit`). The cut
+   * sets it from its probe when `egress` is set; a caller does not. */
+  image?: ImageGit;
 };
 
 /** The reach of a cut in a Custodian: `proxy`'s record of the fetches of the Repos. */
@@ -274,7 +280,10 @@ export function cutEnv(
     }
   }
   return {
-    PATH: from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    // In a Custodian: the PATH that jr2 fixes, the image git's folder and then the system folders,
+    // so that no folder an Agent can write chooses a program of the cut, or the `git` that
+    // git-lfs runs (ADR-0037, ADR-0053).
+    PATH: paths.image?.path ?? from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: home,
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -303,7 +312,7 @@ function runner(
   const env = { ...cutEnv(paths, home, io.env), ...extra };
   return async (cwd, args, maxBuffer = 16 << 20) => {
     const r = await io.run({
-      argv: ["git", "-C", cwd, ...CLEAN, ...pins, ...args],
+      argv: [paths.image?.git ?? "git", "-C", cwd, ...CLEAN, ...pins, ...args],
       cwd: "/",
       env,
       maxOut: maxOut(io, maxBuffer),
@@ -318,7 +327,7 @@ function bytesRunner(io: StepIO, paths: CutPaths, home: string): GitCall {
   const env = cutEnv(paths, home, io.env);
   return async (args, stdin) => {
     const r = await io.run({
-      argv: ["git", ...CLEAN, ...args],
+      argv: [paths.image?.git ?? "git", ...CLEAN, ...args],
       cwd: "/",
       env,
       stdin: stdin ?? "",
@@ -702,7 +711,7 @@ function netGitOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra:
   const env = { ...cutEnv(paths, home, io.env), ...extra };
   return async (args, opts = {}) => {
     const r = await io.run({
-      argv: ["git", "-C", cwd, ...CLEAN, ...args],
+      argv: [paths.image?.git ?? "git", "-C", cwd, ...CLEAN, ...args],
       cwd: "/",
       env,
       ...(opts.stdin !== undefined ? { stdin: opts.stdin } : {}),
@@ -878,10 +887,18 @@ function requestFault(req: CutRequest): string | undefined {
   return undefined;
 }
 
-async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<CutAnswer> {
+async function cutOnce(req: CutRequest, given: CutPaths, io: StepIO): Promise<CutAnswer> {
   const started = Date.now();
   const typed = requestFault(req);
   if (typed !== undefined) return refused(typed);
+  let paths = given;
+  if (paths.egress !== undefined) {
+    try {
+      paths = { ...paths, image: await findImageGit(stepProbe(io)) };
+    } catch (err) {
+      return refused((err as Error).message);
+    }
+  }
   const bad = pathFault(req.path, paths.workRoot);
   if (bad !== undefined) return refused(bad);
   if ((req.branch === undefined) === (req.detach === undefined)) return refused("a cut names a branch or a commit");
@@ -932,6 +949,14 @@ async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<Cu
       await io.remove(home);
     }
   });
+}
+
+/** The probe of `findImageGit` through a step's io: from `/`, with the probe's env alone. */
+export function stepProbe(io: StepIO): ProbeRun {
+  return async (argv, env) => {
+    const r = await io.run({ argv, cwd: "/", env, maxOut: 4096 });
+    return { code: r.code, out: r.out.toString("utf8") };
+  };
 }
 
 /** The name of a cut's own folder in TMPDIR starts with this, one for each clone: so the sweep of one
