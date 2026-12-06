@@ -55,4 +55,15 @@ SPDX-License-Identifier: MIT
 // of which Workspace: that a Custodian sends only a Repo of its own
 // Workspace is `proxy`'s check (ADR-0053), and that only the Custodians reach
 // the cache is the NetworkPolicy's (ADR-0084, pod.go).
+//
+// # What it dials
+//
+// The cache fetches a Repo by one fixed url: the url that `jr2 up` bound,
+// else the first one that it admitted; a caller's url with another scheme
+// or user is refused. Each of its dials passes a dial guard (guard.go), as
+// the Custodian's do (ADR-0059): never a loopback or link-local address, and
+// a private one only for a host that the config names exactly. Its remote
+// operations take places of two pools, one for the Repos that the config
+// names and one for the per-run urls, and what it downloads for one Repo is
+// bounded (bounds.go).
 package instancecache
