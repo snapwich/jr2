@@ -3,9 +3,8 @@
 // namespace are constants (namespace is the identity); every object carries the instance label so
 // ownership is derivable from the cluster — there is no local target state.
 
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CALLER_DIGESTS_KEY,
@@ -14,17 +13,10 @@ import {
   callerTokenDigest,
   callerTokenSecret,
   CA_CONFIGMAP,
-  FENCE_CONFIGMAP,
-  FENCE_MOUNT,
   CA_MOUNT,
   EFFECTOR_PORT,
   INSTANCE_EFFECTOR,
-  CONVERSATIONS_DIR,
-  CONVERSATIONS_DIR_ENV,
   CONVERSATIONS_VOLUME,
-  CUSTODIAN_PROGRAM,
-  CUSTODIAN_PROGRAM_KEY,
-  heldStandInKey,
   HOOK_DIGESTS_KEY,
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
@@ -35,7 +27,6 @@ import {
   HELD_TLS_SECRET,
   heldManifestKey,
   heldSecretsSecret,
-  INSTANCE_HARNESS_HELD_POD,
   HARNESS_ENV_SECRET,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
@@ -43,22 +34,15 @@ import {
   HARNESS_CONFIGMAP,
   HARNESS_CONFIG_KEY,
   INSTANCE_HARNESS_PODS_SERVICE,
-  INSTANCE_HARNESS_PORT,
   INSTANCE_HARNESS_SERVICE,
-  INSTANCE_HARNESS_SLOT,
-  CHECK_POD_SLOT,
-  fenceComposition,
-  fencePodNetwork,
-  harnessHealthcheck,
+  HARNESS_LISTENER_PORT,
   INSTANCE_SECRET,
   KIT_VERSION,
-  NO_DISRUPT_ANNOTATIONS,
   ORCHESTRATOR_PORT,
   ORCHESTRATOR_SERVICE,
   REPO_CACHE,
   PRIORITY_CLASS_CONTROL,
   PRIORITY_CLASS_SANDBOX,
-  REPO_CACHE_HOSTPATH,
   SERVICE_ACCOUNT_CA,
   STATE_PVC,
   STATE_VOLUME_DEFAULT,
@@ -79,29 +63,8 @@ import {
   isStdioServer,
   mcpTimeoutMs,
   type HeldManifest,
-  markHarnessEnv,
   type PriorityClasses,
-  type SandboxPlacement,
-  CUSTODIAN_CONTROL_PORT,
-  CUSTODIAN_DIAL_KEY,
-  CUSTODIAN_DIAL_SECRET,
-  CUSTODIAN_HEALTH_PORT,
-  CUSTODIAN_INBOUND_PORT,
-  CUSTODIAN_POD_ARGS,
-  CUSTODIAN_POD_BOOTSTRAP,
-  CUSTODIAN_POD_CONFIG,
-  CUSTODIAN_POD_PROGRAM,
-  CUSTODIAN_SERVICE,
-  CUSTODIAN_STATE,
-  custodianPodBootstrap,
-  custodianSlotSecret,
-  FENCE_PLACEHOLDERS,
-  FENCE_SEGMENT,
-  FENCE_SLOTS,
-  FENCE_TRUNK_ATTACHMENT,
-  type FenceRanges,
 } from "@jr2/orchestrator/internal";
-import { fenceAttachments, FENCE_TRUNK_INTERFACE, UPLINK_SCRIPT, uplinkArgs } from "./fence.ts";
 import type { Pem } from "@jr2/orchestrator/internal";
 
 export {
@@ -125,6 +88,110 @@ export const LABEL_VERSION = "jr2.dev/version";
 export const ANNOTATION_IMAGES = "jr2.dev/images";
 
 export const ORCHESTRATOR_SA = "jr2-orchestrator";
+
+/**
+ * The rules of the Orchestrator's Role in its namespace, whole (ADR-0001): the Orchestrator only asks. It creates a
+ * Workspace object for each Sandbox and a Command object for each credentialed command, reads them and their status
+ * through a list and a watch, patches a Workspace object's hold and shutdown time, and deletes each one. It has no
+ * right on a `/status` subresource, on pods, Secrets, ConfigMaps, Services, NetworkPolicies or the Sandbox CR: the
+ * operator composes all of those, and a Role with them would let a defect of the Orchestrator compose a pod.
+ */
+export const ORCHESTRATOR_ROLE_RULES = [
+  {
+    apiGroups: ["jr2.dev"],
+    resources: ["workspaces", "commands"],
+    verbs: ["create", "get", "list", "watch", "patch", "delete"],
+  },
+] as const;
+
+/** The label whose value says what a pod of an Instance is (ADR-0001, ADR-0084): `custodian`, `sandbox`, `command` or
+ * `repo-cache`. The operator writes it on each pod that it composes. */
+export const LABEL_ROLE = "jr2.dev/role";
+
+/** The NetworkPolicy that denies all traffic of each pod that runs Workspace code: a Sandbox or a Command pod
+ * (ADR-0084). */
+export const POLICY_DENY_WORKSPACE_CODE = "jr2-deny-workspace-code";
+/** The NetworkPolicy that denies each connection to a Custodian that no policy of its pair admits (ADR-0084). */
+export const POLICY_DENY_CUSTODIAN = "jr2-deny-custodian-ingress";
+/** The NetworkPolicy of the Orchestrator's listener for Harnesses and of the Orchestrator's dials to each Custodian
+ * (ADR-0058, ADR-0084). */
+export const POLICY_ORCHESTRATOR = "jr2-orchestrator";
+/** The NetworkPolicy that admits the Orchestrator to the Harness and the Effector of each Custodian (ADR-0058). */
+export const POLICY_CUSTODIAN_FROM_ORCHESTRATOR = "jr2-custodian-from-orchestrator";
+
+/** The ports where the Orchestrator dials a Custodian, with mutual TLS (ADR-0058): its Harness and its Effector. */
+export const CUSTODIAN_ORCHESTRATOR_PORTS = [8443, 8444] as const;
+
+/**
+ * The NetworkPolicies that `jr2 up` writes in the Instance's namespace (ADR-0084, ADR-0019), as one List. The operator
+ * writes the policies of each pair; these are there before the first pod of any pair, so a pod with no pair policy
+ * reaches nothing:
+ *
+ * - each pod with the role `sandbox` or `command` gets no ingress and no egress. Its pair's policy then admits its one
+ *   peer, its own Custodian;
+ * - each pod with the role `custodian` gets no ingress. Its egress stays open: a policy cannot decide by name, and the
+ *   Custodian's dial guard and the Egress list decide it (ADR-0084). Its pair's policy admits its Sandbox, its Command
+ *   pods and the operator;
+ * - each Custodian admits this Instance's Orchestrator to the ports of its Harness and its Effector;
+ * - the Orchestrator admits the Custodians of its namespace to its listener for Harnesses, and no other pod. Its API
+ *   port stays open, as it is with no policy: the CLI's port-forward, an ingress (`--url`) and a foreign dispatch
+ *   (ADR-0071) reach it there. Its egress stays open: it dials the API server and each Custodian.
+ *
+ * Every selector is a label of the Instance's own pods in this namespace, never an address.
+ */
+export function namespacePolicies(opts: { name: string; namespace: string }): string {
+  const meta = (name: string) => ({
+    name,
+    namespace: opts.namespace,
+    labels: { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" },
+  });
+  const tcp = (port: number) => ({ protocol: "TCP", port });
+  const custodians = { matchLabels: { [LABEL_ROLE]: "custodian" } };
+  const orchestrator = { matchLabels: { app: ORCHESTRATOR_SERVICE } };
+  const items: KubeManifest[] = [
+    {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: meta(POLICY_DENY_WORKSPACE_CODE),
+      spec: {
+        podSelector: { matchExpressions: [{ key: LABEL_ROLE, operator: "In", values: ["sandbox", "command"] }] },
+        policyTypes: ["Ingress", "Egress"],
+        ingress: [],
+        egress: [],
+      },
+    },
+    {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: meta(POLICY_DENY_CUSTODIAN),
+      spec: { podSelector: custodians, policyTypes: ["Ingress"], ingress: [] },
+    },
+    {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: meta(POLICY_CUSTODIAN_FROM_ORCHESTRATOR),
+      spec: {
+        podSelector: custodians,
+        policyTypes: ["Ingress"],
+        ingress: [{ from: [{ podSelector: orchestrator }], ports: CUSTODIAN_ORCHESTRATOR_PORTS.map(tcp) }],
+      },
+    },
+    {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: meta(POLICY_ORCHESTRATOR),
+      spec: {
+        podSelector: orchestrator,
+        policyTypes: ["Ingress"],
+        ingress: [
+          { from: [{ podSelector: custodians }], ports: [tcp(HARNESS_LISTENER_PORT)] },
+          { ports: [tcp(ORCHESTRATOR_PORT)] },
+        ],
+      },
+    },
+  ];
+  return JSON.stringify({ apiVersion: "v1", kind: "List", items });
+}
 
 /** The label on each named Caller token's Secret (ADR-0078), with the token's name as its value.
  * `jr2 up` finds the Secrets of the names that the config no longer declares by it, and
@@ -205,10 +272,6 @@ export const ANNOTATION_HELD_DIGEST = "jr2.dev/held-digest";
  * digest is not keyed. */
 export const ANNOTATION_HARNESS_CONFIG_DIGEST = "jr2.dev/harness-config-digest";
 
-/** The Instance Harness pod's `fsGroup` — a Sandbox pod's default work group (ADR-0005), for the
- * same reason: a group every container is granted, which the Stand-in files are readable by. */
-const INSTANCE_HARNESS_FS_GROUP = 2000;
-
 /** How long the Instance Harness pod is given to stop (ADR-0031's drain): on SIGTERM it stops
  * admitting and finishes the Turns it holds, so the grace is a Turn's worst case. `jr2 up` waits
  * out a rollout that long, and no longer. */
@@ -258,23 +321,32 @@ type Labeled = { metadata: { name: string; labels?: Record<string, string> } };
 /** The Isolation case as the Orchestrator gets it (ADR-0085): in the Kata case, with jr2's RuntimeClass. */
 export type InstanceIsolation = { case: "kata"; runtimeClass: string } | { case: "node" };
 
+/** The annotation on the Orchestrator Deployment's own metadata that holds the Isolation case (ADR-0085), as JSON
+ * of {@link InstanceIsolation}. */
+export const ANNOTATION_ISOLATION = "jr2.dev/isolation";
+
 /**
- * The Isolation case that the Orchestrator Deployment `orch` has, from the env that an earlier converge gave it
- * (`JR2_ISOLATION_CASE`, and `JR2_RUNTIME_CLASS` in the Kata case), or `undefined` when it has none. A converge that
- * does not find the case keeps this one, so that a Sandbox of a held run (ADR-0069), or one that waits for a Sandbox
- * node, never gets a lower case in silence.
+ * The Isolation case that the Orchestrator Deployment `orch` holds from an earlier converge (`jr2.dev/isolation`), or
+ * `undefined` when it holds none or a value that is not a case. A converge that does not find the case keeps this
+ * one, so that a Sandbox of a held run (ADR-0069), or one that waits for a Sandbox node, never gets a lower case in
+ * silence (ADR-0085).
  */
 export function deployedIsolation(orch?: Record<string, unknown>): InstanceIsolation | undefined {
-  type Env = Array<{ name?: string; value?: string }>;
-  const containers = (
-    orch as { spec?: { template?: { spec?: { containers?: Array<{ name?: string; env?: Env }> } } } } | undefined
-  )?.spec?.template?.spec?.containers;
-  const env = containers?.find((c) => c.name === "orchestrator")?.env ?? [];
-  const value = (name: string): string | undefined => env.find((e) => e.name === name)?.value;
-  const found = value("JR2_ISOLATION_CASE");
-  const runtimeClass = value("JR2_RUNTIME_CLASS");
-  if (found === "kata" && runtimeClass) return { case: "kata", runtimeClass };
-  if (found === "node") return { case: "node" };
+  const raw = (orch as { metadata?: { annotations?: Record<string, string> } } | undefined)?.metadata?.annotations?.[
+    ANNOTATION_ISOLATION
+  ];
+  if (raw === undefined) return undefined;
+  let found: unknown;
+  try {
+    found = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const c = found as { case?: unknown; runtimeClass?: unknown } | null;
+  if (c?.case === "kata" && typeof c.runtimeClass === "string" && c.runtimeClass !== "") {
+    return { case: "kata", runtimeClass: c.runtimeClass };
+  }
+  if (c?.case === "node") return { case: "node" };
   return undefined;
 }
 
@@ -304,39 +376,17 @@ type KubeManifest = Record<string, unknown>;
 /**
  * jr2's own pods are kit-sized, with no config key (ADR-0060): memory request = limit, a CPU request
  * and NO CPU limit — a provisioning burst needs CPU, and no Agent Substrate move applies to them.
- * The Repo cache agent is the one exception to request = limit: `git index-pack` spikes, and its OOM
- * costs only a refetch. The operator's own size rides its manifest (operator/config).
+ * The operator's own size rides its manifest (operator/config).
  */
 export const KIT_POD_SIZES = {
   orchestrator: { requests: { cpu: "500m", memory: "1Gi" }, limits: { memory: "1Gi" } },
-  /** It holds the conversations its live runs hold, and frees the rest on the live set (ADR-0031). */
-  instanceHarness: { requests: { cpu: "250m", memory: "1Gi" }, limits: { memory: "1Gi" } },
-  repoCache: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "1Gi" } },
   /** The Instance Effector (ADR-0068): one http call at a time per Effect, its text body bounded. */
   instanceEffector: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "128Mi" } },
   /** The provider preflight's check container (ADR-0019): one Node.js process, pi-ai, one call at a time. */
   checkContainer: { requests: { cpu: "100m", memory: "512Mi" }, limits: { memory: "512Mi" } },
-  /** The Custodian pod of a Sandbox node (ADR-0084): its Envoy holds the rules of each slot of the
-   * Instance, and its control process holds each slot's Secrets, its files in the pod's memory and
-   * the resolver. Sized for a full range, because each pod holds each slot of the Instance. Measured
-   * on kind as each container's cgroup `memory.peak`, at 128 slots of 30 entries each (5 of them
-   * Intercepted, with a secret and a leaf): Envoy 652 MiB and the control process 260 MiB when a pod
-   * starts with every slot or takes them live; when each slot's rules change at once, the old
-   * listeners drain for 60 s beside the new ones, and Envoy reached 1,222 MiB and the control
-   * process 293 MiB. Idle: the pod 98 MiB and 6 millicores with no live slot, 144 MiB and 7
-   * millicores with 20. An OOM of either container cuts each connection of that node's Harness
-   * pods. The `uplink` init container runs `ip` and `nft` once. */
-  custodianEnvoy: { requests: { cpu: "50m", memory: "1536Mi" }, limits: { memory: "1536Mi" } },
-  custodianControl: { requests: { cpu: "50m", memory: "384Mi" }, limits: { memory: "384Mi" } },
-  custodianUplink: { requests: { cpu: "50m", memory: "32Mi" }, limits: { memory: "32Mi" } },
-  /** Each of the two one-shot pods that probe the Fence on a Sandbox node (`fence-probe.ts`): one
-   * Node.js process, a few sockets, for a few seconds. */
-  fenceProbe: { requests: { cpu: "50m", memory: "96Mi" }, limits: { memory: "96Mi" } },
   /** The one-shot trial pod on jr2's RuntimeClass that tries Kata on a node (`kata-install.ts`): `uname` and a
    * `sed`. Its VM adds the RuntimeClass's overhead. */
   kataTrial: { requests: { cpu: "10m", memory: "64Mi" }, limits: { memory: "64Mi" } },
-  /** The cache agent's init container that makes the read-only view of the Repo cache (ADR-0085): two mounts. */
-  repoView: { requests: { cpu: "10m", memory: "16Mi" }, limits: { memory: "32Mi" } },
 } as const;
 
 /** A fresh copy, so no manifest shares an object with another (or with the constant). */
@@ -513,10 +563,6 @@ export function instanceObjects(opts: {
    * `sandboxUser` rides along because a provision cannot inspect an image and the pod's uid-1000
    * fallback turns on whether the image declares a `USER` (up.ts, ADR-0037). */
   imageRefs: Record<string, unknown>;
-  /** The data plane (ADR-0051): present iff a registered Machine composes a Sandbox, carrying the
-   * resolved operator ref — the same binary is the cache agent (`/manager repo-cache`). Absent, no
-   * DaemonSet and none of its RBAC is applied; `up` deletes a stale one. */
-  repoCache?: { image: string; placement?: SandboxPlacement };
   /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
   priorityClasses?: PriorityClasses;
   /** Each Workspace's Sandbox Effector (ADR-0068): its manifest rides `jr2-held`, its
@@ -527,9 +573,6 @@ export function instanceObjects(opts: {
   /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the cache agent spends. The
    * Orchestrator names it from `git-clone.json` and never holds it. */
   gitClone?: readonly GitCloneSecret[];
-  /** The Instance's Custodian (ADR-0084), when it has one: the Orchestrator provisions each Sandbox
-   * on the Fence and dials it through the Custodian. Its env changes with it, so the pod rolls. */
-  fence?: { range: number; ranges: FenceRanges };
   /** The Isolation case of the Instance (ADR-0085): the case that this converge found, or else the case that the
    * Orchestrator has from an earlier converge (`deployedIsolation`). In the Kata case, the name of jr2's RuntimeClass,
    * on which each Sandbox runs. */
@@ -557,39 +600,20 @@ export function instanceObjects(opts: {
     },
     { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(ORCHESTRATOR_SA) },
     {
-      // The orchestrator writes agent-sandbox's Sandbox CRs in its own namespace (ADR-0001,
-      // ADR-0012/0013) and records its verdict on them (ADR-0021), watches them, their pods and the
-      // Repos (ADR-0063), and creates the Repo CRs the cache agent reconciles (ADR-0051). Pods: read
-      // only, and none of `pods/status`, `pods/log` and `pods/exec` — the attach is the Harness's own
-      // `POST /attach`, so no exec stream crosses the API server (ADR-0063). RBAC cannot select by
-      // label, so the read covers each pod of the namespace; a pod's spec holds no secret.
+      // The Orchestrator only asks (ADR-0001): it writes a Workspace object for each Sandbox and a
+      // Command object for each credentialed command, reads their status, and deletes them. The
+      // operator composes every pod, Secret, ConfigMap, Service and NetworkPolicy of a pair from
+      // them, so this Role has no rule on any of those kinds, none on a `/status` subresource (the
+      // operator alone writes the status that the Orchestrator trusts), and none on the Sandbox CR.
       apiVersion: "rbac.authorization.k8s.io/v1",
       kind: "Role",
       metadata: meta(ORCHESTRATOR_SA),
-      rules: [
-        {
-          apiGroups: ["agents.x-k8s.io"],
-          resources: ["sandboxes"],
-          verbs: ["create", "get", "list", "watch", "patch", "delete"],
-        },
-        { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] },
-        { apiGroups: ["core.jr2.dev"], resources: ["repos"], verbs: ["*"] },
-        // Secrets: create and patch, nothing else (ADR-0068). The Orchestrator server-side
-        // applies its own per-Sandbox `<sandbox>-effector`, slot Secret and `<sandbox>-standins`
-        // (ADR-0084), each owned by the CR,
-        // and holds no git credential and no Effect secret (ADR-0068): no get, no list, so it cannot read or enumerate the Effect
-        // secrets, the clone and push Secrets, or a user's Secret through the API. RBAC cannot
-        // pin `create` to a name, and `resourceNames` has no prefix form.
-        { apiGroups: [""], resources: ["secrets"], verbs: ["create", "patch"] },
-        // A Sandbox's trust ConfigMap `<sandbox>-trust` (ADR-0084), server-side applied at
-        // provision and owned by the CR, so the garbage collector deletes it with the pod. No
-        // Service: a pod on the Fence has none (ADR-0068, ADR-0084).
-        { apiGroups: [""], resources: ["configmaps"], verbs: ["create", "patch"] },
-        // The Custodian's pods and their nodes (ADR-0084): the EndpointSlices of its headless
-        // Service, so that the Orchestrator dials a Harness pod through the Custodian pod on that
-        // pod's node.
-        { apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["list", "watch"] },
-      ],
+      rules: ORCHESTRATOR_ROLE_RULES.map((r) => ({
+        ...r,
+        apiGroups: [...r.apiGroups],
+        resources: [...r.resources],
+        verbs: [...r.verbs],
+      })),
     },
     {
       apiVersion: "rbac.authorization.k8s.io/v1",
@@ -726,7 +750,13 @@ export function instanceObjects(opts: {
         // spec, so every re-resolved ref would roll the Orchestrator — the exact cost the
         // ConfigMap exists to avoid. Here it is a record `jr2 up` reads back and diffs, which is
         // what makes a steady-state converge spend a directory walk and no docker at all.
-        annotations: { [ANNOTATION_IMAGES]: imagesJson },
+        annotations: {
+          [ANNOTATION_IMAGES]: imagesJson,
+          // The Isolation case that this converge found or kept (ADR-0085), on the Deployment's own
+          // metadata, so a change rolls no pod: the Orchestrator does not read it (the operator
+          // composes each Sandbox), and the next converge that finds no case keeps this one.
+          ...(opts.isolation ? { [ANNOTATION_ISOLATION]: JSON.stringify(opts.isolation) } : {}),
+        },
       },
       spec: {
         replicas: 1, // single WRITER (GLOSSARY.md): the snapshot store brooks no split-brain
@@ -750,7 +780,10 @@ export function instanceObjects(opts: {
                 name: "orchestrator",
                 image: opts.image,
                 imagePullPolicy: "IfNotPresent",
-                ports: [{ containerPort: ORCHESTRATOR_PORT }],
+                ports: [
+                  { name: "api", containerPort: ORCHESTRATOR_PORT },
+                  { name: "harnesses", containerPort: HARNESS_LISTENER_PORT },
+                ],
                 envFrom: [{ secretRef: { name: INSTANCE_SECRET } }],
                 env: [
                   // The entrypoint derives its own Service DNS + Sandbox namespace from these.
@@ -762,28 +795,11 @@ export function instanceObjects(opts: {
                   // The claim's size as this converge applied it (ADR-0065): the space guard
                   // measures against it, because a hostPath class's `statfs` gives the node's disk.
                   { name: "JR2_STATE_VOLUME", value: opts.stateVolume ?? STATE_VOLUME_DEFAULT },
-                  // The Fence (ADR-0084): the VLAN range this Instance claimed, and its two ranges
-                  // when `fence` moves them. With them, each Sandbox is on the Fence.
-                  ...(opts.fence
-                    ? [
-                        { name: "JR2_FENCE_RANGE", value: String(opts.fence.range) },
-                        ...(opts.fence.ranges.segment !== FENCE_SEGMENT
-                          ? [{ name: "JR2_FENCE_SEGMENT", value: opts.fence.ranges.segment }]
-                          : []),
-                        ...(opts.fence.ranges.placeholders !== FENCE_PLACEHOLDERS
-                          ? [{ name: "JR2_FENCE_PLACEHOLDERS", value: opts.fence.ranges.placeholders }]
-                          : []),
-                      ]
-                    : []),
-                  // The Isolation case (ADR-0085): in the Kata case, the RuntimeClass of each Sandbox.
-                  ...(opts.isolation
-                    ? [
-                        { name: "JR2_ISOLATION_CASE", value: opts.isolation.case },
-                        ...(opts.isolation.case === "kata"
-                          ? [{ name: "JR2_RUNTIME_CLASS", value: opts.isolation.runtimeClass }]
-                          : []),
-                      ]
-                    : []),
+                  // The listener for Harnesses (ADR-0058): each Custodian's Harness dials it here,
+                  // with mutual TLS. 9443 is also the process's own default in a pod; it is set so
+                  // that the port of the container, of the Service and of the NetworkPolicy that
+                  // admits the Custodians is visibly one number.
+                  { name: "JR2_HARNESS_LISTENER_PORT", value: String(HARNESS_LISTENER_PORT) },
                 ],
                 // The Orchestrator creates Repo resources and never clones (ADR-0051) — the cache
                 // agent on each node does, reading the credential Secret a Repo's `secretRef`
@@ -805,9 +821,6 @@ export function instanceObjects(opts: {
                   // The digests of the `token` Hooks' secrets (ADR-0078), read again in the same
                   // way: a new or changed secret costs one kubelet propagation window. Never a value.
                   { name: "hooks", mountPath: HOOK_DIGESTS_MOUNT, readOnly: true },
-                  // The trust texts of each Sandbox on the Fence (`jr2-fence`, ADR-0020), read per
-                  // provision. Certificates only.
-                  ...(opts.fence ? [{ name: "fence", mountPath: FENCE_MOUNT, readOnly: true }] : []),
                 ],
                 resources: sized(KIT_POD_SIZES.orchestrator),
                 // The period, not the boot, is what `up`'s rollout wait measures. Measured: the
@@ -847,7 +860,6 @@ export function instanceObjects(opts: {
               { name: "held", configMap: { name: HELD_CONFIGMAP } },
               { name: "callers", secret: { secretName: CALLER_DIGESTS_SECRET } },
               { name: "hooks", secret: { secretName: HOOK_DIGESTS_SECRET } },
-              ...(opts.fence ? [{ name: "fence", configMap: { name: FENCE_CONFIGMAP } }] : []),
             ],
           },
         },
@@ -859,627 +871,17 @@ export function instanceObjects(opts: {
       metadata: meta(ORCHESTRATOR_SERVICE),
       spec: {
         selector: { app: ORCHESTRATOR_SERVICE },
-        ports: [{ port: ORCHESTRATOR_PORT, targetPort: ORCHESTRATOR_PORT }],
-      },
-    },
-    ...(opts.repoCache
-      ? repoCacheObjects({
-          ...opts.repoCache,
-          namespace: opts.namespace,
-          labels,
-          meta,
-          priorityClassName: priority.control,
-          // In the Kata case Workspace code runs on the guest's kernel, which the trial pod checks
-          // (ADR-0085): the agent does not probe the node's.
-          landlock: opts.isolation?.case !== "kata",
-        })
-      : []),
-  ];
-
-  return JSON.stringify({ apiVersion: "v1", kind: "List", items });
-}
-
-/** Where the cache agent's pod sees the node's directory: `--cache-dir`'s default. */
-const REPO_CACHE_MOUNT = "/cache";
-/** The agent's `$HOME` — an emptyDir, where it writes a deploy key for the life of the pod. */
-const REPO_CACHE_HOME = "/home/jr2";
-
-/**
- * The data plane's node half (ADR-0051, ADR-0004): the cache agent as a DaemonSet, one pod per Sandbox node,
- * each the one writer of `/var/lib/jr2/<namespace>/repos` on its node — the hostPath that the
- * Orchestrator's pod template mounts one leaf of, read-only, into every Sandbox there that names the key. It runs the operator
- * image (`/manager repo-cache`), so the kit's operator ref is resolved even when the operator layer
- * itself is unmanaged.
- *
- * The seat is ROOT, and deliberately so: the kubelet creates the cache volume's `DirectoryOrCreate`
- * folder owned by root, and the agent makes each key's folder in it, for a pod that names the key, before
- * the pod mounts it from the read-only view (ADR-0085).
- * Everything else is hardened as the operator's baseline is — no capabilities, no escalation, a
- * read-only root filesystem (the two writable places are the emptyDirs below), the default seccomp
- * profile. It carries the Sandbox pod's own `nodeSelector` and `tolerations` and nothing wider
- * (ADR-0052), so an agent lands on exactly the nodes a Sandbox can be placed on. The ServiceAccount token IS mounted: the agent is a client of the Repo resources and
- * of the pods on its node (never of Sandboxes — demand is a pod's mount), unlike a Sandbox, whose
- * north star is never reaching the API.
- *
- * Because it lands on exactly the Sandbox nodes, it is also the Landlock detector of the node's-kernel
- * case (ADR-0077): it probes at start and, on a node without Landlock, exits with the reason, and
- * `jr2 up` refuses to converge (`landlock.ts`). In the Kata case Workspace code runs on the guest's
- * kernel, which `jr2 up`'s trial pod checks (ADR-0085), so the agent gets `--landlock=false`.
- */
-function repoCacheObjects(opts: {
-  image: string;
-  /** The Instance's Sandbox node predicate (ADR-0052): the same `nodeSelector` and `tolerations`
-   * every Sandbox pod carries, so the agent runs on exactly the Sandbox nodes. */
-  placement?: SandboxPlacement;
-  namespace: string;
-  labels: Record<string, string>;
-  meta: (name: string, extra?: Record<string, string>) => KubeManifest;
-  /** The control tier's class (ADR-0060): every Sandbox on the node needs this agent. */
-  priorityClassName: string;
-  /** Whether the agent probes the node's Landlock at its start: in the node's-kernel case only. */
-  landlock: boolean;
-}): KubeManifest[] {
-  const { image, namespace, labels, meta, placement, priorityClassName } = opts;
-  return [
-    { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(REPO_CACHE) },
-    {
-      // What one agent writes on the API is its own node's entry in each Repo's status and the Repo readiness gate's
-      // condition of each Sandbox pod on its node; it reads
-      // the Repos, the pods on its node that mount their caches (demand and eviction are a pod's
-      // mount, not a Sandbox resource — ADR-0051), and the credential Secret a Repo's `secretRef`
-      // names — nothing it could create or delete.
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "Role",
-      metadata: meta(REPO_CACHE),
-      rules: [
-        { apiGroups: ["core.jr2.dev"], resources: ["repos"], verbs: ["get", "list", "watch"] },
-        { apiGroups: ["core.jr2.dev"], resources: ["repos/status"], verbs: ["get", "patch", "update"] },
-        { apiGroups: [""], resources: ["pods"], verbs: ["get", "list", "watch"] },
-        // The Repo readiness gate of each Sandbox pod on its node (ADR-0051). The right covers the status and the
-        // metadata of each pod of the namespace, so jr2's admission policy jr2-repo-gate limits it to the condition
-        // jr2.dev/repos of a Sandbox pod, and `jr2 up` proves the policy before it applies this Role.
-        { apiGroups: [""], resources: ["pods/status"], verbs: ["patch"] },
-        { apiGroups: [""], resources: ["secrets"], verbs: ["get"] },
-      ],
-    },
-    {
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "RoleBinding",
-      metadata: meta(REPO_CACHE),
-      roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: REPO_CACHE },
-      subjects: [{ kind: "ServiceAccount", name: REPO_CACHE, namespace }],
-    },
-    {
-      apiVersion: "apps/v1",
-      kind: "DaemonSet",
-      metadata: meta(REPO_CACHE, { [LABEL_VERSION]: KIT_VERSION }),
-      spec: {
-        selector: { matchLabels: { app: REPO_CACHE } },
-        updateStrategy: { type: "RollingUpdate" },
-        template: {
-          metadata: { labels: { ...labels, app: REPO_CACHE } },
-          spec: {
-            serviceAccountName: REPO_CACHE,
-            automountServiceAccountToken: true,
-            priorityClassName,
-            // One agent per Sandbox node (ADR-0052): the pod's own placement, verbatim. A node no
-            // Sandbox can reach gets no agent — a cache there is a clone nobody reads, and an
-            // affinity term the scheduler cannot honor. (The DaemonSet controller still adds its
-            // own toleration for `unschedulable`, so a cordoned Sandbox node keeps its agent.)
-            ...(placement?.nodeSelector ? { nodeSelector: placement.nodeSelector } : {}),
-            ...(placement?.tolerations?.length ? { tolerations: placement.tolerations } : {}),
-            // The read-only view of the cache (ADR-0085), made before the agent starts, then the init container
-            // ends. The only privileged part of the pod: the agent keeps its own rights.
-            initContainers: [repoViewContainer(image)],
-            containers: [
-              {
-                name: "agent",
-                image,
-                imagePullPolicy: "IfNotPresent",
-                command: ["/manager", "repo-cache", ...(opts.landlock ? [] : ["--landlock=false"])],
-                // On a node without Landlock the agent exits at start with a message that names
-                // Landlock, the node and the reason (ADR-0077). The kubelet keeps it in the
-                // container's status, where `jr2 up` reads it; the log line serves if the file
-                // write fails.
-                terminationMessagePolicy: "FallbackToLogsOnError",
-                env: [
-                  // The downward API names the node this pod is the writer for, and the namespace
-                  // whose Repos and pods it watches (the agent's `--node` / `--namespace`).
-                  { name: "NODE_NAME", valueFrom: { fieldRef: { fieldPath: "spec.nodeName" } } },
-                  { name: "JR2_NAMESPACE", valueFrom: { fieldRef: { fieldPath: "metadata.namespace" } } },
-                  { name: "HOME", value: REPO_CACHE_HOME },
-                ],
-                volumeMounts: [
-                  { name: "cache", mountPath: REPO_CACHE_MOUNT },
-                  { name: "home", mountPath: REPO_CACHE_HOME },
-                  { name: "tmp", mountPath: "/tmp" },
-                ],
-                // Kit-sized (ADR-0060): the one request below its limit — `git index-pack` spikes.
-                resources: sized(KIT_POD_SIZES.repoCache),
-                securityContext: {
-                  runAsUser: 0,
-                  runAsGroup: 0,
-                  allowPrivilegeEscalation: false,
-                  capabilities: { drop: ["ALL"] },
-                  readOnlyRootFilesystem: true,
-                  seccompProfile: { type: "RuntimeDefault" },
-                },
-              },
-            ],
-            volumes: [
-              {
-                name: "cache",
-                hostPath: { path: `${REPO_CACHE_HOSTPATH}/${namespace}/repos`, type: "DirectoryOrCreate" },
-              },
-              repoViewVolume(namespace),
-              { name: "home", emptyDir: {} },
-              { name: "tmp", emptyDir: {} },
-            ],
-          },
-        },
-      },
-    },
-  ];
-}
-
-/** The start of the result line of the cache agent's `view` init container (`operator/internal/repoview`). */
-export const REPO_VIEW_PREFIX = "jr2.repo-view ";
-/** Where a node keeps the read-only view of an Instance's Repo cache (ADR-0085): beside the cache folder that the
- * cache agent writes, `<REPO_CACHE_HOSTPATH>/<namespace>/repos`. */
-export const repoViewPath = (namespace: string): string => `${REPO_CACHE_HOSTPATH}/${namespace}/view`;
-
-/** The Instance's folder on the node, which the `view` init container sees with `Bidirectional` propagation, so
- * that the bind mount that it makes there is a mount of the node. */
-function repoViewVolume(namespace: string): KubeManifest {
-  return { name: "instance", hostPath: { path: `${REPO_CACHE_HOSTPATH}/${namespace}`, type: "DirectoryOrCreate" } };
-}
-
-/**
- * The cache agent's init container that makes the read-only view (`remove`: that unmounts it). Privileged, because a
- * mount needs it and `Bidirectional` propagation needs a privileged container; it runs `/manager repo-view` once and
- * ends. A second start finds the view and makes no second mount (ADR-0085).
- */
-function repoViewContainer(image: string, opts: { remove?: boolean } = {}): KubeManifest {
-  return {
-    name: opts.remove ? "view-remove" : "view",
-    image,
-    imagePullPolicy: "IfNotPresent",
-    command: [
-      "/manager",
-      "repo-view",
-      "--source",
-      "/host/repos",
-      "--view",
-      "/host/view",
-      ...(opts.remove ? ["--remove"] : []),
-    ],
-    terminationMessagePolicy: "FallbackToLogsOnError",
-    resources: sized(KIT_POD_SIZES.repoView),
-    securityContext: { privileged: true, runAsUser: 0, runAsGroup: 0 },
-    volumeMounts: [{ name: "instance", mountPath: "/host", mountPropagation: "Bidirectional" }],
-  };
-}
-
-/** The idle container of the removal form: no root, no capability. */
-const VIEW_IDLE_USER = 65532;
-
-/**
- * The removal form of the cache agent's DaemonSet (ADR-0085): on the same nodes, its one init container unmounts the
- * read-only view and deletes its folder, and an idle container keeps the pod Ready, so that a rollout says that each
- * node did it. `jr2 down` applies it before it deletes the namespace, and `jr2 up` before it deletes a cache agent
- * that no Machine needs. Built from the DaemonSet that is there, so it lands where that one does.
- */
-export function repoViewRemoval(existing: {
-  metadata: { name: string; namespace?: string; labels?: Record<string, string> };
-  spec?: {
-    selector?: unknown;
-    template?: { metadata?: { labels?: Record<string, string> }; spec?: Record<string, unknown> };
-  };
-}): KubeManifest {
-  const pod = existing.spec?.template?.spec ?? {};
-  const image =
-    ((pod.containers as Array<{ image?: string }> | undefined) ?? [])[0]?.image ??
-    ((pod.initContainers as Array<{ image?: string }> | undefined) ?? [])[0]?.image;
-  if (!image) throw new Error(`the DaemonSet ${existing.metadata.name} names no image`);
-  const namespace = existing.metadata.namespace!;
-  return {
-    apiVersion: "apps/v1",
-    kind: "DaemonSet",
-    metadata: { name: existing.metadata.name, namespace, labels: existing.metadata.labels ?? {} },
-    spec: {
-      selector: existing.spec?.selector,
-      updateStrategy: { type: "RollingUpdate", rollingUpdate: { maxUnavailable: "100%" } },
-      template: {
-        metadata: { labels: existing.spec?.template?.metadata?.labels ?? {} },
-        spec: {
-          automountServiceAccountToken: false,
-          enableServiceLinks: false,
-          terminationGracePeriodSeconds: 1,
-          ...(pod.priorityClassName ? { priorityClassName: pod.priorityClassName } : {}),
-          // No nodeSelector: a node that left the Sandbox nodes by a label (the Kata case narrows them to the
-          // nodes of jr2's Kata, ADR-0085) keeps the view that an earlier start made there, and the removal reaches
-          // it too. On a node with no view, it unmounts nothing; on a node where the Instance never ran, its hostPath
-          // (`DirectoryOrCreate`) leaves the empty folder /var/lib/jr2/<namespace>, which ADR-0085 and the clean-up
-          // guide name. The tolerations stay, so it lands on no node that the Instance's tolerations keep it off.
-          ...(pod.tolerations ? { tolerations: pod.tolerations } : {}),
-          initContainers: [repoViewContainer(image, { remove: true })],
-          containers: [
-            {
-              name: "idle",
-              image,
-              imagePullPolicy: "IfNotPresent",
-              command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done"],
-              resources: { requests: { cpu: "1m", memory: "4Mi" }, limits: { memory: "16Mi" } },
-              securityContext: {
-                runAsUser: VIEW_IDLE_USER,
-                runAsGroup: VIEW_IDLE_USER,
-                runAsNonRoot: true,
-                allowPrivilegeEscalation: false,
-                readOnlyRootFilesystem: true,
-                capabilities: { drop: ["ALL"] },
-              },
-            },
-          ],
-          volumes: [repoViewVolume(namespace)],
-        },
-      },
-    },
-  };
-}
-
-/** The uid and the group of the Custodian pod's `envoy` and `control` containers. The group owns the
- * pod's state folder, so that `control` writes each file there and `envoy` reads it. */
-export const CUSTODIAN_POD_USER = 65532;
-
-/** The annotation on the Custodian pod template: the digest of its ConfigMap. Envoy reads its
- * bootstrap once, at start, so a changed bootstrap, program or trust must replace the pods. */
-export const ANNOTATION_CUSTODIAN_CONFIG_DIGEST = "jr2.dev/custodian-config-digest";
-
-/**
- * Each Secret that the Custodian's control process may read, other than the slot Secrets and the
- * dial token (ADR-0084): each pod's `jr2-held-secrets-<pod>` that holds a literal, each Secret of
- * the user's that a held secret's `secretKeyRef` names, and each token Secret in `pushes`, whose
- * `token` the Custodian swaps into a push (ADR-0068). Sorted, once each. Its Role names these and
- * no other Secret, so it cannot read `jr2-instance`, the signing key, or an entry's push Secret,
- * which holds the ssh push key and the commit-signing key.
- */
-export function custodianValueSecrets(held: HeldObjects, pushes: readonly string[] = []): string[] {
-  const names = new Set<string>(pushes);
-  for (const pod of held.pods) {
-    if (Object.keys(pod.values).length > 0) names.add(heldSecretsSecret(pod.pod));
-    for (const binding of pod.manifest.secrets) {
-      if (binding.source.kind === "secret") names.add(binding.source.secret);
-    }
-  }
-  return [...names].sort();
-}
-
-/**
- * The Custodian of an Instance (ADR-0084), as one List: one pod on each Sandbox node, outside every
- * Harness pod. An Instance with a Harness pod (a Sandbox or the Instance Harness) has it.
- *
- * - The attachments: one for each slot of the Instance's VLAN range, and the trunk.
- * - The DaemonSet `jr2-custodian`, with the Sandbox placement, so that a Custodian pod is on each
- *   node where a Harness pod can be. Its pod has three containers:
- *   - `uplink` (init; the Orchestrator image, root with `NET_ADMIN` alone, in the pod's own network
- *     namespace): the VLAN interfaces of the range and the static rule set (`UPLINK_SCRIPT`);
- *   - `envoy` (the pinned image, no capability): a listener for each slot with rules, the inbound
- *     listener of the Orchestrator's dial, and the health listener;
- *   - `control` (the Orchestrator image, no capability): reads the slot Secrets, makes each slot's
- *     rules live in Envoy, and serves the resolver of each slot and its own API. It is the one
- *     container with a ServiceAccount token.
- * - The headless Service `jr2-custodian`: no address routes to it; its EndpointSlices name each
- *   ready Custodian pod and its node, which is how the Orchestrator finds the pod on a Harness pod's
- *   node.
- * - The Role: `get` on a fixed list of Secret names (each slot Secret, the dial token, and
- *   `valueSecrets`), and nothing else.
- * - The NetworkPolicy: the inbound and control ports admit this Instance's Orchestrator only. The
- *   dial token is the control that holds on a CNI that enforces no policy, and the Harness's bearer
- *   is the second one (ADR-0058).
- * - The dial token's Secret and the ConfigMap of Envoy's bootstrap, the Custodian's program and its
- *   upstream trust (the roots and the user's `caBundle`, never a jr2 CA).
- *
- * The pod template changes only with the images, the range, the ranges, the placement and the
- * ConfigMap's digest: a Harness pod's rules change through `control`, never through the template,
- * because each roll cuts every connection of that node's Harness pods.
- */
-export function custodianObjects(opts: {
-  name: string;
-  namespace: string;
-  /** The Instance's VLAN range (`claimRange`). */
-  range: number;
-  /** The Instance's two Fence ranges (`fenceRangesOf(config.fence)`). */
-  ranges: FenceRanges;
-  /** The Orchestrator Kit image: the `uplink` and `control` containers. */
-  orchestratorImage: string;
-  /** The pinned Envoy (`custodianRef`). */
-  envoyImage: string;
-  /** The Instance's dial token (`custodianDialToken`). */
-  dialToken: string;
-  /** The Secrets of held values that the control process may read (`custodianValueSecrets`). */
-  valueSecrets: readonly string[];
-  /** The user's `caBundle` (ADR-0020), trusted upstream beside the roots. */
-  upstreamTrust: string;
-  placement?: SandboxPlacement;
-  priorityClasses?: PriorityClasses;
-}): string {
-  const labels = { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" };
-  const meta = (name: string): KubeManifest => ({ name, namespace: opts.namespace, labels: { ...labels } });
-  const app = { app: CUSTODIAN_SERVICE };
-  const config = {
-    "envoy.json": JSON.stringify(
-      custodianPodBootstrap({
-        orchestrator: { host: `${ORCHESTRATOR_SERVICE}.${opts.namespace}.svc`, port: ORCHESTRATOR_PORT },
-        range: opts.range,
-        ranges: opts.ranges,
-      }),
-    ),
-    [CUSTODIAN_PROGRAM_KEY]: CUSTODIAN_PROGRAM,
-    "upstream.crt": opts.upstreamTrust,
-  };
-  const digest = createHash("sha256");
-  for (const [k, v] of Object.entries(config)) digest.update(k).update("\0").update(v).update("\0");
-  const secretNames = [
-    ...Array.from({ length: FENCE_SLOTS }, (_, i) => custodianSlotSecret(i)),
-    CUSTODIAN_DIAL_SECRET,
-    ...opts.valueSecrets,
-  ];
-  const security = {
-    runAsUser: CUSTODIAN_POD_USER,
-    runAsGroup: CUSTODIAN_POD_USER,
-    runAsNonRoot: true,
-    readOnlyRootFilesystem: true,
-    allowPrivilegeEscalation: false,
-    capabilities: { drop: ["ALL"] },
-    seccompProfile: { type: "RuntimeDefault" },
-  };
-  const serviceAccountDir = posix.dirname(SERVICE_ACCOUNT_CA);
-  const moved = [
-    ...(opts.ranges.segment !== FENCE_SEGMENT ? [{ name: "JR2_FENCE_SEGMENT", value: opts.ranges.segment }] : []),
-    ...(opts.ranges.placeholders !== FENCE_PLACEHOLDERS
-      ? [{ name: "JR2_FENCE_PLACEHOLDERS", value: opts.ranges.placeholders }]
-      : []),
-  ];
-
-  const items: KubeManifest[] = [
-    ...fenceAttachments({ namespace: opts.namespace, labels, range: opts.range, ranges: opts.ranges }),
-    {
-      apiVersion: "v1",
-      kind: "ServiceAccount",
-      metadata: meta(CUSTODIAN_SERVICE),
-      automountServiceAccountToken: false,
-    },
-    {
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "Role",
-      metadata: meta(CUSTODIAN_SERVICE),
-      rules: [{ apiGroups: [""], resources: ["secrets"], verbs: ["get"], resourceNames: secretNames }],
-    },
-    {
-      apiVersion: "rbac.authorization.k8s.io/v1",
-      kind: "RoleBinding",
-      metadata: meta(CUSTODIAN_SERVICE),
-      roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: CUSTODIAN_SERVICE },
-      subjects: [{ kind: "ServiceAccount", name: CUSTODIAN_SERVICE, namespace: opts.namespace }],
-    },
-    {
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: meta(CUSTODIAN_DIAL_SECRET),
-      type: "Opaque",
-      stringData: { [CUSTODIAN_DIAL_KEY]: opts.dialToken },
-    },
-    { apiVersion: "v1", kind: "ConfigMap", metadata: meta(CUSTODIAN_SERVICE), data: config },
-    {
-      apiVersion: "v1",
-      kind: "Service",
-      metadata: meta(CUSTODIAN_SERVICE),
-      spec: {
-        clusterIP: "None",
-        selector: app,
+        // The API port, and the listener for Harnesses (ADR-0058): a port of the Service, its target
+        // port and the container's port are one number (ADR-0084).
         ports: [
-          { name: "inbound", port: CUSTODIAN_INBOUND_PORT, targetPort: CUSTODIAN_INBOUND_PORT },
-          { name: "control", port: CUSTODIAN_CONTROL_PORT, targetPort: CUSTODIAN_CONTROL_PORT },
+          { name: "api", port: ORCHESTRATOR_PORT, targetPort: ORCHESTRATOR_PORT },
+          { name: "harnesses", port: HARNESS_LISTENER_PORT, targetPort: HARNESS_LISTENER_PORT },
         ],
-      },
-    },
-    {
-      apiVersion: "networking.k8s.io/v1",
-      kind: "NetworkPolicy",
-      metadata: meta(CUSTODIAN_SERVICE),
-      spec: {
-        podSelector: { matchLabels: app },
-        policyTypes: ["Ingress"],
-        ingress: [
-          {
-            from: [{ podSelector: { matchLabels: { app: ORCHESTRATOR_SERVICE, [LABEL_INSTANCE]: opts.name } } }],
-            ports: [
-              { protocol: "TCP", port: CUSTODIAN_INBOUND_PORT },
-              { protocol: "TCP", port: CUSTODIAN_CONTROL_PORT },
-            ],
-          },
-          // The health listener answers 200 and nothing else, to any peer.
-          { ports: [{ protocol: "TCP", port: CUSTODIAN_HEALTH_PORT }] },
-        ],
-      },
-    },
-    {
-      apiVersion: "apps/v1",
-      kind: "DaemonSet",
-      metadata: { ...meta(CUSTODIAN_SERVICE), labels: { ...labels, [LABEL_VERSION]: KIT_VERSION } },
-      spec: {
-        selector: { matchLabels: app },
-        // One pod of a node at a time, and never two at once on a node: the VLAN interfaces of
-        // each pod have the same fixed MACs, and two pods on one bridge would share them.
-        updateStrategy: { type: "RollingUpdate", rollingUpdate: { maxUnavailable: 1, maxSurge: 0 } },
-        template: {
-          metadata: {
-            labels: { ...labels, ...app },
-            annotations: {
-              // The text form, with the namespace: jr2's admission policy admits an attachment of
-              // the Fence only in this form, and only of the pod's own namespace (ADR-0084).
-              "k8s.v1.cni.cncf.io/networks": `${opts.namespace}/${FENCE_TRUNK_ATTACHMENT}@${FENCE_TRUNK_INTERFACE}`,
-              [ANNOTATION_CUSTODIAN_CONFIG_DIGEST]: digest.digest("hex"),
-            },
-          },
-          spec: {
-            serviceAccountName: CUSTODIAN_SERVICE,
-            // Only `control` gets a token, through its own projected volume.
-            automountServiceAccountToken: false,
-            enableServiceLinks: false,
-            // Control tier (ADR-0060): every Harness pod on the node needs it.
-            priorityClassName: priorityClassNames(opts.priorityClasses).control,
-            // On each node where a Harness pod can be (ADR-0052): the Sandbox placement, as the
-            // cache agent has it.
-            ...(opts.placement?.nodeSelector ? { nodeSelector: opts.placement.nodeSelector } : {}),
-            ...(opts.placement?.tolerations?.length ? { tolerations: opts.placement.tolerations } : {}),
-            securityContext: { fsGroup: CUSTODIAN_POD_USER, seccompProfile: { type: "RuntimeDefault" } },
-            initContainers: [
-              {
-                name: "uplink",
-                image: opts.orchestratorImage,
-                imagePullPolicy: "IfNotPresent",
-                command: [
-                  "sh",
-                  "-c",
-                  UPLINK_SCRIPT,
-                  ...uplinkArgs({
-                    range: opts.range,
-                    ranges: opts.ranges,
-                    state: CUSTODIAN_STATE,
-                    group: CUSTODIAN_POD_USER,
-                  }),
-                ],
-                terminationMessagePolicy: "FallbackToLogsOnError",
-                volumeMounts: [{ name: "state", mountPath: CUSTODIAN_STATE }],
-                resources: sized(KIT_POD_SIZES.custodianUplink),
-                // Root in the pod's own network namespace, with NET_ADMIN and no other capability.
-                securityContext: {
-                  runAsUser: 0,
-                  runAsGroup: 0,
-                  runAsNonRoot: false,
-                  readOnlyRootFilesystem: true,
-                  allowPrivilegeEscalation: false,
-                  capabilities: { drop: ["ALL"], add: ["NET_ADMIN"] },
-                  seccompProfile: { type: "RuntimeDefault" },
-                },
-              },
-            ],
-            containers: [
-              {
-                name: "control",
-                image: opts.orchestratorImage,
-                imagePullPolicy: "IfNotPresent",
-                command: ["tsx", "node_modules/@jr2/orchestrator/bin/custodian-control.ts"],
-                env: [
-                  { name: "JR2_NAMESPACE", valueFrom: { fieldRef: { fieldPath: "metadata.namespace" } } },
-                  { name: "JR2_FENCE_RANGE", value: String(opts.range) },
-                  ...moved,
-                  // The API server's trust: the client is built-in `fetch` (ADR-0063).
-                  { name: "NODE_EXTRA_CA_CERTS", value: SERVICE_ACCOUNT_CA },
-                ],
-                ports: [{ name: "control", containerPort: CUSTODIAN_CONTROL_PORT }],
-                volumeMounts: [
-                  { name: "state", mountPath: CUSTODIAN_STATE },
-                  { name: "kube-api", mountPath: serviceAccountDir, readOnly: true },
-                  { name: "tmp", mountPath: "/tmp" },
-                ],
-                // Ready once each slot that has rules is live in Envoy, and sticky after that.
-                readinessProbe: {
-                  httpGet: { path: "/healthz", port: CUSTODIAN_CONTROL_PORT },
-                  initialDelaySeconds: 1,
-                  periodSeconds: 2,
-                  failureThreshold: 15,
-                },
-                resources: sized(KIT_POD_SIZES.custodianControl),
-                securityContext: security,
-              },
-              {
-                name: "envoy",
-                image: opts.envoyImage,
-                imagePullPolicy: "IfNotPresent",
-                args: [...CUSTODIAN_POD_ARGS],
-                ports: [
-                  { name: "health", containerPort: CUSTODIAN_HEALTH_PORT },
-                  { name: "inbound", containerPort: CUSTODIAN_INBOUND_PORT },
-                ],
-                volumeMounts: [
-                  { name: "config", mountPath: CUSTODIAN_POD_CONFIG, readOnly: true },
-                  { name: "trust", mountPath: CA_MOUNT, readOnly: true },
-                  { name: "state", mountPath: CUSTODIAN_STATE, readOnly: true },
-                ],
-                readinessProbe: {
-                  httpGet: { path: "/healthz", port: CUSTODIAN_HEALTH_PORT },
-                  initialDelaySeconds: 1,
-                  periodSeconds: 2,
-                  failureThreshold: 15,
-                },
-                resources: sized(KIT_POD_SIZES.custodianEnvoy),
-                securityContext: security,
-              },
-            ],
-            volumes: [
-              {
-                name: "config",
-                configMap: {
-                  name: CUSTODIAN_SERVICE,
-                  items: [
-                    { key: "envoy.json", path: posix.basename(CUSTODIAN_POD_BOOTSTRAP) },
-                    { key: CUSTODIAN_PROGRAM_KEY, path: posix.basename(CUSTODIAN_POD_PROGRAM) },
-                  ],
-                },
-              },
-              {
-                name: "trust",
-                configMap: { name: CUSTODIAN_SERVICE, items: [{ key: "upstream.crt", path: "upstream.crt" }] },
-              },
-              // The LDS and CDS files and each slot's values, leaves and Lua tables: in the pod's
-              // memory, never on the node's disk.
-              { name: "state", emptyDir: { medium: "Memory", sizeLimit: "64Mi" } },
-              // tsx's cache of the control process's compiled files.
-              { name: "tmp", emptyDir: { sizeLimit: "64Mi" } },
-              {
-                name: "kube-api",
-                projected: {
-                  sources: [
-                    { serviceAccountToken: { path: "token", expirationSeconds: 3607 } },
-                    { configMap: { name: "kube-root-ca.crt", items: [{ key: "ca.crt", path: "ca.crt" }] } },
-                    { downwardAPI: { items: [{ path: "namespace", fieldRef: { fieldPath: "metadata.namespace" } }] } },
-                  ],
-                },
-              },
-            ],
-          },
-        },
       },
     },
   ];
-  return JSON.stringify({ apiVersion: "v1", kind: "List", items });
-}
 
-/**
- * What the Orchestrator reads of the Fence (ADR-0084, ADR-0020): `jr2-fence`, with `upstream.crt` (the
- * roots of the Node that runs `jr2 up`, and the user's `caBundle`) and the `caBundle` alone as
- * `ca.crt`. Each Sandbox's `bundle.crt` and `extra.crt` start with them. Its own manifest, apart
- * from the List: the roots are past what client-side apply's annotation can hold, so `jr2 up`
- * applies it server-side, before the Orchestrator that mounts it.
- */
-export function fenceConfigObject(opts: {
-  name: string;
-  namespace: string;
-  upstream: string;
-  caBundle?: string;
-}): string {
-  return JSON.stringify({
-    apiVersion: "v1",
-    kind: "ConfigMap",
-    metadata: {
-      name: FENCE_CONFIGMAP,
-      namespace: opts.namespace,
-      labels: { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" },
-    },
-    data: { "upstream.crt": opts.upstream, ...(opts.caBundle !== undefined ? { "ca.crt": opts.caBundle } : {}) },
-  });
+  return JSON.stringify({ apiVersion: "v1", kind: "List", items });
 }
 
 /** The label on each pod's `jr2-held-secrets-<pod>` Secret: its pod, so `jr2 up` finds and deletes
@@ -1538,225 +940,6 @@ export function trustObject(opts: { name: string; namespace: string; caBundle?: 
   });
 }
 
-/**
- * The Instance Harness (ADR-0031): the per-instance Harness StatefulSet and its headless Service, which
- * `jr2 up` converges whenever an Agent a registered Machine CARRIES declares `workspace: "none"`
- * (ADR-0049's walk) — the placement for every Menu-only Agent's Turn, regardless of any enclosing
- * Workspace. The one Harness shape, minus the Workspace: the stock Harness image, the same
- * harness-config ConfigMap and env/envFrom wiring a Sandbox's Harness container gets — and NO
- * `/work` volume, no attach step and no container of the Custodian. It is on slot 0 of the Fence
- * (ADR-0084), as a Sandbox is on its slot: its one network leads to the Instance's Custodian, outside
- * the pod, at jr2's own name, and it takes the Sandbox placement, so a Custodian pod is on its node.
- * It runs the STOCK image permanently: `workspace: "none"` withholds the whole Working toolset
- * (ADR-0028), so there are no tools to carry and no Sandbox Image to resolve (ADR-0037). No config
- * key names, sizes, addresses, or enables it: the Machine walk is the entire surface.
- *
- * Its Fence objects (`podFenceObjects`: the slot Secret, `jr2-instance-harness-trust` and
- * `jr2-instance-harness-standins`) are not in this List: `jr2 up` applies them first, and waits
- * until the Custodian says that the slot's rules are live, before the pod starts.
- */
-export function instanceHarnessObjects(opts: {
-  name: string;
-  namespace: string;
-  /** The RESOLVED stock Harness ref (ADR-0018/0031/0038) — a content-addressed tag in a kit
-   * checkout, the published `<kitversion>` tag installed. Not an override seat: `images.harness`
-   * is gone, and the only Harness this instance can run is the one `jr2 up` resolved.
-   *
-   * The accepted asymmetry: the Instance Harness names its images HERE, in the pod template, while
-   * a Sandbox's refs travel through the `jr2-images` ConfigMap. Both are right for what they are —
-   * this StatefulSet is supposed to roll when its image moves; the Orchestrator is not. */
-  harnessImage: string;
-  /** What this converge placed in the Instance Harness (ADR-0059): its own manifest — the model
-   * keys its `"none"` Agents' providers read and the secrets of the remote MCP servers they name
-   * (ADR-0079), and nothing else. The pod gets the Stand-in of each as a file. */
-  held: HeldManifest;
-  /** The Instance's two Fence ranges: slot 0's attachment and the uplink's address. */
-  ranges: FenceRanges;
-  /** A digest of the pod's trust files (`jr2-instance-harness-trust`), on the pod template: the
-   * Harness reads them once, at start, so a new CA or `caBundle` must roll the pod. A held value
-   * reaches the Custodian with no roll (ADR-0059). */
-  trustDigest: string;
-  harness?: HarnessConfig;
-  /** The config's `mcp` block (ADR-0079): with `harness`, the text of the `jr2-harness` ConfigMap,
-   * whose digest is on the pod template. */
-  mcp?: JR2Config["mcp"];
-  /** The instance ships a private-CA bundle (ADR-0020). */
-  caBundle?: boolean;
-  /** The digest of this placement's Harness bearer (ADR-0058; `harnessTokenDigest(key,
-   * "jr2-instance-harness")`) — the wire's gate. The digest, never the bearer: the same shape
-   * every Sandbox Harness container gets, so this pod can verify the Orchestrator and mint
-   * nothing. */
-  bearerSha256: string;
-  /** The Sandbox placement (ADR-0052): the Instance Harness is on a Sandbox node, where a Custodian
-   * pod is (ADR-0084). */
-  placement?: SandboxPlacement;
-  /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
-  priorityClasses?: PriorityClasses;
-}): string {
-  const labels = { [LABEL_INSTANCE]: opts.name, "app.kubernetes.io/managed-by": "jr2" };
-  const meta = (): KubeManifest => ({
-    name: INSTANCE_HARNESS_SERVICE,
-    namespace: opts.namespace,
-    labels,
-  });
-
-  // The per-container half of the operator's baseline (hardenedContainerSecurityContext there):
-  // drop every capability, forbid escalation, non-root under the default seccomp profile.
-  const hardenedContainerSecurityContext = () => ({
-    runAsNonRoot: true,
-    allowPrivilegeEscalation: false,
-    capabilities: { drop: ["ALL"] },
-    seccompProfile: { type: "RuntimeDefault" },
-  });
-
-  // On the Fence (ADR-0084), as a Sandbox is: the Custodian's URL at jr2's own name, the control
-  // Stand-in's file and the trust variables; the trust files and the Stand-ins as files. The pod's
-  // tokens are in its slot Secret, which only the Custodian reads (ADR-0076).
-  const fence = fenceComposition(opts.held, {
-    sandbox: INSTANCE_HARNESS_SERVICE,
-    slot: INSTANCE_HARNESS_SLOT,
-    ranges: opts.ranges,
-    caBundle: opts.caBundle === true,
-  });
-  const network = fencePodNetwork(opts.namespace, fence.network);
-  const probe = { exec: { command: harnessHealthcheck(INSTANCE_HARNESS_PORT) }, timeoutSeconds: 2 };
-
-  const harnessContainer = {
-    name: "harness",
-    image: opts.harnessImage,
-    imagePullPolicy: "IfNotPresent",
-    ports: [{ containerPort: INSTANCE_HARNESS_PORT }],
-    // The same asymmetry the Sandbox pod builds (ADR-0013/0020/0059): the mounted harness config
-    // and the instance's valueFrom entries ride `env` (literal values live in the jr2-harness-env
-    // Secret), then the Custodian's address and the trust variables, and no credential ever does.
-    // Marked (ADR-0076, `harness-env.ts`): the stock image's command starts the Harness with
-    // `effector nocore --harness-env`, which gives the Harness process jr2's names alone.
-    ...markHarnessEnv(
-      [
-        {
-          name: "JR2_HARNESS_JSON",
-          valueFrom: { configMapKeyRef: { name: HARNESS_CONFIGMAP, key: HARNESS_CONFIG_KEY } },
-        },
-        // The placement gate (ADR-0031): every admission carries its own definition (ADR-0049), so
-        // the Harness itself refuses any admission whose definition declares Workspace access —
-        // Menu-only Agents alone run here, which is what makes "no code execution in this pod" true
-        // rather than asserted. The bearer (below) narrows who may try; this decides what.
-        { name: "JR2_MENU_ONLY", value: "1" },
-        ...(opts.harness?.env ?? []).filter((v) => v.valueFrom !== undefined),
-        ...fence.harnessEnv,
-        // Where the conversations persist (ADR-0031): the claim below. Mechanism, as on a Sandbox.
-        { name: CONVERSATIONS_DIR_ENV, value: CONVERSATIONS_DIR },
-        // The wire's gate (ADR-0058), last — as on a Sandbox — so no `harness.env` entry chooses it.
-        { name: "JR2_HARNESS_TOKEN_SHA256", value: opts.bearerSha256 },
-      ],
-      [{ secretRef: { name: HARNESS_ENV_SECRET } }, ...(opts.harness?.envFrom ?? [])],
-    ),
-    volumeMounts: [{ name: CONVERSATIONS_VOLUME, mountPath: CONVERSATIONS_DIR }, ...fence.harnessMounts],
-    // The Harness's own route, not the port (ADR-0063): an exec probe from inside the container,
-    // because no HTTP probe of the kubelet reaches a pod on the Fence (ADR-0084). Every second until
-    // it first answers, then every 2 s with the threshold that carries a stall; a draining Harness
-    // still answers it (ADR-0031). This pod is single-replica.
-    startupProbe: { ...probe, periodSeconds: 1, failureThreshold: 120 },
-    readinessProbe: { ...probe, periodSeconds: 2, failureThreshold: 15 },
-    resources: sized(KIT_POD_SIZES.instanceHarness),
-    securityContext: hardenedContainerSecurityContext(),
-  };
-
-  const items: KubeManifest[] = [
-    {
-      apiVersion: "apps/v1",
-      kind: "StatefulSet",
-      metadata: { ...meta(), labels: { ...labels, [LABEL_VERSION]: KIT_VERSION } },
-      spec: {
-        // A StatefulSet of ONE (ADR-0031): the value is the stable volume — a restart or a rollout
-        // brings the same conversations back — and the stable name is what N > 1 would pin a
-        // conversation to. Never more than one pod on slot 0 for one conversation, and never an
-        // HPA: a scale-down would kill conversations. At N = 1 a rollout has no surge, so
-        // admissions are refused while the new pod starts, which the Orchestrator absorbs
-        // (ADR-0042). And never two pods at once: they would share slot 0's address.
-        replicas: 1,
-        serviceName: INSTANCE_HARNESS_PODS_SERVICE,
-        selector: { matchLabels: { app: INSTANCE_HARNESS_SERVICE } },
-        // The conversations go with the StatefulSet, never with a scale-down: an instance whose
-        // Machines dropped every `"none"` Agent keeps no history for them.
-        persistentVolumeClaimRetentionPolicy: { whenDeleted: "Delete", whenScaled: "Retain" },
-        volumeClaimTemplates: [
-          {
-            metadata: { name: CONVERSATIONS_VOLUME, labels },
-            spec: {
-              accessModes: ["ReadWriteOnce"],
-              resources: { requests: { storage: "1Gi" } },
-            },
-          },
-        ],
-        template: {
-          metadata: {
-            labels: { ...labels, app: INSTANCE_HARNESS_SERVICE },
-            // A new trust rolls this pod: the Harness reads it once, at start (ADR-0020). A move
-            // costs a drain, not the conversations (the volume keeps them), yet no autoscaler may
-            // choose one (ADR-0060) — a drain still can.
-            // The same for the `jr2-harness` text, which the Harness reads once at start: a server
-            // added to `mcp`, or a url, an argv or a timeout changed, reaches the pod (ADR-0079).
-            annotations: {
-              ...network.annotations,
-              [ANNOTATION_HELD_DIGEST]: opts.trustDigest,
-              [ANNOTATION_HARNESS_CONFIG_DIGEST]: createHash("sha256")
-                .update(harnessConfigJson(opts.harness, opts.mcp))
-                .digest("base64url")
-                .slice(0, 32),
-              ...NO_DISRUPT_ANNOTATIONS,
-            },
-          },
-          spec: {
-            // The drain (ADR-0031): on SIGTERM the Harness stops admitting and finishes the Turns
-            // it holds, so the grace is a Turn's worst case — a deploy loses no Turn. The
-            // Custodian is outside the pod and does not stop with it.
-            terminationGracePeriodSeconds: INSTANCE_HARNESS_DRAIN_SECONDS,
-            // The Sandbox tier's class (ADR-0060): it holds live conversations, as a Sandbox holds
-            // `/work`, and it may wait rather than preempt.
-            priorityClassName: priorityClassNames(opts.priorityClasses).sandbox,
-            // On a Sandbox node (ADR-0052, ADR-0084): a Custodian pod is on each one.
-            ...(opts.placement?.nodeSelector ? { nodeSelector: opts.placement.nodeSelector } : {}),
-            ...(opts.placement?.tolerations?.length ? { tolerations: opts.placement.tolerations } : {}),
-            containers: [harnessContainer],
-            // A Sandbox pod's isolation baseline (the Orchestrator's sandbox-kube.ts), mirrored: same Harness
-            // image, same "never reach the Kubernetes API" north star — JR2_MENU_ONLY makes code
-            // execution here unlikely, not unimaginable. `fsGroup` makes the group-readable
-            // Stand-in files readable, as a Sandbox pod's does.
-            automountServiceAccountToken: false,
-            enableServiceLinks: false,
-            securityContext: {
-              runAsNonRoot: true,
-              seccompProfile: { type: "RuntimeDefault" },
-              fsGroup: INSTANCE_HARNESS_FS_GROUP,
-            },
-            // On the Fence, the uplink's nameserver alone, as the Orchestrator's pod template gives a Sandbox.
-            dnsPolicy: network.dnsPolicy,
-            dnsConfig: network.dnsConfig,
-            volumes: fence.volumes,
-          },
-        },
-      },
-    },
-    {
-      apiVersion: "v1",
-      kind: "Service",
-      metadata: { ...meta(), name: INSTANCE_HARNESS_PODS_SERVICE },
-      spec: {
-        // Headless — the StatefulSet's governing Service (`serviceName`), and no address routes to it
-        // (ADR-0084). Its EndpointSlices name the pod's node, also while the pod drains, which is
-        // how the Orchestrator finds the Custodian pod that carries a dial to slot 0.
-        clusterIP: "None",
-        publishNotReadyAddresses: true,
-        selector: { app: INSTANCE_HARNESS_SERVICE },
-        ports: [{ port: INSTANCE_HARNESS_PORT, targetPort: INSTANCE_HARNESS_PORT }],
-      },
-    },
-  ];
-
-  return JSON.stringify({ apiVersion: "v1", kind: "List", items });
-}
-
 /** What the Instance can REACH (ADR-0018), as the `jr2-harness` ConfigMap carries it to every
  * Harness container: the custom provider without its key, the catalog gateways, and the MCP servers
  * (ADR-0079) — a remote one's url and the NAME of its secret, never a value. The check pod carries
@@ -1808,171 +991,6 @@ function mcpSpecOf(mcp: NonNullable<JR2Config["mcp"]>): Record<string, unknown> 
 /** The argv word of `provider-preflight.ts` before the MCP servers to list (`PREFLIGHT_MCP_ARG` in
  * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to). */
 export const PREFLIGHT_MCP_ARG = "--mcp";
-
-/** The provider preflight's objects (ADR-0019): a check pod and its own copies of what it reads,
- * each named `jr2-provider-preflight-<run>-<n>` or that name and a suffix, unique to one `jr2 up`. */
-export const PROVIDER_PREFLIGHT = "jr2-provider-preflight";
-/** The label every one of them carries, its value the `jr2 up` run: how a later run finds the
- * leftovers of a run that did not end, and leaves another run's objects alone. */
-export const LABEL_PROVIDER_PREFLIGHT = "jr2.dev/provider-preflight";
-/** The check container in that pod, whose output `jr2 up` reads. An older `jr2 up` named it `probe`. */
-export const CHECK_CONTAINER = "check";
-
-/** Every object of one check pod (`checkPodObjects` and its Fence objects but the slot Secret, which
- * `jr2 up` deletes apart), for its deletion. `<object>-ca`, `<object>-tls` and `<object>` the Secret
- * are of a check pod before the Fence, whose Custodian was in the pod: a later run deletes them. */
-export function checkPodObjectNames(object: string): Array<{ kind: string; name: string }> {
-  return [
-    { kind: "pod", name: object },
-    { kind: "networkpolicy", name: object },
-    { kind: "configmap", name: object },
-    { kind: "configmap", name: `${object}-trust` },
-    { kind: "configmap", name: `${object}-ca` },
-    { kind: "secret", name: `${object}-standins` },
-    { kind: "secret", name: object },
-    { kind: "secret", name: `${object}-tls` },
-    { kind: "secret", name: `${object}-env` },
-  ];
-}
-
-/**
- * One check pod of the provider preflight (ADR-0019, ADR-0059, ADR-0084): a Harness pod with no
- * Harness in it, on slot 1 of the Fence, and its own copies of every object a Harness pod reads. So a
- * check pod writes nothing that a running pod of the Instance reads, and a check that fails leaves
- * the pods of the Instance as they were.
- *
- * - `<object>` (ConfigMap): the harness config (`harnessConfigJson`).
- * - `<object>-env` (Secret): the literal `harness.env` values, which `jr2-harness-env` would carry.
- *
- * Its Fence objects are not in this List (`podFenceObjects`: slot 1's Secret, with the copy of the
- * literal values of the keys it holds, `<object>-trust` and `<object>-standins`): `jr2 up` applies
- * them first, waits until the Custodian says that the slot's rules are live, and deletes them after
- * the check. The check reaches a provider as a Turn does, through the Instance's Custodian, which
- * holds the keys; the key never enters the pod, its argv or its log. The check container runs the
- * stock Harness image's `provider-preflight.ts` with the Harness container's env and the pod's
- * Stand-ins, so the call is the one a Turn makes. The argv is the model specifiers alone.
- *
- * The pod has the Sandbox placement and the priority class of the Harness pods it stands for
- * (ADR-0052, ADR-0060). Its labels are its own and match no Harness pod's. It has no probe: it ends
- * when the check does.
- */
-export function checkPodObjects(opts: {
-  name: string;
-  namespace: string;
-  /** This check pod's object name (`jr2-provider-preflight-<run>-<n>`) and its run, for the label. */
-  object: string;
-  run: string;
-  /** The resolved stock Harness ref: the image a Turn's Harness runs, with pi-ai at the pin. */
-  harnessImage: string;
-  /** The bindings of the keys this check pod holds: each a part of a held pod's manifest. */
-  held: HeldManifest;
-  /** The Instance's two Fence ranges: slot 1's attachment and the uplink's address. */
-  ranges: FenceRanges;
-  /** The literal `harness.env` values. */
-  harnessEnvData: Record<string, string>;
-  /** The `<provider>/<model>` specifiers to check, in order. */
-  models: readonly string[];
-  /** The remote MCP servers whose tools to list, by the config's name, in order (ADR-0079). */
-  servers?: readonly string[];
-  /** The config's `mcp` block: the check pod's harness config carries it, as the Harness pods'
-   * does, so the check reads each server's url and secret name where a Turn reads them. */
-  mcp?: JR2Config["mcp"];
-  /** The node predicate of the Harness pods this check pod stands for: the Sandbox placement. */
-  placement?: SandboxPlacement;
-  priorityClassName: string;
-  harness?: HarnessConfig;
-  caBundle?: boolean;
-  /** The pod's whole budget: the kubelet ends it at this deadline, even when `jr2 up` is gone. */
-  deadlineSeconds: number;
-}): string {
-  const labels = {
-    [LABEL_INSTANCE]: opts.name,
-    "app.kubernetes.io/managed-by": "jr2",
-    [LABEL_PROVIDER_PREFLIGHT]: opts.run,
-  };
-  const meta = (name: string) => ({ name, namespace: opts.namespace, labels });
-  const o = opts.object;
-  const fence = fenceComposition(opts.held, {
-    sandbox: o,
-    slot: CHECK_POD_SLOT,
-    ranges: opts.ranges,
-    caBundle: opts.caBundle === true,
-    caBundleFrom: `${o}-trust`,
-  });
-  const network = fencePodNetwork(opts.namespace, fence.network);
-  const pod = {
-    apiVersion: "v1",
-    kind: "Pod",
-    metadata: { ...meta(o), labels: { ...labels, app: PROVIDER_PREFLIGHT }, annotations: network.annotations },
-    spec: {
-      restartPolicy: "Never",
-      activeDeadlineSeconds: opts.deadlineSeconds,
-      automountServiceAccountToken: false,
-      enableServiceLinks: false,
-      priorityClassName: opts.priorityClassName,
-      ...(opts.placement?.nodeSelector ? { nodeSelector: opts.placement.nodeSelector } : {}),
-      ...(opts.placement?.tolerations?.length ? { tolerations: opts.placement.tolerations } : {}),
-      // The Instance Harness pod's baseline, and its `fsGroup` for the same reason: the Stand-in
-      // files are group-readable.
-      securityContext: {
-        runAsNonRoot: true,
-        seccompProfile: { type: "RuntimeDefault" },
-        fsGroup: INSTANCE_HARNESS_FS_GROUP,
-      },
-      dnsPolicy: network.dnsPolicy,
-      dnsConfig: network.dnsConfig,
-      containers: [
-        {
-          name: CHECK_CONTAINER,
-          image: opts.harnessImage,
-          imagePullPolicy: "IfNotPresent",
-          // Under tini, as the Harness runs (ADR-0061): PID 1 reaps, and forwards a stop.
-          command: [
-            "/opt/jr2/bin/tini",
-            "--",
-            "/opt/jr2/bin/node",
-            "/opt/jr2/src/provider-preflight.ts",
-            ...opts.models,
-            ...(opts.servers?.length ? [PREFLIGHT_MCP_ARG, ...opts.servers] : []),
-          ],
-          // The Harness container's env, in its order (`instanceHarnessObjects`): no credential. And
-          // the check pod's own Stand-ins (ADR-0019): it runs no Workspace code, so it may hold them
-          // in env, where pi reads a provider's key; each is a `secretKeyRef`, never a value here.
-          env: [
-            { name: "JR2_HARNESS_JSON", valueFrom: { configMapKeyRef: { name: o, key: HARNESS_CONFIG_KEY } } },
-            ...(opts.harness?.env ?? []).filter((v) => v.valueFrom !== undefined),
-            ...fence.harnessEnv,
-            ...opts.held.secrets.map((s) => ({
-              name: s.name,
-              valueFrom: { secretKeyRef: { name: `${o}-standins`, key: heldStandInKey(s.name) } },
-            })),
-          ],
-          envFrom: [{ secretRef: { name: `${o}-env` } }, ...(opts.harness?.envFrom ?? [])],
-          volumeMounts: fence.harnessMounts,
-          resources: sized(KIT_POD_SIZES.checkContainer),
-          securityContext: {
-            runAsNonRoot: true,
-            allowPrivilegeEscalation: false,
-            capabilities: { drop: ["ALL"] },
-            seccompProfile: { type: "RuntimeDefault" },
-          },
-        },
-      ],
-      volumes: fence.volumes,
-    },
-  };
-  const items: KubeManifest[] = [
-    {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: meta(o),
-      data: { [HARNESS_CONFIG_KEY]: harnessConfigJson(opts.harness, opts.mcp) },
-    },
-    { apiVersion: "v1", kind: "Secret", metadata: meta(`${o}-env`), type: "Opaque", stringData: opts.harnessEnvData },
-    pod,
-  ];
-  return JSON.stringify({ apiVersion: "v1", kind: "List", items });
-}
 
 /** The Orchestrator's pod template digest of the Instance Secret: it rolls the pod when a value
  * the process reads through `envFrom` changes (ADR-0069). */
