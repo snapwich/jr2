@@ -154,7 +154,8 @@ function containerView(v: unknown): ContainerView | undefined {
   return out;
 }
 
-function podView(v: unknown): PodView | undefined {
+/** One pod of the status, read by its shape (a Command object's status has the same pod, ADR-0068). */
+export function podView(v: unknown): PodView | undefined {
   if (!isRecord(v)) return undefined;
   const name = nameText(v["name"]);
   const uid = nameText(v["uid"]);
