@@ -161,6 +161,18 @@ test("every request fixture is what a definition encodes", () => {
       repo("https://github.com/ourorg/app.git"),
       "jr2/run-1",
     ),
+    // ADR-0068: a credentialed command in a Command pod names the Command object's value.
+    "request.command-pod.json": commandStartOf(
+      commandParts(["terraform", "apply", "-auto-approve"], {
+        AWS_SECRET: secret("aws"),
+        KUBECONFIG: secret("kube").path,
+      }),
+      ["terraform", "apply", "-auto-approve"],
+      repo("https://github.com/ourorg/app.git"),
+      "jr2/run-1",
+      undefined,
+      "q8Zt0bW3nY5kR1xV7mC2pL9sD4fH6jK0",
+    ),
     "request.http-file-body.json": fileStartOf(
       httpParts({
         method: "PUT",

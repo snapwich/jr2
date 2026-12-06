@@ -1,0 +1,561 @@
+package commandkind
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/snapwich/jr2/effector/internal/custodian"
+	"github.com/snapwich/jr2/effector/internal/gittest"
+	"github.com/snapwich/jr2/effector/internal/guest"
+	"github.com/snapwich/jr2/effector/internal/guestwire"
+	"github.com/snapwich/jr2/effector/internal/scrub"
+	"github.com/snapwich/jr2/effector/internal/spawner"
+	"github.com/snapwich/jr2/effector/internal/wire"
+)
+
+const (
+	branch       = "jr2/run-1"
+	sandboxValue = "the-sandbox-value-0123456789"
+	tokenValue   = "a-secret-token-value-42"
+)
+
+// podRig is an Effector's listener for guest agents with two real guest agents behind it, each in
+// a temp root of its own: the Sandbox (the Agent's repository in its work root), and, when a test
+// starts one, a Command pod (its work folder and its secret files).
+type podRig struct {
+	t      *testing.T
+	l      *guestwire.Listener
+	addr   string
+	pub    ed25519.PublicKey
+	pod    *gittest.Pod
+	podDir string
+	secret string
+	runner *PodRunner
+	logs   *lines
+}
+
+type lines struct {
+	mu sync.Mutex
+	b  []string
+}
+
+func (l *lines) add(s string) { l.mu.Lock(); l.b = append(l.b, s); l.mu.Unlock() }
+func (l *lines) all() string  { l.mu.Lock(); defer l.mu.Unlock(); return strings.Join(l.b, "\n") }
+
+// hostPath is the PATH of the test's guest agents: the host's tools.
+const hostPath = "/usr/local/bin:/usr/bin:/bin"
+
+func newPodRig(t *testing.T, sandboxPath string) *podRig {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := custodian.Certificate(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &lines{}
+	l := guestwire.NewListener(custodian.GuestTLS(cert), logs.add)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = l.Serve(ln) }()
+	t.Cleanup(func() { _ = ln.Close(); l.Close() })
+	r := &podRig{t: t, l: l, addr: ln.Addr().String(), pub: pub, pod: gittest.NewPod(t, branch), logs: logs}
+
+	// The Sandbox: its guest agent dials the Effector with the Sandbox's value. Its PATH is the
+	// Sandbox's word, which a hostile Sandbox chooses.
+	if err := l.Expect(sandboxValue); err != nil {
+		t.Fatal(err)
+	}
+	if sandboxPath == "" {
+		sandboxPath = hostPath
+	}
+	r.startGuest(r.addr, sandboxValue, spawner.Options{Env: []string{"PATH=" + sandboxPath}})
+
+	r.podDir = filepath.Join(t.TempDir(), "command-pod")
+	r.secret = filepath.Join(t.TempDir(), "secrets")
+	for _, d := range []string{r.podDir, r.secret} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(r.secret, "token"), []byte(tokenValue+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	r.runner = &PodRunner{Guests: l,
+		Sandbox:     func(ctx context.Context) (*guestwire.Conn, error) { return l.Peer(ctx, sandboxValue) },
+		SandboxRoot: r.pod.Work, PodRoot: r.podDir,
+		Secrets: map[string]string{"token": tokenValue}, Scrubber: scrub.New(map[string]string{"token": tokenValue})}
+	return r
+}
+
+// startGuest runs a real guest agent's loop to the Effector at addr, as jr2-guest does, until the
+// test ends.
+func (r *podRig) startGuest(addr, value string, opts spawner.Options) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: r.pub, Value: value}, opts, io.Discard)
+		close(done)
+	}()
+	r.t.Cleanup(func() { cancel(); <-done })
+}
+
+// startCommandPod runs the guest agent of a Command pod that gives value: the pod's env is PATH
+// alone, and it reads its secret files.
+func (r *podRig) startCommandPod(addr, value string) {
+	r.startGuest(addr, value, spawner.Options{Env: []string{"PATH=" + hostPath}, SecretsDir: r.secret})
+}
+
+// snapshot is each path beneath root with its mode, size and mtime, one per line.
+func snapshot(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		size := info.Size()
+		if d.IsDir() {
+			size = 0
+		}
+		fmt.Fprintf(&b, "%s %v %d %d\n", p, info.Mode(), size, info.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+func newValue(t *testing.T) string {
+	var b [18]byte
+	_, _ = rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+func (r *podRig) start(value string, timeout time.Duration, argv ...string) *wire.StartRequest {
+	r.t.Helper()
+	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: timeout.Milliseconds(), Command: &wire.CommandSpec{
+		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-run-1", Cache: "app-key"},
+		Branch: branch, Argv: argv, Tail: 4096, Value: value,
+		Env: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}, "TOKEN_FILE": {Secret: "token", Path: true}},
+	}}
+	if err := req.Validate(); err != nil {
+		r.t.Fatal(err)
+	}
+	if m := r.runner.Missing(req); m != "" {
+		r.t.Fatal(m)
+	}
+	return req
+}
+
+func (r *podRig) run(req *wire.StartRequest) wire.Output {
+	r.t.Helper()
+	if pin := r.runner.Pin(req); pin == "" {
+		r.t.Fatal("no pin")
+	}
+	return r.runner.Run(context.Background(), req)
+}
+
+func code(out wire.Output) int {
+	if out.Command == nil || out.Command.Code == nil {
+		return -1000
+	}
+	return *out.Command.Code
+}
+
+// ADR-0068: the Effector reads the commit from the Sandbox's guest agent, carries its bundle into the
+// Command pod, and runs the command there against that commit, with the secrets the pod reads from
+// its own files; the output is scrubbed, and `dirty` says the Worktree held an uncommitted edit.
+func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testing.T) {
+	r := newPodRig(t, "")
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "committed\n"})
+	// An edit the Agent did not commit: the command never sees it.
+	if err := os.WriteFile(filepath.Join(r.pod.Tree, "a.txt"), []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.pod.Plant()
+	before := snapshot(t, r.pod.Root)
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	req := r.start(value, time.Minute, "sh", "-c",
+		`echo "token=$TOKEN"; echo "file=$(cat "$TOKEN_FILE")"; git rev-parse HEAD; cat a.txt; pwd; `+
+			`echo "home=$HOME tmp=$TMPDIR"; ls -a`)
+	out := r.run(req)
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	tail := out.Command.Tail
+	for _, want := range []string{"token=[secret:token]\n", "file=[secret:token]\n", sha + "\n", "committed\n",
+		filepath.Join(r.podDir, "checkout") + "\n", "home=" + filepath.Join(r.podDir, "home")} {
+		if !strings.Contains(tail, want) {
+			t.Fatalf("%q is not in the tail %q", want, tail)
+		}
+	}
+	if strings.Contains(tail, tokenValue) || strings.Contains(tail, "uncommitted") {
+		t.Fatalf("the tail holds the secret or the uncommitted edit: %q", tail)
+	}
+	if !out.Command.Dirty {
+		t.Fatal("the Worktree held an uncommitted edit, and dirty is false")
+	}
+	// The bundle and its git folder are gone from the pod, and nothing was written into the
+	// Sandbox: no file of its root was made, changed or removed (ADR-0068).
+	if _, err := os.Stat(filepath.Join(r.podDir, "in")); !os.IsNotExist(err) {
+		t.Fatalf("the Command pod's bundle folder is left: %v", err)
+	}
+	if after := snapshot(t, r.pod.Root); after != before {
+		t.Fatalf("the Sandbox's root changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if ran := r.pod.Ran(); len(ran) != 0 {
+		t.Fatalf("programs the Agent planted ran: %v", ran)
+	}
+
+	// The child's env is what the author named, plus PATH, HOME and TMPDIR: nothing else.
+	value2 := newValue(t)
+	r.startCommandPod(r.addr, value2)
+	if err := os.RemoveAll(r.podDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(r.podDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out = r.run(r.start(value2, time.Minute, "env"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
+		t.Fatalf("env: %+v %+v", out, out.Command)
+	}
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(out.Command.Tail), "\n") {
+		name, _, _ := strings.Cut(line, "=")
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if strings.Join(names, ",") != "HOME,PATH,TMPDIR,TOKEN,TOKEN_FILE" {
+		t.Fatalf("the child's env is %v", names)
+	}
+}
+
+// ADR-0068: a Command pod whose guest agent never connects runs nothing; the Effector waits for it
+// within the command's timeout, and the command could not start.
+func TestACommandWhosePodNeverConnectsCouldNotStart(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	started := time.Now()
+	out := r.run(r.start(newValue(t), 2*time.Second, "true"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
+		!strings.Contains(out.Command.Tail, "did not connect") || !strings.Contains(out.Command.Tail, "it did not run") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Fatalf("the wait took %s, past the command's timeout", took)
+	}
+}
+
+// ADR-0068: one value names one pod. A command whose value is the Sandbox's own could not start,
+// with nothing done in the Sandbox, and the Sandbox's guest agent stays connected: the command's
+// end does not forget the Sandbox's value.
+func TestACommandWithTheSandboxsValueCouldNotStart(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	out := r.run(r.start(sandboxValue, 20*time.Second, "sh", "-c", "touch ran"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
+		!strings.Contains(out.Command.Tail, "expects already") || !strings.Contains(out.Command.Tail, "it did not run") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	for _, p := range []string{filepath.Join(r.podDir, "checkout"), filepath.Join(r.pod.Tree, "ran")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s was made: %v", p, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := r.runner.Sandbox(ctx); err != nil {
+		t.Fatalf("the Sandbox's guest agent was cut off: %v", err)
+	}
+}
+
+// ADR-0068: a second command with the value of a command in flight could not start, and the first
+// one runs to its end in its own pod.
+func TestTwoCommandsWithOneValue(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	first := r.start(value, time.Minute, "sh", "-c", "sleep 3; echo first-done")
+	if r.runner.Pin(first) == "" {
+		t.Fatal("no pin")
+	}
+	done := make(chan wire.Output, 1)
+	go func() { done <- r.runner.Run(context.Background(), first) }()
+	// The first command holds its pod: its checkout is there.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "a.txt")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first command did not start")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	second := r.run(r.start(value, 10*time.Second, "sh", "-c", "echo second"))
+	if second.Outcome != wire.OutcomeExited || code(second) != 127 || !strings.Contains(second.Command.Tail, "expects already") {
+		t.Fatalf("second: %+v %+v", second, second.Command)
+	}
+	out := <-done
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(out.Command.Tail, "first-done") {
+		t.Fatalf("first: %+v %+v", out, out.Command)
+	}
+}
+
+// ADR-0068: a guest agent that gives another value is refused, and is never the Command pod: the
+// Sandbox, which has its own value, cannot answer in the pod's place either.
+func TestAGuestAgentWithAWrongValueIsNotTheCommandPod(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	// A guest agent with another value; the Sandbox's own connection, with its value, is live too.
+	r.startCommandPod(r.addr, newValue(t))
+	out := r.run(r.start(newValue(t), 3*time.Second, "sh", "-c", "touch ran"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 || !strings.Contains(out.Command.Tail, "did not connect") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if !strings.Contains(r.logs.all(), "not of a pod that this Effector expects") {
+		t.Fatalf("the wrong value was not refused: %s", r.logs.all())
+	}
+	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
+		t.Fatal("the command ran")
+	}
+}
+
+// ADR-0068: a Sandbox that packs another commit than the pinned one is refused: the Effector writes
+// the bundle's one ref, at the pin, so the pod's git finds no pin in the pack, and the command does
+// not run.
+func TestASandboxThatSendsAnotherCommitIsRefused(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The Sandbox's PATH is its word: its "git" packs the commit before the pin.
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newPodRig(t, bin+":"+hostPath)
+	other := r.pod.Commit("other", map[string]string{"a.txt": "other\n"})
+	r.pod.Commit("pinned", map[string]string{"a.txt": "pinned\n"})
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *pack-objects*) cat >/dev/null; echo " + other + " | " + realGit + " \"$@\"; exit $?;; esac\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
+		!strings.Contains(out.Command.Tail, "the Sandbox's bundle does not hold commit") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
+		t.Fatal("the command ran")
+	}
+}
+
+// ADR-0068, ADR-0080: a commit whose bundle is past the bound is not carried, and the command could
+// not start.
+func TestABundlePastTheBoundIsNotCarried(t *testing.T) {
+	r := newPodRig(t, "")
+	r.runner.MaxBundle = 4096
+	random := make([]byte, 64<<10)
+	_, _ = rand.Read(random)
+	r.pod.Commit("big", map[string]string{"r.bin": base64.StdEncoding.EncodeToString(random)})
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "true"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 || !strings.Contains(out.Command.Tail, "more than 4096 bytes") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+}
+
+// ADR-0067, ADR-0068: output past the bound is cut to its tail, scrubbed before the cut; the
+// Effector holds no more than a bounded part of it.
+func TestOutputPastTheBoundIsCutToItsTail(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	req := r.start(value, time.Minute, "sh", "-c",
+		`yes 0123456789abcdef | head -c 8000000; echo; echo "$TOKEN"; echo END`)
+	req.Command.Tail = 200
+	out := r.run(req)
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	tail := out.Command.Tail
+	if len([]rune(tail)) > 200 || !strings.HasSuffix(tail, "[secret:token]\nEND\n") {
+		t.Fatalf("the tail is %d characters: %q", len([]rune(tail)), tail)
+	}
+}
+
+// ADR-0067: at the timeout the command's process group is killed, and the outcome is `timeout` with
+// the tail so far.
+func TestATimeoutKillsTheCommandsGroup(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, 4*time.Second, "sh", "-c", `sleep 60 & echo $! > child; echo started; wait`))
+	if out.Outcome != wire.OutcomeTimeout || !strings.Contains(out.Command.Tail, "started") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	waitGone(t, filepath.Join(r.podDir, "checkout", "child"))
+}
+
+// ADR-0067: a stop sends SIGTERM to the group, and the outcome is `exited` with that signal.
+func TestAStopEndsTheCommandWithSigterm(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	value := newValue(t)
+	r.startCommandPod(r.addr, value)
+	req := r.start(value, time.Minute, "sh", "-c", `echo $$ > me; echo started; sleep 60`)
+	r.runner.Pin(req)
+	ctx, stop := context.WithCancelCause(context.Background())
+	go func() {
+		waitFile(t, filepath.Join(r.podDir, "checkout", "me"))
+		stop(wire.ErrStopped)
+	}()
+	out := r.runner.Run(ctx, req)
+	if out.Outcome != wire.OutcomeExited || out.Command.Signal != "SIGTERM" {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+}
+
+// ADR-0068: when the Command pod's connection ends mid-command, its guest agent kills the command,
+// which the Effector cannot read any more: the outcome is `unknown`, and a connection that the pod
+// makes again does not make the command run on.
+func TestACommandPodThatReconnectsMidCommandEndsTheCommand(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	relay := newRelay(t, r.addr)
+	value := newValue(t)
+	r.startCommandPod(relay.addr, value)
+	req := r.start(value, time.Minute, "sh", "-c", `echo $$ > me; echo started; sleep 60; touch late`)
+	go func() {
+		waitFile(t, filepath.Join(r.podDir, "checkout", "me"))
+		relay.cut()
+	}()
+	started := time.Now()
+	out := r.run(req)
+	if out.Outcome != wire.OutcomeUnknown || !strings.Contains(out.Reason, "connection to the Effector ended") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if took := time.Since(started); took > 30*time.Second {
+		t.Fatalf("the outcome took %s", took)
+	}
+	waitGone(t, filepath.Join(r.podDir, "checkout", "me"))
+	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "late")); !os.IsNotExist(err) {
+		t.Fatal("the command ran on")
+	}
+}
+
+// relay is a TCP relay between a guest agent and the Effector's listener, whose live connections a
+// test can cut.
+type relay struct {
+	addr  string
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newRelay(t *testing.T, to string) *relay {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	r := &relay{addr: ln.Addr().String()}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			u, err := net.Dial("tcp", to)
+			if err != nil {
+				_ = c.Close()
+				continue
+			}
+			r.mu.Lock()
+			r.conns = append(r.conns, c, u)
+			r.mu.Unlock()
+			go func() { _, _ = io.Copy(u, c); _ = u.Close() }()
+			go func() { _, _ = io.Copy(c, u); _ = c.Close() }()
+		}
+	}()
+	return r
+}
+
+func (r *relay) cut() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.conns {
+		_ = c.Close()
+	}
+	r.conns = nil
+}
+
+func waitFile(t *testing.T, file string) {
+	for range 600 {
+		if b, err := os.ReadFile(file); err == nil && len(strings.TrimSpace(string(b))) > 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("%s was not written in 30 s", file)
+}
+
+// waitGone waits until the process whose pid file names is gone.
+func waitGone(t *testing.T, file string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+			return
+		}
+		if st, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+			if f := strings.Fields(string(st[strings.LastIndexByte(string(st), ')')+1:])); len(f) > 0 && f[0] == "Z" {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("process %d still runs", pid)
+}

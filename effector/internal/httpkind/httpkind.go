@@ -33,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/snapwich/jr2/effector/internal/beneath"
+	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -48,7 +49,23 @@ type Runner struct {
 	// WorkRoot is the Agent's work volume, read-only (/work): a Sandbox Effector's. Empty in the
 	// Instance Effector, which has no Worktree.
 	WorkRoot string
+	// Sandbox, when set, is the Sandbox's guest agent (the Effector of a Sandbox's Custodian,
+	// ADR-0068): a file body is read from it, as data, by the safe stream read, and WorkRoot is
+	// not read.
+	Sandbox func(ctx context.Context) (*guestwire.Conn, error)
+	// SandboxRoot is the work root in the Sandbox. Default guestwire.WorkRoot (/work); a test sets
+	// its own.
+	SandboxRoot string
+	// MaxFileBody bounds the bytes of a file body. Default DefaultMaxFileBody.
+	MaxFileBody int64
 }
+
+// DefaultMaxFileBody is the bound on a file body that the Effector reads from its Sandbox: the
+// bound of a Handoff (ADR-0080), 1 GiB.
+const DefaultMaxFileBody = 1 << 30
+
+// FileBodies says whether this Runner can send a file body: it has a Worktree to read.
+func (r *Runner) FileBodies() bool { return r.WorkRoot != "" || r.Sandbox != nil }
 
 // Missing names the first secret req names that the Effector does not hold — a defect, refused
 // before the Effect starts.
@@ -109,6 +126,10 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		header.Set("Authorization", value)
 		built[value] = carries
 	}
+	// The Effect's timeout bounds the read of a file body from the Sandbox too: a stream that never
+	// ends holds the request no longer (ADR-0067).
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMs)*time.Millisecond)
+	defer cancel()
 	var body io.Reader
 	length := int64(-1)
 	if req.Body != nil {
@@ -126,13 +147,13 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		case req.Body.File != nil:
 			// A Worktree file (a file-body http, ADR-0067): opened beneath the Worktree with no
 			// symlink, one link, a regular file — anything else is output, with nothing sent.
-			f, err := r.open(req.Body.File)
+			f, size, err := r.openFile(ctx, req.Body.File)
 			if err != nil {
 				return refused(err.Error())
 			}
 			defer func() { _ = f.Close() }()
 			body = f
-			length = f.Size
+			length = size
 			if header.Get("Content-Type") == "" {
 				ct := req.Body.File.ContentType
 				if ct == "" {
@@ -143,8 +164,6 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMs)*time.Millisecond)
-	defer cancel()
 	var connected atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
@@ -170,6 +189,79 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 	defer func() { _ = resp.Body.Close() }()
 	return wire.Output{Outcome: wire.OutcomeResponse, Response: r.response(resp, req.MaxBody, built)}
 }
+
+// openFile opens the file of a file body: from the Sandbox's guest agent, or beneath the mounted
+// work root. An error is output: the request is `refused`, with nothing sent.
+func (r *Runner) openFile(ctx context.Context, ref *wire.FileRef) (io.ReadCloser, int64, error) {
+	if r.Sandbox == nil {
+		f, err := r.open(ref)
+		if err != nil {
+			return nil, 0, err
+		}
+		return f, f.Size, nil
+	}
+	return r.openFromSandbox(ctx, ref)
+}
+
+// openFromSandbox opens the file by the safe stream read of the Sandbox's guest agent (ADR-0076):
+// openat2 beneath the Worktree, with no link at any part, no `..`, no other mount; a regular file,
+// with one link, of at most MaxFileBody bytes. The guest agent's answer is the Sandbox's word: the
+// bytes that come are counted against the size that it said, and a stream that ends early, sends
+// more, or never ends fails the request (ADR-0067: the host may have acted, `unknown`).
+func (r *Runner) openFromSandbox(ctx context.Context, ref *wire.FileRef) (io.ReadCloser, int64, error) {
+	if err := beneath.Clean(ref.Path); err != nil {
+		return nil, 0, err
+	}
+	limit := r.MaxFileBody
+	if limit <= 0 {
+		limit = DefaultMaxFileBody
+	}
+	conn, err := r.Sandbox(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("the file could not be read: %s", guestwire.Words(err.Error(), 300))
+	}
+	s, err := conn.OpenStream(ctx, guestwire.In(r.SandboxRoot, ref.Worktree), ref.Path, limit)
+	if err != nil {
+		var ge *guestwire.Error
+		switch {
+		case guestwire.Is(err, "ETOOLARGE"):
+			return nil, 0, fmt.Errorf("the file %s is larger than %d bytes, the bound of a file body", ref.Path, limit)
+		case guestwire.Is(err, "ENOTREG"), guestwire.Is(err, "EISDIR"):
+			return nil, 0, fmt.Errorf("the file %s is not a regular file", ref.Path)
+		case guestwire.Is(err, "ENOENT"):
+			return nil, 0, fmt.Errorf("the file %s does not exist in the Worktree", ref.Path)
+		case errors.As(err, &ge):
+			return nil, 0, fmt.Errorf("the file %s was refused: %s (a link at any part, `..`, an absolute "+
+				"path, another mount)", ref.Path, ge.Error())
+		}
+		return nil, 0, fmt.Errorf("the file could not be read: %s", guestwire.Words(err.Error(), 300))
+	}
+	if s.Links != 1 {
+		_ = s.Close()
+		return nil, 0, fmt.Errorf("the file %s has more than one link", ref.Path)
+	}
+	return &exactly{s: s, left: s.Size}, s.Size, nil
+}
+
+// exactly reads a stream that must hold n bytes: fewer or more is an error, never a short body.
+type exactly struct {
+	s    *guestwire.Stream
+	left int64
+}
+
+func (e *exactly) Read(p []byte) (int, error) {
+	n, err := e.s.Read(p)
+	e.left -= int64(n)
+	if e.left < 0 {
+		return 0, errors.New("the Sandbox's file grew while it was read")
+	}
+	if errors.Is(err, io.EOF) && e.left > 0 {
+		return n, errors.New("the Sandbox's file ended before the size it said")
+	}
+	return n, err
+}
+
+func (e *exactly) Close() error { return e.s.Close() }
 
 // open opens a Worktree file beneath the work root: the Worktree first, then the file in it.
 func (r *Runner) open(ref *wire.FileRef) (*beneath.File, error) {

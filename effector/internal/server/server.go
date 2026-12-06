@@ -53,8 +53,15 @@ type MacChecker interface {
 
 // Options configure a Server.
 type Options struct {
+	// Verifier checks a signed request: the old composition's wire. Nil only with PeerProved.
 	Verifier *sign.Verifier
-	Runner   Runner
+	// PeerProved says that the listener proved the Orchestrator's key in its TLS handshake, before
+	// any request (ADR-0058, ADR-0068: the Effector of a Custodian). Then no request is signed and
+	// no answer is: each request must come on a TLS connection whose client showed a certificate,
+	// or it is refused as an unsigned one is — the loopback listener of `/healthz` serves that
+	// route alone.
+	PeerProved bool
+	Runner     Runner
 	// Mac serves `POST /mac`; nil, the route is not served (a Sandbox Effector serves no Hook).
 	Mac MacChecker
 	// Scrubber is the last pass over every answer's bytes before it is signed.
@@ -102,6 +109,10 @@ type Server struct {
 
 // New builds a Server.
 func New(opts Options) *Server {
+	if opts.Verifier == nil && !opts.PeerProved {
+		// A wire that checks no caller would start any Effect for any pod that reaches it.
+		panic("server: neither a Verifier nor a listener that proved the peer")
+	}
 	if opts.Hold == 0 {
 		opts.Hold = 25 * time.Second
 	}
@@ -132,9 +143,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
 	path := r.URL.RequestURI()
 	nonce := r.Header.Get(sign.HeaderNonce)
-	if err != nil || len(body) > maxRequestBody ||
-		s.opts.Verifier.Verify(r.Method, path, r.Header.Get(sign.HeaderTime), nonce,
-			r.Header.Get(sign.HeaderSignature), body) != nil {
+	if err != nil || len(body) > maxRequestBody || !s.authentic(r, path, nonce, body) {
 		// Before routing, so a refused caller learns nothing about which Effects exist.
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -164,6 +173,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		reply(http.StatusMethodNotAllowed, wire.Refusal{Error: methodsRefusal})
 	}
+}
+
+// authentic says whether the request is the Orchestrator's: proved by the TLS of its connection
+// (PeerProved), or signed (Verifier).
+func (s *Server) authentic(r *http.Request, path, nonce string, body []byte) bool {
+	if s.opts.PeerProved {
+		return r.TLS != nil && r.TLS.HandshakeComplete && len(r.TLS.PeerCertificates) > 0
+	}
+	return s.opts.Verifier.Verify(r.Method, path, r.Header.Get(sign.HeaderTime), nonce,
+		r.Header.Get(sign.HeaderSignature), body) == nil
 }
 
 // stop is the stop route: a credentialed command's run is cancelled with wire.ErrStopped, and the
@@ -236,7 +255,9 @@ func (s *Server) reply(w http.ResponseWriter, status int, method, path, nonce st
 	}
 	raw = s.opts.Scrubber.Bytes(raw)
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set(sign.HeaderSignature, sign.ResponseMAC(s.opts.Verifier.Key(), status, method, path, nonce, raw))
+	if s.opts.Verifier != nil {
+		w.Header().Set(sign.HeaderSignature, sign.ResponseMAC(s.opts.Verifier.Key(), status, method, path, nonce, raw))
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
 }
@@ -300,9 +321,14 @@ func (s *Server) start(_ context.Context, reply func(int, any), id string, body 
 		s.notify()
 	})
 	s.effects[id] = e
+	s.mu.Unlock()
 	// Read before the answer, so the Orchestrator writes the commit to the intent row: a restore
-	// repeats only that commit.
-	e.pinned = s.opts.Runner.Pin(&req)
+	// repeats only that commit. Not under mu: the Effector of a Custodian asks the guest agent for
+	// it, on the network (ADR-0068), and the Runner bounds that ask. A second POST with this id in
+	// the meantime attaches, and reads no commit yet.
+	pinned := s.opts.Runner.Pin(&req)
+	s.mu.Lock()
+	e.pinned = pinned
 	state := s.stateOf(id, e)
 	s.mu.Unlock()
 

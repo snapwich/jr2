@@ -19,11 +19,24 @@
 // sends each kill to the Harness as an event on the connection (Kills): while no connection is
 // live, the kills wait in a bounded list and go after the next hello.
 //
+// The guest agent of a Sandbox has a SECOND connection, independent of the first: to the Effector of
+// its Custodian (ADR-0068), which reads the Sandbox only as data on it (a ref, the objects of a push,
+// the bytes of a file body). It is the same wire, with its own dial loop, its own pinned key and the
+// same value; no event goes on it. The guest agent of a Command pod has only this connection, with
+// the value of its Command object, and it alone reads the pod's secret files (SecretsDir) for a
+// spawn's `secretEnv`: the Effector sends the names of a command's secrets, never a value
+// (ADR-0068). When that connection ends, each command that the Effector started there ends too
+// (its spawns are `tied`): nothing runs in a Command pod that the Effector cannot read.
+//
 // Config is by env:
 //
-//	JR2_GUEST_HARNESS      host:port of the Harness's listener for the guest agent
-//	JR2_GUEST_HARNESS_KEY  base64 of the Harness's raw 32-byte Ed25519 public key
-//	JR2_GUEST_VALUE        the random value that names this pod
+//	JR2_GUEST_HARNESS       host:port of the Harness's listener for the guest agent
+//	JR2_GUEST_HARNESS_KEY   base64 of the Harness's raw 32-byte Ed25519 public key
+//	JR2_GUEST_EFFECTOR      host:port of the Effector's listener for guest agents (port 7444)
+//	JR2_GUEST_EFFECTOR_KEY  base64 of the Effector's raw 32-byte Ed25519 public key
+//	JR2_GUEST_VALUE         the random value that names this pod
+//
+// Each pair is set whole or not at all, and at least one pair is set.
 package guest
 
 import (
@@ -34,7 +47,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,10 +59,16 @@ import (
 
 // The env names of the guest agent's config.
 const (
-	EnvHarness = "JR2_GUEST_HARNESS"
-	EnvKey     = "JR2_GUEST_HARNESS_KEY"
-	EnvValue   = "JR2_GUEST_VALUE"
+	EnvHarness     = "JR2_GUEST_HARNESS"
+	EnvKey         = "JR2_GUEST_HARNESS_KEY"
+	EnvEffector    = "JR2_GUEST_EFFECTOR"
+	EnvEffectorKey = "JR2_GUEST_EFFECTOR_KEY"
+	EnvValue       = "JR2_GUEST_VALUE"
 )
+
+// SecretsDir is where the operator mounts the secrets of a Command pod's command, one file each
+// (ADR-0068).
+const SecretsDir = "/run/jr2/secrets"
 
 // The backoff of the dial: from MinBackoff, doubled to MaxBackoff, and from MinBackoff again after
 // a connection that lived Healthy. Variables, so a test can make them short.
@@ -67,32 +85,30 @@ var (
 var valuePattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{1,200}$`)
 
 // Config is where the guest agent dials, the key that it accepts there, and the value it gives.
+// Harness and Key are empty when the pod has no Harness (a Command pod); Effector and EffectorKey
+// are empty when it has no Effector to dial.
 type Config struct {
-	Harness string
-	Key     ed25519.PublicKey
-	Value   string
+	Harness     string
+	Key         ed25519.PublicKey
+	Effector    string
+	EffectorKey ed25519.PublicKey
+	Value       string
 }
 
 // ConfigFromEnv reads the config by getenv. An error says in one line which value is wrong.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	var c Config
-	c.Harness = getenv(EnvHarness)
-	if c.Harness == "" {
-		return c, fmt.Errorf("%s is not set: the guest agent dials the Harness at host:port (ADR-0084)", EnvHarness)
+	var err error
+	if c.Harness, c.Key, err = pair(getenv, EnvHarness, EnvKey, "the Harness"); err != nil {
+		return c, err
 	}
-	host, port, err := net.SplitHostPort(c.Harness)
-	if err != nil || host == "" || port == "" {
-		return c, fmt.Errorf("%s %q is not host:port", EnvHarness, c.Harness)
+	if c.Effector, c.EffectorKey, err = pair(getenv, EnvEffector, EnvEffectorKey, "the Effector"); err != nil {
+		return c, err
 	}
-	raw := getenv(EnvKey)
-	if raw == "" {
-		return c, fmt.Errorf("%s is not set: the guest agent accepts only the Harness's key (ADR-0058)", EnvKey)
+	if c.Harness == "" && c.Effector == "" {
+		return c, fmt.Errorf("%s is not set: the guest agent dials the Harness at host:port (ADR-0084), "+
+			"or the Effector alone with %s (ADR-0068)", EnvHarness, EnvEffector)
 	}
-	key, err := base64.StdEncoding.DecodeString(raw)
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return c, fmt.Errorf("%s is not base64 of a 32-byte Ed25519 public key", EnvKey)
-	}
-	c.Key = ed25519.PublicKey(key)
 	c.Value = getenv(EnvValue)
 	if !valuePattern.MatchString(c.Value) {
 		return c, fmt.Errorf("%s is not set, or is not 1 to 200 characters of [A-Za-z0-9._~+/=-]", EnvValue)
@@ -100,12 +116,36 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	return c, nil
 }
 
-// errNotHarness is the refusal of a peer whose key is not the Harness's.
-var errNotHarness = errors.New("the peer's certificate does not carry the Harness's Ed25519 key (ADR-0058)")
+// pair reads one address and its key: both, or neither.
+func pair(getenv func(string) string, addrName, keyName, who string) (string, ed25519.PublicKey, error) {
+	addr, raw := getenv(addrName), getenv(keyName)
+	if addr == "" && raw == "" {
+		return "", nil, nil
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || port == "" {
+		return "", nil, fmt.Errorf("%s %q is not host:port", addrName, addr)
+	}
+	if raw == "" {
+		return "", nil, fmt.Errorf("%s is not set: the guest agent accepts only %s's key (ADR-0058)", keyName, who)
+	}
+	key, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return "", nil, fmt.Errorf("%s is not base64 of a 32-byte Ed25519 public key", keyName)
+	}
+	return addr, ed25519.PublicKey(key), nil
+}
+
+// errNotPinned is the refusal of a peer whose key is not the pinned one: the Harness's, or the
+// Effector's on the second connection.
+func errNotPinned(who string) error {
+	return fmt.Errorf("the peer's certificate does not carry %s Ed25519 key (ADR-0058)", who)
+}
 
 // tlsConfig accepts only a peer whose leaf certificate carries key, by TLS 1.3, with no
 // certificate of its own.
-func tlsConfig(key ed25519.PublicKey) *tls.Config {
+func tlsConfig(key ed25519.PublicKey, who string) *tls.Config {
+	errNotHarness := errNotPinned(who)
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		MaxVersion: tls.VersionTLS13,
@@ -137,11 +177,22 @@ func Hello(value string) []byte {
 	return append(b, '\n')
 }
 
-// Run dials, serves and dials again until ctx ends. It returns only then.
+// Run dials the Harness, serves and dials again until ctx ends. It returns only then.
 func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
+	loop(ctx, cfg, "the Harness's", opts, stderr)
+}
+
+// RunEffector dials the Effector, serves and dials again until ctx ends, as Run does for the
+// Harness: its own loop, its own backoff, its own key (ADR-0068). opts should carry no Attach: the
+// memory kills go to the Harness alone.
+func RunEffector(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) {
+	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, Value: cfg.Value}, "the Effector's", opts, stderr)
+}
+
+func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer) {
 	backoff := MinBackoff
 	for ctx.Err() == nil {
-		lived, err := Once(ctx, cfg, opts, stderr)
+		lived, err := once(ctx, cfg, who, opts, stderr)
 		if lived >= Healthy {
 			backoff = MinBackoff
 		}
@@ -165,9 +216,13 @@ func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer
 // Once makes one connection and serves it until it ends. It gives how long the connection lived
 // after the handshake (zero when there was none), and why there was none.
 func Once(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer) (time.Duration, error) {
+	return once(ctx, cfg, "the Harness's", opts, stderr)
+}
+
+func once(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer) (time.Duration, error) {
 	d := &tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: DialTimeout, KeepAlive: 15 * time.Second},
-		Config:    tlsConfig(cfg.Key),
+		Config:    tlsConfig(cfg.Key, who),
 	}
 	conn, err := d.DialContext(ctx, "tcp", cfg.Harness)
 	if err != nil {

@@ -393,12 +393,19 @@ func (r *Repo) Import(ctx context.Context, agentObjects, sha string, have []stri
 
 var branchName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
+// ValidBranch says whether branch is a name jr2 reads: of [A-Za-z0-9._/-], with no `..`, and not
+// starting with `/` or `-`.
+func ValidBranch(branch string) bool {
+	return branchName.MatchString(branch) && !strings.Contains(branch, "..") && !strings.HasPrefix(branch, "/") &&
+		!strings.HasPrefix(branch, "-") && len(branch) <= 255
+}
+
 // ReadBranch reads refs/heads/<branch> of the Agent's repository as DATA, from its common git
 // dir: the loose ref, else packed-refs. Each file is opened beneath the git dir with no symlink,
 // bounded, and never by git. The value is only a claim: it is used once Import proved it names a
 // commit in the Agent's store.
 func ReadBranch(gitDir *os.File, branch string) (string, error) {
-	if !branchName.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") {
+	if !ValidBranch(branch) {
 		return "", &ErrImport{Reason: fmt.Sprintf("%q is not a branch name jr2 reads", branch)}
 	}
 	if raw, err := beneath.ReadSmall(gitDir, "refs/heads/"+branch, 128); err == nil {

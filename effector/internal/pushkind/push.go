@@ -77,6 +77,20 @@ type Runner struct {
 	Now func() time.Time
 	// ImportDeadline bounds every read of the Agent's objects. Default 120 s.
 	ImportDeadline time.Duration
+	// Sandbox, when set, is the Sandbox's guest agent (the Effector of a Sandbox's Custodian,
+	// ADR-0068): the push reads the Agent's repository from it as data (guest.go), and WorkRoot and
+	// ReposRoot are not read.
+	Sandbox Sandbox
+	// SandboxRoot is the work root in the Sandbox. Default guestwire.WorkRoot (/work); a test sets
+	// its own.
+	SandboxRoot string
+	// MaxPack bounds the bytes of the objects that a push reads from the Sandbox. Default
+	// DefaultMaxPack.
+	MaxPack int64
+	// RepoCache is the host:port of the Instance's Repo cache, which the Effector of a Sandbox's
+	// Custodian asks for the commits and the LFS objects that the cache holds (ADR-0067); "" asks
+	// none (guest.go).
+	RepoCache string
 	// AllowLocal lets a push go to a local path — the tests' remotes, and nothing else. git's local
 	// transport runs the remote repository's own config and hooks, and a local path in the pod can
 	// be the Agent's repository, so outside the tests a local url is refused.
@@ -165,17 +179,22 @@ func (c *call) run(ctx context.Context) wire.Output {
 	if sha == "" {
 		return rejected("import", "the push has no pinned commit", "")
 	}
-	gitDir, err := beneath.Dir(r.WorkRoot, spec.Repo.GitDir)
-	if err != nil {
-		return rejected("import", "the Agent's repository could not be opened: "+err.Error(), "")
+	var caches []string
+	cache := ""
+	if r.Sandbox == nil {
+		gitDir, err := beneath.Dir(r.WorkRoot, spec.Repo.GitDir)
+		if err != nil {
+			return rejected("import", "the Agent's repository could not be opened: "+err.Error(), "")
+		}
+		_ = gitDir.Close()
+		cache = filepath.Join(r.ReposRoot, spec.Repo.Cache)
+		caches = []string{cache}
 	}
-	_ = gitDir.Close()
-	cache := filepath.Join(r.ReposRoot, spec.Repo.Cache)
 	env, protocols, err := c.credential()
 	if err != nil {
 		return rejected("push", err.Error(), "")
 	}
-	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: []string{cache},
+	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: caches,
 		Protocols: protocols, Env: env})
 	if err != nil {
 		return rejected("import", "a clean repository could not be made: "+err.Error(), "")
@@ -198,9 +217,18 @@ func (c *call) run(ctx context.Context) wire.Output {
 	} else if pub, err = repo.Line(ctx, "rev-parse", "-q", "--verify", "refs/jr2/published"); err != nil {
 		return rejected("fetch", "the published commit could not be read", "")
 	}
-	base, err := repo.CacheTips(ctx, []string{cache})
-	if err != nil {
-		return rejected("import", "the Repo cache's refs could not be read", tail(stderrOf(err)))
+	var base []string
+	if r.Sandbox == nil {
+		if base, err = repo.CacheTips(ctx, caches); err != nil {
+			return rejected("import", "the Repo cache's refs could not be read", tail(stderrOf(err)))
+		}
+	} else {
+		// The Effector of a Sandbox's Custodian asks the Instance's Repo cache: its refs are what the
+		// Sandbox need not send. Else the Binding's base, fetched from the remote (guest.go).
+		var ok bool
+		if base, ok = c.fetchFromCache(ctx); !ok {
+			base = nonEmpty(c.fetchBase(ctx))
+		}
 	}
 	base = slices.DeleteFunc(base, func(t string) bool { return t == pub })
 	have := append(slices.Clone(base), nonEmpty(pub)...)
@@ -209,7 +237,11 @@ func (c *call) run(ctx context.Context) wire.Output {
 	if deadline == 0 {
 		deadline = 120 * time.Second
 	}
-	if err := repo.Import(ctx, filepath.Join(r.WorkRoot, spec.Repo.GitDir, "objects"), sha, have, deadline); err != nil {
+	if r.Sandbox != nil {
+		if err := c.importFromSandbox(ctx, sha, have, deadline); err != nil {
+			return rejected("import", err.Error(), "")
+		}
+	} else if err := repo.Import(ctx, filepath.Join(r.WorkRoot, spec.Repo.GitDir, "objects"), sha, have, deadline); err != nil {
 		return rejected("import", err.Error(), "")
 	}
 

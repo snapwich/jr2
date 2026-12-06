@@ -5,9 +5,11 @@
 //
 // At its start it sets umask 002, empties /dev/shm, and starts its memory guard (ADR-0061).
 //
-// Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY, JR2_GUEST_VALUE. A
-// config that is missing or wrong ends it at once with exit 1 and one line on stderr. Else it runs
-// until a signal ends it: it never exits because the Harness is away.
+// Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY, JR2_GUEST_EFFECTOR,
+// JR2_GUEST_EFFECTOR_KEY, JR2_GUEST_VALUE. It dials the Harness and the Effector of its Custodian,
+// each in a loop of its own (ADR-0068); with only the Effector pair set (a Command pod), the
+// Effector alone. A config that is missing or wrong ends it at once with exit 1 and one line on
+// stderr. Else it runs until a signal ends it: it never exits because a peer is away.
 package main
 
 import (
@@ -15,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/snapwich/jr2/effector/internal/guest"
@@ -28,7 +31,8 @@ func main() {
 
 func run() int {
 	if len(os.Args) != 1 {
-		_, _ = fmt.Fprintln(os.Stderr, "jr2-guest: no arguments; the config is the env JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY and JR2_GUEST_VALUE")
+		_, _ = fmt.Fprintln(os.Stderr, "jr2-guest: no arguments; the config is the env JR2_GUEST_HARNESS, "+
+			"JR2_GUEST_HARNESS_KEY, JR2_GUEST_EFFECTOR, JR2_GUEST_EFFECTOR_KEY and JR2_GUEST_VALUE")
 		return 1
 	}
 	cfg, err := guest.ConfigFromEnv(os.Getenv)
@@ -61,6 +65,28 @@ func run() int {
 	// kills go to the Harness on the connection, and wait in a bounded list while none is live.
 	guest.StartGuard(guest.GuardConfigFromEnv(os.Getenv, pid1), kills, os.Getpid(),
 		func(line string) { _, _ = fmt.Fprintf(os.Stderr, "guest agent: %s\n", line) }, ctx.Done())
-	guest.Run(ctx, cfg, opts, os.Stderr)
+	var loops sync.WaitGroup
+	if cfg.Effector != "" {
+		// The Effector's connection: the same frames, no event. Its spawns share the reaper of
+		// orphans, as PID 1 has one.
+		effOpts := effectorOptions(cfg, opts)
+		loops.Go(func() { guest.RunEffector(ctx, cfg, effOpts, os.Stderr) })
+	}
+	if cfg.Harness != "" {
+		loops.Go(func() { guest.Run(ctx, cfg, opts, os.Stderr) })
+	}
+	loops.Wait()
 	return 0
+}
+
+// effectorOptions are the spawner's options on the Effector's connection: the reaper of opts, no
+// event, and the pod's secret files only in a Command pod, the guest agent that dials the Effector
+// alone (ADR-0068). A Sandbox holds no secret file, and its guest agent reads none: a spawn there
+// that names a secretEnv is refused.
+func effectorOptions(cfg guest.Config, opts spawner.Options) spawner.Options {
+	eff := spawner.Options{Start: opts.Start, Wait: opts.Wait}
+	if cfg.Harness == "" {
+		eff.SecretsDir = guest.SecretsDir
+	}
+	return eff
 }

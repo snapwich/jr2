@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/snapwich/jr2/effector/internal/commandkind"
 	"github.com/snapwich/jr2/effector/internal/dispatchkind"
 	"github.com/snapwich/jr2/effector/internal/httpkind"
 	"github.com/snapwich/jr2/effector/internal/mcpkind"
@@ -56,5 +57,38 @@ func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
 	}
 	if instance.Class(start) != "" || instance.Pin(start) != "" {
 		t.Fatal("an mcp request holds a class or a pin")
+	}
+}
+
+// A credentialed command of a Custodian's Effector runs in a Command pod (ADR-0068): a start with no
+// Command object's value, or that names a secret the Effector does not hold, is a defect; it holds
+// no Lock class, since nothing of it runs beside this Effector's keys.
+func TestACommandPodStartNamesItsValueAndHoldsNoLock(t *testing.T) {
+	r := &Runner{HTTP: &httpkind.Runner{}, CommandPod: &commandkind.PodRunner{Secrets: map[string]string{"aws": "v"}}}
+	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: 1000, Command: &wire.CommandSpec{
+		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w", Cache: "app-key"},
+		Branch: "w", Argv: []string{"true"}, Tail: 10, Pin: strings.Repeat("a", 40),
+		Env: map[string]wire.EnvRef{"AWS": {Secret: "aws"}}}}
+	if got := r.Missing(req); !strings.Contains(got, "command.value") {
+		t.Fatalf("got %q", got)
+	}
+	req.Command.Value = "a-command-value-0123"
+	if err := req.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Missing(req); got != "" {
+		t.Fatalf("got %q", got)
+	}
+	req.Command.Env["KUBE"] = wire.EnvRef{Secret: "kube"}
+	if got := r.Missing(req); got != "kube" {
+		t.Fatalf("got %q", got)
+	}
+	if r.Class(req) != "" {
+		t.Fatal("a Command pod's command holds a Lock class")
+	}
+	// A short value is malformed on the wire.
+	req.Command.Value = "short"
+	if err := req.Validate(); err == nil {
+		t.Fatal("a short value was taken")
 	}
 }
