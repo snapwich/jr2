@@ -29,11 +29,50 @@ format:
 format-check:
     pnpm format:check
 
-# --- local cluster (requires kind) ---
+# --- local cluster (requires kind and the cilium CLI) ---
 
-# create the local kind cluster
+# The CNI of each kind cluster that a recipe here makes (ADR-0010, ADR-0084): Cilium at this one version. Its kind
+# config turns kind's own CNI (kindnet) off, because kindnet lets a new pod out for its first 0.6 to 0.8 s, before it
+# enforces the pod's NetworkPolicy, so it does not hold the Fence, and `jr2 up` refuses it. Cilium 1.18 held the Fence
+# from a pod's first packet, on runc and on Kata (ADR-0084). The release job installs the cilium CLI at a pinned
+# version (.github/actions/kind-cluster).
+cilium_version := "1.18.0"
+
+# create the local kind cluster, with Cilium
 kind-up:
     kind create cluster --config deploy/kind.yaml
+    just _cilium jr2
+
+# Install Cilium at `cilium_version` on the kind cluster `name`, which a recipe here made with kind's own CNI off, and
+# wait until it is ready and each node is Ready. A second run finds Cilium at that version and only waits. It stops,
+# and changes nothing, when the cluster runs kindnet (it was made with kind's own CNI, and a CNI is not changed under
+# a live cluster: the user makes it again) or Cilium at another version. It writes the cluster's kubeconfig file
+# `features/.tmp/kubeconfig-<name>`, as the tiers read it.
+_cilium name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v cilium >/dev/null; then
+      echo "the cilium CLI is not on PATH: install it (https://github.com/cilium/cilium-cli/releases), then run this recipe again" >&2
+      exit 1
+    fi
+    mkdir -p features/.tmp
+    kc={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ name }}
+    kind export kubeconfig --name {{ name }} --kubeconfig "$kc" 2>/dev/null || { echo "there is no kind cluster {{ name }}" >&2; exit 1; }
+    if command kubectl --kubeconfig "$kc" -n kube-system get daemonset kindnet >/dev/null 2>&1; then
+      echo "the kind cluster {{ name }} was made with kind's own CNI (kindnet), which does not hold the Fence (ADR-0084), and this recipe does not change it: delete it (kind delete cluster --name {{ name }}) and run this recipe again, which makes it with Cilium" >&2
+      exit 1
+    fi
+    image=$(command kubectl --kubeconfig "$kc" -n kube-system get daemonset cilium -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+    if [ -z "$image" ]; then
+      echo "cilium: installing v{{ cilium_version }} on {{ name }}"
+      KUBECONFIG="$kc" cilium install --version {{ cilium_version }}
+    elif [[ "$image" != *":v{{ cilium_version }}"* ]]; then
+      echo "the kind cluster {{ name }} runs Cilium $image, not v{{ cilium_version }}, and this recipe does not change it: delete it (kind delete cluster --name {{ name }}) and run this recipe again" >&2
+      exit 1
+    fi
+    KUBECONFIG="$kc" cilium status --wait --wait-duration 5m >/dev/null
+    command kubectl --kubeconfig "$kc" wait --for=condition=Ready node --all --timeout=5m
+    echo "cilium: v{{ cilium_version }} is ready on {{ name }}"
 
 # delete the local kind cluster
 kind-down:
@@ -43,14 +82,14 @@ kind-down:
 #
 # A kind cluster with three nodes, so that a test can put two Sandboxes of one Instance on two nodes.
 # The Fence is NetworkPolicies of the Kubernetes API: `jr2 up` applies those of the namespace, and the operator those
-# of each pair. The cluster's CNI enforces them (kindnet on kind); `jr2 up` installs nothing on a node. The command
-# names the cluster's own kubeconfig file, never the shell's current context.
+# of each pair. The cluster's CNI enforces them: Cilium, which the recipe installs (`_cilium`); `jr2 up` installs
+# nothing on a node. The command names the cluster's own kubeconfig file, never the shell's current context.
 
-# create the three-node kind cluster for the Fence (a second run changes nothing)
+# create the three-node kind cluster for the Fence, with Cilium (a second run changes nothing)
 fence-kind-up:
     mkdir -p features/.tmp
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind-fence.yaml --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
+    just _cilium {{ cluster }}
 
 # delete the Fence's kind cluster
 fence-kind-down:
@@ -93,26 +132,29 @@ custodian-test:
 # and `kind load`s every Kit image it deploys (the Orchestrator, the operator, the harness, proxy and effector of a
 # Custodian, the guest agent, the stock Sandbox Image, the Repo cache and the Docker daemon) and the Instance's
 # Sandbox Images. Pre-loading a `:local` tag here would be exactly the invisible-stale-image bug that deletes.
-# `jr2 up` writes nothing on a node: the Fence is the namespace's NetworkPolicies, which kindnet enforces
-# (ADR-0084). `jr2 up` installs no Kata (ADR-0085): this recipe runs
-# `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on the node, which has KVM, so
-# the tier runs in the VM case (ADR-0010). A second run finds the Kata and changes nothing. deploy/kind.yaml holds the
-# two node settings that Kata needs on a kind node. An existing cluster of this name is kept. Nothing is
-# instance-bound to the cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace, operator included.
+# `jr2 up` writes nothing on a node: the Fence is the namespace's NetworkPolicies, which the cluster's CNI enforces
+# (ADR-0084). The CNI is Cilium at `cilium_version`, which this recipe installs (`_cilium`) before anything else runs
+# there: deploy/kind.yaml turns kindnet off, which does not hold the Fence. `jr2 up` installs no Kata (ADR-0085): this
+# recipe runs `jr2 cluster init` of this checkout one time, which installs Kata with jr2's handler on the node, which
+# has KVM, so the tier runs in the VM case (ADR-0010). A second run finds Cilium and the Kata and changes nothing.
+# deploy/kind.yaml holds the two node settings that Kata needs on a kind node. An existing cluster of this name is
+# kept, and one that runs kindnet stops the recipe before it changes anything. Nothing is instance-bound to the
+# cluster (ADR-0019): each @kind scenario `jr2 up`s into a fresh namespace, operator included.
 e2e-kind-up:
     kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind.yaml --name {{ cluster }}
+    just _cilium {{ cluster }}
     node packages/cli/bin/jr2.js cluster init --yes --context kind-{{ cluster }}
     @echo "now: \`just e2e-kind\`"
 
 # A kind cluster whose node has no KVM (deploy/kind-nokvm.yaml), for the node's-kernel case of ADR-0085: no
-# `jr2 cluster init` runs there, and each Sandbox shares the node's kernel. Its own name and kubeconfig file, so it can stand
-# beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
+# `jr2 cluster init` runs there, and each Sandbox shares the node's kernel. Its CNI is Cilium, as on the tier's cluster
+# (`_cilium`). Its own name and kubeconfig file, so it can stand beside the tier's cluster. The node's /dev/kvm is the empty regular file tmp/jr2-nokvm-kvm of this checkout,
 # mounted read-only: never a device of the host (deploy/kind-nokvm.yaml says why).
 e2e-kind-nokvm-up:
     mkdir -p features/.tmp tmp
     test -f tmp/jr2-nokvm-kvm || touch tmp/jr2-nokvm-kvm
     kind get clusters | grep -qxF jr2-nokvm || kind create cluster --config deploy/kind-nokvm.yaml --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
-    kind export kubeconfig --name jr2-nokvm --kubeconfig features/.tmp/kubeconfig-jr2-nokvm
+    just _cilium jr2-nokvm
 
 # run the kind e2e tier on the no-KVM cluster (needs `just e2e-kind-nokvm-up`): each Sandbox shares the node's kernel,
 # and the last line names the case.

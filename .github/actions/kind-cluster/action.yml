@@ -1,11 +1,11 @@
 # A runner with room for the heavy tiers, and a kind cluster on it with no image in it (ADR-0038):
 # the first steps of each @kind shard and of @dist in release.yml. Each job has its own runner, so
-# each creates its own cluster. No recipe prepares it for the Fence or for Kata: the tier's first
-# `jr2 up` installs the Fence's prerequisites, and Kata where a Sandbox needs it, as on any cluster
-# (ADR-0084, ADR-0085). Both tiers run each Sandbox on Kata (ADR-0055), so a runner with no KVM
+# each creates its own cluster. `jr2 up` installs no CNI and no Kata (ADR-0019): `just e2e-kind-up`
+# installs Cilium, a CNI that holds the Fence, and runs `jr2 cluster init`, which installs Kata
+# (ADR-0010, ADR-0084, ADR-0085). Both tiers run each Sandbox on Kata (ADR-0055), so a runner with no KVM
 # fails here, before kind starts: a run on the node's kernel never takes the place of a run on Kata.
 name: kind cluster
-description: check KVM, free the runner's disk, install the pinned kind and create the cluster
+description: check KVM, free the runner's disk, install the pinned kind and cilium CLI and create the cluster
 inputs:
   recipe:
     description: the just recipe that creates the cluster (e2e-kind-up for @kind, e2e-dist-up for @dist)
@@ -43,6 +43,22 @@ runs:
         chmod +x ./kind
         sudo mv ./kind /usr/local/bin/kind
         kind version
+
+    # The cilium CLI, PINNED for the same reason: `just e2e-kind-up` installs Cilium at the justfile's
+    # `cilium_version` with it, because the kind config turns kind's own CNI off, and kindnet does not
+    # hold the Fence (ADR-0010, ADR-0084). The checksum file of the release is checked.
+    - name: Install the cilium CLI
+      shell: bash
+      env:
+        CILIUM_CLI_VERSION: v0.18.6
+      run: |
+        arch="$(dpkg --print-architecture)"
+        base="https://github.com/cilium/cilium-cli/releases/download/$CILIUM_CLI_VERSION"
+        curl -fsSLO "$base/cilium-linux-$arch.tar.gz" -fsSLO "$base/cilium-linux-$arch.tar.gz.sha256sum"
+        sha256sum --check "cilium-linux-$arch.tar.gz.sha256sum"
+        sudo tar -xzf "cilium-linux-$arch.tar.gz" -C /usr/local/bin cilium
+        rm "cilium-linux-$arch.tar.gz" "cilium-linux-$arch.tar.gz.sha256sum"
+        cilium version --client
 
     # The hosted runner starts with ~14 GB free, and the heavy tiers spend more than that: every
     # image the tiers build lands three times — in the daemon, as the tar `kind load` writes to
