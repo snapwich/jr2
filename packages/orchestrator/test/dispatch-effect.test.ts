@@ -41,7 +41,7 @@ import { fail as failPart } from "../src/fail.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { agentActorWith } from "../src/actor.ts";
 import { fromPick } from "../src/pick.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { coderDefinition, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 import { chartedSrc, machineOf, reviewLoop } from "./_assembly.ts";
 
@@ -614,14 +614,14 @@ const fixture = (name: string): Record<string, unknown> =>
   JSON.parse(readFileSync(`${FIXTURES}${name}`, "utf8")) as Record<string, unknown>;
 
 const effector = {
-  effector: () => ({ placement: "instance" as const, service: "svc:8082", key: EFFECTOR_KEY }),
+  effector: () => ({ placement: "instance" as const, service: "svc:8082" }),
   orchestratorName: "ops-caller",
 };
 const target = { url: "https://ops.example.com", token: secret("ops-instance") };
 const fixtureBody = { ticket: "PROJ-7", note: null, labels: ["ci", 1, true] };
 
 function foreign(fake: FakeEffector, extra: Partial<DispatchDefinition> = {}) {
-  return dispatchWith((t) => createEffectorClient({ key: t.key, transport: fake.transport }), "review", {
+  return dispatchWith((t) => createEffectorClient({ transport: fake.transport }), "review", {
     target,
     ...extra,
   });
@@ -869,12 +869,12 @@ test("foreign fresh send with a body the slot's schema refuses and no run under 
 });
 
 test("foreign: a forged answer settles `unknown`, never sent again; a malformed one is the invoke's error", async () => {
-  const forged = new FakeEffector(["a"], "a-key-the-orchestrator-does-not-derive");
+  const forged = new FakeEffector(["a"], { impostor: true });
   const r = await foreignRig(forged);
   await waitFor(() => resultOf(r.host, r.runId) !== undefined);
   const out = resultOf(r.host, r.runId) as { outcome: string; reason: string };
   assert.equal(out.outcome, "unknown");
-  assert.match(out.reason, /does not carry the Effector's signature/);
+  assert.match(out.reason, /did not prove the Effector's key/);
   assert.equal(forged.starts.length, 0);
 
   const malformed = new FakeEffector();

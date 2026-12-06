@@ -35,12 +35,11 @@ import { httpFileWith, pushParts, pushWith } from "../src/sandbox-effect.ts";
 import { createSyncPort, type SyncPortFactory } from "../src/sync-client.ts";
 import type { SyncAnswer, SyncRequest } from "../src/wire.ts";
 import { effectorTarget } from "../src/instance.ts";
-import { effectorKey } from "../src/tokens.ts";
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
 import { worktreeWith } from "../src/worktree.ts";
 import { FakeCommandPods } from "./_commands.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, handles, FakeHarnessExec, readyCuts } from "./_effects.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
@@ -105,10 +104,10 @@ function machineOf(effect: AnyEffect, input: object = { path: "dist/report.pdf" 
 /** The Command pods of every rig here: a credentialed command writes its Command object there. */
 const pods = new FakeCommandPods();
 const target = {
-  effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082", key: EFFECTOR_KEY }),
+  effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082" }),
   commandPods: pods,
 };
-const port = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+const port = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
 
 async function started(effect: AnyEffect, store?: SnapshotStore, input?: object, h?: ReturnType<typeof ws>) {
   const s = store ?? (await mkStore());
@@ -679,27 +678,33 @@ test("the sync's client: POST /sync with the Workspace's bearer; a Harness that 
   assert.match("reason" in answer ? answer.reason : "", /could not be reached/);
 });
 
-test("where each Effector is: the Instance Effector's Service and key; the Effector of a Sandbox's Custodian at the status's address on 8444, on the mutual TLS, or missing", () => {
+test("where each Effector is: the Instance Effector's replicas and the Effector of a Sandbox's Custodian at the status's address on 8444, each on the mutual TLS, or missing", () => {
   const key = Buffer.from("k");
   const status: Record<string, { address?: string; key?: string }> = {
     "ws-run-coding-1a2b": { address: "10.96.0.5", key: placementKey(Buffer.alloc(32, 1), "x").publicKey },
     "ws-no-key": { address: "10.96.0.6" },
   };
   const opts = {
-    instanceEffector: "jr2-instance-effector.ns.svc:8082",
+    instanceEffector: "jr2-instance-effector.ns.svc:8444",
     sandboxCustodians: {
       custodianAddress: (name: string) => status[name]?.address,
       effectorKey: (name: string) => status[name]?.key,
     },
   };
-  assert.deepEqual(effectorTarget("instance", opts, key), {
-    placement: "instance",
-    service: "jr2-instance-effector.ns.svc:8082",
-    key: effectorKey(key, "instance"),
-  });
+  // The Instance Effector with no key from `jr2 up`: nothing can be sent there (ADR-0058).
+  const noKey = effectorTarget("instance", opts, key)!;
+  assert.equal(noKey.transport, undefined);
+  assert.match(noKey.missing ?? "", /no key of the Instance Effector \(JR2_INSTANCE_EFFECTOR_KEY/);
+  const instance = effectorTarget(
+    "instance",
+    { ...opts, instanceEffectorKey: placementKey(Buffer.alloc(32, 2), "e").publicKey },
+    key,
+  )!;
+  assert.equal(instance.service, "jr2-instance-effector.ns.svc:8444");
+  assert.equal(instance.missing, undefined);
+  assert.equal(instance.transport?.proven, true, "the mutual TLS proves both sides");
   const sandbox = effectorTarget({ sandbox: "ws-run-coding-1a2b" }, opts, key)!;
   assert.equal(sandbox.placement, "sandbox");
-  assert.equal(sandbox.key, undefined, "no signing key: the mutual TLS proves both sides");
   assert.equal(sandbox.transport?.proven, true);
   assert.equal(sandbox.missing, undefined);
   assert.match(effectorTarget({ sandbox: "ws-no-key" }, opts, key)!.missing ?? "", /gives no Effector key/);

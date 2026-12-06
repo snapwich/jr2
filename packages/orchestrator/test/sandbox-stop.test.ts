@@ -16,7 +16,7 @@ import { httpFileWith, pushWith } from "../src/sandbox-effect.ts";
 import { jr2Setup } from "../src/setup.ts";
 import { worktreeWith } from "../src/worktree.ts";
 import { FakeCommandPods } from "./_commands.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { fakeWorkspace, handles, FakeHarnessExec } from "./_effects.ts";
 import { mkStore, waitFor } from "./_fixtures.ts";
 
@@ -86,10 +86,10 @@ function machineOf(effect: AnyEffect) {
 /** The Command pods of every rig here: a credentialed command writes its Command object there. */
 const pods = new FakeCommandPods();
 const target = {
-  effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082", key: EFFECTOR_KEY }),
+  effector: () => ({ placement: "sandbox" as const, service: "ws-1:8082" }),
   commandPods: pods,
 };
-const port = (fake: FakeEffector) => () => createEffectorClient({ key: EFFECTOR_KEY, transport: fake.transport });
+const port = (fake: FakeEffector) => () => createEffectorClient({ transport: fake.transport });
 
 const credentialed = (fake: FakeEffector) =>
   commandWith(

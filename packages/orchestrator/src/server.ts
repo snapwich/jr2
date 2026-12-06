@@ -22,9 +22,12 @@
 //   JR2_HOOK_DIGESTS    the file of the `token` Hooks' secrets' digests (ADR-0078). Default,
 //                      deployed: the `jr2-hook-digests` mount; host-booted: none. Read again when
 //                      it changes.
-//   JR2_INSTANCE_EFFECTOR  the Instance Effector's address, `host:port` (ADR-0068). Default,
-//                      deployed: its Service; host-booted: none. A host-booted fixture names its
-//                      own, which speaks the same signed wire (the e2e tier's `mac` Hook check).
+//   JR2_INSTANCE_EFFECTOR  the Instance Effector's headless Service, `host:port` (ADR-0068): each
+//                      replica is dialed at that port with mutual TLS. Default, deployed: its
+//                      Service on 8444; host-booted: none.
+//   JR2_INSTANCE_EFFECTOR_KEY  the Instance Effector's public key (ADR-0058), the base64 of its raw
+//                      Ed25519 key, which `jr2 up` gives it. The Orchestrator proves the Instance's
+//                      placement key. Absent: an Effect or a Hook check placed there faults.
 //   JR2_STATE_VOLUME    the size of the state volume claim that `jr2 up` applied (ADR-0065): the
 //                      space guard measures against it. Absent: `runs.volume`, or `5Gi`.
 //   JR2_INSTANCE_HARNESS_KEY  the Instance Harness's public key (ADR-0058), when `jr2 up` runs it in
@@ -57,13 +60,13 @@ import { KIT_VERSION, loadConfig, type JR2Config } from "./config.ts";
 import { readImageRefs } from "./images.ts";
 import { loadedDigests, readMountDigests } from "./mount-digest.ts";
 import { loadWorkflows, startInstance, type RunningInstance } from "./instance.ts";
+import { EFFECTOR_TLS_PORT } from "./effector-wire.ts";
 import {
   IMAGES_KEY,
   IMAGES_MOUNT,
   INSTANCE_HARNESS_PORT,
   INSTANCE_HARNESS_PODS_SERVICE,
   INSTANCE_EFFECTOR,
-  EFFECTOR_PORT,
   CALLER_DIGESTS_KEY,
   CALLER_DIGESTS_MOUNT,
   CALLER_DIGESTS_SECRET,
@@ -128,7 +131,8 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   const hookDigests = hookDigestsPath !== undefined ? watchCallerDigests(hookDigestsPath) : undefined;
   const instanceEffector =
     env.JR2_INSTANCE_EFFECTOR ??
-    (namespace !== undefined ? `${INSTANCE_EFFECTOR}.${namespace}.svc:${EFFECTOR_PORT}` : undefined);
+    (namespace !== undefined ? `${INSTANCE_EFFECTOR}.${namespace}.svc:${EFFECTOR_TLS_PORT}` : undefined);
+  const instanceEffectorKey = env.JR2_INSTANCE_EFFECTOR_KEY;
 
   // The current Assembly (ADR-0069), and its config and Workflows read from its ROOT, never from
   // the folder directly. A published Assembly that does not load (a Kit bump that broke an import,
@@ -287,6 +291,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // Where an http Effect runs (ADR-0068): the Instance Effector's headless Service. `jr2 up`
     // converges it whenever a registered Machine carries an http Effect.
     ...(instanceEffector !== undefined ? { instanceEffector } : {}),
+    ...(instanceEffectorKey !== undefined ? { instanceEffectorKey } : {}),
     // The Effector of a Sandbox's Custodian (ADR-0068): at the Custodian's address, port 8444, on
     // the mutual TLS with the Effector's key, both from the status of the Workspace object. A
     // credentialed command writes a Command object.

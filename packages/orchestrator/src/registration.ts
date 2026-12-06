@@ -645,8 +645,8 @@ export type RunBinding = {
    */
   harnessPinned?: (placement: string) => HarnessPinned | undefined;
   /**
-   * Where an Effector placement is, and the key its wire is signed with (ADR-0068): the Instance
-   * Effector's Service and `effectorKey(signingKey, "instance")`, closed over by the host. An http
+   * Where an Effector placement is, and its mutual TLS (ADR-0068, ADR-0058): the Instance Effector's
+   * replicas and the Effector of each Sandbox's Custodian, closed over by the host. An http
    * Effect asks it; absent (bare unit-test bindings, an instance with no Effector), it faults.
    */
   effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;

@@ -1,14 +1,11 @@
-// A fake Instance Effector, in-process and socket-free (ADR-0010): an `EffectorTransport` that
-// speaks the signed wire (ADR-0068) for several replicas. It verifies every request's signature
-// and signs every answer, so a test drives the real client. The test settles each Effect by hand,
+// A fake Effector, in-process and socket-free (ADR-0010): an `EffectorTransport` that stands for
+// the mutual TLS (ADR-0058, ADR-0068) to several replicas, so a test drives the real client. The
+// transport proves both keys, so no request is signed; a peer that does not prove the Effector's
+// key is a `KeyRefusal` of the transport (`forgePolls`). The test settles each Effect by hand,
 // takes a replica down, restarts one (it forgets its Effects), or stops one (it refuses new ones).
 
+import { KeyRefusal, PEER_KEY } from "../src/pinned-tls.ts";
 import {
-  HEADER_NONCE,
-  HEADER_SIGNATURE,
-  HEADER_TIME,
-  requestMac,
-  responseMac,
   type EffectState,
   type EffectorTransport,
   type HttpOutput,
@@ -19,8 +16,6 @@ import {
 type Held = { req: StartRequest; output?: unknown; pinned?: string; run?: string; waiters: Set<() => void> };
 type FakeReplica = { name: string; address: string; effects: Map<string, Held>; down: boolean; stopping: boolean };
 
-export const EFFECTOR_KEY = "the-instance-effector-placement-key";
-
 /** A connection refused, as Node's fetch reports one. */
 const refused = (address: string): Error =>
   Object.assign(new Error(`connect ECONNREFUSED ${address}`), { code: "ECONNREFUSED", syscall: "connect" });
@@ -29,7 +24,7 @@ export class FakeEffector {
   readonly replicas: FakeReplica[] = [];
   /** Every start that started an Effect: id and request, in order. */
   readonly starts: Array<{ id: string; req: StartRequest; replica: string }> = [];
-  /** Every Effect a signed DELETE stopped, by id. */
+  /** Every Effect a DELETE stopped, by id. */
   readonly stopped: string[] = [];
   /** Every request, as method and path. */
   readonly calls: Array<{ method: string; path: string; address: string }> = [];
@@ -49,18 +44,21 @@ export class FakeEffector {
   /** What a DELETE settles a running command with: `exited` SIGTERM unless set (a stop that came
    * before the program started settles `unknown`). */
   stopOutcome: unknown = { outcome: "exited", signal: "SIGTERM", tail: "" };
-  /** How many of the next polls (GET) get an unsigned answer — another process on a stale address. */
+  /** How many of the next polls (GET) meet a peer that does not prove the Effector's key — another
+   * process on a stale address. */
   forgePolls = 0;
-  /** When set, every signed answer's body is not the wire's shape (a jr2 defect). */
+  /** When set, every answer's body is not the wire's shape (a jr2 defect). */
   malformed = false;
   /** The Agent's branch tip a Sandbox Effector reads for a push or a credentialed command that
    * names no pin: its answer carries it (`pinned`). */
   tip = "a".repeat(40);
 
-  readonly key: string;
+  /** A peer at every address that does not prove the Effector's key: each request is a key
+   * refusal of the transport, and no replica gets it. */
+  readonly impostor: boolean;
 
-  constructor(names: string[] = ["effector-a"], key: string = EFFECTOR_KEY) {
-    this.key = key;
+  constructor(names: string[] = ["effector-a"], opts: { impostor?: boolean } = {}) {
+    this.impostor = opts.impostor ?? false;
     names.forEach((name, i) =>
       this.replicas.push({ name, address: `10.0.0.${i + 1}:8082`, effects: new Map(), down: false, stopping: false }),
     );
@@ -100,27 +98,28 @@ export class FakeEffector {
   }
 
   transport: EffectorTransport = {
+    proven: true,
     replicas: async () => this.replicas.filter((r) => !r.down).map((r) => r.address),
     send: async (address, method, path, headers, body, signal) => {
       this.calls.push({ method, path, address });
       const replica = this.replicas.find((r) => r.address === address);
       if (!replica || replica.down || (method === "DELETE" && this.stopsFail)) throw refused(address);
-      const nonce = headers[HEADER_NONCE] ?? "";
-      // Verified for THIS replica's address, as the Effector verifies: a request signed for another
-      // replica is refused here.
-      const expect = requestMac(this.key, method, replica.address, path, headers[HEADER_TIME] ?? "", nonce, body);
-      if (headers[HEADER_SIGNATURE] !== expect) return { status: 401, headers: {}, body: "" };
+      if (this.impostor) {
+        throw new TypeError("fetch failed", {
+          cause: new KeyRefusal(PEER_KEY, "the peer did not prove the pinned key (ADR-0058)"),
+        });
+      }
+      // The mutual TLS sends no signature and no bearer: only the content type (ADR-0058).
+      if (Object.keys(headers).join() !== "content-type") return { status: 400, headers: {}, body: "" };
       if (method === "GET" && this.forgePolls > 0) {
         this.forgePolls--;
-        return { status: 404, headers: {}, body: "" };
+        throw new TypeError("fetch failed", {
+          cause: new KeyRefusal(PEER_KEY, "the peer did not prove the pinned key (ADR-0058)"),
+        });
       }
       const answer = (status: number, value: unknown): RawAnswer => {
         const text = this.malformed ? JSON.stringify({ not: "the wire" }) : JSON.stringify(value);
-        return {
-          status,
-          headers: { [HEADER_SIGNATURE]: responseMac(this.key, status, method, path, nonce, text) },
-          body: text,
-        };
+        return { status, headers: {}, body: text };
       };
       const id = decodeURIComponent(path.replace(/^\/effects\//, ""));
       const stateOf = (held: Held | undefined): EffectState => ({

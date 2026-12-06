@@ -15,7 +15,7 @@ import { partsOf } from "../src/parts.ts";
 import { RunHost, type RunFeedEvent } from "../src/run-host.ts";
 import { jr2Setup } from "../src/setup.ts";
 import type { SnapshotStore } from "../src/snapshot-store.ts";
-import { EFFECTOR_KEY, FakeEffector } from "./_effector.ts";
+import { FakeEffector } from "./_effector.ts";
 import { agentActorWith } from "../src/actor.ts";
 import { fromPick } from "../src/pick.ts";
 import { loadWarningsOf } from "../src/vocabulary.ts";
@@ -36,10 +36,7 @@ const commentDef = (extra: Partial<HttpDefinition<z.ZodObject<{ key: z.ZodString
 });
 
 function machineWith(fake: FakeEffector, extra: Parameters<typeof commentDef>[0] = {}) {
-  const comment = httpWith(
-    (target) => createEffectorClient({ key: target.key, transport: fake.transport }),
-    commentDef(extra),
-  );
+  const comment = httpWith((target) => createEffectorClient({ transport: fake.transport }), commentDef(extra));
   return jr2Setup({ types: {} as { context: Ctx }, events: [go, leave], actors: { comment } }).createMachine({
     id: "wf",
     context: {},
@@ -73,7 +70,7 @@ function machineWith(fake: FakeEffector, extra: Parameters<typeof commentDef>[0]
   });
 }
 
-const effector = { effector: () => ({ placement: "instance" as const, service: "svc:8082", key: EFFECTOR_KEY }) };
+const effector = { effector: () => ({ placement: "instance" as const, service: "svc:8082" }) };
 
 type Rig = { host: RunHost; store: SnapshotStore; runId: string; feed: RunFeedEvent[] };
 
@@ -272,12 +269,12 @@ test("the replica that held it restarted while it was followed: not sent again, 
 
 test("an Effector whose key is not the Orchestrator's: every answer is forged, so the call settles `unknown` — never a wait without end, idempotent or not", async () => {
   for (const idempotent of [false, true]) {
-    const fake = new FakeEffector(["a", "b"], "a-key-the-orchestrator-does-not-derive");
+    const fake = new FakeEffector(["a", "b"], { impostor: true });
     const rig = await started(fake, { idempotent });
     await waitFor(() => rig.host.status(rig.runId)?.value === "done");
     const result = (rig.host.status(rig.runId)?.context as Ctx).result as { outcome: string; reason: string };
     assert.equal(result.outcome, "unknown", `idempotent: ${idempotent}`);
-    assert.match(result.reason, /does not carry the Effector's signature/);
+    assert.match(result.reason, /did not prove the Effector's key/);
     assert.match(result.reason, /not sent again/);
     assert.equal(fake.starts.length, 0, "the Effector verified nothing, so it started nothing");
     const settled = rig.feed.find((e) => e.kind === "effect" && e.stage === "settled") as
@@ -431,7 +428,7 @@ test("a pick that runs an http Effect is answered with the Effector's output as 
   const comment = defineEvent({ name: "comment_on_ticket", input: z.object({ body: z.string() }) });
   const fake = new FakeEffector();
   const coder = new MockFlueClient();
-  const post = httpWith((target) => createEffectorClient({ key: target.key, transport: fake.transport }), commentDef());
+  const post = httpWith((target) => createEffectorClient({ transport: fake.transport }), commentDef());
   const machine = jr2Setup({
     types: {} as { context: { ticket: string } },
     events: [comment],
