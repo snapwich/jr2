@@ -11,16 +11,17 @@
 // the request from its last part.
 
 import type { ChildPolicy } from "./children.ts";
-import { cut, POD_CUT_PATHS, type CutPaths, type CutRequest } from "./cut.ts";
+import { cut, type CutPaths, type CutRequest } from "./cut.ts";
 import type { ExecStep } from "./exec.ts";
 import { guestStepIO } from "./step-io.ts";
 
 /** The longest request of a cut that the step reads: the JSON of one `CutRequest`. */
 const MAX_REQUEST = 64 * 1024;
 
-/** The cut's step, over the guest agent of `children`. `paths` is the Sandbox's: the pod's, or a
- * test's work folder and LFS programs. */
-export function cutStepOf(children: ChildPolicy, paths: CutPaths = POD_CUT_PATHS): ExecStep {
+/** The cut's step, over the guest agent of `children`. `paths` is the Sandbox's: a Custodian's
+ * (`custodianCutPaths`), or a test's work folder and LFS programs. No default: the old pod's paths
+ * name programs that a Sandbox of a Custodian does not have. */
+export function cutStepOf(children: ChildPolicy, paths: CutPaths): ExecStep {
   return async (req, signal) => {
     const text = req.argv.length === 3 ? req.argv[2]! : undefined;
     if (text === undefined || text.length > MAX_REQUEST) {

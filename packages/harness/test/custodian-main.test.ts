@@ -140,6 +140,12 @@ async function portsOf(b: Booted) {
   return { keys, health };
 }
 
+test("a Harness started without JR2_PLACEMENT refuses to start and names the variable: it runs no other composition (ADR-0058)", async () => {
+  const b = boot({});
+  await b.line(/JR2_PLACEMENT is not set: the Harness runs only as the `harness` container of a Custodian/);
+  assert.equal(await b.exited, 2);
+});
+
 test("the Instance Harness: GET /keys alone on the keys port, /healthz on loopback alone, and 8443 behind the Orchestrator's key", async () => {
   const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const own = keyCertOf(createPrivateKey(pem));
