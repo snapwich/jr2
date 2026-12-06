@@ -18,7 +18,6 @@ import {
   type GateInboxEntry,
   type MachineDoc,
   type PlacingMarker,
-  type RepoStatus,
   type RunChild,
   type RunPage,
   type RunSummary,
@@ -319,15 +318,6 @@ export class JR2Client {
       cursor = page.next;
     } while (cursor !== undefined);
     return runs;
-  }
-
-  /** `GET /repos` — whether the instance has a data plane, and every Repo resource as the cluster
-   * reports it (ADR-0048/0051): per node, present or not, synced or not, with git's own error. The
-   * cache agent keeps retrying on its own, so this is a snapshot of a moving thing. What
-   * `jr2 status` reports when it is given no run. */
-  async repos(): Promise<{ dataPlane: boolean; repos: RepoStatus[] }> {
-    const res = await this.fetchImpl(`${this.baseUrl}/repos`, { headers: this.headers() });
-    return (await this.json(res, "/repos")) as { dataPlane: boolean; repos: RepoStatus[] };
   }
 
   /** `GET /runs/resolve?prefix=` — run ids sharing a prefix, live and settled. The wire half of

@@ -142,6 +142,7 @@ test("the keep set is the union of the three roots, across every instance on the
   assert.deepEqual(kube.queries, [
     "namespace -l jr2.dev/instance",
     "configmap -A",
+    "configmap -l jr2.dev/converged -A",
     "sandboxes.agents.x-k8s.io -A",
     "pod -A",
   ]);
