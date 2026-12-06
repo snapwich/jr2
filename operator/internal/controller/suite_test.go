@@ -23,6 +23,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
 	corev1alpha1 "github.com/snapwich/jr2/operator/api/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
@@ -52,12 +53,16 @@ var _ = BeforeSuite(func() {
 	var err error
 	err = corev1alpha1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
+	err = jr2v1alpha1.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:scheme
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		// agent-sandbox's CRD is a copy of the one that `jr2 up` installs
+		// (packages/cli/manifests/agent-sandbox), so the operator's Sandbox CRs meet its schema.
+		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases"), filepath.Join("..", "..", "test", "crds")},
 		ErrorIfCRDPathMissing: true,
 	}
 

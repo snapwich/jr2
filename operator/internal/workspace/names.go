@@ -1,0 +1,143 @@
+/*
+Copyright 2026 Rich Snapp.
+
+SPDX-License-Identifier: MIT
+*/
+
+package workspace
+
+import (
+	"crypto/rand"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+)
+
+// The labels and annotations that the operator writes on each object of a pair (ADR-0001). It
+// copies no label and no annotation from the Workspace object.
+const (
+	// LabelPair is the random id of the pair. The pair's NetworkPolicies and the Custodian's
+	// Service select by it, and never by an address (ADR-0084).
+	LabelPair = "jr2.dev/pair"
+	// LabelRole is `sandbox` or `custodian`. `jr2 up`'s NetworkPolicy that denies all traffic of
+	// each pod with the role of a Sandbox selects by it (ADR-0084).
+	LabelRole = "jr2.dev/role"
+	// LabelRun is the run's id, which the `jr2 workspace` verbs select by (ADR-0009).
+	LabelRun = "jr2.dev/run"
+	// LabelWorkspace is the selector form of the Workspace's path (ADR-0012).
+	LabelWorkspace = "jr2.dev/workspace"
+	// LabelManagedBy says who composed the object.
+	LabelManagedBy = "app.kubernetes.io/managed-by"
+	// ManagedBy is this operator's value of LabelManagedBy.
+	ManagedBy = "jr2-operator"
+	// AnnotationWorkspacePath is the Workspace's path as it is.
+	AnnotationWorkspacePath = "jr2.dev/workspace-path"
+	// AnnotationPodUID is the UID of the Sandbox's pod, which the operator records on the Sandbox
+	// CR when it first sees the pod (ADR-0021).
+	AnnotationPodUID = "jr2.dev/pod-uid"
+	// LabelPodCreated is the label that the operator adds to the template's labels in the same
+	// patch: jr2's admission policy `jr2-sandbox-created-once` refuses a later pod that carries it
+	// (ADR-0021).
+	LabelPodCreated = "jr2.dev/pod-created"
+
+	// RoleSandbox and RoleCustodian are the values of LabelRole.
+	RoleSandbox   = "sandbox"
+	RoleCustodian = "custodian"
+)
+
+// NoDisrupt are the voluntary-disruption opt-outs of each pod of a pair (ADR-0060).
+var NoDisrupt = map[string]string{
+	"cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+	"karpenter.sh/do-not-disrupt":                    "true",
+}
+
+// The ports of a Custodian (ADR-0058, ADR-0084). A Service's port, its target port and the
+// container's port are one number.
+const (
+	PortDNS              = 53
+	PortHTTP             = 80
+	PortTLS              = 443
+	PortGuestHarness     = 7443
+	PortGuestEffector    = 7444
+	PortOrchHarness      = 8443
+	PortOrchEffector     = 8444
+	PortHarnessKeys      = 8080
+	PortProxyKeys        = 8081
+	DefaultWorkGroup     = 2000
+	CustodianUID         = 65532
+	FallbackUID          = 1000
+	MinSandboxMemory     = "256Mi"
+	WorkEphemeralStorage = "10Gi"
+)
+
+// Names of the objects of a pair. The Sandbox CR, and so its pod, has the Workspace object's name
+// (a DNS label of at most 63 characters). The Service's name must be a DNS label too, so it is made
+// from the pair's id.
+func CustodianPodName(ws string) string    { return ws + "-custodian" }
+func SandboxPolicyName(ws string) string   { return ws + "-sandbox" }
+func CustodianPolicyName(ws string) string { return ws + "-custodian" }
+func ProxyConfigName(ws string) string     { return ws + "-proxy" }
+func ServiceName(pair string) string       { return "jr2-custodian-" + pair }
+
+const pairAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// NewPairID is a random id of 12 characters of [a-z0-9] (62 bits), a label value.
+func NewPairID() string {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand does not fail on Linux.
+	}
+	for i := range b {
+		b[i] = pairAlphabet[int(b[i])%len(pairAlphabet)]
+	}
+	return string(b)
+}
+
+// pairPattern is the shape of a pair id that the operator wrote.
+var pairPattern = regexp.MustCompile(`^[a-z0-9]{12}$`)
+
+// ValidPairID is true for an id of NewPairID's shape.
+func ValidPairID(id string) bool { return pairPattern.MatchString(id) }
+
+var nonLabel = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+var edge = regexp.MustCompile(`^[^A-Za-z0-9]+|[^A-Za-z0-9]+$`)
+var trailing = regexp.MustCompile(`[^A-Za-z0-9]+$`)
+
+// WorkspaceLabel is the selector form of a Workspace path: a port of `workspaceLabel` in
+// packages/orchestrator/src/names.ts, so that both sides give one label for one path.
+func WorkspaceLabel(path string) string {
+	// JavaScript's regex with no `u` flag replaces each UTF-16 unit, so a rune outside the BMP
+	// becomes two dashes there; it does here too.
+	var b strings.Builder
+	for _, r := range path {
+		if r < 0x80 && !nonLabel.MatchString(string(r)) {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteString(strings.Repeat("-", len(utf16.Encode([]rune{r}))))
+	}
+	form := edge.ReplaceAllString(b.String(), "")
+	if len(form) <= 63 {
+		return form
+	}
+	var h int32
+	for _, r := range path {
+		u := utf16.Encode([]rune{r})
+		h = h*31 + int32(u[0])
+	}
+	hash := strconv.FormatUint(uint64(uint32(h)), 36)
+	return trailing.ReplaceAllString(form[:62-len(hash)], "") + "-" + hash
+}
+
+func splitHostPort(v string) (string, string, bool) {
+	host, port, err := net.SplitHostPort(v)
+	if err != nil {
+		return "", "", false
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", "", false
+	}
+	return host, port, !strings.ContainsAny(host, " /")
+}

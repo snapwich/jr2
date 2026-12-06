@@ -1,0 +1,17 @@
+# A Workspace object as the Orchestrator writes it (ADR-0001). The operator reads the facts of the
+# Workspace from the ConfigMap jr2-converged-0123456789ab (see testdata/converged.json).
+apiVersion: jr2.dev/v1alpha1
+kind: Workspace
+metadata:
+  name: ws-run1-coder-0123456789ab
+spec:
+  assembly: "0123456789ab"
+  workspace: ticket/coder
+  run: run1
+  path: ticket/coder
+  repos:
+    - slot: app
+      url: https://github.com/acme/app.git
+  shutdownTime: "2026-12-05T12:30:00Z"
+  publicKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+  value: value-0123456789abcdef

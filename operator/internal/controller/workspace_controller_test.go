@@ -1,0 +1,616 @@
+/*
+Copyright 2026 Rich Snapp.
+
+SPDX-License-Identifier: MIT
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
+	ws "github.com/snapwich/jr2/operator/internal/workspace"
+)
+
+// fakeKeys is the seam of the key read: it counts the reads, and answers what the test sets.
+type fakeKeys struct {
+	mu    sync.Mutex
+	calls int
+	ips   []string
+	pub   ws.CustodianPublished
+	err   error
+}
+
+func (f *fakeKeys) Read(_ context.Context, ip string) (ws.CustodianPublished, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.ips = append(f.ips, ip)
+	return f.pub, f.err
+}
+
+func (f *fakeKeys) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// testCA is a CA certificate of the shape that `proxy` publishes.
+var testCA = func() string {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "sandbox"},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}()
+
+func runtimeConvert(raw map[string]any, into any) error {
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(raw, into)
+}
+
+var _ = Describe("Workspace Controller", func() {
+	const assembly = "0123456789ab"
+	ctx := context.Background()
+	harnessKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("h", 32)))
+	orchKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32)))
+	var (
+		ns    string
+		keys  *fakeKeys
+		r     *WorkspaceReconciler
+		clock time.Time
+		seq   int
+	)
+
+	converged := func(edit func(string) string) {
+		b, err := os.ReadFile("../../testdata/converged.json")
+		Expect(err).NotTo(HaveOccurred())
+		data := string(b)
+		if edit != nil {
+			data = edit(data)
+		}
+		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns},
+			Immutable:  ptr.To(true),
+			Data:       map[string]string{ws.ConvergedKey: data},
+		})).To(Succeed())
+	}
+
+	newWorkspace := func(name string, edit func(*jr2v1alpha1.Workspace)) *jr2v1alpha1.Workspace {
+		w := &jr2v1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: jr2v1alpha1.WorkspaceSpec{
+				Assembly: assembly, Workspace: "ticket/coder", Run: "run-1", Path: "ticket/coder",
+				Repos:        []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "https://github.com/acme/app.git"}},
+				ShutdownTime: metav1.NewTime(clock.Add(30 * time.Minute).Truncate(time.Second)),
+				PublicKey:    orchKey,
+				Value:        "value-0123456789abcdef",
+			},
+		}
+		if edit != nil {
+			edit(w)
+		}
+		return w
+	}
+
+	get := func(name string) *jr2v1alpha1.Workspace {
+		var w jr2v1alpha1.Workspace
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &w)).To(Succeed())
+		return &w
+	}
+
+	// settle reconciles until the object stops changing for three passes: the order of the steps
+	// is what each pass makes, so the test sees each step as the operator would leave it.
+	settle := func(name string) *jr2v1alpha1.Workspace {
+		var last string
+		same := 0
+		for range 40 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+			var w jr2v1alpha1.Workspace
+			if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &w); apierrors.IsNotFound(err) {
+				return nil
+			}
+			b, _ := json.Marshal([]any{w.Status, w.DeletionTimestamp, w.Finalizers})
+			now := string(b)
+			if now == last {
+				if same++; same == 2 {
+					return &w
+				}
+				continue
+			}
+			same = 0
+			last = now
+		}
+		Fail("the status did not settle")
+		return nil
+	}
+
+	sandboxCR := func(name string) *unstructured.Unstructured {
+		cr := SandboxObject()
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, cr)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		Expect(err).NotTo(HaveOccurred())
+		return cr
+	}
+
+	pod := func(name string) *corev1.Pod {
+		var p corev1.Pod
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &p)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		Expect(err).NotTo(HaveOccurred())
+		return &p
+	}
+
+	setStatus := func(p *corev1.Pod, ready bool, ip string, extra func(*corev1.PodStatus)) {
+		st := corev1.ConditionFalse
+		if ready {
+			st = corev1.ConditionTrue
+		}
+		p.Status.Phase = corev1.PodRunning
+		p.Status.PodIP = ip
+		p.Status.PodIPs = []corev1.PodIP{{IP: ip}}
+		p.Status.Conditions = []corev1.PodCondition{
+			{Type: corev1.PodScheduled, Status: corev1.ConditionTrue},
+			{Type: corev1.PodReady, Status: st},
+		}
+		if extra != nil {
+			extra(&p.Status)
+		}
+		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+	}
+
+	// agentSandbox makes the Sandbox's pod as agent-sandbox does: the CR's name, the template's
+	// labels, and the CR as its controller owner.
+	agentSandbox := func(name string) *corev1.Pod {
+		cr := sandboxCR(name)
+		Expect(cr).NotTo(BeNil())
+		lbls, _, _ := unstructured.NestedStringMap(cr.Object, "spec", "podTemplate", "metadata", "labels")
+		p := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: lbls, OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "agents.x-k8s.io/v1beta1", Kind: "Sandbox", Name: name, UID: cr.GetUID(), Controller: ptr.To(true),
+			}}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "sandbox", Image: "img"}}},
+		}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		return p
+	}
+
+	// ready brings a Workspace to Ready: the Custodian pod Ready, its keys read, the Sandbox's pod
+	// made and Ready.
+	ready := func(name string) *jr2v1alpha1.Workspace {
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		settle(name)
+		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		settle(name)
+		setStatus(agentSandbox(name), true, "10.244.0.8", nil)
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+		return w
+	}
+
+	BeforeEach(func() {
+		seq++
+		ns = fmt.Sprintf("ws-test-%d", seq)
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		// `jr2 up` makes the class (ADR-0060); the API server refuses a pod that names one it lacks.
+		pc := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: "jr2-sandbox"}, Value: 1000}
+		if err := k8sClient.Create(ctx, pc); err != nil && !apierrors.IsAlreadyExists(err) {
+			Expect(err).NotTo(HaveOccurred())
+		}
+		clock = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, CA: testCA}}
+		r = &WorkspaceReconciler{
+			Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys,
+			Operator: ws.Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}},
+			Now:      func() time.Time { return clock },
+		}
+		converged(nil)
+	})
+
+	It("composes the pair in three steps, and writes no Sandbox CR before it has read the keys", func() {
+		const name = "ws-run-1-coder"
+		keys.err = errors.New("connection refused")
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := settle(name)
+
+		By("step 1: the policies and the Service, with one pair id as the label of each")
+		pair := w.Status.Pair
+		Expect(ws.ValidPairID(pair)).To(BeTrue())
+		var sp, cp networkingv1.NetworkPolicy
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.SandboxPolicyName(name)}, &sp)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.CustodianPolicyName(name)}, &cp)).To(Succeed())
+		var svc corev1.Service
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ServiceName(pair)}, &svc)).To(Succeed())
+		peer := sp.Spec.Egress[0].To[0].PodSelector.MatchLabels
+		Expect(svc.Spec.Selector).To(Equal(peer), "the Service's selector is the policy's peer")
+		Expect(peer).To(Equal(map[string]string{ws.LabelPair: pair, ws.LabelRole: ws.RoleCustodian}))
+		Expect(cp.Spec.PodSelector.MatchLabels).To(Equal(peer))
+		Expect(sp.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{ws.LabelPair: pair, ws.LabelRole: ws.RoleSandbox}))
+		for _, p := range svc.Spec.Ports {
+			Expect(p.TargetPort.IntVal).To(Equal(p.Port), "port == targetPort")
+		}
+		Expect(w.Status.Custodian.Address).To(Equal(svc.Spec.ClusterIP))
+
+		By("step 2: the Custodian pod, which the Service selects")
+		cust := pod(ws.CustodianPodName(name))
+		Expect(cust).NotTo(BeNil())
+		for k, v := range svc.Spec.Selector {
+			Expect(cust.Labels).To(HaveKeyWithValue(k, v))
+		}
+		Expect(cust.Labels).To(HaveKeyWithValue(ws.LabelRun, "run-1"))
+		Expect(cust.Labels).To(HaveKeyWithValue(ws.LabelWorkspace, "ticket-coder"))
+		Expect(w.Status.Custodian.Pod.UID).To(Equal(string(cust.UID)))
+		var cm corev1.ConfigMap
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(name)}, &cm)).To(Succeed())
+		Expect(cm.Data[ws.ProxyConfigKey]).To(ContainSubstring(`"egress"`))
+		Expect(cm.Data[ws.ReposKey]).To(ContainSubstring(`"identity":"github.com/acme/app"`))
+
+		By("no Sandbox CR and no key read while the Custodian pod is not Ready")
+		Expect(sandboxCR(name)).To(BeNil())
+		Expect(keys.count()).To(Equal(0))
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+
+		By("no Sandbox CR while the key read fails")
+		setStatus(cust, true, "10.244.0.7", nil)
+		w = settle(name)
+		Expect(keys.count()).To(BeNumerically(">", 0))
+		Expect(keys.ips).To(ContainElement("10.244.0.7"), "the keys are read at the pod's own address")
+		Expect(sandboxCR(name)).To(BeNil())
+		Expect(w.Status.Message).To(ContainSubstring("connection refused"))
+
+		By("no Sandbox CR while the keys are not of the right shape")
+		keys.err = nil
+		keys.pub = ws.CustodianPublished{Harness: "short", CA: testCA}
+		settle(name)
+		Expect(sandboxCR(name)).To(BeNil())
+
+		By("step 3: the Sandbox CR after the keys are read, with the keys in its template")
+		keys.pub = ws.CustodianPublished{Harness: harnessKey, CA: testCA}
+		w = settle(name)
+		Expect(w.Status.Custodian.Keys.Harness).To(Equal(harnessKey))
+		Expect(w.Status.Custodian.CA).To(Equal(testCA))
+		cr := sandboxCR(name)
+		Expect(cr).NotTo(BeNil())
+		Expect(w.Status.Sandbox.UID).To(Equal(string(cr.GetUID())))
+		spec := cr.Object["spec"].(map[string]any)
+		Expect(spec["service"]).To(BeFalse())
+		Expect(spec["shutdownPolicy"]).To(Equal("Delete"))
+		Expect(spec["shutdownTime"]).To(Equal(w.Spec.ShutdownTime.UTC().Format(time.RFC3339)))
+		var tmpl corev1.PodTemplateSpec
+		raw, _, _ := unstructured.NestedMap(cr.Object, "spec", "podTemplate")
+		Expect(runtimeConvert(raw, &tmpl)).To(Succeed())
+		envOf := func(c corev1.Container) map[string]string {
+			m := map[string]string{}
+			for _, e := range c.Env {
+				m[e.Name] = e.Value
+			}
+			return m
+		}
+		sb := envOf(tmpl.Spec.Containers[0])
+		Expect(sb[ws.EnvGuestHarness]).To(Equal(svc.Spec.ClusterIP + ":7443"))
+		Expect(sb[ws.EnvGuestHarnessKey]).To(Equal(harnessKey))
+		Expect(sb[ws.EnvGuestValue]).To(Equal("value-0123456789abcdef"))
+		Expect(envOf(tmpl.Spec.InitContainers[0])[ws.EnvSandboxCA]).To(Equal(testCA))
+		Expect(tmpl.Spec.DNSConfig.Nameservers).To(Equal([]string{svc.Spec.ClusterIP}))
+		Expect(tmpl.Labels).To(HaveKeyWithValue(ws.LabelPair, pair))
+		Expect(tmpl.Labels).To(HaveKeyWithValue(ws.LabelRole, ws.RoleSandbox))
+		Expect(tmpl.Labels).NotTo(HaveKey(ws.LabelPodCreated))
+		reads := keys.count()
+
+		By("the Sandbox's pod: its UID recorded on the CR and the template marked in one patch")
+		sp1 := agentSandbox(name)
+		w = settle(name)
+		cr = sandboxCR(name)
+		Expect(cr.GetAnnotations()).To(HaveKeyWithValue(ws.AnnotationPodUID, string(sp1.UID)))
+		created, _, _ := unstructured.NestedString(cr.Object, "spec", "podTemplate", "metadata", "labels", ws.LabelPodCreated)
+		Expect(created).To(Equal("true"))
+		Expect(w.Status.Sandbox.Pod.UID).To(Equal(string(sp1.UID)))
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+
+		By("Ready when both recorded pods are Ready")
+		setStatus(sp1, true, "10.244.0.8", nil)
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+		Expect(keys.count()).To(Equal(reads), "the keys are read one time")
+
+		By("each object is owned by the Workspace object, so the garbage collector deletes it with it")
+		for _, o := range []client.Object{&sp, &cp, &svc, &cm, cust, cr} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+			ref := metav1.GetControllerOf(o)
+			Expect(ref).NotTo(BeNil(), o.GetName())
+			Expect(ref.UID).To(Equal(w.UID))
+			Expect(*ref.BlockOwnerDeletion).To(BeTrue())
+		}
+
+		By("no label and no annotation of the Workspace object is copied")
+		w.Labels = map[string]string{"evil": "x"}
+		Expect(k8sClient.Update(ctx, w)).To(Succeed())
+		settle(name)
+		Expect(pod(ws.CustodianPodName(name)).Labels).NotTo(HaveKey("evil"))
+	})
+
+	It("copies each pod's facts into the status", func() {
+		const name = "ws-copy"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		settle(name)
+		cust := pod(ws.CustodianPodName(name))
+		cust.Status.Phase = corev1.PodPending
+		cust.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+			Message: "0/3 nodes are available: 3 Insufficient cpu."}}
+		Expect(k8sClient.Status().Update(ctx, cust)).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Custodian.Pod.Scheduled.Message).To(Equal("0/3 nodes are available: 3 Insufficient cpu."))
+		Expect(w.Status.Message).To(ContainSubstring("Insufficient cpu"))
+
+		setStatus(cust, true, "10.244.0.7", func(s *corev1.PodStatus) {
+			s.ContainerStatuses = []corev1.ContainerStatus{{
+				Name: "harness", Ready: true, RestartCount: 2,
+				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					Reason: "OOMKilled", ExitCode: 137, Message: strings.Repeat("m", 10000)}},
+			}, {
+				Name: "proxy", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off"}},
+			}}
+		})
+		settle(name)
+		sp := agentSandbox(name)
+		setStatus(sp, false, "10.244.0.8", func(s *corev1.PodStatus) {
+			s.Conditions = append(s.Conditions, corev1.PodCondition{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse})
+			s.InitContainerStatuses = []corev1.ContainerStatus{{Name: "jr2-install", State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{Reason: "Completed", ExitCode: 0}}}}
+		})
+		w = settle(name)
+		c := w.Status.Custodian.Pod.Containers
+		Expect(c).To(HaveLen(2))
+		Expect(c[0].Restarts).To(Equal(int32(2)))
+		Expect(c[0].LastEnd.Reason).To(Equal("OOMKilled"))
+		Expect(c[0].LastEnd.ExitCode).To(Equal(int32(137)))
+		Expect(len(c[0].LastEnd.Message)).To(Equal(ws.MaxMessage))
+		Expect(c[1].Waiting.Reason).To(Equal("CrashLoopBackOff"))
+		Expect(w.Status.Sandbox.Pod.ReadyToStartContainers.Status).To(Equal("False"))
+		Expect(w.Status.Sandbox.Pod.Containers[0].Init).To(BeTrue())
+		Expect(w.Status.Sandbox.Pod.IP).To(Equal("10.244.0.8"))
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+	})
+
+	It("judges a Sandbox pod with another UID Lost, and Lost is the last phase", func() {
+		const name = "ws-replaced"
+		ready(name)
+		old := pod(name)
+		Expect(k8sClient.Delete(ctx, old, client.GracePeriodSeconds(0))).To(Succeed())
+		again := agentSandbox(name)
+		setStatus(again, true, "10.244.0.9", nil)
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleSandbox))
+		Expect(w.Status.Lost.Reason).To(Equal("PodReplaced"))
+		Expect(w.Status.Lost.UID).To(Equal(string(old.UID)))
+
+		By("the operator writes no other phase after Lost")
+		Expect(k8sClient.Delete(ctx, again, client.GracePeriodSeconds(0))).To(Succeed())
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Reason).To(Equal("PodReplaced"))
+	})
+
+	It("judges a Custodian pod that is gone Lost, and makes no second one", func() {
+		const name = "ws-custodian-gone"
+		ready(name)
+		cust := pod(ws.CustodianPodName(name))
+		Expect(k8sClient.Delete(ctx, cust, client.GracePeriodSeconds(0))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
+		Expect(w.Status.Lost.Reason).To(Equal("PodDeleted"))
+		Expect(pod(ws.CustodianPodName(name))).To(BeNil(), "a Custodian pod that is gone stays gone")
+	})
+
+	It("judges a pod that failed in place Lost, with its own reason", func() {
+		const name = "ws-evicted"
+		ready(name)
+		sp := pod(name)
+		sp.Status.Phase = corev1.PodFailed
+		sp.Status.Reason = "Evicted"
+		sp.Status.Message = "The node was low on resource: memory."
+		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Reason).To(Equal("PodFailed"))
+		Expect(w.Status.Lost.Message).To(ContainSubstring("low on resource"))
+	})
+
+	It("does not take a pod that another controller owns as the Sandbox's pod", func() {
+		const name = "ws-foreign"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		settle(name)
+		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		settle(name)
+		foreign := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{ws.LabelPair: "x", ws.LabelRole: ws.RoleSandbox}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "i"}}}}
+		Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+		w := settle(name)
+		Expect(sandboxCR(name).GetAnnotations()).NotTo(HaveKey(ws.AnnotationPodUID))
+		Expect(w.Status.Sandbox.Pod).To(BeNil())
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+	})
+
+	It("copies a renewed shutdown time to the Sandbox CR", func() {
+		const name = "ws-renew"
+		w := ready(name)
+		w.Spec.ShutdownTime = metav1.NewTime(clock.Add(45 * time.Minute).Truncate(time.Second))
+		Expect(k8sClient.Update(ctx, w)).To(Succeed())
+		w = settle(name)
+		got, _, _ := unstructured.NestedString(sandboxCR(name).Object, "spec", "shutdownTime")
+		Expect(got).To(Equal(clock.Add(45 * time.Minute).UTC().Format(time.RFC3339)))
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady), "a renewal changes no pod")
+	})
+
+	It("deletes the object when its Sandbox CR is gone and its time has passed", func() {
+		const name = "ws-backstop"
+		ready(name)
+		Expect(k8sClient.Delete(ctx, sandboxCR(name))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, pod(name), client.GracePeriodSeconds(0))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
+		Expect(w.Status.Lost.Reason).To(Equal("SandboxGone"))
+		clock = clock.Add(31 * time.Minute)
+		Expect(settle(name)).To(BeNil(), "the object is gone after its teardown")
+		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+	})
+
+	It("waits for the pods of the pair before it lets a deleted object go", func() {
+		const name = "ws-teardown"
+		w := ready(name)
+		Expect(k8sClient.Delete(ctx, w)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sandboxCR(name)).To(BeNil())
+		Expect(settle(name)).To(BeNil())
+		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+		Expect(pod(name)).To(BeNil())
+	})
+
+	It("waits for its converged ConfigMap", func() {
+		const name = "ws-wait"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, func(w *jr2v1alpha1.Workspace) { w.Spec.Assembly = "ffffffffffff" }))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+		Expect(w.Status.Message).To(ContainSubstring("jr2-converged-ffffffffffff"))
+		Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+	})
+
+	It("refuses an object that the converged ConfigMap does not permit, and makes nothing for it", func() {
+		for name, edit := range map[string]func(*jr2v1alpha1.Workspace){
+			"ws-unknown-id": func(w *jr2v1alpha1.Workspace) { w.Spec.Workspace = "nope" },
+			"ws-repo-host": func(w *jr2v1alpha1.Workspace) {
+				w.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "https://evil.example/acme/app.git"}}
+			},
+			"ws-repo-prefix": func(w *jr2v1alpha1.Workspace) {
+				w.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "https://github.com/acme-evil/app.git"}}
+			},
+			"ws-repo-option": func(w *jr2v1alpha1.Workspace) {
+				w.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "-uhttps://github.com/acme/x"}}
+			},
+		} {
+			Expect(k8sClient.Create(ctx, newWorkspace(name, edit))).To(Succeed())
+			w := settle(name)
+			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused), name)
+			Expect(w.Status.Pair).To(BeEmpty(), name)
+			Expect(pod(ws.CustodianPodName(name))).To(BeNil(), name)
+		}
+	})
+
+	It("refuses a converged ConfigMap that it cannot read", func() {
+		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
+		converged(func(s string) string { return strings.Replace(s, `"version": 1`, `"version": 1, "extra": 1`, 1) })
+		const name = "ws-bad-converged"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+		Expect(w.Status.Message).To(ContainSubstring(`unknown field "extra"`))
+	})
+
+	It("refuses a Workspace object whose fields are wrong or missing", func() {
+		bad := map[string]func(*jr2v1alpha1.Workspace){
+			"the name instance":         func(w *jr2v1alpha1.Workspace) { w.Name = "instance" },
+			"a name above 63":           func(w *jr2v1alpha1.Workspace) { w.Name = strings.Repeat("a", 64) },
+			"a name with a dot":         func(w *jr2v1alpha1.Workspace) { w.Name = "a.b" },
+			"an assembly not hex":       func(w *jr2v1alpha1.Workspace) { w.Spec.Assembly = "../../etc" },
+			"no assembly":               func(w *jr2v1alpha1.Workspace) { w.Spec.Assembly = "" },
+			"a run that is no label":    func(w *jr2v1alpha1.Workspace) { w.Spec.Run = "run/1" },
+			"a public key not 32 bytes": func(w *jr2v1alpha1.Workspace) { w.Spec.PublicKey = base64.StdEncoding.EncodeToString([]byte("short")) },
+			"a short value":             func(w *jr2v1alpha1.Workspace) { w.Spec.Value = "short" },
+			"a value with a space":      func(w *jr2v1alpha1.Workspace) { w.Spec.Value = "value 0123456789abcdef" },
+			"a url with a newline":      func(w *jr2v1alpha1.Workspace) { w.Spec.Repos[0].URL = "https://github.com/acme/a\nb" },
+			"two slots of one name": func(w *jr2v1alpha1.Workspace) {
+				w.Spec.Repos = append(w.Spec.Repos, jr2v1alpha1.RepoSlot{Slot: "app", URL: "https://github.com/acme/b"})
+			},
+			"a path with a control character": func(w *jr2v1alpha1.Workspace) { w.Spec.Path = "a\x01b" },
+		}
+		for what, edit := range bad {
+			w := newWorkspace("ws-bad", edit)
+			Expect(k8sClient.Create(ctx, w)).NotTo(Succeed(), what)
+		}
+
+		By("a missing field")
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "jr2.dev/v1alpha1", "kind": "Workspace",
+			"metadata": map[string]any{"name": "ws-missing", "namespace": ns},
+			"spec":     map[string]any{"assembly": assembly, "workspace": "w", "run": "r", "path": "p", "publicKey": orchKey, "value": "value-0123456789abcdef"},
+		}}
+		err := k8sClient.Create(ctx, u)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("shutdownTime"))
+
+		By("a change of a field that is fixed at create")
+		w := newWorkspace("ws-fixed", nil)
+		Expect(k8sClient.Create(ctx, w)).To(Succeed())
+		w.Spec.Assembly = "ffffffffffff"
+		Expect(k8sClient.Update(ctx, w)).NotTo(Succeed())
+		w = get("ws-fixed")
+		w.Spec.Repos = nil
+		Expect(k8sClient.Update(ctx, w)).NotTo(Succeed())
+		w = get("ws-fixed")
+		w.Spec.Value = "value-ffffffffffffffff"
+		Expect(k8sClient.Update(ctx, w)).NotTo(Succeed())
+		w = get("ws-fixed")
+		w.Spec.ShutdownTime = metav1.NewTime(clock.Add(time.Hour))
+		Expect(k8sClient.Update(ctx, w)).To(Succeed(), "the Lease moves the shutdown time")
+
+		w2 := newWorkspace("ws-norepos", func(w *jr2v1alpha1.Workspace) { w.Spec.Repos = nil })
+		Expect(k8sClient.Create(ctx, w2)).To(Succeed())
+		w2 = get("ws-norepos")
+		w2.Spec.Repos = []jr2v1alpha1.RepoSlot{{Slot: "app", URL: "https://github.com/acme/app"}}
+		Expect(k8sClient.Update(ctx, w2)).NotTo(Succeed(), "repos cannot be added after create")
+	})
+
+	It("refuses a status pair id that it did not write", func() {
+		const name = "ws-forged-pair"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := get(name)
+		w.Status.Pair = "x,y=z"
+		Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+	})
+})

@@ -1,0 +1,434 @@
+/*
+Copyright 2026 Rich Snapp.
+
+SPDX-License-Identifier: MIT
+*/
+
+// Package workspace holds what the operator knows of a Workspace object apart from the API
+// server: the converged ConfigMap's content (this file), the composition of the pair's objects
+// (compose.go), the check of a repo url (repoidentity.go), the read of the Custodian's public keys
+// (keys.go) and the copy of the pods' facts into the status (status.go). It does no I/O but the
+// key read, so each part is tested with no cluster.
+package workspace
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+// ConvergedPrefix is the start of the name of a converged ConfigMap: `jr2-converged-<assembly>`
+// (ADR-0001, ADR-0069).
+const ConvergedPrefix = "jr2-converged-"
+
+// ConvergedKey is the one key of a converged ConfigMap: its content, as JSON.
+const ConvergedKey = "converged.json"
+
+// ConvergedVersion is the version of the content that this operator reads.
+const ConvergedVersion = 1
+
+// MaxConverged bounds the content that the operator parses. A ConfigMap holds at most 1 MiB.
+const MaxConverged = 1 << 20
+
+// MaxProxyConfig bounds `proxy`'s config of one Workspace, because the operator copies it into a
+// ConfigMap of the pair.
+const MaxProxyConfig = 256 << 10
+
+// ConvergedName is the name of the converged ConfigMap of an Assembly.
+func ConvergedName(assembly string) string { return ConvergedPrefix + assembly }
+
+// Converged is the content of a converged ConfigMap: the facts of one Assembly that the operator
+// composes a pair from (ADR-0001). `jr2 up` writes it, one time, as an immutable ConfigMap, and
+// keeps it while the Assembly is current or a live run holds it (ADR-0069). The person who runs
+// `jr2 up` wrote each value of it, so the operator takes from it the names of images and Secrets,
+// which it never takes from a Workspace object. The JSON form is strict: an unknown field is an
+// error, so a writer and this reader cannot drift apart unseen. `testdata/converged.json` is a
+// complete example.
+type Converged struct {
+	// Version is ConvergedVersion.
+	Version int `json:"version"`
+	// Assembly is the Assembly's hash: the suffix of the ConfigMap's name.
+	Assembly string `json:"assembly"`
+	// Kit holds the Kit images of a pair, the same for each Workspace (ADR-0001, ADR-0005).
+	Kit Kit `json:"kit"`
+	// Orchestrator is where the Harness dials the Orchestrator, and how the Custodian's
+	// NetworkPolicy knows the Orchestrator's pods (ADR-0058, ADR-0084).
+	Orchestrator Orchestrator `json:"orchestrator"`
+	// Isolation is the Instance's Isolation case (ADR-0085).
+	Isolation Isolation `json:"isolation"`
+	// Placement is the Instance's `sandbox.nodeSelector` and `sandbox.tolerations` (ADR-0052). It
+	// applies to the Sandbox pod alone: a Custodian is an ordinary pod.
+	// +optional
+	Placement Placement `json:"placement"`
+	// PriorityClass is the class of each pod of a pair: `jr2-sandbox`, or the Instance's own
+	// `priorityClasses.sandbox` (ADR-0060).
+	PriorityClass string `json:"priorityClass"`
+	// Trust names the ConfigMap `jr2-ca` (ADR-0020, ADR-0059): `ca.crt` (the user's `caBundle`)
+	// and `roots.crt` (the roots and `caBundle`). The Custodian's containers and the Sandbox's
+	// init container mount it. Empty: none is mounted.
+	// +optional
+	Trust string `json:"trust,omitempty"`
+	// GitCredentials holds the `match` of each `git.credentials` entry, names only (ADR-0051). A
+	// url in a Workspace object's `repos` must match one.
+	// +optional
+	GitCredentials []GitCredential `json:"gitCredentials,omitempty"`
+	// Workspaces holds the facts of each Workspace of the Assembly, by its id.
+	Workspaces map[string]WorkspaceFacts `json:"workspaces"`
+}
+
+// Kit is the Kit images of a pair, each by its full ref (ADR-0044).
+type Kit struct {
+	// Harness is the image of the Custodian's `harness` container.
+	Harness KitImage `json:"harness"`
+	// Proxy is the image of the Custodian's `proxy` container.
+	Proxy KitImage `json:"proxy"`
+	// Guest is the image that the Sandbox's init container runs to fill `/opt/jr2` (ADR-0037).
+	Guest GuestImage `json:"guest"`
+}
+
+// KitImage is one Kit image of the Custodian.
+type KitImage struct {
+	// Image is the image ref.
+	Image string `json:"image"`
+	// Probe is the command of the container's exec probe: the small static program of the image
+	// that asks the container's own `/healthz` on its loopback (ADR-0063).
+	Probe []string `json:"probe"`
+}
+
+// GuestImage is the Kit image of the guest agent.
+type GuestImage struct {
+	// Image is the image ref.
+	Image string `json:"image"`
+	// Install is the command of the init container. It copies the guest agent and jr2's other
+	// files into `/opt/jr2` (the volume's path is its last word, which the operator adds), and it
+	// writes the trust files `/opt/jr2/etc/ssl/extra.crt` and `/opt/jr2/etc/ssl/bundle.crt` from
+	// `JR2_SANDBOX_CA` and the files of `jr2-ca` at `/etc/jr2/ca` (ADR-0037, ADR-0059).
+	Install []string `json:"install"`
+	// Probe is the command of the `sandbox` container's exec probe: it asks the guest agent
+	// whether it holds its connection to its Custodian (ADR-0063, ADR-0076).
+	Probe []string `json:"probe"`
+}
+
+// Orchestrator is what a pair needs of the Instance's Orchestrator.
+type Orchestrator struct {
+	// Address is host:port of the Orchestrator's listener for Harnesses: port 9443 of its
+	// Service (ADR-0058). The Harness gets it as `JR2_ORCHESTRATOR_ADDR`.
+	Address string `json:"address"`
+	// PodLabels are the labels of the Orchestrator's pods, which the Custodian's NetworkPolicy
+	// admits to the ports of the Harness and the Effector (ADR-0084).
+	PodLabels map[string]string `json:"podLabels"`
+}
+
+// Isolation is the Instance's Isolation case (ADR-0085).
+type Isolation struct {
+	// Case is `node`, `vm` or `gvisor`.
+	Case string `json:"case"`
+	// RuntimeClass is the RuntimeClass of the case: empty for `node`, set for the two others.
+	// +optional
+	RuntimeClass string `json:"runtimeClass,omitempty"`
+}
+
+// Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.
+type Placement struct {
+	// NodeSelector is `sandbox.nodeSelector`.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+	// Tolerations is `sandbox.tolerations`.
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+}
+
+// GitCredential is one entry of `git.credentials`, as far as the operator needs it.
+type GitCredential struct {
+	// Match is a prefix on a Repo's identity, or `*` (ADR-0051).
+	Match string `json:"match"`
+}
+
+// WorkspaceFacts are the facts of one Workspace of the Assembly.
+type WorkspaceFacts struct {
+	// Image is the Sandbox Image, by digest (ADR-0037).
+	Image string `json:"image"`
+	// Size is the Workspace's Size (ADR-0060).
+	Size Size `json:"size"`
+	// WorkGroup is the pod's `fsGroup`, the `workGroup` option of `workspace()`. Absent: 2000
+	// (ADR-0005).
+	// +optional
+	WorkGroup *int64 `json:"workGroup,omitempty"`
+	// FallbackUser is true for a built Sandbox Image that declares no user: it runs as uid 1000
+	// with `HOME=/home/jr2` on an emptyDir (ADR-0037).
+	// +optional
+	FallbackUser bool `json:"fallbackUser,omitempty"`
+	// Env is the env of the `sandbox` container that the Workspace states: the Stand-in of each
+	// Held secret that it grants (ADR-0059). A name that starts with `JR2_` or that is a trust or
+	// a proxy variable is refused.
+	// +optional
+	Env []EnvVar `json:"env,omitempty"`
+	// User is the User Container, when the `workspace()` names one (ADR-0005).
+	// +optional
+	User *UserContainer `json:"user,omitempty"`
+	// Proxy is `proxy`'s config for this Workspace: the Egress list, the Held secrets and their
+	// bound hosts, and the rest. Its format is `proxy`'s; the operator carries it as it is, into
+	// the pair's ConfigMap, where `proxy` reads it as `JR2_PROXY_CONFIG` (ADR-0059, ADR-0084).
+	Proxy json.RawMessage `json:"proxy"`
+	// Secrets names the Secrets that each container of the Custodian mounts. The Harness mounts
+	// none (ADR-0005).
+	// +optional
+	Secrets ContainerSecrets `json:"secrets"`
+}
+
+// Size is a Workspace's Size: its cpu and memory limits, which jr2 reserves whole (ADR-0060).
+type Size struct {
+	// CPU is the cpu limit, as a Kubernetes quantity.
+	CPU resource.Quantity `json:"cpu"`
+	// Memory is the memory limit, as a Kubernetes quantity.
+	Memory resource.Quantity `json:"memory"`
+}
+
+// Split is a container's share of the Size (ADR-0060). Each field is optional.
+type Split struct {
+	// CPU is the share of cpu.
+	// +optional
+	CPU *resource.Quantity `json:"cpu,omitempty"`
+	// Memory is the share of memory.
+	// +optional
+	Memory *resource.Quantity `json:"memory,omitempty"`
+}
+
+// UserContainer is the User Container (ADR-0005).
+type UserContainer struct {
+	// Image is its image.
+	Image string `json:"image"`
+	// Split is its share of the Size. Absent: it shares the pod's budget, by pod-level
+	// resources (ADR-0060).
+	// +optional
+	Split *Split `json:"split,omitempty"`
+}
+
+// EnvVar is one variable of the `sandbox` container.
+type EnvVar struct {
+	// Name is the variable's name.
+	Name string `json:"name"`
+	// Value is its value.
+	Value string `json:"value"`
+}
+
+// ContainerSecrets names the Secrets of the Custodian's containers.
+type ContainerSecrets struct {
+	// Proxy names the Secrets of the Held secrets of this Workspace (ADR-0059).
+	// +optional
+	Proxy []string `json:"proxy,omitempty"`
+	// Effector names the Effect secrets of this Workspace's Effects and the push Secrets of its
+	// Repos (ADR-0068). The Custodian has no `effector` container yet, so the operator mounts
+	// none of them.
+	// +optional
+	Effector []string `json:"effector,omitempty"`
+}
+
+// envName is a C identifier, which a shell can read.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+// reservedEnv are the variables that jr2 sets in the `sandbox` container, or that would change
+// where its traffic goes or whom it trusts (ADR-0059, R2).
+var reservedEnv = map[string]bool{
+	"HOME": true, "PATH": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
+	"REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "GIT_SSL_CAINFO": true, "GIT_SSL_CAPATH": true,
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
+	"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
+	"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true, "LD_PRELOAD": true,
+}
+
+// ParseConverged reads the content of a converged ConfigMap. It refuses an unknown field, a
+// version other than ConvergedVersion, an Assembly other than assembly, and each value that it
+// cannot use: the error names the field.
+func ParseConverged(data string, assembly string) (*Converged, error) {
+	if len(data) > MaxConverged {
+		return nil, fmt.Errorf("%s is %d bytes, above %d", ConvergedKey, len(data), MaxConverged)
+	}
+	dec := json.NewDecoder(strings.NewReader(data))
+	dec.DisallowUnknownFields()
+	var c Converged
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("%s is not valid: %w", ConvergedKey, err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("%s holds more than one JSON value", ConvergedKey)
+	}
+	if err := c.check(assembly); err != nil {
+		return nil, fmt.Errorf("%s: %w", ConvergedKey, err)
+	}
+	return &c, nil
+}
+
+func (c *Converged) check(assembly string) error {
+	if c.Version != ConvergedVersion {
+		return fmt.Errorf("version is %d; this operator reads version %d", c.Version, ConvergedVersion)
+	}
+	if c.Assembly != assembly {
+		return fmt.Errorf("assembly is %q, not %q", c.Assembly, assembly)
+	}
+	for name, img := range map[string]KitImage{"kit.harness": c.Kit.Harness, "kit.proxy": c.Kit.Proxy} {
+		if err := checkImage(name+".image", img.Image); err != nil {
+			return err
+		}
+		if err := checkCommand(name+".probe", img.Probe); err != nil {
+			return err
+		}
+	}
+	if err := checkImage("kit.guest.image", c.Kit.Guest.Image); err != nil {
+		return err
+	}
+	if err := checkCommand("kit.guest.install", c.Kit.Guest.Install); err != nil {
+		return err
+	}
+	if err := checkCommand("kit.guest.probe", c.Kit.Guest.Probe); err != nil {
+		return err
+	}
+	if err := checkHostPort("orchestrator.address", c.Orchestrator.Address); err != nil {
+		return err
+	}
+	if len(c.Orchestrator.PodLabels) == 0 {
+		return errors.New("orchestrator.podLabels is empty: the Custodian's policy would admit each pod of the namespace")
+	}
+	if err := checkLabels("orchestrator.podLabels", c.Orchestrator.PodLabels); err != nil {
+		return err
+	}
+	switch c.Isolation.Case {
+	case "node":
+		if c.Isolation.RuntimeClass != "" {
+			return errors.New("isolation.runtimeClass is set for the case node")
+		}
+	case "vm", "gvisor":
+		if errs := validation.IsDNS1123Subdomain(c.Isolation.RuntimeClass); len(errs) > 0 {
+			return fmt.Errorf("isolation.runtimeClass %q: %s", c.Isolation.RuntimeClass, strings.Join(errs, "; "))
+		}
+	default:
+		return fmt.Errorf("isolation.case %q is not node, vm or gvisor", c.Isolation.Case)
+	}
+	if err := checkLabels("placement.nodeSelector", c.Placement.NodeSelector); err != nil {
+		return err
+	}
+	if errs := validation.IsDNS1123Subdomain(c.PriorityClass); len(errs) > 0 {
+		return fmt.Errorf("priorityClass %q: %s", c.PriorityClass, strings.Join(errs, "; "))
+	}
+	if c.Trust != "" {
+		if errs := validation.IsDNS1123Subdomain(c.Trust); len(errs) > 0 {
+			return fmt.Errorf("trust %q: %s", c.Trust, strings.Join(errs, "; "))
+		}
+	}
+	for i, g := range c.GitCredentials {
+		if g.Match == "" {
+			return fmt.Errorf("gitCredentials[%d].match is empty", i)
+		}
+	}
+	for id, w := range c.Workspaces {
+		if err := w.check(); err != nil {
+			return fmt.Errorf("workspaces[%q].%w", id, err)
+		}
+	}
+	return nil
+}
+
+func (w *WorkspaceFacts) check() error {
+	if err := checkImage("image", w.Image); err != nil {
+		return err
+	}
+	if w.Size.CPU.Sign() <= 0 || w.Size.Memory.Sign() <= 0 {
+		return errors.New("size: cpu and memory must each be above 0")
+	}
+	if w.Size.Memory.Cmp(resource.MustParse(MinSandboxMemory)) < 0 {
+		return fmt.Errorf("size.memory %s is below the floor of the sandbox container, %s", w.Size.Memory.String(), MinSandboxMemory)
+	}
+	if w.WorkGroup != nil && (*w.WorkGroup < 1 || *w.WorkGroup > 2147483647) {
+		return fmt.Errorf("workGroup %d is not a group id above 0", *w.WorkGroup)
+	}
+	seen := map[string]bool{}
+	for i, e := range w.Env {
+		if !envName.MatchString(e.Name) {
+			return fmt.Errorf("env[%d].name %q is not a variable name", i, e.Name)
+		}
+		if strings.HasPrefix(e.Name, "JR2_") || reservedEnv[e.Name] {
+			return fmt.Errorf("env[%d].name %s is jr2's own", i, e.Name)
+		}
+		if seen[e.Name] {
+			return fmt.Errorf("env[%d].name %s is set two times", i, e.Name)
+		}
+		seen[e.Name] = true
+		if strings.ContainsRune(e.Value, 0) {
+			return fmt.Errorf("env[%d].value holds a NUL byte", i)
+		}
+	}
+	if w.User != nil {
+		if err := checkImage("user.image", w.User.Image); err != nil {
+			return err
+		}
+		if _, _, err := SandboxShare(w); err != nil {
+			return err
+		}
+	}
+	if len(w.Proxy) > MaxProxyConfig {
+		return fmt.Errorf("proxy is %d bytes, above %d", len(w.Proxy), MaxProxyConfig)
+	}
+	if t := bytes.TrimSpace(w.Proxy); len(t) == 0 || t[0] != '{' {
+		return errors.New("proxy is not a JSON object")
+	}
+	for kind, names := range map[string][]string{"proxy": w.Secrets.Proxy, "effector": w.Secrets.Effector} {
+		if len(names) > 64 {
+			return fmt.Errorf("secrets.%s names %d Secrets, above 64", kind, len(names))
+		}
+		for _, n := range names {
+			if errs := validation.IsDNS1123Subdomain(n); len(errs) > 0 {
+				return fmt.Errorf("secrets.%s: %q is not a Secret name", kind, n)
+			}
+		}
+	}
+	return nil
+}
+
+// imageRef is what an image ref may hold. A ref has no space and no control character.
+var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,511}$`)
+
+func checkImage(field, ref string) error {
+	if !imageRef.MatchString(ref) {
+		return fmt.Errorf("%s %q is not an image ref", field, ref)
+	}
+	return nil
+}
+
+func checkCommand(field string, argv []string) error {
+	if len(argv) == 0 || len(argv) > 16 || !strings.HasPrefix(argv[0], "/") {
+		return fmt.Errorf("%s must be 1 to 16 words whose first is an absolute path", field)
+	}
+	for _, a := range argv {
+		if a == "" || strings.ContainsAny(a, "\x00\n") {
+			return fmt.Errorf("%s holds an empty word or a control character", field)
+		}
+	}
+	return nil
+}
+
+func checkHostPort(field, v string) error {
+	host, port, ok := splitHostPort(v)
+	if !ok || host == "" || port == "" {
+		return fmt.Errorf("%s %q is not host:port", field, v)
+	}
+	return nil
+}
+
+func checkLabels(field string, m map[string]string) error {
+	for k, v := range m {
+		if errs := validation.IsQualifiedName(k); len(errs) > 0 {
+			return fmt.Errorf("%s: key %q: %s", field, k, strings.Join(errs, "; "))
+		}
+		if errs := validation.IsValidLabelValue(v); len(errs) > 0 {
+			return fmt.Errorf("%s: value %q: %s", field, v, strings.Join(errs, "; "))
+		}
+	}
+	return nil
+}
