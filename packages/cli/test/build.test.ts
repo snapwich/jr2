@@ -34,6 +34,8 @@ import {
   sweepHost,
   sweepNodes,
   KIT_IMAGE_HOME,
+  KIT_IMAGES,
+  EFFECTOR_MODULE,
   SUPPORTED_PLATFORMS,
   type BuildPort,
   type BuildRequest,
@@ -144,6 +146,9 @@ const ALL_KIT_IMAGES = [
   "sandbox",
 ] as const;
 
+/** The images that build from the Go module `effector/`. */
+const GO_IMAGES = ["dockerd", "effector", "guest", "harness", "proxy"];
+
 /** Which refs an edit moved, by name, sorted. */
 function moved(before: Record<string, string>, after: Record<string, string>): string[] {
   return Object.keys(before)
@@ -157,14 +162,17 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
   const base = kitFiles("export const x = 1;\n");
   const before = await kitImageRefs(await mkTree(base), { platforms: AMD64 });
   const rows: Array<[string, string[]]> = [
-    // jr2-probe is the exec probe of each image that has one (ADR-0063), and the guest's copy.
-    ["effector/cmd/jr2-probe/main.go", ["dockerd", "effector", "guest", "harness"]],
-    // package internal is linked by the Effector, `proxy` and the guest agent.
-    ["effector/internal/wire/wire.go", ["effector", "guest", "proxy"]],
-    ["effector/cmd/jr2-proxy/main.go", ["proxy"]],
-    ["effector/cmd/effector/main.go", ["effector"]],
-    ["effector/cmd/jr2-guest/main.go", ["guest"]],
-    ["effector/cmd/jr2-install/main.go", ["guest"]],
+    // Each image that builds from the Go module `effector/` hashes the whole module (ADR-0038:
+    // over-hash deliberately), so an edit anywhere in it, a new folder too, moves each of them.
+    ["effector/cmd/jr2-probe/main.go", GO_IMAGES],
+    ["effector/internal/wire/wire.go", GO_IMAGES],
+    ["effector/cmd/jr2-proxy/main.go", GO_IMAGES],
+    ["effector/cmd/effector/main.go", GO_IMAGES],
+    ["effector/cmd/jr2-guest/main.go", GO_IMAGES],
+    ["effector/cmd/jr2-install/main.go", GO_IMAGES],
+    ["effector/cmd/a-new-program/main.go", GO_IMAGES],
+    // `effector/bin` is the linter and the local build, which the kit root's .dockerignore drops.
+    ["effector/bin/golangci-lint", []],
     ["deploy/guest/gitconfig", ["guest"]],
     ["deploy/sandbox/Dockerfile", ["sandbox"]],
     // The cache is the operator's binary (`/manager instance-cache`, ADR-0051).
@@ -177,6 +185,28 @@ test("an edit moves exactly the Kit refs of the images that are built from it (A
       platforms: AMD64,
     });
     assert.deepEqual(moved(before, after), images, `an edit to ${path}`);
+  }
+});
+
+test("each COPY of each Kit Dockerfile is a path that its image's address covers (ADR-0038)", async () => {
+  const root = new URL("../../../", import.meta.url).pathname;
+  for (const [name, image] of Object.entries(KIT_IMAGES)) {
+    const text = await readFile(join(root, image.dockerfile), "utf8");
+    // A COPY or ADD from the context: not one `--from` a stage or an image. Its last word is the target.
+    for (const m of text.replace(/\\\n/g, " ").matchAll(/^\s*(?:COPY|ADD)\s+(.+)$/gim)) {
+      const words = m[1]!.trim().split(/\s+/);
+      if (words.some((w) => w.startsWith("--from="))) continue;
+      const paths = words.filter((w) => !w.startsWith("--")).slice(0, -1);
+      for (const p of paths) {
+        const path = join(image.context, p).replace(/\/+$/, "");
+        const sources = image.goModule ? [...image.sources, EFFECTOR_MODULE] : image.sources;
+        const covered = sources.some((src) => path === src || path.startsWith(`${src}/`));
+        assert.ok(
+          covered,
+          `${name}: ${image.dockerfile} copies ${path}, which ${JSON.stringify(sources)} do not cover`,
+        );
+      }
+    }
   }
 });
 

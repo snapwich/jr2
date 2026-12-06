@@ -34,6 +34,7 @@
 // pnpm + docker + kind + crictl subprocesses.
 
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -363,14 +364,21 @@ type KitImage = {
   /** What the walk skips — only entries this image's OWN `.dockerignore` really drops (see the
    * `KIT_*_EXCLUDE` sets above): context-invisible, so skipping them cannot under-hash. */
   exclude: Set<string>;
+  /** The image builds from the Go module `effector/`, and its address covers the whole module
+   * ({@link EFFECTOR_MODULE}), walked with its own exclusions. */
+  goModule?: true;
 };
 
-/** The Go module of jr2's own programs, by the parts that an image copies. Each Go image of the
- * kit root copies `go.mod` and its own `cmd/` folders; the ones that link a package of `internal/`
- * copy the whole of it, so their address covers the whole of it. */
-const EFFECTOR_MOD = "effector/go.mod";
-const EFFECTOR_INTERNAL = "effector/internal";
-const JR2_PROBE = "effector/cmd/jr2-probe";
+/** The Go module of jr2's own programs, hashed whole for each image that builds from it (ADR-0038:
+ * over-hash deliberately). A hand-picked list of its folders moves no tag when a Dockerfile gains a
+ * `COPY effector/...`, or when a program starts to import a package of `internal/`. */
+export const EFFECTOR_MODULE = "effector";
+/** For the walk of `effector/`, apart from the image's other sources: what the kit root's
+ * `.dockerignore` drops there, `effector/bin` (the linter and the local build), and the package dirs
+ * that it drops at any depth. No package of the module is named `bin`. It is a set of its own because
+ * the walk drops a name at any depth: `bin` in the set of the harness image would also drop
+ * `packages/harness/bin`, which is context content. */
+const KIT_EFFECTOR_EXCLUDE = new Set([...KIT_PACKAGE_EXCLUDE, "bin"]);
 
 export const KIT_IMAGES: Record<KitImageName, KitImage> = {
   orchestrator: {
@@ -400,24 +408,27 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     repo: "jr2-harness",
     dockerfile: "deploy/harness/Dockerfile",
     context: ".",
-    sources: ["packages/harness", "deploy/harness", EFFECTOR_MOD, JR2_PROBE],
+    sources: ["packages/harness", "deploy/harness"],
     exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
   },
   // `proxy` (ADR-0059, ADR-0084): jr2-proxy, which links the dial guard and package proxy.
   proxy: {
     repo: "jr2-proxy",
     dockerfile: "deploy/proxy/Dockerfile",
     context: ".",
-    sources: ["deploy/proxy", EFFECTOR_MOD, EFFECTOR_INTERNAL, "effector/cmd/jr2-proxy"],
+    sources: ["deploy/proxy"],
     exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
   },
   // The Effector of a Custodian (ADR-0068), with jr2-probe.
   effector: {
     repo: "jr2-effector",
     dockerfile: "deploy/effector/Dockerfile",
     context: ".",
-    sources: ["deploy/effector", EFFECTOR_MOD, EFFECTOR_INTERNAL, "effector/cmd/effector", JR2_PROBE],
+    sources: ["deploy/effector"],
     exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
   },
   // The guest agent and what jr2 brings beside it into `/opt/jr2` (ADR-0037): jr2-guest, jr2-probe,
   // jr2-install, and the folder that holds the Dockerfile and jr2's git config.
@@ -425,15 +436,9 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     repo: "jr2-guest",
     dockerfile: "deploy/guest/Dockerfile",
     context: ".",
-    sources: [
-      "deploy/guest",
-      EFFECTOR_MOD,
-      EFFECTOR_INTERNAL,
-      "effector/cmd/jr2-guest",
-      "effector/cmd/jr2-install",
-      JR2_PROBE,
-    ],
+    sources: ["deploy/guest"],
     exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
   },
   // The stock Sandbox Image (ADR-0037): its own folder is its context, as a built Sandbox Image's is.
   sandbox: {
@@ -458,8 +463,9 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     repo: "jr2-dockerd",
     dockerfile: "deploy/dockerd/Dockerfile",
     context: ".",
-    sources: ["deploy/dockerd", EFFECTOR_MOD, JR2_PROBE],
+    sources: ["deploy/dockerd"],
     exclude: KIT_PACKAGE_EXCLUDE,
+    goModule: true,
   },
 };
 
@@ -573,11 +579,15 @@ export async function kitImageRefs(
   const suffix = platformSuffix(opts.platforms);
   for (const name of Object.keys(KIT_IMAGES) as KitImageName[]) {
     const image = KIT_IMAGES[name];
-    const hash = await contentHash(
+    let hash = await contentHash(
       image.sources.map((s) => join(kitRoot, s)),
       `kit:${image.repo}`,
       image.exclude,
     );
+    if (image.goModule) {
+      const module = await contentHash([join(kitRoot, EFFECTOR_MODULE)], `kit:${image.repo}:go`, KIT_EFFECTOR_EXCLUDE);
+      hash = createHash("sha256").update(`${hash}\n${module}\n`).digest("hex").slice(0, 12);
+    }
     refs[name] = `${opts.registry ? `${opts.registry}/` : ""}${image.repo}:${hash}${suffix}`;
   }
   return refs;
