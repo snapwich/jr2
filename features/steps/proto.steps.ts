@@ -1,0 +1,398 @@
+// The steps of `proto.feature` (ADR-0001, ADR-0005, ADR-0068, ADR-0084, ADR-0085): the v1 data plane
+// read from its own objects. A step reads the Workspace object and the Command object by the
+// Orchestrator's own readers (`workspaceView`, `commandView`), because each field of them is hostile
+// data. A step never reads a Sandbox CR. A Working tool is a `bash` call of the scripted model, and
+// a step reads the tool result that the model reads.
+
+import { Then, When } from "@cucumber/cucumber";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { commandView, workspaceView, type WorkspaceView } from "@jr2/orchestrator/internal";
+import { E2EWorld } from "./world.ts";
+import { kubectl, probeJson, toolResultWith } from "./kind.steps.ts";
+
+/** The resources of the objects, as kubectl names them. */
+const WORKSPACES = "workspaces.jr2.dev";
+const COMMANDS = "commands.jr2.dev";
+/** The container of a Sandbox pod where Workspace code runs (operator/internal/workspace). */
+const SANDBOX_CONTAINER = "sandbox";
+/** An official image from ECR Public, on the Egress list of `docker-instance/jr2.config.ts`. */
+const BUSYBOX = "public.ecr.aws/docker/library/busybox:1.37";
+/** How long one Docker call of the Agent may take: a pull through the Fence. */
+const DOCKER_MS = 600_000;
+
+/** What the steps of one scenario keep. */
+type ProtoState = {
+  workspace?: { name: string; pod: string; custodianPod?: string };
+  egressTargets?: Record<string, string>;
+  echoSeen?: number;
+};
+const states = new WeakMap<E2EWorld, ProtoState>();
+const state = (world: E2EWorld): ProtoState => {
+  let s = states.get(world);
+  if (!s) states.set(world, (s = {}));
+  return s;
+};
+
+/** The Workspace objects of the run, read by their shape. */
+async function workspacesOf(world: E2EWorld): Promise<WorkspaceView[]> {
+  assert.ok(world.runId, "a runId was carried from a prior step");
+  const out = await kubectl(world, ["get", WORKSPACES, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const items = (JSON.parse(out) as { items?: unknown[] }).items ?? [];
+  return items.map((o) => workspaceView(o)).filter((v): v is WorkspaceView => v !== undefined);
+}
+
+/** The run's Workspace, once the operator says Ready: the object's name, its Sandbox pod and its
+ * Custodian pod. */
+async function readyWorkspace(world: E2EWorld, ms = 240_000): Promise<{ name: string; pod: string }> {
+  const kept = state(world).workspace;
+  if (kept) return kept;
+  let last: WorkspaceView[] = [];
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000)) {
+    last = await workspacesOf(world);
+    const ready = last.find((w) => w.phase === "Ready" && w.sandbox.ready?.status === "True");
+    if (ready) {
+      const ws = {
+        name: ready.name,
+        pod: ready.sandbox.pod?.name ?? ready.name,
+        ...(ready.custodian.pod?.name ? { custodianPod: ready.custodian.pod.name } : {}),
+      };
+      state(world).workspace = ws;
+      return ws;
+    }
+  }
+  throw new Error(
+    `no Workspace object of run ${world.runId} became Ready (last: ${JSON.stringify(
+      last.map((w) => ({ name: w.name, phase: w.phase, message: w.message, lost: w.lost })),
+    )}); read \`kubectl -n ${world.namespace} describe ${WORKSPACES}\``,
+  );
+}
+
+/** kubectl with STDIN: how a secret reaches a scan without being in its argv or env. */
+function kubectlInput(world: E2EWorld, args: string[], input: string): Promise<string> {
+  assert.ok(world.namespace, "a @kind scenario has its namespace set in setupKind");
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      "kubectl",
+      ["--namespace", world.namespace!, ...args],
+      { maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) =>
+        err ? reject(new Error(`kubectl ${args[0]}: ${stderr || err.message}`)) : resolve(stdout),
+    );
+    child.stdin?.end(input);
+  });
+}
+
+/** A scan that reads a value from stdin, then looks for it in every environ of /proc and every
+ * regular file it can read. It prints CLEAN, or FOUND and the places. */
+const VALUE_SCAN =
+  `const fs=require("fs"),path=require("path");const key=fs.readFileSync(0,"utf8").trim();const hits=[];` +
+  `if(!key){console.log("NO KEY GIVEN");process.exit(0)}` +
+  `for(const pid of fs.readdirSync("/proc")){if(!/^\\d+$/.test(pid))continue;` +
+  `try{if(fs.readFileSync("/proc/"+pid+"/environ").includes(key))hits.push("/proc/"+pid+"/environ")}catch{}}` +
+  `const skip=new Set(["/proc","/sys","/dev"]);` +
+  `const walk=(d)=>{let es;try{es=fs.readdirSync(d,{withFileTypes:true})}catch{return}` +
+  `for(const e of es){const p=path.join(d,e.name);if(skip.has(p))continue;` +
+  `if(e.isDirectory())walk(p);else if(e.isFile()){try{if(fs.statSync(p).size>(64<<20))continue;` +
+  `if(fs.readFileSync(p).includes(key))hits.push(p)}catch{}}}};walk("/");` +
+  `console.log(hits.length?"FOUND "+hits.join(" "):"CLEAN")`;
+
+/** Run the value scan in the Sandbox container, with the image's own node. */
+async function scanSandbox(world: E2EWorld, value: string): Promise<string> {
+  const { pod } = await readyWorkspace(world);
+  const out = await kubectlInput(
+    world,
+    ["exec", "-i", `pod/${pod}`, "-c", SANDBOX_CONTAINER, "--", "node", "-e", VALUE_SCAN],
+    value,
+  );
+  return out.trim();
+}
+
+/** A script for the Agent's bash, sent as base64 so that no quote of the shell changes it. */
+function nodeScript(js: string, arg: unknown): string {
+  return `node -e "$(echo ${Buffer.from(js).toString("base64")} | base64 -d)" ${shellQuote(JSON.stringify(arg))}`;
+}
+const shellQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+// --- the Workspace object ---------------------------------------------------------------------
+
+Then("the run's Workspace object becomes Ready", async function (this: E2EWorld): Promise<void> {
+  const ws = await readyWorkspace(this);
+  this.sandboxBefore = ws.name;
+});
+
+// --- (a) a Working tool through the guest agent, and a Stand-in through `proxy` ------------------
+
+When("the Agent's bash prints where it runs", async function (this: E2EWorld): Promise<void> {
+  assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+  await readyWorkspace(this);
+  await this.provider.release("bash", { command: `echo "PROTO-WHERE $(hostname) $(id -u) $(pwd)"` });
+});
+
+Then(
+  "the bash call ran in the run's Sandbox pod, in the work folder",
+  { timeout: 360_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const { name, pod } = await readyWorkspace(this);
+    const text = await toolResultWith(this, /PROTO-WHERE \S+ \d+ \//);
+    const m = /PROTO-WHERE (\S+) (\d+) (\S+)/.exec(text);
+    assert.ok(m, `the probe printed its line: ${text}`);
+    // A pod's host name is its own name, or the name that agent-sandbox gives it: the Sandbox's,
+    // which is the Workspace object's (ADR-0001).
+    assert.ok([pod, name].includes(m[1]!), `the bash call ran in the Sandbox pod ${pod}, not in ${m[1]}`);
+    assert.match(m[3]!, /^\/work(\/|$)/, "the bash call ran under /work, where the Turn's cwd is");
+  },
+);
+
+Then(
+  "no env of the Sandbox container and no field of its pod holds the provider key",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.providerKey, "the scenario's provider key is set (World.setupKind)");
+    const { pod } = await readyWorkspace(this);
+    const spec = await kubectl(this, ["get", "pod", pod, "-o", "json"]);
+    assert.ok(!spec.includes(this.providerKey), "the Sandbox pod's object holds no form of the provider key");
+    const env = await kubectl(this, ["exec", `pod/${pod}`, "-c", SANDBOX_CONTAINER, "--", "env"]);
+    assert.ok(!env.includes(this.providerKey), "the Sandbox container's env holds no provider key");
+    assert.doesNotMatch(env, /^JR2_PROVIDER_API_KEY=/m, "the Sandbox container's env names no provider key");
+    assert.equal(await scanSandbox(this, this.providerKey), "CLEAN", "no file of the Sandbox holds the provider key");
+  },
+);
+
+// --- (b) the Egress list ---------------------------------------------------------------------------
+
+/** The probe of the Fence. For each target, a TCP connection, then a TLS handshake with no check of
+ * the certificate, or an HTTP GET: what the client got back. A name off the list is looked up first. */
+const EGRESS_PROBE = String.raw`
+const net=require("net"),tls=require("tls"),dns=require("dns").promises;
+const t=JSON.parse(process.argv[1]);const out={};
+const tlsTry=(host,port)=>new Promise(r=>{const s=tls.connect({host,port,servername:undefined,rejectUnauthorized:false});
+const done=(v)=>{s.destroy();r(v)};s.setTimeout(10000,()=>done({err:"timeout"}));
+s.on("secureConnect",()=>{const c=s.getPeerCertificate();done({tls:true,issuer:c&&c.issuer?JSON.stringify(c.issuer):"",subject:c&&c.subject?JSON.stringify(c.subject):""})});
+s.on("error",e=>done({err:e.code||e.message}))});
+const httpTry=(host,port)=>new Promise(r=>{const s=net.connect({host,port});let b="";
+const done=(v)=>{s.destroy();r(v)};s.setTimeout(10000,()=>done({err:"timeout",bytes:b.slice(0,200)}));
+s.on("connect",()=>s.write("GET / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n"));
+s.on("data",d=>{b+=d});s.on("end",()=>done({bytes:b.slice(0,400)}));s.on("error",e=>done({err:e.code||e.message,bytes:b.slice(0,200)}))});
+(async()=>{
+try{await dns.lookup(t.offList);out.offList={resolved:true}}catch(e){out.offList={resolved:false,err:e.code||e.message}}
+out.api=await tlsTry(t.api,443);
+out.node=await tlsTry(t.node,10250);
+out.pod=await httpTry(t.pod,Number(t.podPort));
+try{const r=await fetch(t.echo,{signal:AbortSignal.timeout(15000)});out.echo={status:r.status}}catch(e){out.echo={err:(e.cause&&e.cause.code)||e.message}}
+console.log("PROTO-EGRESS "+JSON.stringify(out));})();`;
+
+type TlsSeen = { tls?: boolean; issuer?: string; subject?: string; err?: string };
+type EgressSeen = {
+  offList: { resolved: boolean; err?: string };
+  api: TlsSeen;
+  node: TlsSeen;
+  pod: { bytes?: string; err?: string };
+  echo: { status?: number; err?: string };
+};
+
+When(
+  "the Agent's bash dials a host off the Egress list, another pod, the API server, the node and the echo",
+  { timeout: 360_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.provider && this.echoUrl, "the scenario's scripted model and echo are running (World.setupKind)");
+    await readyWorkspace(this);
+    // The targets, read on the host: the API server's Service address, the node's address, and the
+    // Orchestrator pod's address and port.
+    const api = (
+      await kubectl(this, ["get", "service", "kubernetes", "-n", "default", "-o", "jsonpath={.spec.clusterIP}"])
+    ).trim();
+    const node = (
+      await kubectl(this, [
+        "get",
+        "nodes",
+        "-o",
+        `jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}`,
+      ])
+    ).trim();
+    const orch = JSON.parse(await kubectl(this, ["get", "pod", "-l", "app=jr2-orchestrator", "-o", "json"])) as {
+      items: Array<{
+        status?: { podIP?: string };
+        spec: { containers: Array<{ ports?: Array<{ containerPort: number }> }> };
+      }>;
+    };
+    const pod = orch.items[0]?.status?.podIP ?? "";
+    const podPort = orch.items[0]?.spec.containers[0]?.ports?.[0]?.containerPort ?? 8080;
+    assert.ok(api && node && pod, `the probe's targets were read (api ${api}, node ${node}, pod ${pod})`);
+    const targets = { offList: "example.org", api, node, pod, podPort: String(podPort), echo: this.echoUrl };
+    state(this).egressTargets = targets;
+    state(this).echoSeen = this.provider.echo.seen.length;
+    await this.provider.release("bash", { command: nodeScript(EGRESS_PROBE, targets) });
+  },
+);
+
+async function egressSeen(world: E2EWorld): Promise<EgressSeen> {
+  return probeJson<EgressSeen>(await toolResultWith(world, "PROTO-EGRESS {"), "PROTO-EGRESS ");
+}
+
+Then("the host off the Egress list did not resolve", { timeout: 360_000 }, async function (this: E2EWorld) {
+  const seen = await egressSeen(this);
+  assert.equal(seen.offList.resolved, false, `a name off the Egress list resolved: ${JSON.stringify(seen.offList)}`);
+});
+
+Then(
+  "another pod, the API server and the node gave the Sandbox no byte of their own",
+  { timeout: 360_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const seen = await egressSeen(this);
+    // A TLS handshake that completes is the Custodian's only when its certificate is jr2's: the API
+    // server's and the kubelet's are the cluster's.
+    for (const [what, s] of [
+      ["the API server", seen.api],
+      ["the node", seen.node],
+    ] as const) {
+      if (s.tls) {
+        assert.doesNotMatch(
+          `${s.issuer} ${s.subject}`,
+          /kubernetes|kube-apiserver|kind|@\d+/i,
+          `${what} answered TLS: ${JSON.stringify(s)}`,
+        );
+      }
+    }
+    // The Orchestrator answers HTTP. Bytes that came back are the Custodian's refusal, or nothing.
+    const bytes = seen.pod.bytes ?? "";
+    assert.doesNotMatch(bytes, /^HTTP\/1\.[01] 2\d\d/, `another pod answered: ${JSON.stringify(seen.pod)}`);
+  },
+);
+
+Then("the echo, a host on the Egress list, answered", { timeout: 360_000 }, async function (this: E2EWorld) {
+  const seen = await egressSeen(this);
+  assert.equal(seen.echo.status, 200, `the echo did not answer: ${JSON.stringify(seen.echo)}`);
+  assert.ok(this.provider!.echo.seen.length > (state(this).echoSeen ?? 0), "the echo received the request");
+});
+
+// --- (c) the Repo cache and the cut --------------------------------------------------------------
+
+Then(
+  "the Agent's Turn started, which comes after a ready cut",
+  { timeout: 360_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+    // The body asks its Agent only when its cut is `ready` (`workflows/_body.ts`): a parked turn
+    // request that offers `finish` is the proof.
+    await this.provider.holding("finish");
+  },
+);
+
+Then(
+  "the Worktree {string} in the Sandbox is on branch {string}",
+  async function (this: E2EWorld, tree: string, branch: string): Promise<void> {
+    const { pod } = await readyWorkspace(this);
+    const head = await kubectl(this, [
+      "exec",
+      `pod/${pod}`,
+      "-c",
+      SANDBOX_CONTAINER,
+      "--",
+      "git",
+      "-c",
+      "safe.directory=*",
+      "-C",
+      tree,
+      "symbolic-ref",
+      "--short",
+      "HEAD",
+    ]);
+    assert.equal(head.trim(), branch);
+  },
+);
+
+Then(
+  "jr2 status shows the seed Repo fetched and served by the Repo cache",
+  async function (this: E2EWorld): Promise<void> {
+    const r = await this.runCli(["status", "--json"]);
+    assert.equal(r.code, 0, `jr2 status failed: ${r.stderr}`);
+    const report = this.resultJson<{
+      cluster?: {
+        repoCache?: {
+          deployed?: boolean;
+          repos?: Array<{ url: string; present: boolean; lastFetched?: string; lastServed?: string }>;
+        };
+      };
+    }>();
+    const repos = report.cluster?.repoCache?.repos ?? [];
+    const seed = repos.find((x) => x.url === "http://seed.jr2-e2e-seed.svc.cluster.local/app.git");
+    assert.ok(seed, `the Repo cache knows the seed Repo: ${JSON.stringify(report.cluster?.repoCache)}`);
+    assert.equal(seed.present, true, "the bare repository is on the cache's volume");
+    assert.ok(seed.lastFetched, "the cache fetched the seed Repo");
+    assert.ok(seed.lastServed, "the cache served the seed Repo to a clone");
+  },
+);
+
+// --- (e) the Command pod ---------------------------------------------------------------------------
+
+async function commandsOf(world: E2EWorld): Promise<Array<NonNullable<ReturnType<typeof commandView>>>> {
+  assert.ok(world.runId, "a runId was carried from a prior step");
+  const out = await kubectl(world, ["get", COMMANDS, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const items = (JSON.parse(out) as { items?: unknown[] }).items ?? [];
+  return items.map((o) => commandView(o)).filter((v) => v !== undefined);
+}
+
+Then(
+  "a Command object of the run is Running, and its pod is not the Sandbox's",
+  { timeout: 360_000 },
+  async function (this: E2EWorld): Promise<void> {
+    let last: unknown;
+    for (const deadline = Date.now() + 240_000; Date.now() < deadline; await sleep(1000)) {
+      const commands = await commandsOf(this);
+      last = commands;
+      const running = commands.find((c) => c.phase === "Running");
+      if (!running) continue;
+      const { pod } = await readyWorkspace(this);
+      const commandPod = running.pod?.name ?? running.name;
+      assert.notEqual(commandPod, pod, "the command runs in a pod of its own");
+      const spec = JSON.parse(await kubectl(this, ["get", "pod", commandPod, "-o", "json"])) as {
+        spec: { containers: Array<{ name: string }> };
+      };
+      assert.ok(spec.spec.containers.length > 0, "the Command pod exists");
+      return;
+    }
+    throw new Error(`no Command object of run ${this.runId} became Running (last: ${JSON.stringify(last)})`);
+  },
+);
+
+Then(
+  "no env and no file of the Sandbox container holds the {string} value",
+  { timeout: 300_000 },
+  async function (this: E2EWorld, _name: string): Promise<void> {
+    assert.ok(this.echoToken, "the scenario's echo-token is set (World.setupKind)");
+    assert.equal(await scanSandbox(this, this.echoToken), "CLEAN", "the Sandbox holds no form of the secret");
+  },
+);
+
+Then("the run has no Command object", { timeout: 180_000 }, async function (this: E2EWorld): Promise<void> {
+  let last: unknown;
+  for (const deadline = Date.now() + 120_000; Date.now() < deadline; await sleep(1000)) {
+    const commands = await commandsOf(this);
+    if (commands.length === 0) return;
+    last = commands.map((c) => ({ name: c.name, phase: c.phase }));
+  }
+  throw new Error(`the run's Command objects are still there: ${JSON.stringify(last)}`);
+});
+
+// --- (f) Docker in the VM case ---------------------------------------------------------------------
+
+When(
+  "the Agent's bash runs a container with docker run",
+  { timeout: DOCKER_MS + 60_000 },
+  async function (this: E2EWorld) {
+    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+    await readyWorkspace(this);
+    // ECR Public answers a burst of pulls with no login with 429, so the pull has three tries.
+    const command =
+      `for i in 1 2 3; do docker pull ${BUSYBOX} >/dev/null 2>&1 && break; sleep 5; done; ` +
+      `docker run --rm ${BUSYBOX} sh -c 'echo PROTO-DOCKER-$((6*7))' 2>&1 | tail -5`;
+    await this.provider.release("bash", { command }, { ms: DOCKER_MS });
+  },
+);
+
+Then("the container's output reached the Agent's bash", { timeout: DOCKER_MS }, async function (this: E2EWorld) {
+  const text = await toolResultWith(this, "PROTO-DOCKER-42", DOCKER_MS - 30_000);
+  assert.match(text, /PROTO-DOCKER-42/);
+});

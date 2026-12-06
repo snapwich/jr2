@@ -168,6 +168,12 @@ e2e-kind parallel="" shard="":
     mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
     KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind {{ if parallel != "" { "--parallel " + parallel } else { "" } }} {{ if shard != "" { "--shard " + shard } else { "" } }}; rc=$?; case "{{ shard }}" in ""|1/*) KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:kind-docker {{ if parallel != "" { "--parallel " + parallel } else { "" } }} || { [ $rc -ne 0 ] || rc=1; } ;; esac; just _isolation {{ cluster }}; exit $rc
 
+# The cluster is addressed by its own exported kubeconfig, as `e2e-kind` does. Six scenarios, one at a time.
+# run the prototype of the v1 data plane (features/proto.feature; needs `just e2e-kind-up`)
+e2e-proto:
+    mkdir -p features/.tmp && kind export kubeconfig --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
+    KUBECONFIG={{ justfile_directory() }}/features/.tmp/kubeconfig-{{ cluster }} pnpm --filter @jr2/e2e test:e2e:proto; rc=$?; just _isolation {{ cluster }}; exit $rc
+
 # Print the Isolation case that the tier's converges found on the cluster (ADR-0085), so that a run on a host with no
 # KVM never reads as a run on Kata: jr2's RuntimeClass and the nodes where kata-deploy installed Kata. With
 # `require=kata` it also fails in the node's-kernel case.
