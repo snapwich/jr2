@@ -31,6 +31,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26 AS go
 ARG TARGETARCH
 WORKDIR /effector
 COPY effector/go.mod ./
+COPY effector/internal ./internal
 COPY effector/cmd/jr2-probe ./cmd/jr2-probe
 RUN set -eux; \
     CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
