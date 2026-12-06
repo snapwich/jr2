@@ -538,6 +538,15 @@ test("a Git LFS pointer is read by its form", () => {
 
 // ---- the stream's form: the step's output is data of the domain -------------------------------------
 
+/** The tests of the step's program (`entry`): the form of its output, its pause, its deadline and
+ * its kill. Only the confined child runs the step as a program; with a guest agent the step is the
+ * Harness's own code, and has no output form to check (ADR-0076). So these tests run the confined
+ * child in both runs (`confined`), and handoff-guest-apart.test.ts proves the same claims of the
+ * guest agent's step: the deadline that stops while the reader is behind, a reader's cancel (the
+ * git killed with its group, the read cancelled), the clock that runs again at the resume, and few
+ * data frames for small parts. */
+const PROGRAM = { confined: true } as const;
+
 /** A step that writes `script`'s output: a program of the test, in place of the real step. */
 function fakeStep(t: TestContext, body: string): string {
   const dir = mkdtempSync(join(tmpdir(), "handoff-fake-"));
@@ -550,7 +559,7 @@ function fakeStep(t: TestContext, body: string): string {
 const COMMIT = "1".repeat(40);
 
 async function takeFake(t: TestContext, body: string, opts: BundleOptions = {}): Promise<Taken> {
-  const children = testChildren();
+  const children = testChildren(PROGRAM);
   t.after(() => children.spawner.close());
   return collect(
     bundleHandoff(children, { path: "/work/app/coder", head: COMMIT }, { entry: fakeStep(t, body), ...opts }),
@@ -612,7 +621,7 @@ test("a step that does not start is unknown: the parent's files did not cause it
 
 test("the deadline counts the step's own time: a reader that holds the step paused past the deadline gets each byte and the end", async (t) => {
   const size = 4 << 20;
-  const children = testChildren();
+  const children = testChildren(PROGRAM);
   t.after(() => children.spawner.close());
   const entry = fakeStep(
     t,
@@ -650,7 +659,7 @@ test("a deadline that is not whole seconds is said as it is", async (t) => {
 
 /** testChildren whose spawner counts each spawn's pause and resume. */
 function watched(t: TestContext) {
-  const children = testChildren();
+  const children = testChildren(PROGRAM);
   t.after(() => children.spawner.close());
   const spawned: { proc: Spawned; pauses: number }[] = [];
   const real = children.spawner.spawn.bind(children.spawner);
@@ -742,7 +751,7 @@ test("a reader that cancels kills the step, and a step that the reader holds pau
 });
 
 test("the deadline's clock runs again when the reader catches up: a step that then hangs is refused at the deadline", async (t) => {
-  const children = testChildren();
+  const children = testChildren(PROGRAM);
   t.after(() => children.spawner.close());
   const entry = fakeStep(
     t,

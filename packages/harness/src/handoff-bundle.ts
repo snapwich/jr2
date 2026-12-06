@@ -3,8 +3,10 @@
 // step writes each part's header and then its bytes; the Harness sends the bytes on in `data`
 // frames, so a refusal in the middle of a part is still a frame that the reader finds.
 //
-// The step is a process of the domain (`handoff-bundle-main.ts`), started by the spawner as each
-// process of the Agents is (ADR-0076). So it reads only what an Agent of the parent can read, and
+// With a guest agent, the step is code of this process (`bundleGuest`, handoff-guest.ts), and only
+// its git commands and its reads run in the Sandbox, through the guest agent (ADR-0076). With the
+// confined child, the step is a process of the domain (`handoff-bundle-main.ts`), started by the
+// spawner as each process of the Agents is. So it reads only what an Agent of the parent can read, and
 // nothing in the parent's files gets more than that. What it writes is data of the domain: an
 // Agent can trace the step and change its output. So this module trusts none of it:
 //
@@ -30,6 +32,7 @@
 import { fileURLToPath } from "node:url";
 import { HARNESS_HOME, type ChildPolicy } from "./children.ts";
 import { pathFault } from "./cut.ts";
+import { bundleGuest } from "./handoff-guest.ts";
 import { SpawnerGoneError, SpawnError, type Spawned } from "./spawner.ts";
 import {
   HANDOFF_DEADLINE_MS,
@@ -94,6 +97,17 @@ export function bundleHandoff(
   const maxObjects = opts.maxObjects ?? HANDOFF_MAX_OBJECTS;
   const deadlineMs = opts.deadlineMs ?? HANDOFF_DEADLINE_MS;
   const slot = req.path.slice(workRoot.length + 1).split("/")[0]!;
+  // With a guest agent the step is the Harness's own code, and only its git and its reads run in the
+  // Sandbox (ADR-0076): no Node of jr2's is there.
+  if (!children.spawner.ownFiles) {
+    return bundleGuest(children, req, {
+      workRoot,
+      maxBytes,
+      maxObjects,
+      deadlineMs,
+      ...(opts.highWaterMark !== undefined ? { highWaterMark: opts.highWaterMark } : {}),
+    });
+  }
   const input = {
     clone: `${workRoot}/${slot}/default`,
     head: req.head,

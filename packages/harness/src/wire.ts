@@ -427,7 +427,17 @@ export type SyncAnswer =
 /** What `POST /exec/:id` accepts. `argv` is never shell text: each entry is one argument. `cwd` is
  * absolute, or absent for the Harness's own (`/work`). `tail`: how many characters of the end of
  * the stream the output keeps. */
-export type ExecRequest = { argv: string[]; cwd?: string; root?: true; timeoutMs: number; tail: number };
+export type ExecRequest = {
+  argv: string[];
+  cwd?: string;
+  root?: true;
+  timeoutMs: number;
+  tail: number;
+  /** One of jr2's own steps (ADR-0075, ADR-0076): set by the Orchestrator for a `worktree()` alone,
+   * never from an Effect's input. A Harness with a guest agent runs the step itself, and a Harness
+   * with the confined child runs `argv`, the step's program. */
+  step?: "cut";
+};
 
 /** How an exec ended: it exited (a command not found is exit 127), its timeout killed its process
  * group, or a signal ended it. Every one is output; none is a fault. */

@@ -270,6 +270,9 @@ export function testChildren(
     /** Folders in a path of `deny` that the domain reads and does not write (`OUTPUT_DIR` in a pod). */
     read?: readonly string[];
     env?: Record<string, string>;
+    /** The confined spawner even with `JR2_TEST_GUEST=1`: for a test of a program that only the
+     * confined child runs (a step's program, `handoff-bundle-main.ts`), which has no guest form. */
+    confined?: boolean;
   } = {},
 ): ChildPolicy {
   const root = mkdtempSync(join(tmpdir(), "jr2-children-"));
@@ -294,6 +297,6 @@ export function testChildren(
     control: opts.control,
     deny: [deniedDir("run-jr2-"), ...(opts.deny ?? [])],
     read: opts.read ?? [],
-    ...(GUEST_MODE ? { transport: testGuestTransport() } : {}),
+    ...(GUEST_MODE && opts.confined !== true ? { transport: testGuestTransport() } : {}),
   });
 }

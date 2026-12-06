@@ -629,6 +629,36 @@ func TestWhatTheSpawnerStartedRunsOnAfterIt(t *testing.T) {
 	}
 }
 
+// A tied spawn ends with the channel: its process group is killed and its process is reaped before
+// the spawner ends, so nothing that it started writes on after the end (a step's git, ADR-0075). An
+// untied spawn runs on.
+func TestATiedSpawnEndsWithTheChannelAndIsReapedFirst(t *testing.T) {
+	h := start(t, nil)
+	tied := spawnFrame("tied", "sh", "-c", "sleep 100 & sleep 100")
+	tied["tied"] = true
+	h.send(tied)
+	tiedPid := int(h.next("tied")["pid"].(float64))
+	t.Cleanup(func() { _ = syscall.Kill(-tiedPid, syscall.SIGKILL) })
+	h.send(spawnFrame("free", "sleep", "100"))
+	freePid := int(h.next("free")["pid"].(float64))
+	t.Cleanup(func() { _ = syscall.Kill(-freePid, syscall.SIGKILL) })
+	_ = h.in.Close()
+	if _, ok := h.wait(15 * time.Second); !ok {
+		t.Fatal("the spawner did not end with its channel")
+	}
+	// The spawner reaped the tied process before it ended: it is gone at once, with no wait here.
+	if err := syscall.Kill(tiedPid, 0); err != syscall.ESRCH {
+		t.Fatalf("the tied spawn's process is still there after the spawner ended: %v", err)
+	}
+	// Each process of its group got the SIGKILL.
+	if !gone(-tiedPid) {
+		t.Fatal("a process of the tied spawn's group runs on")
+	}
+	if err := syscall.Kill(freePid, 0); err != nil {
+		t.Fatalf("the untied spawn ended with the spawner: %v", err)
+	}
+}
+
 // In the Harness's domain (ADR-0076): two spawns are one domain, so a later call reads the /proc
 // of a process that an earlier call started and ends it; the file ops and the children reach
 // nothing under the denied path, by its name or through a link.

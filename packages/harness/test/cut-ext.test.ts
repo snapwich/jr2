@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { cut, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { cut } from "./support/steps.ts";
 
 const LOCK = ["flock", "-x", "0"];
 const here = fileURLToPath(new URL(".", import.meta.url));

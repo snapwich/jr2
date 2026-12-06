@@ -3,7 +3,9 @@
 // same env — the Stand-ins the `workspace()` grants, and no credential of its own (`children.ts`,
 // ADR-0076). It is the Agent's user and sees the Sandbox Image's tools. Its program and input come
 // from `/work`, so it is Workspace code: it never reaches the control Stand-in. The cut (`cut.ts`)
-// is such a command, and its git runs in the domain with it.
+// is an exec too, marked `step: "cut"` by the Orchestrator: with the confined child it is a program
+// in the domain; with a guest agent it is a step of this process (`ExecStep`, ADR-0076), whose git
+// runs in the Sandbox through the guest agent.
 //
 // Five claims, each a test in exec.test.ts:
 //
@@ -38,6 +40,8 @@ const DEFAULT_KEEP_SETTLED = 64;
 
 type Exec = {
   child?: Spawned;
+  /** A step that runs in this process (`ExecStep`): stop it. */
+  stop?: () => void;
   /** The stream kept, starting at character `base` of the whole. */
   stream: string;
   base: number;
@@ -50,7 +54,19 @@ type Exec = {
   waiters: Set<() => void>;
 };
 
+/**
+ * One of jr2's own steps, which the Harness runs in its own process when the exec names it
+ * (`ExecRequest.step`): the cut, with a guest agent (ADR-0075, ADR-0076). It answers the line that
+ * the step's program would print: the Orchestrator reads the exec as for the program, exit 0 with
+ * the answer as the last line of its tail. `signal` stops it: the exec's timeout, or a kill.
+ */
+export type ExecStep = (req: ExecRequest, signal: AbortSignal) => Promise<string>;
+
 export type ExecsOptions = {
+  /** The steps that this Harness runs itself, by the name that `ExecRequest.step` gives. An exec
+   * that names a step that is not here runs its argv, as each exec does (the confined child runs
+   * the step's program). */
+  steps?: Partial<Record<NonNullable<ExecRequest["step"]>, ExecStep>>;
   /** How each exec starts: in the domain, with its env (ADR-0076). */
   children: ChildPolicy;
   maxStream?: number;
@@ -68,9 +84,11 @@ export class Execs {
   private readonly maxStream: number;
   private readonly keepSettled: number;
   private readonly onSettled: ((id: string) => void) | undefined;
+  private readonly steps: ExecsOptions["steps"];
 
   constructor(opts: ExecsOptions) {
     this.children = opts.children;
+    this.steps = opts.steps;
     this.onSettled = opts.onSettled;
     this.maxStream = opts.maxStream ?? DEFAULT_MAX_STREAM;
     this.keepSettled = opts.keepSettled ?? DEFAULT_KEEP_SETTLED;
@@ -112,6 +130,8 @@ export class Execs {
       this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
       return;
     }
+    const step = req.step !== undefined ? this.steps?.[req.step] : undefined;
+    if (step !== undefined) return this.runStep(id, exec, req, step);
     const out = new StringDecoder("utf8");
     const err = new StringDecoder("utf8");
     // No `cwd`: the root of the Sandbox, a folder that is always there. The Harness's own folder is
@@ -151,6 +171,49 @@ export class Execs {
         clearTimeout(exec.timer);
         if (exec.ended === "killed") this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail: exec.tail });
         else this.settle(id, exec, { outcome: "exited", code: 127, tail: exec.tail });
+      },
+    );
+  }
+
+  /** Run a step in this process. Its answer is the stream's last line, and the exec exits 0; a step
+   * that throws exits 1, with the reason, which the Orchestrator settles `unknown` as for a program
+   * that failed. The timeout and a kill stop it and settle at once: what the step runs in the
+   * Sandbox is killed, and its seam throws at its next call. */
+  private runStep(id: string, exec: Exec, req: ExecRequest, step: ExecStep): void {
+    const ctrl = new AbortController();
+    const stop = (): void => {
+      if (exec.output !== undefined) return;
+      ctrl.abort();
+      clearTimeout(exec.timer);
+      const tail = exec.tail;
+      if (exec.ended === "timeout") this.settle(id, exec, { outcome: "timeout", tail });
+      else this.settle(id, exec, { outcome: "killed", signal: "SIGKILL", tail });
+    };
+    exec.stop = stop;
+    exec.timer = setTimeout(() => {
+      exec.ended ??= "timeout";
+      stop();
+    }, req.timeoutMs);
+    exec.timer.unref?.();
+    let run: Promise<string>;
+    try {
+      run = step(req, ctrl.signal);
+    } catch (err) {
+      run = Promise.reject(err);
+    }
+    run.then(
+      (line) => {
+        if (exec.output !== undefined) return;
+        clearTimeout(exec.timer);
+        this.append(exec, `${line}\n`);
+        this.settle(id, exec, { outcome: "exited", code: 0, tail: exec.tail });
+      },
+      (err: unknown) => {
+        if (exec.output !== undefined) return;
+        clearTimeout(exec.timer);
+        const why = err instanceof Error ? err.message : String(err);
+        this.append(exec, `jr2: the ${req.step} step failed: ${why.slice(0, 1024)}\n`);
+        this.settle(id, exec, { outcome: "exited", code: 1, tail: exec.tail });
       },
     );
   }
@@ -205,6 +268,7 @@ export class Execs {
     exec.ended ??= "killed";
     // Still in its checks (`launch`): it settles `killed`, and nothing runs.
     exec.child?.signal("SIGKILL");
+    exec.stop?.();
     return true;
   }
 
@@ -235,6 +299,7 @@ export class Execs {
   private settle(id: string, exec: Exec, output: ExecOutcome): void {
     exec.output = output;
     exec.child = undefined;
+    exec.stop = undefined;
     this.wake(exec);
     try {
       this.onSettled?.(id);

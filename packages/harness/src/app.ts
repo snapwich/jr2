@@ -836,13 +836,14 @@ function admissionRequest(body: unknown, definition: AgentDefinition): Admission
  * string, which a shell would read; a `cwd` is absolute, as a Turn's Frame is (ADR-0057). */
 function execFault(body: unknown): string | undefined {
   if (typeof body !== "object" || body === null) return "the body is not an exec request";
-  const { argv, cwd, timeoutMs, tail } = body as Record<string, unknown>;
+  const { argv, cwd, timeoutMs, tail, step } = body as Record<string, unknown>;
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === "string")) {
     return "argv must be a non-empty list of strings — each one argument, never shell text";
   }
   if (cwd !== undefined && (typeof cwd !== "string" || !cwd.startsWith("/"))) return "cwd must be an absolute path";
   if (typeof timeoutMs !== "number" || !(timeoutMs > 0)) return "timeoutMs must be a positive number";
   if (typeof tail !== "number" || !(tail >= 0)) return "tail must be a number, 0 or more";
+  if (step !== undefined && step !== "cut") return 'step must be "cut", or absent';
   return undefined;
 }
 

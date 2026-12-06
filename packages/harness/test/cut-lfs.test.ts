@@ -24,7 +24,8 @@ import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { attacher } from "../src/attach.ts";
-import { CUT_LFS_MARGIN_MS, cut, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { CUT_LFS_MARGIN_MS, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { cut } from "./support/steps.ts";
 import { landedFolder } from "../src/handoff-land-main.ts";
 import { testChildren } from "./support/children.ts";
 

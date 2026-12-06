@@ -272,7 +272,13 @@ before(async () => {
   });
   failingContextApp = appWith({
     children: contextChildren,
-    projectContext: { workRoot: contextWork, log: contextSeams.log, entry: join(contextWork, "no-such-entry.mjs") },
+    // A load that fails: the child's entry is not there; with a guest agent, which has no child
+    // (ADR-0062), a bound on bytes that the AGENTS.md passes.
+    projectContext: {
+      workRoot: contextWork,
+      log: contextSeams.log,
+      ...(GUEST_MODE ? { maxBytes: 4 } : { entry: join(contextWork, "no-such-entry.mjs") }),
+    },
   });
   const openRouter = modelsFor(
     { provider: { ...harness.provider!, baseUrl: `${provider.url.replace(/\/v1$/, "")}/openrouter.ai/v1` } },
@@ -570,7 +576,11 @@ test("the project context: a child that fails gives none, the pod log says so on
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(
     lines[0]!,
-    new RegExp(`^jr2 harness: no project context from ${dir}: the child that loads it failed: it exited 1`),
+    GUEST_MODE
+      ? new RegExp(
+          `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
+        )
+      : new RegExp(`^jr2 harness: no project context from ${dir}: the child that loads it failed: it exited 1`),
   );
 });
 

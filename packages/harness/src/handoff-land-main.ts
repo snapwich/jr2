@@ -28,7 +28,7 @@
 import { constants, realpathSync } from "node:fs";
 import { mkdir, open, rename, rm, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { HANDOFF_MAX_BYTES, HANDOFF_MAX_OBJECTS } from "./wire.ts";
+import { LandFault, LandParser } from "./handoff-form.ts";
 
 /** What the Harness gives the land process, as its one argument (JSON). */
 export type LandInput = {
@@ -52,11 +52,6 @@ export const LAND_ID = /^[A-Za-z0-9_-]{1,128}$/;
  * `lfs/<oid>` for each Git LFS object that came with it. */
 export const landedFolder = (workRoot: string, id: string): string => join(workRoot, HANDOFF_LAND_DIR, id);
 
-const OID = /^[0-9a-f]{64}$/;
-const MAX_HEADER = 1024;
-
-class Fault extends Error {}
-
 /** Write one line to stdout, and wait while the pipe is full. */
 function say(f: Record<string, unknown>): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -67,124 +62,56 @@ function say(f: Record<string, unknown>): Promise<void> {
 
 /**
  * Land the body that `chunks` gives in `<root>/<id>`. `took` is told the bytes of the body that it
- * has written, after each chunk. Throws `Fault` for a body out of its form or that ends before
- * `end`; the part folder is then gone.
+ * has written, after each chunk. Throws `LandFault` for a body out of its form or that ends before
+ * `end` (`handoff-form.ts`); the part folder is then gone.
  */
 export async function land(
   input: LandInput,
   chunks: AsyncIterable<Buffer>,
   took: (bytes: number) => Promise<void> = async () => {},
 ): Promise<void> {
-  if (!LAND_ID.test(input.id)) throw new Fault(`"${input.id}" is no Effect id`);
-  const maxBytes = input.maxBytes ?? HANDOFF_MAX_BYTES;
-  const maxObjects = input.maxObjects ?? HANDOFF_MAX_OBJECTS;
+  if (!LAND_ID.test(input.id)) throw new LandFault(`"${input.id}" is no Effect id`);
   const final = join(input.root, input.id);
   const part = `${final}.part`;
   await mkdir(input.root, { recursive: true });
   await rm(part, { recursive: true, force: true });
   await mkdir(join(part, "lfs"), { recursive: true });
 
-  let header: Buffer[] = [];
-  let headerLen = 0;
-  /** The bytes of the part that are still to come in data frames, and of the data frame now. */
-  let partLeft = 0;
-  let dataLeft = 0;
   let file: FileHandle | undefined;
-  let parts = 0;
-  let total = 0;
-  let ended = false;
+  const parser = new LandParser(
+    {
+      open: async (name) => {
+        file = await open(
+          join(part, name),
+          constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+          0o640,
+        );
+      },
+      write: async (bytes) => {
+        await file!.write(bytes);
+      },
+      close: async () => {
+        await file?.close();
+        file = undefined;
+      },
+    },
+    {
+      ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+      ...(input.maxObjects !== undefined ? { maxObjects: input.maxObjects } : {}),
+    },
+  );
   let seen = 0;
-  const oids = new Set<string>();
-
-  const openPart = async (name: string): Promise<void> => {
-    file = await open(
-      join(part, name),
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o640,
-    );
-  };
-  const closePart = async (): Promise<void> => {
-    await file?.close();
-    file = undefined;
-  };
-
-  const onHeader = async (text: string): Promise<void> => {
-    let f: unknown;
-    try {
-      f = JSON.parse(text);
-    } catch {
-      throw new Fault("a header of the body is not JSON");
-    }
-    const h = (typeof f === "object" && f !== null && !Array.isArray(f) ? f : {}) as Record<string, unknown>;
-    const keys = Object.keys(h).sort().join(",");
-    const size = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
-    if (ended) throw new Fault("the body goes on after its end frame");
-    if (keys === "data" && size(h.data) && h.data <= partLeft) {
-      dataLeft = h.data;
-      return;
-    }
-    if (keys === "data") throw new Fault("a data frame of the body is out of its part");
-    if (partLeft > 0) throw new Fault("a part of the body ended before its size");
-    await closePart();
-    const fits = (n: number): void => {
-      if (total + n > maxBytes) throw new Fault(`the Handoff's files pass the bound of ${maxBytes} bytes`);
-      total += n;
-    };
-    if (keys === "bundle" && size(h.bundle) && parts === 0) {
-      fits(h.bundle);
-      parts = 1;
-      partLeft = h.bundle;
-      return openPart("bundle");
-    }
-    if (keys === "lfs,size" && typeof h.lfs === "string" && OID.test(h.lfs) && size(h.size) && parts > 0) {
-      if (oids.has(h.lfs)) throw new Fault(`the Git LFS object ${h.lfs} came twice`);
-      if (oids.size >= maxObjects) throw new Fault(`the Handoff's files hold more than ${maxObjects} Git LFS objects`);
-      fits(h.size);
-      oids.add(h.lfs);
-      parts += 1;
-      partLeft = h.size;
-      return openPart(join("lfs", h.lfs));
-    }
-    if (keys === "end" && h.end === true && parts > 0) {
-      ended = true;
-      return;
-    }
-    throw new Fault("a header of the body is out of its form");
-  };
-
   try {
     for await (const chunk of chunks) {
-      let rest = chunk;
-      while (rest.length > 0) {
-        if (dataLeft > 0) {
-          const take = rest.subarray(0, Math.min(dataLeft, rest.length));
-          await file!.write(take);
-          dataLeft -= take.length;
-          partLeft -= take.length;
-          rest = rest.subarray(take.length);
-          continue;
-        }
-        const nl = rest.indexOf(0x0a);
-        const piece = nl < 0 ? rest : rest.subarray(0, nl);
-        headerLen += piece.length;
-        if (headerLen > MAX_HEADER) throw new Fault("a header of the body is longer than its form");
-        header.push(piece);
-        if (nl < 0) break;
-        rest = rest.subarray(nl + 1);
-        const text = Buffer.concat(header).toString("utf8");
-        header = [];
-        headerLen = 0;
-        await onHeader(text);
-      }
+      await parser.feed(chunk);
       seen += chunk.length;
       await took(seen);
     }
-    if (!ended || headerLen > 0) throw new Fault("the body ended before its end frame");
-    await closePart();
+    await parser.end();
     await rm(final, { recursive: true, force: true });
     await rename(part, final);
   } catch (err) {
-    await closePart().catch(() => {});
+    await file?.close().catch(() => {});
     await rm(part, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
