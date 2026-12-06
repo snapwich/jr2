@@ -100,7 +100,10 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   volume, which `jr2 up` deploys only when a registered Machine composes a Sandbox with a Repo Slot. It runs jr2's code
   and git, with no privilege, and no Sandbox mounts it. Its NetworkPolicy admits the Custodians of its Instance and
   nothing else ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and that policy is the gate: the
-  cache takes no token from a caller. It clones a Repo the first time that a Sandbox needs it, fetches it on demand
+  cache takes no token from a caller. Its egress is open on the network, as a Custodian's is and for the same reason: a
+  policy cannot decide by name, so the cache's own dial guard decides each address that its git reaches, and a remote
+  that the config names at a private address stays reachable on each CNI. It clones a Repo the first time that a Sandbox
+  needs it, fetches it on demand
   ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), and consolidates its
   packs without deleting an object ([ADR-0004](0004-worktree-provisioning-model.md)): a clone can ask for an object of
   an old commit later (below). It works per Repo, four at once (a kit value), so one Repo's cold clone never holds

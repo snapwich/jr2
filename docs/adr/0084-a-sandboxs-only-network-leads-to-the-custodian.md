@@ -21,8 +21,10 @@ and that holds when Workspace code is root in the Sandbox.
 - **The Fence is outside the pod, and it is there before the pod.** `jr2 up` writes a NetworkPolicy in the Instance's
   namespace that denies all traffic of each pod with the role of a Sandbox or of a Command pod, before the first such
   pod. The operator writes the pair's policy and the Custodian's Service before it makes a pod of the pair, and it
-  writes the Sandbox CR only after the Custodian is Ready (ADR-0001). So a Sandbox's first packet meets a policy, and a
-  Sandbox with no pair policy reaches nothing. Nothing in the pod is part of the Fence.
+  writes the Sandbox CR only after the Custodian is Ready (ADR-0001). So, on a CNI that enforces a policy from a pod's
+  first packet, a Sandbox's first packet meets a policy, and a Sandbox with no pair policy reaches nothing. Nothing in
+  the pod is part of the Fence. A CNI that permits a new pod's traffic for a time does not hold the Fence: a User
+  Container starts with its pod, before the guest agent starts a program, and jr2 puts nothing in it.
 - **A name decides, never an address.** The Sandbox's only DNS server is the address of its Custodian's Service
   (`dnsPolicy: None`, no search list, and DNS over TCP). The resolver, in `proxy`, answers each name on the Egress list
   with that same address, and it asks no server. So each connection to a permitted name arrives at `proxy`. It reads the
@@ -105,8 +107,11 @@ and that holds when Workspace code is root in the Sandbox.
   privilege, and a Custodian for it. From that pod, a dial to the cloud metadata address, to the API Service, to a
   public IPv4 address and a public IPv6 address, and a UDP packet to ports 53 and 443 of a public address, must each get
   no answer. A lookup of a permitted name must get the Custodian's address, and a TLS connection to that name must reach
-  the Custodian. A cluster whose CNI enforces no NetworkPolicy fails the first part, and the refusal names the CNI as
-  the likely cause. The pod has no privilege, so the check does not test a forged source address (below).
+  the Custodian. The pod's program is jr2's own, it needs nothing of an image, and it starts in milliseconds: it dials
+  each target from its first instant and again and again for some seconds, so a policy that the CNI enforces only after
+  a time fails the check at each converge, not at some. A cluster whose CNI enforces no NetworkPolicy, or enforces it
+  late, fails the first part, and the refusal names the CNI as the likely cause. The pod has no privilege, so the check
+  does not test a forged source address (below).
 - **The Fence trusts the cluster's CNI, and the people who can change it.** jr2 trusts each person who can change a
   NetworkPolicy or a pod's labels in the Instance's namespace, who can create a pod there (a pod with a pair's label is
   admitted to that pair's Custodian), or who can change the CNI or a node. jr2 does not trust a person who can create
@@ -131,6 +136,12 @@ and that holds when Workspace code is root in the Sandbox.
 - **Redirect rules on the node for each pod**, written on the pod's network device or by a node plugin of jr2. Rejected:
   jr2 would own code on each node, the rules do not work on Cilium with eBPF host routing, and the boundary fails open
   when another agent on the node removes them.
+- **A time with no policy at a pod's start, held as harmless or closed from inside the pod.** kindnet permits a new pod
+  all traffic for a part of a second. Rejected as harmless: nothing bounds that time when the CNI's own agent is slow,
+  and a User Container runs its image's program from the pod's start. Rejected as closed by the guest agent, which would
+  start no program until a dial that the Fence forbids fails: that puts a part of the Fence in the pod, it cannot hold a
+  User Container, a dial that fails says nothing of each other address and family, and each Sandbox would start later on
+  a CNI that has no such time.
 - **One resolver and one Custodian for the Instance, which knows a Sandbox by its source address.** Not built. The
   Custodian would take a Sandbox's identity from an address that it reads, so each CNI must be shown to refuse a forged
   one. With a Custodian for each Sandbox, the policy alone says who the peer is.
@@ -144,10 +155,19 @@ and that holds when Workspace code is root in the Sandbox.
   writes `service: false` on each Sandbox CR (ADR-0001), and its policy admits no ingress. `kubectl exec` and
   `kubectl logs` work, because they go through the kubelet, and the probes of its containers are exec probes
   ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
-- **The Fence is as good as the CNI's enforcement of NetworkPolicy.** It was measured on kind's own CNI (kindnet) and on
-  Cilium 1.18 with IPv4 and IPv6, with a pod on runc and a pod on Kata 4.3.1 (2026-12-05, one node). Calico, the AWS VPC
-  CNI, GKE Dataplane V2 and Azure CNI are not tested. Read, not measured: the AWS VPC CNI permits a new pod all traffic
-  for 1 to 2 seconds in its `standard` mode, so an EKS cluster needs its `strict` mode.
+- **The Fence is as good as the CNI's enforcement of NetworkPolicy, from a pod's first packet.** It holds on Cilium
+  1.18, measured with IPv4 and IPv6, with a pod on runc and a pod on Kata 4.3.1 (2026-12-05, one node). A new pod under
+  a policy that denies all its traffic, which dialed from its first instant, made no connection there (6 runs for each
+  runtime, 2026-12-06). **It does not hold on kind's own CNI (kindnet):** the same pod made each connection that it
+  tried for its first 0.6 to 0.8 seconds (3 runs of 3, for each runtime), and none after that. So `jr2 up` refuses a
+  cluster with kindnet, and a kind cluster for jr2 has another CNI: the kind config file that jr2 ships turns kind's own
+  off, and the install page gives the install of Cilium. Calico, the AWS VPC CNI, GKE Dataplane V2 and Azure CNI are not
+  tested. Read, not measured: the AWS VPC CNI permits a new pod all traffic for 1 to 2 seconds in its `standard` mode,
+  so an EKS cluster needs its `strict` mode.
+- **A rule for an address range does not mean the same on each CNI.** On Cilium an `ipBlock` rule matches no node and no
+  pod of the cluster. Another CNI judges it against each address, before or after it changes a Service's address. So no
+  pod of jr2 needs such a rule to do its work: the Fence names a pod, and the egress of a Custodian and of the Repo
+  cache is open on the network, where the dial guard decides.
 - **A Sandbox with Docker access can forge a source address, and the CNI must drop it.** Workspace code that is root in
   a Sandbox's kernel can send a packet with another pod's address
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). On the two CNIs

@@ -112,8 +112,9 @@ The layers of `up`:
   traffic of each Sandbox and Command pod, before the first such pod, and the policies of the Instance's own pods
   (ADR-0084). The operator writes the policy of each pair. Then `up` checks the Fence with a one-shot pair, a pod as a
   Sandbox is and a Custodian for it, and refuses to converge while it does not hold: a cluster whose CNI enforces no
-  NetworkPolicy fails that check, and the refusal names the CNI as the likely cause. `up` installs no CNI and no part of
-  one. ADR-0084 states what the check proves and what it cannot see.
+  NetworkPolicy, or enforces it only some time after a pod starts, fails that check, and the refusal names the CNI as
+  the likely cause. `up` installs no CNI and no part of one. ADR-0084 states what the check proves and what it cannot
+  see.
 - **The kernel boundary**: at each converge of an Instance whose Machines have a Workspace, `up` finds the Instance's
   Isolation case and prints it: the VM case where a Sandbox node has Kata with jr2's handler, the gVisor case where one
   serves gVisor, and the node's-kernel case otherwise (ADR-0085). It installs none of them. Outside the VM case the line
@@ -301,8 +302,9 @@ the keyboard.
   later has no Kata until the next run.
 - **It targets the current context**, as each command does, and it reads no instance: it needs no `jr2.config.ts`, so
   the owner of a cluster can run it before an Instance exists.
-- **It creates no cluster.** A kind cluster needs node settings that only a kind config file can give; jr2 ships that
-  file, and the install page gives the command (ADR-0085).
+- **It creates no cluster, and installs no CNI.** A kind cluster needs node settings that only a kind config file can
+  give; jr2 ships that file, and the install page gives the command (ADR-0085). The file also turns kind's own CNI off,
+  and the install page gives the install of a CNI that holds the Fence (ADR-0084).
 - **`jr2 cluster remove` removes what `jr2 cluster init` installed**, and never a Kata of another owner. ADR-0085 states
   what kata-deploy's own cleanup leaves on a node.
 
@@ -369,8 +371,8 @@ from env.
 - **A committed or locally-cached deployment target.** Rejected twice: committed addresses break repo reuse; a local
   cache (`.jr2/target.json`) is derived state that can lie. The cluster itself is the record.
 - **`jr2` creating clusters** (`jr2 cluster up`, or an interactive offer). Rejected: with no baked mounts, a cluster
-  needs nothing of jr2 but a CNI that enforces NetworkPolicy; creating a cluster is infrastructure provisioning, like
-  installing docker.
+  needs nothing of jr2 but a CNI that enforces NetworkPolicy from a pod's first packet; creating a cluster is
+  infrastructure provisioning, like installing docker.
 
 ## Consequences
 
