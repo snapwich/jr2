@@ -3,24 +3,37 @@
 // network from its own url, a cut's fetch is a plain `git fetch origin`, and `stale` comes from
 // what `proxy` kept of the cache's word (`/_jr2/fetches`), by the count before the fetch and the
 // results after it. A fake stands for `proxy` and the cache (`fake-proxy.ts`). Each process that
-// the attach and the cut start is seen: none names a program of jr2's under /opt/jr2.
+// the attach and the cut start is seen. git-lfs runs by its absolute path alone (ADR-0053): here the
+// host's git-lfs stands for `/opt/jr2/bin/git-lfs`, and a fake `git-lfs` early on the Agents' PATH
+// is never run.
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AttachFault, attacher } from "../src/attach.ts";
 import { runIn, type ChildPolicy } from "../src/children.ts";
 import { custodianCutPaths, cut, type CutAnswer, type CutPaths, type CutRequest } from "../src/cut.ts";
 import { fetchesReaderOf } from "../src/proxy-reach.ts";
+import { lfsHookText } from "../src/repo-network.ts";
 import { guestStepIO } from "../src/step-io.ts";
 import { apartChildren, type Apart } from "./support/children.ts";
 import { fakeProxy, type FakeProxy } from "./support/fake-proxy.ts";
 
 const GUEST = "/opt/jr2/bin/jr2-guest";
+
+/** The host's git-lfs, which stands for jr2's static one at /opt/jr2/bin/git-lfs. */
+const GIT_LFS = execFileSync("sh", ["-c", "command -v git-lfs"], { encoding: "utf8" }).trim();
+
+/** A folder early on the Agents' PATH, with a fake `git-lfs` that leaves a mark when it runs. */
+const shadow = mkdtempSync(join(tmpdir(), "jr2-egress-shadow-"));
+const shadowMark = join(shadow, "ran");
+mkdirSync(join(shadow, "bin"));
+writeFileSync(join(shadow, "bin", "git-lfs"), `#!/bin/sh\necho "$@" >> '${shadowMark}'\nexit 97\n`);
+chmodSync(join(shadow, "bin", "git-lfs"), 0o755);
 
 let a: Apart;
 let children: ChildPolicy;
@@ -72,7 +85,10 @@ before(async () => {
   remotes = mkdtempSync(join(tmpdir(), "jr2-egress-remotes-"));
   bundle = join(remotes, "bundle.crt");
   writeFileSync(bundle, "-----BEGIN CERTIFICATE-----\nnot a certificate of any use here\n-----END CERTIFICATE-----\n");
-  a = await apartChildren({ env: { GIT_SSL_CAINFO: bundle } });
+  // The Agents' PATH starts with the shadow folder, as an Agent's own `~/.local/bin` can.
+  a = await apartChildren({
+    env: { GIT_SSL_CAINFO: bundle, PATH: `${join(shadow, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}` },
+  });
   children = a.children;
   const spawner = children.spawner as unknown as {
     spawn: (o: { argv: readonly string[]; env: Record<string, string> }, h: unknown) => unknown;
@@ -133,11 +149,14 @@ after(async () => {
 const attach = () =>
   attacher({
     children,
-    paths: { workRoot: a.work, network: true, cloneUrl: (s) => fake.repoUrl(s.slot) },
+    paths: { workRoot: a.work, network: true, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
     log: () => {},
   });
 
-const paths = (): CutPaths => ({ ...custodianCutPaths(fetchesReaderOf(fake.url), a.work), staleWindowMs: 0 });
+const paths = (): CutPaths => ({
+  ...custodianCutPaths(fetchesReaderOf(fake.url), a.work, GIT_LFS),
+  staleWindowMs: 0,
+});
 
 const cutHere = (req: Omit<CutRequest, "id">, id = `cut-${Math.random()}`): Promise<CutAnswer> =>
   cut({ id, ...req }, paths(), guestStepIO(children));
@@ -160,8 +179,17 @@ test("the attach clones the Repo's own url over the network, filtered, and place
   const r = await runIn(children, ["git", "-C", dflt, "config", "--get-all", "remote.origin.pushurl"], { cwd: "/" });
   assert.notEqual(r.code, 0, "no push url: a push from a seat gets proxy's 403 (ADR-0005)");
   assert.equal(await git("config", "lfs.url"), `${fake.repoUrl("app")}/info/lfs`, "git-lfs asks at origin's path");
-  assert.equal(await git("config", "filter.lfs.process"), "git-lfs filter-process", "the image's git-lfs, by name");
-  assert.match(await inGuest(["cat", join(dflt, ".git", "hooks", "pre-push")]), /git lfs pre-push/);
+  assert.equal(await git("config", "filter.lfs.process"), `${GIT_LFS} filter-process`, "git-lfs by its path");
+  assert.equal(await git("config", "filter.lfs.clean"), `${GIT_LFS} clean -- %f`);
+  assert.equal(await git("config", "filter.lfs.smudge"), `${GIT_LFS} smudge -- %f`);
+  assert.equal(await git("config", "filter.lfs.required"), "true");
+  for (const hook of ["post-checkout", "post-commit", "post-merge", "pre-push"] as const) {
+    assert.equal(
+      await inGuest(["cat", join(dflt, ".git", "hooks", hook)]),
+      lfsHookText(hook, GIT_LFS).trim(),
+      `the ${hook} hook calls git-lfs by its path`,
+    );
+  }
 
   const again = await attach()({ slots: [slot] });
   assert.deepEqual(again, res, "a second attach answers the same paths");
@@ -276,7 +304,7 @@ test("a cut whose first read of the record fails is stale, though older results 
   }
 });
 
-test("a cut gets its commit's large files by the image's git-lfs through the cache, or is refused naming the file", async () => {
+test("a cut gets its commit's large files by jr2's git-lfs through the cache, or is refused naming the file", async () => {
   const lfsSeed = join(remotes, "media-seed");
   const data = Buffer.from("a second large file\n".repeat(40));
   const p = pointer(data);
@@ -309,7 +337,7 @@ test("a cut with no time left for the large files sends no ask, and says so", as
   assert.match(r.outcome === "refused" ? r.reason : "", /left no time to ask the cache for the large file .*late\.dat/);
 });
 
-test("no process of the attach or the cut names a path under /opt/jr2 but the guest agent (ADR-0037)", () => {
+test("no process of the attach or the cut names a program of the old design, and git-lfs runs by its path alone (ADR-0037, ADR-0053)", () => {
   assert.ok(seen.length > 20, "the spy saw the processes");
   const named = seen.flatMap(({ argv, env }) =>
     [...argv, ...Object.values(env)].filter((v) => v.includes("/opt/jr2") && v !== GUEST),
@@ -318,4 +346,30 @@ test("no process of the attach or the cut names a path under /opt/jr2 but the gu
   assert.ok(
     seen.every(({ argv }) => !["jr2-lfs", "jr2-upload-pack", "work-acl", "cut-lock"].some((p) => argv[0]!.endsWith(p))),
   );
+  const lfsRuns = seen.filter(({ argv }) => argv[0]!.endsWith("git-lfs"));
+  assert.ok(lfsRuns.length > 0, "the attach and the cut asked git-lfs for the large files");
+  assert.deepEqual(
+    lfsRuns.filter(({ argv }) => argv[0] !== GIT_LFS).map(({ argv }) => argv[0]),
+    [],
+    "git-lfs is started by its absolute path",
+  );
+  assert.ok(
+    seen.every(({ argv }) => !(argv[0] === "git" && argv.includes("lfs"))),
+    "no `git lfs`, which finds git-lfs on the PATH",
+  );
+});
+
+test("a fake git-lfs early on the Agents' PATH is not run by an attach, a cut or a checkout in them (ADR-0053)", async () => {
+  // The tests above attached `media`, cut its branches with large files, and smudged each file.
+  assert.ok(
+    seen.some(({ argv }) => argv[0] === GIT_LFS),
+    "the tests above ran git-lfs",
+  );
+  assert.equal(existsSync(shadowMark), false, "the fake git-lfs on the PATH ran");
+  // And a git of an Agent in the clone that the attach wrote smudges by the same path.
+  const dflt = join(a.work, "media", "default");
+  await inGuest(["rm", "-f", join(dflt, "asset.dat")]);
+  await inGuest(["git", "-C", dflt, "checkout", "--", "asset.dat"]);
+  assert.match(await inGuest(["cat", join(dflt, "asset.dat")]), /^the large file of media/);
+  assert.equal(existsSync(shadowMark), false, "the fake git-lfs on the PATH ran in an Agent's checkout");
 });

@@ -1,17 +1,16 @@
 // A clone over the Sandbox's network (ADR-0051, ADR-0053, ADR-0075): what the attach and the cut of
-// a Harness in a Custodian share. No program of jr2's is on this path in the Sandbox: git and, when
-// the Sandbox Image has it, git-lfs are the image's own, found on its PATH, and each request goes
-// through the Sandbox's resolver and the Fence to `proxy`, which sends a Repo's fetch to the
-// Instance's cache.
+// a Harness in a Custodian share. git is the image's own, found on its PATH. git-lfs is jr2's
+// static one beside the guest agent (`/opt/jr2/bin/git-lfs`, ADR-0037), always by its absolute
+// path: an Agent that writes a folder early on the PATH must not choose the program that a
+// checkout's filter or a hook runs. Each request goes through the Sandbox's resolver and the Fence
+// to `proxy`, which sends a Repo's fetch to the Instance's cache.
 //
 //   - `origin` is the Repo's own https url (`httpsUrlOf`): `https://<host>[:<port>]/<path>.git`,
 //     also for a Repo whose url is an ssh url, so `git remote -v` shows the Repo.
 //   - The clone filters blobs (`--filter=blob:limit=1m`, ADR-0051). A checkout that needs a larger
 //     blob gets it from the cache, by git's own lazy fetch, or first by `prefetchBlobs`.
-//   - A large file comes by stock `git lfs` through `proxy` (ADR-0053): `git lfs fetch origin
-//     <commit>` before the checkout, at the LFS endpoint of `origin` itself (`lfsUrlOf`). A Sandbox
-//     Image with no git-lfs gets no LFS filter: a commit with a Git LFS file is then refused, with
-//     the files named, because a checkout would give an Agent the pointers as the files.
+//   - A large file comes by git-lfs through `proxy` (ADR-0053): `<git-lfs> fetch origin <commit>`
+//     before the checkout, at the LFS endpoint of `origin` itself (`lfsUrlOf`).
 //
 // Each output of git here is the Sandbox's data: bounded, and a path in it is only named in a
 // message, never acted on.
@@ -114,31 +113,41 @@ export function httpsUrlOf(raw: string): string {
  * it as `lfs.url`, which wins over a `.lfsconfig`, so git-lfs asks at the Repo's own path. */
 export const lfsUrlOf = (origin: string): string => `${origin.replace(/\/+$/, "")}/info/lfs`;
 
-/** The config of the stock git-lfs's filter, by name on the PATH, as `git lfs install` writes it. */
-export const STOCK_LFS_FILTER: ReadonlyArray<readonly [string, string]> = [
-  ["filter.lfs.process", "git-lfs filter-process"],
-  ["filter.lfs.clean", "git-lfs clean -- %f"],
-  ["filter.lfs.smudge", "git-lfs smudge -- %f"],
-  ["filter.lfs.required", "true"],
-];
+/** jr2's static git-lfs in a Sandbox: copied beside the guest agent by the init container (ADR-0037). */
+export const GUEST_GIT_LFS = "/opt/jr2/bin/git-lfs";
 
-/** git-lfs's four hooks, as git-lfs writes them: each calls `git lfs` on the PATH. */
+/** A path that a filter's command or a hook names with no quote: an absolute path of plain characters. */
+const PLAIN_PATH = /^\/[A-Za-z0-9._/-]+$/;
+
+function plainPath(gitLfs: string): string {
+  if (!PLAIN_PATH.test(gitLfs))
+    throw new Error(`the git-lfs path ${JSON.stringify(gitLfs)} is not a plain absolute path`);
+  return gitLfs;
+}
+
+/** git-lfs's filter, by the absolute path `gitLfs` (ADR-0053): what `git lfs install` writes, with
+ * the program's path in place of `git-lfs` on the PATH. */
+export function lfsFilter(gitLfs: string = GUEST_GIT_LFS): ReadonlyArray<readonly [string, string]> {
+  const p = plainPath(gitLfs);
+  return [
+    ["filter.lfs.process", `${p} filter-process`],
+    ["filter.lfs.clean", `${p} clean -- %f`],
+    ["filter.lfs.smudge", `${p} smudge -- %f`],
+    ["filter.lfs.required", "true"],
+  ];
+}
+
+/** git-lfs's four hooks, which git-lfs writes for itself where none is (ADR-0053). */
 export const LFS_HOOKS = ["post-checkout", "post-commit", "post-merge", "pre-push"] as const;
 
-/** The text of git-lfs's own hook `hook`. */
-export function lfsHookText(hook: string): string {
-  return (
-    "#!/bin/sh\n" +
-    `command -v git-lfs >/dev/null 2>&1 || { printf >&2 "\\n%s\\n\\n" "This repository is configured for Git LFS but 'git-lfs' was not found on your path. (jr2, ADR-0053)"; exit 2; }\n` +
-    `git lfs ${hook} "$@"\n`
-  );
+/** The text of git-lfs's hook `hook`, which calls git-lfs by the absolute path `gitLfs`: git-lfs's
+ * own hook calls `git lfs` on the PATH (ADR-0053). */
+export function lfsHookText(hook: (typeof LFS_HOOKS)[number], gitLfs: string = GUEST_GIT_LFS): string {
+  return `#!/bin/sh\nexec ${plainPath(gitLfs)} ${hook} "$@"\n`;
 }
 
-/** The image has git-lfs on its PATH: `git lfs version` answers. */
-export async function hasGitLfs(git: NetGit): Promise<boolean> {
-  const r = await git(["lfs", "version"], { timeoutMs: 30_000 });
-  return r.code === 0 && r.out.toString("utf8").startsWith("git-lfs/");
-}
+/** Run git-lfs, with these arguments, in the clone, with a time bound. */
+export type NetLfs = (args: readonly string[], opts?: { timeoutMs?: number }) => Promise<GitBytes>;
 
 /** A Git LFS file of a commit: the path that names it (one of them), its object, its size. */
 export type LfsFile = { path: string; oid: string; size: number };
@@ -259,14 +268,13 @@ export function describeLfs(missing: readonly LfsFile[], of: string, why: string
 
 /**
  * Ask for the Git LFS objects of `commit` that the clone's store does not hold (ADR-0053,
- * ADR-0075): stock `git lfs fetch origin <commit>`, through `proxy` to the cache, within
- * `budgetMs`. Undefined when each is held after it; else the refusal, which names the files. With
- * no time left (`budgetMs` of zero or less) no ask goes. With no git-lfs in the image (`lfs`
- * false), a commit with a Git LFS file is refused.
+ * ADR-0075): `<git-lfs> fetch origin <commit>`, through `proxy` to the cache, within `budgetMs`.
+ * Undefined when each is held after it; else the refusal, which names the files. With no time left
+ * (`budgetMs` of zero or less) no ask goes.
  */
 export async function askLfs(opts: {
   git: NetGit;
-  lfs: boolean;
+  lfs: NetLfs;
   commit: string;
   store: string;
   size: (path: string) => Promise<number | undefined>;
@@ -274,23 +282,16 @@ export async function askLfs(opts: {
 }): Promise<string | undefined> {
   const files = await lfsFilesOf(opts.git, opts.commit);
   if (files.length === 0) return undefined;
-  if (!opts.lfs) {
-    return describeLfs(
-      files,
-      opts.commit,
-      "the Sandbox Image has no git-lfs on its PATH, so jr2 cannot check out",
-    ).concat(" (add git-lfs to the image, ADR-0053)");
-  }
   const before = await notStored(files, opts.store, opts.size);
   if (before.length === 0) return undefined;
   if (opts.budgetMs !== undefined && opts.budgetMs <= 0) {
     return describeLfs(before, opts.commit, "the Effect's timeout left no time to ask the cache for");
   }
-  const r = await opts.git(["lfs", "fetch", "origin", opts.commit], {
+  const r = await opts.lfs(["fetch", "origin", opts.commit], {
     ...(opts.budgetMs !== undefined ? { timeoutMs: Math.floor(opts.budgetMs) } : {}),
   });
   const after = await notStored(before, opts.store, opts.size);
   if (after.length === 0) return undefined;
-  const why = r.code === 0 ? "git-lfs got no object" : lastLine(r) || `git lfs fetch ended ${r.code}`;
+  const why = r.code === 0 ? "git-lfs got no object" : lastLine(r) || `git-lfs fetch ended ${r.code}`;
   return describeLfs(after, opts.commit, `the cache cannot get (${why.replace(/[\x00-\x1f\x7f]/g, " ")})`);
 }

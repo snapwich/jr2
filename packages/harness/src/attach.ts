@@ -29,13 +29,14 @@ import { describeMissing, largeFilesMissing } from "./cut.ts";
 import {
   askLfs,
   CLONE_FILTER,
-  hasGitLfs,
+  GUEST_GIT_LFS,
   httpsUrlOf,
-  LFS_HOOKS as STOCK_LFS_HOOKS,
+  LFS_HOOKS as GUEST_LFS_HOOKS,
+  lfsFilter,
   lfsHookText,
   lfsUrlOf,
-  STOCK_LFS_FILTER,
   type NetGit,
+  type NetLfs,
 } from "./repo-network.ts";
 import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
 
@@ -50,11 +51,17 @@ export const POD_PATHS: AttachPaths = { workRoot: "/work", reposMount: "/repos",
 /**
  * The attach of a Harness in a Custodian (ADR-0051, ADR-0053): each Repo is cloned over the
  * Sandbox's network, from its own https url, which `proxy` sends to the Instance's cache. No cache
- * is mounted, and no program of jr2's but the guest agent is in the Sandbox: the attach runs the
- * image's git, and git-lfs when the image has it. `cloneUrl` is a seam of the tests (a url that
- * needs no `proxy`); the default is the Repo's own https url (`httpsUrlOf`).
+ * is mounted. The attach runs the image's git, and jr2's static git-lfs by its absolute path
+ * (`gitLfs`, default `GUEST_GIT_LFS`, ADR-0037). `cloneUrl` and `gitLfs` are seams of the tests (a
+ * url that needs no `proxy`, a git-lfs of the host); the default url is the Repo's own https url
+ * (`httpsUrlOf`).
  */
-export type NetworkAttachPaths = { workRoot: string; network: true; cloneUrl?: (s: AttachSlot) => string };
+export type NetworkAttachPaths = {
+  workRoot: string;
+  network: true;
+  cloneUrl?: (s: AttachSlot) => string;
+  gitLfs?: string;
+};
 
 /** The Custodian's paths: the Sandbox's `/work`, over the network. */
 export const CUSTODIAN_ATTACH_PATHS: NetworkAttachPaths = { workRoot: "/work", network: true };
@@ -185,11 +192,11 @@ async function attach(req: AttachRequest, paths: AttachPaths, env: Env): Promise
  *      the Instance's cache. The url is the Repo's own, so `git remote -v` shows it, and a push
  *      from a seat gets `proxy`'s 403 with the reason (ADR-0005).
  *   3. The clone's config: the copy of the trust bundle in `/work` (`http.sslCAInfo`), `gc.auto=0`
- *      and `maintenance.auto=false` (ADR-0004), and, when the image has git-lfs, git-lfs's filter by
- *      name and `lfs.url` at `origin`'s own LFS endpoint, and git-lfs's four hooks where the clone
- *      has none.
- *   4. The base's large files by `git lfs fetch origin <commit>` (`askLfs`), then `default/` on the
- *      base, one time, as the attach off a cache does (`placeDefault`).
+ *      and `maintenance.auto=false` (ADR-0004), git-lfs's filter by its absolute path and `lfs.url`
+ *      at `origin`'s own LFS endpoint, and git-lfs's four hooks, each by that path, where the clone
+ *      has none (ADR-0053). No `git lfs install`.
+ *   4. The base's large files by `<git-lfs> fetch origin <commit>` (`askLfs`), then `default/` on
+ *      the base, one time, as the attach off a cache does (`placeDefault`).
  *
  * A clone that a kill left before `default/` was placed or checked out holds no work, so it goes,
  * and the attach clones again. Each step runs in the Sandbox, through the guest agent.
@@ -207,13 +214,7 @@ async function attachNetwork(
   }
   const net: Env = { children: env.children, env: { ...env.env, GIT_TERMINAL_PROMPT: "0" } };
   const bundle = await workBundle(paths.workRoot, net, log);
-  const lfs = await hasGitLfs(netGit(net, "/"));
-  if (!lfs) {
-    log(
-      "jr2 attach: the Sandbox Image has no git-lfs on its PATH: a clone gets no LFS filter, and a base or a cut " +
-        "with a Git LFS file is refused, with the files named (ADR-0053)",
-    );
-  }
+  const gitLfs = paths.gitLfs ?? GUEST_GIT_LFS;
   const repos: Record<string, string> = {};
   const bases: Record<string, string> = {};
   let acl = true;
@@ -259,13 +260,16 @@ async function attachNetwork(
     if (bundle !== undefined) await setKey(dflt, s.slot, "trust the Sandbox's CA", "http.sslCAInfo", bundle, net);
     await setKey(dflt, s.slot, "turn off gc", "gc.auto", "0", net);
     await setKey(dflt, s.slot, "turn off maintenance", "maintenance.auto", "false", net);
-    if (lfs) {
-      for (const [key, value] of [...STOCK_LFS_FILTER, ["lfs.url", lfsUrlOf(url)] as const]) {
-        await setKey(dflt, s.slot, `set ${key}`, key, value, net);
-      }
-      await writeStockHooks(dflt, s.slot, net);
+    for (const [key, value] of [...lfsFilter(gitLfs), ["lfs.url", lfsUrlOf(url)] as const]) {
+      await setKey(dflt, s.slot, `set ${key}`, key, value, net);
     }
-    bases[s.slot] = await placeDefault(dflt, s, (base, commit) => askNetworkLfs(dflt, s, base, commit, lfs, net), net);
+    await writeLfsHooks(dflt, s.slot, gitLfs, net);
+    bases[s.slot] = await placeDefault(
+      dflt,
+      s,
+      (base, commit) => askNetworkLfs(dflt, s, base, commit, gitLfs, net),
+      net,
+    );
   }
   return { repos, bases };
 }
@@ -290,13 +294,26 @@ function netGit(env: Env, cwd: string): NetGit {
   };
 }
 
+/** git-lfs by its absolute path `gitLfs`, in the clone `cwd`, in the domain, as a {@link NetLfs}. */
+function netLfs(env: Env, gitLfs: string, cwd: string): NetLfs {
+  return async (args, opts = {}) => {
+    const r = await runIn(env.children, [gitLfs, ...args], {
+      cwd,
+      env: env.env,
+      maxBuffer: 8 * 1024 * 1024,
+      ...(opts.timeoutMs !== undefined ? { timeoutMs: Math.max(1, opts.timeoutMs) } : {}),
+    });
+    return { code: r.code ?? 1, out: Buffer.from(r.stdout), err: r.stderr.trim() || (r.error?.message ?? "") };
+  };
+}
+
 /** Ask for the large files of the base's commit before the checkout (ADR-0053). */
 async function askNetworkLfs(
   dflt: string,
   s: AttachSlot,
   base: string,
   commit: string,
-  lfs: boolean,
+  gitLfs: string,
   env: Env,
 ): Promise<void> {
   const git = netGit(env, dflt);
@@ -307,7 +324,7 @@ async function askNetworkLfs(
   try {
     refusal = await askLfs({
       git,
-      lfs,
+      lfs: netLfs(env, gitLfs, dflt),
       commit: sha.out.toString("utf8").trim(),
       store: `${dflt}/.git/lfs`,
       size: async (path) => {
@@ -365,16 +382,19 @@ async function stampAcl(dir: string, env: Env, log: (line: string) => void): Pro
   return !missing;
 }
 
-/** git-lfs's four hooks, as git-lfs writes them, only where the clone has no such hook. */
-async function writeStockHooks(dflt: string, slot: string, env: Env): Promise<void> {
+/**
+ * git-lfs's four hooks, each calling git-lfs by its absolute path `gitLfs`, only where the clone has
+ * no such hook (ADR-0053): a hook that a user wrote stays.
+ */
+async function writeLfsHooks(dflt: string, slot: string, gitLfs: string, env: Env): Promise<void> {
   const hooks = `${dflt}/.git/hooks`;
   await run("make the hooks folder", slot, "mkdir", ["-p", "--", hooks], env);
-  for (const hook of STOCK_LFS_HOOKS) {
+  for (const hook of GUEST_LFS_HOOKS) {
     await run(
       `write the ${hook} hook`,
       slot,
       "sh",
-      ["-c", WRITE_IF_ABSENT, "sh", `${hooks}/${hook}`, lfsHookText(hook)],
+      ["-c", WRITE_IF_ABSENT, "sh", `${hooks}/${hook}`, lfsHookText(hook, gitLfs)],
       env,
     );
   }
