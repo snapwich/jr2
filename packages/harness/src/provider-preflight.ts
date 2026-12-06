@@ -13,7 +13,7 @@
 // Stand-in of that secret, in env, which the Custodian swaps for the value. The exit is 1 when any
 // model's or server's verdict is `fault`.
 
-import { listMcpTools } from "./mcp-list.ts";
+import { listMcpTools, mcpListTarget } from "./mcp-list.ts";
 import {
   mcpPreflightLine,
   mcpPreflightStart,
@@ -83,19 +83,23 @@ for (const name of servers) {
 }
 process.exitCode = failed ? 1 : 0;
 
-/** One server's listing, through this pod's proxy, with the Stand-in of its secret. */
+/** One server's listing, with the Stand-in of its secret, as a Turn calls it: through `proxy`'s
+ * loopback in a check pod made as a Custodian is made (ADR-0059), else through this pod's proxy. */
 async function checkMcpServer(name: string): Promise<McpPreflightVerdict> {
   if (!spec) return { kind: "fault", reason: refused! };
   const server = Object.hasOwn(spec.mcp ?? {}, name) ? spec.mcp![name]! : undefined;
   if (server === undefined || !("url" in server)) {
     return { kind: "fault", reason: `the harness config has no remote MCP server "${name}" — a jr2 defect` };
   }
-  const standIn = server.secret === undefined ? undefined : process.env[server.secret];
-  if (server.secret !== undefined && !standIn) {
-    return { kind: "fault", reason: `the check pod holds no Stand-in of ${server.secret} — a jr2 defect` };
+  let target: ReturnType<typeof mcpListTarget>;
+  try {
+    target = mcpListTarget(name, server, process.env);
+  } catch (err) {
+    return { kind: "fault", reason: said(err) };
   }
+  if (typeof target === "string") return { kind: "fault", reason: target };
   const budget = AbortSignal.timeout(PREFLIGHT_MCP_BUDGET_SECONDS * 1000);
-  const listing = await listMcpTools(server.url, standIn, { signal: budget });
+  const listing = await listMcpTools(target.url, target.bearer, { signal: budget });
   if (listing.kind === "listed") return listing;
   if (listing.kind === "refused") return { kind: "refused", reason: String(listing.status) };
   const why = budget.aborted ? `no answer in ${PREFLIGHT_MCP_BUDGET_SECONDS} s, the server's whole time` : listing.why;
