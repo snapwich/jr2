@@ -307,7 +307,7 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 		s.serveFetches(w, r)
 		return
 	}
-	id, after, _ := strings.Cut(rest, "/")
+	id, after, deeper := strings.Cut(rest, "/")
 	id, _, _ = strings.Cut(id, "?")
 	t := s.rules.targets[id]
 	if t == nil {
@@ -319,7 +319,13 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c := &call{label: t.id, scheme: t.scheme, host: t.host, port: t.port, path: t.base + p, query: r.URL.RawQuery,
+	path := t.base + p
+	if !deeper && t.base != "" {
+		// `/<id>` alone is the target's URL as it is: an MCP server's url names its endpoint, and
+		// `/mcp` is not `/mcp/` to every server (ADR-0059, ADR-0079).
+		path = t.base
+	}
+	c := &call{label: t.id, scheme: t.scheme, host: t.host, port: t.port, path: path, query: r.URL.RawQuery,
 		exact: true, harness: true}
 	// `paths` are checked on the path that the upstream gets: the base, then the rest (ADR-0059).
 	g := gate{label: t.id, port: listenHarness, bound: t.secrets, open: len(t.secrets) == 0, path: c.path}

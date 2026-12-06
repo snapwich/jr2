@@ -966,6 +966,16 @@ func TestHarnessListenerNamesTargetsById(t *testing.T) {
 	if got := r.up.last(t); got.Path != "/base/p" || got.Header.Get("Authorization") != "" {
 		t.Fatalf("local saw %+v", got)
 	}
+	// `/<id>` alone is the target's URL as written, with no slash added: an MCP server's endpoint.
+	if code, _ := do("POST", "/local", nil); code != 200 || r.up.last(t).Path != "/base" {
+		t.Fatalf("the id alone: %d %q", code, r.up.last(t).Path)
+	}
+	if code, _ := do("POST", "/local?x=1", nil); code != 200 || r.up.last(t).Path != "/base" || r.up.last(t).Query != "x=1" {
+		t.Fatalf("the id alone, with a query: %d %+v", code, r.up.last(t))
+	}
+	if code, _ := do("POST", "/local/", nil); code != 200 || r.up.last(t).Path != "/base/" {
+		t.Fatalf("the id and a slash: %d %q", code, r.up.last(t).Path)
+	}
 }
 
 // A secret's `paths` are paths of the upstream, so the Harness's listener checks the path that the
