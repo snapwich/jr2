@@ -35,7 +35,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
@@ -404,7 +407,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(c[0].Restarts).To(Equal(int32(2)))
 		Expect(c[0].LastEnd.Reason).To(Equal("OOMKilled"))
 		Expect(c[0].LastEnd.ExitCode).To(Equal(int32(137)))
-		Expect(len(c[0].LastEnd.Message)).To(Equal(ws.MaxMessage))
+		Expect(c[0].LastEnd.Message).To(HaveLen(ws.MaxMessage))
 		Expect(c[1].Waiting.Reason).To(Equal("CrashLoopBackOff"))
 		Expect(w.Status.Sandbox.Pod.ReadyToStartContainers.Status).To(Equal("False"))
 		Expect(w.Status.Sandbox.Pod.Containers[0].Init).To(BeTrue())
@@ -612,5 +615,32 @@ var _ = Describe("Workspace Controller", func() {
 		w = settle(name)
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
 		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
+	})
+
+	It("runs in a manager with the label-selected cache, woken by the pods of the pair", func() {
+		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+			Scheme: k8sClient.Scheme(), Cache: CacheOptions(),
+			Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+			Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		live := &WorkspaceReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Keys: keys,
+			Operator: r.Operator}
+		Expect(live.SetupWithManager(mgr)).To(Succeed())
+		mctx, stop := context.WithCancel(ctx)
+		defer stop()
+		go func() { defer GinkgoRecover(); Expect(mgr.Start(mctx)).To(Succeed()) }()
+
+		const name = "ws-live"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, func(w *jr2v1alpha1.Workspace) {
+			w.Spec.ShutdownTime = metav1.NewTime(time.Now().Add(30 * time.Minute).Truncate(time.Second))
+		}))).To(Succeed())
+		Eventually(func() *corev1.Pod { return pod(ws.CustodianPodName(name)) }, 20*time.Second, 100*time.Millisecond).ShouldNot(BeNil())
+		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		Eventually(func() *unstructured.Unstructured { return sandboxCR(name) }, 20*time.Second, 100*time.Millisecond).ShouldNot(BeNil(),
+			"the Custodian pod's change woke the object, and its keys were read")
+		setStatus(agentSandbox(name), true, "10.244.0.8", nil)
+		Eventually(func() jr2v1alpha1.WorkspacePhase { return get(name).Status.Phase }, 20*time.Second, 100*time.Millisecond).
+			Should(Equal(jr2v1alpha1.PhaseReady), "the Sandbox pod's change woke the object")
 	})
 })

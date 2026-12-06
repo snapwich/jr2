@@ -188,7 +188,7 @@ func env(c corev1.Container) map[string]string {
 	return m
 }
 
-func TestTheCustodianPod(t *testing.T) {
+func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	in := input(t)
 	pod, err := CustodianPod(in)
 	if err != nil {
@@ -260,7 +260,7 @@ func TestTheCustodianPod(t *testing.T) {
 	}
 }
 
-func TestTheSandboxTemplate(t *testing.T) {
+func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	in := input(t)
 	k := SandboxKeys{Address: "10.96.0.12", Harness: base64.StdEncoding.EncodeToString(make([]byte, 32)), CA: "PEM"}
 	tm, err := SandboxTemplate(in, k)

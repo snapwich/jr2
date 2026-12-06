@@ -26,6 +26,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -34,6 +35,9 @@ import (
 	jr2v1alpha1 "github.com/snapwich/jr2/operator/api/jr2/v1alpha1"
 	ws "github.com/snapwich/jr2/operator/internal/workspace"
 )
+
+// keyReadBudget bounds the read of both keys of one Custodian pod.
+const keyReadBudget = 5 * time.Second
 
 // Finalizer holds the delete of a Workspace object until its pods are gone, because a retry can
 // take the name of a pod that is still going away (ADR-0021).
@@ -128,6 +132,8 @@ func (r *WorkspaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(SandboxObject()).
 		Watches(&corev1.Pod{}, podToWorkspace).
 		Named("workspace").
+		// A key read waits on a pod's answer, so one slow Custodian must not hold the others.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 8}).
 		Complete(r)
 }
 
@@ -162,7 +168,7 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	// The backstop of the Lease: an object whose Sandbox CR is gone, or was never made, and whose
 	// time has passed is deleted, and the garbage collector deletes what it owns (ADR-0001).
-	left := obj.Spec.ShutdownTime.Time.Sub(r.now().Time)
+	left := obj.Spec.ShutdownTime.Sub(r.now().Time)
 	if left <= 0 {
 		gone := true
 		if obj.Status.Sandbox != nil && obj.Status.Sandbox.UID != "" {
@@ -299,7 +305,9 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 			pending(obj, "waiting for the Custodian pod %s to be Ready%s", pod.Name, schedulingWords(cs.Pod))
 			return ctrl.Result{}, nil
 		}
-		pub, err := r.Keys.Read(ctx, pod.Status.PodIP)
+		readCtx, cancel := context.WithTimeout(ctx, keyReadBudget)
+		pub, err := r.Keys.Read(readCtx, pod.Status.PodIP)
+		cancel()
 		if err == nil {
 			err = ws.CheckPublished(pub)
 		}

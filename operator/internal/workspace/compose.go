@@ -9,6 +9,7 @@ package workspace
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"strconv"
 	"time"
@@ -228,10 +229,17 @@ func memoryDir(name string, limit string) corev1.Volume {
 }
 
 func trustVolume(name string) corev1.Volume {
-	return corev1.Volume{Name: "trust", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+	return corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: name}, Optional: ptr.To(true),
 	}}}
 }
+
+// The names of volumes that more than one container mounts.
+const (
+	volTrust  = "trust"
+	volWork   = "work"
+	volOptJr2 = "opt-jr2"
+)
 
 // Paths in the Custodian's containers.
 const (
@@ -298,7 +306,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 			{Name: "harness-keys", MountPath: KeyDir},
 			{Name: "conversations", MountPath: ConversationsDir},
 			{Name: "harness-tmp", MountPath: "/tmp"},
-			{Name: "trust", MountPath: TrustDir, ReadOnly: true},
+			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
 		Resources:                kitResources("250m", "1Gi"),
 		SecurityContext:          restricted(true),
@@ -320,7 +328,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "proxy-keys", MountPath: KeyDir},
 			{Name: "proxy-config", MountPath: ProxyConfigDir, ReadOnly: true},
-			{Name: "trust", MountPath: TrustDir, ReadOnly: true},
+			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
 		Resources:                kitResources("50m", "128Mi"),
 		SecurityContext:          restricted(true),
@@ -339,7 +347,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 		trustVolume(in.C.Trust),
 	}
 	if in.C.Trust == "" {
-		volumes[len(volumes)-1] = corev1.Volume{Name: "trust", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+		volumes[len(volumes)-1] = corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 	}
 	// Each Held secret's Secret, in `proxy` alone (ADR-0005, ADR-0059).
 	for i, s := range in.F.Secrets.Proxy {
@@ -371,9 +379,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 			},
 		},
 	}
-	for k, v := range NoDisrupt {
-		pod.Annotations[k] = v
-	}
+	maps.Copy(pod.Annotations, NoDisrupt)
 	return pod, nil
 }
 
@@ -460,13 +466,13 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		cpuHint("JR2_CPUS"), cpuHint("OMP_NUM_THREADS"), cpuHint("PYTHON_CPU_COUNT"), cpuHint("GOMAXPROCS"),
 	}
 	mounts := []corev1.VolumeMount{
-		{Name: "work", MountPath: WorkDir},
-		{Name: "opt-jr2", MountPath: OptJr2, ReadOnly: true},
+		{Name: volWork, MountPath: WorkDir},
+		{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
 		{Name: "shm", MountPath: "/dev/shm"},
 	}
 	volumes := []corev1.Volume{
-		{Name: "work", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		memoryDir("opt-jr2", "256Mi"),
+		{Name: volWork, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		memoryDir(volOptJr2, "256Mi"),
 		{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: &shm}}},
 	}
 	sc := restricted(false)
@@ -502,8 +508,8 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		Command: append(append([]string(nil), in.C.Kit.Guest.Install...), OptJr2),
 		Env:     []corev1.EnvVar{{Name: EnvSandboxCA, Value: k.CA}},
 		VolumeMounts: []corev1.VolumeMount{
-			{Name: "opt-jr2", MountPath: OptJr2},
-			{Name: "trust", MountPath: TrustDir, ReadOnly: true},
+			{Name: volOptJr2, MountPath: OptJr2},
+			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
 		Resources:                kitResources("50m", "64Mi"),
 		SecurityContext:          restricted(true),
@@ -512,7 +518,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	if in.C.Trust != "" {
 		volumes = append(volumes, trustVolume(in.C.Trust))
 	} else {
-		volumes = append(volumes, corev1.Volume{Name: "trust", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		volumes = append(volumes, corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	}
 
 	containers := []corev1.Container{sandbox}
@@ -522,8 +528,8 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 			Name:  "user",
 			Image: u.Image,
 			VolumeMounts: []corev1.VolumeMount{
-				{Name: "work", MountPath: WorkDir},
-				{Name: "opt-jr2", MountPath: OptJr2, ReadOnly: true},
+				{Name: volWork, MountPath: WorkDir},
+				{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
 			},
 			SecurityContext:          restricted(false),
 			TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
@@ -554,9 +560,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	}
 	labels := in.Labels(RoleSandbox)
 	annotations := in.annotations()
-	for k, v := range NoDisrupt {
-		annotations[k] = v
-	}
+	maps.Copy(annotations, NoDisrupt)
 	t := &corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations},
 		Spec: corev1.PodSpec{

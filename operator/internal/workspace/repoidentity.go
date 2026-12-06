@@ -22,9 +22,17 @@ import (
 // and the WHATWG parser could read a url two ways (a backslash, a space, a control character, a
 // percent sign in the host), the operator refuses the url, so the check can only be stricter.
 
-var gitSchemes = map[string]string{"https": "https", "http": "http", "ssh": "ssh", "git+ssh": "ssh", "git": "git"}
+// The schemes that git clones from, as spelled to as named; git+ssh is ssh.
+const (
+	schemeHTTPS = "https"
+	schemeHTTP  = "http"
+	schemeSSH   = "ssh"
+	schemeGit   = "git"
+)
 
-var defaultPorts = map[string]string{"ssh": "22", "https": "443", "http": "80", "git": "9418"}
+var gitSchemes = map[string]string{schemeHTTPS: schemeHTTPS, schemeHTTP: schemeHTTP, schemeSSH: schemeSSH, "git+ssh": schemeSSH, schemeGit: schemeGit}
+
+var defaultPorts = map[string]string{schemeSSH: "22", schemeHTTPS: "443", schemeHTTP: "80", schemeGit: "9418"}
 
 // scpStyle is `git@host:org/repo.git`: an optional user, a host, a colon, a path that is not `//`.
 var scpStyle = regexp.MustCompile(`^(?:[^@/:]+@)?([^:/@]+):(.+)$`)
@@ -111,7 +119,7 @@ func localIdentity(path string) (string, error) {
 // `/` and one trailing `.git` of the last segment; case is kept.
 func normalizePath(path string) string {
 	var segs []string
-	for _, s := range strings.Split(path, "/") {
+	for s := range strings.SplitSeq(path, "/") {
 		switch s {
 		case "", ".":
 		case "..":
