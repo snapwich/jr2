@@ -12,7 +12,6 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { down } from "../src/commands/down.ts";
-import { KATA_DIRECT_VOLUME_FOLDERS } from "../src/kata-install.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
 import type { Io } from "../src/output.ts";
@@ -274,7 +273,7 @@ test("--all removes what jr2 installed for the Fence: the rule table and the bri
   assert.equal(await down(["--all"], w.io), 0);
   assert.match(
     w.confirms[0]!,
-    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the Kata Containers that jr2 installed, by kata-deploy's cleanup, which restarts containerd on each such node and leaves an empty imports = \[\] line in its config\.toml, the empty folders \/opt\/kata and \/etc\/crio, \/run\/lock with the empty file kata-deploy\.lock, the empty folder \/run\/kata that Kata's runtime made, \/run\/kata-containers\/shared\/direct-volumes with one folder of about 4 KiB for each block-plain emptyDir of each pod that ran on kata-jr2 \(two to five for each Sandbox and one for the trial pod of each converge\), which Kata's runtime keeps until the node restarts, and the loaded modules vhost, vhost_net and vhost_vsock, and vsock_diag, which jr2's read of each node loads; and the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and jr2's Sandbox CRD of before agent-sandbox, sandboxes\.core\.jr2\.dev, with its three ClusterRoles, when no object of it is left \(else they stay, with a warning\)\)\?$/,
+    /delete namespace "myinst" AND the per-cluster operator, the Fence's rule table and its bridge jr2fence0 on each node, the DaemonSet jr2-fence-node that loads the table, the Fence's admission policies jr2-fence-guard-pods and jr2-fence-guard-attachments with their bindings, and a Multus that jr2 installed with its CustomResourceDefinition, which deletes each NetworkAttachmentDefinition of the cluster; when the cluster has a NetworkAttachmentDefinition of another owner, jr2 keeps its Multus and says so; and the admission policy of Docker access jr2-sandbox-privileged with its binding; and the admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings, and the agent-sandbox that jr2 installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, with a warning; and jr2's Sandbox CRD of before agent-sandbox, sandboxes\.core\.jr2\.dev, with its three ClusterRoles, when no object of it is left \(else they stay, with a warning\)\. The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them\)\?$/,
   );
   // The table goes first: the removal form of the DaemonSet, with the image that it runs.
   assert.equal(all.applied.length, 1);
@@ -717,7 +716,7 @@ test("each down removes the read-only view of the Repo cache from each node, bef
   );
 });
 
-test("--all removes the Kata that jr2 installed by kata-deploy's cleanup, and keeps a Kata of another owner (ADR-0085)", async () => {
+test("--all removes no Kata: what jr2 cluster init installed stays until jr2 cluster remove (ADR-0019, ADR-0085)", async () => {
   const { kataManifest } = await import("../src/kata-install.ts");
   const version = (await kataManifest()).version;
   const kube = mkKube({
@@ -726,53 +725,14 @@ test("--all removes the Kata that jr2 installed by kata-deploy's cleanup, and ke
   });
   const w = await mkWorld(kube, true);
   assert.equal(await down(["--all"], w.io), 0);
-  assert.equal(kube.applied.length, 1);
-  assert.ok(kube.applied[0]!.includes("kata-deploy-cleanup-dispatcher"));
-  assert.deepEqual(kube.deleted.slice(0, 4), [
-    "/Namespace/myinst",
-    "kube-system/job/kata-deploy-cleanup-dispatcher",
-    "(kata cleanup)",
-    "(kata install)",
-  ]);
-  assert.match(w.err.join(""), /kata: removed\. Each node keeps an empty imports = \[\] line/);
-  // The question and the line after the removal name the same folders that Kata's runtime keeps (ADR-0085).
-  const kept = `/run/kata-containers/shared/direct-volumes with ${KATA_DIRECT_VOLUME_FOLDERS}`;
-  assert.ok(w.confirms.join("").includes(kept));
-  assert.ok(w.err.join("").includes(kept));
-
-  const other = mkKube({ ...ownNs, "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2" } } });
-  assert.equal(await down(["--all"], (await mkWorld(other, true)).io), 0);
-  assert.deepEqual(other.applied, []);
-  assert.ok(!other.deleted.some((d) => d.includes("kata")));
-});
-
-test("--all goes on with its other removals when a step of the Kata removal fails, and says what failed (ADR-0085)", async () => {
-  const { kataManifest } = await import("../src/kata-install.ts");
-  const version = (await kataManifest()).version;
-  const kube = mkKube({
-    ...ownNs,
-    "/runtimeclass/kata-jr2": { metadata: { name: "kata-jr2", annotations: { "jr2.dev/kata": version } } },
-  });
-  // The API refuses kata-deploy's cleanup.
-  const apply = kube.apply.bind(kube);
-  kube.apply = async (o) => {
-    if (o.manifest.includes("kata-deploy-cleanup-dispatcher")) {
-      throw new Error('Error from server (Forbidden): jobs.batch "kata-deploy-cleanup-dispatcher" is forbidden');
-    }
-    return apply(o);
-  };
-  const w = await mkWorld(kube, true);
-  assert.equal(await down(["--all"], w.io), 0);
-  const err = w.err.join("");
+  assert.ok(!kube.applied.some((m) => m.includes("kata-deploy")), "no cleanup of kata-deploy is applied");
+  assert.ok(!kube.deleted.some((d) => d.includes("kata")), "no object of jr2's Kata is deleted");
+  // The question says that the Kata stays, and names the command that removes it.
   assert.match(
-    err,
-    /warning: kata-deploy's cleanup did not run to its end \(Error from server \(Forbidden\): jobs\.batch "kata-deploy-cleanup-dispatcher" is forbidden\)\. jr2 keeps the objects of its Kata install/,
+    w.confirms.join(""),
+    /The Kata Containers that jr2 cluster init installed stay: jr2 cluster remove removes them/,
   );
-  assert.doesNotMatch(err, /kata: removed/);
-  // The objects of the install stay, and each other removal of --all runs.
-  assert.ok(!kube.deleted.some((d) => d.startsWith("(kata")));
-  assert.ok(kube.deleted.includes("/validatingadmissionpolicy/jr2-fence-guard-pods"));
-  assert.ok(kube.deleted.includes("/validatingadmissionpolicy/jr2-sandbox-privileged"));
-  assert.ok(kube.deleted.includes("(operator manifest)"));
-  assert.match(err, /\nremoved\n/);
+  assert.doesNotMatch(w.confirms.join(""), /kata-deploy's cleanup/);
+  assert.doesNotMatch(w.err.join(""), /kata/);
+  assert.match(w.err.join(""), /\nremoved\n/);
 });
