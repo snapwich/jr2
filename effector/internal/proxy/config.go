@@ -15,7 +15,10 @@
 //     a host that speaks neither TLS nor HTTP (`raw`), which then gets them.
 //   - HTTP on 80 (and on each other port of the list) by the `Host` header of each request.
 //   - The Harness's listener on loopback (`listen.harness`): plain HTTP, the path `/<id>/<rest>`
-//     names a target of `targets` by its id, and `proxy` makes the call to that target's URL.
+//     names a target of `targets` by its id, and `proxy` makes the call to that target's URL. `/<id>`
+//     alone is the target's URL as written (an MCP server's endpoint). The Harness names a model
+//     provider's target `model-<provider id>` and a remote MCP server's `mcp-<server name>`
+//     (packages/harness, proxy-reach.ts), so `jr2 up` writes the targets with these ids.
 //   - On the Harness's listener, `GET /_jr2/fetches`: the freshness of each Repo's fetches (below).
 //     A target's id never starts with `_`, so no target has this path.
 //   - `GET /keys` on `listen.keys` (`{"ca":"<PEM>"}`), and `GET /healthz` on `listen.health`.
