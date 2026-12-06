@@ -36,7 +36,20 @@ type custodianEffector struct {
 
 const guestValue = "pod-value-0123"
 
+// startCustodianEffector starts one, again with new ports when another process took one of the
+// four free ports that it chose before the binary bound it.
 func startCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
+	t.Helper()
+	for range 4 {
+		if e := tryCustodianEffector(t, p); e != nil {
+			return e
+		}
+	}
+	t.Fatal("the effector found no four free ports")
+	return nil
+}
+
+func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 	t.Helper()
 	dir := t.TempDir()
 	own := filepath.Join(dir, "effector")
@@ -88,6 +101,9 @@ func startCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 		}
 		select {
 		case <-ended:
+			if strings.Contains(e.out.String(), "address already in use") {
+				return nil
+			}
 			t.Fatalf("the effector ended: %s", e.out.String())
 		default:
 		}
