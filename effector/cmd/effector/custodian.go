@@ -20,9 +20,10 @@ package main
 // The Effector of a Sandbox's Custodian makes its key at its first start; the Instance Effector is
 // given its key by `jr2 up`, at the same file. The Instance Effector runs `http` with no Worktree
 // file, `mcp`, `dispatch` and the Hook door's `mac` check. The Effector of a Sandbox's Custodian
-// runs `push` and an `http` whose body is a Worktree file, and reads the Sandbox only through its
-// guest agent; it mounts nothing of the Sandbox. A credentialed `command` (a Command pod) is not
-// served yet: it is refused as a kind this placement does not run.
+// runs `push`, an `http` whose body is a Worktree file and a credentialed `command`, and reads the
+// Sandbox only through its guest agent; it mounts nothing of the Sandbox. A credentialed command
+// runs in its Command pod, whose guest agent connects to the same listener on 7444 with the Command
+// object's value, which the start names (commandkind.PodRunner).
 
 import (
 	"context"
@@ -42,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/commandkind"
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/dispatchkind"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
@@ -60,6 +62,10 @@ import (
 // sandboxRoot is the Sandbox's work root as the guest agent sees it: "" is /work. Only this
 // binary's tests set it, since their guest agent runs on the test's host.
 var sandboxRoot string
+
+// sandboxTmp and commandPodRoot are the Sandbox's folder for a command's bundle and a Command pod's
+// work folder: "" is their default (package commandkind). Only this binary's tests set them.
+var sandboxTmp, commandPodRoot string
 
 // runCustodian serves the Effector of a Custodian until SIGTERM, then drains.
 func runCustodian(logger *log.Logger, c *custodian.Env) error {
@@ -142,6 +148,8 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes,
 			GitLFS: pushkind.DefaultGitLFS, Sandbox: sandbox,
 			SandboxRoot: sandboxRoot}
+		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
+			SandboxTmp: sandboxTmp, PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
 	}
 	opts := server.Options{PeerProved: true, Runner: runner, Scrubber: scrubber, Replica: replica, Log: logger}
 	if runner.Mac != nil {

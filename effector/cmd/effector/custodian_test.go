@@ -36,6 +36,9 @@ type custodianEffector struct {
 
 const guestValue = "pod-value-0123"
 
+// commandToken is the value of the secret `token`, which a credentialed command names.
+const commandToken = "the-command-token-0042"
+
 // startCustodianEffector starts one, again with new ports when another process took one of the
 // four free ports that it chose before the binary bound it.
 func startCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
@@ -61,6 +64,12 @@ func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 	must(t, os.MkdirAll(entry, 0o700))
 	must(t, os.WriteFile(filepath.Join(entry, "entry.json"), []byte(`{"match":"*","order":0,"push":["token"]}`), 0o400))
 	must(t, os.WriteFile(filepath.Join(entry, "password"), []byte("unused-token-value\n"), 0o400))
+	// A credentialed command's secret, and the Sandbox's TMPDIR and a Command pod's work folder, which
+	// the tests' guest agents have on the host.
+	must(t, os.WriteFile(filepath.Join(dir, "secrets", "token"), []byte(commandToken+"\n"), 0o400))
+	for _, d := range []string{"sandbox-tmp", "command-pod"} {
+		must(t, os.MkdirAll(filepath.Join(p.Root, d), 0o755))
+	}
 	must(t, os.WriteFile(filepath.Join(own, "effector.json"), []byte(`{"version":1,"placement":"sandbox","targets":[]}`), 0o400))
 	orchPub, orchPriv, _ := ed25519.GenerateKey(rand.Reader)
 	e := &custodianEffector{out: &lockedBuffer{}, keys: freePort(t), health: freePort(t), orch: freePort(t),
@@ -69,6 +78,8 @@ func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 	cmd.Env = append(os.Environ(),
 		"JR2_EFFECTOR_TEST_MAIN=1",
 		"JR2_EFFECTOR_TEST_SANDBOX_ROOT="+p.Work,
+		"JR2_EFFECTOR_TEST_SANDBOX_TMP="+filepath.Join(p.Root, "sandbox-tmp"),
+		"JR2_EFFECTOR_TEST_COMMAND_POD_ROOT="+filepath.Join(p.Root, "command-pod"),
 		"JR2_PLACEMENT=ws-1",
 		"JR2_ORCHESTRATOR_KEY="+custodian.RawKey(orchPub),
 		"JR2_KEY_DIR="+keyDir,
@@ -211,5 +222,55 @@ func TestTheEffectorOfACustodianPushesThroughTheSandboxsGuestAgent(t *testing.T)
 	}
 	if !strings.Contains(e.out.String(), "not of a pod that this Effector expects") {
 		t.Fatalf("the guest agent with another value was not refused: %s", e.out.String())
+	}
+}
+
+// ADR-0068, ADR-0067: the binary as the Effector of a Sandbox's Custodian runs a credentialed command
+// in its Command pod: the start names the Command object's value, the pod's guest agent gives it on
+// the guest listener, the commit comes from the Sandbox's guest agent, and the pod reads the secret
+// from its own file. The output is scrubbed.
+func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testing.T) {
+	p := gittest.NewPod(t, "work")
+	sha := p.Commit("one", map[string]string{"a.txt": "a\n"})
+	e := startCustodianEffector(t, p)
+	secrets := filepath.Join(t.TempDir(), "pod-secrets")
+	must(t, os.MkdirAll(secrets, 0o755))
+	must(t, os.WriteFile(filepath.Join(secrets, "token"), []byte(commandToken+"\n"), 0o400))
+	const commandValue = "command-value-0123456789"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr := "127.0.0.1:" + e.guest
+	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, Value: guestValue},
+		spawner.Options{}, io.Discard)
+	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, Value: commandValue},
+		spawner.Options{Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, SecretsDir: secrets}, io.Discard)
+
+	body := `{"kind":"command","command":{"repo":{"gitDir":"app/default/.git","worktree":"app/work","cache":"app-key"},` +
+		`"branch":"work","argv":["sh","-c","echo \"$TOKEN\"; git rev-parse HEAD"],"env":{"TOKEN":{"secret":"token"}},` +
+		`"tail":4096,"value":"` + commandValue + `"},"timeoutMs":30000}`
+	orch := e.client(t, e.orchPriv)
+	status, raw, err := e.do(t, orch, "POST", "/effects/cmd-1", body)
+	if err != nil || status != 202 || !strings.Contains(raw, `"pinned":"`+sha+`"`) {
+		t.Fatalf("got %d %s %v\n%s", status, raw, err, e.out.String())
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		status, raw, err = e.do(t, orch, "GET", "/effects/cmd-1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(raw, `"settled"`) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if !strings.Contains(raw, `"outcome":"exited"`) || !strings.Contains(raw, `"code":0`) ||
+		!strings.Contains(raw, `[secret:token]\n`+sha) || strings.Contains(raw, commandToken) {
+		t.Fatalf("got %d %s\n%s", status, raw, e.out.String())
+	}
+
+	// A start that names no Command object's value is malformed here: nothing starts.
+	noValue := strings.Replace(body, `,"value":"`+commandValue+`"`, "", 1)
+	if status, raw, err := e.do(t, orch, "POST", "/effects/cmd-2", noValue); err != nil || status != 400 {
+		t.Fatalf("got %d %s %v", status, raw, err)
 	}
 }

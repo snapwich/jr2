@@ -193,6 +193,10 @@ type CommandSpec struct {
 	Argv   []string          `json:"argv"`
 	Env    map[string]EnvRef `json:"env"`
 	Tail   int               `json:"tail"`
+	// Value is the random value of the Command object (ADR-0068): the Effector of a Sandbox's
+	// Custodian takes the one guest agent that gives it on 7444 as the Command pod of this command.
+	// That Effector refuses a start with none; it is never a secret's value.
+	Value string `json:"value,omitempty"`
 }
 
 // DispatchedBy is which run starts a run (ADR-0071): the caller's run and slot, its ledger row id
@@ -954,7 +958,7 @@ func (c *CommandSpec) validate() error {
 		return errors.New("command.argv is empty")
 	}
 	if len(c.Env) == 0 {
-		return errors.New("command.env names no secret: a command with none runs in the Harness container")
+		return errors.New("command.env names no secret: a command with none runs in its Workspace's Sandbox, at the Harness's call, and never in an Effector (ADR-0067)")
 	}
 	for name, ref := range c.Env {
 		if !envName.MatchString(name) || name == "PATH" || name == "HOME" || name == "TMPDIR" {
@@ -967,8 +971,15 @@ func (c *CommandSpec) validate() error {
 	if c.Tail <= 0 {
 		return errors.New("command.tail is not positive")
 	}
+	if c.Value != "" && !commandValue.MatchString(c.Value) {
+		return errors.New("command.value is not 16 to 200 characters of [A-Za-z0-9._~+/=-]")
+	}
 	return nil
 }
+
+// commandValue is what a Command object's value may hold: what a guest agent's hello may give
+// (package guest), and long enough that no pod guesses it.
+var commandValue = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{16,200}$`)
 
 func (r *StartRequest) validateHTTP() error {
 	if !methods[r.Method] {

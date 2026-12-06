@@ -2,9 +2,10 @@
 // included — to the http runner, `push` to the push runner, a credentialed `command` to the command
 // runner, a `dispatch` to another Orchestrator (ADR-0071) to the dispatch runner, an `mcp` request
 // to a remote MCP server (ADR-0079) to the mcp runner. The Instance Effector holds http, dispatch and
-// mcp, and the Hook door's `mac` check (package mackind); a Sandbox
-// Effector holds http, push and command, and confines a credentialed command's child with Landlock
-// (ADR-0068).
+// mcp, and the Hook door's `mac` check (package mackind); the Effector of a Sandbox's Custodian holds
+// http, push and command, and drives a credentialed command in a Command pod (commandkind.PodRunner,
+// ADR-0068). The old Sandbox Effector confines a credentialed command's child with Landlock instead
+// (commandkind.Runner).
 //
 // One child cannot reach another (ADR-0068). Every Effect's processes are its own group (package
 // reaper), ended when it settles; and a Sandbox Effector's one Lock keeps a GPG-signing push and a
@@ -30,11 +31,14 @@ import (
 // Runner is one Effector's kinds. A nil Push, Command, Dispatch or Mcp is a kind this placement does
 // not run.
 type Runner struct {
-	HTTP     *httpkind.Runner
-	Push     *pushkind.Runner
-	Command  *commandkind.Runner
-	Dispatch *dispatchkind.Runner
-	Mcp      *mcpkind.Runner
+	HTTP    *httpkind.Runner
+	Push    *pushkind.Runner
+	Command *commandkind.Runner
+	// CommandPod runs a credentialed command in a Command pod (ADR-0068): the Effector of a Sandbox's
+	// Custodian. With it, Command is nil.
+	CommandPod *commandkind.PodRunner
+	Dispatch   *dispatchkind.Runner
+	Mcp        *mcpkind.Runner
 	// Mac is the Hook door's `mac` check (ADR-0068): the Instance Effector's alone. It is not an
 	// Effect, so it is served beside the Effects (server.Options.Mac), never through Run.
 	Mac *mackind.Checker
@@ -49,7 +53,8 @@ type Runner struct {
 // Instance Effector, which has no Lock.
 func (r *Runner) Class(req *wire.StartRequest) string {
 	switch {
-	case req.Kind == wire.KindCommand:
+	case req.Kind == wire.KindCommand && r.CommandPod == nil:
+		// A command of a Command pod runs beside no key of this Effector: it holds no Lock.
 		return ClassCommand
 	case req.Kind == wire.KindPush && req.Push != nil && req.Push.Sign && r.Push != nil:
 		if e := r.Push.Config.EntryFor(req.Push.Credential, req.Push.URL); e != nil && e.Sign != nil && e.Sign.GPGKey != "" {
@@ -69,6 +74,9 @@ func (r *Runner) Missing(req *wire.StartRequest) string {
 		}
 		return r.Push.Check(req)
 	case wire.KindCommand:
+		if r.CommandPod != nil {
+			return r.CommandPod.Missing(req)
+		}
 		if r.Command == nil {
 			return "a credentialed command, which runs in a Sandbox Effector"
 		}
@@ -107,6 +115,9 @@ func (r *Runner) Pin(req *wire.StartRequest) string {
 			req.Push.Pin, _ = pushkind.Pin(r.Push.WorkRoot, req.Push.Repo, req.Push.Branch)
 		}
 		return req.Push.Pin
+	case req.Command != nil && r.CommandPod != nil:
+		// From the Sandbox's guest agent, bounded by pushkind.PinTimeout (ADR-0068).
+		return r.CommandPod.Pin(req)
 	case req.Command != nil && r.Command != nil:
 		if req.Command.Pin == "" {
 			req.Command.Pin, _ = pushkind.Pin(r.Command.WorkRoot, req.Command.Repo, req.Command.Branch)
@@ -162,6 +173,9 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	case wire.KindPush:
 		return r.Push.Run(ctx, req)
 	case wire.KindCommand:
+		if r.CommandPod != nil {
+			return r.CommandPod.Run(ctx, req)
+		}
 		return r.Command.Run(ctx, req)
 	case wire.KindDispatch:
 		return r.Dispatch.Run(ctx, req)
