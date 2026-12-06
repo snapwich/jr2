@@ -377,10 +377,10 @@ works on its task rather than debugging or probing its environment.
 _Avoid_: worker pod, container, VM, microVM
 
 **guest agent**:
-jr2's one program in a Sandbox, `execd`, and the first process there: it runs the programs and the file operations that
+jr2's one program in a Sandbox, `jr2-guest`, and the first process there: it runs the programs and the file operations that
 the Sandbox's Custodian asks for, and it serves no other caller. It holds no secret and decides nothing, so Workspace
 code that takes its place gets nothing outside the Sandbox.
-_Avoid_: agent (unqualified: an Agent is a role of a model), Harness (which is never in a Sandbox), spawner, runner,
+_Avoid_: agent (unqualified: an Agent is a role of a model), Harness (which is never in a Sandbox), spawner, runner, execd,
 shim
 
 **guest harness**:
