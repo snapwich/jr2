@@ -715,6 +715,53 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(pod(ws.CustodianPodName(name))).To(BeNil())
 	})
 
+	It("refuses the valid pair id of another Workspace object, and its teardown deletes no pod of that pair", func() {
+		victim := ready("ws-victim")
+		Expect(k8sClient.Create(ctx, newWorkspace("ws-atk", nil))).To(Succeed())
+		atk := get("ws-atk")
+		atk.Status.Pair = victim.Status.Pair
+		Expect(k8sClient.Status().Update(ctx, atk)).To(Succeed())
+		atk = settle("ws-atk")
+		Expect(atk.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+
+		By("the teardown of the object that holds the forged id")
+		Expect(k8sClient.Delete(ctx, atk)).To(Succeed())
+		Expect(settle("ws-atk")).To(BeNil())
+		Expect(pod(victim.Status.Custodian.Pod.Name)).NotTo(BeNil(), "the victim's Custodian pod")
+		Expect(pod(victim.Status.Sandbox.Name)).NotTo(BeNil(), "the victim's Sandbox pod")
+		Expect(settle("ws-victim").Status.Phase).To(Equal(jr2v1alpha1.PhaseReady))
+	})
+
+	It("deletes in its teardown only a pod of its pair that it or its Sandbox CR controls", func() {
+		w := ready("ws-own")
+		other := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "not-of-the-pair", Namespace: ns,
+			Labels: map[string]string{ws.LabelPair: w.Status.Pair, ws.LabelRole: ws.RoleSandbox}},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "i"}}}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, w)).To(Succeed())
+		Expect(settle("ws-own")).To(BeNil())
+		Expect(pod(w.Status.Custodian.Pod.Name)).To(BeNil())
+		Expect(pod("ws-own")).To(BeNil())
+		Expect(pod("not-of-the-pair")).NotTo(BeNil(), "a pod that another made with the label")
+	})
+
+	It("makes the Sandbox CR from the keys that it reads from the Custodian pod, not from keys in the status", func() {
+		const name = "ws-forged-keys"
+		keys.err = errors.New("connection refused")
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		settle(name)
+		setStatus(pod(ws.CustodianPodName(name)), true, "10.244.0.7", nil)
+		w := settle(name)
+		Expect(sandboxCR(name)).To(BeNil())
+		w.Status.Custodian.Keys = &jr2v1alpha1.CustodianKeys{Harness: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32)))}
+		w.Status.Custodian.CA = testCA
+		Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
+		keys.err = nil
+		w = settle(name)
+		Expect(sandboxCR(name)).To(BeNil(), "a Sandbox CR with the forged key")
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+	})
+
 	It("runs in a manager with the label-selected cache, woken by the pods of the pair", func() {
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 			Scheme: k8sClient.Scheme(), Cache: CacheOptions(),

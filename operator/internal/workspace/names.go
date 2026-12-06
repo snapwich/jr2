@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 package workspace
 
 import (
-	"crypto/rand"
+	"crypto/sha256"
 	"net"
 	"regexp"
 	"strconv"
@@ -83,14 +83,16 @@ func ServiceName(pair string) string       { return "jr2-custodian-" + pair }
 
 const pairAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
-// NewPairID is a random id of 12 characters of [a-z0-9] (62 bits), a label value.
-func NewPairID() string {
+// PairID is the id of the pair of the Workspace object whose UID is uid: 12 characters of
+// [a-z0-9] (62 bits) from the SHA-256 of the UID, a label value. The API server makes each UID at
+// random, so the id is a random id (ADR-0001). It is a function of the object, so the operator can
+// check the id that the status holds: an id that another object's status holds, or that a writer
+// of the status chose, is not this object's id (ADR-0063).
+func PairID(uid string) string {
+	sum := sha256.Sum256([]byte(uid))
 	b := make([]byte, 12)
-	if _, err := rand.Read(b); err != nil {
-		panic(err) // crypto/rand does not fail on Linux.
-	}
 	for i := range b {
-		b[i] = pairAlphabet[int(b[i])%len(pairAlphabet)]
+		b[i] = pairAlphabet[int(sum[i])%len(pairAlphabet)]
 	}
 	return string(b)
 }
@@ -98,7 +100,7 @@ func NewPairID() string {
 // pairPattern is the shape of a pair id that the operator wrote.
 var pairPattern = regexp.MustCompile(`^[a-z0-9]{12}$`)
 
-// ValidPairID is true for an id of NewPairID's shape.
+// ValidPairID is true for an id of PairID's shape.
 func ValidPairID(id string) bool { return pairPattern.MatchString(id) }
 
 var nonLabel = regexp.MustCompile(`[^A-Za-z0-9._-]`)

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -279,14 +280,17 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		}
 		repos = append(repos, ws.RepoEntry{Slot: rs.Slot, URL: rs.URL, Identity: id})
 	}
+	pair := ws.PairID(string(obj.UID))
 	if obj.Status.Pair == "" {
 		// The pair's id is written before any object of the pair, so each object carries it.
-		obj.Status.Pair = ws.NewPairID()
+		obj.Status.Pair = pair
 		pending(obj, "composing the pair")
 		return ctrl.Result{Requeue: true}, nil
 	}
-	if !ws.ValidPairID(obj.Status.Pair) {
-		refuse(obj, "status.pair %q is not an id that the operator wrote", obj.Status.Pair)
+	if obj.Status.Pair != pair {
+		// The status holds an id that is not this object's: the id of another pair, or a writer
+		// of the status chose it. The operator makes nothing with it (ADR-0063).
+		refuse(obj, "status.pair %q is not the pair id of this Workspace object", obj.Status.Pair)
 		return ctrl.Result{}, nil
 	}
 	in := ws.Input{WS: obj, Pair: obj.Status.Pair, C: conv, F: &facts, Operator: r.Operator}
@@ -327,31 +331,37 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		return res, err
 	}
 
-	// The keys: read one time, from the pod that the operator made, once it is Ready (ADR-0058).
-	if cs.Keys == nil {
+	// Step 3: the Sandbox CR, one time. The keys come from the pod that the operator made, once
+	// it is Ready, in the pass that makes the CR (ADR-0058). The CR is never made from keys that
+	// the status holds: the status is not the operator's alone to write, and the guest agent pins
+	// the key that the CR holds.
+	var pub *ws.CustodianPublished
+	if obj.Status.Sandbox == nil {
 		if !ws.PodReady(pod) {
 			pending(obj, "waiting for the Custodian pod %s to be Ready%s", pod.Name, schedulingWords(cs.Pod))
 			return ctrl.Result{}, nil
 		}
 		readCtx, cancel := context.WithTimeout(ctx, keyReadBudget)
-		pub, err := r.Keys.Read(readCtx, pod.Status.PodIP)
+		got, err := r.Keys.Read(readCtx, pod.Status.PodIP)
 		cancel()
 		if err == nil {
-			err = ws.CheckPublished(pub)
+			err = ws.CheckPublished(got)
 		}
 		if err != nil {
 			pending(obj, "reading the public keys of the Custodian pod %s: %v", pod.Name, err)
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
-		cs.Keys = &jr2v1alpha1.CustodianKeys{Harness: pub.Harness}
-		cs.CA = pub.CA
-		// The status records the keys before the CR that holds them is made.
-		pending(obj, "the Custodian's keys are read")
-		return ctrl.Result{Requeue: true}, nil
+		if cs.Keys != nil && (cs.Keys.Harness != got.Harness || cs.CA != got.CA) {
+			// A key never changes under a live Workspace (ADR-0058): another writer wrote these.
+			refuse(obj, "status.custodian holds keys that the Custodian pod %s does not publish", pod.Name)
+			return ctrl.Result{}, nil
+		}
+		// The status records the keys in the write that lands before the CR that holds them.
+		cs.Keys = &jr2v1alpha1.CustodianKeys{Harness: got.Harness}
+		cs.CA = got.CA
+		pub = &got
 	}
-
-	// Step 3: the Sandbox CR, one time.
-	return r.sandbox(ctx, obj, in, save)
+	return r.sandbox(ctx, obj, in, save, pub)
 }
 
 // waitError is a converged ConfigMap that is not there yet: a wait, not a refusal.
@@ -536,7 +546,7 @@ func (r *WorkspaceReconciler) getSandbox(ctx context.Context, obj *jr2v1alpha1.W
 // The Sandbox CR is made one time as the Custodian pod is: its intent, the status's `sandbox`
 // with no UID, lands before the create, and a later pass that finds the intent and no CR judges
 // the pair Lost (ADR-0021).
-func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error) (ctrl.Result, error) {
+func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, save func() error, pub *ws.CustodianPublished) (ctrl.Result, error) {
 	cs := obj.Status.Custodian
 	cr, err := r.getSandbox(ctx, obj)
 	if err != nil {
@@ -558,7 +568,10 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 				Message: "the Sandbox CR " + obj.Name + " is not there after its create: it is gone, or its create had no answer", At: r.now()})
 			return ctrl.Result{}, nil
 		}
-		want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: cs.Address, Harness: cs.Keys.Harness, CA: cs.CA})
+		if pub == nil {
+			return ctrl.Result{}, errors.New("no keys read for the Sandbox CR")
+		}
+		want, err := ws.SandboxCR(in, ws.SandboxKeys{Address: cs.Address, Harness: pub.Harness, CA: pub.CA})
 		if err != nil {
 			refuse(obj, "%v", err)
 			return ctrl.Result{}, nil
@@ -710,22 +723,32 @@ func (r *WorkspaceReconciler) teardown(ctx context.Context, obj *jr2v1alpha1.Wor
 			return ctrl.Result{}, err
 		}
 	}
-	if ws.ValidPairID(obj.Status.Pair) {
-		var pods corev1.PodList
-		if err := r.APIReader.List(ctx, &pods, client.InNamespace(obj.Namespace), client.MatchingLabels{ws.LabelPair: obj.Status.Pair}); err != nil {
-			return ctrl.Result{}, err
+	// The pods of this object's own pair, by the id that the operator derives from the object,
+	// never by the id that the status holds. Of these, only a pod that this object controls (the
+	// Custodian pod), or that its Sandbox CR controls (the Sandbox's pod), is deleted: a pod that
+	// another wrote with the label is not of the pair (ADR-0021).
+	var pods corev1.PodList
+	if err := r.APIReader.List(ctx, &pods, client.InNamespace(obj.Namespace), client.MatchingLabels{ws.LabelPair: ws.PairID(string(obj.UID))}); err != nil {
+		return ctrl.Result{}, err
+	}
+	waiting := false
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		ref := metav1.GetControllerOf(p)
+		ours := ref != nil && (ref.UID == obj.UID ||
+			(strings.HasPrefix(ref.APIVersion, ws.SandboxGVK.Group+"/") && ref.Kind == ws.SandboxGVK.Kind && ref.Name == obj.Name))
+		if !ours {
+			continue
 		}
-		if len(pods.Items) > 0 {
-			for i := range pods.Items {
-				p := &pods.Items[i]
-				if p.DeletionTimestamp == nil {
-					if err := r.Delete(ctx, p); client.IgnoreNotFound(err) != nil {
-						return ctrl.Result{}, err
-					}
-				}
+		waiting = true
+		if p.DeletionTimestamp == nil {
+			if err := r.Delete(ctx, p); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
 			}
-			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
+	}
+	if waiting {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	controllerutil.RemoveFinalizer(obj, Finalizer)
 	if err := r.Update(ctx, obj); err != nil {
