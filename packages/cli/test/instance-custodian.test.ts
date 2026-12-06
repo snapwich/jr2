@@ -110,7 +110,7 @@ test("the Instance Custodian: three containers, each with only its own mounts; e
   const proxyFile = JSON.parse(items.find((i) => i.kind === "ConfigMap")!.data!["proxy.json"]!);
   assert.deepEqual(proxyFile, instanceProxyFile(input()));
   assert.equal(proxyFile.role, "instance");
-  assert.equal(proxyFile.secrets[0].file, "/var/run/jr2/secrets/ANTHROPIC_API_KEY", "the file is the item's path");
+  assert.equal(proxyFile.secrets[0]!.file, "/var/run/jr2/secrets/ANTHROPIC_API_KEY", "the file is the item's path");
   assert.deepEqual(proxyFile.egress, [], "the Instance Custodian has no Sandbox, so no Egress list");
   const cm = JSON.stringify(items.find((i) => i.kind === "ConfigMap"));
   assert.ok(!cm.includes("PRIVATE KEY"), "no key in the ConfigMap");

@@ -1265,7 +1265,8 @@ export async function up(args: string[], io: Io): Promise<number> {
       commands: KIT_COMMANDS,
       image: imageOf,
       orchestrator: {
-        address: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${ORCHESTRATOR_PORT}`,
+        // The listener for Harnesses (ADR-0058), never the API port: each Harness dials it with mutual TLS.
+        address: `${ORCHESTRATOR_SERVICE}.${namespace}.svc:${HARNESS_LISTENER_PORT}`,
         podLabels: { app: ORCHESTRATOR_SERVICE, [LABEL_INSTANCE]: name },
       },
       isolation: caseOf?.case === "kata" ? { case: "vm", runtimeClass: caseOf.runtimeClass } : { case: "node" },

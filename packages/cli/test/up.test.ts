@@ -4628,6 +4628,11 @@ test("jr2 up writes the converged ConfigMap of the Assembly, immutable, with no 
   assert.ok(!data["converged.json"]!.includes("jira-token-value-0123"), "no value in the ConfigMap");
   assert.ok(!w.err.join("\n").includes("jira-token-value-0123"), "no value in a line of the converge");
   assert.match(w.err.join("\n"), /converged: jr2-converged-[0-9a-f]+ \(1 container Secret\(s\)\)/);
+  // Each Harness dials the Orchestrator's listener for Harnesses, on the mutual TLS, never its API port (ADR-0058).
+  assert.equal(
+    (JSON.parse(data["converged.json"]!) as { orchestrator: { address: string } }).orchestrator.address,
+    "jr2-orchestrator.myinst.svc:9443",
+  );
   // The same Assembly with other facts: the ConfigMap is made again, since it is immutable.
   w.kube.objects.set(key, { ...cm, data: { "converged.json": "{}" } } as never);
   const del = w.kube.deleteObject.bind(w.kube);
