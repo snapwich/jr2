@@ -122,8 +122,9 @@ type GuestImage struct {
 	// writes the trust files `/opt/jr2/etc/ssl/extra.crt` and `/opt/jr2/etc/ssl/bundle.crt` from
 	// `JR2_SANDBOX_CA` and the files of `jr2-ca` at `/etc/jr2/ca` (ADR-0037, ADR-0059).
 	Install []string `json:"install"`
-	// Probe is the command of the `sandbox` container's exec probe: it asks the guest agent
-	// whether it holds its connection to its Custodian (ADR-0063, ADR-0076).
+	// Probe is the command of the exec probe of the `sandbox` container and of a Command pod's
+	// `command` container: it asks the guest agent whether it holds its connections to its
+	// Custodian, and believes only pid 1 of the container (ADR-0063).
 	Probe []string `json:"probe"`
 }
 

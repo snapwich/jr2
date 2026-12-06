@@ -183,6 +183,12 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	if c.Name != "command" || c.Image != cf.Image || len(c.Command) != 1 || c.Command[0] != GuestBinary || len(c.Args) != 0 {
 		t.Fatalf("command container: %+v", c)
 	}
+	// ADR-0063: the probe of a Command pod asks its guest agent, as a Sandbox's does.
+	if c.StartupProbe == nil || c.ReadinessProbe == nil ||
+		strings.Join(c.StartupProbe.Exec.Command, " ") != strings.Join(in.C.Kit.Guest.Probe, " ") ||
+		strings.Join(c.ReadinessProbe.Exec.Command, " ") != strings.Join(in.C.Kit.Guest.Probe, " ") {
+		t.Fatalf("the command container's probes: %+v %+v", c.StartupProbe, c.ReadinessProbe)
+	}
 	if ic := s.InitContainers[0]; ic.Image != in.C.Kit.Guest.Image || env(ic)[EnvSandboxCA] != "PEM" {
 		t.Fatalf("the guest agent is copied in as in a Sandbox: %+v", ic)
 	}

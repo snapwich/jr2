@@ -6,11 +6,12 @@
 # The init container's command is `/jr2-install /opt/jr2` (the converged ConfigMap's
 # `kit.guest.install` is `["/jr2-install"]`, and the operator adds the volume's path). It copies each
 # file under /opt/jr2-files into the volume, and writes /opt/jr2/etc/ssl/extra.crt and bundle.crt
-# (ADR-0059). The probe of the `sandbox` container is `/opt/jr2/bin/jr2-probe guest`
-# (`kit.guest.probe`, ADR-0063). What the volume holds, which is a published surface:
+# (ADR-0059). The probe of the `sandbox` container and of a Command pod's `command` container is
+# `/opt/jr2/bin/jr2-probe guest` (`kit.guest.probe`, ADR-0063): it asks the guest agent on its
+# abstract socket, and believes only pid 1. What the volume holds, which is a published surface:
 #
 #   bin/jr2-guest   the guest agent, the command of the `sandbox` container (ADR-0084)
-#   bin/jr2-probe   the exec probe of the `sandbox` container
+#   bin/jr2-probe   the exec probe of the `sandbox` container and of a Command pod
 #   bin/git-lfs     the static git-lfs that each clone's config names by this path (ADR-0053)
 #   bin/rg          the static ripgrep, the fallback of the grep and find Working tools (ADR-0027)
 #   etc/gitconfig   jr2's default git identity, at the lowest rung (ADR-0037)
@@ -96,9 +97,24 @@ RUN set -eu; \
     bad="$(find /opt/jr2-files /jr2-install \( -type d ! -perm -o+rx \) -o \( -type f ! -perm -o+r \) -o \( -type f -perm -u+x ! -perm -o+x \) -o \( ! -type f ! -type d \))"; \
     if [ -n "$bad" ]; then echo "jr2: each file of the guest image must be a file or folder that every uid can use (ADR-0037): $bad" >&2; exit 1; fi
 
+# ---------------------------------------------------------------------------------------------
+# Each vendored program runs in an image with NO C library (ADR-0037: "each program is a static
+# binary, so it runs on any C library"): a scratch stage with jr2's files alone, and no shell, so
+# each check is an exec-form RUN. A program that needs a loader or a libc fails the build here. The
+# final image copies its files from this stage, so the check runs on each build of the image.
+# GODEBUG is a build ARG, so it is in each RUN's env and in no layer: the Go runtime's async
+# preemption does not survive the qemu user-mode emulation of a foreign arch (deploy/harness says
+# why).
+# ---------------------------------------------------------------------------------------------
+FROM scratch AS nolibc
+COPY --from=files /opt/jr2-files /opt/jr2-files
+ARG GODEBUG=asyncpreemptoff=1
+RUN ["/opt/jr2-files/bin/git-lfs", "version"]
+RUN ["/opt/jr2-files/bin/rg", "--version"]
+
 FROM scratch
 COPY --from=files /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=files /opt/jr2-files /opt/jr2-files
+COPY --from=nolibc /opt/jr2-files /opt/jr2-files
 COPY --from=files /jr2-install /jr2-install
 USER 65532:65532
 CMD ["/jr2-install", "/opt/jr2"]

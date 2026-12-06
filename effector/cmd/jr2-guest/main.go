@@ -3,7 +3,10 @@
 // key, gives its pod's value, and serves the Harness's calls (package guest). It links no kind of
 // the Effector: it holds no secret, so it needs none of their code.
 //
-// At its start it sets umask 002, empties /dev/shm, and starts its memory guard (ADR-0061).
+// At its start it sets umask 002, empties /dev/shm, and starts its memory guard (ADR-0061). Before
+// it starts any program it binds the abstract socket that its probe asks (package guestprobe,
+// ADR-0063), and decides the seat of each program that it starts: /opt/jr2/bin last on PATH, and
+// git's system level at jr2's default identity where ADR-0037 says so (guest.SeatOf).
 //
 // Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY, JR2_GUEST_EFFECTOR,
 // JR2_GUEST_EFFECTOR_KEY, JR2_GUEST_VALUE. It dials the Harness and the Effector of its Custodian,
@@ -17,10 +20,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
 	"github.com/snapwich/jr2/effector/internal/guest"
+	"github.com/snapwich/jr2/effector/internal/guestprobe"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 	"github.com/snapwich/jr2/effector/internal/spawner"
 )
@@ -44,6 +49,14 @@ func run() int {
 		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v\n", err)
 		return 1
 	}
+	// The probe's socket, bound before any program starts (package guestprobe, ADR-0063): the
+	// probe believes only pid 1 of this container, which is this process.
+	status, err := guestprobe.Listen(guestprobe.Name)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest: %v: another process of the pod holds it, so the probe "+
+			"could never pass (ADR-0063)\n", err)
+		return 1
+	}
 	// umask 002 before any process starts, so each process of the Agent inherits it: what an Agent
 	// writes outside a repo tree lands group-writable for the pod's work group. Inside the trees the
 	// attach's default ACL governs (ADR-0005). The Harness set it for itself while it ran in the
@@ -53,7 +66,18 @@ func run() int {
 	defer stop()
 	pid1 := os.Getpid() == 1
 	kills := guest.NewKills()
-	opts := spawner.Options{Attach: kills.Attach}
+	// What each program that this process starts gets in its env (ADR-0037): decided once, from the
+	// image's env and the image's git, before any program of the Harness or the Effector runs.
+	// A Command pod's guest agent serves the Effector alone, whose git has its own rules: it asks
+	// the image's git nothing.
+	seat := spawner.Seat{Bin: guest.OptBin}
+	if cfg.Harness != "" {
+		start := imageEnv(os.Environ())
+		seat = guest.SeatOf(start, guest.RegularFile, guest.ImageGit(start))
+	}
+	opts := spawner.Options{Attach: kills.Attach, Seat: seat}
+	held := guest.NewHeld(cfg)
+	go guestprobe.Serve(ctx, status, held.State)
 	// As PID 1, each process whose parent ends becomes the guest agent's child: it reaps them, and
 	// never a child that it started itself, whose status os/exec takes.
 	if pid1 {
@@ -70,10 +94,10 @@ func run() int {
 		// The Effector's connection: the same frames, no event. Its spawns share the reaper of
 		// orphans, as PID 1 has one.
 		effOpts := effectorOptions(cfg, opts)
-		loops.Go(func() { guest.RunEffector(ctx, cfg, effOpts, os.Stderr) })
+		loops.Go(func() { guest.RunEffector(ctx, cfg, effOpts, os.Stderr, &held.Effector) })
 	}
 	if cfg.Harness != "" {
-		loops.Go(func() { guest.Run(ctx, cfg, opts, os.Stderr) })
+		loops.Go(func() { guest.Run(ctx, cfg, opts, os.Stderr, &held.Harness) })
 	}
 	loops.Wait()
 	return 0
@@ -83,10 +107,25 @@ func run() int {
 // event, and the pod's secret files only in a Command pod, the guest agent that dials the Effector
 // alone (ADR-0068). A Sandbox holds no secret file, and its guest agent reads none: a spawn there
 // that names a secretEnv is refused.
+//
+// The Effector's spawns get PATH's suffix and no git identity of jr2's: the Effector's git and a
+// Command pod's have their own committer rules (ADR-0037, ADR-0068).
 func effectorOptions(cfg guest.Config, opts spawner.Options) spawner.Options {
-	eff := spawner.Options{Start: opts.Start, Wait: opts.Wait}
+	eff := spawner.Options{Start: opts.Start, Wait: opts.Wait, Seat: spawner.Seat{Bin: opts.Seat.Bin}}
 	if cfg.Harness == "" {
 		eff.SecretsDir = guest.SecretsDir
 	}
 	return eff
+}
+
+// imageEnv is env as a map: the image's env, as the kubelet started this process with it. An entry
+// with no `=` is left out.
+func imageEnv(env []string) map[string]string {
+	out := make(map[string]string, len(env))
+	for _, e := range env {
+		if name, value, ok := strings.Cut(e, "="); ok && name != "" {
+			out[name] = value
+		}
+	}
+	return out
 }
