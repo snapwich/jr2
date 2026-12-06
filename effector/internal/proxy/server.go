@@ -199,7 +199,7 @@ func (s *Server) Start() error {
 			return err
 		}
 	}
-	hl, err := s.listenTCP("harness", cfg.Harness)
+	hl, err := s.listenTCP(listenHarness, cfg.Harness)
 	if err != nil {
 		s.Close()
 		return err
@@ -291,7 +291,7 @@ func (s *Server) startSandbox(cfg Listen) error {
 		case 443:
 			name, addr = "tls", cfg.TLS
 		case 80:
-			name, addr = "http", cfg.HTTP
+			name, addr = listenHTTP, cfg.HTTP
 		default:
 			name, addr = "port:"+strconv.Itoa(p), s.rules.portAddr[p]
 		}

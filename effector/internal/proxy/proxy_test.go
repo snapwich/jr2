@@ -201,7 +201,8 @@ func TestResolverSurvivesHostileQueries(t *testing.T) {
 		_, _ = r.srv.answer(q)
 	}
 	// A query of 300 labels of 63 bytes is refused: a name is at most 255 bytes.
-	long := []byte{0x12, 0x34, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0}
+	long := make([]byte, 0, 12+20*64+5)
+	long = append(long, 0x12, 0x34, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0)
 	for range 20 {
 		long = append(long, 63)
 		long = append(long, strings.Repeat("a", 63)...)
@@ -865,7 +866,7 @@ func TestKeysAndHealth(t *testing.T) {
 
 func TestConnectionLimitFillsOnlyItsOwnProxy(t *testing.T) {
 	r := newRig(t, func(_ map[string]any, o *Options) { o.MaxConns = 3; o.HelloTimeout = 5 * time.Second })
-	var held []net.Conn
+	held := make([]net.Conn, 0, 3)
 	for range 3 {
 		c, _ := net.Dial("tcp", r.srv.Addr("tls"))
 		held = append(held, c)

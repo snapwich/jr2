@@ -45,23 +45,32 @@ func IsRefused(err error) bool {
 	return errors.As(err, &r)
 }
 
+// The reasons of the ranges that are always refused, as the log and an error name them.
+const (
+	reasonUnspecified = "unspecified"
+	reasonLoopback    = "loopback"
+	reasonLinkLocal   = "link-local"
+	reasonMulticast   = "multicast"
+	reasonReserved    = "reserved"
+)
+
 var (
 	always = []struct {
 		p      netip.Prefix
 		reason string
 	}{
-		{netip.MustParsePrefix("0.0.0.0/8"), "unspecified"},
-		{netip.MustParsePrefix("127.0.0.0/8"), "loopback"},
-		{netip.MustParsePrefix("169.254.0.0/16"), "link-local"},
-		{netip.MustParsePrefix("224.0.0.0/4"), "multicast"},
-		{netip.MustParsePrefix("240.0.0.0/4"), "reserved"},
-		{netip.MustParsePrefix("::/128"), "unspecified"},
-		{netip.MustParsePrefix("::1/128"), "loopback"},
-		{netip.MustParsePrefix("fe80::/10"), "link-local"},
-		{netip.MustParsePrefix("ff00::/8"), "multicast"},
-		{netip.MustParsePrefix("fd00:ec2::254/128"), "link-local"},
+		{netip.MustParsePrefix("0.0.0.0/8"), reasonUnspecified},
+		{netip.MustParsePrefix("127.0.0.0/8"), reasonLoopback},
+		{netip.MustParsePrefix("169.254.0.0/16"), reasonLinkLocal},
+		{netip.MustParsePrefix("224.0.0.0/4"), reasonMulticast},
+		{netip.MustParsePrefix("240.0.0.0/4"), reasonReserved},
+		{netip.MustParsePrefix("::/128"), reasonUnspecified},
+		{netip.MustParsePrefix("::1/128"), reasonLoopback},
+		{netip.MustParsePrefix("fe80::/10"), reasonLinkLocal},
+		{netip.MustParsePrefix("ff00::/8"), reasonMulticast},
+		{netip.MustParsePrefix("fd00:ec2::254/128"), reasonLinkLocal},
 		// The IPv4-compatible form (deprecated): no real host has such an address.
-		{netip.MustParsePrefix("::/96"), "reserved"},
+		{netip.MustParsePrefix("::/96"), reasonReserved},
 	}
 	private = []netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/8"),

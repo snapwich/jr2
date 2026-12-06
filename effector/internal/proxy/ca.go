@@ -92,7 +92,8 @@ func newCA(names []string, now time.Time) (*CA, *ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	ca := &CA{CertPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), leaves: map[string]*tls.Certificate{}}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	ca := &CA{CertPEM: certPEM, leaves: map[string]*tls.Certificate{}}
 	for _, n := range names {
 		leaf, err := issue(caCert, key, n, now)
 		if err != nil {
@@ -144,7 +145,8 @@ func OpenCA(dir string, names []string) (*CA, error) {
 		for _, n := range names {
 			leaf, err := tls.LoadX509KeyPair(filepath.Join(dir, "leaf-"+n+".crt"), filepath.Join(dir, "leaf-"+n+".key"))
 			if err != nil {
-				return nil, fmt.Errorf("%s holds no leaf for %s, and the CA's key is gone: a new Intercepted host needs a new Custodian (ADR-0059)", dir, n)
+				return nil, fmt.Errorf("%s holds no leaf for %s, and the CA's key is gone: "+
+					"a new Intercepted host needs a new Custodian (ADR-0059)", dir, n)
 			}
 			ca.leaves[n] = &leaf
 		}
@@ -168,7 +170,8 @@ func OpenCA(dir string, names []string) (*CA, error) {
 		if err := writeAtomic(filepath.Join(dir, "leaf-"+n+".crt"), certPEM); err != nil {
 			return nil, err
 		}
-		if err := writeAtomic(filepath.Join(dir, "leaf-"+n+".key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})); err != nil {
+		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+		if err := writeAtomic(filepath.Join(dir, "leaf-"+n+".key"), keyPEM); err != nil {
 			return nil, err
 		}
 	}

@@ -93,7 +93,9 @@ func (s *Server) answer(q []byte) ([]byte, error) {
 	if opcode != 0 {
 		return head(rcodeNotImp, nil, 0), nil
 	}
-	if binary.BigEndian.Uint16(q[4:6]) != 1 || binary.BigEndian.Uint16(q[6:8]) != 0 || binary.BigEndian.Uint16(q[8:10]) != 0 {
+	// One question, and no answer, authority or additional record.
+	be := binary.BigEndian
+	if be.Uint16(q[4:6]) != 1 || be.Uint16(q[6:8]) != 0 || be.Uint16(q[8:10]) != 0 {
 		return head(rcodeFormErr, nil, 0), nil
 	}
 	// The question: labels with no compression, then the type and the class.

@@ -40,7 +40,8 @@ func run(args []string) int {
 	case len(args) == 1 && args[0] == "healthcheck":
 		return healthcheck(rules.HealthAddr())
 	case len(args) != 0:
-		_, _ = fmt.Fprintln(os.Stderr, "usage: jr2-proxy [healthcheck]; the config is the env JR2_PROXY_CONFIG and JR2_KEY_DIR")
+		_, _ = fmt.Fprintln(os.Stderr,
+			"usage: jr2-proxy [healthcheck]; the config is the env JR2_PROXY_CONFIG and JR2_KEY_DIR")
 		return 2
 	}
 	srv, err := proxy.New(rules, proxy.Options{KeyDir: os.Getenv(proxy.EnvKeyDir)})

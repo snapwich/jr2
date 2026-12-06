@@ -248,7 +248,10 @@ var headerName = func(h string) bool {
 
 // framing headers: a secret that names one of them would let a swap change how a request is framed
 // or routed (ADR-0059, R6).
-var framing = []string{"host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive", "proxy-connection", "expect"}
+var framing = []string{
+	"host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive",
+	"proxy-connection", "expect",
+}
 
 var secretName = func(s string) bool {
 	if s == "" || len(s) > 128 {
@@ -357,7 +360,9 @@ func (r *Rules) listen(c *Config) error {
 		def(&l.TLS, ":443")
 		def(&l.Keys, ":8081")
 	}
-	for name, a := range map[string]string{"dns": l.DNS, "http": l.HTTP, "tls": l.TLS, "keys": l.Keys, "health": l.Health, "harness": l.Harness} {
+	all := map[string]string{"dns": l.DNS, listenHTTP: l.HTTP, "tls": l.TLS, "keys": l.Keys, "health": l.Health,
+		listenHarness: l.Harness}
+	for name, a := range all {
 		if a == "" {
 			continue
 		}
@@ -365,14 +370,15 @@ func (r *Rules) listen(c *Config) error {
 			return fmt.Errorf("listen.%s: %q is not host:port", name, a)
 		}
 	}
-	for _, name := range []string{"health", "harness"} {
+	for _, name := range []string{"health", listenHarness} {
 		a := l.Health
-		if name == "harness" {
+		if name == listenHarness {
 			a = l.Harness
 		}
 		h, _, _ := net.SplitHostPort(a)
 		if ip, err := netip.ParseAddr(h); err != nil || !ip.IsLoopback() {
-			return fmt.Errorf("listen.%s: %q must be a loopback address: only the Custodian's own containers may reach it", name, a)
+			return fmt.Errorf("listen.%s: %q must be a loopback address: only the Custodian's own containers may reach it",
+				name, a)
 		}
 	}
 	r.portAddr = map[int]string{}
@@ -507,7 +513,8 @@ func (r *Rules) addEntry(i int, e Entry) error {
 		}
 		pr := r.port(e.Port)
 		if pr.raw != "" && pr.raw != n {
-			return fmt.Errorf("%s: port %d has two hosts that speak neither TLS nor HTTP: %s and %s (ADR-0084)", where, e.Port, pr.raw, n)
+			return fmt.Errorf("%s: port %d has two hosts that speak neither TLS nor HTTP: %s and %s (ADR-0084)",
+				where, e.Port, pr.raw, n)
 		}
 		pr.raw = n
 		r.rawN = append(r.rawN, n)
@@ -547,15 +554,16 @@ func (r *Rules) addTarget(i int, t Target) error {
 		return fmt.Errorf("%s: id %q is there twice", where, t.ID)
 	}
 	u, err := url.Parse(t.URL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || (u.Scheme != schemeHTTPS && u.Scheme != schemeHTTP) || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("%s (%s): url %q is not an http or https URL with no user, query or fragment", where, t.ID, t.URL)
 	}
-	if u.Scheme == "http" && len(t.Secrets) > 0 {
+	if u.Scheme == schemeHTTP && len(t.Secrets) > 0 {
 		return fmt.Errorf("%s (%s): a plain-HTTP url carries no secret (ADR-0059, R7)", where, t.ID)
 	}
 	host := strings.ToLower(u.Hostname())
 	port := 443
-	if u.Scheme == "http" {
+	if u.Scheme == schemeHTTP {
 		port = 80
 	}
 	if u.Port() != "" {

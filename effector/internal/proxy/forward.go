@@ -22,6 +22,15 @@ import (
 	"github.com/snapwich/jr2/effector/internal/dialguard"
 )
 
+// The schemes of an upstream, and the name of the Harness's listener (in the config's `listen` and
+// as the port in a log line).
+const (
+	schemeHTTP    = "http"
+	schemeHTTPS   = "https"
+	listenHarness = "harness"
+	listenHTTP    = "http"
+)
+
 // methods are what an Intercepted host is sent. TRACE is not: a server that answers it echoes the
 // request, the swapped value among it, back to the Agent (ADR-0059).
 var methods = []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
@@ -161,7 +170,8 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, g gate, c *call) 
 				continue
 			}
 			if err != nil {
-				s.log.Refuse("action", "refuse", "target", g.label, "port", g.port, "secret", sec.name, "reason", "value", "status", "503")
+				s.log.Refuse("action", "refuse", "target", g.label, "port", g.port, "secret", sec.name,
+					"reason", "value", "status", "503")
 				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = io.WriteString(w, "jr2 custodian: "+err.Error()+"\n")
@@ -212,7 +222,8 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, g gate, c *call) 
 // a protocol upgrade, a header name with `_`, and the path. It gives the normal path and the query.
 func (s *Server) common(w http.ResponseWriter, r *http.Request, label, port string) (string, bool) {
 	if !slices.Contains(methods, r.Method) {
-		s.refuse(w, label, port, http.StatusMethodNotAllowed, "method", label+" takes GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS here")
+		s.refuse(w, label, port, http.StatusMethodNotAllowed, "method",
+			label+" takes GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS here")
 		return "", false
 	}
 	if r.Header.Get("Upgrade") != "" {
@@ -263,7 +274,8 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hp := hostPort{info.name, info.port}
-	c := &call{label: label, scheme: "https", host: info.name, port: info.port, path: p, query: r.URL.RawQuery, exact: true}
+	c := &call{label: label, scheme: schemeHTTPS, host: info.name, port: info.port, path: p, query: r.URL.RawQuery,
+		exact: true}
 	if !s.check(w, r, gate{label: label, port: port, bound: s.rules.bound[hp], open: s.rules.open[hp], path: p}, c) {
 		return
 	}
@@ -279,18 +291,18 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	id, _, _ = strings.Cut(id, "?")
 	t := s.rules.targets[id]
 	if t == nil {
-		s.refuse(w, id, "harness", http.StatusNotFound, "no-target", "no target has the id "+strconv.Quote(id))
+		s.refuse(w, id, listenHarness, http.StatusNotFound, "no-target", "no target has the id "+strconv.Quote(id))
 		return
 	}
 	r.RequestURI = "/" + after
-	p, ok := s.common(w, r, t.id, "harness")
+	p, ok := s.common(w, r, t.id, listenHarness)
 	if !ok {
 		return
 	}
 	c := &call{label: t.id, scheme: t.scheme, host: t.host, port: t.port, path: t.base + p, query: r.URL.RawQuery,
 		exact: true, harness: true}
 	// `paths` are checked on the path that the upstream gets: the base, then the rest (ADR-0059).
-	g := gate{label: t.id, port: "harness", bound: t.secrets, open: len(t.secrets) == 0, path: c.path}
+	g := gate{label: t.id, port: listenHarness, bound: t.secrets, open: len(t.secrets) == 0, path: c.path}
 	if !s.check(w, r, g, c) {
 		return
 	}
@@ -333,7 +345,7 @@ func (s *Server) serveTunnelHTTP(w http.ResponseWriter, r *http.Request) {
 	if info.port != 80 {
 		label = net.JoinHostPort(n, port)
 	}
-	c := &call{label: label, scheme: "http", host: n, port: info.port, exact: exact}
+	c := &call{label: label, scheme: schemeHTTP, host: n, port: info.port, exact: exact}
 	s.forward(w, r, c, "tunnel")
 }
 
@@ -370,7 +382,7 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			c := pr.In.Context().Value(callKey{}).(*call)
 			u := &url.URL{Scheme: c.scheme, Host: c.host}
-			if (c.scheme == "https" && c.port != 443) || (c.scheme == "http" && c.port != 80) {
+			if (c.scheme == schemeHTTPS && c.port != 443) || (c.scheme == schemeHTTP && c.port != 80) {
 				u.Host = net.JoinHostPort(c.host, strconv.Itoa(c.port))
 			}
 			if c.path != "" {
@@ -390,7 +402,7 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 		ModifyResponse: func(res *http.Response) error {
 			c := res.Request.Context().Value(callKey{}).(*call)
 			c.setStatus(res.StatusCode)
-			if c.scheme == "https" || c.path != "" {
+			if c.scheme == schemeHTTPS || c.path != "" {
 				// A client of an Intercepted host does not try QUIC (ADR-0084).
 				res.Header.Del("Alt-Svc")
 			}
@@ -453,7 +465,8 @@ func unreachable(err, tlsErr error) string {
 	var ci x509.CertificateInvalidError
 	var ve *tls.CertificateVerificationError
 	if errors.As(tlsErr, &ua) || errors.As(tlsErr, &he) || errors.As(tlsErr, &ci) || errors.As(tlsErr, &ve) {
-		return "the Custodian does not trust the certificate of the host, or the certificate is not for this name (a private CA must be in harness.caBundle)"
+		return "the Custodian does not trust the certificate of the host, or the certificate is not for this name " +
+			"(a private CA must be in harness.caBundle)"
 	}
 	// A remote alert of crypto/tls is of an unexported type ("remote error: tls: ..."); AlertError
 	// is the QUIC form.
