@@ -298,6 +298,7 @@ const (
 	EnvGrantedSecrets   = "JR2_GRANTED_SECRETS"
 	EnvProjectContext   = "JR2_PROJECT_CONTEXT"
 	EnvProxyConfig      = "JR2_PROXY_CONFIG"
+	EnvConversations    = "JR2_CONVERSATIONS_DIR"
 	EnvGuestHarness     = "JR2_GUEST_HARNESS"
 	EnvGuestHarnessKey  = "JR2_GUEST_HARNESS_KEY"
 	EnvGuestEffector    = "JR2_GUEST_EFFECTOR"
@@ -536,6 +537,9 @@ func harnessEnv(in Input, shareCPU, shareMem resource.Quantity) []corev1.EnvVar 
 		{Name: EnvSandboxMemory, Value: strconv.FormatInt(shareMem.Value(), 10)},
 		{Name: EnvHeldSecrets, Value: strings.Join(in.F.Harness.HeldSecrets, ",")},
 		{Name: EnvProxyLoopback, Value: ProxyLoopback},
+		// The emptyDir of its conversations (ADR-0005): the Harness's default is a folder of the
+		// Sandbox placement, which this container does not have.
+		{Name: EnvConversations, Value: ConversationsDir},
 	}
 	if len(in.C.HarnessConfig) > 0 {
 		env = append(env, corev1.EnvVar{Name: EnvHarnessJSON, Value: string(in.C.HarnessConfig)})

@@ -227,6 +227,18 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 		he[EnvOrchestratorAddr] != in.C.Orchestrator.Address || he[EnvKeyDir] != KeyDir {
 		t.Fatalf("harness env: %v", he)
 	}
+	// Its conversations are in the emptyDir mounted at ConversationsDir: the Harness's default is a
+	// folder of the Sandbox placement, and its first Turn stopped with ENOENT there (ADR-0005).
+	if he[EnvConversations] != ConversationsDir {
+		t.Fatalf("harness conversations env: %v", he)
+	}
+	mounted := false
+	for _, m := range h.VolumeMounts {
+		mounted = mounted || m.MountPath == ConversationsDir
+	}
+	if !mounted {
+		t.Fatalf("no mount at %s: %+v", ConversationsDir, h.VolumeMounts)
+	}
 	// The sandbox container's share: 2 cpu less 500m is 1.5, rounded up; 3Gi less 512Mi.
 	if he[EnvSandboxCPUs] != "2" || he[EnvSandboxMemory] != strconv.FormatInt(3<<30-512<<20, 10) {
 		t.Fatalf("harness size env: %v", he)
