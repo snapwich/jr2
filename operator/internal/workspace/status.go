@@ -24,9 +24,22 @@ const MaxMessage = 4096
 // maxContainers bounds the containers copied from one pod.
 const maxContainers = 16
 
-// Bound cuts s to MaxMessage bytes at a rune boundary and makes it valid UTF-8.
+// Bound makes s valid UTF-8, replaces each control character but a newline and a tab with U+FFFD,
+// and cuts it to MaxMessage bytes at a rune boundary. `jr2 status` and the `jr2 workspace` verbs
+// print these messages to a person's terminal, and Workspace code writes some of them: an escape
+// sequence (an OSC 52 write to the clipboard) or a carriage return that writes over a line must
+// not reach the terminal (ADR-0063).
 func Bound(s string) string {
 	s = strings.ToValidUTF8(s, "�")
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			return '�'
+		}
+		return r
+	}, s)
 	if len(s) <= MaxMessage {
 		return s
 	}

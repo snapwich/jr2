@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -438,6 +439,21 @@ func TestCopyPodBoundsWhatWorkspaceCodeWrites(t *testing.T) {
 	}
 	if Bound("a\xffb") != "a�b" {
 		t.Fatal("invalid UTF-8 is made valid")
+	}
+}
+
+// A termination message is Workspace code's text, and `jr2 status` prints it to a person's
+// terminal: no control character of it reaches the status, except a newline and a tab.
+func TestBoundReplacesControlCharacters(t *testing.T) {
+	in := "ok\x1b]52;c;ZXZpbA==\x07\x1b[2J\rfake line\x00\x7f\u0085\u009b31m\nnext\tcol"
+	got := Bound(in)
+	want := "ok�]52;c;ZXZpbA==��[2J�fake line����31m\nnext\tcol"
+	if got != want {
+		t.Fatalf("Bound(%q) = %q, want %q", in, got, want)
+	}
+	// The replacement is longer than the byte it replaces: the bound holds after it.
+	if b := Bound(strings.Repeat("\x1b", MaxMessage)); len(b) > MaxMessage || !utf8.ValidString(b) {
+		t.Fatalf("not bounded: %d bytes", len(b))
 	}
 }
 
