@@ -97,14 +97,14 @@ through the run host and holds no secret.
   a default to name (ADR-0075). In a Workspace with no Repo Slot its cwd is `/work`, which the Workspace's steps share —
   named in the start, never left to the guest agent, whose own cwd is the Sandbox Image's `WORKDIR`.
 - **`worktree()` runs on the `command` machinery.** `actors: { cut: worktree({ expect? }) }`, with the input
-  `{ path, branch, from? }` or `{ path, detach }`: a kit program in the Sandbox, which the guest agent runs, no new wire
-  kind, marked idempotent. Its outcomes are `ready | refused | unknown`, and its output is the contract in ADR-0075.
-  Each thing that an Agent's word can cause settles `refused`, with nothing changed, and never goes to `onError`. A
-  settled `ready` row in the ledger holds the cut's Repo Slot, path and branch, and it is the one thing a `push`, a
-  credentialed `command` and an `http` file body read for their target. The Orchestrator writes these three fields from
-  what it sent to the cut, and takes only the head from the cut's answer. The answer is the last line of an exec in the
-  Sandbox, and each process there can write it (ADR-0076). An answer that names another slot, path or branch settles
-  `unknown`.
+  `{ path, branch, from? }` or `{ path, detach }`: a step of the Harness, whose commands the guest agent runs in the
+  Sandbox (ADR-0075), no new wire kind, marked idempotent. Its outcomes are `ready | refused | unknown`, and its output
+  is the contract in ADR-0075. Each thing that an Agent's word can cause settles `refused`, with nothing changed, and
+  never goes to `onError`. A settled `ready` row in the ledger holds the cut's Repo Slot, path and branch, and it is the
+  one thing a `push`, a credentialed `command` and an `http` file body read for their target. The Orchestrator writes
+  these three fields from what it sent to the cut, and takes only the head from the cut's answer. The answer is the last
+  line of an exec in the Sandbox, and each process there can write it (ADR-0076). An answer that names another slot,
+  path or branch settles `unknown`.
 - **Every outcome is output**: `exited | timeout | killed | unknown` for a `command` (`killed` with the signal that
   ended it; a stopped credentialed command's is `exited` with the stop's signal, D1);
   `response | unreachable | refused | unknown` for an `http` Effect; `pushed | rejected | diverged | unknown` for a
@@ -137,13 +137,14 @@ through the run host and holds no secret.
   placed in the Effector of the Custodian of the Workspace whose body invokes it, and `jr2 up` refuses one that no
   `workspace()` invokes, where no Worktree exists to read. It is sent with `PUT`, `POST` or `PATCH`. The Effector asks
   the Sandbox's guest agent for the file, and reads only the bytes that it is sent (ADR-0068). The guest agent opens the
-  file with `openat2` beneath the work root — `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`,
-  `RESOLVE_NO_XDEV`, non-blocking — then `fstat`: a symlink at any component (one that stays inside included), `..`, an
-  absolute path, a FIFO, a directory and a file with more than one link are refused, in words, as output. The content
-  type is `file()`'s `contentType` or a `content-type` header of the definition's, not both: a definition with both is
-  refused when the Machine loads ("write one of them", as for `auth` beside an `authorization` header). With neither it
-  is `application/octet-stream`. A later body form (a multipart file and fields) is one more body on `http`, never a
-  kind.
+  file with its safe open, the one that reads a Handoff's files too
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)): `openat2` beneath the work
+  root — `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS`, `RESOLVE_NO_XDEV`, non-blocking — then
+  `fstat`: a symlink at any component (one that stays inside included), `..`, an absolute path, a FIFO, a directory and
+  a file with more than one link are refused, in words, as output. The content type is `file()`'s `contentType` or a
+  `content-type` header of the definition's, not both: a definition with both is refused when the Machine loads ("write
+  one of them", as for `auth` beside an `authorization` header). With neither it is `application/octet-stream`. A later
+  body form (a multipart file and fields) is one more body on `http`, never a kind.
 - **An `mcp` Effect has the shape of `http`, with a server and a tool in place of a url.**
   `mcp.call(server, tool, { input?, timeout?, maxBody?, idempotent? })`,
   `mcp.read(server, uri, { timeout?, maxBody?, idempotent? })` and

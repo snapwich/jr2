@@ -123,17 +123,17 @@ The child's Agents must not need to know jr2. In the child, git is ordinary:
   in a git folder of its own whose alternates are the clone's objects, as the cut does (ADR-0075), and bundles that ref
   `--not` the clone's remote-tracking refs of `origin` (`refs/remotes/origin/*`). The child's clone has only `origin`,
   so a commit that the parent fetched from another remote travels in the bundle, and does not become a prerequisite that
-  the child lacks. The source Harness has it written as the cut is run: by the guest agent, in the Sandbox (ADR-0076),
-  with jr2's cleared env, the cut's pinned config (no hooks, no fsmonitor, `core.commitGraph=false`,
+  the child lacks. The source Harness has it written as the cut is run: by git that the guest agent starts in the
+  Sandbox (ADR-0076), with jr2's cleared env, the cut's pinned config (no hooks, no fsmonitor, `core.commitGraph=false`,
   `core.multiPackIndex=false`, `core.alternateRefsCommand=true`, and the rest of the cut's set), a deadline, and a kill
   of the process group at the deadline. In the Sandbox, the step reads only what an Agent of the parent can read itself.
   The deadline is necessary: in the spike, a FIFO that an Agent planted in the clone held git for ever. The bundle is
   the parent Sandbox's file, so jr2 trusts nothing in it: the child's cut takes from it only what the steps below let
   through.
-- **The step also reads the files, as a stream.** In the same step, under the same deadline and kill, a process of the
-  Sandbox reads the bundle and each Git LFS object (below) and writes them to its stdout. The guest agent sends that
-  output to the source Harness as output frames, and the Harness pauses and resumes it as it sends on. The process opens
-  only a regular file, so it does not read a FIFO, a device or a link to one. The Harness does not use the guest agent's
+- **The step also reads the files, as a stream.** In the same step, under the same deadline, the source Harness reads
+  the bundle and each Git LFS object (below) with the guest agent's stream read (ADR-0076), and pauses and resumes it as
+  it sends on. That read opens only a regular file with no link in its path, and it does not wait at a FIFO. No program
+  in the Sandbox copies the files: `cat` follows a link and waits at a FIFO. The Harness does not use the guest agent's
   whole-file read for a Handoff, and it counts the bytes as they come (the bound, below). A read that an Agent's file
   holds ends at the deadline, as git does. The deadline is 300 s of the step's own time, from its start to its last
   byte. The clock stops while the Harness holds the step paused for a reader that is behind: a slow carry is not a fault
@@ -141,11 +141,12 @@ The child's Agents must not need to know jr2. In the child, git is ordinary:
 - **The answer is a stream of frames.** Each frame is one JSON line: a part's header (the bundle first, then each Git
   LFS object by its oid) with its size, `data` frames that hold the part's bytes, and one terminal frame: the end,
   "nothing to carry", `refused` with a reason, or `unknown`. The source Harness writes each frame in its own words from
-  what the step wrote, and it ends the stream `refused` at the first header that is out of this form. An Agent can trace
-  the step and change its output, so the Harness reads that output as the Sandbox's data. The step's chunks are
-  therefore the Agents' to choose: the Harness puts a part's bytes in `data` frames of up to 64 KiB, at the end of the
-  part, or after one second, never one frame for each chunk. A terminal frame can come between any two frames, so a
-  refusal in the middle of a part still reaches the reader, and the parts before it are void.
+  what the step wrote, and it ends the stream `refused` at the first header that is out of this form. The guest agent is
+  in the Sandbox, where Workspace code can take its place, so the Harness reads what it sends as the Sandbox's data. The
+  sizes of the parts that it sends are therefore the Agents' to choose: the Harness puts a part's bytes in `data` frames
+  of up to 64 KiB, at the end of the part, or after one second, never one frame for each chunk. A terminal frame can
+  come between any two frames, so a refusal in the middle of a part still reaches the reader, and the parts before it
+  are void.
 - **An empty range carries nothing.** When a remote-tracking ref of `origin` in the parent clone already reaches `head`,
   git writes no bundle (`Refusing to create empty bundle`). This occurs when the parent pushed the branch before the
   final review, or when the branch has no commit of its own. The bundle step finds this before it writes a bundle, and
@@ -162,16 +163,16 @@ The child's Agents must not need to know jr2. In the child, git is ordinary:
   - `PUT /handoffs/<id>` on the child's Harness, with the Effect's id, before the Orchestrator starts the cut's exec
     (`POST /exec/<id>`, [ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)).
     The Orchestrator streams the source's answer into it. The child's Harness writes the files to a folder of that cut
-    through a process that the guest agent starts in the child's Sandbox and that stdin frames feed, so neither Harness
-    holds the whole stream: the land process says each byte count that it wrote, and the Harness sends only a window (4
-    MiB) ahead of it. The folder is `/work/.jr2/handoffs/<id>`, in jr2's folder of `/work`
+    with the guest agent's stream write (ADR-0076), so neither Harness holds the whole stream: the guest agent says each
+    byte count that it wrote, and the Harness sends only a window (4 MiB) ahead of it. The folder is
+    `/work/.jr2/handoffs/<id>`, in jr2's folder of `/work`
     ([ADR-0075](0075-a-machine-cuts-a-worktree-and-the-workspace-only-clones.md)), on the Sandbox's volume, because the
-    Effect's id names no Repo Slot. The land process writes into `<id>.part` and renames it to `<id>` at the end frame,
-    so the cut finds all the files or none. The cut reads the folder of its own Effect id, and removes it when it
-    settles, also when it is `refused`. The child's Harness has the guest agent remove it too, when the exec of that id
-    settles with any outcome: a cut that its timeout kills does not reach its own cleanup, and an exec that a kill ended
-    before its start never ran. The take's own git folder in `TMPDIR` of a killed cut stays until the next cut of that
-    clone removes it (ADR-0075).
+    Effect's id names no Repo Slot. The Harness has the files written into `<id>.part`, and has the guest agent rename
+    it to `<id>` at the end frame, so the cut finds all the files or none. The cut reads the folder of its own Effect
+    id, and removes it when it settles, also when it is `refused`. The child's Harness has the guest agent remove it
+    too, when the exec of that id settles with any outcome: a cut that its timeout kills does not reach its own cleanup,
+    and an exec that a kill ended before its start never ran. The take's own git folder in `TMPDIR` of a killed cut
+    stays until the next cut of that clone removes it (ADR-0075).
 
   The two legs are one pipe: the Orchestrator reads a chunk of the source only when the child's leg took the last one,
   so it holds no whole part, and a slow child holds the source's step paused. The Orchestrator checks the source's
@@ -179,15 +180,15 @@ The child's Agents must not need to know jr2. In the child, git is ordinary:
   part are counted against its header, and a part has at most 16 `data` frames and one more for each KiB of its size. It
   writes each frame of the child's body itself, from the values that passed these checks, so the child gets only the
   parts and their end. A body that ends before its end frame is a carry that the Orchestrator ended, and the child keeps
-  nothing of it: the land process removes `<id>.part` when it finds the fault itself, and when the child's Harness kills
-  it (the body broke), the Harness waits for its exit and then has the guest agent remove `<id>.part` and `<id>`. The
-  child answers `{ landed: true }` when it holds the files. A second body for one Effect id replaces the files of the
-  first. The lands of one id run one at a time, so that a removal never hits the files of a newer body, and a newer body
-  stops the land before it: the Orchestrator sends it only after it gave up the first. A carry that ends `refused` or
-  `unknown` can end after the child renamed the files into place, so the Orchestrator then sends a kill of the cut's
-  Effect id to the child's Harness, best effort. The kill settles that id in the child, which removes its landed files
-  as for every exec that settles. That removal goes in the id's lane too: it stops a land of the id that still runs and
-  waits for its end, so that land cannot rename its part into place after the removal looked.
+  nothing of it: when the child's Harness finds the fault, or the body breaks, it ends the write and has the guest agent
+  remove `<id>.part` and `<id>`. The child answers `{ landed: true }` when it holds the files. A second body for one
+  Effect id replaces the files of the first. The lands of one id run one at a time, so that a removal never hits the
+  files of a newer body, and a newer body stops the land before it: the Orchestrator sends it only after it gave up the
+  first. A carry that ends `refused` or `unknown` can end after the child renamed the files into place, so the
+  Orchestrator then sends a kill of the cut's Effect id to the child's Harness, best effort. The kill settles that id in
+  the child, which removes its landed files as for every exec that settles. That removal goes in the id's lane too: it
+  stops a land of the id that still runs and waits for its end, so that land cannot rename its part into place after the
+  removal looked.
 
   The Orchestrator asks the Harness of the source Workspace where it runs now, and only while that Workspace still
   encloses the child: a Workspace that no longer runs gives no Handoff, and the cut is then `unknown`.
@@ -251,12 +252,12 @@ The child's Agents must not need to know jr2. In the child, git is ordinary:
   `PUT /handoffs/<id>`, because it sends nothing on that request until it answers, so no packet finds an Orchestrator
   that is gone, and the Orchestrator's times bound a carry only while it runs. node's request time (300 s) is too short
   for a carry, so the Harness spares that one route from it, and every other route keeps it. The land has a time of its
-  own instead: the carry's time and 60 s. Past it, the land process is killed and its files are removed, as for a body
-  that breaks. The cut's `timeout` does not cover the carry: it starts with the cut's exec, after the carry. A carry
-  past its time is `unknown`, and both legs end. An HTTP error of either Harness, a source stream that ends before its
-  last frame, breaks, or is out of its form, and a child that does not answer `{ landed: true }` are `unknown` too. A
-  reason names the Harness whose leg failed: a break of the source's stream names the source, not the child. Any other
-  fault of the carry is `unknown` as well, never the invoke's error: the parent's files can cause it.
+  own instead: the carry's time and 60 s. Past it, the write is ended and its files are removed, as for a body that
+  breaks. The cut's `timeout` does not cover the carry: it starts with the cut's exec, after the carry. A carry past its
+  time is `unknown`, and both legs end. An HTTP error of either Harness, a source stream that ends before its last
+  frame, breaks, or is out of its form, and a child that does not answer `{ landed: true }` are `unknown` too. A reason
+  names the Harness whose leg failed: a break of the source's stream names the source, not the child. Any other fault of
+  the carry is `unknown` as well, never the invoke's error: the parent's files can cause it.
 
   The carry only reads the source and replaces the child's files under one Effect id, so it can run again. When the
   child's Harness restarts and the Orchestrator sends the cut's start again, it carries the files again first, so a

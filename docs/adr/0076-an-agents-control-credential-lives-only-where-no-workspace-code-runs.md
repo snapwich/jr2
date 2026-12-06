@@ -45,6 +45,23 @@ as another, whatever it writes.
   - each stdio MCP server of an Agent
     ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)).
 
+  - **jr2's own steps are code of the Harness, and only their commands run in the Sandbox.** The attach, the cut, the
+    sync, the bundle of a Handoff and its landing are steps that the Harness runs: each git command is a process that
+    the guest agent starts, and each file is read or written by the guest agent. No program of jr2's but the guest agent
+    is in a Sandbox. So Workspace code cannot change the code of a step, and a Sandbox Image owes jr2 no runtime
+    ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). What a command prints and
+    what a file holds are still the Sandbox's word.
+
+- **The guest agent reads and writes one file as a stream, by a safe open.** It opens the file with `openat2` beneath a
+  root that the call names, with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`, `RESOLVE_NO_MAGICLINKS` and
+  `RESOLVE_NO_XDEV`, non-blocking, and then `fstat`: it reads only a regular file, so a link at any part of the path,
+  `..`, a FIFO, a device and a folder are refused, and no open waits. It says the file's size and its count of links,
+  and it sends the bytes in parts that the caller pauses and resumes. A write makes a new file in the same way, and says
+  each count of bytes that it wrote. The file body of an `http` Effect
+  ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)) and the files of a
+  Handoff ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)) use this one read. A program in the
+  Sandbox that copies a file (`cat`) is not used for them: it follows a link, and it waits at a FIFO.
+
   The tools that the model calls do not change: `bash` takes a command, and `read`, `write` and `edit` take a path.
 
 - **The guest agent holds no secret and decides nothing.** It is jr2's one program in a Sandbox, and the first process
