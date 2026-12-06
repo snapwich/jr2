@@ -1,23 +1,31 @@
 # The Kit image `jr2-dockerd` (ADR-0085): the Docker daemon of a Sandbox with Docker access, in the
-# pod's container `dockerd`. Docker's own rootless image at the version that jr2 pins (by tag and by
-# digest), with two changes:
+# pod's container `dockerd`. Docker's own image at the version that jr2 pins (by tag and by digest),
+# with jr2's start (`jr2-dockerd`) and jr2's probe.
 #
-# - `newuidmap` and `newgidmap` run as their owner, root. The rootless daemon needs them to map its
-#   uids into its user namespace, and the stock image gives them a file capability, which a file
-#   that Kata shares from the node over virtio-fs does not keep.
-# - jr2's start (`jr2-dockerd`): it runs as root, privileged in the guest. For rootless Docker access
-#   it makes `/dev/net/tun`, adds the daemon's user (uid 2375, the pod's work group as its primary
-#   group, the subordinate uids 100000 to 165535), and then starts the rootless daemon as that user;
-#   for rootful Docker access it starts the daemon of the same image as root. Both listen on
-#   `tcp://127.0.0.1:2375` with no TLS. Process 1 of the container is one `docker-init`, which reaps
-#   what the start leaves: the image's entry script execs it for rootful, and the start for rootless.
+# Build context is the KIT repo root:  docker build -f deploy/dockerd/Dockerfile -t jr2-dockerd:local .
 #
-# A move of the pin checks that the daemon still starts: Docker 29 logs that a TCP listener with no
-# TLS becomes a refusal at the daemon's start in a future version.
-FROM docker:29.9.3-dind-rootless@sha256:707a099b8ddd86306eb28c8b1775264a3ee0135b16dc505b7b48ffb328edf8d0
+# The container is privileged in the guest of the Sandbox's VM, and the daemon runs as root there
+# (ADR-0085). It listens on Docker's own socket, /var/run/docker.sock, in a folder that the
+# container of the Sandbox Image mounts too, and the socket belongs to the pod's work group: the
+# group of /work. It has no TCP listener. Its data is on /var/lib/jr2-docker, an emptyDir of this
+# container alone, which is a block device of the guest.
+#
+# Its exec probe asks the daemon: `/usr/local/bin/jr2-probe unix /var/run/docker.sock /_ping`
+# (ADR-0063, ADR-0085), so the pod is Ready only when the daemon answers.
 
-USER root
-RUN chmod u+s /usr/bin/newuidmap /usr/bin/newgidmap
-COPY jr2-dockerd /usr/local/bin/jr2-dockerd
-RUN chmod 0755 /usr/local/bin/jr2-dockerd
+FROM --platform=$BUILDPLATFORM golang:1.26 AS go
+ARG TARGETARCH
+WORKDIR /effector
+COPY effector/go.mod ./
+COPY effector/cmd/jr2-probe ./cmd/jr2-probe
+RUN set -eux; \
+    CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/jr2-probe ./cmd/jr2-probe; \
+    GODEBUG=asyncpreemptoff=1 /out/jr2-probe 2>&1 | grep -q '^usage: jr2-probe'
+
+FROM docker:29.9.3-dind@sha256:08a98015fce594af7c382883bea080ea206de74402a95da9dc52b6428c8cd121
+# No TLS for a TCP listener: the daemon has none. Unset, the image's entry script makes certificates
+# in /certs at each start, for nothing.
+ENV DOCKER_TLS_CERTDIR=
+COPY --chmod=0755 deploy/dockerd/jr2-dockerd /usr/local/bin/jr2-dockerd
+COPY --from=go --chmod=0755 /out/jr2-probe /usr/local/bin/jr2-probe
 ENTRYPOINT ["/usr/local/bin/jr2-dockerd"]

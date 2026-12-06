@@ -45,21 +45,36 @@ func readGitLFSPin(t *testing.T, path string) gitLFSPin {
 	return pin
 }
 
-// TestTheCacheAgentAndTheHarnessPinOneGitLFS: the cache agent fetches the
-// objects that the seats' git-lfs reads (ADR-0053), so both images carry the
-// same official release, checked against the same sha256 for each arch.
-func TestTheCacheAgentAndTheHarnessPinOneGitLFS(t *testing.T) {
-	operator := readGitLFSPin(t, filepath.Join("..", "..", "Dockerfile"))
-	harness := readGitLFSPin(t, filepath.Join("..", "..", "..", "deploy", "harness", "Dockerfile"))
-	if operator.version != harness.version {
-		t.Fatalf("git-lfs version: operator/Dockerfile %s, deploy/harness/Dockerfile %s", operator.version, harness.version)
+// TestEachKitImagePinsOneGitLFS: the Repo cache fetches the objects that the
+// git-lfs of each Sandbox reads, and the Effector pushes them (ADR-0053), so
+// each Kit image that carries git-lfs carries the same official release,
+// checked against the same sha256 for each arch.
+func TestEachKitImagePinsOneGitLFS(t *testing.T) {
+	root := filepath.Join("..", "..", "..")
+	paths := []string{
+		filepath.Join(root, "operator", "Dockerfile"),
+		filepath.Join(root, "deploy", "repo-cache", "Dockerfile"),
+		filepath.Join(root, "deploy", "effector", "Dockerfile"),
+		filepath.Join(root, "deploy", "guest", "Dockerfile"),
 	}
+	first := readGitLFSPin(t, paths[0])
 	for _, arch := range []string{"amd64", "arm64"} {
-		if operator.sha[arch] == "" || operator.sha[arch] != harness.sha[arch] {
-			t.Fatalf("git-lfs sha256 for %s: operator/Dockerfile %q, deploy/harness/Dockerfile %q", arch, operator.sha[arch], harness.sha[arch])
+		if first.sha[arch] == "" {
+			t.Fatalf("git-lfs sha256 for %s: %s has none", arch, paths[0])
 		}
 	}
-	if len(operator.sha) != len(harness.sha) {
-		t.Fatalf("the two Dockerfiles pin different arch sets: %v, %v", operator.sha, harness.sha)
+	for _, path := range paths[1:] {
+		pin := readGitLFSPin(t, path)
+		if pin.version != first.version {
+			t.Fatalf("git-lfs version: %s %s, %s %s", paths[0], first.version, path, pin.version)
+		}
+		for _, arch := range []string{"amd64", "arm64"} {
+			if pin.sha[arch] != first.sha[arch] {
+				t.Fatalf("git-lfs sha256 for %s: %s %q, %s %q", arch, paths[0], first.sha[arch], path, pin.sha[arch])
+			}
+		}
+		if len(pin.sha) != len(first.sha) {
+			t.Fatalf("%s and %s pin different arch sets: %v, %v", paths[0], path, first.sha, pin.sha)
+		}
 	}
 }

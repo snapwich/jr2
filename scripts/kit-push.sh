@@ -65,10 +65,15 @@ version="$(node -p "require('$root/packages/cli/package.json').version")"
 # the same sources at content-addressed tags. Two lists, one truth — packages/cli/test/kit-push.test.ts
 # reads this block and fails the unit gate if the two ever disagree, so the drift cannot be silent.
 images=(
-  "jr2-harness|deploy/harness/Dockerfile|."
-  "jr2-operator|operator/Dockerfile|operator"
   "jr2-orchestrator|deploy/orchestrator/Dockerfile|."
-  "jr2-dockerd|deploy/dockerd/Dockerfile|deploy/dockerd"
+  "jr2-operator|operator/Dockerfile|operator"
+  "jr2-harness|deploy/harness/Dockerfile|."
+  "jr2-proxy|deploy/proxy/Dockerfile|."
+  "jr2-effector|deploy/effector/Dockerfile|."
+  "jr2-guest|deploy/guest/Dockerfile|."
+  "jr2-sandbox|deploy/sandbox/Dockerfile|deploy/sandbox"
+  "jr2-repo-cache|deploy/repo-cache/Dockerfile|operator"
+  "jr2-dockerd|deploy/dockerd/Dockerfile|."
 )
 
 # A named docker-container builder, created once: the default `docker` driver cannot build more than

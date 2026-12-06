@@ -74,7 +74,7 @@ test("HOME: unset or empty falls back to the pod template's no-USER home", () =>
 // /etc/gitconfig, so these tests do not depend on how the host's git was built.
 
 const JR2_IDENT = "jr2 Agent <agent@jr2.invalid>";
-const SHIPPED = fileURLToPath(new URL("../../../deploy/harness/gitconfig", import.meta.url));
+const SHIPPED = fileURLToPath(new URL("../../../deploy/guest/gitconfig", import.meta.url));
 
 type GitRig = { root: string; home: string; config: string; etc: string; env: NodeJS.ProcessEnv };
 

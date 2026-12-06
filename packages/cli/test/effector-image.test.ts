@@ -97,8 +97,9 @@ test("a docker cp tar stream's one file reads as its text", () => {
   assert.equal(tarFileText(Buffer.alloc(10)), "");
 });
 
-test("the stock Harness image is what the kit's Dockerfile builds: node:24-slim with git alone of the forms' programs, USER 1000", async () => {
-  const dockerfile = await readFile(new URL("../../../deploy/harness/Dockerfile", import.meta.url), "utf8");
+test("the stock image is what the kit's Dockerfile builds: node:24-slim with git alone of the forms' programs, USER 1000", async () => {
+  // The kit's stock Sandbox Image (ADR-0037); the Harness image is a Custodian's, with no git.
+  const dockerfile = await readFile(new URL("../../../deploy/sandbox/Dockerfile", import.meta.url), "utf8");
   // Its last stage is the image itself.
   const last = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
   assert.match(last, /^\nFROM node:24-slim\n/, "the stock image's base, whose passwd holds node at uid 1000");

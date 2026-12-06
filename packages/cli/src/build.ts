@@ -1,12 +1,13 @@
 // The image build seam (ADR-0019/0038): `jr2 up` builds EVERY image it deploys. There are two
 // kinds — the Instance's Sandbox Images (the `file:` docker contexts its Machines carry,
-// ADR-0037/0049), and — only when the CLI is running out of a kit CHECKOUT — the Kit images: the
-// Harness, the operator and the Orchestrator (ADR-0069). An Instance produces no image of its own:
-// its Workflows ride the Assembly `jr2 up` publishes (assembly.ts). Installed from npm the kit
-// sources do not resolve, so a real instance takes the published-`<kitversion>` path and never
-// needs docker for them. The checkout IS the signal: no flag, no config key, no env. One image is
-// deployed and never built, in either world: the Custodian's, upstream Envoy pinned by digest
-// (ADR-0038, ADR-0059).
+// ADR-0037/0049), and — only when the CLI is running out of a kit CHECKOUT — the Kit images
+// (`KIT_IMAGES`): the Orchestrator (ADR-0069), the operator, the three containers of a Custodian
+// (`harness`, `proxy`, `effector`, ADR-0005), the guest agent's files (`guest`), the stock Sandbox
+// Image (`sandbox`), the Instance's Repo cache (`repo-cache`) and the Docker daemon (`dockerd`). An
+// Instance produces no image of its own: its Workflows ride the Assembly `jr2 up` publishes
+// (assembly.ts). Installed from npm the kit sources do not resolve, so a real instance takes the
+// published-`<kitversion>` path and never needs docker for them. The checkout IS the signal: no
+// flag, no config key, no env.
 //
 // Every tag is a content address of its own inputs. That is what makes `imagePullPolicy:
 // IfNotPresent` correct rather than lucky (a unique tag per content means "present" implies
@@ -14,10 +15,10 @@
 // check in `verifyRunningImage` sound for every layer.
 //
 // A Sandbox Image is ONE `docker build` of the user's own Dockerfile straight to its content tag
-// (ADR-0037): no kit-owned second stage, no intermediate tag, and the resolved harness ref is NOT
-// one of its hash inputs. The Harness arrives at POD time instead — every Sandbox mounts the kit's
-// harness image as an `image` volume at `/opt/jr2` — so the runtime's version rides the volume, a kit
-// edit re-images future pods without moving one Sandbox Image tag, and an image the user merely
+// (ADR-0037): no kit-owned second stage, no intermediate tag, and no Kit ref is one of its hash
+// inputs. jr2's files arrive at POD time instead — an init container of the `guest` image copies
+// the guest agent into the pod's `/opt/jr2` — so the guest agent's version rides the Kit image, a
+// kit edit re-images future pods without moving one Sandbox Image tag, and an image the user merely
 // BROUGHT (a registry ref) is possible at all. Refs are deployed-never-built: nothing in this file
 // ever sees one.
 //
@@ -188,7 +189,7 @@ export const LABEL_IMAGE_KIND = "jr2.dev/kind";
  * per-Instance image retired with ADR-0069: an Instance publishes an Assembly instead. */
 export type ImageKind = "sandbox" | "kit";
 
-/** The kit's own images (Harness, operator, Orchestrator). No instance label: every instance on the
+/** The kit's own images (`KIT_IMAGES`). No instance label: every instance on the
  * cluster shares one copy, and "kit images are never swept" is not a rule any more — a kit ref is
  * kept because some instance's map or pod names it, and collects with everything else when the
  * last instance leaves (ADR-0039). */
@@ -320,9 +321,31 @@ export async function assertEmulation(port: BuildPort, platforms: readonly strin
 
 // --- the kit images (ADR-0038) --------------------------------------------------------------
 
-/** The images the KIT owns and builds. An Instance deploys them but never authors them. The
- * Orchestrator joined them in ADR-0069: an Instance publishes an Assembly, and builds no image. */
-export type KitImageName = "harness" | "operator" | "orchestrator" | "dockerd";
+/** The images the KIT owns and builds (ADR-0038): an Instance deploys them but never authors them.
+ * Each is named by the container or the role it serves:
+ *
+ *   orchestrator  the Orchestrator (ADR-0069)
+ *   operator      the operator, which composes each pair from a Workspace object (ADR-0001)
+ *   harness       the container `harness` of a Custodian: Node and the Harness (ADR-0005)
+ *   proxy         the container `proxy` of a Custodian: `jr2-proxy` alone (ADR-0059, ADR-0084)
+ *   effector      the container `effector` of a Custodian: the Effector, git, git-lfs, ssh, gpg
+ *                 (ADR-0068)
+ *   guest         what a Sandbox's init container copies into `/opt/jr2`: the guest agent and its
+ *                 files (ADR-0037)
+ *   sandbox       the kit's stock Sandbox Image, with no program of jr2's (ADR-0037)
+ *   repo-cache    the Instance's cache of its Repos, `/manager instance-cache` (ADR-0051, ADR-0053)
+ *   dockerd       the Docker daemon of a Sandbox with Docker access (ADR-0085)
+ */
+export type KitImageName =
+  | "orchestrator"
+  | "operator"
+  | "harness"
+  | "proxy"
+  | "effector"
+  | "guest"
+  | "sandbox"
+  | "repo-cache"
+  | "dockerd";
 export type KitImageRefs = Record<KitImageName, string>;
 
 type KitImage = {
@@ -342,51 +365,14 @@ type KitImage = {
   exclude: Set<string>;
 };
 
+/** The Go module of jr2's own programs, by the parts that an image copies. Each Go image of the
+ * kit root copies `go.mod` and its own `cmd/` folders; the ones that link a package of `internal/`
+ * copy the whole of it, so their address covers the whole of it. */
+const EFFECTOR_MOD = "effector/go.mod";
+const EFFECTOR_INTERNAL = "effector/internal";
+const JR2_PROBE = "effector/cmd/jr2-probe";
+
 export const KIT_IMAGES: Record<KitImageName, KitImage> = {
-  harness: {
-    repo: "jr2-harness",
-    dockerfile: "deploy/harness/Dockerfile",
-    context: ".",
-    // The whole `deploy/harness/` directory, not just its Dockerfile: the image also compiles
-    // `work-acl.c`, the static program the attach runs in every Sandbox (ADR-0005/0037). Naming the
-    // files by hand is the desynchronization this over-hash rule exists to delete — a work-acl edit
-    // would move no tag, and `jr2 up` would report convergence onto pods mounting the previous
-    // runtime. The directory covers whatever the next `COPY` adds.
-    //
-    // And the ONE thing this image builds from outside those two trees: `jr2-upload-pack`, the
-    // program behind `origin`'s fetch url in every Sandbox, and `jr2-lfs`, the LFS transfer agent
-    // and the attach's and the cut's ask for large files (ADR-0053). Their source lives in the
-    // operator's Go module, because the ask and the cache agent that answers it are one decision —
-    // so the harness image's address has to cover it, or an edit to a program would move no tag
-    // and `jr2 up` would report convergence onto pods running the previous one. Their packages and
-    // not the whole module: the rest of `operator/` addresses the operator image, and the programs
-    // import the standard library alone — which the Dockerfile's builder stage enforces by
-    // copying no more than this and downloading nothing.
-    //
-    // And the Effector (ADR-0068), on /opt/jr2 beside it: its own Go module, again exactly what the
-    // Dockerfile's stage copies — never `effector/bin`, the linter and the local build.
-    sources: [
-      "packages/harness",
-      "deploy/harness",
-      "operator/go.mod",
-      "operator/go.sum",
-      "operator/cmd/jr2-upload-pack",
-      "operator/internal/uploadpack",
-      "operator/cmd/jr2-lfs",
-      "operator/internal/lfstransfer",
-      "effector/go.mod",
-      "effector/cmd",
-      "effector/internal",
-    ],
-    exclude: KIT_PACKAGE_EXCLUDE,
-  },
-  operator: {
-    repo: "jr2-operator",
-    dockerfile: "operator/Dockerfile",
-    context: "operator",
-    sources: ["operator"],
-    exclude: KIT_OPERATOR_EXCLUDE,
-  },
   orchestrator: {
     repo: "jr2-orchestrator",
     dockerfile: "deploy/orchestrator/Dockerfile",
@@ -401,16 +387,103 @@ export const KIT_IMAGES: Record<KitImageName, KitImage> = {
     sources: ["packages/orchestrator", "packages/agent-protocol", "deploy/orchestrator"],
     exclude: KIT_ORCHESTRATOR_EXCLUDE,
   },
-  // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's rootless image at jr2's
-  // pin, and jr2's start. Built and delivered only by a converge that has such a Workspace.
+  operator: {
+    repo: "jr2-operator",
+    dockerfile: "operator/Dockerfile",
+    context: "operator",
+    sources: ["operator"],
+    exclude: KIT_OPERATOR_EXCLUDE,
+  },
+  // The Harness of a Custodian (ADR-0005): its package, its Dockerfile's folder, and jr2-probe,
+  // its exec probe (ADR-0063). Nothing of a Sandbox: the guest agent's files are the `guest` image's.
+  harness: {
+    repo: "jr2-harness",
+    dockerfile: "deploy/harness/Dockerfile",
+    context: ".",
+    sources: ["packages/harness", "deploy/harness", EFFECTOR_MOD, JR2_PROBE],
+    exclude: KIT_PACKAGE_EXCLUDE,
+  },
+  // `proxy` (ADR-0059, ADR-0084): jr2-proxy, which links the dial guard and package proxy.
+  proxy: {
+    repo: "jr2-proxy",
+    dockerfile: "deploy/proxy/Dockerfile",
+    context: ".",
+    sources: ["deploy/proxy", EFFECTOR_MOD, EFFECTOR_INTERNAL, "effector/cmd/jr2-proxy"],
+    exclude: KIT_PACKAGE_EXCLUDE,
+  },
+  // The Effector of a Custodian (ADR-0068), with jr2-probe.
+  effector: {
+    repo: "jr2-effector",
+    dockerfile: "deploy/effector/Dockerfile",
+    context: ".",
+    sources: ["deploy/effector", EFFECTOR_MOD, EFFECTOR_INTERNAL, "effector/cmd/effector", JR2_PROBE],
+    exclude: KIT_PACKAGE_EXCLUDE,
+  },
+  // The guest agent and what jr2 brings beside it into `/opt/jr2` (ADR-0037): jr2-guest, jr2-probe,
+  // jr2-install, and the folder that holds the Dockerfile and jr2's git config.
+  guest: {
+    repo: "jr2-guest",
+    dockerfile: "deploy/guest/Dockerfile",
+    context: ".",
+    sources: [
+      "deploy/guest",
+      EFFECTOR_MOD,
+      EFFECTOR_INTERNAL,
+      "effector/cmd/jr2-guest",
+      "effector/cmd/jr2-install",
+      JR2_PROBE,
+    ],
+    exclude: KIT_PACKAGE_EXCLUDE,
+  },
+  // The stock Sandbox Image (ADR-0037): its own folder is its context, as a built Sandbox Image's is.
+  sandbox: {
+    repo: "jr2-sandbox",
+    dockerfile: "deploy/sandbox/Dockerfile",
+    context: "deploy/sandbox",
+    sources: ["deploy/sandbox"],
+    exclude: new Set(),
+  },
+  // The Instance's cache of its Repos (ADR-0051): the operator's binary, built from `operator/` as
+  // the operator image is, so `operator/.dockerignore` governs its context too.
+  "repo-cache": {
+    repo: "jr2-repo-cache",
+    dockerfile: "deploy/repo-cache/Dockerfile",
+    context: "operator",
+    sources: ["operator", "deploy/repo-cache"],
+    exclude: KIT_OPERATOR_EXCLUDE,
+  },
+  // The Docker daemon of a Sandbox with Docker access (ADR-0085): Docker's image at jr2's pin, jr2's
+  // start, and jr2-probe. Built and delivered only by a converge that has such a Workspace.
   dockerd: {
     repo: "jr2-dockerd",
     dockerfile: "deploy/dockerd/Dockerfile",
-    context: "deploy/dockerd",
-    sources: ["deploy/dockerd"],
-    exclude: new Set(),
+    context: ".",
+    sources: ["deploy/dockerd", EFFECTOR_MOD, JR2_PROBE],
+    exclude: KIT_PACKAGE_EXCLUDE,
   },
 };
+
+/**
+ * The commands that the converged ConfigMap names for the Kit images of a pair (ADR-0001): what the
+ * operator runs as a probe of each container, and as the init container of a Sandbox. They are facts
+ * of the images, so they live beside the images' definitions; `jr2 up` writes them into the
+ * ConfigMap (`kit.<name>.probe`, `kit.guest.install`), and the operator never invents one.
+ *
+ *   harness   jr2-probe asks the Harness's /healthz on its loopback, port 8079 (custodian-wire.ts)
+ *   proxy     the program itself: `jr2-proxy healthcheck` asks the health listener of its config
+ *   effector  jr2-probe asks the Effector's /healthz on its loopback, port 9082
+ *   guest     the init container runs `/jr2-install`, and the operator adds the volume's path; the
+ *             `sandbox` container's probe is jr2-probe's guest mode, which reads the pod's socket
+ *             tables for the guest agent's connections (ADR-0063)
+ *   dockerd   jr2-probe asks the daemon's `/_ping` on its socket (ADR-0085)
+ */
+export const KIT_COMMANDS = {
+  harness: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:8079/healthz"] },
+  proxy: { probe: ["/jr2-proxy", "healthcheck"] },
+  effector: { probe: ["/usr/local/bin/jr2-probe", "http", "http://127.0.0.1:9082/healthz"] },
+  guest: { install: ["/jr2-install"], probe: ["/opt/jr2/bin/jr2-probe", "guest"] },
+  dockerd: { probe: ["/usr/local/bin/jr2-probe", "unix", "/var/run/docker.sock", "/_ping"] },
+} as const satisfies Partial<Record<KitImageName, { probe: readonly string[]; install?: readonly string[] }>>;
 
 /**
  * Where the published Kit images live (ADR-0044). A bare `jr2-harness:<kitversion>` resolves against
@@ -437,12 +510,11 @@ export const KIT_IMAGE_HOME = "ghcr.io/snapwich";
  */
 export function publishedKitRefs(kitRegistry?: string): KitImageRefs {
   const home = kitRegistry ?? KIT_IMAGE_HOME;
-  return {
-    harness: `${home}/jr2-harness:${KIT_VERSION}`,
-    operator: `${home}/jr2-operator:${KIT_VERSION}`,
-    orchestrator: `${home}/jr2-orchestrator:${KIT_VERSION}`,
-    dockerd: `${home}/jr2-dockerd:${KIT_VERSION}`,
-  };
+  const refs = {} as KitImageRefs;
+  for (const name of Object.keys(KIT_IMAGES) as KitImageName[]) {
+    refs[name] = `${home}/${KIT_IMAGES[name].repo}:${KIT_VERSION}`;
+  }
+  return refs;
 }
 
 /**
@@ -484,10 +556,10 @@ async function isKitRoot(dir: string): Promise<boolean> {
 
 /** Address each kit image by its own sources and the platform set it is built for:
  * `[<registry>/]jr2-<x>:<hash>-<arch>` (ADR-0038/0045). A `packages/harness` edit moves the harness
- * ref with no bookkeeping — and NO Sandbox Image ref with it: the runtime arrives on the pod's
- * `/opt/jr2` volume, so future pods take the new one and every user image keeps its tag, its layers,
- * and its delivery (ADR-0037). The registry prefix rides here because a built kit image is delivered
- * down the same transport branch as everything else. */
+ * ref with no bookkeeping — and NO Sandbox Image ref with it: the guest agent arrives on the pod's
+ * `/opt/jr2` volume from the `guest` image, so future pods take the new one and every user image
+ * keeps its tag, its layers, and its delivery (ADR-0037). The registry prefix rides here because a
+ * built kit image is delivered down the same transport branch as everything else. */
 export async function kitImageRefs(
   kitRoot: string,
   opts: { platforms: readonly string[]; registry?: string },

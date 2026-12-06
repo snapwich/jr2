@@ -1116,6 +1116,16 @@ async function mkKit(): Promise<string> {
     // The Docker daemon's Kit image (ADR-0085).
     "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind-rootless\n",
     "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
+    // The other Kit images of ADR-0038's set: each one's own folder, and the Go programs it builds.
+    "deploy/proxy/Dockerfile": "FROM scratch\n",
+    "deploy/effector/Dockerfile": "FROM alpine:3.21\n",
+    "deploy/guest/Dockerfile": "FROM scratch\n",
+    "deploy/sandbox/Dockerfile": "FROM node:24-slim\n",
+    "deploy/repo-cache/Dockerfile": "FROM alpine:3.21\n",
+    "effector/cmd/jr2-probe/main.go": "package main\n",
+    "effector/cmd/jr2-proxy/main.go": "package main\n",
+    "effector/cmd/jr2-guest/main.go": "package main\n",
+    "effector/cmd/jr2-install/main.go": "package main\n",
   };
   for (const [rel, content] of Object.entries(files)) {
     await mkdir(join(kit, dirname(rel)), { recursive: true });
