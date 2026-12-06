@@ -62,9 +62,8 @@ rules:
 - apiGroups:
   - jr2.dev
   resources:
-  - workspaces
+  - commands
   verbs:
-  - delete
   - get
   - list
   - patch
@@ -73,17 +72,30 @@ rules:
 - apiGroups:
   - jr2.dev
   resources:
+  - commands/finalizers
   - workspaces/finalizers
   verbs:
   - update
 - apiGroups:
   - jr2.dev
   resources:
+  - commands/status
   - workspaces/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - jr2.dev
+  resources:
+  - workspaces
+  verbs:
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - networking.k8s.io
   resources:
