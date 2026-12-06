@@ -362,7 +362,17 @@ export type SyncAnswer =
 
 /** What `POST /exec/:id` accepts: argv (never shell text), an absolute `cwd` or none, the timeout,
  * and how many characters of the stream's end the output keeps. */
-export type ExecRequest = { argv: string[]; cwd?: string; root?: true; timeoutMs: number; tail: number };
+export type ExecRequest = {
+  argv: string[];
+  cwd?: string;
+  root?: true;
+  timeoutMs: number;
+  tail: number;
+  /** One of jr2's own steps (ADR-0075, ADR-0076): set by the Orchestrator for a `worktree()` alone,
+   * never from an Effect's input. A Harness with a guest agent runs the step itself, and a Harness
+   * with the confined child runs `argv`, the step's program. */
+  step?: "cut";
+};
 
 /** How an exec ended. Every one is output; none is a fault. */
 export type ExecOutcome =

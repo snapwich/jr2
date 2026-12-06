@@ -16,6 +16,8 @@ import { HANDOFF_LAND_DIR, LAND_ID, landedFolder } from "./handoff-land-main.ts"
 import { SpawnerGoneError, SpawnError, type Spawned } from "./spawner.ts";
 import { HANDOFF_CARRY_MS } from "./wire.ts";
 import { Execs } from "./exec.ts";
+import { cutStepOf } from "./cut-step.ts";
+import { POD_CUT_PATHS, type CutPaths } from "./cut.ts";
 
 /** The land process's entry, beside this module: `/opt/jr2/src/handoff-land-main.ts` in a pod. */
 export const HANDOFF_LAND_ENTRY = fileURLToPath(new URL("./handoff-land-main.ts", import.meta.url));
@@ -326,6 +328,13 @@ export function landingOf(
 
 /** The exec of a Harness with a domain (ADR-0067): when an exec settles, the files landed for its
  * id go ({@link dropLandedOf}). */
-export function landingExecs(children: ChildPolicy, workRoot = "/work"): Execs {
-  return new Execs({ children, onSettled: (id) => void dropLandedOf(children, id, workRoot) });
+export function landingExecs(children: ChildPolicy, workRoot = "/work", cutPaths?: CutPaths): Execs {
+  return new Execs({
+    children,
+    onSettled: (id) => void dropLandedOf(children, id, workRoot),
+    // With a guest agent the cut is a step of the Harness (ADR-0076): the Sandbox has no Node of jr2's.
+    ...(children.spawner.ownFiles
+      ? {}
+      : { steps: { cut: cutStepOf(children, cutPaths ?? { ...POD_CUT_PATHS, workRoot }) } }),
+  });
 }

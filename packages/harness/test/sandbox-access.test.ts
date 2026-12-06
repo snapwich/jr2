@@ -37,10 +37,10 @@ const ALLOWED: Readonly<Record<string, string>> = {
     "waits for step 2b: the confined child's path alone, the user-context mount checks (stat, mountinfo, lstat); with a guest agent the Harness reads the project context through the guest agent (project-context-guest.ts, ADR-0062)",
   "project-context-main.ts":
     "waits for step 2b: the confined child's loader, a Node child that walks AGENTS.md and skills; with a guest agent no child runs (ADR-0062)",
-  "cut.ts": "waits for step 2b: the cut, a Node program that runs in the Sandbox (git, flock, fs)",
+  "step-io-local.ts":
+    "waits for step 2b: the confined child's seam of jr2's steps, when the cut runs as a program in the Sandbox (node's fs, its git, the flock); with a guest agent each step goes through the guest agent (step-io.ts, ADR-0076)",
   "handoff-bundle-main.ts": "waits for step 2b: a Node child in the Sandbox that makes a Handoff bundle",
   "handoff-land-main.ts": "waits for step 2b: a Node child in the Sandbox that lands a Handoff's files",
-  "handoff-take.ts": "waits for step 2b: part of the cut, in the Sandbox",
   "workspace-shell.ts":
     "waits for step 2b: a person's shell socket in the Harness folder, which the CLI reaches by `kubectl exec` into the Sandbox pod",
   "briefing.ts":

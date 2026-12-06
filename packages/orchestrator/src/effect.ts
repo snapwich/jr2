@@ -1395,6 +1395,9 @@ async function drive<I, O>(
     // Named, never left to the Harness: a spawn with no cwd runs in the image's own WORKDIR.
     cwd: parts.cut ? WORK_ROOT : ((worktree as string | undefined) ?? WORK_ROOT),
     ...(!parts.cut && worktree !== undefined ? { root: true as const } : {}),
+    // The cut is a step of the Harness (ADR-0075, ADR-0076). Only `worktree()` marks it: the
+    // `cut` of its parts, never a field of the Effect's input.
+    ...(parts.cut ? { step: "cut" as const } : {}),
     timeoutMs: parts.timeoutMs,
     tail: parts.tail,
   };

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { harnessApp } from "../src/app.ts";
-import { cut } from "../src/cut.ts";
+import { cut } from "./support/steps.ts";
 import { bundleHandoff } from "../src/handoff-bundle.ts";
 import { HANDOFF_LAND_MS, landHandoff, landingExecs, landingOf, type LandOptions } from "../src/handoff-land.ts";
 import { landedFolder } from "../src/handoff-land-main.ts";

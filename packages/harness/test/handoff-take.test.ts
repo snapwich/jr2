@@ -17,7 +17,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { cut, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { cut } from "./support/steps.ts";
 import { landedFolder } from "../src/handoff-land-main.ts";
 
 const LOCK = ["flock", "-x", "0"];

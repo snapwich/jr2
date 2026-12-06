@@ -1,6 +1,11 @@
-// The cut: one `worktree()` Effect, in the Harness container, as a child
-// of the Harness on the `command` machinery (ADR-0067). This process runs once per Effect and prints
-// one JSON line. Each thing an Agent's word can cause is a `refused` answer.
+// The cut: one `worktree()` Effect, on the `command` machinery (ADR-0067, ADR-0075). It answers one
+// JSON line. Each thing an Agent's word can cause is a `refused` answer.
+//
+// Where it runs: with a guest agent, the cut is a step of the Harness (`cutStep`, ADR-0076): this
+// code runs in the Harness process, and each git command and each file operation of the cut goes
+// through the guest agent (`guestStepIO`, step-io.ts). With the confined child, it is a program in
+// the Sandbox (`node cut.ts <json>`, `main` below), with node's own fs (`localStepIO`). The code of
+// the cut is the same on both: it reaches the Sandbox through its seam (`StepIO`) alone.
 //
 // The rules:
 //
@@ -36,8 +41,12 @@
 //   - A cut at a Handoff (ADR-0080) takes the files that the Orchestrator landed for its Effect id
 //     (`handoff-take.ts`): only `head`'s closure, with fsck, and only the large files whose sha256
 //     is their oid. It removes those files when it settles, whatever its outcome.
-//   - The lock is a flock on a descriptor no child inherits, so nothing that outlives this process
-//     can hold it. Node has no flock: a small program takes it on our descriptor, then exits.
+//   - The lock: one cut of a clone at a time. In the Harness it is in the Harness's memory, one for
+//     each clone (ADR-0075). As a program it is a flock on a descriptor no child inherits, so
+//     nothing that outlives the program can hold it.
+//   - Each file of the Sandbox that the cut reads (its record, an admin folder's `gitdir`, the
+//     alternates) is the Agents' data: read with a bound, and a record out of jr2's form is not
+//     acted on.
 //   - The fetch lock (jr2-upload-pack, ADR-0075) is a second lock with one rule: a fetch waits only
 //     for a fetch. A cut's fetch can wait in that line under this lock, and no holder of that lock
 //     waits for a cut, so the two cannot deadlock.
@@ -46,15 +55,15 @@
 //     next cuts in the window skip the ask, so that N cuts on a dead remote do not each wait under the lock. A
 //     name that is not known with a stale fetch is `refused`: it is never `none`.
 
-import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, realpathSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
 import { LAND_ID, landedFolder } from "./handoff-land-main.ts";
 import { takeHandoff } from "./handoff-take.ts";
 import type { GitCall } from "./lfs-pointer.ts";
+import type { StepIO } from "./step-io.ts";
+import { localStepIO } from "./step-io-local.ts";
 
 /** The input of one cut. `id` is the Effect's id. `base` is where a new branch starts with no `from`:
  * the Binding's own ref, which no run can name, so the branch rule does not hold it. `timeoutMs` is the
@@ -89,10 +98,11 @@ export type CutAnswer =
     }
   | { outcome: "refused"; reason: string };
 
-/** The seams of the tests. `lock`: the program that takes a flock on its stdin. `gitLfs` and
- * `jr2Lfs`: the two LFS programs (ADR-0053). `env`: added to the cleared environment.
- * `staleWindowMs`: how long a warned fetch answers for the next cuts. `tmp`: where the cut makes its
- * own folder; the default is TMPDIR. */
+/** The seams of the tests. `lock`: the program that takes a flock on its stdin (the program's lock
+ * alone; in the Harness the lock is in memory). `gitLfs` and `jr2Lfs`: the two LFS programs
+ * (ADR-0053). `env`: added to the cleared environment. `staleWindowMs`: how long a warned fetch
+ * answers for the next cuts. `tmp`: where the cut makes its own folder; the default is the
+ * Sandbox's TMPDIR. */
 export type CutPaths = {
   workRoot: string;
   lock: readonly string[];
@@ -213,12 +223,17 @@ type Runner = (cwd: string, args: readonly string[], maxBuffer?: number) => Prom
 
 /** The cleared environment of each program that the cut starts. It keeps `JR2_CUSTODIAN_URL` for
  * jr2-lfs and jr2-upload-pack and, when that URL is HTTPS, `SSL_CERT_FILE` beside it: the Custodian's
- * leaf is of the pod's CA, which the system roots do not hold (ADR-0084). */
-export function cutEnv(paths: CutPaths, home: string, from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+ * leaf is of the pod's CA, which the system roots do not hold (ADR-0084). `from` is the Sandbox's
+ * env: the program's own, or the guest agent's start env in the Harness. */
+export function cutEnv(
+  paths: CutPaths,
+  home: string,
+  from: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string | undefined> {
   const custodian = from.JR2_CUSTODIAN_URL;
   const trust = custodian?.startsWith("https:") && from.SSL_CERT_FILE ? { SSL_CERT_FILE: from.SSL_CERT_FILE } : {};
   return {
-    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    PATH: from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: home,
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -231,44 +246,46 @@ export function cutEnv(paths: CutPaths, home: string, from: NodeJS.ProcessEnv = 
   };
 }
 
+/** The most bytes of one git command's stdout that the cut takes. In the Harness it is less: the
+ * output is the Sandbox's data, and the Harness's container is small. */
+const maxOut = (io: StepIO, local: number): number => (io.guest ? Math.min(local, 64 << 20) : local);
+
 /** git with the cleared environment, and `extra` added to it and `pins` after CLEAN (`fill`'s own
  * git folder and jr2's LFS filter). */
-function runner(paths: CutPaths, home: string, extra: NodeJS.ProcessEnv = {}, pins: readonly string[] = []): Runner {
-  const env: NodeJS.ProcessEnv = { ...cutEnv(paths, home), ...extra };
-  return (cwd, args, maxBuffer = 16 << 20) =>
-    new Promise((resolve) => {
-      execFile("git", ["-C", cwd, ...CLEAN, ...pins, ...args], { env, maxBuffer }, (error, stdout, stderr) => {
-        const code = error == null ? 0 : typeof error.code === "number" ? error.code : 1;
-        resolve({ code, out: stdout.trim(), err: stderr.trim() });
-      });
+function runner(
+  io: StepIO,
+  paths: CutPaths,
+  home: string,
+  extra: Record<string, string> = {},
+  pins: readonly string[] = [],
+): Runner {
+  const env = { ...cutEnv(paths, home, io.env), ...extra };
+  return async (cwd, args, maxBuffer = 16 << 20) => {
+    const r = await io.run({
+      argv: ["git", "-C", cwd, ...CLEAN, ...pins, ...args],
+      cwd: "/",
+      env,
+      maxOut: maxOut(io, maxBuffer),
     });
+    return { code: r.code, out: r.out.toString("utf8").trim(), err: r.err || (r.code !== 0 ? (r.fault ?? "") : "") };
+  };
 }
 
 /** git with the cleared environment and CLEAN, with no `-C`, its stdout as bytes, and a stdin: the
  * take of a Handoff's files (`handoff-take.ts`). */
-function bytesRunner(paths: CutPaths, home: string): GitCall {
-  const env = cutEnv(paths, home);
-  return (args, stdin) =>
-    new Promise((resolve) => {
-      const child = execFile(
-        "git",
-        [...CLEAN, ...args],
-        { env, encoding: "buffer", maxBuffer: 256 << 20 },
-        (error, stdout, stderr) => {
-          const code = error == null ? 0 : typeof error.code === "number" ? error.code : 1;
-          resolve({ code, out: stdout, err: stderr.toString("utf8").trim() });
-        },
-      );
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(stdin ?? "");
+function bytesRunner(io: StepIO, paths: CutPaths, home: string): GitCall {
+  const env = cutEnv(paths, home, io.env);
+  return async (args, stdin) => {
+    const r = await io.run({
+      argv: ["git", ...CLEAN, ...args],
+      cwd: "/",
+      env,
+      stdin: stdin ?? "",
+      maxOut: maxOut(io, 256 << 20),
     });
+    return { code: r.code, out: r.out, err: r.err || (r.code !== 0 ? (r.fault ?? "") : "") };
+  };
 }
-
-const exists = (path: string): Promise<boolean> =>
-  stat(path).then(
-    () => true,
-    () => false,
-  );
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -282,26 +299,6 @@ async function steady(run: () => Promise<Git>, tries = 8): Promise<Git> {
     const r = await run();
     if (r.code === 0 || n === tries || !LOCK_RACE.test(r.err)) return r;
     await sleep(25 * n + Math.random() * 50);
-  }
-}
-
-// --- The lock --------------------------------------------------------------------------------------
-
-/** The flock of one clone. The descriptor is this process's alone (O_CLOEXEC): the helper gets it as
- * stdin, takes the lock on the open file, and exits. The lock stays with the open file, and git, run
- * after, inherits nothing. It frees when this process ends, however it ends. */
-async function locked<T>(clone: string, paths: CutPaths, work: () => Promise<T>): Promise<T> {
-  const fd = openSync(`${clone}/.git/jr2-cut.lock`, "a");
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const [program, ...args] = paths.lock;
-      const child = spawn(program!, args, { stdio: [fd, "ignore", "inherit"] });
-      child.on("error", reject);
-      child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`the cut's lock program exited ${code}`))));
-    });
-    return await work();
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -337,30 +334,86 @@ type Clone = {
   git: Runner;
   paths: CutPaths;
   home: string;
+  io: StepIO;
   /** Ask for the large files of a commit: the words of a refusal, or undefined when each is held. */
   largeFiles: (commit: string) => Promise<string | undefined>;
 };
 
+/** The most bytes of a record, of a memo and of an admin folder's `gitdir` that a cut reads, and the
+ * most names of a folder that it lists: each is a file of the Agents (ADR-0076). */
+const MAX_RECORD = 64 * 1024;
+const MAX_NAMES = 100_000;
+
 const recordFile = (c: Clone, path: string): string => join(c.records, `${path.split("/").pop()!}.json`);
 
-async function writeRecord(c: Clone, record: CutRecord): Promise<void> {
-  await mkdir(c.records, { recursive: true });
-  const file = recordFile(c, record.path);
-  await writeFile(`${file}.tmp`, JSON.stringify(record));
-  await rename(`${file}.tmp`, file);
+/** Write `text` as the file `file`, whole or not at all: a new file beside it, then a rename. */
+async function writeWhole(io: StepIO, file: string, text: string): Promise<void> {
+  await io.writeFile(`${file}.tmp`, text);
+  await io.rename(`${file}.tmp`, file);
 }
 
-const readRecord = async (c: Clone, path: string): Promise<CutRecord | undefined> => {
-  const text = await readFile(recordFile(c, path), "utf8").catch(() => undefined);
-  return text === undefined ? undefined : (JSON.parse(text) as CutRecord);
+async function writeRecord(c: Clone, record: CutRecord): Promise<void> {
+  await c.io.mkdir(c.records);
+  await writeWhole(c.io, recordFile(c, record.path), JSON.stringify(record));
+}
+
+/** A record in jr2's form, of a path of this clone's slot, or undefined. A record is a file of the
+ * clone, which the Agents write: one out of the form is never acted on, so a forged record cannot
+ * name a folder outside the slot or a config section that is not a branch's. */
+function recordOf(text: string | undefined, c: Clone): CutRecord | undefined {
+  if (text === undefined) return undefined;
+  let r: unknown;
+  try {
+    r = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof r !== "object" || r === null || Array.isArray(r)) return undefined;
+  const o = r as Record<string, unknown>;
+  const str = (v: unknown, max = 256): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
+  const opt = (v: unknown, ok: (x: unknown) => boolean): boolean => v === undefined || ok(v);
+  const commitish = (v: unknown) => str(v) && (BRANCH_NAME.test(v) || SHA.test(v));
+  const made = o.made;
+  const slotRoot = dirname(c.clone);
+  if (
+    !(o.state === "cutting" || o.state === "done") ||
+    !str(o.id, 1024) ||
+    !str(o.path, 4096) ||
+    pathFault(o.path, dirname(slotRoot)) !== undefined ||
+    dirname(o.path) !== slotRoot ||
+    !opt(o.branch, (v) => str(v) && BRANCH_NAME.test(v)) ||
+    !opt(o.detach, commitish) ||
+    !opt(o.from, commitish) ||
+    !["held", "local", "remote", "none", "commit", "handoff"].includes(o.found as string) ||
+    !opt(o.handoff, (v) => typeof v === "string" && COMMIT.test(v)) ||
+    !opt(o.start, (v) => typeof v === "string" && COMMIT.test(v)) ||
+    !opt(o.sha, (v) => typeof v === "string" && COMMIT.test(v)) ||
+    !opt(o.adding, (v) => typeof v === "boolean") ||
+    typeof made !== "object" ||
+    made === null ||
+    Array.isArray(made) ||
+    !Object.entries(made).every(([k, v]) => ["folder", "branch", "upstream"].includes(k) && typeof v === "boolean")
+  ) {
+    return undefined;
+  }
+  return o as unknown as CutRecord;
+}
+
+/** The record of `path`: undefined when there is none, `false` when the file there is out of
+ * jr2's form. */
+const readRecord = async (c: Clone, path: string): Promise<CutRecord | undefined | false> => {
+  const text = await c.io.readText(recordFile(c, path), MAX_RECORD);
+  if (text === undefined) return (await c.io.exists(recordFile(c, path))) ? false : undefined;
+  const rec = recordOf(text, c);
+  return rec !== undefined && rec.path === path ? rec : false;
 };
 
 /** The admin folder of the Worktree at `path`, found by what it points at: a kill can leave it with
  * no folder, with `locked` in it, and then git neither prunes it nor adds over it. */
 async function adminOf(c: Clone, path: string): Promise<string | undefined> {
   const root = `${c.clone}/.git/worktrees`;
-  for (const name of await readdir(root).catch(() => [] as string[])) {
-    const gitdir = await readFile(`${root}/${name}/gitdir`, "utf8").catch(() => "");
+  for (const name of await c.io.readdir(root, MAX_NAMES)) {
+    const gitdir = (await c.io.readText(`${root}/${name}/gitdir`, 4096)) ?? "";
     if (gitdir.trim() === `${path}/.git`) return `${root}/${name}`;
   }
   return undefined;
@@ -370,8 +423,8 @@ async function adminOf(c: Clone, path: string): Promise<string | undefined> {
 async function undo(c: Clone, rec: CutRecord): Promise<void> {
   if (rec.made.folder) {
     const admin = await adminOf(c, rec.path);
-    if (admin) await rm(admin, { recursive: true, force: true });
-    await rm(rec.path, { recursive: true, force: true });
+    if (admin) await c.io.remove(admin);
+    await c.io.remove(rec.path);
   }
   await c.git(c.clone, ["worktree", "prune"]);
   if (rec.branch !== undefined && rec.made.upstream) {
@@ -382,15 +435,16 @@ async function undo(c: Clone, rec: CutRecord): Promise<void> {
     const tip = await c.git(c.clone, ["rev-parse", "-q", "--verify", ref]);
     if (tip.code === 0 && tip.out === rec.start) await steady(() => c.git(c.clone, ["update-ref", "-d", ref, tip.out]));
   }
-  await rm(recordFile(c, rec.path), { force: true });
+  await c.io.remove(recordFile(c, rec.path));
 }
 
-/** A cut that a kill stopped: under the lock, no cut lives, so a `cutting` record is a dead one. */
+/** A cut that a kill stopped: under the lock, no cut lives, so a `cutting` record is a dead one. A
+ * file out of jr2's form, or whose name is not its path's, is not acted on. */
 async function recover(c: Clone): Promise<void> {
-  for (const file of await readdir(c.records).catch(() => [] as string[])) {
+  for (const file of await c.io.readdir(c.records, MAX_NAMES)) {
     if (!file.endsWith(".json")) continue;
-    const rec = JSON.parse(await readFile(join(c.records, file), "utf8").catch(() => "{}")) as Partial<CutRecord>;
-    if (rec.state === "cutting") await undo(c, rec as CutRecord);
+    const rec = recordOf(await c.io.readText(join(c.records, file), MAX_RECORD), c);
+    if (rec?.state === "cutting" && recordFile(c, rec.path) === join(c.records, file)) await undo(c, rec);
   }
 }
 
@@ -444,10 +498,14 @@ const STALE_WINDOW_MS = 120_000;
 
 type Memo = { at: number; stale: string };
 
-/** The memo in `file`. One that does not parse is no memo: it only saves an ask. */
-async function readMemo(file: string): Promise<Memo | null> {
+/** The memo in `file`. One that does not parse, or is out of its form, is no memo: it only saves an
+ * ask. */
+async function readMemo(io: StepIO, file: string): Promise<Memo | null> {
   try {
-    return JSON.parse(await readFile(file, "utf8")) as Memo | null;
+    const m = JSON.parse((await io.readText(file, 4096)) ?? "null") as Partial<Memo> | null;
+    return typeof m?.at === "number" && typeof m.stale === "string"
+      ? { at: m.at, stale: m.stale.slice(0, 1024) }
+      : null;
   } catch {
     return null;
   }
@@ -457,11 +515,10 @@ async function readMemo(file: string): Promise<Memo | null> {
 async function fetched(c: Clone, paths: CutPaths): Promise<string | undefined> {
   const file = `${c.clone}/.git/jr2-cut-stale.json`;
   const window = paths.staleWindowMs ?? STALE_WINDOW_MS;
-  const memo = await readMemo(file);
+  const memo = await readMemo(c.io, file);
   if (memo !== null && Date.now() - memo.at < window) return memo.stale;
   const say = async (stale: string): Promise<string> => {
-    await writeFile(`${file}.tmp`, JSON.stringify({ at: Date.now(), stale } satisfies Memo));
-    await rename(`${file}.tmp`, file);
+    await writeWhole(c.io, file, JSON.stringify({ at: Date.now(), stale } satisfies Memo));
     return stale;
   };
   let asks = 1;
@@ -484,7 +541,7 @@ async function fetched(c: Clone, paths: CutPaths): Promise<string | undefined> {
     }
     if (warned) return say(`${warned[1]}; the clone is as of ${warned[2]}`);
     if (r.code === 0) {
-      await rm(file, { force: true });
+      await c.io.remove(file);
       return undefined;
     }
     // An Agent's fetch moved a ref under this one: the remote is fine, and a second fetch lands.
@@ -503,12 +560,18 @@ async function fetched(c: Clone, paths: CutPaths): Promise<string | undefined> {
 /** One LFS file of a commit whose object no store holds, as `jr2-lfs fetch` prints it. */
 export type MissingFile = { path: string; oid: string; reason: string };
 
-/** The `missing` list of `jr2-lfs fetch`'s one JSON line, or undefined when the output is not one. */
+/** The `missing` list of `jr2-lfs fetch`'s one JSON line, or undefined when the output is not one.
+ * The line is a program's output in the Sandbox, so each entry is taken as text, with a bound. */
 export function largeFilesMissing(stdout: string): MissingFile[] | undefined {
   const line = stdout.trim().split("\n").pop() ?? "";
   try {
     const parsed = JSON.parse(line) as { missing?: unknown } | null;
-    return Array.isArray(parsed?.missing) ? (parsed.missing as MissingFile[]) : undefined;
+    if (!Array.isArray(parsed?.missing)) return undefined;
+    const text = (v: unknown, max: number): string => (typeof v === "string" ? v : String(v ?? "")).slice(0, max);
+    return parsed.missing.map((m: unknown) => {
+      const o = (typeof m === "object" && m !== null ? m : {}) as Record<string, unknown>;
+      return { path: text(o.path, 1024), oid: text(o.oid, 128), reason: text(o.reason, 400) };
+    });
   } catch {
     return undefined;
   }
@@ -547,8 +610,8 @@ export const LARGE_FILES_PINS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /** `pins` as git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. */
-function configEnv(pins: ReadonlyArray<readonly [string, string]>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(pins.length) };
+function configEnv(pins: ReadonlyArray<readonly [string, string]>): Record<string, string> {
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pins.length) };
   pins.forEach(([k, v], n) => {
     env[`GIT_CONFIG_KEY_${n}`] = k;
     env[`GIT_CONFIG_VALUE_${n}`] = v;
@@ -567,25 +630,22 @@ function configEnv(pins: ReadonlyArray<readonly [string, string]>): NodeJS.Proce
  * Agents write. jr2-lfs pins the last three itself too (ADR-0075).
  */
 async function askLargeFiles(
+  io: StepIO,
   paths: CutPaths,
   home: string,
   clone: string,
   commit: string,
   budgetMs: number | undefined,
 ): Promise<string | undefined> {
-  const env: NodeJS.ProcessEnv = { ...cutEnv(paths, home), ...configEnv(LARGE_FILES_PINS) };
+  const env = { ...cutEnv(paths, home, io.env), ...configEnv(LARGE_FILES_PINS) };
   const args = [
     "fetch",
     ...(budgetMs !== undefined ? ["--budget", `${Math.max(0, Math.floor(budgetMs))}ms`] : []),
     "--",
     commit,
   ];
-  const r = await new Promise<Git>((resolve) => {
-    execFile(paths.jr2Lfs, args, { cwd: clone, env, maxBuffer: 16 << 20 }, (error, stdout, stderr) => {
-      const code = error == null ? 0 : typeof error.code === "number" ? error.code : 1;
-      resolve({ code, out: stdout.trim(), err: stderr.trim() || (error?.message ?? "") });
-    });
-  });
+  const run = await io.run({ argv: [paths.jr2Lfs, ...args], cwd: clone, env, maxOut: 16 << 20 });
+  const r = { code: run.code, out: run.out.toString("utf8").trim(), err: run.err || (run.fault ?? "") };
   if (r.code !== 0) return `cannot ask for the large files of ${commit}: ${r.err || r.out || `exit ${r.code}`}`;
   const missing = largeFilesMissing(r.out);
   if (missing === undefined)
@@ -610,18 +670,44 @@ function describeNoTime(missing: readonly MissingFile[], of: string): string {
 
 const refused = (reason: string): CutAnswer => ({ outcome: "refused", reason: reason.slice(0, 1024) });
 
-/** The cut, in this process. A cut at a Handoff removes the files that were landed for it, however
- * it settles: the Orchestrator carries them again before each start that it sends. */
-export async function cut(req: CutRequest, paths: CutPaths): Promise<CutAnswer> {
+/** The cut, in this process: as a step of the Harness when `io` is the guest agent's, or as the
+ * program in the Sandbox (the default, `localStepIO`). A cut at a Handoff removes the files that were
+ * landed for it, however it settles: the Orchestrator carries them again before each start that it
+ * sends. */
+export async function cut(
+  req: CutRequest,
+  paths: CutPaths,
+  io: StepIO = localStepIO({ lock: paths.lock, ...(paths.tmp !== undefined ? { tmp: paths.tmp } : {}) }),
+): Promise<CutAnswer> {
   try {
-    return await cutOnce(req, paths);
+    return await cutOnce(req, paths, io);
   } finally {
-    if (req.handoff !== undefined && typeof req.id === "string") await dropLanded(paths.workRoot, req.id);
+    if (req.handoff !== undefined && typeof req.id === "string") await dropLanded(io, paths.workRoot, req.id);
   }
 }
 
-async function cutOnce(req: CutRequest, paths: CutPaths): Promise<CutAnswer> {
+/** Why the fields of a request are not of their types, or undefined. The request is the
+ * Orchestrator's, but a field of it can come from an Agent's pick or a Chart. */
+function requestFault(req: CutRequest): string | undefined {
+  const r = req as Record<string, unknown>;
+  if (typeof r.id !== "string" || r.id === "" || r.id.length > 1024) return "a cut's Effect id is a string";
+  for (const key of ["branch", "from", "detach", "handoff", "base"] as const) {
+    const v = r[key];
+    if (v !== undefined && (typeof v !== "string" || v.length > 1024)) return `a cut's \`${key}\` is a string`;
+  }
+  if (r.expect !== undefined && r.expect !== "new" && r.expect !== "existing") {
+    return 'a cut\'s `expect` is "new" or "existing"';
+  }
+  if (r.timeoutMs !== undefined && !(typeof r.timeoutMs === "number" && Number.isFinite(r.timeoutMs))) {
+    return "a cut's `timeoutMs` is a number";
+  }
+  return undefined;
+}
+
+async function cutOnce(req: CutRequest, paths: CutPaths, io: StepIO): Promise<CutAnswer> {
   const started = Date.now();
+  const typed = requestFault(req);
+  if (typed !== undefined) return refused(typed);
   const bad = pathFault(req.path, paths.workRoot);
   if (bad !== undefined) return refused(bad);
   if ((req.branch === undefined) === (req.detach === undefined)) return refused("a cut names a branch or a commit");
@@ -641,26 +727,35 @@ async function cutOnce(req: CutRequest, paths: CutPaths): Promise<CutAnswer> {
 
   const slot = req.path.slice(paths.workRoot.length + 1).split("/")[0]!;
   const clone = `${paths.workRoot}/${slot}/default`;
-  if (!(await exists(`${clone}/.git`))) return refused(`no Repo Slot "${slot}" in this Workspace`);
-  return locked(clone, paths, async () => {
+  if (!(await io.exists(`${clone}/.git`))) return refused(`no Repo Slot "${slot}" in this Workspace`);
+  return io.lock(clone, async () => {
     // A cut that a kill stopped leaves its folder, with an index of the Worktree's files in it. Under
     // the lock no other cut of this clone lives, so each folder of this clone's name is a dead one.
-    const tmp = paths.tmp ?? tmpdir();
+    const tmp = paths.tmp ?? io.tmp;
     const prefix = tmpPrefix(clone);
-    for (const name of await readdir(tmp).catch(() => [] as string[])) {
-      if (name.startsWith(prefix)) await rm(join(tmp, name), { recursive: true, force: true });
+    // A TMPDIR with more names than the bound is not swept: the sweep only frees space.
+    for (const name of await io.readdir(tmp, MAX_NAMES).catch(() => [] as string[])) {
+      if (name.startsWith(prefix)) await io.remove(join(tmp, name));
     }
-    const home = await mkdtemp(join(tmp, prefix));
+    const home = await io.mkdtemp(join(tmp, prefix));
     try {
       // The ask's budget is what is left of the Effect's timeout, counted from the start, less the margin.
       const ends = typeof req.timeoutMs === "number" ? started + req.timeoutMs - CUT_LFS_MARGIN_MS : undefined;
       const largeFiles = (commit: string) =>
-        askLargeFiles(paths, home, clone, commit, ends === undefined ? undefined : ends - Date.now());
-      const c: Clone = { clone, records: `${clone}/.git/jr2-cuts`, git: runner(paths, home), paths, home, largeFiles };
+        askLargeFiles(io, paths, home, clone, commit, ends === undefined ? undefined : ends - Date.now());
+      const c: Clone = {
+        clone,
+        records: `${clone}/.git/jr2-cuts`,
+        git: runner(io, paths, home),
+        paths,
+        home,
+        io,
+        largeFiles,
+      };
       await recover(c);
       return await cutLocked(req, slot, c, paths);
     } finally {
-      await rm(home, { recursive: true, force: true });
+      await io.remove(home);
     }
   });
 }
@@ -684,8 +779,11 @@ async function cutLocked(req: CutRequest, slot: string, c: Clone, paths: CutPath
     ...(stale !== undefined ? { stale } : {}),
   });
   const rec = await readRecord(c, req.path);
+  if (rec === false) {
+    return refused(`the cut's record of ${req.path} is not in jr2's form: no cut acts on a record that it cannot read`);
+  }
   if (rec !== undefined) return recut(req, rec, c, ready);
-  if (await exists(req.path)) {
+  if (await c.io.exists(req.path)) {
     if (req.handoff !== undefined) {
       return refused(`${req.path} is a folder that no cut made, and a cut at a Handoff makes its own Worktree`);
     }
@@ -693,7 +791,7 @@ async function cutLocked(req: CutRequest, slot: string, c: Clone, paths: CutPath
   }
   // A folder an Agent removed leaves an entry behind; a kill can leave it `locked`.
   const stray = await adminOf(c, req.path);
-  if (stray) await rm(stray, { recursive: true, force: true });
+  if (stray) await c.io.remove(stray);
   await c.git(c.clone, ["worktree", "prune"]);
   if (req.handoff !== undefined) return firstHandoff(req, c, paths, ready);
   return req.detach !== undefined ? firstDetach(req, c, paths, ready) : firstBranch(req, c, paths, ready);
@@ -754,7 +852,7 @@ async function addAgain(
   const { adding: _, ...done } = rec;
   await writeRecord(c, { ...done, adding: true });
   const admin = await adminOf(c, rec.path);
-  if (admin) await rm(admin, { recursive: true, force: true });
+  if (admin) await c.io.remove(admin);
   await c.git(c.clone, ["worktree", "prune"]);
   const add = await steady(() =>
     c.git(c.clone, ["worktree", "add", "--no-checkout", ...what.slice(0, -1), "--", rec.path, what[what.length - 1]!]),
@@ -802,13 +900,23 @@ export const CONTEXT_PATHSPECS = [
 ];
 
 /** Two paths are one folder: git answers real paths, and a test's root can be a link. */
-const samePath = (a: string, b: string): boolean => {
-  try {
-    return realpathSync(a) === realpathSync(b);
-  } catch {
-    return false;
-  }
+const samePath = async (io: StepIO, a: string, b: string): Promise<boolean> => {
+  const [ra, rb] = await Promise.all([io.realpath(a), io.realpath(b)]);
+  return ra !== undefined && ra === rb;
 };
+
+/** The most bytes of an index that the cut copies into a Worktree's admin folder. */
+const MAX_INDEX = 1 << 30;
+
+/** Copy the regular file `from` to the new file `to`, as a stream: no link, no FIFO, at most `max`
+ * bytes. What is at `to` goes first. */
+async function copyFile(io: StepIO, from: string, to: string, max: number): Promise<void> {
+  const src = await io.openRead(from, max);
+  await io.remove(to);
+  const dst = io.openWrite(to, 0o644);
+  await pipeline(src.body, dst.body);
+  await dst.done;
+}
 
 /**
  * Put the files of `sha` in the Worktree at `path` (ADR-0075), through a git folder of the cut's
@@ -850,24 +958,25 @@ async function fill(
   if (admin === undefined) return `${path} has no admin folder in the clone`;
   const gitDir = await c.git(path, ["rev-parse", "--absolute-git-dir"]);
   if (gitDir.code !== 0) return `${path} is a folder and no longer a Worktree: ${gitDir.err}`;
-  if (!samePath(gitDir.out, admin)) return `${path}'s .git names ${gitDir.out}, not its own admin folder ${admin}`;
+  if (!(await samePath(c.io, gitDir.out, admin)))
+    return `${path}'s .git names ${gitDir.out}, not its own admin folder ${admin}`;
   const top = await c.git(path, ["rev-parse", "--show-toplevel"]);
-  if (top.code !== 0 || !samePath(top.out, path)) {
+  if (top.code !== 0 || !(await samePath(c.io, top.out, path))) {
     return `git in ${path} works in ${top.code === 0 ? top.out : `no folder (${top.err})`}: a core.worktree in its config moves it`;
   }
-  for (const state of HALF_DONE) await rm(`${admin}/${state}`, { recursive: true, force: true });
-  const own = await mkdtemp(join(c.home, "fill-"));
-  await mkdir(join(own, "objects", "info"), { recursive: true });
-  await mkdir(join(own, "refs"));
-  await writeFile(join(own, "objects", "info", "alternates"), await alternatesOf(c.clone));
-  await writeFile(join(own, "HEAD"), `${sha}\n`);
-  await writeFile(
+  for (const state of HALF_DONE) await c.io.remove(`${admin}/${state}`);
+  const own = await c.io.mkdtemp(join(c.home, "fill-"));
+  await c.io.mkdir(join(own, "objects", "info"));
+  await c.io.mkdir(join(own, "refs"));
+  await c.io.writeFile(join(own, "objects", "info", "alternates"), await alternatesOf(c.io, c.clone));
+  await c.io.writeFile(join(own, "HEAD"), `${sha}\n`);
+  await c.io.writeFile(
     join(own, "config"),
     sha.length === 64
       ? "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n"
       : "[core]\n\trepositoryformatversion = 0\n",
   );
-  const git = runner(c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone));
+  const git = runner(c.io, c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone));
   if (opts.again !== undefined) {
     const seed = await git(path, ["read-tree", opts.again]);
     if (seed.code !== 0) return seed.err;
@@ -883,8 +992,8 @@ async function fill(
     const context = await git(path, ["clean", "-ffdxq", "--", ...CONTEXT_PATHSPECS]);
     if (context.code !== 0) return context.err;
   }
-  await copyFile(join(own, "index"), `${admin}/index.jr2-cut`);
-  await rename(`${admin}/index.jr2-cut`, `${admin}/index`);
+  await copyFile(c.io, join(own, "index"), `${admin}/index.jr2-cut`, MAX_INDEX);
+  await c.io.rename(`${admin}/index.jr2-cut`, `${admin}/index`);
   if (opts.detach) {
     const head = await steady(() => c.git(path, ["update-ref", "--no-deref", "HEAD", sha]));
     if (head.code !== 0) return head.err;
@@ -911,9 +1020,9 @@ export function smudgeFault(err: string, sha: string): string | undefined {
  * first level, beside each one (`<objects>/../lfs/objects`): so the cache's large files are found by
  * a cache line here (ADR-0053). A line that names no folder is passed over by git and git-lfs alike.
  */
-async function alternatesOf(clone: string): Promise<string> {
+async function alternatesOf(io: StepIO, clone: string): Promise<string> {
   const objects = `${clone}/.git/objects`;
-  const text = await readFile(`${objects}/info/alternates`, "utf8").catch(() => "");
+  const text = (await io.readText(`${objects}/info/alternates`, MAX_RECORD)) ?? "";
   const borrowed = text
     .split("\n")
     .map((l) => l.trim())
@@ -947,8 +1056,8 @@ async function recut(req: CutRequest, rec: CutRecord, c: Clone, ready: ReadyOf):
   if (rec.adding) {
     // A kill stopped an add of this folder again: what is there is the cut's, half made.
     const admin = await adminOf(c, req.path);
-    if (admin) await rm(admin, { recursive: true, force: true });
-    await rm(req.path, { recursive: true, force: true });
+    if (admin) await c.io.remove(admin);
+    await c.io.remove(req.path);
   }
   if (req.detach !== undefined) {
     const sha = await commitOf(c, req.detach);
@@ -956,7 +1065,7 @@ async function recut(req: CutRequest, rec: CutRecord, c: Clone, ready: ReadyOf):
     const lfs = await c.largeFiles(sha);
     if (lfs !== undefined) return refused(lfs);
     const next = { id: req.id, detach: req.detach, found: "commit" as const };
-    if (await exists(req.path)) {
+    if (await c.io.exists(req.path)) {
       const fault = await fill(c, req.path, sha, { detach: true, again: rec.sha ?? sha });
       if (fault !== undefined) return refused(fault);
       await writeRecord(c, { ...rec, ...next, sha });
@@ -969,7 +1078,7 @@ async function recut(req: CutRequest, rec: CutRecord, c: Clone, ready: ReadyOf):
   const branch = rec.branch!;
   const head = await refOf(c, `refs/heads/${branch}`);
   if (head === undefined) return refused(`the branch ${branch} of ${req.path} is gone`);
-  if (!(await exists(req.path))) {
+  if (!(await c.io.exists(req.path))) {
     // An Agent removed the folder. The branch keeps the commits, and only they come back.
     const lfs = await c.largeFiles(head);
     if (lfs !== undefined) return refused(lfs);
@@ -1125,13 +1234,14 @@ async function firstHandoff(req: CutRequest, c: Clone, paths: CutPaths, ready: R
   const expected = expectFault(req, there);
   if (expected !== undefined) return refused(expected);
   const folder = LAND_ID.test(req.id) ? landedFolder(paths.workRoot, req.id) : undefined;
-  if (folder !== undefined && (await exists(folder))) {
+  if (folder !== undefined && (await c.io.exists(folder))) {
     const fault = await takeHandoff({
       folder,
       clone: c.clone,
       home: c.home,
       head,
-      git: bytesRunner(paths, c.home),
+      io: c.io,
+      git: bytesRunner(c.io, paths, c.home),
       ...(stale !== undefined ? { stale } : {}),
     });
     if (fault !== undefined) return refused(fault);
@@ -1162,12 +1272,12 @@ async function firstHandoff(req: CutRequest, c: Clone, paths: CutPaths, ready: R
 
 /** Remove the landed files of a cut at a Handoff, when the cut settles, and their folder when no
  * other cut's files are in it. */
-async function dropLanded(workRoot: string, id: string): Promise<void> {
+async function dropLanded(io: StepIO, workRoot: string, id: string): Promise<void> {
   if (!LAND_ID.test(id)) return;
   const folder = landedFolder(workRoot, id);
-  await rm(folder, { recursive: true, force: true }).catch(() => {});
-  await rm(`${folder}.part`, { recursive: true, force: true }).catch(() => {});
-  await rmdir(dirname(folder)).catch(() => {});
+  await io.remove(folder).catch(() => {});
+  await io.remove(`${folder}.part`).catch(() => {});
+  await io.removeEmpty(dirname(folder)).catch(() => {});
 }
 
 /** Read the request, cut, and print one JSON line. A fault here is no outcome: a non-zero exit, which
@@ -1177,11 +1287,9 @@ export async function main(argv: readonly string[], paths: CutPaths = POD_CUT_PA
   process.stdout.write(`${JSON.stringify(answer)}\n`);
 }
 
-// `node cut.ts <json>`, on the runtime volume. Nothing else runs this file as a program.
-if (
-  process.argv[1] !== undefined &&
-  realpathSync(process.argv[1]) === realpathSync(new URL(import.meta.url).pathname)
-) {
+// `node cut.ts <json>`, on the runtime volume of the confined child. Nothing else runs this file as
+// a program; with a guest agent the Harness runs the cut as a step (`cutStep`, cut-step.ts).
+if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
   void main(process.argv.slice(2), {
     ...POD_CUT_PATHS,
     ...(process.env.JR2_CUT_LOCK ? { lock: JSON.parse(process.env.JR2_CUT_LOCK) as string[] } : {}),

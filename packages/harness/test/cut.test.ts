@@ -18,7 +18,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { BRANCH_NAME, cut, cutEnv, pathFault, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { BRANCH_NAME, cutEnv, pathFault, type CutAnswer, type CutRequest } from "../src/cut.ts";
+import { cut } from "./support/steps.ts";
 
 const LOCK = ["flock", "-x", "0"];
 const run = (cwd: string, ...args: string[]): string =>
