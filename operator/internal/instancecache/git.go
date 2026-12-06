@@ -47,8 +47,11 @@ func (s *Server) gitEnv(extra ...string) []string {
 		"LANG=C",
 		"LC_ALL=C",
 	}
+	// A CA bundle given to the pod applies to git-lfs (Go reads
+	// SSL_CERT_FILE) and to git, whose libcurl reads GIT_SSL_CAINFO: with
+	// one name for both, the two never trust different servers.
 	if v := os.Getenv("SSL_CERT_FILE"); v != "" {
-		env = append(env, "SSL_CERT_FILE="+v)
+		env = append(env, "SSL_CERT_FILE="+v, "GIT_SSL_CAINFO="+v)
 	}
 	return append(env, extra...)
 }

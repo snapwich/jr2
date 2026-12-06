@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -47,9 +48,23 @@ type remote struct {
 	paths []string
 	lfs   map[string][]byte // oid → content, the remote's LFS store
 	down  bool
+	// auths are the Authorization headers that the remote got, "" for a
+	// request with none.
+	auths []string
+	// want, when not "", is the Authorization header that the remote
+	// requires; a request with another gets 401.
+	want string
+	// redirect, when not "", sends each request to this url with a 302.
+	redirect string
 }
 
-func newRemote(t *testing.T) *remote {
+func newRemote(t *testing.T) *remote { return startRemote(t, false) }
+
+// newTLSRemote is a remote on https, with httptest's certificate, which
+// SSL_CERT_FILE makes the cache's git and git-lfs trust.
+func newTLSRemote(t *testing.T) *remote { return startRemote(t, true) }
+
+func startRemote(t *testing.T, useTLS bool) *remote {
 	t.Helper()
 	rm := &remote{t: t, root: t.TempDir(), lfs: map[string][]byte{}}
 	gitPath, err := exec.LookPath("git")
@@ -64,13 +79,26 @@ func newRemote(t *testing.T) *remote {
 		// GIT_PROTOCOL rides an http header, which cgi passes as HTTP_GIT_PROTOCOL.
 		InheritEnv: []string{"PATH"},
 	}
-	rm.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	rm.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rm.mu.Lock()
 		rm.paths = append(rm.paths, r.Method+" "+r.URL.Path)
-		down := rm.down
+		rm.auths = append(rm.auths, r.Header.Get("Authorization"))
+		down, want, redirect := rm.down, rm.want, rm.redirect
 		rm.mu.Unlock()
 		if down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		if want != "" && r.Header.Get("Authorization") != want {
+			w.Header().Set("WWW-Authenticate", `Basic realm="remote"`)
+			if strings.Contains(r.URL.Path, "/info/lfs/") {
+				w.Header().Set("Lfs-Authenticate", `Basic realm="remote"`)
+			}
+			http.Error(w, "credentials", http.StatusUnauthorized)
+			return
+		}
+		if redirect != "" {
+			http.Redirect(w, r, redirect+r.URL.RequestURI(), http.StatusFound)
 			return
 		}
 		if strings.Contains(r.URL.Path, "/info/lfs/") {
@@ -82,8 +110,26 @@ func newRemote(t *testing.T) *remote {
 		}
 		backend.ServeHTTP(w, r)
 	}))
+	if useTLS {
+		rm.srv.StartTLS()
+		ca := filepath.Join(t.TempDir(), "ca.pem")
+		block := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rm.srv.Certificate().Raw})
+		if err := os.WriteFile(ca, block, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("SSL_CERT_FILE", ca)
+	} else {
+		rm.srv.Start()
+	}
 	t.Cleanup(rm.srv.Close)
 	return rm
+}
+
+// authorizations are the Authorization headers that the remote got.
+func (rm *remote) authorizations() []string {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+	return append([]string(nil), rm.auths...)
 }
 
 func (rm *remote) serveLFS(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +247,14 @@ func (w *world) allow(serverURL string) {
 func newWorld(t *testing.T, change ...func(*Options)) *world {
 	t.Helper()
 	isolate(t)
-	w := &world{t: t, remote: newRemote(t), repos: map[string]string{}, bases: map[string]string{},
+	return newWorldOn(t, newRemote(t), change...)
+}
+
+// newWorldOn is the world with a remote that the test made.
+func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
+	t.Helper()
+	isolate(t)
+	w := &world{t: t, remote: rm, repos: map[string]string{}, bases: map[string]string{},
 		ports: map[string]bool{}}
 	w.allow(w.remote.srv.URL)
 	o := Options{
