@@ -74,8 +74,7 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
     settlement keeps the quota's own words, never `provider limit`. The scaling review measured slow Turns at 40
     concurrent (about 90s against 14s alone), which is throughput a cap cannot add, and no failed ones.
   - A slow provider cannot make a Runaway: ADR-0035 counts steps and repeats, not time.
-  - If a hosted provider's 429 storm is ever measured, the answer is shared backoff at the Custodian (Envoy's global
-    rate limit), not a Turn count.
+  - If a hosted provider's 429 storm is ever measured, the answer is shared backoff at `proxy`, not a Turn count.
 
 ## Consequences
 

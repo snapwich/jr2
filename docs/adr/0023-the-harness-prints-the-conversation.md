@@ -155,22 +155,22 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   Menu-only Agents too, and `-f` follows them until the run ends ([ADR-0009](0009-cli-and-instance-interface.md)). The
   Console shows a conversation in its bottom drawer ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)).
   An ended run reads the same as a live one, for as long as the run is kept.
-- **A Harness also prints the run's narrative — feed events the Orchestrator pushes to an echo endpoint.** A Workspace's
-  pod log should read as the whole story of the run that owns it: not just the conversations hosted there, but the
-  decisions and Emits that happened around them — a ticket claimed before the Workspace existed, a Menu pick a
+- **A Harness also prints the run's narrative — feed events the Orchestrator pushes to an echo endpoint.** The log of a
+  Workspace's Harness should read as the whole story of the run that owns it: not just the conversations hosted there,
+  but the decisions and Emits that happened around them — a ticket claimed before the Workspace existed, a Menu pick a
   [Menu-only Agent](0031-menu-only-agents-run-on-the-instance-harness.md) made on the Instance Harness. The mechanism is
   a projection of the observation feed (ADR-0022), not a second record: the Harness wire gains one endpoint ("print
-  these events"), gated like every Harness route on the placement's bearer
-  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and the Orchestrator — the feed's one subscriber —
-  tees the owning run's events to the enclosing Workspace's Harness. At attach it replays the run's feed-so-far (the log
-  opens with its preamble: why this Workspace exists); thereafter it tees live. The Harness renders — the wire payload
-  is the structured event, and printing stays this ADR's craft. Three boundaries: **markers, not mirrors** — a
-  remotely-hosted Turn echoes its admission and its pick, never its transcript (the transcript prints exactly once,
-  where the Turn ran); **fire and forget** — a failed echo never fails anything, the feed remains the record and the log
-  is a courtesy view; **Emit is the only author API** — a workflow that wants prose in the log Emits it (ADR-0011's
-  vocabulary discipline holds; no `log()` primitive exists or will). The echo's lines carry no iid: `[run] [status] …`,
-  `[run] [emit] …`, `[<agent>] [admitted] …` and `[<agent>] [pick] …`. A Workspace's Harness serves one run, so its log
-  needs no run in a line, and a marker stands for a conversation that is in another log.
+  these events"), signed like every Harness route ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and
+  the Orchestrator — the feed's one subscriber — tees the owning run's events to the enclosing Workspace's Harness. At
+  attach it replays the run's feed-so-far (the log opens with its preamble: why this Workspace exists); thereafter it
+  tees live. The Harness renders — the wire payload is the structured event, and printing stays this ADR's craft. Three
+  boundaries: **markers, not mirrors** — a remotely-hosted Turn echoes its admission and its pick, never its transcript
+  (the transcript prints exactly once, where the Turn ran); **fire and forget** — a failed echo never fails anything,
+  the feed remains the record and the log is a courtesy view; **Emit is the only author API** — a workflow that wants
+  prose in the log Emits it (ADR-0011's vocabulary discipline holds; no `log()` primitive exists or will). The echo's
+  lines carry no iid: `[run] [status] …`, `[run] [emit] …`, `[<agent>] [admitted] …` and `[<agent>] [pick] …`. A
+  Workspace's Harness serves one run, so its log needs no run in a line, and a marker stands for a conversation that is
+  in another log.
 - **A status is a level, so the echo coalesces it.** In an echo's queue, pending statuses collapse to the latest;
   markers and Emits keep their order. A Harness that answers slowly holds at most one status plus the markers since its
   last push, and a burst of transitions across a Pool's workers costs each Harness one push per flush, not one per
@@ -193,7 +193,7 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
 - **A trace from the Custodian.** Tempting, and wrong on the facts. The Custodian carries the Menu's reads and the
   Agent's picks — a handful of deliveries per turn — and the model calls, and it logs names only, never a body
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The Agent's working tools execute in
-  the Harness, and only the traffic that they send out reaches it. A Custodian trace shows
+  the Sandbox, and only the traffic that they send out reaches it. A Custodian trace shows
   `action=intercept … method=POST` and none of the four things worth watching.
 - **Keep no conversation past its pod.** The Harness serves the stream from any offset for the life of the pod
   (ADR-0027), and a copy costs growth, a retention policy and a redaction surface. Rejected: a conversation that goes
@@ -227,10 +227,10 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
 
 ## Consequences
 
-- **The echo does not widen ADR-0014's open band.** The echo endpoint is authenticated wire (the placement's bearer,
+- **The echo does not widen ADR-0014's open band.** The echo endpoint is authenticated wire (a signed request,
   ADR-0058), so Emit payloads may ride it — the tokenless observation band still carries Emit types alone. What it does
-  widen is the pod-log surface: a run's narrative becomes readable by whoever can read the Workspace pod's logs, the
-  same audience the conversation bullet below already grants.
+  widen is the pod-log surface: a run's narrative becomes readable by whoever can read the logs of the Workspace's
+  Custodian pod, the same audience the conversation bullet below already grants.
 - **A scoped exception to ADR-0014**, recorded there. Observation is open and everything sensitive sits behind a
   Caller's scope; the print puts an Agent's reasoning, and the answers jr2 gave its picks, in front of whoever can read
   pod logs. The kept conversation is not part of the exception: it is behind `read`. Excluding a Working tool's results

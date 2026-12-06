@@ -5,8 +5,8 @@ state's, ADR-0057). The repo that an Agent works in said nothing, although a rep
 coding agent that works in it. jr2 itself spoke only after a failure — the no-signal nudge — so an Agent had no way to
 learn facts only the mechanism knows. ADR-0057 opens with that failure: a weak model never learned its working
 directory, wrote outside the worktree and still called `finish`. ADR-0060 adds more such facts: `os.cpus()` reports the
-node, not the Sandbox's CPUs. ADR-0061 adds events: a kernel memory kill that ends the Harness container ends a
-conversation, and the next Agent inherits a Workspace whose processes are gone, with no way to know why.
+node, not the Sandbox's CPUs. ADR-0061 adds events: a memory kill ends an Agent's processes, and the Agent, or the next
+one, has a Workspace whose processes are gone, with no way to know why.
 
 ## Decision
 
@@ -60,8 +60,8 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
     old file's), but not a change of the index, which `git status` shows as staged. So a coder's own change of a tracked
     `AGENTS.md` reaches a later conversation when it is staged or committed, not before. A tracked link loads the
     tracked file that it names, as the index has it. A file that git neither tracks nor ignores loads from the work
-    tree, and `git status` shows it as untracked. The child that loads the project context asks git, in the domain, with
-    the git config that the Agents' own git reads (the domain's `HOME` and system file), and with no replace ref. It
+    tree, and `git status` shows it as untracked. The Harness asks git through the guest agent, in the Sandbox, with the
+    git config that the Agents' own git reads (the image user's `HOME` and the system file), and with no replace ref. It
     finds the top of the working directory's repo once, and asks git in that top with each file's path from the top
     (`./<path>`). So the outer repo's rules judge a file in a nested repo, a name is never pathspec magic, and a file in
     a linked folder is judged at the real path that the link names; a file outside the top is left out. A file in a
@@ -91,54 +91,30 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
       in no repo or one that git cannot judge. Each git command of the other Agent fails there, which it sees.
   - **The path sets the bound, and the Harness enforces it.** The bound comes from the working directory's path, not
     from a `.git` in a folder: the Agent can remove its Worktree's `.git` file or make one, and that moves no bound.
-    pi's walk goes up to `/` and has no option to stop. So the Harness keeps only the files that the child names in a
-    folder from the working directory up to the bound, and drops the rest. The walk reads the folders above in the
-    domain, which can read them anyway, and their text goes nowhere.
-  - **The image user's context, when the image has one, read-only from the image.** When the Sandbox Image's user has
-    `~/.pi/agent` (pi's user folder, `agentDir`), pi reads it: its context file comes first, before the walk's files,
-    and its skills come from `skills/`. It does not depend on `projectContext`. Each Agent of the Workspace runs as the
-    image's user, and ADR-0037 requires a writable `HOME` for that user, so a folder there that the image's user owns is
-    one that each Agent writes
-    ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). What one Agent (or the
-    repo code that it runs) wrote there would be in the system prompt of each later Agent: a coder could tell the
-    reviewer to approve. So the Agents never read that folder as it is in `HOME`:
-    - `jr2 up` records, for each Sandbox Image that it builds, the folder `<home>/.pi/agent`, when each folder of that
-      path is a real folder in the image and no link, and the path has no empty, `.` or `..` part (`HOME=/home//u`): the
-      Orchestrator mounts only such a path, and it refuses the whole image map for one that is not. An image in which
-      `~/.pi`, or another folder of the path, is a link has no user context, because a mount's `subPath` must be a real
-      folder. `jr2 up` prints, for each image, the folder or why there is none, and names the link. `<home>` is the
-      image's `HOME`, or its `USER`'s home in the image's `/etc/passwd`. An image with no `USER` has none: its home is
-      jr2's emptyDir (`/home/jr2`, [ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)). A
-      multi-platform image is read for its first platform, from the registry. A registry ref that jr2 did not build has
-      none.
-    - The Sandbox pod mounts the Sandbox Image again, as an `image` volume, with that folder as its `subPath`,
-      read-only, in the Harness container, twice. At the same path: a program in the `HOME` that reads `~/.pi/agent`
-      reads the image's files, and the kernel refuses each write, each new file, each removal and each move in it. And
-      at `/run/jr2/user-context`: an Agent can move `~/.pi`, the folder above the first mount, and put a folder of its
-      own at `~/.pi/agent`, but under `/run/jr2` the domain moves, makes and removes nothing
-      ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). The mounts need the
-      record: a `subPath` that the image does not have stops the container.
-    - The pod tells the Harness the folder (`JR2_USER_CONTEXT`, after `harness.env`, `""` for none). The Harness reads
-      the user context from `/run/jr2/user-context` alone: with no folder told, it reads none, also when an Agent makes
-      a `~/.pi/agent`. At its start, before it makes the domain, it checks that `/run/jr2/user-context` is its own real
-      path and a read-only mount (`/proc/self/mountinfo`, and the folder's device). If not, no Agent reads a user
-      context, and the pod log has one line. No later check is needed: no process of the domain can unmount it, mount
-      over it, or move it or a folder above it. The domain reads that folder, so that the child in the domain can, and
-      so that the model can: in the system prompt, each path in that folder is named at `/run/jr2/user-context/...`, and
-      the model reads a skill's file there. A path at `~/.pi/agent` would name an Agent's file after a move of `~/.pi`.
-      A skill whose text names its other files by a path in `~/.pi/agent`, and not by a path from its own folder, sends
-      the model to the copy in the `HOME`.
-    - The child that reads it is confined further: in that folder it reads only the names that pi's loaders read there,
-      so not `auth.json`, `settings.json` or `models.json` (ADR-0076). The image's author put a link there, if there is
-      one, and a read through it is a read of the path that it names, which the rules do not allow.
+    pi's own walk goes up to `/` and has no option to stop, so the Harness does the walk itself and asks for no folder
+    above the bound.
+  - **The image user's context, when the Sandbox has one, as it is in `HOME`.** When the image's user has `~/.pi/agent`
+    (pi's user folder, `agentDir`) in the Sandbox, the Harness reads it through the guest agent: its context file comes
+    first, before the walk's files, and its skills come from `skills/`. It does not depend on `projectContext`. Each
+    Agent of the Workspace runs as the image's user, and ADR-0037 requires a writable `HOME` for that user, so each
+    Agent writes that folder. What one Agent (or the repo code that it runs) wrote there is in the system prompt of each
+    later Agent of that Sandbox, in no diff: a coder can tell the reviewer to approve. jr2 accepts that: a Sandbox holds
+    things that jr2 does not trust, and an Agent's context is one of them
+    ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). The Agents of one
+    Sandbox have free rein over its files (ADR-0028), and a reviewer that no coder can write to runs in a nested
+    Workspace, whose Sandbox starts from the image ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)).
+    In that folder the Harness asks only for the names that pi's loaders read there, so not for `auth.json`,
+    `settings.json` or `models.json`. In the system prompt each path of that folder is as it is in the Sandbox, and the
+    model reads a skill's file there.
   - **Loaded once for each conversation and folder,** at the first Submission there, and kept in memory: the system
     prompt is the same bytes on each later Submission, so the provider's prefix cache holds
     ([ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)). A change to
     `AGENTS.md` during a conversation reaches its next conversation. A Harness restart loads it again.
-  - **Read in the domain.** pi reads the files in the process that calls it, so a child in the domain calls it, never
-    the Harness process ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). A
-    child that fails, runs too long or writes too much gives no project context and one line in the pod log, and the
-    Turn goes on.
+  - **Read through the guest agent, as data.** The Harness does the walk itself: for each folder from the working
+    directory up to the bound, it asks the guest agent for the files that pi's loaders name there and for git's answers
+    about them (ADR-0076). It runs no loader of pi's in the Sandbox, and it runs nothing from what it reads: it only
+    puts the text in jr2's copy of pi's frame. It reads at most 256 KiB in all. A read that fails, runs too long or is
+    too large gives no project context and one line in the Harness's log, and the Turn goes on.
 - **How the Agent acts on the workflow is one standing statement**, true whether a pick ends the Turn or keeps it open
   ([ADR-0024](0024-an-agents-turn-ends-with-the-state-that-asked-for-it.md)): "You act on the workflow by picking from
   your Menu: a call to one of the workflow's tools that the newest "Allowed now" lists. Each pick's answer says if your
@@ -205,7 +181,7 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
     a kill ended: the kill may land after a state exits, or end an attach, a sync or a command. A kernel kill read from
     the Sandbox's last end (below) says the same, with the limit and no peak: "the Sandbox's processes were killed at
     its memory limit of Y; …". A kernel kill that the guard counted in a Kata guest
-    ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md)) ended some processes alone, so its
+    ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)) ended some processes alone, so its
     notice gives the count and the limit, no peak, the cause in words that are true for it, and what jr2 cannot name. At
     the container's limit (cause `limit`): "the kernel killed one process in the Sandbox at its memory limit of Y during
     `coder`'s Turn. jr2 cannot say which process it was. This kill did not end the other processes, and /dev/shm was not
@@ -216,25 +192,22 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
     what is known: "the kernel killed one process in the Sandbox for memory during `coder`'s Turn. jr2 cannot say
     whether the Agents' processes were at their memory limit of Y. …". With a count above one it says "N processes",
     "which processes they were" and "These kills". It says nothing of a process that these kills did not end, because
-    jr2 counts the Harness container alone, and another kill can come in a notice of its own. Read from the pod's list,
-    it names no Turn. A Menu-only Agent outside a Workspace receives conversation notices only.
+    jr2 counts the `sandbox` container alone, and another kill can come in a notice of its own. Read from the pod's
+    list, it names no Turn. A Menu-only Agent outside a Workspace receives conversation notices only.
 
   - A notice never replaces a fault. The Machine still receives `agent.fault` and decides (ADR-0016); the notice makes
     sure the next Agent is not working blind.
 
 - **The Orchestrator is the only keeper of notices and Steering messages**: pending ones are plain data in the run's
-  persisted state (ADR-0007). It sees kernel kills and fresh conversations itself. A kernel kill that ends the Harness
-  container (ADR-0061, layer 5) has two paths, under one source, the Workspace and the time the Harness container ended.
-  A Turn that the kill ended faults on it, and the fault raises the notice with the Turn's Agent. A kill while no Turn
-  runs faults nothing, so before each admission into a Workspace the Agent actor also reads the container's last end
-  from the Pod watch: a last end `OOMKilled` raises the notice, which names no Turn. The ledger's `seen` makes the two
-  paths one notice. An actor whose own watch saw the restart reads the last end only when it re-admits the Turn after
-  the cut. When the Turn faults, the fault's notice names the Turn's Agent. A watch that has not listed yet says
-  nothing, and the next admission reads again: the last end stays until the container ends again. A nudge and a wake
-  take no kernel kill; it stays for the next Turn. The re-admission after a cut takes it, as it takes every notice in
-  scope that is not a guard kill. The Harness reports a guard kill (ADR-0061) on two paths, under one id that the
-  Harness gives the kill. A kernel kill that the guard counted is reported as a guard kill: the same two paths, the same
-  source and the same rules below, with no `told`, because no `bash` call answered it:
+  persisted state (ADR-0007). It sees kernel kills and fresh conversations itself. A kernel kill that ends the `sandbox`
+  container (ADR-0061, layer 5) faults no Turn: the Harness is in the Custodian and lives, and it fails each call that
+  ran with its own text. Its notice has one source, the Workspace and the time that the container ended. Before each
+  admission into a Workspace, and at each surface read of an open Turn there, the Agent actor reads the container's last
+  end from the status of the Workspace object ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)): a last end
+  `OOMKilled` raises the notice, which names no Turn. A watch that has not listed yet says nothing, and the next read
+  asks again: the last end stays until the container ends again. The Harness reports a guard kill (ADR-0061) on two
+  paths, under one id that the Harness gives the kill. A kernel kill that the guard counted is reported as a guard kill:
+  the same two paths, the same source and the same rules below, with no `told`, because no `bash` call answered it:
   - **On a stream.** While a Submission runs, the kill is an event on that conversation's updates stream. The Agent
     actor reads a stream while it waits on the Submission. It stops when the Agent's state exits, before its abort
     reaches the Harness. So a stream does not always reach a reader: a kill in that window is on a stream that no one
@@ -248,8 +221,8 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
     the only limit. A read that never left the Orchestrator, or a draining Harness's 503, is sent again in that time. A
     read that fails or times out is none, and the next admission reads again: the list keeps the kill. The Orchestrator
     logs one line when the reads from a Harness start to fail. It logs no line when a read works again, and it logs the
-    failure again only when a read fails after a read that worked. The file is beside the Harness's conversations, which
-    no confined child can reach
+    failure again only when a read fails after a read that worked. The file is beside the Harness's conversations, in
+    the Custodian, where no Workspace code runs
     ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). The bounds stay as a
     second layer: a `peak` or a `limit` that is not a size in the guard's form, or is long, is left out and logged, on
     the Harness's read of the file and on the Orchestrator's read of the list and of a stream. The kill is kept, so a
@@ -273,14 +246,14 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   processes". The sum stops at 999, the bound of one count. The ledger keeps each kill's own count. The run is saved
   when a raise changes the ledger, and only then. A read removes nothing, so a crash between the read and the save that
   keeps it loses no kill. A restart of the Orchestrator raises no kill twice. A restart of the Harness container keeps
-  the file, which is on the pod's emptyDir with its conversations (ADR-0031). A lost pod takes the file with it, but
-  then the Workspace is lost (ADR-0021). The list keeps the newest 16 kills, each with at most 32 conversations in
-  `told`, and the Orchestrator reads at most 256 KiB of it. The two sides hold the same bounds: an `id` and an `at` of
-  at most 64, an `agent` and an `instanceId` of at most 128, and an `at` that parses as a time. A kill outside them is
-  dropped, and a `told` entry outside them is left out. A kernel kill's count is a whole number from 1 to 999, and it
-  has no peak; a count outside that, or a peak beside a count, is left out and logged, as a size is. Its cause is
-  `limit` or `sandbox`, and only a kernel kill has one; another value, or a cause beside no count, is left out and
-  logged too, and the Harness drops a notice that holds one. The Harness counts the bytes of the JSON text, and the
+  the file, which is on the Custodian pod's emptyDir with its conversations (ADR-0031). A lost Custodian pod takes the
+  file with it, but then the Workspace is lost (ADR-0021). The list keeps the newest 16 kills, each with at most 32
+  conversations in `told`, and the Orchestrator reads at most 256 KiB of it. The two sides hold the same bounds: an `id`
+  and an `at` of at most 64, an `agent` and an `instanceId` of at most 128, and an `at` that parses as a time. A kill
+  outside them is dropped, and a `told` entry outside them is left out. A kernel kill's count is a whole number from 1
+  to 999, and it has no peak; a count outside that, or a peak beside a count, is left out and logged, as a size is. Its
+  cause is `limit` or `sandbox`, and only a kernel kill has one; another value, or a cause beside no count, is left out
+  and logged too, and the Harness drops a notice that holds one. The Harness counts the bytes of the JSON text, and the
   Orchestrator counts characters, which are never more, so the Harness keeps no kill that the Orchestrator drops. The
   Harness reads at most the last 256 KiB of the file. With these bounds the largest list is 149,387 bytes. When more
   come between two admissions, the oldest is lost, and a newer kill tells the same thing, except a kernel kill that the
@@ -397,24 +370,10 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
 - **A third value, `"user"`, above `"workspace"`, that also reads the image's user context.** Rejected: the image's user
   context is the image author's choice, not a level of the walk. Tied above `"workspace"`, an author who wants the
   image's context would have to accept a shared `/work` file too.
-- **Read the image user's folder as it is in `HOME`** (live, in the Agents' domain). Rejected: each Agent writes it, so
-  one Agent's text reaches each later Agent's system prompt, in no diff. An image could give the folder to root, but jr2
-  cannot tell an image's author to, and an image built for a person's own use leaves it to that person.
-- **Copy the folder out of the image at the Harness's start.** Rejected: a copy is only as safe as where it is kept. A
-  folder that no process of the domain writes is one more place in the Harness container, and the Harness reads the
-  image's folder in the Harness process to copy it, where a link the image has is followed. The mount is the image's own
-  files, and the kernel keeps them read-only.
-- **The mount at `~/.pi/agent` alone, checked before and after each load.** Rejected: the folder above it, `~/.pi`, is
-  the Agent's, so an Agent could move it, put a folder of its own at `~/.pi/agent` and move it back within one load
-  (about half a second), and no check saw it. A second mount under `/run/jr2` has no folder above it that the domain can
-  move.
-- **Name the user context's files at the image's path (`~/.pi/agent/...`) in the system prompt,** as the image's author
-  wrote them. Rejected: the model reads a skill's file at that path, and after an Agent moves `~/.pi` and puts a folder
-  of its own there, that read is a read of the Agent's file. The mount under `/run/jr2` is a path that no Agent can
-  change, and the domain reads it.
-- **A shared, writable user context** (`userContext: "shared"`, the folder in `HOME` as it is). Not now: no Workflow
-  needs Agents that leave rules to each other there. A Workflow that does would name it, and its pod would have no
-  mount.
+- **The image user's context read-only from the image,** by a second mount of the Sandbox Image as an image volume, at a
+  path that no Agent can move. Rejected: it guards one folder of a Sandbox whose other files each Agent writes, an image
+  volume needs a newer Kubernetes than the Harness needs (ADR-0019), and a reviewer that no coder can write to is a
+  nested Workspace (ADR-0080).
 - **No user context, or the user context only by an author's switch.** Rejected: an image that has `~/.pi/agent` is an
   author's statement that its Agents read it, as the image's tools are its statement of what they run.
 - **No project context** (jr2 before pi-coding-agent). Rejected: a repo's `AGENTS.md` is where its rules for each coding
@@ -425,8 +384,9 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   a repo's rules are not news.
 - **pi's whole system prompt** (`buildSystemPrompt`). Rejected: its preamble, its tool snippets and its rules are for
   pi's own CLI. jr2 takes only the two sections, in pi's frame, and its own text stays jr2's.
-- **Load it in the Harness process.** Rejected: the Agent writes its Worktree, so an `AGENTS.md` that links to a file
-  under `/run/jr2` would put the control Stand-in in the prompt.
+- **Run pi's loaders in the Harness process, on a mount of `/work`.** Rejected: the Custodian mounts nothing of the
+  Sandbox (ADR-0005), and a loader that follows a link the Agent wrote would read a file of the Custodian into the
+  prompt. The guest agent reads the files in the Sandbox, and the Harness takes only their bytes.
 - **Load it again at each Submission.** Rejected: an Agent that edits `AGENTS.md` would move the system prompt, and the
   provider's prefix cache would miss on each later request.
 - **Everything in the system prompt.** Rejected: per-Turn content there breaks the prompt cache on every Turn.
@@ -439,11 +399,10 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   its own offset, which is after the event.
 - **Keep in the list only the kills that no stream carried.** Rejected: a kill on a stream whose wait stopped is then in
   no place that is read. And two streams that carry one kill would give two notices.
-- **The Harness pushes the kill to the Orchestrator.** Rejected: the Harness container is the Agent's, and ADR-0013
-  closes a route from it to the Orchestrator. A push also needs a retry and an acknowledgement, and an idempotent read
-  does not.
-- **Read the kill on the Pod watch.** Rejected: the pod carries what the kubelet says about the container, and a guard
-  kill does not end the container. The Harness has no Kubernetes credentials to publish it.
+- **The Harness pushes the kill to the Orchestrator.** Rejected: a push needs a retry and an acknowledgement, and an
+  idempotent read does not.
+- **Read the kill from the status of the Workspace object.** Rejected: the status carries what the kubelet says about
+  the container, and a guard kill does not end the container. The Harness has no Kubernetes credentials to publish it.
 - **A Steering message as a kind of notice.** Rejected: a notice is a fact with no author, and the Harness words it. A
   Steering message is an author's text, and the model must weigh a Caller's instruction and a peer's word differently.
   Folded into a notice, the author and that difference have no place.
@@ -458,11 +417,9 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   which files load and their frame. jr2 writes the frame itself (`projectContextText`), as a copy of pi's, because the
   package root does not export pi's: a unit test compares the copy with the sections that pi's own system prompt builds
   at the pin, so a bump that moves the frame fails it.
-- Each conversation in a Worktree starts one node child per folder, about half a second before its first request. The
-  child runs one git command to find the repo's top, and up to three for each context file and skill that it finds.
-- `jr2 up` reads each Sandbox Image that it builds once more for the user context: a container that it creates and does
-  not start, and one `docker cp` header for each folder of the path. Each Sandbox pod whose image has the folder mounts
-  the image again, as a volume, at two paths.
+- Each conversation in a Worktree loads its project context before its first request: the guest agent runs one git
+  command to find the repo's top, and up to three for each context file and skill that the Harness finds. No run has
+  measured that load through the guest agent.
 - Each admission into a Workspace costs one more request to its Harness, `GET /memory-kills`. The first read from a
   Harness that fails is said in one line of the Orchestrator's log.
 - The no-signal nudge stays a re-prompt within a Turn (ADR-0016); it is not a notice.
@@ -473,4 +430,3 @@ conversation, and the next Agent inherits a Workspace whose processes are gone, 
   open Turn hears it at its next step boundary, not only at its next admission (ADR-0002,
   [ADR-0029](0029-a-menu-is-fixed-for-a-conversation-and-a-turn-is-told-its-allowed-picks.md)). So a memory kill reaches
   every coder of a Pool that shares one Workspace (ADR-0075).
-- GLOSSARY.md gains **Briefing**.

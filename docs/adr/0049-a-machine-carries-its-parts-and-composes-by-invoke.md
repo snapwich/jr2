@@ -50,13 +50,11 @@ because they are one problem: **what a Machine depends on that is not inside it.
   `{ agents?: { <slot>?: Partial<AgentDefinition> }, effects?: { <slot>?: { url } | { argv } | { secret } | { server } | { tool } }, image?, user?, docker?, repos?: { <slot>?: Binding }, actors?: { <child>?: parts } }`
   — the two image seats together, since ADR-0005 gives the User Container the same static option, and the Repo Slots
   beside them, since ADR-0051 makes a Repo a `workspace()` slot a composer binds. `docker` is the Workspace's Docker
-  access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and it is the
-  one part whose value a customization cannot set freely: it can lower the value and raise `"none"` to `"rootless"`, and
-  never set `"rootful"`, which its type refuses and `customize()` refuses at run time, because rootful gives Workspace
-  code root in the guest, and only the Machine's author, who knows what that code runs, can judge that. `effects` binds
-  an Effect's Open url, argv, MCP server and tool, or secret name, once — an Effect with an Open secret and an Open url
-  or argv takes one object with both keys, `{ url, secret }` or `{ argv, secret }`, and an `mcp` Effect with an Open
-  server and tool takes `{ server, tool }`
+  access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), and a
+  customization can set it as it sets the Size: Docker access gives Workspace code root in the guest of its own Sandbox,
+  where no credential is. `effects` binds an Effect's Open url, argv, MCP server and tool, or secret name, once — an
+  Effect with an Open secret and an Open url or argv takes one object with both keys, `{ url, secret }` or
+  `{ argv, secret }`, and an `mcp` Effect with an Open server and tool takes `{ server, tool }`
   ([ADR-0054](0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md)): the slot's logic is built
   again with the bound part and substituted as an Agent override is. Internally an Agent override is xstate's
   `machine.provide({ actors: { researcher: agent(merged) } })`, with the override layered over the stock definition; a
@@ -100,7 +98,7 @@ because they are one problem: **what a Machine depends on that is not inside it.
   ADR-0038 tags by), taken over its copy in the staged Assembly, the bytes the Orchestrator holds
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)), so the host at `jr2 up`
   and the Orchestrator agree without a path table even where staging dropped a `.env` or a `node_modules` the folder
-  holds. Repos are slots on the same walk (ADR-0051): a bound slot's url is collected, so its `Repo` resource is warm
+  holds. Repos are slots on the same walk (ADR-0051): a bound slot's url is collected, so the Instance's cache knows it
   before a run asks; an open slot nobody bound is refused, naming the Machine, the slot, and the `customize` line that
   fixes it; a per-run slot is the run's business and the walk leaves it alone.
 

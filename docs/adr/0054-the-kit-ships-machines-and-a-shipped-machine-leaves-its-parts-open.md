@@ -44,8 +44,8 @@ the one part ADR-0049/0051 left a package unable to leave unsaid: **the model.**
   when the Machine is built ("leave the whole url Open"), since a url that carries a secret is left Open whole (below).
   An Effect takes one Open secret: a second `secret(open)` in one definition is refused when the Machine is built ("an
   Effect takes one Open secret"); the one `secret(open)` may stand in several places, a value and its `.path`. An Effect
-  that names an Open secret is placed as one that names a secret is — a credentialed command in the Sandbox Effector, an
-  `http` where its body places it — before the name is known. The composer binds the parts with
+  that names an Open secret is placed as one that names a secret is — a credentialed command in a Command pod, an `http`
+  where its body places it — before the name is known. The composer binds the parts with
   `customize(machine, { effects: { <slot>: { url } } })`, `{ argv }`, `{ secret }`, `{ server }` or `{ tool }`, and an
   Effect with two Open parts takes one object with both keys (`{ url, secret }`, `{ argv, secret }`,
   `{ server, tool }`): a url is a string or a `text` with a secret in its path, an argv is the usual list, and a secret

@@ -50,8 +50,9 @@ process that exits is restarted by the container's restart policy regardless.
   code → Assembly; manifests → GitOps) is expected, and the instance folder carries both.
 - Concrete workflows do **not** live in the jr2 source repo — only the kit, the Machines it ships (`@jr2/machines`,
   ADR-0054), and the `templates/default` model instance do. A user's workflows live in their `jr2 init` instance folder.
-- jr2 deploys once per cluster its **operator** (its own `Repo` CRD) and agent-sandbox, the lifecycle controller of its
-  Sandboxes ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)). The
+- jr2 deploys once per cluster its **operator** (with its two kinds, ADR-0001) and agent-sandbox, the lifecycle
+  controller of its Sandboxes
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). The
   snapshot store is sqlite on the Instance's own volume (ADR-0065); the model backend is a **dependency you provide** —
   jr2 points at it (model env), it does not own or operate it. Instances are deployed per user/project.
 - Users interact through the **`jr2` CLI** far more than raw HTTP; the HTTP API is the machine-to-machine surface (push

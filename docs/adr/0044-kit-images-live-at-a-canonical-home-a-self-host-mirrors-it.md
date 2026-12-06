@@ -15,13 +15,12 @@ never names it.
   is part of the release train ([ADR-0019](0019-one-converging-command-against-the-current-context.md)): a release is
   not done until the images for its npm version are at the home.
 - **A new config key `kitRegistry` re-homes the Kit refs** — `<kitRegistry>/jr2-harness:<kitversion>` — for self-hosted,
-  air-gapped, or mirror-only clusters. It re-homes the Pinned images too: the Custodian's Envoy
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)),
-  `docker.io/envoyproxy/envoy:<tag>@<digest>` becoming `<kitRegistry>/envoy:<tag>@<digest>`, and each image that the
-  kata-deploy manifest names, which `jr2 up` applies to install Kata
+  air-gapped, or mirror-only clusters. It re-homes the Pinned images too: agent-sandbox's controller, and each image
+  that the kata-deploy manifest names, which `jr2 cluster init` applies to install Kata
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)): the image of its node
   Jobs and of its dispatcher, each by the last segment of its name, at the same tag and digest, and agent-sandbox's
-  controller ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md)),
+  controller
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)),
   `registry.k8s.io/agent-sandbox/agent-sandbox-controller:<tag>@<digest>` becoming
   `<kitRegistry>/agent-sandbox-controller:<tag>@<digest>`. A mirror-only cluster needs them as much as the Harness, and
   the digest does not move with the registry. It is deliberately **separate from `registry`**: the two keys answer
@@ -45,8 +44,8 @@ never names it.
     images from source **multi-arch** (`docker buildx build --platform linux/amd64,linux/arm64 --push`) at the published
     names into the given registry. This is how the canonical home gets its images at release — and how a dev-loop
     registry gets images the home does not have yet. Single-arch pushes here would make the mirror faithfully copy the
-    deficiency to every self-host. It does not touch the Pinned images: it builds, and jr2 builds no Envoy, no Kata and
-    no agent-sandbox.
+    deficiency to every self-host. It does not touch the Pinned images: it builds, and jr2 builds no Kata and no
+    agent-sandbox.
 - **The `@dist` tier pulls Kit images through a real registry**
   ([ADR-0043](0043-the-kit-is-tested-as-installed-a-local-registry-stands-in-for-npm.md)'s rule — fake the registry,
   never the mechanism — applied to the second registry the product touches). The tier's kind bring-up adds a local OCI

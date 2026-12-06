@@ -51,21 +51,20 @@ injection into a root machine's input (`instanceId`) counts as handed over for t
 reaches this body depends on where the wrapper sits and no type can see that
 ([ADR-0033](0033-a-machine-declares-the-input-that-starts-it.md)).
 
-## An Effect runs in its Workspace: the Harness container or the Sandbox Effector
+## An Effect runs in its Workspace: the Sandbox, the Effector or a Command pod
 
 An Effect in the body (ADR-0067) resolves the same ambient handles an Agent does. A `command` that names no secret runs
-in the Harness container of the enclosing Workspace's Sandbox, as the Agent's user. A `push`, an `http` whose body is a
-Worktree file and a `command` that names a secret run in that Workspace's Sandbox Effector, the pod's `effector`
-container ([ADR-0005](0005-sandbox-pod-composition.md),
-[ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), which the provision adds only when an
-Effect below the `workspace()` is placed there; its image is the Sandbox Image unless the `workspace()` names
-`effector: { image }`. Each one's Worktree follows the Turn's rule (ADR-0057): its input names it, and under Repo Slots
-it must. A push goes to the Binding of its Repo Slot, the one slot or the one its static `slot` names, and after every
-push whose published commit is not the Agent's own — signed copies, or one squashed commit, signed or not — the
-Workspace's Harness moves the Agent's branch to the published commits (the sync, ADR-0067). An Effect of these kinds
-outside any `workspace()` is refused at invoke, as an error, never as output. A `command` that names a secret runs
-against a pinned commit in a scratch of the Effector's own, and its child is confined with Landlock from the Effector's
-key, the secrets it does not name, the push credentials and the Worktree (ADR-0067, ADR-0068).
+in the enclosing Workspace's Sandbox, as the Agent's user. A `push` and an `http` whose body is a Worktree file run in
+the Effector of that Workspace's Custodian, the pod's `effector` container, and a `command` that names a secret runs in
+a Command pod of that Workspace ([ADR-0005](0005-sandbox-pod-composition.md),
+[ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)); the Command pod's image is the Sandbox
+Image unless the command states `image`. Each one's Worktree follows the Turn's rule (ADR-0057): its input names it, and
+under Repo Slots it must. A push goes to the Binding of its Repo Slot, the one slot or the one its static `slot` names,
+and after every push whose published commit is not the Agent's own — signed copies, or one squashed commit, signed or
+not — the Workspace's Harness moves the Agent's branch to the published commits (the sync, ADR-0067). An Effect of these
+kinds outside any `workspace()` is refused at invoke, as an error, never as output. A `command` that names a secret runs
+against a pinned commit in a Command pod, which holds the secrets that the command names and nothing of jr2's (ADR-0067,
+ADR-0068).
 
 ## There is no retain policy: parking is retention
 

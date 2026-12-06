@@ -9,8 +9,8 @@ the Harness's `GET /agents/:iid/surface` that builds the turn's Menu — and eit
 `actor.ts` reports as the terminal `agent.fault`. One dropped packet, one lost turn.
 
 The gap is not theoretical and not rare, because both of those calls dial **a path that has only just started
-mattering**. A Harness pod has no Service: the Orchestrator reaches each Harness, a Sandbox's or the Instance Harness's,
-through the Custodian's uplink, which accepts a dial toward a Harness pod from the Orchestrator only
+mattering**. The Orchestrator reaches each Harness, a Sandbox's or the Instance Harness's, at the address of its
+Custodian, which a policy opens to the Orchestrator alone
 ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), on a path that starts to matter when the pod
 starts. The attach ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)), or the admission when a Workspace has no
 Repo Slot, is the FIRST HTTP request that jr2 sends on that path to a Sandbox, and the admission to the Instance Harness
@@ -51,12 +51,11 @@ windows more often. That is why the flake was degree-independent and serial runs
   timeout. The next attempt, on a new connection, connected and answered in 172 ms. A longer wait on the same connection
   buys nothing, so the bound makes a DROP cost about 2 s, not about 10.5 s. `dialFetch`
   (`packages/orchestrator/src/dial.ts`) holds it for the two calls that can be first to reach a Harness just come into
-  service: the attach ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) to a Sandbox's, through the uplink, and
-  the admission to a Sandbox's (a Workspace with no Repo Slot skips the attach) or to the Instance Harness's after it
-  restarts, through the uplink too. The carry of a Handoff
-  ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)) uses it too, for both of its legs: the child's
-  Harness can be just come into service, and the carry streams a body that the global `fetch` sends only with
-  `duplex: "half"`.
+  service: the attach ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) to a Sandbox's, and the admission to a
+  Sandbox's (a Workspace with no Repo Slot skips the attach) or to the Instance Harness's after it restarts. The carry
+  of a Handoff ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)) uses it too, for both of its legs:
+  the child's Harness can be just come into service, and the carry streams a body that the global `fetch` sends only
+  with `duplex: "half"`.
   - **The bound starts when the name lookup has answered.** Node cannot cancel a `getaddrinfo`, so a bound that cut the
     lookup would leave it holding one of libuv's pool threads (4 by default), and in a DNS outage the retries of
     concurrent attaches would fill the pool and stall every other lookup and file read in the process. The drop measured
@@ -79,13 +78,10 @@ windows more often. That is why the flake was degree-independent and serial runs
     `fetch` and refuses what it does not take: a `Request` input, or a body that is not a string or a `ReadableStream`.
     A `ReadableStream` body goes in chunks, as it is read: an error of the body ends the request, and the end of the
     request cancels the body.
-- **Through the uplink, "never delivered" is the Custodian's word.** A TCP connect to the uplink always succeeds,
-  because Envoy accepts it. When the Harness pod does not answer, the uplink answers 503 with
-  `x-jr2-custodian: unreachable` and Envoy's flags, and when the Custodian refuses the dial itself, it answers with
-  `x-jr2-custodian: refused` or `not-ready` ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). The
-  Orchestrator reads such an answer as the transport failure it is, never as the Harness's: "never delivered" when the
-  Custodian refused the dial or when each flag is `UF`, `UH`, `DF` or `URX`, and "may have been delivered" for any other
-  flag. A dial to a slot whose pod has no node, or whose node has no ready Custodian pod, is never delivered too.
+- **The dial is direct, so "never delivered" is the transport's word.** The Orchestrator dials a Custodian at the
+  address in the status of its Workspace object, and the Instance Custodian at its stable name
+  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), with no proxy between them. A request was never
+  delivered when no connection was made.
 - **Only never-delivered.** Admission is accept-and-queue
   ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)): a POST the Harness received but
   could not answer has already queued a Submission, so re-sending it would run the turn **twice** — a worse failure than

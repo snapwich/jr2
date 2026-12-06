@@ -372,7 +372,7 @@ installed. It keeps that agent-sandbox while the cluster has a Sandbox of anothe
   [`kitRegistry`](../reference/config.md#kitregistry) and [`platforms`](../reference/config.md#platforms)
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): one converging command
   against the current context
-- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):
   agent-sandbox runs the pod of each Sandbox
 - [ADR-0038](../reference/decisions/0038-jr2-up-builds-every-image-it-deploys.md): `jr2 up` builds each image that the
   Instance runs

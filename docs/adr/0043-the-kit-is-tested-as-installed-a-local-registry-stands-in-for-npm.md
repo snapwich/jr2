@@ -31,7 +31,7 @@ time — no `-dev.N` stamping, no manifest mutation before publish (a loop that 
 `@jr2/cli`, `@jr2/orchestrator`, `@jr2/agent-protocol` flip to `private: false` — the prod-resolution chain an instance
 pulls. `@jr2/harness` stays private: it reaches users as a **Kit image**, never via npm install
 ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md),
-[ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)). This amends ADR-0009's "all
+[ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). This amends ADR-0009's "all
 `packages/*` publish to npm" — that line wrote down a mechanism, not the intent.
 
 Losing `private: true` loses the accidental-publish guard, so the guard moves into `publishConfig`:
@@ -146,11 +146,9 @@ dispatch row plus its tests, no design change.
 ## Consequences
 
 - ADR-0009's consequences: the instance-facing packages publish to npm; the Harness ships in a Kit image.
-- **No `@dist` scenario deploys a Custodian.** `ping` runs on no Harness pod, so the tier checks that the image map
-  re-homes the Custodian's Pinned image onto `kitRegistry`
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)) and pulls nothing. The fixture seeds
-  the registry with `just kit-push`, which builds Kit images only; a scenario that ran a Harness pod would need the
-  Envoy image mirrored there too (`jr2 kit push` does it).
+- **No `@dist` scenario deploys a Custodian.** `ping` runs no Agent and no Effect, so the tier pulls the Orchestrator's
+  image alone. The fixture seeds the registry with `just kit-push`, which builds each Kit image, so a scenario that ran
+  a Custodian would find its three images there.
 - **No `@dist` scenario installs agent-sandbox.** The `ping` Instance has no Workspace, so `jr2 up` converges no
   lifecycle controller and pulls no image of it
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).

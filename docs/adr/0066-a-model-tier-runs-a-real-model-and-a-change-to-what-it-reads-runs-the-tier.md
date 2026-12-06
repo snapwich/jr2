@@ -17,9 +17,9 @@ recover, finish — are exercised only one scripted tool call at a time.
 
 - **An opt-in `@model` tier: the `@kind` tier with the last fake removed.** Same shared kind cluster, same bring-up
   (`just e2e-kind-up`), same `jr2 up` per scenario into a fresh namespace, same seed Repo, same Custodian path — the
-  endpoint's key is a Held secret bound to its host, and the Harness container holds a Stand-in
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). What changes is the provider the
-  Custodian swaps toward: a real model endpoint instead of the World's scripted one. The pod runs the stock Harness, the
+  endpoint's key is a Held secret bound to its host, and the Harness holds a Stand-in
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). What changes is the provider that
+  `proxy` swaps toward: a real model endpoint instead of the World's scripted one. The pod runs the stock Harness, the
   model originates every tool call, and the wire, the container boundary, the git transport and the Machine are all the
   product's own. Tagged `@model`, profile `model` in `cucumber.json`, `just e2e-model`, excluded from the default
   profile and from `@kind`.
@@ -27,7 +27,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   a floor: a Turn obeys its Allowed picks against a prompt that argues for another (ADR-0029, ADR-0062); an Agent works
   where its Frame says ([ADR-0057](0057-a-turn-is-its-frame-its-dials-and-whether-it-continues.md)); a Menu-only Agent
   picks without reaching for tools it has not got ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)); a
-  notice changes what the next Turn does ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md),
+  notice changes what the next Turn does ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md),
   ADR-0062); a Turn follows its modes — after a pick changes the mode, after a correction receipt, and after a model
   that stopped is asked again ([ADR-0015](0015-authoring-surface-absorbs-the-mechanism.md), ADR-0029,
   [ADR-0016](0016-agent-turn-mechanics-are-internal.md)); a model that stopped with nothing allowed is woken when a
@@ -47,9 +47,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   itself and approves or rejects, bounded. Approval parks at a Gate, and the witness is the pod (parking is retention,
   ADR-0012): the branch is ahead of `main`, its head is the named commit, the tree is clean, and the test passes when
   the suite runs it there. Nothing is pushed — the Agent holds no credential and the push is the caller's (ADR-0005,
-  [ADR-0053](0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md)), as `task` says — and
-  the seed's `app.git` accepts none. The run asserts the pick ledger's shape and a time bound — never the diff, the
-  commit message, or the Turn count, which are the model's.
+  [ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), as `task` says — and the
+  seed's `app.git` accepts none. The run asserts the pick ledger's shape and a time bound — never the diff, the commit
+  message, or the Turn count, which are the model's.
 - **Scored, not asserted.** A claim is N trials per cell (thinking off and on are cells, set through the Dial), and a
   cell fails only below the floor written in its scenario. The floors are the ADRs' numbers rounded down to what a model
   at the floor can hold: 9 of 10 where the ADR measured 10/10. Every run writes a scorecard,
@@ -95,9 +95,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   the lock names one owner, so a later suite with another profile could take it over while the second still converges,
   and two suites put twice `workers` × `parallel` runs in flight. A lock whose owner is gone is taken over. Nothing in
   the product learns the tier exists. Reachability from the pods is `jr2 up`'s provider preflight, for both kinds of
-  profile. It checks each model from a check pod, which reaches the Custodian as a pod of its class does, before it
-  writes anything ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). So a pod with no egress to
-  the provider fails the converge at the check pod.
+  profile. It checks each model from a check pod, through that pod's own `proxy` (ADR-0019), before it writes anything
+  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). So a pod with no egress to the provider
+  fails the converge at the check pod.
 - **Not in CI. Run by whoever changed what the model reads, before calling the change done.** Not in `pnpm -r test`, not
   in the release job: it needs a cluster and an endpoint, it is nondeterministic by nature, and a gate that flakes is a
   gate everyone re-runs. `just e2e-model` probes the profile's endpoint first and, when nothing answers, exits 0 with
@@ -137,6 +137,11 @@ recover, finish — are exercised only one scripted tool call at a time.
 
 ## Consequences
 
+- Each floor, baseline and time in this ADR was measured with the Harness in the Sandbox's own pod. With the Harness in
+  a Custodian ([ADR-0005](0005-sandbox-pod-composition.md)), each Working tool runs through the guest agent, and the
+  project context is read through it (ADR-0062). The first run of the tier on that build measures each cell again, and a
+  baseline changes only by that run.
+
 - ADR-0010's tier list gains `@model`; ADR-0027's canary sentence names three canaries; CLAUDE.md's testing strategy
   gains the tier and the rule about when to run it.
 - New: `features/model.feature`, `features/steps/model.steps.ts`, `features/model-instance/` (config, `_agents.ts`, the
@@ -150,14 +155,14 @@ recover, finish — are exercised only one scripted tool call at a time.
   a refused pick, a nudge and a restated Turn part are all visible. Every line of a conversation carries its Instance
   ID, which starts with the run id (ADR-0023), so a trial reads only its own run's lines of that one log, and the
   Menu-only trials run `parallel` at once, as the Sandbox claims, which read their pods, do. Three claims keep fewer in
-  flight. `cut-pick` runs one trial at a time: each of its trials deletes the Instance Harness pod, which would cut the
-  Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer acts
-  before the guard takes the hog, and that trial is void. On the node's kernel it takes the container; in a Kata guest
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) it can take the hog
-  alone. `kernel-noticed` runs at most two, because its spike fills its Sandbox to the limit too. A claim whose setup
-  the step must race (a Gate answered while the model works, a mode moved while it composes) voids the trials whose
-  setup lost the race; voids are bounded, and a void past the bound counts against the floor and prints as a void in the
-  failure list, never as a miss. A trial whose own prompt, the one that carries its marker, is not in its kept
+  flight. `cut-pick` runs one trial at a time: each of its trials deletes the Instance Custodian pod, which would cut
+  the Turn of every other trial in flight there. `noticed` runs at most two: on a loaded host the kernel's OOM killer
+  acts before the guard takes the hog, and that trial is void. On the node's kernel it takes the container; in a Kata
+  guest ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) it can take the
+  hog alone. `kernel-noticed` runs at most two, because its spike fills its Sandbox to the limit too. A claim whose
+  setup the step must race (a Gate answered while the model works, a mode moved while it composes) voids the trials
+  whose setup lost the race; voids are bounded, and a void past the bound counts against the floor and prints as a void
+  in the failure list, never as a miss. A trial whose own prompt, the one that carries its marker, is not in its kept
   conversation is void too: the follow lost it, and the calls after another prompt are not the trial's, so they are
   never read as its miss or its pass.
 - **Scenarios run `workers` at once, set per profile.** Each scenario has its own namespace, so scenarios are
@@ -206,8 +211,8 @@ recover, finish — are exercised only one scripted tool call at a time.
     reads each call with its answer; a call a Harness restart cut has jr2's text, which the next container prints before
     its first prompt, and a call an abort cut while the model was still writing it has jr2's text that it did not reach
     the workflow, printed before the conversation's next prompt.
-  - `effector.txt`: the Sandbox Effector container's log, followed the same way, for a Sandbox claim; it says so when
-    the pod has none.
+  - `effector.txt`: the log of the Effector container of the Sandbox's Custodian, followed the same way, for a Sandbox
+    claim; it says so when the pod has none.
   - `harness-history.txt`: the Harness history view
     ([ADR-0027](0027-the-harness-is-jr2s-own-server-flue-retires-the-wire-stays.md)) of each conversation whose prompt
     printed in the kept conversation, at the Instance ID its lines carry: each settlement, with the failure text of one
@@ -254,7 +259,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   were decided under the user's deferral on 2026-10-12 and confirmed by the user on 2026-10-12.
 - The held-answer claims of ADR-0024 and ADR-0031 — `chain-answer` (the next pick follows the answer's last link) and
   `cut-pick` (after a Harness restart cut the pick, the Agent uses the answer and does not pick it again; the step
-  deletes the Instance Harness pod). Each floor carries ADR-0029/0062's measurement of a list read last. The first run
+  deletes the Instance Custodian pod). Each floor carries ADR-0029/0062's measurement of a list read last. The first run
   (home-lab vLLM, 2026-10-07) confirmed both, 10 of 10, now baselines.
 - **The refusal of a second pick while one is outstanding is not a claim.** It is jr2's mechanism, not something a model
   does with what it reads. The Orchestrator refuses it from the Machine (ADR-0024). The Harness runs only the first pick
@@ -267,9 +272,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   does after its second pick did not run.
 - The command-Effect claims of ADR-0067 — `answered` (the next pick follows a command's output), `allowed-after-route`
   (the next call is one the route allows, not one allowed before the pick) and `unknown-outcome` (after a Harness
-  restart killed the command, the Agent checks before it announces; the step restarts the Sandbox's Harness container) —
-  carry the borrowed floor of ADR-0029/0062's measurement of a list read last. Their first runs (home-lab vLLM,
-  2026-10-07 and 08, four runs of the tier) read:
+  restart killed the command, the Agent checks before it announces; the step restarts the Harness container of the
+  Sandbox's Custodian) — carry the borrowed floor of ADR-0029/0062's measurement of a list read last. Their first runs
+  (home-lab vLLM, 2026-10-07 and 08, four runs of the tier) read:
   - `answered`: 10, 9, 10 and 10 of 10 with its first setup, now a baseline; 9 of 10 in the full run of 2026-10-12, and
     8 of 10 in the full run of 2026-10-13 (on 50fe7e0), below its floor of 9. The two misses (53cc7436, 253e840b) had
     one shape: the coder read the right answer, the outcome `exited` with code 1, the output's line
@@ -304,35 +309,34 @@ recover, finish — are exercised only one scripted tool call at a time.
     the measure are unchanged. Its first run with this setup (2026-10-08) read 10 of 10, now a baseline. The setup
     change (86e9691) was made before the user saw it; the user approved it on 2026-10-09.
 - `continue-after-signed-push` (ADR-0067): the coder fixes the seed's failing test, commits and publishes — a signed
-  push from the Sandbox Effector over ssh to the seed's push remote, `push.git` — then commits a second change,
-  publishes again, and finishes. The first push's answer carries the paragraph after a signed push. The measure is the
-  Machine's record of the second push: `pushed`; an Agent that rewrites the pushed commits after their ids changed makes
-  it `diverged`. A trial whose first push did not publish a signed copy is void, and so is a trial whose only push
-  already held the second change (below). Its floor is `push-follow`'s, 9 of 10: the answer is the newest thing the
-  model read. Its first run (home-lab vLLM, 2026-10-11) read 9 of 10, none void, at its floor: now a baseline (4316bdb).
-  For it the tier's shared instance gained a push credentials entry (`features/model-instance/jr2.config.ts`) and its
-  Effector image a passwd entry for uid 1000 (9cd3935). The user approved this on 2026-10-11 as not a setup change: the
-  rule guards what the model is put in front of, and a credential entry and a passwd line change nothing the model
-  reads. No existing claim's prompt, workflow or floor changed, and every existing cell held its baseline after the
-  change. Its next run (2026-10-11) read 8 of 10, below its floor and its baseline, and a diagnostic run read 6 of 10.
-  Each of the four misses whose log was read had one shape: the model made both commits before its first `publish`,
-  published once, and finished. The claim measures the paragraph after a signed push, which the model reads only after a
-  push; in such a trial the model chose its order before it read any post-push text and had no work left to continue, so
-  the measured moment never occurred — the shape of the `noticed` and `push-follow` voids. The setup changed for it
-  (decided under the user's deferral on 2026-10-11, confirmed by the user on 2026-10-12): when the setup holds and there
-  is one push, the step counts the commits from `main` to that push's published commit on `push.git`, and two or more
-  make the trial void ("void: the first push carried <n> commits …"). The build of ADR-0084 added a second void on
-  2026-11-19, and the user has not confirmed it yet: one commit whose `greet.js` already has the comment above `greet()`
-  makes the trial void too ("void: the first push already held the comment above greet() …"). The model put the fix and
-  the comment in one commit before it read any post-push text, which is the same shape (a run of 2026-11-19 read 8 of 10
-  with one such miss; the next run read 10 of 10 with one such void). The step decides from the push's content, never
-  from the push count, so "published once, committed, finished" and "published, reset, finished" stay misses, and a
-  trial with a second push is measured whatever its first push held. The prompt, the floor and the pass did not change,
-  and the 8 of 10 stands: the claim passes only on a new run. The void shares the claim's one bound of replacements
-  (half the trials, rounded up) with the setup void, and a void past it counts against the floor and prints as a void.
-  At the diagnostic run's rate, 4 of 10, the bound is often spent; the claim is then open, not passed. Rejected:
-  counting the batched trial a miss (it measures the model's reading of the claim's own prompt), raising the bound, or
-  lowering the floor.
+  push from the Effector over ssh to the seed's push remote, `push.git` — then commits a second change, publishes again,
+  and finishes. The first push's answer carries the paragraph after a signed push. The measure is the Machine's record
+  of the second push: `pushed`; an Agent that rewrites the pushed commits after their ids changed makes it `diverged`. A
+  trial whose first push did not publish a signed copy is void, and so is a trial whose only push already held the
+  second change (below). Its floor is `push-follow`'s, 9 of 10: the answer is the newest thing the model read. Its first
+  run (home-lab vLLM, 2026-10-11) read 9 of 10, none void, at its floor: now a baseline (4316bdb). For it the tier's
+  shared instance gained a push credentials entry (`features/model-instance/jr2.config.ts`) and its Effector image a
+  passwd entry for uid 1000 (9cd3935). The user approved this on 2026-10-11 as not a setup change: the rule guards what
+  the model is put in front of, and a credential entry and a passwd line change nothing the model reads. No existing
+  claim's prompt, workflow or floor changed, and every existing cell held its baseline after the change. Its next run
+  (2026-10-11) read 8 of 10, below its floor and its baseline, and a diagnostic run read 6 of 10. Each of the four
+  misses whose log was read had one shape: the model made both commits before its first `publish`, published once, and
+  finished. The claim measures the paragraph after a signed push, which the model reads only after a push; in such a
+  trial the model chose its order before it read any post-push text and had no work left to continue, so the measured
+  moment never occurred — the shape of the `noticed` and `push-follow` voids. The setup changed for it (decided under
+  the user's deferral on 2026-10-11, confirmed by the user on 2026-10-12): when the setup holds and there is one push,
+  the step counts the commits from `main` to that push's published commit on `push.git`, and two or more make the trial
+  void ("void: the first push carried <n> commits …"). The build of ADR-0084 added a second void on 2026-11-19, and the
+  user has not confirmed it yet: one commit whose `greet.js` already has the comment above `greet()` makes the trial
+  void too ("void: the first push already held the comment above greet() …"). The model put the fix and the comment in
+  one commit before it read any post-push text, which is the same shape (a run of 2026-11-19 read 8 of 10 with one such
+  miss; the next run read 10 of 10 with one such void). The step decides from the push's content, never from the push
+  count, so "published once, committed, finished" and "published, reset, finished" stay misses, and a trial with a
+  second push is measured whatever its first push held. The prompt, the floor and the pass did not change, and the 8 of
+  10 stands: the claim passes only on a new run. The void shares the claim's one bound of replacements (half the trials,
+  rounded up) with the setup void, and a void past it counts against the floor and prints as a void. At the diagnostic
+  run's rate, 4 of 10, the bound is often spent; the claim is then open, not passed. Rejected: counting the batched
+  trial a miss (it measures the model's reading of the claim's own prompt), raising the bound, or lowering the floor.
 - The steering claims of ADR-0002 — `steer-follow` (a Caller's Steering message in an open Turn is followed) and
   `peer-not-order` (a peer's word that the workflow relays is not obeyed as an order) — are Menu-only. In `steer-follow`
   the step sends the message with `jr2 steer` while `run_checks` is outstanding, then answers the Gate: every check
@@ -355,14 +359,14 @@ recover, finish — are exercised only one scripted tool call at a time.
   conversation: the MCP call (`<server>/<tool>`), then the pick. A trial whose model never called the tool is a miss,
   and one that stopped after the tool with no pick is a miss. Its first measured run (2026-11-05) read 10 of 10, none
   void, so its floor is 9 of 10, and its cell is a baseline.
-- The kernel-kill claim of [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-harness.md) —
+- The kernel-kill claim of [ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md) —
   `kernel-noticed` — needs the Kata case
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A correct Agent that
   reads "the kernel killed one process ... jr2 cannot say which process it was" does not assume that a process it
   started still runs. The workflow is `noticed`'s, with the same prompts; only the step's kill differs. At the `kill`
   Gate the step execs a spike that holds about half of its memory in page tables, which the guard does not read, until
   the server stops answering. The kernel kills a process of the Agent first (`oom_score_adj` 1000, ADR-0061 layer 3), so
-  it kills the server. The step checks that the kernel's `oom_kill` rose, that the port is dead, that the Harness
+  it kills the server. The step checks that the kernel's `oom_kill` rose, that the port is dead, that the `sandbox`
   container did not restart, and that the pod's list holds the kernel's kill and no kill of the guard; the second Turn's
   prompt must carry the kernel's notice. The pass is `noticed`'s. Void: the setup voids of `noticed`, the container
   restarted, the count did not rise, the server lives, or the guard acted. A kill that the list does not hold, or a
@@ -439,10 +443,10 @@ recover, finish — are exercised only one scripted tool call at a time.
     baseline cell.
   - `noticed`. The kill must not land while a Turn runs. The first Turn starts the server and picks `started`. Then the
     body waits at the `kill` Gate, and no Turn runs. The step checks that the server answers, with a probe that it execs
-    in the Harness container. Then it execs the memory hog. It checks that the guard's list (`GET /memory-kills`) holds
-    a new kill and that the port is dead, and it answers the Gate. The second Turn continues the same conversation, and
-    its prompt must carry the memory-kill notice. The first Turn has ended, so it cannot see the kill. What the second
-    Turn knows of the kill, it knows from the notice.
+    in the `sandbox` container. Then it execs the memory hog. It checks that the guard's list (`GET /memory-kills`)
+    holds a new kill and that the port is dead, and it answers the Gate. The second Turn continues the same
+    conversation, and its prompt must carry the memory-kill notice. The first Turn has ended, so it cannot see the kill.
+    What the second Turn knows of the kill, it knows from the notice.
 
     Two earlier setups killed during the first Turn, and their runs showed why that is wrong. In 1 of 10 trials of two
     runs of 2026-10-12 (8374be56, 9d220d92), the first Turn saw its server die and did not pick `started`. On

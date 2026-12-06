@@ -9,7 +9,7 @@ steering), and a held hour-long cross-pod connection is lost on any blip or Orch
 ## Control plane: Menu tool calls, not stream interpretation
 
 The Agent emits the domain events the Machine cares about by **calling tools** — its Menu, derived from the invoking
-state's transitions (ADR-0015), read by the Harness through the Custodian and presented to the model as tools
+state's transitions (ADR-0015), read by the Harness from the Orchestrator and presented to the model as tools
 (ADR-0013). Events are Agent-authored and semantic rather than inferred from a generic event stream. This was proven
 end-to-end against a real Harness + vLLM (PoC #5): the Agent called its tool, the Machine transitioned, and a gated
 action observably occurred only post-approval.
@@ -142,30 +142,21 @@ each of the others. The Harness returns the second and the third case as the cal
 error reads as a failed pick and invites a second one:
 
 - **The request never left the Harness.** Then the call fails, and the error is "the pick never reached the Orchestrator
-  (<detail>) — try it again". Two kinds of failure prove this. The first kind is a transport failure in which no
-  connection was made, so no byte of the request was written. These are a refused connection (`ECONNREFUSED`), a failed
-  name lookup (`ENOTFOUND`, `EAI_AGAIN`), undici's connect timeout (`UND_ERR_CONNECT_TIMEOUT`), and an unreachable
-  network or host (`ENETUNREACH`, `EHOSTUNREACH`) from the `connect` call. The second kind is the Custodian's 502 with
-  `x-jr2-custodian: unreachable`, when all of its Envoy response flags say that it did not forward the request: `UF`,
-  `UH`, `DF` or `URX` ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). `URX`, the retry
-  limit, is in this set for one reason only. The `events` route retries only on `reset-before-request,connect-failure`,
-  so its last attempt failed before the request was sent. A test of `custodian.ts` holds that route to those two
-  conditions. The Custodian's text for these is "the Custodian could not reach it (<detail>)", in the place of
-  `<detail>`. After an abort of the call, no failure proves this, because the call was the Turn's and the Turn is over.
+  (<detail>) — try it again". One kind of failure proves this: a transport failure in which no connection was made, so
+  no byte of the request was written. These are a refused connection (`ECONNREFUSED`), a failed name lookup
+  (`ENOTFOUND`, `EAI_AGAIN`), undici's connect timeout (`UND_ERR_CONNECT_TIMEOUT`), and an unreachable network or host
+  (`ENETUNREACH`, `EHOSTUNREACH`) from the `connect` call. The Harness dials the Orchestrator itself, with no proxy
+  between them ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)), so there is no
+  second kind. After an abort of the call, no failure proves this, because the call was the Turn's and the Turn is over.
 - **The Harness does not know whether the Orchestrator took the pick.** Every other failure can come after the request
-  left: a reset, a socket that the other side closed, a headers timeout, an abort of the call, or a Custodian 502 with
-  another flag. These flags are an upstream connection that closed (`UC`), a stream reset (`UMSDR`), an upstream
-  protocol error (`UPE`), a remote or a local reset (`UR`, `LR`), and a downstream protocol error (`DPE`). A `DPE` means
-  that the Custodian did not forward a whole request, but a body framing error can come after the headers went upstream.
-  The Custodian says `UPE`, `UR` and `LR` as its 502 too, so that Envoy's own 503 for them does not read as a stopping
-  Orchestrator's 503. After an abort of the call, the answer is "It is not known whether this pick reached the workflow:
-  your turn ended while the call to `<pick>` waited for the workflow's answer (<detail>). A pick that the workflow takes
-  can end the turn in this way. Do not call `<pick>` again before you read the next message: it tells you where the
-  workflow is now." Otherwise the Turn goes on, and the answer is "It is not known whether this pick reached the
-  workflow: the call to `<pick>` failed before the workflow answered (<detail>). A second call to `<pick>` can run the
-  pick twice." It gives no order to call again, because a pick with no target runs again when it is sent again. And it
-  does not say how the model can find out: a guard back, a self-transition and an unchanged list of Allowed picks all
-  look the same as a pick that did not arrive.
+  left: a reset, a socket that the other side closed, a headers timeout, or an abort of the call. After an abort of the
+  call, the answer is "It is not known whether this pick reached the workflow: your turn ended while the call to
+  `<pick>` waited for the workflow's answer (<detail>). A pick that the workflow takes can end the turn in this way. Do
+  not call `<pick>` again before you read the next message: it tells you where the workflow is now." Otherwise the Turn
+  goes on, and the answer is "It is not known whether this pick reached the workflow: the call to `<pick>` failed before
+  the workflow answered (<detail>). A second call to `<pick>` can run the pick twice." It gives no order to call again,
+  because a pick with no target runs again when it is sent again. And it does not say how the model can find out: a
+  guard back, a self-transition and an unchanged list of Allowed picks all look the same as a pick that did not arrive.
 - **The Orchestrator took the pick, and its answer was not read.** This is an outstanding pick whose poll an abort of
   the call cuts, or a 2xx whose body did not arrive. A 2xx is the Orchestrator's own word that it took the pick. The
   answer is "This pick reached the workflow, and your turn ended before you read its answer. Do not call `<pick>` again

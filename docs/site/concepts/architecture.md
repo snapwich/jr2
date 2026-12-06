@@ -341,20 +341,19 @@ large files with the push credential, by the same rules
 - [Workspaces](workspaces.md), [Secrets and trust](secrets-and-trust.md) and [Converge](converge.md)
 - The [HTTP API](../reference/http-api.md) and the [`operator`](../reference/config.md#operator) and
   [`sandbox`](../reference/config.md#sandbox) fields of `jr2.config.ts`
-- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md),
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md),
   [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md),
   [ADR-0008](../reference/decisions/0008-orchestrator-as-deployed-app.md),
   [ADR-0013](../reference/decisions/0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md),
   [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md),
   [ADR-0021](../reference/decisions/0021-workspace-continuity-is-a-lease-that-answers-back.md),
   [ADR-0031](../reference/decisions/0031-menu-only-agents-run-on-the-instance-harness.md),
-  [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md),
-  [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md),
+  [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md),
+  [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md),
   [ADR-0058](../reference/decisions/0058-a-harness-answers-the-orchestrator-alone.md),
   [ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md),
   [ADR-0063](../reference/decisions/0063-the-orchestrator-watches-the-cluster.md),
   [ADR-0068](../reference/decisions/0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md),
   [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md),
-  [ADR-0077](../reference/decisions/0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md),
   [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) and
   [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)

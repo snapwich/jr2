@@ -73,39 +73,41 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   exposes no publish door. The Instance token keeps its meaning
   ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)): start runs, answer Gates, read. `GET /assembly`,
   public like `GET /workflows`: the current hash and Kit version, the Assemblies held with the runs that hold them, and,
-  when deployed, the digest of each ConfigMap the process reads through a mount (`jr2-images`, `jr2-held`), so a
-  publisher can see what the process reads, and each standing Workflow's state and count of held items
+  when deployed, the digest of each ConfigMap that the process reads through a mount, so a publisher can see what the
+  process reads, and each standing Workflow's state and count of held items
   ([ADR-0017](0017-pool-over-a-source-port.md)). `jr2 status` prints it; `/healthz` prints the current hash where it
   printed the content hash. A repeat publish of the current hash answers `200 { unchanged: true }` before the body is
   read; `--force` sends the PUT anyway and gets the same answer, because the hash names bytes the Orchestrator already
   holds. Rejected: an OCI artifact the Orchestrator pulls, which needs the registry that dropping docker removed; a
-  ConfigMap, at 1 MiB; a git ref the Orchestrator clones, when
-  [ADR-0048](0048-the-orchestrator-boots-without-its-repos.md) just took cloning out of the Orchestrator.
+  ConfigMap, at 1 MiB; a git ref the Orchestrator clones, when the Orchestrator clones nothing (ADR-0051).
 - **The walk runs twice, with different duties.** On the host, `jr2 up` keeps the typecheck
   ([ADR-0050](0050-what-code-names-config-declares-what-the-cli-names-discovery-finds.md)) and every duty that needs the
   host or the cluster: it loads the Instance folder with the same `loadWorkflows` and `partsOf` the Orchestrator runs,
   stages the Assembly before any cluster spend and refuses a converge whose staged Workflow set differs from the walked
   one, builds and delivers `file:` Sandbox Images keyed by the digest of each context's staged copy (the bytes the door
   and every provision hash; the folder's own copy may hold a `.env` or a `node_modules` that staging drops), writes the
-  images ConfigMap, materializes Secrets and held-secret Secrets, warms Repos, preflights the provider, and refuses
-  every Open part nobody bound in one listing, the listing the door produces too. Then it publishes, after the cluster
-  objects exist and after any image roll. At the door the Orchestrator unpacks to staging, refuses a Kit package carried
-  in the tree, imports the config and every `workflows/*.ts`, which is the first check (no `export const machine`, a
-  `jr2Setup.createMachine` refusal), and runs the same walk to refuse what it can see: a zod `input` that no door reads
-  (ADR-0033), an Open part, a secret the config does not declare, a `file:` digest absent from its map, a Vocabulary
-  error, a Kit version mismatch. The door checks are true when the Assembly lands because the cluster work came first,
-  and because the publish waits for the kubelet: a publish rolls no pod, and the ConfigMaps the converge wrote reach the
-  process on the kubelet's own period, so `jr2 up` compares the digests `GET /assembly` reports with the data it applied
-  and sends the PUT only once they agree. The server has no `tsc`: types are the author's duty and the typecheck is the
-  host's gate; a type error that survives shows as an import error at the door, named in the refusal.
+  Assembly's converged ConfigMap
+  ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)),
+  materializes Secrets and held-secret Secrets, has the cache probe the bound Repos, preflights the provider, and
+  refuses every Open part nobody bound in one listing, the listing the door produces too. Then it publishes, after the
+  cluster objects exist and after any image roll. At the door the Orchestrator unpacks to staging, refuses a Kit package
+  carried in the tree, imports the config and every `workflows/*.ts`, which is the first check (no
+  `export const machine`, a `jr2Setup.createMachine` refusal), and runs the same walk to refuse what it can see: a zod
+  `input` that no door reads (ADR-0033), an Open part, a secret the config does not declare, a `file:` digest absent
+  from its map, a Vocabulary error, a Kit version mismatch. The door checks are true when the Assembly lands because the
+  cluster work came first, and because the publish waits for the kubelet: a publish rolls no pod, and the ConfigMaps the
+  converge wrote reach the process on the kubelet's own period, so `jr2 up` compares the digests `GET /assembly` reports
+  with the data it applied and sends the PUT only once they agree. The server has no `tsc`: types are the author's duty
+  and the typecheck is the host's gate; a type error that survives shows as an import error at the door, named in the
+  refusal.
 - **A publish is atomic and reloads; it never rolls.** The Orchestrator unpacks to `assemblies/<hash>/` on its own
   volume beside `state.db`, fsyncs, flips one `current` pointer, and reloads: the `reload()` the deployed entrypoint
   never used. A crash before the flip leaves the old Assembly current; after it, the new. The pod rolls only when the
   Kit version or its env changes; the Instance Secret reaches the process as env, so a pod-template digest of it rolls
   the pod when a token is minted anew, and never otherwise. The entrypoint boots from the current Assembly and never
   from the folder it starts in: a host-booted fixture publishes through the same door `jr2 up` does. Volume loss boots
-  an Orchestrator that serves, announces "no Assembly", and holds no Workflows until the next `jr2 up`, the pattern of
-  [ADR-0048](0048-the-orchestrator-boots-without-its-repos.md): degrade the capability, not the daemon.
+  an Orchestrator that serves, announces "no Assembly", and holds no Workflows until the next `jr2 up`: degrade the
+  capability, not the daemon.
 - **A run holds the Assembly it started under.** A new run starts under the current Assembly. A live run keeps the one
   it started under, through restarts too: the snapshot records the Assembly hash, and restore resolves the Workflow's
   name inside that Assembly, imported once per Assembly and never registered, so `jr2 runs`, `jr2 run <name>` and
@@ -116,15 +118,18 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   `current` pointer names is a root even when this process cannot load it, so an image rolled back finds its Assembly; a
   failed removal is reported and skipped, never allowed to abandon the rest. A held Assembly lends only its Machines:
   the config that applies is always the current Assembly's, because config is reach and credentials, not a Machine, and
-  a held run must meet today's `git.credentials` match, not the one it started under. The Repo pass binds the Repos of
-  every held Machine, so a held run's Workspace mounts what its own Machine binds. The cluster parts `jr2 up` derives
-  from the current walk alone are the current Assembly's too: the `file:` Sandbox Image digests in `jr2-images`, the
-  Effector manifests, the held-secret Secrets, and the roots of the image sweep. A held run that still needs one the
-  current Assembly dropped fails at that provision, naming the held Assembly; so a publish strands no run whose Machine
-  it changed, and a publish that drops a Sandbox Image context a parked run has not yet provisioned is the one edit that
-  still can. A held run's `assembly` is in its status and in its `GET /runs` summary. The Console marks a run whose
-  Assembly is not the current one, "older Assembly · <hash>", and draws it on the run's own Machine, not on the current
-  Machine, from `GET /workflows/:name/runs/:runId/machine`; so the lit states are always states of the run's own Machine
+  a held run must meet today's `git.credentials` match, not the one it started under. The facts of a Machine that a pod
+  needs are in its Assembly's converged ConfigMap, which `jr2 up` keeps while a live run holds the Assembly (ADR-0001):
+  a held run's Workspace gets the Size, the images by digest, the Egress list and the Secret names of its own Machine,
+  and the roots of the image sweep hold those images. The values are the current converge's: the Secrets, and the config
+  and the secrets of the Instance Custodian, which is one pod for every Assembly
+  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). A held run that needs a secret, or an Effect on
+  the Instance Effector, that the current converge dropped fails at that provision or that Effect, naming the held
+  Assembly; so a publish strands no run whose Machine it changed, and a publish that drops a secret or an Instance
+  Effect that a parked run has not yet used is the one edit that still can. A held run's `assembly` is in its status and
+  in its `GET /runs` summary. The Console marks a run whose Assembly is not the current one, "older Assembly · <hash>",
+  and draws it on the run's own Machine, not on the current Machine, from `GET /workflows/:name/runs/:runId/machine`; so
+  the lit states are always states of the run's own Machine
   ([ADR-0032](0032-the-console-unlocks-with-a-callers-credential.md)). For a live run the route reads the Machine from
   the Assembly that the run holds. An ended run holds no Assembly, so the run's terminal write keeps its Machine, as
   structure with the Charts that it bound last compiled in, in a table of its own in `state.db`, once for each distinct
@@ -149,12 +154,12 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   strand and let them drift at the next restart, which turns today's loud stranding into a deferred, silent one.
 - **The data plane is always wired.** `serverMain` decided at boot, from the walk, whether to wire Sandbox support at
   all; a reload can publish the first `workspace()`. The Orchestrator always wires its kube client, and a provision on a
-  cluster that serves no Sandbox kind of agent-sandbox fails pointedly naming `jr2 up`. `jr2 up` keeps deciding what to
-  DEPLOY for the walk's Sandboxes from its host-side walk, the Sandbox Images, the cache agent and agent-sandbox
-  ([ADR-0019](0019-one-converging-command-against-the-current-context.md)); wiring a client is free, deploying those is
-  not. The watches of Sandboxes, their pods and Repos ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) start
-  when the current Assembly composes a Sandbox, or at the first provision, so a cluster with no Sandbox kind is not
-  watched for one.
+  cluster that serves no Workspace kind of jr2's fails pointedly naming `jr2 up`. `jr2 up` keeps deciding what to DEPLOY
+  for the walk's Sandboxes from its host-side walk, the Sandbox Images, the Instance's cache, the operator and
+  agent-sandbox ([ADR-0019](0019-one-converging-command-against-the-current-context.md)); wiring a client is free,
+  deploying those is not. The watches of its Workspace objects and Command objects
+  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)) start when the current Assembly composes a Sandbox, or at
+  the first provision, so a cluster with no Sandbox kind is not watched for one.
 - **The seal simplifies.** [ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)'s rule stands: the staged tree
   records nothing about where or when it was staged, so one hash names one Assembly. The `.bin` shims it rewrote are
   deleted instead: the Orchestrator runs no bin from an Assembly (an Effect runs in an Effector,
@@ -196,8 +201,7 @@ resolve a Workflow's name only to the new Machine. The grill of 2026-10-18 split
   fixture boots the same entrypoint as a host process and publishes its instance through `PUT /assembly` with the
   publish token it booted with, so every default-profile scenario crosses the door, and a restart boots from `current`.
   The `@kind` tier builds the Orchestrator image in checkout mode as it builds the Harness.
-- The GLOSSARY gains **Assembly**; **Kit version** becomes "the version the Instance pins, which is the tag of every Kit
-  image it deploys, the Orchestrator's own included"; "instance image" joins Kit image's avoid list.
+
 - `RunBlob` gains the Assembly hash; a blob without one cannot be vouched for and is drift, as a blob without a shape
   stamp was in [ADR-0030](0030-a-snapshot-names-the-machine-it-was-written-under.md). Greenfield: a stale volume is
   deleted, not migrated.

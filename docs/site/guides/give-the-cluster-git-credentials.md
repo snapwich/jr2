@@ -217,6 +217,6 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
 - [Push and sign a branch](push-and-sign-a-branch.md): the `push` Effect.
 - [`git.credentials`](../reference/config.md#git-credentials) in the `jr2.config.ts` Reference, and
   [`jr2 up`](../reference/cli.md#up) in the CLI Reference.
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): the entries, and
-  the match.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): the entries,
+  and the match.
 - [ADR-0047](../reference/decisions/0047-the-git-ssh-key-source-is-the-users-choice.md): the choice of the ssh key.

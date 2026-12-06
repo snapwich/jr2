@@ -14,11 +14,11 @@ warned and on purpose.
   (ADR-0051) whose matching `git.credentials` entry names an `sshKey` Secret that does not exist (the scaffold's
   wildcard entry names `jr2-git-ssh`): **generate a fresh in-cluster deploy keypair** (recommended, listed first,
   today's behavior); **use a local key** (discovered `~/.ssh` candidates plus "other path"); or **paste one on stdin,
-  hidden**. Declining all three bails, as before — the cache agent would only fail on an unauthenticated clone later. A
-  per-run slot's url is not on the walk and is never prompted for: an ssh url first seen at attach fails that attach
-  with the key hint, as any unregistered key does. The scripting escape stays kubectl: create the Secret yourself,
+  hidden**. Declining all three bails: the cache would only fail on an unauthenticated clone later. A per-run slot's url
+  is not on the walk and is never prompted for: an ssh url first seen at attach fails that attach with the key hint, as
+  any unregistered key does. The scripting escape stays kubectl: create the Secret yourself,
   `kubectl create secret generic jr2-git-ssh --from-file=identity=…` — the Secret carries Flux's key names
-  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)), and the cache agent reads no other.
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)), and the cache reads no other.
 - **`--yes` means generate.** Non-interactive mode never selects a personal key — the dangerous option is never a
   default. There is no `--git-ssh-key` flag: a scripted supplied-key path is the kubectl escape.
 - **A passphrase-protected key is refused by name** — the in-cluster clone cannot answer a passphrase — detected with
@@ -28,20 +28,19 @@ warned and on purpose.
   read there and at rest in etcd — a generated deploy key leaks read access to some repos; a personal key leaks
   everything it can reach. The public half (`identity.pub`) is derived via `ssh-keygen -y`; output prints the
   fingerprint, never key material.
-- **The generate path pauses at the moment of truth.** The printed key is useless until registered, and an unregistered
-  key makes the repo sync fail ([ADR-0048](0048-the-orchestrator-boots-without-its-repos.md) keeps that from crashing
-  the boot). So interactively, `up` prints the key and waits: "register this public key with your git host, then press
+- **The generate path pauses at the moment of truth.** The printed key is useless until registered, and with an
+  unregistered key each fetch of the Repo fails, and the provision that needs its first clone fails with git's error
+  (ADR-0051). So interactively, `up` prints the key and waits: "register this public key with your git host, then press
   enter to continue" — the wait sits exactly where the user must act anyway. `--yes` proceeds without pausing, and any
-  converge that generated a keypair **ends** by repeating the warning: the key, the repos that will not sync until it is
-  registered, and that the cache agent retries on its own.
+  converge that generated a keypair **ends** by repeating the warning: the key, the Repos that the cache cannot fetch
+  until it is registered, and that the next fetch tries again.
 
 ## Considered options
 
 - **Keep the invariant, improve the messaging.** Rejected: the multi-repo friction is structural (one deploy key, one
   repo), not informational — no message makes N registrations cheaper than zero.
-- **Agent forwarding instead of copying** (the ADR-0005 pattern for Sandbox sessions). Rejected here: the cache agent
-  fetches unattended, in-cluster, on a schedule the user is not present for — forwarding authenticates a session, not a
-  daemon.
+- **Agent forwarding instead of copying** (the ADR-0005 pattern for Sandbox sessions). Rejected here: the cache fetches
+  unattended, in-cluster, at a time when the user is not present — forwarding authenticates a session, not a daemon.
 - **A `--git-ssh-key <path>` flag.** Rejected: it makes the personal-key path scriptable, which is exactly the silent
   lift the prompt exists to prevent; the kubectl escape already serves automation, with the user's own tooling holding
   the key.

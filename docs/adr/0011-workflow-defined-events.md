@@ -51,9 +51,9 @@ invoked the agent** (bubbling to ancestor states per statechart semantics — a 
 - **One catch point.** A call for an unregistered iid (settled run, exited state) is rejected at the demux.
 
 **Transport: the Agent's registration is read from the Sandbox** (ADR-0013). The Orchestrator speaks no MCP: it serves
-`GET /agents/:iid/surface` + `POST /agents/:iid/events` under the Sandbox token, and the pod's Harness reads them
-through the Custodian, which holds the token, and presents the surface to its model as the Menu (the Harness re-reads
-per Submission, so the iid in the path is all the addressing needed). Lookup, validation, delivery, and lifecycle stay
+`GET /agents/:iid/surface` + `POST /agents/:iid/events` as requests that the Harness signs (ADR-0058), and the Harness
+of the Agent's placement reads them and presents the surface to its model as the Menu (the Harness re-reads per
+Submission, so the iid in the path is all the addressing needed). Lookup, validation, delivery, and lifecycle stay
 implemented once, in the registration table.
 
 ## External side: the same primitive over HTTP (`gate`), and each gate is a resource
@@ -230,9 +230,9 @@ an event for a run.
   happens. The window is jr2's, the same for every kind. A name that the current config does not declare gets 404. With
   no current Assembly the door answers 503 before the verifier, because no config says which Hooks exist. A body above 2
   MiB gets 413, after the name and before the verifier. The door reads no more of the body than the limit, because this
-  is the one route with no bearer token that takes a body, and a `mac` check sends the body to the Instance Effector as
-  base64, which its wire limits to 4 MiB. Without the limit, a large delivery that is correctly signed would get a
-  false 503. The hook log keeps a `too-large` line, which claims no delivery id. A `mac` check that the Instance
+  is the one route with no credential of a Caller that takes a body, and a `mac` check sends the body to the Instance
+  Effector as base64, which its wire limits to 4 MiB. Without the limit, a large delivery that is correctly signed would
+  get a false 503. The hook log keeps a `too-large` line, which claims no delivery id. A `mac` check that the Instance
   Effector cannot answer (none is deployed, or no replica answers) is 503 too, so the service can send again: the
   Orchestrator holds no secret to check with
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)).

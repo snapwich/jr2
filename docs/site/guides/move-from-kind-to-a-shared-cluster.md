@@ -626,14 +626,14 @@ These things also change in a shared cluster:
 - [Workspaces](../concepts/workspaces.md): the Size, the Sandbox nodes, and Placing.
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): one command against the
   current context.
-- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-orchestrator-composes-the-pod-and-judges-it.md):
+- [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):
   agent-sandbox, and the pod that the Orchestrator composes.
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): the Repo cache
-  and the limit of its right on the status of a pod.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): the Repo
+  cache and the limit of its right on the status of a pod.
 - [ADR-0045](../reference/decisions/0045-the-platform-joins-the-image-address-and-the-cluster-chooses-it.md): the
   platforms.
-- [ADR-0052](../reference/decisions/0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-the-cache-follows-it.md): the
-  Sandbox nodes.
+- [ADR-0052](../reference/decisions/0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md):
+  the Sandbox nodes.
 - [ADR-0060](../reference/decisions/0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md): the Size and the
   priority classes.
 - [ADR-0064](../reference/decisions/0064-a-workspace-waits-for-capacity.md): the wait for capacity and the quota.

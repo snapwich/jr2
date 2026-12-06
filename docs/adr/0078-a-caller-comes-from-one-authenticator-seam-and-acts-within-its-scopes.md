@@ -18,7 +18,7 @@ gives jr2 a way to know a Caller with no kube credentials, a scope for each act,
   claim about the party it acts for. The principals inside the Orchestrator stay outside the seam: an Agent's control
   token, a Sandbox's fetch token and the publish token
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) are not Callers, and no
-  authenticator makes a Caller from one. So a Sandbox token still reaches no Gate (ADR-0013).
+  authenticator makes a Caller from one. So a Harness's key still reaches no Gate (ADR-0013).
 - **The Instance token is one authenticator.** It gives the Caller `{ via: "token", name: "instance" }`, with every
   scope for every Workflow. Its meaning does not change: it is the operator's credential.
 - **Named Caller tokens.** The Instance declares them in the `callers` block of `jr2.config.ts`, each with a name and
@@ -181,7 +181,7 @@ gives jr2 a way to know a Caller with no kube credentials, a scope for each act,
     `secret` that is not a named secret.
   - **A follow-up is data.** A kind's answer to a person can give one POST for the door to make after the answer, with
     its url and its JSON (the reply to a Slack click). The kind declares the hosts of its posts, and `jr2 up` adds them
-    to the hosts that the Instance Effector's `effector.json` matches (ADR-0068).
+    to the hosts that the Instance Effector's config matches (ADR-0068).
   - **The interface is a public surface of v1.** A kind states `api: 1`, and a kind's package has a peer dependency on
     `@jr2/orchestrator`. The `api` is the contract, not the package version: the door refuses a kind whose `api` it does
     not know. Within `api: 1`, a new field of the interface is optional. A change that breaks a kind is `api: 2`.

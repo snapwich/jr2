@@ -585,9 +585,9 @@ The guides and the Reference give the refusal text of each rule.
   Worktree, and the Workspace only clones
 - [ADR-0080](../reference/decisions/0080-a-nested-workspace-takes-a-handoff-at-its-cut.md): a nested Workspace takes a
   Handoff at its cut
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md): a Repo is a slot
-  on the `workspace()` and a cache on the node
-- [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-pod-asks-the-node-cache-and-the-cache-asks-the-remote.md): a
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): a Repo is a
+  slot on the `workspace()` and a cache on the node
+- [ADR-0053](../reference/decisions/0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md): a
   fetch inside the pod, and a large file, ask the node cache
 - [ADR-0060](../reference/decisions/0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md): a Workspace states
   its Size, and jr2 reserves all of it
@@ -597,7 +597,7 @@ The guides and the Reference give the refusal text of each rule.
 - [ADR-0085](../reference/decisions/0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md):
   a Sandbox runs on a kernel of its own where its node has KVM, and only such a Sandbox gets Docker
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md) and
-  [ADR-0037](../reference/decisions/0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md): the pod, and
-  the Sandbox Image
+  [ADR-0037](../reference/decisions/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md): the pod,
+  and the Sandbox Image
 - [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md): a Sandbox's only network
   leads to the Custodian

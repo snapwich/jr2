@@ -44,25 +44,26 @@ export default defineConfig({
 - **`name` is the instance's identity**; its namespace defaults to it (`-n` overrides — ADR-0019).
 - **There is no `repos` list.** A Repo is a slot on a `workspace()`, bound by url (ADR-0051); `jr2.config.ts` holds what
   reaches one — `git.credentials`, the prefix-matched list that a per-run slot's url must also match. The scaffold
-  writes one wildcard entry, commented, for the user to narrow (ADR-0051). The operator keeps a bare cache per node from
-  the `Repo` resources the Orchestrator creates off its Machines (ADR-0004); Sandboxes clone `--shared` against it.
-  There is no host-side directory — a Repo pods should see must be fetchable from the cluster.
+  writes one wildcard entry, commented, for the user to narrow (ADR-0051). The Instance has one cache of its Repos, and
+  each Sandbox clones from it (ADR-0051,
+  [ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)). There is no host-side
+  directory — a Repo pods should see must be fetchable from the cluster.
 - **A registered Machine that composes a Sandbox is the data-plane switch** (ADR-0051), read off `jr2 up`'s walk: with
-  one, the instance gets the kubectl Sandbox backend; without one, the instance is workspace-less. There is **no
-  `images` config block**: `jr2 up` builds every image it deploys and resolves each to a content-addressed tag
+  one, the Instance runs Sandboxes; without one, the Instance is workspace-less. There is **no `images` config block**:
+  `jr2 up` builds every image it deploys and resolves each to a content-addressed tag
   ([ADR-0038](0038-jr2-up-builds-every-image-it-deploys.md)). Image composition is per Workspace, not per instance — a
   `workspace()` names its Sandbox Image statically (a `file:` docker context the Machine ships or a registry ref,
-  [ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md),
+  [ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md),
   [ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)) and opts into a User Container the same way
   ([ADR-0005](0005-sandbox-pod-composition.md)); `images/default` is the one path convention `jr2 up` still checks.
-  Every Harness uses the Instance's one Custodian — an Agent without it cannot act (ADR-0013, ADR-0059, ADR-0084) — and
-  that is not configurable. Agent-runtime concerns live in `harness` (ADR-0018).
+  Every Harness runs in a Custodian — an Agent without one cannot act (ADR-0013, ADR-0059, ADR-0084) — and that is not
+  configurable. Agent-runtime concerns live in `harness` (ADR-0018).
 - **`harness` is the agent-runtime section** (ADR-0018): custom provider (`api`, `baseUrl`), the gateways pi's catalog
   providers call (`catalog`) and any other env — never which model to use; each definition names its own (ADR-0018).
 - **`secrets` is the Instance's one list of secrets**
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)): the credentials the Agents use — an
-  Anthropic key, read from `process.env`/`.env`, held by the Custodian and never by the Harness (ADR-0059) — and the
-  ones an Effect names, which only its Effector holds. Where each goes is read, never declared.
+  Anthropic key, read from `process.env`/`.env`, held by a Custodian's `proxy` and never by the Harness (ADR-0059) — and
+  the ones an Effect names, which only its Effector holds. Where each goes is read, never declared.
 - **`mcp` is the Instance's MCP servers**
   ([ADR-0079](0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md)): each
   by a name that the author chooses, remote (`url`, an optional `secret`) or stdio (`command`, `args`), with a
@@ -102,8 +103,8 @@ in its Worktree ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-t
 ## Orchestrator HTTP API (hono, run-addressed-by-id)
 
 Push + control + observe only — the **pull** path needs no HTTP (the Orchestrator's Source pulls, ADR-0017). Auth bands
-per ADR-0014: structure + observation open; the Agent surface takes the Sandbox token; run state, control, and gates
-take a Caller with the scope in brackets (ADR-0078); `[instance]` is the Instance token alone.
+per ADR-0014: structure + observation open; the Agent surface takes a request that a Harness signed (ADR-0058); run
+state, control, and gates take a Caller with the scope in brackets (ADR-0078); `[instance]` is the Instance token alone.
 
 ```
 GET  /workflows                        # list registered workflows                       [open]
@@ -127,18 +128,18 @@ GET  /runs/:runId/agents               # the slot list, one row per Agent slot  
 GET  /whoami                           # the request's Caller record (ADR-0078)          [any Caller]
 POST /hooks/:name                      # a Hook's delivery (ADR-0011)                    [the Hook's verifier]
 GET  /hooks/:name                      # the Hook's log, newest first (ADR-0011)         [instance]
-GET  /repos                            # per-Repo node-cache sync state (ADR-0048)        [instance]
-GET  /agents/:iid/surface   POST /agents/:iid/events   # the Menu, via the Custodian    [sandbox]
-POST /agents/:iid/conversation         # a batch of the record's entries (ADR-0023)      [sandbox]
-POST /sandboxes/:name/fetch                            # the ask (ADR-0053)             [sandbox]
+
+GET  /agents/:iid/surface   POST /agents/:iid/events   # the Menu (ADR-0013)            [harness]
+POST /agents/:iid/conversation         # a batch of the record's entries (ADR-0023)      [harness]
+
 GET  /healthz   GET /readyz
 ```
 
-`GET /repos` is [ADR-0048](0048-the-orchestrator-boots-without-its-repos.md)'s observability half: a failed clone
-degrades the Repo, not the boot, so each `Repo` resource's status (per node: synced, or git's own error) is a thing to
-ask the instance for, read off the resources (ADR-0051). `jr2 status` with **no** run id renders it — the place
-ADR-0047's "register the key, the cache agent retries" points at. Instance band, not open: a row names a Repo and
-carries git's error text, exactly the class of author/deployment detail the open projections strip (ADR-0014).
+The API has no route for the Repos: the Orchestrator has no way to the Instance's cache (ADR-0051). `jr2 status` with
+**no** run id asks the cache itself, with the kube credentials of the person who runs it, and prints each Repo that the
+cache knows with its last fetch or git's own error: the place that ADR-0047's "register the key" points at. kube RBAC is
+the gate: a row names a Repo and carries git's error text, the class of author and deployment detail that the open
+projections strip (ADR-0014).
 
 Gates are the human/webhook/CI seam (ADR-0011): a gated state registers `{ gate, accepts, meta }`; `GET /runs/:runId`
 lists the open gates (with schemas + `meta`), `GET /gates` lists the open Gates of every live run that the Caller may
@@ -156,6 +157,8 @@ jr2 check                          # the typecheck and the Machine walk of `up`,
 jr2 up [--yes] [--force] [--skip-provider-preflight]
                                    # converge the current context to this instance (ADR-0019)
 jr2 down [--all] [--yes]           # remove the instance from the cluster (--all: operator too)
+jr2 cluster init [--yes]           # install the VM runtime on the nodes; reads no instance (ADR-0019)
+jr2 cluster remove [--yes]         # remove what `cluster init` installed
 jr2 gc [--dry-run]                 # sweep unreachable labeled images — the same sweep up/down run (ADR-0039)
 
 # kit (instance-less)
@@ -169,7 +172,7 @@ jr2 run <workflow> [--input <json>] [--detach]
 jr2 run <workflow> [--drop-held]   # resume a paused standing Pool (ADR-0017)
 jr2 runs [--status <s>] [--workflow <w>] [--since <d>]   # live runs by default; `--status ended|all|<list>`
 jr2 workflows [--json]             # the Workflows a run can start, with their origins and Charts (ADR-0070)
-jr2 status [runId|abbrev]          # bare `status` = the instance's repos (ADR-0048)
+jr2 status [runId|abbrev]          # bare `status` = the instance's repos (ADR-0051)
 jr2 watch <runId|abbrev> [--json]  # the run's status feed, followed to its end
 jr2 logs <runId|abbrev> [agent] [-f]   # the run's conversations, printed as ADR-0023 prints them
 jr2 gates [--workflow <w>]         # the open Gates this Caller may answer, oldest first
@@ -183,7 +186,7 @@ jr2 caller token <name>            # print a named Caller token's value
 jr2 caller rotate <name>           # make a new value; the old one stops working
 jr2 hooks <name>                   # the Hook's log of deliveries
 
-# workspaces (kubectl-style, over the Sandbox CRs and their pods; kube credentials only)
+# workspaces (kubectl-style, over the Workspace objects and their pods; kube credentials only)
 jr2 workspace ls [run]             # the Workspaces, with run, path, status and age
 jr2 workspace shell <ws> [--user] [-- <cmd>]   # a shell in the Workspace, as its Agents work (--user: the User Container)
 jr2 workspace forward <ws> <port> [--stdio]    # a local port to a port in the pod (--stdio: an ssh ProxyCommand)
@@ -195,54 +198,56 @@ jr2 completion bash|zsh|fish       # the completion script, generated from the c
 
 **The workspace verbs read the cluster, not the Orchestrator.** They use the kube credentials of the current context and
 no Caller scope, so they work when the Orchestrator is down, and kube RBAC is the gate. A Workspace's handle is
-`<run-prefix>/<workspace path>`: a prefix of its run's id and its path in the run's Machine, read off the CR's label
-`jr2.dev/run` and its annotation `jr2.dev/workspace-path` ([ADR-0012](0012-workspace-wrapper-machine.md)). The CLI lists
-the instance's CRs and compares on the client, because a label selector cannot match a prefix. `workspace ls` prints the
-exact path. The CR's name is also a handle, and a handle that ends in `.jr2` is the CR's name with that suffix, for the
-ssh config below. A handle that matches more than one Workspace prints the candidates and fails, as a run prefix does.
+`<run-prefix>/<workspace path>`: a prefix of its run's id and its path in the run's Machine, read off the labels of its
+Workspace object, which the Orchestrator writes (ADR-0001, [ADR-0012](0012-workspace-wrapper-machine.md)). The CLI lists
+the instance's Workspace objects and compares on the client, because a label selector cannot match a prefix.
+`workspace ls` prints the exact path, and the phase that the operator wrote, `Lost` with its reason included (ADR-0021).
+The object's name is also a handle, and a handle that ends in `.jr2` is the object's name with that suffix, for the ssh
+config below. A handle that matches more than one Workspace prints the candidates and fails, as a run prefix does.
 
-- **`workspace shell`** asks the Harness to start a shell through its spawner, so the shell is a process of the Agents'
-  Landlock domain, with its env, the Workspace's grants and its cwd
-  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It can signal and trace
-  the Agents' processes, as a later `bash` call can. So the shell has the agent's own tools, worktrees and filesystem
-  ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md)), and it never reaches the control
-  Stand-in or any Stand-in that the Workspace does not grant, unless the Workspace has rootful Docker access
-  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). `-- <cmd>` runs one
-  command in place of a shell. `--user` is `kubectl exec -c user` into the optional User Container
-  ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2 starts nothing of its own.
+- **`workspace shell`** is `kubectl exec` into the `sandbox` container of the Workspace's Sandbox pod, where it runs the
+  guest agent's own program. That program sets the env as it does for an Agent's program and then becomes the shell, in
+  the Workspace's cwd ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). So the
+  shell has the Agent's own tools, Worktrees and filesystem
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), and it can signal and trace
+  the Agents' processes, as a later `bash` call can. It reaches no credential: the Sandbox holds none of jr2's, and each
+  Held secret there is a Stand-in. `-- <cmd>` runs one command in place of a shell. `--user` is `kubectl exec -c user`
+  into the optional User Container ([ADR-0005](0005-sandbox-pod-composition.md)), where jr2 starts nothing of its own.
+  No verb opens a shell in a Custodian: a person who must look there uses `kubectl`, with the rights that kube RBAC
+  gives.
 - **`workspace forward`** is a relay through `kubectl exec`: a local port to `<port>` in the pod's network namespace,
   which reaches a server the Agent started or the User Container's sshd. For each connection to the local port it runs
-  one `kubectl exec -i` into the Harness container, where jr2's relay on the runtime volume (`effector relay`, in
-  `/opt/jr2/bin`) joins the exec's stdin and stdout to one TCP connection to `127.0.0.1:<port>`. It prints
+  one `kubectl exec -i` into the `sandbox` container, where the guest agent's own program in `/opt/jr2` (ADR-0037), as a
+  relay, joins the exec's stdin and stdout to one TCP connection to `127.0.0.1:<port>`. It prints
   `127.0.0.1:<local port>` and holds the forward until Ctrl-C, and it ends each `kubectl` child when it stops. With
   `--stdio` it carries one connection on its stdin and stdout, so it is an ssh `ProxyCommand`: `Host *.jr2` with
-  `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is the CR's name with `.jr2` after
-  it. ssh runs the command in any folder, and with `-n` the verb needs no instance folder. There is no routable Service
-  for the User Container; the forward reaches it through the kube API. It works the same when the Sandbox runs on a
-  kernel of its own and when it runs on the node's kernel
+  `ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>`, where the host is the Workspace object's name with
+  `.jr2` after it. ssh runs the command in any folder, and with `-n` the verb needs no instance folder. There is no
+  routable Service for the User Container; the forward reaches it through the kube API. It works the same when the
+  Sandbox runs on a kernel of its own and when it runs on the node's kernel
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). A kubelet
   port-forward is not the mechanism, because it enters the pod's network namespace on the node, and a Sandbox on a
   kernel of its own has its network namespace in its guest.
 - **`workspace rm`** deletes a Sandbox that no live run holds: an ended run's Sandbox that waits for its shutdown time,
   or one that a fault left as evidence (ADR-0021). It refuses the Sandbox of a live run and says "cancel the run first".
-  It tells from the cluster alone, with no Orchestrator, by the hold mark that the Lease writes on the CR (ADR-0021):
-  `jr2.dev/hold` is `held` from the Lease's first write, and the Lease sets it to `released` when it stops for the
-  body's final state, a fault, a cancel or a parent that leaves the Workspace's state, but not while a live Workspace of
-  the run holds the same name (a parent that invokes the same Machine again after a defect). A restore that ends a run
-  `drifted` or `lost` without hosting it marks each of its CRs `released`. A park and a process shutdown write nothing,
-  so the CR of a run that an Orchestrator crash left stays `held`. `rm` removes a CR that is `released`, and a CR whose
-  `shutdownTime` has passed, which agent-sandbox deletes then in any case. It refuses every other CR, a CR with no mark
-  included. It compares the shutdown time with the API server's clock (the `Date` header of its answer), not with the
-  local clock, so a fast laptop clock cannot make a live Sandbox look free. There is no `--force`: the run owns its
-  Workspace's life (ADR-0012).
+  It tells from the cluster alone, with no Orchestrator, by the hold mark that the Lease writes on the Workspace object
+  (ADR-0021): `jr2.dev/hold` is `held` from the Lease's first write, and the Lease sets it to `released` when it stops
+  for the body's final state, a fault, a cancel or a parent that leaves the Workspace's state, but not while a live
+  Workspace of the run holds the same name (a parent that invokes the same Machine again after a defect). A restore that
+  ends a run `drifted` or `lost` without hosting it marks each of its objects `released`. A park and a process shutdown
+  write nothing, so the object of a run that an Orchestrator crash left stays `held`. `rm` removes an object that is
+  `released`, and one whose `shutdownTime` has passed, which goes then in any case (ADR-0001). It refuses every other
+  object, one with no mark included. The delete of the object takes both pods of the pair. It compares the shutdown time
+  with the API server's clock (the `Date` header of its answer), not with the local clock, so a fast laptop clock cannot
+  make a live Sandbox look free. There is no `--force`: the run owns its Workspace's life (ADR-0012).
 
 Pod logs stay `kubectl logs`. The conversations of a Workspace's Agents are `jr2 logs <run> [agent]`, which reads the
 Orchestrator's record and works after the Sandbox is gone (ADR-0023).
 
 **`jr2 completion`** prints the script for bash, zsh or fish, made from the command table, so a verb or a flag cannot
-complete that the CLI does not take. It completes dynamic values too: Workspace handles (from the CR labels and the
-`jr2.dev/workspace-path` annotation), live run ids, Workflow names, and the Agent slots of a run. A lookup that takes
-more than 2 s offers nothing, so a slow cluster never holds the shell.
+complete that the CLI does not take. It completes dynamic values too: Workspace handles (from the labels of the
+Workspace objects), live run ids, Workflow names, and the Agent slots of a run. A lookup that takes more than 2 s offers
+nothing, so a slow cluster never holds the shell.
 
 The CLI is the everyday surface; HTTP is the machine-to-machine one. The workspace verbs make the orchestrator feel like
 `kubectl` for agents. CLI and hono app sit on one shared API client.
@@ -290,15 +295,15 @@ ADR-0056), `kit` (the `@jr2/orchestrator` the Instance resolves + the ADR-0056 c
 kit checkout or installed from which registry — the reader needs the mode to know whether deployed Kit tags are versions
 or content hashes), `node`. The deployed half, best-effort: `orchestrator` (what the pod answers on `/healthz` —
 version + hash, flagging a Deployment label that disagrees as an incomplete rollout), `operator` (its version label —
-never downgraded, so no skew verdict on it), `harness`/`custodian` and any Sandbox Image refs from the `jr2-images`
-ConfigMap pods actually read, and one `skew` verdict comparing the two kit numbers: `same`/`behind`/`ahead`/`unknown`,
-with the `jr2 up` consequence spelled out and, in checkout mode, a reminder that `same` is weak and the hash is the
-address. Nothing is computed that `jr2 up` computes: no bundle staging, no local hash. It is the one Instance verb that
-reads the Instance without asserting it — a Kit mismatch is a line, never the ADR-0056 refusal, because this is the verb
-you reach for when that refusal fires. It forwards like every verb. The shared addressing flags (`--url`, `-n`,
-`--context`) as every run verb; `--url` leaves only the orchestrator line; `--local` skips the cluster. Exit 0 whatever
-it finds: a report. No registry lookup: "out of date" here means behind the Instance, and `npm view` answers the other
-question.
+never downgraded, so no skew verdict on it), the Kit images of a Custodian and any Sandbox Image refs from the
+`jr2-images` ConfigMap that pods actually read, and one `skew` verdict comparing the two kit numbers:
+`same`/`behind`/`ahead`/`unknown`, with the `jr2 up` consequence spelled out and, in checkout mode, a reminder that
+`same` is weak and the hash is the address. Nothing is computed that `jr2 up` computes: no bundle staging, no local
+hash. It is the one Instance verb that reads the Instance without asserting it — a Kit mismatch is a line, never the
+ADR-0056 refusal, because this is the verb you reach for when that refusal fires. It forwards like every verb. The
+shared addressing flags (`--url`, `-n`, `--context`) as every run verb; `--url` leaves only the orchestrator line;
+`--local` skips the cluster. Exit 0 whatever it finds: a report. No registry lookup: "out of date" here means behind the
+Instance, and `npm view` answers the other question.
 
 **`jr2 check`.** It runs the Instance check of `jr2 up` and nothing more. First it runs the Instance's own
 `tsc --noEmit`. Then it loads each registered Workflow and walks its Machine. The load and the walk find the refusals

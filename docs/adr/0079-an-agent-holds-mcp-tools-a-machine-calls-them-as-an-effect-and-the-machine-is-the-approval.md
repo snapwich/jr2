@@ -41,10 +41,10 @@ second approval in the Harness would be a state that the Machine cannot see.
   `authorization`, explicit `hosts` that leave out the url's host, and explicit `paths` that do not cover the url's
   path. A server with a `secret` needs an `https://` url, as a model endpoint with a bound key does
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); a server with no secret can use
-  `http://`, as a keyless model endpoint can. Such a server needs an entry on the Egress list, also when jr2 itself
-  calls it ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)): `jr2 up` refuses to converge while it
-  has none, and prints the entry to add. In v1 a credential is a static bearer token, a Held secret or an Effect secret.
-  OAuth grants are the next round. `timeout` is for one call, 60 seconds by default.
+  `http://`, as a keyless model endpoint can. The Harness and the Effector call a server from a Custodian, so the
+  server's host needs no entry on an Egress list ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
+  In v1 a credential is a static bearer token, a Held secret or an Effect secret. OAuth grants are the next round.
+  `timeout` is for one call, 60 seconds by default.
 - **An Agent names the servers and the tools that it uses.** `AgentDefinition` gains `mcp?: Array<{ server, tools? }>`.
   `server` is a name of the config's `mcp` block, and `tools` is the allowlist. The field is plain data, as the
   definition is ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)). Each entry is an
@@ -58,14 +58,11 @@ second approval in the Harness would be a state that the Machine cannot see.
   - A remote server needs `tools`: a list of tool names, or `"*"`. The list is a guarantee. The Harness offers only
     those tools and runs only those tools, and no Workspace code can spend the server's secret.
   - A remote server whose secret Workspace code of the Sandbox where the Agent's Turns run can spend takes only `"*"`,
-    and `jr2 up` refuses a list. That is the case when the `workspace()` of that Sandbox grants the secret, when a
-    credentialed `command` of that Workspace names it, or when an `http` Effect of that Workspace whose body is a
-    Worktree file names it ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)), or when that
-    Workspace has rootful Docker access, which lets Workspace code read each Stand-in of its Sandbox
-    ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Each lets a file
-    that the Agent wrote call every tool of the server, so a list would be a hint, and jr2 does not give a hint the form
-    of a guarantee. A `"none"` Agent's Turns run on the Instance Harness, where no Workspace code runs, so it keeps its
-    list.
+    and `jr2 up` refuses a list. That is the case when the `workspace()` of that Sandbox grants the secret, or when a
+    credentialed `command` of that Workspace names it, whose Command pod holds the value
+    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). Each lets a file that the Agent wrote
+    call every tool of the server, so a list would be a hint, and jr2 does not give a hint the form of a guarantee. A
+    `"none"` Agent's Turns run on the Instance Harness, which has no Sandbox, so it keeps its list.
   - A stdio server has no `tools` field. The Agent gets every tool of the server. The server's version is fixed in the
     Sandbox Image, and it runs as Workspace code (below), so a list would guard nothing.
 
@@ -73,7 +70,7 @@ second approval in the Harness would be a state that the Machine cannot see.
   it. One token under two secret names is the author's own act, and jr2 cannot see it.
 
 - **The tool list is fixed for a conversation.** `jr2 up` checks each allowlisted name against the live server, from the
-  check pod and through the Custodian, as the provider preflight checks a model
+  check pod and through its `proxy`, as the provider preflight checks a model
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). It refuses a name that the server does not
   list, and it fails when the server refuses the request (a 401 or a 403: a wrong or expired token), as it fails on a
   model key that the provider refuses. It only warns when the server does not answer. The Harness reads `tools/list` at
@@ -93,14 +90,12 @@ second approval in the Harness would be a state that the Machine cannot see.
   that text as its `reason` ([ADR-0016](0016-agent-turn-mechanics-are-internal.md),
   [ADR-0074](0074-an-unrouted-mechanism-event-is-refused-at-load-and-faults-the-run.md)). A server that does not answer
   at a later call fails that call with jr2's text, and the model reads it.
-- **A stdio server is Workspace code.** The Harness starts it through the spawner, inside the Landlock domain
-  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)), with the domain's env:
-  only the Stand-ins that the `workspace()` grants. Its program comes from the Sandbox Image. A stdio server has no
-  `secret` of its own: the secrets that it can spend are those that its Workspace grants. The Harness never starts a
-  server with pi-mcp's own spawn: that process would be outside the domain, and it would inherit the env of the Harness
-  process, every Stand-in and the path to the control Stand-in with it. The Instance Harness has no domain
-  ([ADR-0077](0077-jr2-requires-landlock-in-the-kernel-that-runs-workspace-code.md)), so a Menu-only Agent gets remote
-  servers only.
+- **A stdio server is Workspace code.** The Harness starts it through the guest agent, in the Sandbox
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)), with the env of each
+  program there: only the Stand-ins that the `workspace()` grants. Its program comes from the Sandbox Image. A stdio
+  server has no `secret` of its own: the secrets that it can spend are those that its Workspace grants. The Harness
+  never starts a server with pi-mcp's own spawn: that process would run in the Harness container, as Workspace code
+  beside the Harness's key. The Instance Custodian has no Sandbox, so a Menu-only Agent gets remote servers only.
 - **Lifetimes.** A stdio server runs one process for each Agent conversation, from its first Turn to the end of the
   conversation or of the Harness. Two Agents never share a process. When the process stops, the call fails with jr2's
   text, and the next call starts a new process. A remote server has one connection for each Harness, which every
@@ -143,8 +138,8 @@ second approval in the Harness would be a state that the Machine cannot see.
   ignored: the server is not the author. In v1 an `mcp` Effect calls a remote server only, from the Instance Effector. A
   stdio server for an Effect is Later.
 - **Two clients, one protocol.** The Harness uses `@earendil-works/pi-mcp` behind a jr2 interface, with a jr2 stdio
-  transport over the spawner. The interface does not depend on the engine, so another engine keeps the MCP tools. The
-  Effector has a small MCP client of its own in Go, with the standard library only, over Streamable HTTP. Both speak
+  transport over the guest agent. The interface does not depend on the engine, so another engine keeps the MCP tools.
+  The Effector has a small MCP client of its own in Go, with the standard library only, over Streamable HTTP. Both speak
   protocol `2025-11-25`, the revision that pi-mcp speaks.
 - **The printed conversation shows an MCP call as `<server>/<tool>`**, with its input bounded as every call's is
   ([ADR-0023](0023-the-harness-prints-the-conversation.md)). A pick prints by its event's name, as before, so the two
@@ -167,26 +162,24 @@ second approval in the Harness would be a state that the Machine cannot see.
   stdio server holds the token, the list stops nothing. A field that reads as a limit and is not one is worse than no
   field.
 - **A tool API of jr2's own** (a TypeScript function and a schema, run by the Harness). Rejected. It is a second
-  contract beside MCP, its code would run in the Harness process or in the domain with a new seat, and an engine change
+  contract beside MCP, its code would run in the Harness process or in the Sandbox with a new seat, and an engine change
   would carry it again. An MCP server is the same function behind a contract that every engine speaks.
 - **One secret for each host and header**, which `jr2 up` refused before this decision (ADR-0059's R5). Rejected: two
-  servers of one service (two Slack workspaces) send their tokens to one host in one header, and all the Agents of an
-  Instance share one Custodian. The Custodian already chose the value by the Stand-in in the header, so only the refusal
-  went.
-- **Start a stdio server with pi-mcp's own spawn.** Rejected: the process would be outside the domain, with every
-  Stand-in in its env (ADR-0076).
+  servers of one service (two Slack workspaces) send their tokens to one host in one header, and one Agent can name
+  both. `proxy` chooses the value by the Stand-in in the header.
+- **Start a stdio server with pi-mcp's own spawn.** Rejected: the process would be Workspace code in the Harness
+  container (ADR-0076).
 - **Protocol `2026-07-28`.** Not now: pi-mcp speaks `2025-11-25`, and the servers that the target user runs speak it.
 
 ## Consequences
 
 - `jr2.config.ts` gains the `mcp` block, and `AgentDefinition` gains `mcp`. The Effect kinds gain `mcp` (ADR-0067).
-- The Custodian holds what each pod's Agents name, the Instance Harness's too (ADR-0059): an Agent's MCP server secret
-  is held for the pod where its Turns run. The Custodian chooses a secret by the Stand-in that a request carries, so two
-  secrets can share one host and one header.
+- The `proxy` of a Custodian holds what the Agents of its Harness name, the Instance Custodian's too (ADR-0059): an
+  Agent's MCP server secret is held in the Custodian where its Turns run. `proxy` chooses a secret by the Stand-in that
+  a request carries, so two secrets can share one host and one header.
 - An Agent's MCP tools reach the model, so the `@model` tier gains the claim `mcp-then-pick` (ADR-0066).
-- A stdio server shares the domain with the other Workspace code of its Sandbox. Other Agents' code can trace it and
-  write to its stdin. It holds no control credential, but its results are as trusted as the output of `bash`, and no
-  more.
+- A stdio server shares the Sandbox with the other Workspace code there. Other Agents' code can trace it and write to
+  its stdin. It holds no control credential, but its results are as trusted as the output of `bash`, and no more.
 - An `elicitation/create` request does not name the call that sent it. When it comes on a connection with one call in
   flight, that call fails with jr2's text. When more calls are in flight, which a remote server's one connection for
   each Harness makes possible, jr2 cannot tell which call asked: no call is marked, and each fails with the server's own
@@ -194,10 +187,10 @@ second approval in the Harness would be a state that the Machine cannot see.
 - A remote server's results come from outside the Instance. They can carry a prompt injection, as a web page can. The
   allowlist bounds what the Agent can do with the server's token; the Machine bounds what the run does.
 - Tests: the unit tier checks the config and the allowlist rules, and the Harness's client against an in-memory server.
-  The Harness's tests drive a stdio server through the spawner, and check that it holds only the granted Stand-ins. The
-  default e2e tier checks the refusals of `jr2 up` and of the publish door. The `@kind` tier checks the live tool list
-  from the check pod, an Agent's calls to two servers on one host, each through the Custodian with its own value, and an
-  `mcp` Effect from the Instance Effector; the server sees each value and never a Stand-in. The Effector's Go tests
-  check the `mcp` kind against a test server. The Custodian suite checks two secrets on one host in one header.
+  The Harness's tests drive a stdio server through the guest agent, and check that it holds only the granted Stand-ins.
+  The default e2e tier checks the refusals of `jr2 up` and of the publish door. The `@kind` tier checks the live tool
+  list from the check pod, an Agent's calls to two servers on one host, each through the Custodian with its own value,
+  and an `mcp` Effect from the Instance Effector; the server sees each value and never a Stand-in. The Effector's Go
+  tests check the `mcp` kind against a test server. The tests of `proxy` check two secrets on one host in one header.
 - The OAuth round must look again at client registration: the `2026-07-28` spec deprecates dynamic client registration
   for Client ID Metadata Documents.

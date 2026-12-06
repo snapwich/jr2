@@ -298,8 +298,8 @@ processes of the User Container, and thus use your `ssh-agent`. See
 - Reference: [`workspace`](../reference/authoring-surface/workspace.md),
   [`SandboxOptions`](../reference/authoring-surface/type-sandboxoptions.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md), [`jr2 up`](../reference/cli.md#up)
-- [ADR-0037](../reference/decisions/0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md): the Instance
-  builds its Sandbox Images, and jr2 injects the Harness.
+- [ADR-0037](../reference/decisions/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md): the
+  Instance builds its Sandbox Images, and jr2 injects the Harness.
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md): the containers of the Sandbox pod, and how you
   reach the User Container.
 - [ADR-0049](../reference/decisions/0049-a-machine-carries-its-parts-and-composes-by-invoke.md): a Machine carries its

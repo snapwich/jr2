@@ -1,0 +1,222 @@
+# agent-sandbox runs a Sandbox's pod; the operator composes it, and the Orchestrator only asks
+
+Each Sandbox is a `Sandbox` custom resource of agent-sandbox (`agents.x-k8s.io/v1beta1`, the core release of the
+kubernetes-sigs project), and agent-sandbox's controller is the lifecycle controller: it makes the one pod of a Sandbox
+CR from the CR's `spec.podTemplate`, and it deletes the CR at the CR's `spec.shutdownTime`, after which the garbage
+collector deletes the pod. `jr2 up` installs the controller, or uses the install of another owner as it is
+([ADR-0019](0019-one-converging-command-against-the-current-context.md)). jr2 keeps three things of its own around it:
+the operator, which composes each Sandbox and its Custodian from an object that the Orchestrator writes; an admission
+policy that refuses a second pod for a Sandbox ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md));
+and the operator's report of each pod's state to the Orchestrator
+([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)). It uses no warm pools.
+
+## The Orchestrator asks, and composes nothing
+
+The Orchestrator runs the Assembly: code that the Instance's author wrote, with each package that it imports. Who can
+make a pod in a namespace can mount each Secret of that namespace into it. So a process that runs such code must not be
+able to make a pod, or to write the template of one.
+
+The Orchestrator's Role holds two kinds of `jr2.dev`, in its own namespace: `workspaces` and `commands`. It holds no
+verb on a pod, a Secret, a Service, a NetworkPolicy or a ConfigMap, and none on a `Sandbox` of agent-sandbox.
+
+A **Workspace object** asks for one Sandbox and its Custodian. It states only what differs from run to run:
+
+- `assembly`, the hash of the Assembly that the run holds, and `workspace`, the Workspace's id in that Assembly;
+- the run and the Workspace's path in it, which become the labels that the `jr2 workspace` verbs select by;
+- `repos`, the url of each Repo Slot that the Machine binds from the run's input
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md));
+- `handoff`, the staged commit that a nested Workspace takes
+  ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md));
+- `shutdownTime`, which the Lease moves (below), and the Lease's hold mark (ADR-0021);
+- `publicKey`, the Orchestrator's public key for this placement
+  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)).
+
+A **Command object** asks for one Command pod
+([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-signs-its-wire.md)). It names its Workspace object, the Effect
+by its slot in the Assembly, and a random value, by which the Effector knows the pod's guest agent. From one Command
+object the operator makes one pod, one time, with the image and the secrets that the converged ConfigMap states for that
+slot, behind the Fence of the Workspace's Sandbox, and it writes the pod's phase into the object's status. The
+Orchestrator deletes the object when it has read the command's outcome.
+
+**The facts of a Machine come from the converged ConfigMap, never from the object.** For each Assembly, `jr2 up` writes
+one immutable ConfigMap, `jr2-converged-<assembly hash>`, and keeps it while the Assembly is the current one or a live
+run holds it ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)). It holds, for
+each Workspace: its Size, its Sandbox Image by digest, its User Container, its Docker access, its Egress list, the name
+of each Secret that it grants and that its Effects use, its bound Repos, and the parts that it lends to a Chart
+([ADR-0070](0070-a-machine-lends-its-parts-to-a-chart.md)). The operator reads these by the object's two ids. So an
+object cannot name an image, a Secret, a Size or a host, and a Chart gets only parts that are in the ConfigMap. A url in
+`repos` must match an entry of `git.credentials`, as ADR-0051 states, and the operator refuses an object whose url
+matches none.
+
+## The operator composes the pair
+
+The **operator** is jr2's controller of Workspace objects and Command objects. It runs once for the cluster, and it runs
+jr2's code only. From one Workspace object it makes four objects, in three steps:
+
+1. the pair's NetworkPolicy and the Custodian's Service
+   ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), so that no pod of the pair is on the network
+   before its policy;
+2. the Custodian pod: the Harness, the Effector and `proxy`, each with only the Secrets that the ConfigMap names for it
+   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md), ADR-0068), and the Orchestrator's
+   public key;
+3. the `Sandbox` CR of agent-sandbox, after the Custodian pod is Ready and the operator has read the public keys of its
+   Harness and Effector (ADR-0058) and the certificate of the Sandbox's CA (ADR-0059), because the template holds them.
+   So the Custodian, its Service and the policy serve before the Sandbox sends its first packet.
+
+**The operator makes each pod of a pair one time.** When it makes the Custodian pod and the Sandbox CR, it records the
+UID of each in the status of the Workspace object. It never makes a second one for that object: a Custodian pod or a
+Sandbox CR that is gone stays gone, the status says so, and the Workspace has no Continuity (ADR-0021).
+
+The template of the Sandbox CR holds:
+
+- the containers: the container of the Sandbox Image, whose first process is the guest agent, which an init container
+  copies in; the User Container and the Docker daemon ([ADR-0005](0005-sandbox-pod-composition.md)), with their probes
+  (ADR-0063) and `terminationMessagePolicy: FallbackToLogsOnError`;
+- the hardening at the host boundary: `automountServiceAccountToken: false`, the pod's seccomp profile `RuntimeDefault`,
+  `fsGroup`, and a `securityContext` (`runAsNonRoot`, `allowPrivilegeEscalation: false`, drop `ALL`, seccomp
+  `RuntimeDefault`) on each container that jr2 owns (ADR-0005), but the Docker daemon's container, which is privileged
+  in the guest and states its own
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md));
+- the pod's place behind the Fence: the labels that the pair's NetworkPolicy selects, and the address of the Custodian's
+  Service as its only DNS server (`dnsPolicy: None`) (ADR-0084);
+- in the VM case and the gVisor case, the RuntimeClass of that case (ADR-0085);
+- the Size as resources and the priority class `jr2-sandbox`
+  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement from `sandbox.*`, and a
+  soft affinity that keeps the Sandbox and its Custodian on one node
+  ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md));
+- the public keys that the guest agent answers (ADR-0058), and the certificate of the Sandbox's CA (ADR-0059).
+
+The operator gives each object labels of its own, with a random id for the pair, and it copies no label and no
+annotation from the Workspace object. The Workspace object owns each of the four from its creation, so the garbage
+collector deletes them with it.
+
+On the Sandbox CR the operator writes `service: false`, so agent-sandbox makes no Service: nothing on the cluster's
+network but its own Custodian reaches a Sandbox (ADR-0084). It writes `shutdownPolicy: Delete` and the Workspace
+object's `shutdownTime`. It writes each of these values explicitly, because agent-sandbox's defaults differ (it keeps a
+CR whose time has passed, and it keeps a Service that another controller owns under the CR's name and then reports an
+error).
+
+agent-sandbox adds a label (`agents.x-k8s.io/sandbox-name-hash`), two annotations and its controller owner reference to
+the pod. It drops a template label or annotation under its own prefixes (`agents.x-k8s.io/`,
+`extensions.agents.x-k8s.io/`), and jr2 writes none. The pod has the CR's name. A later change of the template's labels
+and annotations reaches the live pod; a change of the template's spec does not, so the pod stays the pod that was made
+(ADR-0021).
+
+The objects name nothing of clones, Worktrees or Agents. The Harness layers those on after both pods are Ready, at the
+Orchestrator's attach (ADR-0063). The Workspace object is the durable desired state: a Sandbox outlives an Orchestrator
+restart, and its end at its shutdown time needs no live Orchestrator.
+
+**The operator reports, and the Orchestrator watches only its own objects.** The operator watches the two pods and the
+Sandbox CR of a pair and writes what the Orchestrator needs into the status of the Workspace object: the phase, the
+Custodian's address and public keys, the Sandbox pod's name and UID, each container's restarts and last end (its reason,
+exit code and message), and the conditions of scheduling (ADR-0063).
+
+**The operator's rights.** Its ClusterRole holds the two kinds of `jr2.dev` and their status, agent-sandbox's `Sandbox`,
+and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the converged ConfigMaps. It holds no
+`get` and no `list` on a Secret: a pod names a Secret, and the kubelet reads it. It takes the name of each Secret from a
+converged ConfigMap, which the person who runs `jr2 up` wrote, and never from a Workspace object or a Command object.
+
+## The Custodian's images are the kit's; the Sandbox's are the author's
+
+The three containers of a Custodian are Kit images, the same for each Workspace. One Harness **image** serves many
+**Agents**: the Harness resolves model, instructions and its Menu at runtime with no rebuild, from the definition that
+each admission carries ([ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md),
+[ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)) and from the Menu that it reads from the
+Orchestrator at each Turn (ADR-0013). So the operator gives fixed images plus config, and nothing builds an image for an
+Agent.
+
+The Sandbox Image and the User Container's image are the author's
+([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)). agent-sandbox schedules the pod
+**without understanding its containers**, as a Deployment's controller does with a pod template. Containers cannot be
+added to a live pod, so all that a Sandbox will run must be in the template when the CR is written.
+
+## The end of a Sandbox: the Lease moves its shutdown time
+
+The Orchestrator writes `shutdownTime` on the Workspace object, and the operator copies it to the Sandbox CR.
+agent-sandbox deletes the CR at that time, because its `shutdownPolicy` is `Delete`. The operator deletes a Workspace
+object whose recorded Sandbox CR is gone and whose time has passed, and the garbage collector then deletes each object
+that the Workspace object owns: the Custodian pod, its Service and the pair's NetworkPolicy. This is the backstop, for a
+Sandbox whose Orchestrator is gone, behind the Orchestrator's own teardown
+([ADR-0012](0012-workspace-wrapper-machine.md)). That teardown and `jr2 workspace rm`
+([ADR-0009](0009-cli-and-instance-interface.md)) delete the Workspace object itself, so both pods go at once.
+
+The Lease (ADR-0021) sets the time: the object's first write sets `shutdownTime` to 30 minutes after the write, and each
+renewal sets it to 30 minutes after the renewal. A run parked on a Gate for hours keeps its Sandbox, because its Lease
+still renews. The Sandboxes of an Orchestrator that was killed with `kill -9` go 30 minutes after their last renewal. An
+Orchestrator that restarts within that time attaches again and renews again; one that stays down for longer finds the
+object gone and delivers `workspace.lost` to the restored body. The first write is the first Lease, so an object whose
+run faults before it renews is still deleted on time. The time is set from the object's write, so a Sandbox that waits
+for a node or for quota is never deleted as abandoned ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). A renewal
+changes the object's spec and the CR's, and not a pod: each pod keeps its UID and stays Ready.
+
+The time is absolute: the Orchestrator writes it from its clock, and agent-sandbox's controller reads it with its own.
+Clocks that differ by seconds (ADR-0068 measured a host whose clock steps back by up to 2.9 s) move the end by that
+much, which 30 minutes absorb.
+
+No owner reference ties a Workspace object to a run, because nothing in the cluster represents a run: the Lease asserts
+liveness, and the Orchestrator learns from its watch (ADR-0021, ADR-0063).
+
+## The controllers scale with Sandboxes, not with the cluster
+
+The controllers are deployed once for each cluster ([ADR-0008](0008-orchestrator-as-deployed-app.md)), so their cost
+must follow what jr2 runs, not what the cluster runs.
+
+- **The lifecycle controller caches only its own pods.** jr2 runs agent-sandbox's controller with
+  `--cache-label-selectors=true`, so its Pod and Service caches hold only the objects with agent-sandbox's own label,
+  which each pod that it makes carries; it caches the Sandbox CRs whole. With 20 Sandbox CRs made at once on one kind
+  cluster, each with one busybox pod of `10m`/`16Mi` on runc (not a Sandbox of jr2, and not on Kata), agent-sandbox had
+  all pods Ready in 13.3–16.0 s (4 runs); the pod start, not the controller, set the time (2026-11-29).
+- **The operator caches only jr2's pods.** Its Pod, Service and NetworkPolicy caches select by jr2's own label, and it
+  caches the Workspace objects, the Command objects and the converged ConfigMaps whole.
+
+## Known limitations
+
+These are accepted gaps, recorded so that they are not forgotten.
+
+- **A Sandbox waits for its Custodian.** The template of the Sandbox CR holds the Custodian's public keys, so the
+  operator writes the CR only after the Custodian pod serves. The start of a Sandbox includes the start of its
+  Custodian.
+- **A Custodian can outlive its Sandbox while the operator is down.** agent-sandbox deletes the Sandbox CR at its time
+  with no help. The Custodian pod, which holds the Workspace's secrets, stays until the operator runs again and deletes
+  the Workspace object.
+- **The other containers are plain containers, not native sidecars.** The User Container and the Docker daemon are
+  ordinary `containers`, not Kubernetes ≥1.29 native sidecars (`initContainers` with `restartPolicy: Always`). Nothing
+  orders their start or their end against the container of the Sandbox Image. Revisit if order becomes load-bearing.
+- **Consumers must gate on the Workspace object's status.** Only the phase that the operator writes, from the Ready of
+  the two pods with the recorded UIDs (ADR-0063), means "serving". agent-sandbox's own `Ready` condition on the CR knows
+  nothing of the Custodian.
+- **Two controllers can create pods in each namespace.** agent-sandbox's ClusterRole has `pods`, `services` and
+  `persistentvolumeclaims` (all verbs) in each namespace, and no Secrets, so who can create a Sandbox CR in a namespace
+  can make each pod that the namespace admits there. The operator's ClusterRole has that right, and it can make a pod in
+  each Instance's namespace. These two are the parts that cross Instances, and neither runs an author's code. The
+  Orchestrator's Role holds neither right.
+- **A Sandbox does not suspend.** A run parked on a Gate holds two pods for hours. agent-sandbox can delete a pod and
+  make a new one later, but `/work` is an emptyDir, so the new pod continues nothing (ADR-0021). The problem is the one
+  that Agent Substrate exists for, and upstream Kubernetes has no production checkpoint and restore to build it on.
+
+## Considered options
+
+- **The Orchestrator composes the pod**: it writes the Sandbox CR with the whole pod template, and the Secrets and the
+  ConfigMaps of the Sandbox. Rejected: a Role that creates Sandbox CRs can make each pod that the namespace admits, and
+  so can mount each Secret of the namespace into one. The Orchestrator is the process that runs the author's code and
+  its imports.
+- **An admission policy that judges the template that the Orchestrator writes.** Rejected: the policy must state each
+  field that a pod of each Workspace can hold, from facts that are in the Assembly. That is the composer written two
+  times, and each difference between the two is a Sandbox that is refused or a field that nothing judges. A policy also
+  makes nothing: the Custodian, the pair's labels and the order of the pair stay the Orchestrator's to make.
+- **agent-sandbox's templates and claims**, where the Orchestrator writes a claim against a template that `jr2 up`
+  wrote. Rejected: a claim makes one pod. A Sandbox needs a Custodian, a Service and a NetworkPolicy that are made in
+  order, with keys that go from one to the next, and a claim cannot carry what differs from run to run: a Repo's url, a
+  Handoff, the Orchestrator's key.
+- **jr2's own controller makes the Sandbox's pod, with no agent-sandbox.** Rejected: one pod for an object, and its end
+  at a time, is code that a project of the Kubernetes community maintains for the same purpose. The operator composes,
+  and agent-sandbox runs.
+- **A pod with no object above it.** Rejected: the Workspace object is the durable desired state that outlives an
+  Orchestrator restart, and a pod with no controller has no end at a time when its Orchestrator is gone.
+- **A Sandbox resource that knows clones and Worktrees**, with an init container that clones. Rejected: it fixes the
+  Repos when the pod is made, which rules out the late attach (ADR-0063), and it puts a Machine's work in the
+  infrastructure, which stays workflow-agnostic: git and Worktrees are one piece that a coding Machine adds.
+- **agent-sandbox's warm pools.** Not installed: a warm pod is a pod that jr2 did not compose for its Workspace, and it
+  holds a Size for nobody (ADR-0060). jr2 installs the core release only.
+- **A Service for each Sandbox**, which agent-sandbox makes with `service: true`. Rejected: nothing on the cluster's
+  network but its own Custodian reaches a Sandbox (ADR-0084).

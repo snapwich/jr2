@@ -32,10 +32,10 @@ their own maintainers, and the escapes shipped in systems that used them were in
 - **An Open body is the slot a Chart binds, and a Chart wrapper is the Machine that declares it.** A Machine declares a
   body slot and leaves it Open for a run to bind, the one Open part that a run, not a composer, binds
   ([ADR-0054](0054-the-kit-ships-machines-and-a-shipped-machine-leaves-its-parts-open.md)), as a per-run Repo Slot is
-  bound from the door ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-on-the-node.md)). The declaration
-  states three things: what it **lends**, by slot name (Agents, Effects, child Machines, guards, actions, delays); what
-  a Chart may **define** (the models and the Workspace access its own Agents may have); and the **ceilings** (below).
-  Nothing a Chart names resolves anywhere but there. "Wrapper" unqualified keeps
+  bound from the door ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). The
+  declaration states three things: what it **lends**, by slot name (Agents, Effects, child Machines, guards, actions,
+  delays); what a Chart may **define** (the models and the Workspace access its own Agents may have); and the
+  **ceilings** (below). Nothing a Chart names resolves anywhere but there. "Wrapper" unqualified keeps
   [ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)'s sense, any Machine with a body slot,
   `workspace()` and `pool()` included; a Chart wrapper is the one whose body a run binds.
 - **A Chart mints routing, events and Agents; it borrows reach.** It mints its states and transitions; its Vocabulary,
@@ -168,7 +168,7 @@ their own maintainers, and the escapes shipped in systems that used them were in
   wrapper and holding nothing else jr2 reads (a `_` or `.` directory is a helper's, as ADR-0050 has it, and a
   `.chart.json` at the flat level is a warning, never a Chart). Another file in such a directory is a warning too,
   except in a docker context that a registered Machine names: a module ships its context beside it
-  ([ADR-0037](0037-an-instance-builds-its-sandbox-images-jr2-injects-the-harness.md),
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md),
   [ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)), so `import.meta.resolve("./python")` in
   `workflows/pytest.ts` is `workflows/python/`, a folder jr2 reads, and the warning would be false. A Chart file is
   published by `jr2 up`, which admits every Chart file on the host before any cluster work, reproducible from the

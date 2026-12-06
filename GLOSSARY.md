@@ -84,7 +84,7 @@ _Avoid_: public API (the CLI and the HTTP API are public too), SDK, authoring AP
 **Orchestrator**:
 The runtime that runs Machines, as the single writer of their run snapshots. Single means one writer, not one Workflow
 per process: one Orchestrator hosts many Workflows and many runs.
-_Avoid_: runner, engine (the loop in a Harness that runs a model)
+_Avoid_: runner, engine (the loop that runs a model)
 
 **Run status**:
 How a run of a Workflow stands, as the Orchestrator records it: `live` while it runs, then one of six ends. `done`: the
@@ -124,7 +124,7 @@ so no definition can name it.
 _Avoid_: overrides, input (unqualified), working directory (the mechanism, not the concept)
 
 **Turn Placement**:
-The mechanism half of a Turn, stated instead of resolved: where its Harness is and which Sandbox can deliver its picks.
+The mechanism half of a Turn, stated instead of resolved: where its Harness is and which Custodian delivers its picks.
 It is not an authoring surface: in a real run, an Agent in a Sandbox gets it from its Workspace and an Agent with no
 access to the Workspace goes to the Instance Harness, so only a test tier with no Workspace states it.
 _Avoid_: coordinates, connection, transport
@@ -345,16 +345,16 @@ The repo's own text to an Agent in `/work`: the context files (`AGENTS.md`, `CLA
 to its Worktree's root (in `/work` or a slot's folder, that folder alone), or up to `/work` when the Workspace's
 `projectContext` is `"workspace"`; the skills in `.pi/skills`, as pi finds them; of these, only the files that git does
 not ignore, and a tracked file as the index has it; and the Sandbox Image's user context
-(`~/.pi/agent`), when the image has one, which the pod mounts read-only from the image. It is in
+(`~/.pi/agent`), when the image has one, which the Harness reads from the Sandbox as Workspace code left it. It is in
 the system prompt after the `instructions` and before the Briefing's standing part. It is loaded once for each folder of
 a conversation. A Menu-only Agent has none.
 _Avoid_: Briefing (jr2's own text), instructions (identity's word), memory
 
 **Working tools**:
-The file and shell tools that the Harness runs in its own container: what an Agent may do, as its Menu is what it may
-say. Every program that they run, and their file I/O, is confined, so it cannot reach what the Harness itself holds,
-except through a Docker daemon with rootful Docker access. The Agent's access to the Workspace decides which of them it
-gets, and a Menu-only Agent gets none.
+The file and shell tools of an Agent, which its Harness runs in the Agent's Sandbox through the guest agent: what an
+Agent may do, as its Menu is what it may say. No program that they run can reach what the Harness holds, because the
+Harness is not in the Sandbox. The Agent's access to the Workspace decides which of them it gets, and a Menu-only Agent
+gets none.
 _Avoid_: tools (unqualified), sandbox tools
 
 **MCP tools**:
@@ -368,47 +368,75 @@ _Avoid_: connector, plugin, integration, extension, tools (unqualified)
 ### Sandboxes, Harnesses and secrets
 
 **Sandbox**:
-The isolated pod in which an Agent works, with a filesystem of its own, a network whose only exit is the Custodian, and a
-kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host resources:
-no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its files and
-have free rein in it, and jr2 trusts nothing that a Sandbox puts out.
+The isolated pod in which an Agent works, with a filesystem of its own, a network whose only exit is its Custodian, and
+a kernel of its own where the Instance's Isolation case gives one. Agents in different Sandboxes share no host
+resources: no ports, no filesystem, no process space. It is jr2's security boundary: the Agents in one Sandbox share its
+files and have free rein in it, jr2 trusts nothing that a Sandbox puts out, and jr2 keeps no Harness and no secret of
+its own in it. From the inside, a Sandbox behaves like an ordinary Linux host; enforcement stays outside it so an Agent
+works on its task rather than debugging or probing its environment.
 _Avoid_: worker pod, container, VM, microVM
 
+**guest agent**:
+jr2's one program in a Sandbox, `execd`, and the first process there: it runs the programs and the file operations that
+the Sandbox's Custodian asks for, and it serves no other caller. It holds no secret and decides nothing, so Workspace
+code that takes its place gets nothing outside the Sandbox.
+_Avoid_: agent (unqualified: an Agent is a role of a model), Harness (which is never in a Sandbox), spawner, runner,
+shim
+
+**guest harness**:
+A program of another maker that has an engine of its own, such as Claude Code or Codex, and that the Harness starts in
+the Sandbox and drives for one conversation. It is in the Sandbox with Workspace code, so jr2 trusts what it puts out as
+it trusts the Sandbox: not at all.
+_Avoid_: Harness (unqualified: that is jr2's own, in a Custodian), engine (the loop that it holds), agent, CLI, runner
+
 **Harness**:
-jr2's own long-running server that hosts the conversations of Agents and executes their Working tools and calls their
-MCP tools, in every Sandbox and once per Instance as the Instance Harness. It holds no Agent of its own: each Submission
-carries the definition that it runs.
+jr2's own long-running server that hosts the conversations of Agents, runs their Working tools in their Sandbox and
+calls their MCP tools. It is a container of a Custodian and is never in a Sandbox: each Sandbox has one in its
+Custodian, and the Instance has one as the Instance Harness. A program in a Sandbox that has an engine of its own is a
+guest harness, never a Harness. It holds no Agent of its own: each Submission carries the
+definition that it runs.
 _Avoid_: flue agent, server, `local()`
 
 **engine**:
-The loop in a Harness that runs a model's requests and the tool calls of each model answer, for one conversation. The
-Harness can replace it: the engine is not the Harness's contract. What the engine keeps of a conversation is its
-**engine part**, in a folder that the engine names, which jr2's record does not read.
-_Avoid_: runtime, runner, agent loop, harness (the server that holds the engine; also the industry's word for an engine
-such as Claude Code or Codex), Orchestrator
+The loop that runs a model's requests and the tool calls of each model answer, for one conversation: in the Harness, or
+in a guest harness. The Harness can replace it: the engine is not the Harness's
+contract. What the engine keeps of a conversation is its **engine part**, in a folder that the engine names, which jr2's
+record does not read.
+_Avoid_: runtime, runner, agent loop, harness (the server that holds the engine; a program such as Claude Code or
+Codex is a guest harness), Orchestrator
 
 **Instance Harness**:
-The one Harness of an Instance that is in no Sandbox: the Turns of every Menu-only Agent run on it, also when a
-Workspace encloses that Agent. Its pod has no Worktree and is behind a Fence as a Sandbox is, and it keeps a
-conversation only while a live run holds it.
+The Harness of the Instance Custodian, which serves no Sandbox: the Turns of every Menu-only Agent run on it, also when
+a Workspace encloses that Agent. It has no Worktree, and it keeps a conversation only while a live run holds it.
 _Avoid_: shared harness, global harness, dev harness
 
 **Custodian**:
-The one part of an Instance, outside every Sandbox, that holds the Held secrets of each Harness and decides all traffic
-out of each Sandbox: it carries what the Sandbox's Egress list permits and refuses all else, with a reason. No Agent
-executes code in it, and no traffic of a Sandbox goes around it.
-_Avoid_: proxy (the mechanism, and the Forward's word), sidecar, MITM, vault, egress gateway, gateway, firewall
+The pod of jr2's own programs that is outside a Sandbox and serves that one Sandbox, or serves none as the Instance
+Custodian. It holds each secret that the Sandbox's work uses, and it decides all traffic out of the Sandbox: it carries
+what the Sandbox's Egress list permits and refuses all else, with a reason. Its programs are in three containers, so
+that each holds only what it needs: the Harness, which holds no secret; the Effector, which holds the Effect secrets;
+and `proxy`, which holds the Held secrets and receives the Sandbox's traffic. No Workspace code runs in it, and no
+traffic of its Sandbox goes around it. A Sandbox and its Custodian are one unit: when one of them is gone, the Workspace
+has no Continuity.
+_Avoid_: proxy (one container of it, and the Forward's word), sidecar (it is a pod of its own), Brain, companion, MITM,
+vault, egress gateway, gateway, firewall
+
+**Instance Custodian**:
+The Custodian that serves no Sandbox: at most one per Instance, and present only when the Instance needs it. It holds
+the Instance Harness and the Instance Effector.
+_Avoid_: shared Custodian, global Custodian
 
 **Fence**:
-The network of a Harness pod, a Sandbox or the Instance Harness, which is its only one: all that the pod sends arrives
-at the Custodian, whatever address a process dials and whatever rights it has in the pod. The pod cannot reach another
-such pod, a node or the cluster through it.
-_Avoid_: network policy, firewall, sandbox network, isolation (unqualified)
+The network of a Sandbox or a Command pod, which is its only one: the pod can send to its Custodian and to nothing else,
+each name that it asks for resolves to that Custodian, and all else that it sends is dropped, whatever rights a process
+has in the pod. Through it the pod cannot reach another Sandbox, another Custodian, a node or the cluster.
+_Avoid_: network policy (its mechanism), firewall, sandbox network, isolation (unqualified)
 
 **Egress list**:
 The names that a Sandbox may reach, each with its ports: the Instance states a default, and a Workspace that states its
-own list replaces it. A name decides, and an address is permitted only as an entry of its own. A host that a Held secret is bound to needs no
-entry.
+own list replaces it. A name decides, and an address is never an entry. On one port, each host that speaks TLS or HTTP
+can have an entry, and at most one host that speaks neither. It governs Workspace code only: a host that a Held secret
+is bound to needs no entry, and what the Custodian itself calls for jr2 needs none.
 _Avoid_: allowlist, allowed hosts (**Allowed picks** is a Menu's), whitelist, reach, egress policy
 
 **Intercepted host**:
@@ -423,119 +451,110 @@ client sees the host's own certificate or host key. The Custodian does not see w
 _Avoid_: pass-through host, allowed host, trusted host
 
 **Held secret**:
-A credential that the Harness uses through the Custodian but never holds: a model API key above all, the token of an MCP
-server that an Agent names, and the Sandbox tokens. The Harness holds only its Stand-in, and the secret is never in a
-Sandbox, so no Agent can take it. Workspace code can spend it through the Custodian, while the Sandbox lives, only when
-its Workspace grants that secret or has rootful Docker access.
+A credential that the Custodian holds and that is spent only through it: a model API key above all, the token of an MCP
+server that an Agent names, and each secret that a Workspace grants to its Sandbox. It is never in a Sandbox and never
+in the Harness, which holds only its Stand-in, so no Agent can take it. Workspace code can spend it through the
+Custodian, while the Sandbox lives, only when its Workspace grants that secret, or, for a model's key, while a Turn of a
+guest harness is open.
 _Avoid_: masked secret, injected secret, proxied key, secret (unqualified)
 
 **Stand-in**:
-The value that a Harness holds in place of a Held secret, or that a Sandbox Effector holds in place of an Effect secret
-that the Custodian holds. It means something only to the Custodian, and only toward a host or a route that the secret is
-bound to; sent to a Tunneled host, it arrives as it left. It is secret, and only the Harness itself holds it, or the
-Sandbox Effector for an Effect secret: Workspace code gets a Stand-in only for a secret that its Workspace grants, and
-never the one for the control token, except with rootful Docker access, which reaches each one. The one public Stand-in
-is the fetch token's, which can only ask for a fetch.
+The value that is held in place of a Held secret where the secret must not be: in the Harness, and in a Sandbox for a
+secret that its Workspace grants. It is no secret itself: it means something only to the Custodian, only from a caller
+that may spend that secret, and only toward a host or a route that the secret is bound to; sent to a Tunneled host, it
+arrives as it left. From a Sandbox, the Custodian takes a Stand-in only for a secret that its Workspace grants.
 _Avoid_: placeholder (an Open part's word), dummy key, fake key, token, mask
 
-**Sandbox token**:
-A credential that jr2 makes for one Sandbox, which the Custodian alone holds. There are two. The **control token** lets
-the Harness read each Agent's Menu, deliver its picks, mark its notices heard and send the entries of its conversation,
-for the Agent that the Harness names. The **fetch token** lets
-a process in the Sandbox ask for a fetch of a Repo that the Sandbox holds. Each one is good only for its own work and in its
-own Sandbox, and neither one reaches a Gate.
-_Avoid_: pod token, agent token, slot token, Instance token (the Caller's credential)
-
 **Workspace code**:
-Each process in a Sandbox whose program or input comes from the Workspace's shared files: what an Agent's Working tools
-run, tests and builds, git and what a repository's own config makes it run, a stdio MCP server, a command that a Machine
-runs there, and each container that a Docker daemon of the Sandbox starts for them. Any Agent can run what another Agent
-wrote, so jr2 trusts none of it, and no credential that acts for an Agent is where Workspace code runs, except with
-rootful Docker access.
+Each process whose program or input comes from the Workspace's shared files: what an Agent's Working tools run, tests
+and builds, git and what a repository's own config makes it run, a stdio MCP server, a command that a Machine runs, in
+the Sandbox or in a Command pod, and each container that a Docker daemon of the Sandbox starts for them. Any Agent can
+run what another Agent wrote, so jr2 trusts none of it, and no credential that acts for an Agent is where Workspace code
+runs. The one exception is a guest harness: while its Turn is open, Workspace code can do what the guest harness can.
 _Avoid_: agent code (any Agent can run another's), user code, untrusted code (unqualified), tool process
 
 **Check pod**:
-The one-shot pod in which the provider preflight of `jr2 up` checks the models that the Harness pods run, and the tool
-list of each remote MCP server that an Agent names, before the converge writes an object that the Orchestrator or a
-Harness pod reads. It is behind a Fence on slot 1 and reaches the Custodian as each Harness pod does, and it has its
-own copies of the objects that it reads and labels that no Harness pod has. Its check container calls each model as a Turn calls it. The preflight is the step of `jr2 up`, and a check is what the check
-container does for one model: one call, and at most a second one after an answer in text; for an MCP server, it reads
-its tool list once through the Custodian. `jr2 check` is not this check: it runs the typecheck and the Machine walk of
-`jr2 up`, with no pod and no cluster.
+The one-shot pod in which the provider preflight of `jr2 up` checks the models that the Harnesses run, and the tool list
+of each remote MCP server that an Agent names, before the converge writes an object that the Orchestrator or a Custodian
+reads. It is made as a Custodian is made and calls out as one does, and it has its own copies of the objects that it
+reads and labels that no Custodian has. Its check container calls each model as a Turn calls it. The preflight is the
+step of `jr2 up`, and a check is what the check container does for one model: one call, and at most a second one after
+an answer in text; for an MCP server, it reads its tool list once. `jr2 check` is not this check: it runs the typecheck
+and the Machine walk of `jr2 up`, with no pod and no cluster.
 _Avoid_: probe, probe pod, preflight pod, test pod, Harness (it runs none)
 
 **Effector**:
-The container where jr2's own process holds the secrets that the Orchestrator must not hold and makes the calls to the
-outside that jr2 makes for a Machine or a Hook, and where the Agent executes nothing (except in the Sandbox Effector of a
-Workspace with rootful Docker access): a Sandbox Effector or the Instance Effector. It serves a Machine's Effects and,
-in the Instance Effector, the Hook door, and it knows no Hook kind or service. Every Effect runs in it except a command
-that names no secret, which runs beside the Agent, and a dispatch that names no target, which runs in the Orchestrator's
-own process; a command that runs in it sees a pinned commit, never the live Worktree.
-_Avoid_: Courier, Actuator, Clerk, machine container, tool image
-
-**Sandbox Effector**:
-The Effector as a container in a Sandbox pod, present only when a Machine needs it, that can read the Worktree but not
-write it. It runs a branch push, an Effect that calls a URL with a Worktree file as its body, and a command that names
-an Effect secret.
-_Avoid_: sidecar, worker, runner
+The container of a Custodian where jr2's own process holds the Effect secrets, which the Orchestrator must not hold, and
+makes the calls to the outside that jr2 makes for a Machine or a Hook: the Effector of a Sandbox's Custodian, or the
+Instance Effector. No Workspace code runs in it. It serves a Machine's Effects and, as the Instance Effector, the Hook
+door, and it knows no Hook kind or service. Every Effect runs in it except a command, which runs beside the Agent when
+it names no secret and in a Command pod when it names one, and a dispatch that names no target, which runs in the
+Orchestrator's own process.
+_Avoid_: Courier, Actuator, Clerk, machine container, tool image, Sandbox Effector (no Effector is in a Sandbox)
 
 **Instance Effector**:
-The Effector as a stateless pod of its own, one per Instance, for an Effect that calls a URL and reads no Worktree file,
-for an Effect that calls an MCP server, for a dispatch that starts a run on another Orchestrator, and for the Hook
-door's two operations: it checks an HMAC with a Hook's secret, which the Orchestrator never holds, and makes the door's
-one call out.
+The Effector of the Instance Custodian, for an Effect that calls a URL and reads no Worktree file, for an Effect that
+calls an MCP server, for a dispatch that starts a run on another Orchestrator, and for the Hook door's two operations:
+it checks an HMAC with a Hook's secret, which the Orchestrator never holds, and makes the door's one call out.
 _Avoid_: sidecar, worker, runner
 
+**Command pod**:
+The one-shot pod in which a command that names an Effect secret runs. It holds a clone of the commit that the command
+pins, never the live Worktree, and the secrets that the command names. It is behind a Fence, it reaches out only through
+the Custodian of its Workspace's Sandbox, and it ends with the command.
+_Avoid_: Sandbox Effector, job, runner, worker, sidecar
+
 **Effect secret**:
-A secret as an Effect uses it. The Instance Effector holds its real value. For a Sandbox Effector, the Custodian holds
-the value of a secret that goes in a header, and the Effector holds the value of each other one. It is a placement, not a kind: one secret is a Held
-secret where an Agent's pod names it and an Effect secret where an Effect names it, and it can be both.
+A secret as an Effect uses it: an Effector holds its real value, and the Command pod of a command that names it holds it
+while that command runs. It is a placement, not a kind: one secret is a Held secret where an Agent's work uses it and an
+Effect secret where an Effect names it, and it can be both.
 _Avoid_: secret (unqualified), injected secret
 
 **Sandbox Image**:
-The user-owned image that a Sandbox's Harness runs in: the tools that the Agent's Working tools can reach, the program of each stdio MCP server, and the shell
-that a human gets where the Harness runs. A Workspace names it as a fact of its Machine, built by `jr2 up` or brought
-from a registry, and it carries no part of jr2.
+The user-owned image that a Sandbox runs: the tools that the Agent's Working tools can reach, the program of each stdio
+MCP server, and the shell that a human gets in the Sandbox. A Workspace names it as a fact of its Machine, built by
+`jr2 up` or brought from a registry, and it carries no part of jr2.
 _Avoid_: workspace image (a Workspace is a Machine; the image is the pod's), agent image, harness image (the kit's own),
 toolchain
 
 **Sandbox node**:
 A node that an Instance's Sandboxes may be placed on: every node where an ordinary pod lands, unless the Instance
-selects otherwise, and, in an Instance whose Sandboxes run on a kernel of their own, only such a node that can give
-one. A person labels no node for it. The set moves as nodes come and go, and the node caches of Repos are kept on
-exactly these nodes.
+selects otherwise, and of those only the nodes that can give the Instance's Isolation case. A person labels no node for
+it, and the set moves as nodes come and go.
 _Avoid_: worker, candidate node, eligible node, data-plane node, schedulable node (the wider set that build platforms
 are read from)
 
 **Isolation case**:
-Whether an Instance's Sandboxes run on a kernel of their own or on the node's kernel: a fact of the Instance, which
-follows its Sandbox nodes, never a choice of one Sandbox. Each Sandbox has a kernel of its own when a Sandbox node can
-give one; else each shares the node's kernel, and `jr2 up` says so at each converge. The first value is also called
-the Kata case, because Kata is its one mechanism (ADR-0085); the second is the node's-kernel case.
-_Avoid_: runtime, isolation mode, isolation level, sandbox mode, Kata mode
+Which kernel an Instance's Sandboxes run on: a fact of the Instance, which follows its Sandbox nodes, never a choice of
+one Sandbox. There are three, and an Instance has the first one that its Sandbox nodes can give. In the VM case each
+Sandbox has a kernel of its own, in a virtual machine. In the gVisor case each has gVisor's kernel, which is a process
+on the node. In the node's-kernel case each shares the node's kernel. `jr2 up` says so at each converge of an Instance
+that is not in the VM case.
+_Avoid_: runtime, tier, isolation mode, isolation level, sandbox mode, Kata case (Kata is one mechanism of the VM case),
+Kata mode
 
 **Docker access**:
-Whether a Workspace's Sandbox has a Docker daemon of its own, and as whom the daemon runs: none, the default; rootless,
-which an author gets who asks for Docker, and which keeps Workspace code from acting as an Agent; or rootful, root in
-the Sandbox's kernel, only by that name, which does not. Only a Sandbox on a kernel of its own can have it, and a
-Workspace that asks for it elsewhere is refused, never given less. It is a fact of the Machine, and a customization can
-never make it rootful.
-_Avoid_: Docker mode, mode (a child state of an Agent's state), Docker-in-Docker, DinD, privileged mode, Docker socket
+Whether a Workspace's Sandbox has a Docker daemon of its own, which runs as root in the Sandbox's kernel; the default is
+none. Only a Sandbox in the VM case can have it, and a Workspace that asks for it elsewhere is refused, never given
+less. It gives Workspace code nothing of jr2's, because jr2 keeps no Harness and no secret of its own in a Sandbox. It
+is a fact of the Machine: a composer can change it.
+_Avoid_: Docker mode, mode (a child state of an Agent's state), Docker-in-Docker, DinD, privileged mode, Docker socket,
+rootless, rootful (there is one kind)
 
 **Size**:
 The ceiling of memory and CPU, and nothing else, that a Workspace states for its whole Sandbox and that jr2 reserves in
 full. It is a fact of the Machine, never of a run: a composer can change it, and an Instance only sets the default for a
-Workspace that states none. Where a Sandbox runs on a kernel of its own, the cost of that kernel is on top of the Size,
-not part of it.
+Workspace that states none. The Sandbox's Custodian, and the cost of a kernel that is not the node's, are on top of the
+Size, not part of it.
 _Avoid_: resources, requests, limits (the pod fields it becomes), class (a placement word), quota (the cluster owner's
 cap)
 
 **User Container**:
 An optional container in a Sandbox pod: a user-owned image, named by the Workspace like the Sandbox Image, that runs its
 own entrypoint and shares the pod's checkouts and ports. It is the zero-contract seat for unattended services and for
-sessions whose credentials the Agent must not reach (not with rootful Docker access, where Workspace code can reach each
-container's files: ADR-0085): jr2 puts nothing in its process, not even the Sandbox's trust
-bundle, and never commands or probes it.
+sessions whose credentials the Agent must not reach (not in a Sandbox with Docker access, where Workspace code can reach
+each container's files: ADR-0085): jr2 puts nothing in its process, not even the Sandbox's trust bundle, and never
+commands or probes it.
 _Avoid_: sidecar (its deployment shape), debug container (a one-off attach, not a seat), dev container
 
 ### Work, Workspaces and Repos
@@ -602,7 +621,7 @@ _Avoid_: config, catalog entry
 
 **Project layout**:
 The convention for the checkouts in a Sandbox: under each Repo Slot, the Sandbox's own clone of the Repo, with the
-Worktrees beside it. An Agent reads the clone and works in a Worktree. The node's cache of the Repo is not part of the
+Worktrees beside it. An Agent reads the clone and works in a Worktree. The Instance's cache of the Repo is not part of the
 layout.
 _Avoid_: directory structure, repo tree
 
