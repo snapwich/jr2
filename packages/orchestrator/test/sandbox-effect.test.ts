@@ -34,7 +34,6 @@ import { RunHost } from "../src/run-host.ts";
 import { httpFileWith, pushParts, pushWith } from "../src/sandbox-effect.ts";
 import { createSyncPort, type SyncPortFactory } from "../src/sync-client.ts";
 import type { SyncAnswer, SyncRequest } from "../src/wire.ts";
-import { sandboxEffectorSecret, sandboxEffectorContainer, sandboxEffectorVolumes } from "../src/sandbox-kube.ts";
 import { effectorTarget } from "../src/instance.ts";
 import { effectorKey } from "../src/tokens.ts";
 import { jr2Setup } from "../src/setup.ts";
@@ -655,97 +654,6 @@ test("the kinds' plain data: placement, the brand, what jr2 up reads", () => {
   const carried = partsOf([machine]).effects.find((e) => e.name === "credentialed") as { secrets?: string[] };
   assert.deepEqual(carried.secrets, ["deploy-token"]);
   assert.deepEqual(pusher.effect.kind === "push" && pusher.effect.inputKeys, ["worktree", "sha"]);
-});
-
-test("the Sandbox Effector container: jr2's binary, the Worktree, caches and runtime read-only, its own Secret, key and scratch", () => {
-  const c = sandboxEffectorContainer({
-    image: "registry.example/sandbox:1",
-    keys: ["app-14189a29"],
-    securityContext: { runAsNonRoot: true },
-    secretVolume: "effector-secrets",
-    keyVolume: "effector-key",
-    scratchVolume: "effector-scratch",
-    caVolume: "effector-ca",
-  });
-  assert.equal(c.name, "effector");
-  assert.deepEqual(c.command, ["/opt/jr2/bin/effector"]);
-  const mounts = Object.fromEntries(c.volumeMounts.map((m) => [m.mountPath, m.readOnly === true]));
-  assert.deepEqual(mounts, {
-    "/work": true,
-    "/opt/jr2": true,
-    "/repos/app-14189a29": true,
-    "/run/jr2/secrets": true,
-    "/run/jr2/effector": true,
-    "/run/jr2/scratch": false,
-    "/etc/jr2/effector-ca": true,
-  });
-  const names = c.env.map((e) => e.name);
-  assert.ok(!names.some((n) => /TOKEN|KEY$|SECRET$/.test(n) && n !== "JR2_EFFECTOR_KEY"), "no value in its env");
-  assert.ok(c.env.every((e) => !("value" in e) || String(e.value).startsWith("/") || /^\d+$/.test(String(e.value))));
-  assert.equal(sandboxEffectorSecret("task-review"), "jr2-effector-task-review");
-});
-
-// ADR-0068: the Effector refuses a request signed before its process started. With no probe of its
-// own the pod went Ready on the Harness's while the Effector still read its mounts, the body's
-// first Effect request was signed then, and its answer was that refusal: unsigned, so `unknown`.
-// The probe holds pod Ready (and so the Sandbox's, ADR-0063) until the Effector serves. The pod is
-// on the Fence, where no probe of the kubelet reaches it (ADR-0084), so the probe is an exec of the
-// Effector's own `healthcheck`.
-test("the Sandbox Effector container is probed on its own /healthz: the pod is Ready only once the Effector serves", () => {
-  const c = sandboxEffectorContainer({
-    image: "registry.example/sandbox:1",
-    keys: [],
-    securityContext: { runAsNonRoot: true },
-    secretVolume: "effector-secrets",
-    keyVolume: "effector-key",
-    scratchVolume: "effector-scratch",
-    caVolume: "effector-ca",
-  });
-  const healthcheck = ["/opt/jr2/bin/effector", "healthcheck", "http://127.0.0.1:8082/healthz"];
-  assert.deepEqual(c.readinessProbe, { exec: { command: healthcheck }, timeoutSeconds: 2, periodSeconds: 10 });
-  assert.deepEqual(c.startupProbe, {
-    exec: { command: healthcheck },
-    timeoutSeconds: 2,
-    periodSeconds: 1,
-    failureThreshold: 600,
-  });
-});
-
-// ADR-0068: a credentialed command's child reads the image's top-level trees, bar the denied names
-// (`/run`, `/tmp`'s own rules, …) and the Effector's deny list (`/work`, `/repos`, the scratch). So
-// each mount the provision gives the Effector is in one of those, or one of the two public mounts
-// the child may read. A new mount fails this test until its place is chosen: a secret goes under
-// `/run/jr2`, and a mount under `/etc` or `/opt` is the child's to read.
-test("every Sandbox Effector mount that holds a secret or the Agent's files is where its child is denied; the two others are public", () => {
-  const c = sandboxEffectorContainer({
-    image: "registry.example/sandbox:1",
-    keys: ["app-14189a29"],
-    securityContext: { runAsNonRoot: true },
-    secretVolume: "effector-secrets",
-    keyVolume: "effector-key",
-    scratchVolume: "effector-scratch",
-    caVolume: "effector-ca",
-  });
-  const env = Object.fromEntries(c.env.flatMap((e) => ("value" in e ? [[e.name, String(e.value)]] : [])));
-  const denied = [env.JR2_EFFECTOR_WORK, env.JR2_EFFECTOR_REPOS, env.JR2_EFFECTOR_SCRATCH];
-  const under = (p: string, base: string) => p === base || p.startsWith(`${base}/`);
-  const publicMounts: Record<string, string> = { "/opt/jr2": "runtime", "/etc/jr2/effector-ca": "effector-ca" };
-  for (const m of c.volumeMounts) {
-    if (under(m.mountPath, "/run")) continue;
-    if (denied.some((d) => d !== undefined && under(m.mountPath, d))) continue;
-    assert.equal(publicMounts[m.mountPath], m.name, `${m.mountPath} is readable by a credentialed command's child`);
-  }
-  assert.deepEqual(denied, ["/work", "/repos", "/run/jr2/scratch"]);
-  // The secrets, @git, the key and the config: each under /run.
-  for (const p of [env.JR2_EFFECTOR_SECRETS, env.JR2_EFFECTOR_GIT, env.JR2_EFFECTOR_KEY, env.JR2_EFFECTOR_CONFIG]) {
-    assert.ok(p !== undefined && under(p, "/run/jr2"), `${p} is under /run/jr2`);
-  }
-  // The trust is a ConfigMap, never a Secret.
-  const ca = sandboxEffectorVolumes({
-    sandbox: "ws-1",
-    manifest: { version: 1, secret: "jr2-effector-ws-1", sources: [] },
-  }).find((v) => v.name === "effector-ca");
-  assert.ok(ca && "configMap" in ca);
 });
 
 test("an unsigned squash is built (ADR-0067); an env that sets PATH, HOME or TMPDIR is refused with the fix", () => {

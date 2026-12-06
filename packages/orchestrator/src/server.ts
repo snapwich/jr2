@@ -27,9 +27,11 @@
 //                      own, which speaks the same signed wire (the e2e tier's `mac` Hook check).
 //   JR2_STATE_VOLUME    the size of the state volume claim that `jr2 up` applied (ADR-0065): the
 //                      space guard measures against it. Absent: `runs.volume`, or `5Gi`.
-//   JR2_RUNTIME_CLASS   the RuntimeClass of each Sandbox pod in the Kata case (ADR-0085): jr2's
-//                      `kata-jr2`, which `jr2 up` found. Absent: the node's-kernel case, and a
-//                      Sandbox pod names no RuntimeClass. (`JR2_ISOLATION_CASE` names the case.)
+//   JR2_INSTANCE_HARNESS_KEY  the Instance Harness's public key (ADR-0058), when `jr2 up` runs it in
+//                      an Instance Custodian: the base64 of its raw Ed25519 key. Then its wire is the
+//                      mutual TLS. Absent: the Instance Harness keeps the bearer.
+//   JR2_HARNESS_LISTENER_PORT  the port of the listener for Harnesses (ADR-0058). Default 9443 in a
+//                      pod (KUBERNETES_SERVICE_HOST set), else a port the kernel gives.
 //   JR2_NAMESPACE       the pod's own namespace (Deployment fieldRef) — presence = "deployed":
 //                      Sandboxes are driven in it, and the Custodians' route home is Service DNS.
 //
@@ -64,9 +66,6 @@ import { loadedDigests, readMountDigests } from "./mount-digest.ts";
 import { GIT_CLONE_MANIFEST_KEY, readGitCloneManifest } from "./git-clone.ts";
 import { loadWorkflows, startInstance, type RunningInstance } from "./instance.ts";
 import {
-  HARNESS_CONFIGMAP,
-  HARNESS_CONFIG_KEY,
-  HARNESS_ENV_SECRET,
   HELD_MOUNT,
   IMAGES_KEY,
   IMAGES_MOUNT,
@@ -80,16 +79,16 @@ import {
   HOOK_DIGESTS_KEY,
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
-  FENCE_MOUNT,
 } from "./names.ts";
 import type { AnyStateMachine } from "xstate";
 import { partsOf, type CarriedRepo } from "./parts.ts";
 import { kubeClient, type KubeClient } from "./kube-client.ts";
 import { kubeRepoFetches, type LfsAsk, type RepoFetches } from "./repo-fetch.ts";
 import { kubeRepos, type RepoResources } from "./repos.ts";
-import { kubeSandbox, type FenceWiring, type KubeSandboxPort } from "./sandbox-kube.ts";
+import { kubeWorkspaces, type KubeWorkspacesPort } from "./workspace-kube.ts";
 import {
   custodianClient,
+  type CustodianClient,
   fenceSlotAddress,
   governedPodNode,
   installFenceRoute,
@@ -97,10 +96,10 @@ import {
 } from "./custodian-client.ts";
 import { INSTANCE_HARNESS_SLOT } from "./fence-slots.ts";
 import { slotVlan } from "./custodian-rules.ts";
-import { fenceRangesOf } from "./egress.ts";
-import { readFile } from "node:fs/promises";
+import { fenceRangesOf, type FenceRanges } from "./egress.ts";
 import { watchSandboxes, type SandboxWatch } from "./sandbox-watch.ts";
 import { custodianDialToken, loadSigningKey, mintInstanceToken, watchCallerDigests } from "./tokens.ts";
+import { HARNESS_LISTENER_PORT } from "./harness-listener.ts";
 
 export type ServerMainOptions = {
   /** The instance folder (deployed: the image's WORKDIR, with the state volume at `.jr2`;
@@ -180,8 +179,11 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   // whether to DEPLOY the operator; a provision on a cluster with none fails naming `jr2 up`
   // (sandbox-kube.ts). A host-booted process has no cluster: its `workspace()` runs fault pointedly.
   const dataPlane = namespace !== undefined;
-  let sandbox: KubeSandboxPort | undefined;
+  let sandbox: KubeWorkspacesPort | undefined;
   let fence: FenceWiring | undefined;
+  // The Instance Harness's public key (ADR-0058), when `jr2 up` runs it in an Instance Custodian:
+  // then its wire is the mutual TLS too. Absent: the old path, the bearer.
+  const instanceHarnessKey = env.JR2_INSTANCE_HARNESS_KEY;
   let repos: RepoResources | undefined;
   let fetches: RepoFetches | undefined;
   let watch: LazyWatch | undefined;
@@ -213,75 +215,38 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       cloneSecrets: async () => new Set((await readGitCloneManifest(join(HELD_MOUNT, GIT_CLONE_MANIFEST_KEY))).secrets),
       client,
     });
-    // The one watch (ADR-0063): every Sandbox of this Instance with its pod and the Repos, shared by
-    // the provision, the lease and the fetch ask. Lazy, because a cluster where `jr2 up` installed no
-    // agent-sandbox serves no Sandbox kind, and a watch on it would only log. It starts at boot when the current Assembly
-    // composes a Sandbox: its first list IS the restore reconcile (ADR-0012).
+    // The Sandbox watch of the old design, for the old fetch ask alone (ADR-0053 as it was): it
+    // starts on the first ask. The Sandbox port watches the Workspace objects (below).
     watch = lazyWatch(() => watchSandboxes(client, { namespace }));
-    if (carried.composesSandbox) watch.start();
     // The ask a pod makes when something inside it fetches (ADR-0053): it marks the Sandbox's pod
     // template and waits on the same watch the provision waits on.
     fetches = kubeRepoFetches({ namespace, client, watch });
-    sandbox = kubeSandbox({
-      // Named here the same way HARNESS_CONFIGMAP is: a jr2-owned mount path, deliberately NOT an
-      // env knob — there is no image escape hatch left to configure (ADR-0038). Note what this
-      // buys: the map is read per provision, so an instance whose `jr2-images` ConfigMap is not yet
-      // mounted still BOOTS and serves — only a provision fails, pointing at `jr2 up`. That is the
-      // correct blast pattern, and the stale-read window is one kubelet propagation.
-      imagesPath: join(IMAGES_MOUNT, IMAGES_KEY),
-      // What comes from the config, read per provision off the current Assembly's (ADR-0069).
-      settings: () => {
-        const config = applied();
-        return {
-          // The fence (ADR-0051): a per-run url must match one of these, or the provision refuses it.
-          credentials: credentials(),
-          // The Harness containers' env (ADR-0018): what this instance can REACH (the custom provider
-          // — no Agents, they ride each Turn since ADR-0049), then the instance's own valueFrom
-          // entries (literal values already live in the jr2-harness-env Secret below).
-          env: [
-            {
-              name: "JR2_HARNESS_JSON",
-              valueFrom: { configMapKeyRef: { name: HARNESS_CONFIGMAP, key: HARNESS_CONFIG_KEY } },
-            },
-            ...(config?.harness?.env ?? []).filter((v) => v.valueFrom !== undefined),
-          ],
-          envFrom: [{ secretRef: { name: HARNESS_ENV_SECRET } }, ...(config?.harness?.envFrom ?? [])],
-          // Presence only — the PEM itself was materialized into the jr2-ca ConfigMap by `jr2 up`
-          // (ADR-0020); the in-cluster config eval never reads the file.
-          caBundle: config?.harness?.caBundle !== undefined,
-          // Which nodes are Sandbox nodes (ADR-0052) — the pod template carries it.
-          ...(config?.sandbox ? { placement: config.sandbox } : {}),
-          // The Size of a Workspace that states none (ADR-0060), and the class its pod runs under.
-          ...(config?.sandbox?.resources ? { defaultSize: config.sandbox.resources } : {}),
-          ...(config?.priorityClasses?.sandbox ? { priorityClassName: config.priorityClasses.sandbox } : {}),
-        };
-      },
-      // A held run's provision names the current Assembly when its image is not in the map.
-      currentAssembly: () => currentHash,
-      // Where a provision records the Repos it names, before the CR names them.
-      repos,
-      // The Isolation case (ADR-0085): `jr2 up` gives this process jr2's RuntimeClass in the Kata
-      // case, and none in the node's-kernel case. A new case rolls the process.
-      ...(env.JR2_RUNTIME_CLASS ? { runtimeClassName: env.JR2_RUNTIME_CLASS } : {}),
-      signingKey,
+    // The Sandbox port (ADR-0001): one Workspace object for each Sandbox, and its status alone is
+    // read. The operator composes the pair from the object and the converged ConfigMap of the
+    // Assembly, so this process names no image, no Secret and no Size. Its watch is its own, on the
+    // Workspace kind, and starts on the first use.
+    sandbox = kubeWorkspaces({
       namespace,
       client,
-      watch,
-      // A Sandbox goes behind the Fence, or is refused when there is none (ADR-0084).
-      ...(fence ? { fence } : {}),
+      signingKey,
+      // The fence (ADR-0051): a per-run url must match an entry, read off the config that applies.
+      credentials,
+      // A run that names no Assembly asks under the current one (ADR-0069).
+      currentAssembly: () => currentHash,
+      // The Instance Harness's key, when `jr2 up` runs it in an Instance Custodian (ADR-0058).
+      ...(instanceHarnessKey !== undefined ? { instanceHarnessKey } : {}),
     });
-    // The process's route to a Harness pod behind the Fence (ADR-0084): each client of a Harness or
-    // a Sandbox Effector that dials a slot address goes through the Custodian pod on its node.
-    // The Instance Harness is on slot 0, and its node is in the EndpointSlices of its headless
-    // Service (ADR-0031): the Orchestrator reads no Pod of it.
+    if (carried.composesSandbox) sandbox.start();
+    // The process's route to the Instance Harness behind the old Fence (ADR-0084): through the
+    // Custodian pod on its node. A Sandbox's Harness is in its own Custodian, at the address that
+    // the status of its Workspace object gives, and needs no route.
     if (fence) {
-      const kube = sandbox;
       const { ranges, range } = fence;
       const harnessNode = governedPodNode({ kube: client, namespace, service: INSTANCE_HARNESS_PODS_SERVICE });
       installFenceRoute({
         custodian: fence.custodian,
         slotOf: (host) => slotOfAddress(ranges, range, host),
-        nodeOf: (slot) => (slot === INSTANCE_HARNESS_SLOT ? harnessNode() : kube.fenceNode(slot)),
+        nodeOf: (slot) => (slot === INSTANCE_HARNESS_SLOT ? harnessNode() : Promise.resolve(undefined)),
       });
     }
   }
@@ -342,7 +307,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       bound = true;
       currentHash = published.hash;
       carried = partsOf(workflows.map((w) => w.machine));
-      if (carried.composesSandbox) watch?.start();
+      if (carried.composesSandbox) sandbox?.start();
       if (repos) repoPass(repos);
     },
     // The Assemblies the hourly sweep let go (ADR-0069): a run that finished released its hold.
@@ -385,17 +350,24 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // Where an http Effect runs (ADR-0068): the Instance Effector's headless Service. `jr2 up`
     // converges it whenever a registered Machine carries an http Effect.
     ...(instanceEffector !== undefined ? { instanceEffector } : {}),
-    // Where a push, a file-body http or a credentialed command runs (ADR-0068): a Sandbox's Effector,
-    // when `jr2 up` placed an Effect there.
-    // Its slot's address, which its requests are signed for, through the Custodian pod on its node
-    // (ADR-0084). With no Fence there is no Sandbox, and so no Sandbox Effector.
-    ...(fence && sandbox
+    // A Sandbox's Effector is in its Custodian (ADR-0068): its wire there is not built yet, so no
+    // Sandbox Effector is wired, and a push, a file-body http or a credentialed command faults by
+    // name. The status of the Workspace object holds its key (`sandbox.effectorKey`).
+    // The public key of each placement's Harness (ADR-0058): from the status of its Workspace object,
+    // and for `instance` from `JR2_INSTANCE_HARNESS_KEY`. Every call of the Harness's wire to a
+    // Sandbox goes on the mutual TLS with it, and the listener for Harnesses serves.
+    ...(sandbox
       ? {
-          sandboxEffector: (name: string) => async () => {
-            const address = await sandbox!.fenceEffector(name);
-            if (address === undefined) throw new Error(`Sandbox "${name}" names no Fence slot`);
-            return [address];
-          },
+          harnessKeys: sandbox.harnessKeys,
+          instanceHarnessPinned: instanceHarnessKey !== undefined,
+          // Port 9443 in a pod (ADR-0058); `JR2_HARNESS_LISTENER_PORT` moves it, and a process that
+          // is not in a pod (a test's fixture) takes a port that the kernel gives.
+          harnessListenerPort:
+            env.JR2_HARNESS_LISTENER_PORT !== undefined
+              ? Number(env.JR2_HARNESS_LISTENER_PORT)
+              : env.KUBERNETES_SERVICE_HOST !== undefined
+                ? HARNESS_LISTENER_PORT
+                : 0,
         }
       : {}),
   });
@@ -408,11 +380,12 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
       await close();
     };
   }
-  // The watch ends with the instance: its stream is the one thing here that never settles alone.
-  if (watch) {
+  // The watches end with the instance: their streams are the one thing here that never settles alone.
+  if (watch || sandbox) {
     const close = inst.close;
     inst.close = async () => {
-      watch!.stop();
+      watch?.stop();
+      sandbox?.stop();
       await close();
     };
   }
@@ -451,13 +424,16 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   return inst;
 }
 
+/** The old Fence of a deployed Orchestrator (ADR-0084), which the Instance Harness is still behind:
+ * the Instance's VLAN range, its two ranges, and its Custodian. */
+export type FenceWiring = { range: number; ranges: FenceRanges; custodian: CustodianClient };
+
 /**
  * The Fence of a deployed Orchestrator (ADR-0084), from the env that `jr2 up` sets when it installs
  * the Instance's Custodian: `JR2_FENCE_RANGE` (the claimed VLAN range), and `JR2_FENCE_SEGMENT` and
  * `JR2_FENCE_PLACEHOLDERS` when the Instance's `fence` moves them. Undefined with no range: the
- * Instance has no Custodian, and a Sandbox provision is refused (`kubeSandbox`). The trust texts
- * come from the `jr2-fence` mount, read per provision, so a converge from a host with other roots
- * reaches the next Sandbox with no roll.
+ * Instance has no Custodian. Only the route to the Instance Harness reads it: a Sandbox is behind
+ * the Fence of its own pair, which the operator composes (ADR-0001).
  */
 export function fenceWiring(
   env: Record<string, string | undefined>,
@@ -469,11 +445,6 @@ export function fenceWiring(
   const range = Number(env.JR2_FENCE_RANGE);
   // A range that gives no VLAN is a defect of the deploy: refused at boot, by name.
   slotVlan(range, 0);
-  const read = async (key: string): Promise<string | undefined> =>
-    readFile(join(FENCE_MOUNT, key), "utf8").catch((err: NodeJS.ErrnoException) => {
-      if (err.code === "ENOENT") return undefined;
-      throw err;
-    });
   return {
     range,
     ranges: fenceRangesOf({
@@ -481,17 +452,6 @@ export function fenceWiring(
       ...(env.JR2_FENCE_PLACEHOLDERS ? { placeholders: env.JR2_FENCE_PLACEHOLDERS } : {}),
     }),
     custodian: custodianClient({ kube, namespace, dialToken: custodianDialToken(signingKey) }),
-    upstream: async () => {
-      const text = await read("upstream.crt");
-      if (text === undefined) {
-        throw new Error(
-          `the Orchestrator has no ${FENCE_MOUNT}/upstream.crt, which each Sandbox's trust files start with ` +
-            "(ADR-0020): run `jr2 up` again",
-        );
-      }
-      return text;
-    },
-    caBundle: () => read("ca.crt"),
   };
 }
 

@@ -147,31 +147,6 @@ export function leafTargets(manifest: HeldManifest): HostPort[] {
   return out;
 }
 
-export type SandboxFenceInput = {
-  namespace: string;
-  sandbox: string;
-  /** The uid of the Sandbox CR, which owns each object. */
-  uid: string;
-  slot: number;
-  /** The pod's held manifest, as `jr2 up` placed it (`readHeldManifest`). */
-  manifest: HeldManifest;
-  /** The pod whose `jr2-held-secrets-<pod>` holds its literal values (`workspaceHeldPod`). The slot
-   * spec names it only when the manifest holds a literal. */
-  heldPod: string;
-  /** The Sandbox's placeholder table before this write, if its slot Secret had one: its rows stay at
-   * their addresses, and each new name gets the next address (append-only, ADR-0084). */
-  placeholders?: PlaceholderTable;
-  ranges: FenceRanges;
-  signingKey: Buffer;
-  /** The user's `harness.caBundle` (ADR-0020), trusted beside the Sandbox's CA. */
-  caBundle?: string;
-  /** The text of the Instance's `upstream.crt` (ADR-0020): the roots of the Node that ran `jr2 up`,
-   * and `caBundle`. `bundle.crt` is this and the Sandbox's CA, so a Sandbox trusts the same roots
-   * as the Instance Harness, whatever Node runs the Orchestrator. */
-  upstream: string;
-  now?: Date;
-};
-
 /** The three objects of a Sandbox on the Fence, and the placeholder table that its slot Secret holds. */
 type Written = KubeObject & { type?: string; data: Record<string, string> };
 
@@ -184,101 +159,6 @@ export type SandboxFenceObjects = {
 
 const base64Values = (values: Record<string, string>): Record<string, string> =>
   Object.fromEntries(Object.entries(values).map(([k, v]) => [k, Buffer.from(v).toString("base64")]));
-
-/**
- * A Sandbox's slot Secret, trust ConfigMap and Stand-in Secret (above), each owned by its CR. Each
- * call makes a new CA and new leaves, so a write of these objects for a pod that runs must keep the
- * CA that the pod trusts. The `data` of each Secret is base64, as a server-side apply owns it; the
- * `data` of the ConfigMap is plain text.
- */
-export function sandboxFenceObjects(input: SandboxFenceInput): SandboxFenceObjects {
-  const { namespace, sandbox, slot, manifest, signingKey } = input;
-  const prev = input.placeholders;
-  if (prev !== undefined && prev.range !== input.ranges.placeholders) {
-    throw new Error(
-      `Sandbox "${sandbox}": its placeholder table is of ${prev.range}, not the Instance's ${input.ranges.placeholders} (ADR-0084)`,
-    );
-  }
-  const placeholders = withPlaceholders(prev ?? emptyPlaceholders(input.ranges.placeholders), manifest.egress);
-  checkAppendOnly(prev, placeholders);
-
-  const targets = leafTargets(manifest);
-  const pki = sandboxPki(
-    sandbox,
-    targets.map((t) => t.host),
-    input.now,
-  );
-  const files = new Map<string, string>([
-    [`values/${CONTROL_TOKEN_NAME}`, controlToken(signingKey, sandbox)],
-    [`values/${standInValueFile(CONTROL_TOKEN_NAME)}`, controlStandIn(signingKey, sandbox)],
-    [`values/${SANDBOX_TOKEN_NAME}`, sandboxToken(signingKey, sandbox)],
-    ...manifest.secrets.map(
-      (s) => [`values/${standInValueFile(s.name)}`, standInOf(signingKey, sandbox, s)] as [string, string],
-    ),
-  ]);
-  for (const { host, port } of targets) {
-    const leaf = pki.leaves.get(host.toLowerCase());
-    if (leaf === undefined) throw new Error(`Sandbox "${sandbox}": no leaf was issued for ${host}`);
-    files.set(`tls/${leafStem(host, port)}.crt`, leaf.cert);
-    files.set(`tls/${leafStem(host, port)}.key`, leaf.key);
-  }
-  const literal = manifest.secrets.some((s) => s.source.kind === "literal");
-  const spec: SlotSpec = {
-    version: 1,
-    owner: { sandbox },
-    manifest,
-    placeholders,
-    ...(literal ? { heldPod: input.heldPod } : {}),
-  };
-
-  const metadata = (name: string, labels: Record<string, string> = {}) => ({
-    name,
-    namespace,
-    labels: { "jr2.dev/sandbox": sandbox, ...labels },
-    ownerReferences: [
-      {
-        apiVersion: SANDBOX_API_VERSION,
-        kind: "Sandbox",
-        name: sandbox,
-        uid: input.uid,
-        controller: true,
-        blockOwnerDeletion: false,
-      },
-    ],
-  });
-  const line = (text: string): string => (text === "" || text.endsWith("\n") ? text : `${text}\n`);
-  const bundles = { extra: `${line(input.caBundle ?? "")}${pki.ca}`, bundle: `${line(input.upstream)}${pki.ca}` };
-  return {
-    placeholders,
-    slotSecret: {
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: metadata(custodianSlotSecret(slot), { [LABEL_FENCE_SLOT]: String(slot) }),
-      type: "Opaque",
-      data: base64Values(slotSecretData(spec, files)),
-    },
-    trust: {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: metadata(sandboxTrustConfigMap(sandbox)),
-      data: { "extra.crt": bundles.extra, "bundle.crt": bundles.bundle },
-    },
-    standIns: {
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: metadata(sandboxStandInSecret(sandbox)),
-      type: "Opaque",
-      data: base64Values({
-        [CREDENTIAL_KEYS.controlStandIn]: controlStandIn(signingKey, sandbox),
-        ...Object.fromEntries(
-          manifest.secrets
-            .filter((s) => !s.push)
-            .map((s) => [heldStandInKey(s.name), heldStandIn(signingKey, sandbox, s.name)]),
-        ),
-      }),
-    },
-  };
-}
 
 export type PodFenceInput = {
   namespace: string;
@@ -314,7 +194,7 @@ export type PodFenceInput = {
 /**
  * The slot Secret, trust ConfigMap and Stand-in Secret of a Harness pod that `jr2 up` makes on the
  * Fence (ADR-0084): the Instance Harness on slot 0 and the check pod on slot 1. The same three
- * objects as a Sandbox's (`sandboxFenceObjects`), with two differences: the leaves come from the
+ * objects that a Sandbox of the old Fence had, with two differences: the leaves come from the
  * Instance's CA (`jr2-held-ca`), which `jr2 up` keeps, so a converge that changes nothing writes
  * the same objects; and no CR owns them, so `jr2 up` deletes them with the pod. The pod serves no
  * fetch, so its slot holds no fetch token.
