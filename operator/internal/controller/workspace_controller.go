@@ -104,15 +104,20 @@ func SandboxObject() *unstructured.Unstructured {
 	return u
 }
 
-// CacheOptions are the manager's cache options for this reconciler.
-func CacheOptions() cache.Options {
+// CacheOptions are the manager's cache options for this reconciler. sandbox is whether the
+// cluster serves agent-sandbox's Sandbox kind (SandboxServed): a cache option for a kind that the
+// cluster does not serve stops the manager before it starts.
+func CacheOptions(sandbox bool) cache.Options {
 	sel := cache.ByObject{Label: PairSelector()}
-	return cache.Options{ByObject: map[client.Object]cache.ByObject{
+	by := map[client.Object]cache.ByObject{
 		&corev1.Pod{}:                 sel,
 		&corev1.Service{}:             sel,
 		&networkingv1.NetworkPolicy{}: sel,
-		SandboxObject():               sel,
-	}}
+	}
+	if sandbox {
+		by[SandboxObject()] = sel
+	}
+	return cache.Options{ByObject: by}
 }
 
 // SetupWithManager sets up the controller with the Manager.

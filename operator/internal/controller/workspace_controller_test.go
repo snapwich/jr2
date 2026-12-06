@@ -840,7 +840,7 @@ var _ = Describe("Workspace Controller", func() {
 
 	It("runs in a manager with the label-selected cache, woken by the pods of the pair", func() {
 		mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-			Scheme: k8sClient.Scheme(), Cache: CacheOptions(),
+			Scheme: k8sClient.Scheme(), Cache: CacheOptions(true),
 			Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
 			Controller: ctrlconfig.Controller{SkipNameValidation: ptr.To(true)},
 		})
