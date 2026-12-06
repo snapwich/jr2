@@ -191,14 +191,15 @@ func env(c corev1.Container) map[string]string {
 
 func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	in := input(t)
-	pod, err := CustodianPod(in)
+	pod, err := CustodianPod(in, []string{"jr2-git-push-acme"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pod.Spec.Containers) != 2 || pod.Spec.Containers[0].Name != "harness" || pod.Spec.Containers[1].Name != "proxy" {
+	if len(pod.Spec.Containers) != 3 || pod.Spec.Containers[0].Name != "harness" || pod.Spec.Containers[1].Name != "proxy" ||
+		pod.Spec.Containers[2].Name != "effector" {
 		t.Fatalf("containers: %+v", pod.Spec.Containers)
 	}
-	h, p := pod.Spec.Containers[0], pod.Spec.Containers[1]
+	h, p, e := pod.Spec.Containers[0], pod.Spec.Containers[1], pod.Spec.Containers[2]
 	he := env(h)
 	if he[EnvPlacement] != in.WS.Name || he[EnvOrchestratorKey] != in.WS.Spec.PublicKey || he[EnvGuestValue] != in.WS.Spec.Value ||
 		he[EnvOrchestratorAddr] != in.C.Orchestrator.Address || he[EnvKeyDir] != KeyDir {
@@ -230,26 +231,29 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 		}
 		return m
 	}
-	hm, pm := mounts(h), mounts(p)
-	for v := range hm {
-		if pm[v] && v != "trust" {
-			t.Fatalf("harness and proxy share the volume %s", v)
+	hm, pm, em := mounts(h), mounts(p), mounts(e)
+	for _, pair := range [][2]map[string]bool{{hm, pm}, {hm, em}, {pm, em}} {
+		for v := range pair[0] {
+			if pair[1][v] && v != "trust" {
+				t.Fatalf("two containers share the volume %s", v)
+			}
 		}
 	}
-	if !pm["held-0"] || hm["held-0"] {
+	if !pm["held-0"] || hm["held-0"] || em["held-0"] {
 		t.Fatal("the Held secret's Secret is in proxy alone")
 	}
+	if !em["effect-secrets"] || !em["push-0"] || hm["effect-secrets"] || pm["push-0"] {
+		t.Fatal("the Effect secrets and the push Secret are in effector alone")
+	}
 	for _, v := range pod.Spec.Volumes {
-		if v.Secret != nil && v.Secret.SecretName == "jr2-git-push-acme" {
-			t.Fatal("an Effector Secret is mounted while the Custodian has no Effector")
-		}
-		if (v.Name == "harness-keys" || v.Name == "proxy-keys") && v.EmptyDir.Medium != corev1.StorageMediumMemory {
+		if (v.Name == "harness-keys" || v.Name == "proxy-keys" || v.Name == "effector-keys") && v.EmptyDir.Medium != corev1.StorageMediumMemory {
 			t.Fatalf("%s is not in memory", v.Name)
 		}
 	}
 	if env(p)[EnvProxyConfig] != ProxyConfigDir+"/"+ProxyConfigKey {
 		t.Fatal("proxy reads its config at JR2_PROXY_CONFIG")
 	}
+	testTheEffector(t, in, pod, e)
 	ps := pod.Spec
 	if *ps.AutomountServiceAccountToken || *ps.EnableServiceLinks || ps.PriorityClassName != "jr2-sandbox" || ps.RuntimeClassName != nil ||
 		ps.NodeSelector != nil || ps.Tolerations != nil || len(ps.SecurityContext.Sysctls) != 1 ||
@@ -263,7 +267,8 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 
 func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion for each field that an ADR states
 	in := input(t)
-	k := SandboxKeys{Address: "10.96.0.12", Harness: base64.StdEncoding.EncodeToString(make([]byte, 32)), CA: "PEM"}
+	k := SandboxKeys{Address: "10.96.0.12", Harness: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		Effector: base64.StdEncoding.EncodeToString([]byte(strings.Repeat("e", 32))), CA: "PEM"}
 	tm, err := SandboxTemplate(in, k)
 	if err != nil {
 		t.Fatal(err)
@@ -278,6 +283,9 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 		t.Fatalf("sandbox container: %+v", sb)
 	}
 	e := env(sb)
+	if e[EnvGuestEffector] != "10.96.0.12:7444" || e[EnvGuestEffectorKey] != k.Effector {
+		t.Fatalf("the guest agent's second connection, to the Effector: %v", e)
+	}
 	if e[EnvGuestHarness] != "10.96.0.12:7443" || e[EnvGuestHarnessKey] != k.Harness || e[EnvGuestValue] != in.WS.Spec.Value ||
 		e["SSL_CERT_FILE"] != BundleCerts || e["NODE_EXTRA_CA_CERTS"] != ExtraCerts || e["GITHUB_TOKEN"] != "jr2-standin-7f3c1a" || e["HOME"] != FallbackHome {
 		t.Fatalf("sandbox env: %v", e)
@@ -339,7 +347,7 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 	// IPv6: the guest agent's address is host:port with brackets.
 	k.Address = "fd00::12"
 	tm, _ = SandboxTemplate(in, k)
-	if env(tm.Spec.Containers[0])[EnvGuestHarness] != "[fd00::12]:7443" {
+	if env(tm.Spec.Containers[0])[EnvGuestHarness] != "[fd00::12]:7443" || env(tm.Spec.Containers[0])[EnvGuestEffector] != "[fd00::12]:7444" {
 		t.Fatal("an IPv6 address needs brackets")
 	}
 	// A User Container with no split shares the pod's budget.
@@ -392,12 +400,13 @@ func TestThePolicies(t *testing.T) {
 	if allowed[PortOrchHarness] || allowed[PortHarnessKeys] || !allowed[PortGuestHarness] || !allowed[PortDNS] {
 		t.Fatalf("the Sandbox reaches the ports of proxy and of the guest agent alone: %v", allowed)
 	}
-	if len(cp.Spec.PolicyTypes) != 1 || len(cp.Spec.Ingress) != 3 {
+	if len(cp.Spec.PolicyTypes) != 1 || len(cp.Spec.Ingress) != 4 {
 		t.Fatalf("custodian policy: %+v", cp.Spec)
 	}
-	if cp.Spec.Ingress[2].From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "jr2-system" {
+	if cp.Spec.Ingress[3].From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "jr2-system" {
 		t.Fatal("the operator is admitted from its own namespace")
 	}
+	testCommandPolicies(t, in, sp, cp, svc)
 }
 
 func TestJudge(t *testing.T) {
@@ -472,16 +481,20 @@ func caPEM(t *testing.T, isCA bool) string {
 // The reader of the keys bounds and checks each answer, and follows no redirect.
 func TestHTTPKeyReader(t *testing.T) {
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
-	good := CustodianPublished{Harness: base64.StdEncoding.EncodeToString(pub), CA: caPEM(t, true)}
+	epub, _, _ := ed25519.GenerateKey(rand.Reader)
+	good := CustodianPublished{Harness: base64.StdEncoding.EncodeToString(pub), Effector: base64.StdEncoding.EncodeToString(epub), CA: caPEM(t, true)}
 	if err := CheckPublished(good); err != nil {
 		t.Fatal(err)
 	}
 	for name, bad := range map[string]CustodianPublished{
-		"a short key":     {Harness: base64.StdEncoding.EncodeToString(pub[:31]), CA: good.CA},
-		"not a CA":        {Harness: good.Harness, CA: caPEM(t, false)},
-		"two PEM blocks":  {Harness: good.Harness, CA: good.CA + good.CA},
-		"not PEM":         {Harness: good.Harness, CA: "hello"},
-		"a key with junk": {Harness: good.Harness + "AA", CA: good.CA},
+		"a short key":          {Harness: base64.StdEncoding.EncodeToString(pub[:31]), Effector: good.Effector, CA: good.CA},
+		"not a CA":             {Harness: good.Harness, Effector: good.Effector, CA: caPEM(t, false)},
+		"two PEM blocks":       {Harness: good.Harness, Effector: good.Effector, CA: good.CA + good.CA},
+		"not PEM":              {Harness: good.Harness, Effector: good.Effector, CA: "hello"},
+		"a key with junk":      {Harness: good.Harness + "AA", Effector: good.Effector, CA: good.CA},
+		"no Effector key":      {Harness: good.Harness, CA: good.CA},
+		"a short Effector key": {Harness: good.Harness, Effector: base64.StdEncoding.EncodeToString(epub[:16]), CA: good.CA},
+		"one key for both":     {Harness: good.Harness, Effector: good.Harness, CA: good.CA},
 	} {
 		if CheckPublished(bad) == nil {
 			t.Errorf("%s is accepted", name)

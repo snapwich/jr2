@@ -27,6 +27,8 @@ import (
 type CustodianPublished struct {
 	// Harness is the Harness's Ed25519 public key, base64 of the raw 32 bytes.
 	Harness string
+	// Effector is the Effector's Ed25519 public key, base64 of the raw 32 bytes (ADR-0068).
+	Effector string
 	// CA is the PEM certificate of the Sandbox's CA.
 	CA string
 }
@@ -45,8 +47,9 @@ const (
 	keyTimeout  = 5 * time.Second
 )
 
-// HTTPKeyReader reads `GET :8080/keys` of `harness` and `GET :8081/keys` of `proxy`, in plain
-// HTTP, with no proxy and no redirect, each answer bounded and checked.
+// HTTPKeyReader reads `GET :8080/keys` of `harness`, `GET :8081/keys` of `proxy` and
+// `GET :8082/keys` of `effector`, in plain HTTP, with no proxy and no redirect, each answer
+// bounded and checked.
 type HTTPKeyReader struct {
 	Client *http.Client
 }
@@ -62,7 +65,7 @@ func NewHTTPKeyReader() *HTTPKeyReader {
 	}}
 }
 
-// Read reads both keys.
+// Read reads the three answers.
 func (r *HTTPKeyReader) Read(ctx context.Context, podIP string) (CustodianPublished, error) {
 	var out CustodianPublished
 	if net.ParseIP(podIP) == nil {
@@ -80,7 +83,13 @@ func (r *HTTPKeyReader) Read(ctx context.Context, podIP string) (CustodianPublis
 	if err := r.get(ctx, podIP, PortProxyKeys, &p); err != nil {
 		return out, fmt.Errorf("proxy: %w", err)
 	}
-	out = CustodianPublished{Harness: h.Harness, CA: p.CA}
+	var e struct {
+		Effector string `json:"effector"`
+	}
+	if err := r.get(ctx, podIP, PortEffectorKeys, &e); err != nil {
+		return out, fmt.Errorf("effector: %w", err)
+	}
+	out = CustodianPublished{Harness: h.Harness, Effector: e.Effector, CA: p.CA}
 	return out, CheckPublished(out)
 }
 
@@ -113,11 +122,18 @@ func (r *HTTPKeyReader) get(ctx context.Context, ip string, port int, into any) 
 	return nil
 }
 
-// CheckPublished checks the shape of what a Custodian published: an Ed25519 key of 32 bytes, and
-// one PEM certificate of a CA.
+// CheckPublished checks the shape of what a Custodian published: two Ed25519 keys of 32 bytes
+// that differ, and one PEM certificate of a CA.
 func CheckPublished(p CustodianPublished) error {
 	if err := CheckEd25519(p.Harness); err != nil {
 		return fmt.Errorf("the Harness's key: %w", err)
+	}
+	if err := CheckEd25519(p.Effector); err != nil {
+		return fmt.Errorf("the Effector's key: %w", err)
+	}
+	if p.Harness == p.Effector {
+		// One key pair per container that the Orchestrator calls (ADR-0058).
+		return errors.New("the Harness and the Effector publish one key")
 	}
 	if len(p.CA) == 0 || len(p.CA) > maxCAPEM {
 		return fmt.Errorf("the Sandbox's CA is empty or above %d bytes", maxCAPEM)

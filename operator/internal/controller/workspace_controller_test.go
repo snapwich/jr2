@@ -92,6 +92,7 @@ var _ = Describe("Workspace Controller", func() {
 	const assembly = "0123456789ab"
 	ctx := context.Background()
 	harnessKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("h", 32)))
+	effectorKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("f", 32)))
 	orchKey := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("o", 32)))
 	var (
 		ns    string
@@ -245,7 +246,7 @@ var _ = Describe("Workspace Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 		clock = time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, CA: testCA}}
+		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, Effector: effectorKey, CA: testCA}}
 		r = &WorkspaceReconciler{
 			Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys,
 			Operator: ws.Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}},
@@ -263,9 +264,12 @@ var _ = Describe("Workspace Controller", func() {
 		By("step 1: the policies and the Service, with one pair id as the label of each")
 		pair := w.Status.Pair
 		Expect(ws.ValidPairID(pair)).To(BeTrue())
-		var sp, cp networkingv1.NetworkPolicy
+		var sp, cp, cmdp networkingv1.NetworkPolicy
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.SandboxPolicyName(pair)}, &sp)).To(Succeed())
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.CustodianPolicyName(pair)}, &cp)).To(Succeed())
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.CommandPolicyName(pair)}, &cmdp)).To(Succeed())
+		Expect(cmdp.Spec.PodSelector.MatchLabels).To(Equal(map[string]string{ws.LabelPair: pair, ws.LabelRole: ws.RoleCommand}))
+		Expect(cmdp.Spec.Egress[0].To[0].PodSelector.MatchLabels).To(Equal(map[string]string{ws.LabelPair: pair, ws.LabelRole: ws.RoleCustodian}))
 		var svc corev1.Service
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ServiceName(pair)}, &svc)).To(Succeed())
 		peer := sp.Spec.Egress[0].To[0].PodSelector.MatchLabels
@@ -281,6 +285,17 @@ var _ = Describe("Workspace Controller", func() {
 		By("step 2: the Custodian pod, which the Service selects")
 		cust := pod(custodianName(name))
 		Expect(cust).NotTo(BeNil())
+		Expect(cust.Spec.Containers).To(HaveLen(3))
+		Expect(cust.Spec.Containers[2].Name).To(Equal("effector"))
+		Expect(cust.Spec.Containers[2].Image).To(ContainSubstring("jr2-effector"))
+		var pushMounts []string
+		for _, m := range cust.Spec.Containers[2].VolumeMounts {
+			if strings.Contains(m.MountPath, "/@git/") {
+				pushMounts = append(pushMounts, m.MountPath)
+			}
+		}
+		Expect(pushMounts).To(ConsistOf(ws.GitFolder("jr2-git-push-gitlab"), ws.GitFolder("jr2-git-push-acme-app")),
+			"the static Repo's push Secret, and the push Secret of the entry that the object's url matches longest")
 		for k, v := range svc.Spec.Selector {
 			Expect(cust.Labels).To(HaveKeyWithValue(k, v))
 		}
@@ -307,14 +322,20 @@ var _ = Describe("Workspace Controller", func() {
 
 		By("no Sandbox CR while the keys are not of the right shape")
 		keys.err = nil
-		keys.pub = ws.CustodianPublished{Harness: "short", CA: testCA}
+		keys.pub = ws.CustodianPublished{Harness: "short", Effector: effectorKey, CA: testCA}
+		settle(name)
+		Expect(sandboxCR(name)).To(BeNil())
+
+		By("no Sandbox CR while the Custodian publishes no Effector key")
+		keys.pub = ws.CustodianPublished{Harness: harnessKey, CA: testCA}
 		settle(name)
 		Expect(sandboxCR(name)).To(BeNil())
 
 		By("step 3: the Sandbox CR after the keys are read, with the keys in its template")
-		keys.pub = ws.CustodianPublished{Harness: harnessKey, CA: testCA}
+		keys.pub = ws.CustodianPublished{Harness: harnessKey, Effector: effectorKey, CA: testCA}
 		w = settle(name)
 		Expect(w.Status.Custodian.Keys.Harness).To(Equal(harnessKey))
+		Expect(w.Status.Custodian.Keys.Effector).To(Equal(effectorKey))
 		Expect(w.Status.Custodian.CA).To(Equal(testCA))
 		cr := sandboxCR(name)
 		Expect(cr).NotTo(BeNil())
@@ -336,6 +357,8 @@ var _ = Describe("Workspace Controller", func() {
 		sb := envOf(tmpl.Spec.Containers[0])
 		Expect(sb[ws.EnvGuestHarness]).To(Equal(svc.Spec.ClusterIP + ":7443"))
 		Expect(sb[ws.EnvGuestHarnessKey]).To(Equal(harnessKey))
+		Expect(sb[ws.EnvGuestEffector]).To(Equal(svc.Spec.ClusterIP + ":7444"))
+		Expect(sb[ws.EnvGuestEffectorKey]).To(Equal(effectorKey))
 		Expect(sb[ws.EnvGuestValue]).To(Equal("value-0123456789abcdef"))
 		Expect(envOf(tmpl.Spec.InitContainers[0])[ws.EnvSandboxCA]).To(Equal(testCA))
 		Expect(tmpl.Spec.DNSConfig.Nameservers).To(Equal([]string{svc.Spec.ClusterIP}))
@@ -361,7 +384,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(keys.count()).To(Equal(reads), "the keys are read one time")
 
 		By("each object is owned by the Workspace object, so the garbage collector deletes it with it")
-		for _, o := range []client.Object{&sp, &cp, &svc, &cm, cust, cr} {
+		for _, o := range []client.Object{&sp, &cp, &cmdp, &svc, &cm, cust, cr} {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
 			ref := metav1.GetControllerOf(o)
 			Expect(ref).NotTo(BeNil(), o.GetName())

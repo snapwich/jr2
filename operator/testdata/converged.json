@@ -10,6 +10,10 @@
       "image": "ghcr.io/snapwich/jr2-proxy:0.10.0@sha256:2222222222222222222222222222222222222222222222222222222222222222",
       "probe": ["/jr2-probe", "http://127.0.0.1:8091/healthz"]
     },
+    "effector": {
+      "image": "ghcr.io/snapwich/jr2-effector:0.10.0@sha256:6666666666666666666666666666666666666666666666666666666666666666",
+      "probe": ["/effector", "healthcheck"]
+    },
     "guest": {
       "image": "ghcr.io/snapwich/jr2-guest:0.10.0@sha256:3333333333333333333333333333333333333333333333333333333333333333",
       "install": ["/jr2-install"],
@@ -27,7 +31,11 @@
   },
   "priorityClass": "jr2-sandbox",
   "trust": "jr2-ca",
-  "gitCredentials": [{ "match": "github.com/acme/" }, { "match": "gitlab.example.com/" }],
+  "gitCredentials": [
+    { "match": "github.com/acme/", "push": "jr2-git-push-acme" },
+    { "match": "github.com/acme/app", "push": "jr2-git-push-acme-app" },
+    { "match": "gitlab.example.com/" }
+  ],
   "workspaces": {
     "ticket/coder": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
@@ -43,12 +51,35 @@
         "egress": ["registry.npmjs.org", { "host": "api.github.com", "intercept": true }],
         "held": [{ "name": "GITHUB_TOKEN", "secret": "jr2-held-github", "key": "token", "hosts": ["api.github.com"] }]
       },
-      "secrets": { "proxy": ["jr2-held-github"], "effector": ["jr2-git-push-acme"] }
+      "secrets": {
+        "proxy": ["jr2-held-github"],
+        "effector": [
+          { "name": "aws", "secret": "jr2-effector-ticket-coder", "key": "aws" },
+          { "name": "slack", "secret": "user-slack", "key": "webhook" }
+        ],
+        "push": ["jr2-git-push-gitlab"]
+      },
+      "effector": { "effects": ["deploy", "notify"] },
+      "commands": {
+        "deploy": {
+          "image": "registry.local/jr2-demo/deploy@sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "fallbackUser": true,
+          "env": [{ "name": "AWS_REGION", "value": "eu-west-1" }],
+          "secrets": [{ "name": "aws", "secret": "jr2-effector-ticket-coder", "key": "aws" }],
+          "deadlineSeconds": 960
+        }
+      }
     },
     "review": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
       "size": { "cpu": "1", "memory": "2Gi" },
-      "proxy": { "egress": [] }
+      "proxy": { "egress": [] },
+      "commands": {
+        "lint": {
+          "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+          "deadlineSeconds": 300
+        }
+      }
     }
   }
 }

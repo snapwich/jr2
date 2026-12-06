@@ -91,6 +91,12 @@ func proxyPorts() []networkingv1.NetworkPolicyPort {
 	}
 }
 
+// commandPorts are the ports of the Custodian that a Command pod reaches: the ports of `proxy` and
+// the Effector's port for a guest agent, and not the Harness's (ADR-0084).
+func commandPorts() []networkingv1.NetworkPolicyPort {
+	return append(proxyPorts(), port(PortGuestEffector, corev1.ProtocolTCP))
+}
+
 // SandboxPolicy is the Fence of the Sandbox (ADR-0084): one peer, its own Custodian, on the ports
 // of `proxy` and the two ports where a guest agent connects. No other egress and no ingress.
 func SandboxPolicy(in Input) *networkingv1.NetworkPolicy {
@@ -109,9 +115,30 @@ func SandboxPolicy(in Input) *networkingv1.NetworkPolicy {
 	}
 }
 
+// CommandPolicy is the Fence of each Command pod of the pair (ADR-0068, ADR-0084): one peer, the
+// pair's Custodian, on the ports of `proxy` and the Effector's port for a guest agent. No other
+// egress and no ingress, so a Command pod and the Sandbox cannot reach each other. It selects by
+// the pair's label and the role, as the Sandbox's policy does, so it is there before the first
+// Command pod.
+func CommandPolicy(in Input) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: in.meta(CommandPolicyName(in.Pair), RoleCommand),
+		Spec: networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: in.selector(RoleCommand)},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: in.selector(RoleCustodian)}}},
+				Ports: commandPorts(),
+			}},
+		},
+	}
+}
+
 // CustodianPolicy is the Custodian's own policy (ADR-0084): its Sandbox to the ports of `proxy`
-// and of the guest agent; the Instance's Orchestrator to the ports of the Harness and the
-// Effector; the operator to the ports where it reads the public keys. Its egress is open: a
+// and of the guest agent; the Command pods of its Workspace to the ports of `proxy` and the
+// Effector's port for a guest agent; the Instance's Orchestrator to the ports of the Harness and
+// the Effector; the operator to the ports where it reads the public keys. Its egress is open: a
 // policy cannot decide by name, and the dial guard and the Egress list do (ADR-0084).
 func CustodianPolicy(in Input) *networkingv1.NetworkPolicy {
 	sandboxPorts := append(proxyPorts(), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
@@ -126,6 +153,10 @@ func CustodianPolicy(in Input) *networkingv1.NetworkPolicy {
 					Ports: sandboxPorts,
 				},
 				{
+					From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: in.selector(RoleCommand)}}},
+					Ports: commandPorts(),
+				},
+				{
 					From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: in.C.Orchestrator.PodLabels}}},
 					Ports: []networkingv1.NetworkPolicyPort{port(PortOrchHarness, corev1.ProtocolTCP), port(PortOrchEffector, corev1.ProtocolTCP)},
 				},
@@ -134,7 +165,8 @@ func CustodianPolicy(in Input) *networkingv1.NetworkPolicy {
 						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": in.Operator.Namespace}},
 						PodSelector:       &metav1.LabelSelector{MatchLabels: in.Operator.Labels},
 					}},
-					Ports: []networkingv1.NetworkPolicyPort{port(PortHarnessKeys, corev1.ProtocolTCP), port(PortProxyKeys, corev1.ProtocolTCP)},
+					Ports: []networkingv1.NetworkPolicyPort{port(PortHarnessKeys, corev1.ProtocolTCP), port(PortProxyKeys, corev1.ProtocolTCP),
+						port(PortEffectorKeys, corev1.ProtocolTCP)},
 				},
 			},
 		},
@@ -146,8 +178,9 @@ func svcPort(name string, n int32, proto corev1.Protocol) corev1.ServicePort {
 }
 
 // Service is the Custodian's Service (ADR-0084): one address family, and each port's port, target
-// port and container port are one number. It carries the ports that a Sandbox and the
-// Orchestrator reach; the operator reads the keys at the pod's own address.
+// port and container port are one number. It carries the ports that a Sandbox, a Command pod and
+// the Orchestrator reach: the Orchestrator dials the Harness and the Effector at the Service's
+// address (ADR-0058). The operator reads the keys at the pod's own address.
 func Service(in Input) *corev1.Service {
 	return &corev1.Service{
 		ObjectMeta: in.meta(ServiceName(in.Pair), RoleCustodian),
@@ -162,7 +195,8 @@ func Service(in Input) *corev1.Service {
 				svcPort("tls", PortTLS, corev1.ProtocolTCP),
 				svcPort("guest-harness", PortGuestHarness, corev1.ProtocolTCP),
 				svcPort("orch-harness", PortOrchHarness, corev1.ProtocolTCP),
-				// The Effector's two ports join here with the `effector` container.
+				svcPort("guest-effector", PortGuestEffector, corev1.ProtocolTCP),
+				svcPort("orch-effector", PortOrchEffector, corev1.ProtocolTCP),
 			},
 		},
 	}
@@ -170,6 +204,9 @@ func Service(in Input) *corev1.Service {
 
 // ProxyConfigKey is the key of `proxy`'s config in the pair's ConfigMap.
 const ProxyConfigKey = "proxy.json"
+
+// EffectorConfigKey is the key of the Effector's config in the pair's ConfigMap (ADR-0068).
+const EffectorConfigKey = "effector.json"
 
 // ReposKey is the key of the run's Repo Slots in the pair's ConfigMap: the host of each Repo of
 // the Workspace is an Intercepted host (ADR-0084), and a per-run Repo is not in the converged
@@ -183,8 +220,9 @@ type RepoEntry struct {
 	Identity string `json:"identity"`
 }
 
-// ProxyConfig is the pair's ConfigMap: `proxy`'s config, carried as the converged ConfigMap holds
-// it, and the per-run Repos.
+// ProxyConfig is the pair's ConfigMap: `proxy`'s config and the Effector's, each carried as the
+// converged ConfigMap holds it, and the per-run Repos. Each container mounts only its own keys of
+// it.
 func ProxyConfig(in Input, repos []RepoEntry) (*corev1.ConfigMap, error) {
 	if repos == nil {
 		repos = []RepoEntry{}
@@ -196,8 +234,42 @@ func ProxyConfig(in Input, repos []RepoEntry) (*corev1.ConfigMap, error) {
 	return &corev1.ConfigMap{
 		ObjectMeta: in.meta(ProxyConfigName(in.Pair), RoleCustodian),
 		Immutable:  ptr.To(true),
-		Data:       map[string]string{ProxyConfigKey: string(in.F.Proxy), ReposKey: string(r)},
+		Data:       map[string]string{ProxyConfigKey: string(in.F.Proxy), EffectorConfigKey: effectorConfig(in.F), ReposKey: string(r)},
 	}, nil
+}
+
+func effectorConfig(f *WorkspaceFacts) string {
+	if len(f.Effector) == 0 {
+		return "{}"
+	}
+	return string(f.Effector)
+}
+
+// configItems is a volume of the pair's ConfigMap with only the given keys.
+func configItems(name, configMap string, keys ...string) corev1.Volume {
+	items := make([]corev1.KeyToPath, 0, len(keys))
+	for _, k := range keys {
+		items = append(items, corev1.KeyToPath{Key: k, Path: k})
+	}
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: configMap}, Items: items,
+	}}}
+}
+
+// secretFiles is one volume of the given secrets, each one key of one Secret at the path of its
+// name, of mode 0400 (ADR-0068). A projected volume, so the operator reads no Secret: the kubelet
+// does.
+func secretFiles(name string, files []SecretFile) corev1.Volume {
+	sources := make([]corev1.VolumeProjection, 0, len(files))
+	for _, f := range files {
+		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
+			LocalObjectReference: corev1.LocalObjectReference{Name: f.Secret},
+			Items:                []corev1.KeyToPath{{Key: f.Key, Path: f.Name}},
+		}})
+	}
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+		Sources: sources, DefaultMode: ptr.To(int32(0o400)),
+	}}}
 }
 
 // restricted is the security context of the Pod Security level `restricted` on a container
@@ -239,6 +311,8 @@ const (
 	volTrust  = "trust"
 	volWork   = "work"
 	volOptJr2 = "opt-jr2"
+	volHome   = "home"
+	envHome   = "HOME"
 )
 
 // Paths in the Custodian's containers.
@@ -262,8 +336,28 @@ const (
 	EnvProxyConfig      = "JR2_PROXY_CONFIG"
 	EnvGuestHarness     = "JR2_GUEST_HARNESS"
 	EnvGuestHarnessKey  = "JR2_GUEST_HARNESS_KEY"
+	EnvGuestEffector    = "JR2_GUEST_EFFECTOR"
+	EnvGuestEffectorKey = "JR2_GUEST_EFFECTOR_KEY"
 	EnvSandboxCA        = "JR2_SANDBOX_CA"
+	// The env of the `effector` container that names where its own mounts hold things (ADR-0068).
+	EnvEffectorConfig  = "JR2_EFFECTOR_CONFIG"
+	EnvEffectorSecrets = "JR2_EFFECTOR_SECRETS"
+	EnvEffectorGit     = "JR2_EFFECTOR_GIT"
+	EnvEffectorScratch = "JR2_EFFECTOR_SCRATCH"
+	EnvCAFile          = "JR2_CA_FILE"
 )
+
+// Paths in the `effector` container (ADR-0068).
+const (
+	EffectorConfigDir = "/run/jr2/effector"
+	EffectSecretsDir  = "/run/jr2/secrets"
+	EffectorGitDir    = "/run/jr2/git"
+	EffectorScratch   = "/var/lib/jr2/scratch"
+)
+
+// GitFolder is the folder of a push Secret under JR2_EFFECTOR_GIT: `@git/<name>`. `@` is no
+// character of a secret's name, so no secret's file can take it (ADR-0068).
+func GitFolder(secret string) string { return EffectorGitDir + "/@git/" + secret }
 
 func tcp(name string, n int32) corev1.ContainerPort {
 	return corev1.ContainerPort{Name: name, ContainerPort: n, Protocol: corev1.ProtocolTCP}
@@ -282,9 +376,10 @@ func guaranteed(cpu, memory string) corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{Requests: r, Limits: r.DeepCopy()}
 }
 
-// CustodianPod is the Custodian pod (ADR-0005): `harness` and `proxy`, each with only its own
-// mounts, on the node's own runtime and with no placement of `sandbox.*` (ADR-0052).
-func CustodianPod(in Input) (*corev1.Pod, error) {
+// CustodianPod is the Custodian pod (ADR-0005): `harness`, `proxy` and `effector`, each with only
+// its own mounts, on the node's own runtime and with no placement of `sandbox.*` (ADR-0052).
+// pushSecrets are the push Secrets of the Workspace's Repos (PushSecrets).
+func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 	// The Harness tells each Agent the Sandbox's CPUs and memory (ADR-0062). Its own cgroup is the
 	// Custodian's, so it reads them from here: the `sandbox` container's share, the CPUs rounded
 	// up as the Downward API rounds `JR2_CPUS`, the memory in bytes.
@@ -346,9 +441,7 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 		memoryDir("proxy-keys", "16Mi"),
 		{Name: "conversations", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "harness-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		{Name: "proxy-config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: ProxyConfigName(in.Pair)},
-		}}},
+		configItems("proxy-config", ProxyConfigName(in.Pair), ProxyConfigKey, ReposKey),
 		trustVolume(in.C.Trust),
 	}
 	if in.C.Trust == "" {
@@ -360,14 +453,14 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 		volumes = append(volumes, corev1.Volume{Name: v, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: s}}})
 		proxy.VolumeMounts = append(proxy.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: SecretsDir + "/" + s, ReadOnly: true})
 	}
-	// The seam of the `effector` container (ADR-0068): its image, its Effect secrets and push
-	// Secrets from in.F.Secrets.Effector, its own memory volume for its key, its ports 7444 and
-	// 8444 and 8082 for its key, beside these two. It is not composed yet.
+
+	effector, evols := effectorContainer(in, pushSecrets)
+	volumes = append(volumes, evols...)
 
 	pod := &corev1.Pod{
 		ObjectMeta: in.meta(CustodianPodName(in.Pair), RoleCustodian),
 		Spec: corev1.PodSpec{
-			Containers:                   []corev1.Container{harness, proxy},
+			Containers:                   []corev1.Container{harness, proxy, effector},
 			Volumes:                      volumes,
 			AutomountServiceAccountToken: ptr.To(false),
 			EnableServiceLinks:           ptr.To(false),
@@ -386,6 +479,87 @@ func CustodianPod(in Input) (*corev1.Pod, error) {
 	}
 	maps.Copy(pod.Annotations, NoDisrupt)
 	return pod, nil
+}
+
+// effectorContainer is the `effector` container and the volumes that it alone mounts (ADR-0005,
+// ADR-0068): its key in a memory volume of its own, the Effect secrets of the Workspace as files,
+// each push Secret in a folder of its own, its config, and a scratch folder.
+func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []corev1.Volume) {
+	c := corev1.Container{
+		Name:  "effector",
+		Image: in.C.Kit.Effector.Image,
+		Env: []corev1.EnvVar{
+			{Name: EnvPlacement, Value: in.WS.Name},
+			{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
+			{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+			{Name: EnvKeyDir, Value: KeyDir},
+			{Name: EnvEffectorConfig, Value: EffectorConfigDir + "/" + EffectorConfigKey},
+			{Name: EnvEffectorSecrets, Value: EffectSecretsDir},
+			{Name: EnvEffectorGit, Value: EffectorGitDir},
+			{Name: EnvEffectorScratch, Value: EffectorScratch},
+			{Name: envHome, Value: EffectorScratch},
+		},
+		Ports: []corev1.ContainerPort{
+			tcp("guest-effector", PortGuestEffector), tcp("orch-effector", PortOrchEffector), tcp("effector-keys", PortEffectorKeys),
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: "effector-keys", MountPath: KeyDir},
+			{Name: "effector-config", MountPath: EffectorConfigDir, ReadOnly: true},
+			{Name: "effector-scratch", MountPath: EffectorScratch},
+			{Name: "effector-tmp", MountPath: "/tmp"},
+			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
+		},
+		// A push runs git on a bundle of up to 1 GiB in its scratch (ADR-0067, ADR-0080).
+		Resources:                kitResources("100m", "512Mi"),
+		SecurityContext:          restricted(true),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+	if in.C.Trust != "" {
+		c.Env = append(c.Env, corev1.EnvVar{Name: EnvCAFile, Value: TrustDir + "/ca.crt"})
+	}
+	probes(&c, in.C.Kit.Effector.Probe)
+	volumes := []corev1.Volume{
+		memoryDir("effector-keys", "1Mi"),
+		configItems("effector-config", ProxyConfigName(in.Pair), EffectorConfigKey, ReposKey),
+		{Name: "effector-scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "effector-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	if len(in.F.Secrets.Effector) > 0 {
+		volumes = append(volumes, secretFiles("effect-secrets", in.F.Secrets.Effector))
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "effect-secrets", MountPath: EffectSecretsDir, ReadOnly: true})
+	}
+	for i, s := range pushSecrets {
+		v := fmt.Sprintf("push-%d", i)
+		volumes = append(volumes, corev1.Volume{Name: v, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: s, DefaultMode: ptr.To(int32(0o400)),
+		}}})
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: GitFolder(s), ReadOnly: true})
+	}
+	return c, volumes
+}
+
+// PushSecrets are the push Secrets that the Workspace's Effector mounts (ADR-0051): those that the
+// converged ConfigMap names for the Workspace's static Repos, and for each url of the Workspace
+// object, the push Secret of the entry of `git.credentials` with the longest match. Each one time,
+// in a fixed order.
+func PushSecrets(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range f.Secrets.Push {
+		add(s)
+	}
+	for _, r := range repos {
+		if e := LongestMatch(r.Identity, creds); e != nil {
+			add(e.Push)
+		}
+	}
+	return out
 }
 
 func boolInt(b bool) int64 {
@@ -429,6 +603,8 @@ type SandboxKeys struct {
 	Address string
 	// Harness is the Harness's public key, base64.
 	Harness string
+	// Effector is the Effector's public key, base64.
+	Effector string
 	// CA is the PEM certificate of the Sandbox's CA.
 	CA string
 }
@@ -454,22 +630,14 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	if floor := resource.MustParse("64Mi"); shm.Cmp(floor) < 0 {
 		shm = floor
 	}
-	cpuHint := func(name string) corev1.EnvVar {
-		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{
-			ContainerName: "sandbox", Resource: "limits.cpu", Divisor: resource.MustParse("1"),
-		}}}
-	}
 	env := []corev1.EnvVar{
 		{Name: EnvGuestHarness, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestHarness))},
 		{Name: EnvGuestHarnessKey, Value: k.Harness},
+		{Name: EnvGuestEffector, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestEffector))},
+		{Name: EnvGuestEffectorKey, Value: k.Effector},
 		{Name: EnvGuestValue, Value: in.WS.Spec.Value},
-		{Name: "NODE_EXTRA_CA_CERTS", Value: ExtraCerts},
-		{Name: "SSL_CERT_FILE", Value: BundleCerts},
-		{Name: "REQUESTS_CA_BUNDLE", Value: BundleCerts},
-		{Name: "CURL_CA_BUNDLE", Value: BundleCerts},
-		{Name: "GIT_SSL_CAINFO", Value: BundleCerts},
-		cpuHint("JR2_CPUS"), cpuHint("OMP_NUM_THREADS"), cpuHint("PYTHON_CPU_COUNT"), cpuHint("GOMAXPROCS"),
 	}
+	env = append(append(env, trustEnv()...), cpuHints("sandbox")...)
 	mounts := []corev1.VolumeMount{
 		{Name: volWork, MountPath: WorkDir},
 		{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
@@ -482,9 +650,9 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	}
 	sc := restricted(false)
 	if in.F.FallbackUser {
-		env = append(env, corev1.EnvVar{Name: "HOME", Value: FallbackHome})
-		mounts = append(mounts, corev1.VolumeMount{Name: "home", MountPath: FallbackHome})
-		volumes = append(volumes, corev1.Volume{Name: "home", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+		env = append(env, corev1.EnvVar{Name: envHome, Value: FallbackHome})
+		mounts = append(mounts, corev1.VolumeMount{Name: volHome, MountPath: FallbackHome})
+		volumes = append(volumes, corev1.Volume{Name: volHome, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 		sc.RunAsUser = ptr.To(int64(FallbackUID))
 	}
 	for _, e := range in.F.Env {
@@ -507,26 +675,8 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	}
 	probes(&sandbox, in.C.Kit.Guest.Probe)
 
-	install := corev1.Container{
-		Name:    "jr2-install",
-		Image:   in.C.Kit.Guest.Image,
-		Command: append(append([]string(nil), in.C.Kit.Guest.Install...), OptJr2),
-		Env:     []corev1.EnvVar{{Name: EnvSandboxCA, Value: k.CA}},
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: volOptJr2, MountPath: OptJr2},
-			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
-		},
-		// Request = limit for cpu and memory too, so the pod stays Guaranteed (ADR-0060). The
-		// files that it writes to the memory volume are charged to it while it runs.
-		Resources:                guaranteed("100m", "128Mi"),
-		SecurityContext:          restricted(true),
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-	}
-	if in.C.Trust != "" {
-		volumes = append(volumes, trustVolume(in.C.Trust))
-	} else {
-		volumes = append(volumes, corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
-	}
+	install := guestInstall(in.C, k.CA)
+	volumes = append(volumes, guestTrustVolume(in.C))
 
 	containers := []corev1.Container{sandbox}
 	var podResources *corev1.ResourceRequirements
@@ -561,10 +711,6 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		containers = append(containers, user)
 	}
 
-	workGroup := int64(DefaultWorkGroup)
-	if in.F.WorkGroup != nil {
-		workGroup = *in.F.WorkGroup
-	}
 	labels := in.Labels(RoleSandbox)
 	annotations := in.annotations()
 	maps.Copy(annotations, NoDisrupt)
@@ -579,35 +725,99 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 			EnableServiceLinks:           ptr.To(false),
 			ShareProcessNamespace:        ptr.To(false),
 			RestartPolicy:                corev1.RestartPolicyAlways,
-			PriorityClassName:            in.C.PriorityClass,
-			NodeSelector:                 in.C.Placement.NodeSelector,
-			Tolerations:                  in.C.Placement.Tolerations,
-			SecurityContext: &corev1.PodSecurityContext{
-				RunAsNonRoot:   ptr.To(true),
-				FSGroup:        ptr.To(workGroup),
-				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-			},
-			// The Custodian's Service is the Sandbox's only DNS server, with no search list
-			// (ADR-0084).
-			DNSPolicy: corev1.DNSNone,
-			DNSConfig: &corev1.PodDNSConfig{Nameservers: []string{k.Address}, Searches: []string{},
-				Options: []corev1.PodDNSConfigOption{{Name: "use-vc"}}},
-			// The Sandbox prefers its Custodian's node, and never needs it (ADR-0052).
-			Affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
-				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
-					Weight: 100,
-					PodAffinityTerm: corev1.PodAffinityTerm{
-						LabelSelector: &metav1.LabelSelector{MatchLabels: in.selector(RoleCustodian)},
-						TopologyKey:   "kubernetes.io/hostname",
-					},
-				}},
-			}},
 		},
 	}
-	if in.C.Isolation.RuntimeClass != "" {
-		t.Spec.RuntimeClassName = ptr.To(in.C.Isolation.RuntimeClass)
-	}
+	behindFence(in, &t.Spec, k.Address, workGroupOf(in.F))
 	return t, nil
+}
+
+// workGroupOf is the pod's `fsGroup`: the Workspace's `workGroup`, or 2000 (ADR-0005).
+func workGroupOf(f *WorkspaceFacts) int64 {
+	if f.WorkGroup != nil {
+		return *f.WorkGroup
+	}
+	return DefaultWorkGroup
+}
+
+// behindFence sets what each pod that runs Workspace code has, a Sandbox's pod and a Command pod
+// alike (ADR-0052, ADR-0084, ADR-0085): the placement of `sandbox.*`, the RuntimeClass of the
+// Isolation case, the priority class, the pod's security context, the Custodian's Service as its
+// only DNS server, and a preference for its Custodian's node.
+func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) {
+	s.PriorityClassName = in.C.PriorityClass
+	s.NodeSelector = in.C.Placement.NodeSelector
+	s.Tolerations = in.C.Placement.Tolerations
+	s.SecurityContext = &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		FSGroup:        ptr.To(workGroup),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	// The Custodian's Service is the pod's only DNS server, with no search list (ADR-0084).
+	s.DNSPolicy = corev1.DNSNone
+	s.DNSConfig = &corev1.PodDNSConfig{Nameservers: []string{address}, Searches: []string{},
+		Options: []corev1.PodDNSConfigOption{{Name: "use-vc"}}}
+	// The pod prefers its Custodian's node, and never needs it (ADR-0052).
+	s.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
+			Weight: 100,
+			PodAffinityTerm: corev1.PodAffinityTerm{
+				LabelSelector: &metav1.LabelSelector{MatchLabels: in.selector(RoleCustodian)},
+				TopologyKey:   "kubernetes.io/hostname",
+			},
+		}},
+	}}
+	if in.C.Isolation.RuntimeClass != "" {
+		s.RuntimeClassName = ptr.To(in.C.Isolation.RuntimeClass)
+	}
+}
+
+// trustEnv points the common TLS clients at the trust files that the init container writes:
+// the Sandbox's CA and the user's `caBundle` (ADR-0059).
+func trustEnv() []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{Name: "NODE_EXTRA_CA_CERTS", Value: ExtraCerts},
+		{Name: "SSL_CERT_FILE", Value: BundleCerts},
+		{Name: "REQUESTS_CA_BUNDLE", Value: BundleCerts},
+		{Name: "CURL_CA_BUNDLE", Value: BundleCerts},
+		{Name: "GIT_SSL_CAINFO", Value: BundleCerts},
+	}
+}
+
+// cpuHints tell the programs of the container its CPU limit (ADR-0060).
+func cpuHints(container string) []corev1.EnvVar {
+	hint := func(name string) corev1.EnvVar {
+		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{ResourceFieldRef: &corev1.ResourceFieldSelector{
+			ContainerName: container, Resource: "limits.cpu", Divisor: resource.MustParse("1"),
+		}}}
+	}
+	return []corev1.EnvVar{hint("JR2_CPUS"), hint("OMP_NUM_THREADS"), hint("PYTHON_CPU_COUNT"), hint("GOMAXPROCS")}
+}
+
+// guestInstall is the init container that copies the guest agent and jr2's files into /opt/jr2
+// and writes the trust files (ADR-0037, ADR-0059).
+func guestInstall(c *Converged, ca string) corev1.Container {
+	return corev1.Container{
+		Name:    "jr2-install",
+		Image:   c.Kit.Guest.Image,
+		Command: append(append([]string(nil), c.Kit.Guest.Install...), OptJr2),
+		Env:     []corev1.EnvVar{{Name: EnvSandboxCA, Value: ca}},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: volOptJr2, MountPath: OptJr2},
+			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
+		},
+		// Request = limit for cpu and memory too, so the pod stays Guaranteed (ADR-0060). The
+		// files that it writes to the memory volume are charged to it while it runs.
+		Resources:                guaranteed("100m", "128Mi"),
+		SecurityContext:          restricted(true),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+}
+
+func guestTrustVolume(c *Converged) corev1.Volume {
+	if c.Trust != "" {
+		return trustVolume(c.Trust)
+	}
+	return corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
 }
 
 // SandboxCR is agent-sandbox's Sandbox CR of the pair (ADR-0001). It writes `service: false`,
