@@ -602,3 +602,66 @@ func TestReaddirWithMax(t *testing.T) {
 		t.Fatalf("%v", f)
 	}
 }
+
+// A remove with `max` takes at most that many names in one call and answers `more` while names are
+// left, so a large tree goes in calls that each end in a short time; each call takes at least one
+// name, even with a deep tree and a `max` of 1 (ADR-0076).
+func TestARemoveWithMaxGoesInBoundedCalls(t *testing.T) {
+	h := start(t, nil)
+	dir := realTemp(t)
+	deep := filepath.Join(dir, "tree", "a", "b", "c")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		if err := os.WriteFile(filepath.Join(dir, "tree", "a", "f"+itoa(int64(i))), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(deep, "leaf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 25 names in all: 20 files, the leaf, and the folders tree, a, b and c.
+	for _, max := range []int64{1, 7} {
+		calls := 0
+		for {
+			calls++
+			if calls > 100 {
+				t.Fatalf("max %d: no end after 100 calls", max)
+			}
+			id := "rm" + itoa(max) + "-" + itoa(int64(calls))
+			h.send(map[string]any{"op": "remove", "id": id, "root": dir, "path": "tree", "max": max})
+			f := h.next(id)
+			if f["op"] != "ok" {
+				t.Fatalf("max %d: %v", max, f)
+			}
+			if f["more"] != true {
+				break
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "tree")); !os.IsNotExist(err) {
+			t.Fatalf("max %d: the tree is still there", max)
+		}
+		if want := int((25 + max - 1) / max); calls < want || calls > want+1 {
+			t.Fatalf("max %d: %d calls for 25 names", max, calls)
+		}
+		if max == 1 {
+			// Again, for the next max.
+			if err := os.MkdirAll(deep, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 20 {
+				if err := os.WriteFile(filepath.Join(dir, "tree", "a", "f"+itoa(int64(i))), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(deep, "leaf"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	h.send(map[string]any{"op": "remove", "id": "rm0", "root": dir, "path": "tree", "max": 0})
+	if f := h.next("rm0"); f["op"] != "error" || f["code"] != "EINVAL" {
+		t.Fatalf("max 0: %v", f)
+	}
+}

@@ -170,8 +170,9 @@ export function guestStepIO(children: ChildPolicy, opts: { signal?: AbortSignal 
     live();
     const { root, rel } = split(path);
     try {
-      await spawner.remove(root, rel);
+      await spawner.remove(root, rel, signal ? { signal } : {});
     } catch (err) {
+      live();
       if (!gone(err)) throw err;
     }
   };

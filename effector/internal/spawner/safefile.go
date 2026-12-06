@@ -6,6 +6,7 @@ package spawner
 
 import (
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"strconv"
@@ -288,10 +289,22 @@ func (s *spawner) handleSafe(id string, f *inFrame) bool {
 		if st := s.streamOf(id); st != nil {
 			st.stop()
 		}
-	case opMkdir, opRemove:
-		go s.safeOp(id, f.Op, f.Root, f.Path, "", false)
+	case opMkdir:
+		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, 0)
+	case opRemove:
+		// `max` bounds the names that one remove takes, so that each call ends in a short time
+		// however large the folder is: the caller asks again while the answer says `more`.
+		var budget int64
+		if f.Max != nil {
+			if *f.Max < 1 {
+				s.fail(id, "EINVAL", "remove: max is less than 1")
+				return true
+			}
+			budget = *f.Max
+		}
+		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, budget)
 	case opRename:
-		go s.safeOp(id, f.Op, f.Root, f.From, f.To, f.NoReplace)
+		go s.safeOp(id, f.Op, f.Root, f.From, f.To, f.NoReplace, 0)
 	default:
 		return false
 	}
@@ -599,19 +612,26 @@ func renameat2(olddir int, oldname string, newdir int, newname string, flags int
 	return nil
 }
 
-// safeOp does one mkdir, rename or remove beneath root, and answers `ok` or `error`.
-func (s *spawner) safeOp(id, op, root, a, b string, noReplace bool) {
+// safeOp does one mkdir, rename or remove beneath root, and answers `ok` or `error`. maxNames, when
+// it is above 0, is the most names that a remove takes in this call: a remove that stops there
+// answers `ok` with `"more":true`.
+func (s *spawner) safeOp(id, op, root, a, b string, noReplace bool, maxNames int64) {
 	var serr *safeError
+	more := false
 	switch op {
 	case opMkdir:
 		serr = mkdirBeneath(root, a)
 	case opRemove:
-		serr = removeBeneath(root, a)
+		more, serr = removeBeneath(root, a, maxNames)
 	case opRename:
 		serr = renameBeneath(root, a, b, noReplace)
 	}
 	if serr != nil {
 		s.failSafe(id, serr)
+		return
+	}
+	if more {
+		s.send(map[string]any{"id": id, "op": "ok", "more": true})
 		return
 	}
 	s.send(map[string]any{"id": id, "op": "ok"})
@@ -680,33 +700,67 @@ func renameBeneath(root, from, to string, noReplace bool) *safeError {
 	return nil
 }
 
+// errMore stops a remove whose budget of names is used: the rest stays for the next call.
+var errMore = errors.New("the remove's budget of names is used")
+
 // removeBeneath removes rel beneath root: a file or a link (never what the link names), or a folder
-// with all that it holds. It goes into no link and crosses no mount.
-func removeBeneath(root, rel string) *safeError {
+// with all that it holds. It goes into no link and crosses no mount. maxNames above 0 is the most
+// names that it removes: when it stops there with names left, more is true and rel is still there,
+// with fewer names in it.
+func removeBeneath(root, rel string, maxNames int64) (more bool, serr *safeError) {
 	parts, serr := splitRel(opRemove, rel)
 	if serr != nil {
-		return serr
+		return false, serr
 	}
 	rootfd, serr := openRoot(opRemove, root)
 	if serr != nil {
-		return serr
+		return false, serr
 	}
 	defer func() { _ = syscall.Close(rootfd) }()
 	dirfd, name, closeDir, serr := parentOf(opRemove, root, rootfd, parts)
 	if serr != nil {
-		return serr
+		return false, serr
 	}
 	defer closeDir()
-	if err := removeName(dirfd, name, 0); err != nil {
-		return words(opRemove, root, rel, err)
+	budget := &removeBudget{left: maxNames, bounded: maxNames > 0}
+	if err := removeName(dirfd, name, 0, budget); err != nil {
+		if errors.Is(err, errMore) {
+			return true, nil
+		}
+		return false, words(opRemove, root, rel, err)
+	}
+	return false, nil
+}
+
+// removeBudget counts the names that one remove may still take. Only a name that goes counts, so
+// each call with a budget of 1 or more removes at least one name, and a large tree goes in a
+// bounded number of calls.
+type removeBudget struct {
+	left    int64
+	bounded bool
+}
+
+// check gives errMore when the budget is used.
+func (b *removeBudget) check() error {
+	if b.bounded && b.left <= 0 {
+		return errMore
 	}
 	return nil
 }
 
+// took counts one name that went.
+func (b *removeBudget) took() { b.left-- }
+
 // removeName removes name in the folder dirfd: unlink, and for a folder its names first, then the
-// folder. depth counts the folders above.
-func removeName(dirfd int, name string, depth int) error {
+// folder. depth counts the folders above. Each name that goes takes one of the budget.
+func removeName(dirfd int, name string, depth int, budget *removeBudget) error {
+	if err := budget.check(); err != nil {
+		return err
+	}
 	err := unlinkat(dirfd, name, 0)
+	if err == nil {
+		budget.took()
+	}
 	if err != syscall.EISDIR && err != syscall.EPERM {
 		return err
 	}
@@ -717,7 +771,11 @@ func removeName(dirfd int, name string, depth int) error {
 	fd, err := openat2(dirfd, name, syscall.O_RDONLY|syscall.O_DIRECTORY, 0, beneathResolve)
 	if err == syscall.ELOOP || err == syscall.ENOTDIR {
 		// It became a link or a file since the unlink: unlink that.
-		return unlinkat(dirfd, name, 0)
+		err := unlinkat(dirfd, name, 0)
+		if err == nil {
+			budget.took()
+		}
+		return err
 	}
 	if err != nil {
 		return err
@@ -732,7 +790,7 @@ func removeName(dirfd int, name string, depth int) error {
 		for {
 			names, rerr := dir.Readdirnames(1024)
 			for _, n := range names {
-				if err := removeName(fd, n, depth+1); err != nil && err != syscall.ENOENT {
+				if err := removeName(fd, n, depth+1, budget); err != nil && err != syscall.ENOENT {
 					return err
 				}
 				removed++
@@ -744,7 +802,13 @@ func removeName(dirfd int, name string, depth int) error {
 				return unwrapErrno(rerr)
 			}
 		}
+		if err := budget.check(); err != nil {
+			return err
+		}
 		err := unlinkat(dirfd, name, atRemovedir)
+		if err == nil {
+			budget.took()
+		}
 		if err != syscall.ENOTEMPTY && err != syscall.EEXIST {
 			return err
 		}

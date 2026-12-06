@@ -135,6 +135,12 @@ export const STREAM_PART = 64 * 1024;
 export const STREAM_WINDOW = 1024 * 1024;
 /** The most bytes of one chunk of a stream write that the client sends. The contract takes 1 MiB. */
 const WRITE_CHUNK = 256 * 1024;
+/** The most names that one call of a remove takes (the contract's `max`): a short time on any
+ * disk, far inside `fileOpMs`. */
+export const REMOVE_BATCH = 2048;
+/** The most calls of one remove: 2048 × 16384 is 32 Mi names. A Sandbox that makes names faster
+ * than they go gets a refusal at that point, not a loop with no end. */
+const MAX_REMOVE_CALLS = 16384;
 /** The most chunks of a stream write that the client sends ahead of the counts: half of the 64 that
  * the serving side takes (the contract). */
 const WRITE_CHUNKS_AHEAD = 32;
@@ -593,9 +599,25 @@ export class Spawner implements FileOps {
   }
 
   /** Remove `path` beneath `root`: a file, a link (never what it names), or a folder with all that
-   * it holds, by the safe open (ADR-0076). */
-  remove(root: string, path: string): Promise<void> {
-    return this.#safeOp("remove", { root, path }, `${root}/${path}`) as Promise<void>;
+   * it holds, by the safe open (ADR-0076). A large folder goes in calls of at most `REMOVE_BATCH`
+   * names, each with its own time (`fileOpMs`), so a remove of a large tree on a slow disk is no
+   * guest agent that does not answer, and no call ends the connection for it. `signal` stops it
+   * between two calls. */
+  async remove(root: string, path: string, opts: { signal?: AbortSignal } = {}): Promise<void> {
+    for (let round = 0; ; round++) {
+      if (opts.signal?.aborted) {
+        throw new FileOpError("ECANCELED", `remove ${root}/${path}: the remove was stopped`, `${root}/${path}`);
+      }
+      if (round >= MAX_REMOVE_CALLS) {
+        throw new FileOpError(
+          "ENOTEMPTY",
+          `remove ${root}/${path}: names were still there after ${MAX_REMOVE_CALLS} calls of ${REMOVE_BATCH} names`,
+          `${root}/${path}`,
+        );
+      }
+      const more = (await this.#safeOp("remove", { root, path, max: REMOVE_BATCH }, `${root}/${path}`)) as boolean;
+      if (!more) return;
+    }
   }
 
   /**
@@ -1135,13 +1157,14 @@ export class Spawner implements FileOps {
       } satisfies LstatAnswer);
       return;
     }
-    if (
-      call.kind === "write" ||
-      call.kind === "unlink" ||
-      call.kind === "mkdir" ||
-      call.kind === "rename" ||
-      call.kind === "remove"
-    ) {
+    if (call.kind === "remove") {
+      // `more`: the remove took its `max` of names, and names are left (the contract).
+      if (f.more !== undefined && f.more !== true) return this.#broken(live, "a remove answer with a wrong more");
+      this.#settle(live, f.id);
+      call.resolve(f.more === true);
+      return;
+    }
+    if (call.kind === "write" || call.kind === "unlink" || call.kind === "mkdir" || call.kind === "rename") {
       this.#settle(live, f.id);
       call.resolve(undefined);
       return;
