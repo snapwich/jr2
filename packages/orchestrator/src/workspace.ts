@@ -297,8 +297,14 @@ export type PlacingWait = { on: "node" | "quota"; message: string };
  * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
 export type HarnessRestarts = {
   restartCount: number;
-  lastTerminated?: { reason?: string; exitCode?: number; finishedAt?: string };
+  lastTerminated?: ContainerEnd;
+  /** The last end of the Sandbox's own container (`sandbox`), when it has one: a kernel kill of
+   * the Sandbox ends it `OOMKilled`, and the Harness, in the Custodian, lives (ADR-0061, layer 5). */
+  sandboxLastTerminated?: ContainerEnd;
 };
+
+/** How a container last ended, as the Workspace object's status copies it (ADR-0063). */
+export type ContainerEnd = { reason?: string; exitCode?: number; finishedAt?: string };
 
 /** What the port writes when a Workspace is placed (ADR-0012, ADR-0064). */
 export type PlaceRequest = {
@@ -423,12 +429,13 @@ export interface SandboxPort {
    */
   harnessRestarts(name: string, listener: (seen: HarnessRestarts) => void): () => void;
   /**
-   * Name a memory kill (ADR-0061): when the Harness container of this Sandbox last ended
+   * Name a memory kill (ADR-0061, layer 5): when the Sandbox's own container last ended
    * `OOMKilled` at or after `since`, the kill — its fault reason, starting with the fixed prefix
    * `memory limit`, and the data the next Turn's notice is made of (ADR-0062) — else undefined.
    * Asked when a Turn faults on a lost conversation; it may wait a moment for the kubelet's word,
-   * which can trail the Harness's restart. Asked too before an admission into the Workspace whose
-   * watch shows a last end `OOMKilled`, with `since` that end: a kill while no Turn ran (ADR-0062).
+   * which can trail the restart. Asked too before an admission into the Workspace whose watch shows
+   * a last end `OOMKilled` of the Sandbox's container (`sandboxLastTerminated`), with `since` that
+   * end: a kill while no Turn ran, or while a Turn ran and the Harness lived (ADR-0062).
    * A backend that cannot see the container answers undefined, and every lost conversation stays
    * lost — never an optional method (ADR-0021).
    */
@@ -440,7 +447,7 @@ export interface SandboxPort {
   readonly leaseIntervalMs?: number;
 }
 
-/** A kernel memory kill of a Sandbox's Harness container (ADR-0061, layer 5). */
+/** A kernel memory kill of a Sandbox's container (ADR-0061, layer 5). */
 export type MemoryKill = {
   /** The fault reason, starting with the fixed prefix `memory limit`. */
   reason: string;

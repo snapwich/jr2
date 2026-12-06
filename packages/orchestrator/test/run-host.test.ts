@@ -1506,8 +1506,10 @@ test("a guard kill reaches each conversation that was there for it once, and non
   await hostB.stop(runId);
 });
 
-/** A Sandbox port whose watch has the Harness container's last end, as the Pod watch reads it
- * (ADR-0021): `end()` changes it, and tells no listener — the end came while no Turn listened. */
+/** A Sandbox port whose watch has the last ends of the Sandbox's container and of the Harness's,
+ * as the Workspace object's status gives them (ADR-0021, ADR-0063): `end()` ends the `sandbox`
+ * container, and `harnessEnd()` the `harness` container of the Custodian. Each tells no listener —
+ * the end came while no Turn listened. */
 function endedSandbox() {
   let seen: HarnessRestarts = { restartCount: 0 };
   const asked: Array<{ name: string; since: Date }> = [];
@@ -1516,9 +1518,10 @@ function endedSandbox() {
       queueMicrotask(() => listener(seen));
       return () => {};
     },
+    // As kubeWorkspaces' memoryFault: the `sandbox` container's last end alone.
     memoryFault: async (name: string, since: Date) => {
       asked.push({ name, since });
-      const last = seen.lastTerminated;
+      const last = seen.sandboxLastTerminated;
       return last?.reason === "OOMKilled"
         ? { reason: "memory limit (OOMKilled, limit 1920Mi): …", limit: "1920Mi", at: last.finishedAt }
         : undefined;
@@ -1527,8 +1530,12 @@ function endedSandbox() {
   return {
     port,
     asked,
-    end(lastTerminated: HarnessRestarts["lastTerminated"]) {
-      seen = { restartCount: seen.restartCount + 1, lastTerminated };
+    end(sandboxLastTerminated: HarnessRestarts["sandboxLastTerminated"]) {
+      // The Harness is in the Custodian (ADR-0058): its restart count does not move.
+      seen = { ...seen, sandboxLastTerminated };
+    },
+    harnessEnd(lastTerminated: HarnessRestarts["lastTerminated"]) {
+      seen = { ...seen, restartCount: seen.restartCount + 1, lastTerminated };
     },
   };
 }
@@ -1549,7 +1556,7 @@ test("a kernel kill while no Turn ran is told to the next Turn in that Workspace
   assert.equal(sandbox.asked.length, 0, "and the Sandbox is not asked");
 
   // The coder's Turn ended; while no Turn ran, a process it left passed the limit, and the kernel
-  // killed the whole container. The restarted Harness rebuilt its conversations: no Turn faulted.
+  // killed the Sandbox's whole container. The Harness, in the Custodian, lived: no Turn faulted.
   const finishedAt = new Date().toISOString();
   sandbox.end({ reason: "OOMKilled", exitCode: 137, finishedAt });
   flueA.holdAdmits = true;
@@ -1597,6 +1604,25 @@ test("a kernel kill while no Turn ran is told to the next Turn in that Workspace
   assert.equal(flueC.admits[0]!.prompt, "again");
   assert.deepEqual(flueC.notices[0], [], "one end is told once");
   await hostC.stop(runId);
+});
+
+test("a memory kill of the Harness's own container while no Turn ran is no notice of the Sandbox's Size (ADR-0058, ADR-0061)", async () => {
+  const store = await mkStore();
+  const sandbox = endedSandbox();
+  const clients = new Map<string, MockFlueClient>();
+  const host = new RunHost({ store, sandbox: sandbox.port });
+  host.register(threeTurnsDef(clients, () => []));
+  const { runId, instanceId } = await host.start("three", { sandbox: "ws-1" });
+  const flue = clients.get(instanceId)!;
+  await waitFor(() => flue.settled.length === 1);
+  // The Custodian's `harness` container ended OOMKilled; the Sandbox's container did not end.
+  sandbox.harnessEnd({ reason: "OOMKilled", exitCode: 137, finishedAt: new Date().toISOString() });
+  flue.holdAdmits = true;
+  host.sendToAgent(flue.admits[0]!.instanceId, { type: "request_review", summary: "PR up" });
+  await waitFor(() => flue.admits.length === 2);
+  assert.deepEqual(flue.notices[1], [], "the Agents' processes did not pass the Sandbox's Size");
+  assert.equal(sandbox.asked.length, 0, "and the Sandbox is not asked");
+  await host.stop(runId);
 });
 
 /** A fake Instance Harness's `PUT /agents` (ADR-0031): every live set stated to it, in order. */

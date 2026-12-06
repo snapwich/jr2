@@ -968,19 +968,20 @@ export function agentActorWith(
     // processes it started in this Turn died — and after the newest kill its own `bash` call
     // answered, whose answer said all its processes died. Those stay pending for the next Turn.
     // Only when the first read failed is the Turn's start time the mark, held against `at`.
-    // A kernel kill (ADR-0061, layer 5) ends the Harness container, so no list keeps it and no
-    // stream carries it. A Turn it ended faults on it, and the fault raises its notice (below). A
-    // kill while no Turn ran faults nothing: the restarted Harness rebuilds its conversations. But
-    // the pod keeps the container's last end, and the watch keeps it until
-    // the next end. So before each admission into the Workspace, a last end `OOMKilled` raises the
-    // notice, keyed by that end as the fault keys it: one notice for one kill, whichever path saw
-    // it first, and none again after a restart of either side. It names no Turn: the end cannot say
-    // whose Turn it was. A watch that has not listed yet says nothing; the next admission asks again.
-    // Not after a restart this Turn's watch saw: the Turn faults on it, or is re-admitted, and the
-    // fault's notice names this Turn's Agent — a raise here would take its source first.
+    // A kernel kill (ADR-0061, layer 5) ends the Sandbox's container: the guest agent ends with it,
+    // and the kubelet starts it again. The Harness is in the Custodian and lives, so no list of its
+    // guard keeps the kill and no Turn faults on it. But the Workspace object's status keeps the
+    // `sandbox` container's last end, and the watch keeps it until the next end. So before each
+    // admission into the Workspace — the next Turn, or the next step of an open Turn (a wake, a
+    // nudge) — a last end `OOMKilled` raises the notice, keyed by that end as the fault keys it: one
+    // notice for one kill, whichever path saw it first, and none again after a restart of either
+    // side. It names no Turn: the end cannot say whose Turn it was. A watch that has not listed yet
+    // says nothing; the next admission asks again. Not after a restart of the Harness that this
+    // Turn's watch saw: the Turn faults on it, or is re-admitted, and the fault's notice names this
+    // Turn's Agent — a raise here would take its source first.
     const hearKernelKill = async (): Promise<void> => {
       if (restarted !== undefined) return;
-      const last = heardRestarts?.lastTerminated;
+      const last = heardRestarts?.sandboxLastTerminated;
       if (noticeWorkspace === undefined || last?.reason !== OOM_KILLED || last.finishedAt === undefined) return;
       const kill = await binding.sandbox
         ?.memoryFault(noticeWorkspace, new Date(last.finishedAt))

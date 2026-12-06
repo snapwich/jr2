@@ -33,7 +33,15 @@ import { isKeyRefusal } from "./pinned-tls.ts";
 import { INSTANCE_PLACEMENT, placementKey } from "./placement-key.ts";
 import { repoIdentity } from "./repo-identity.ts";
 import type { AttachError, AttachRequest, AttachResponse } from "./wire.ts";
-import type { Continuity, HarnessRestarts, MemoryKill, PlacingWait, SandboxLoss, SandboxPort } from "./workspace.ts";
+import type {
+  ContainerEnd,
+  Continuity,
+  HarnessRestarts,
+  MemoryKill,
+  PlacingWait,
+  SandboxLoss,
+  SandboxPort,
+} from "./workspace.ts";
 import {
   assemblyWorkspaceId,
   containerOf,
@@ -273,6 +281,11 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
 
   /** The identity pinned for each name: the first whole one that its status showed (ADR-0058). */
   const pinned = new Map<string, Identity>();
+  /** The memory limit of each Workspace whose Machine states one, from its place (ADR-0060): the
+   * notice of a kernel kill names it (ADR-0061, layer 5). The status holds no Size, and the Size
+   * from the Instance's default is in the converged ConfigMap, which the Orchestrator does not read.
+   * So a Workspace with the default Size, or one that this process did not place, has none here. */
+  const memoryLimits = new Map<string, string>();
   /** The pinned identity of the object that the view is of: a pin of an object of the same name that
    * is gone is dropped, because a new object is a new pair. */
   const pinOf = (name: string, view: WorkspaceView | undefined): Identity | undefined => {
@@ -558,6 +571,11 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         publicKey: own.publicKey,
         value: workspaceValue(),
       });
+      // The Size that the Machine states, for the notice of a kernel kill (ADR-0061). A restore
+      // places again, so a restarted Orchestrator knows it too.
+      const memory = req.resources?.limits?.memory;
+      if (memory !== undefined) memoryLimits.set(req.name, String(memory));
+      else memoryLimits.delete(req.name);
       // The watch first (on first use), so that no event falls between the write and the wait.
       workspaces();
       if (signal?.aborted) throw signal.reason;
@@ -702,19 +720,17 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
     },
 
     harnessRestarts(name, listener) {
-      // The `harness` container of the Custodian pod (ADR-0021): its restarts and its last end.
+      // The `harness` container of the Custodian pod (ADR-0021): its restarts and its last end. And
+      // the last end of the Sandbox's `sandbox` container: a kernel kill there leaves the Harness
+      // alive, and only this end tells of it (ADR-0061, layer 5).
       return workspaces().subscribe(name, (view) => {
         if (view === undefined) return;
         const harness = containerOf(view.custodian.pod, HARNESS_CONTAINER);
-        const end = harness?.lastEnd;
         const seen: HarnessRestarts = { restartCount: harness?.restarts ?? 0 };
-        if (end !== undefined) {
-          seen.lastTerminated = {
-            ...(end.reason !== undefined ? { reason: end.reason } : {}),
-            ...(end.exitCode !== undefined ? { exitCode: end.exitCode } : {}),
-            ...(end.finishedAt !== undefined ? { finishedAt: end.finishedAt } : {}),
-          };
-        }
+        const end = endOf(harness?.lastEnd);
+        if (end !== undefined) seen.lastTerminated = end;
+        const sandboxEnd = endOf(containerOf(view.sandbox.pod, SANDBOX_CONTAINER)?.lastEnd);
+        if (sandboxEnd !== undefined) seen.sandboxLastTerminated = sandboxEnd;
         listener(seen);
       });
     },
@@ -726,12 +742,14 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         const end = containerOf(view?.sandbox.pod, SANDBOX_CONTAINER)?.lastEnd;
         if (end?.reason !== OOM_KILLED || end.finishedAt === undefined) return undefined;
         if (Date.parse(end.finishedAt) < since.getTime() - MEMORY_FAULT_SKEW_MS) return undefined;
+        const limit = memoryLimits.get(name);
         return {
           reason:
-            `memory limit (${OOM_KILLED}): the Workspace's processes passed the memory limit of the Sandbox's ` +
-            "container, and the kernel killed the container. Use fewer workers, or give the Workspace a larger " +
-            "Size (ADR-0060, ADR-0061).",
+            `memory limit (${OOM_KILLED}${limit !== undefined ? `, limit ${limit}` : ""}): the Workspace's ` +
+            "processes passed the memory limit of the Sandbox's container, and the kernel killed the container. " +
+            "Use fewer workers, or give the Workspace a larger Size (ADR-0060, ADR-0061).",
           at: end.finishedAt,
+          ...(limit !== undefined ? { limit } : {}),
         };
       };
       const w = workspaces();
@@ -746,6 +764,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
 
     async destroy(name) {
       pinned.delete(name);
+      memoryLimits.delete(name);
       // Foreground: the object goes after its pods, so that a Workspace that takes the name again
       // never finds the old pods on their way out (ADR-0021).
       const gone = !(await kube.delete(WORKSPACES, ns, name, { foreground: true }));
@@ -760,6 +779,16 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
         await sleep(500);
       }
     },
+  };
+}
+
+/** A container's last end, as the port's listeners hear it, or undefined. */
+function endOf(end: { reason?: string; exitCode?: number; finishedAt?: string } | undefined): ContainerEnd | undefined {
+  if (end === undefined) return undefined;
+  return {
+    ...(end.reason !== undefined ? { reason: end.reason } : {}),
+    ...(end.exitCode !== undefined ? { exitCode: end.exitCode } : {}),
+    ...(end.finishedAt !== undefined ? { finishedAt: end.finishedAt } : {}),
   };
 }
 

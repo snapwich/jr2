@@ -455,6 +455,8 @@ test("a restart of the harness container with its last end reaches harnessRestar
     assert.deepEqual(heard[1], {
       restartCount: 1,
       lastTerminated: { reason: "Error", exitCode: 137, finishedAt: "2026-12-05T10:00:00Z" },
+      // The Sandbox's own end too: the actor's notice of a kernel kill reads it (ADR-0061, layer 5).
+      sandboxLastTerminated: { reason: "OOMKilled", exitCode: 137, finishedAt: "2026-12-05T10:01:00Z" },
     });
     const kill = await port.memoryFault(NAME, new Date("2026-12-05T09:59:00Z"));
     assert.match(kill?.reason ?? "", /^memory limit \(OOMKilled\)/);
@@ -462,6 +464,37 @@ test("a restart of the harness container with its last end reaches harnessRestar
     assert.equal(await port.memoryFault(NAME, new Date("2026-12-05T11:00:00Z")), undefined, "a kill before `since`");
     assert.equal(await port.memoryFault("ws-unknown", new Date(0)), undefined);
     off();
+  } finally {
+    port.stop();
+  }
+});
+
+test("the memory kill of a Sandbox whose Machine states its Size names that limit (ADR-0060, ADR-0061)", async () => {
+  const { api, port } = cluster();
+  try {
+    const p = port.place(req({ resources: { limits: { memory: "4Gi" } } }), { onWait: () => {} });
+    await until(() => api.object("workspaces", NAME) !== undefined);
+    const status = readyStatus();
+    status.sandbox.pod.containers[0] = ready("sandbox", 1, {
+      reason: "OOMKilled",
+      exitCode: 137,
+      finishedAt: "2026-12-05T10:01:00Z",
+    });
+    api.setStatus("workspaces", NAME, status);
+    await p;
+    const kill = await port.memoryFault(NAME, new Date("2026-12-05T09:59:00Z"));
+    assert.equal(kill?.limit, "4Gi");
+    assert.match(kill?.reason ?? "", /^memory limit \(OOMKilled, limit 4Gi\): /);
+    // A harness container that ended OOMKilled is no memory kill of the Sandbox.
+    const other = readyStatus();
+    other.custodian.pod.containers[0] = ready("harness", 1, {
+      reason: "OOMKilled",
+      exitCode: 137,
+      finishedAt: "2026-12-05T10:02:00Z",
+    });
+    api.setStatus("workspaces", NAME, other);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(await port.memoryFault(NAME, new Date("2026-12-05T10:01:30Z")), undefined);
   } finally {
     port.stop();
   }
