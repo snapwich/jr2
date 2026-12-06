@@ -357,6 +357,9 @@ type Options struct {
 	// SecretsDir is the folder of the pod's secret files, which a spawn's `secretEnv` reads: the
 	// guest agent of a Command pod sets it (ADR-0068). Empty: `secretEnv` is refused.
 	SecretsDir string
+	// Seat is what each spawned program's env gets beside the frame's: PATH's suffix and git's
+	// default identity (ADR-0037). The guest agent sets it; the zero Seat adds nothing.
+	Seat Seat
 }
 
 // spawner is the state of one channel.
@@ -651,19 +654,24 @@ func (s *spawner) spawn(id string, f *inFrame) {
 }
 
 func (s *spawner) start(id string, p *proc, f *inFrame) error {
-	env := make([]string, 0, len(f.Env))
 	for k, v := range f.Env {
 		if k == "" || strings.ContainsAny(k, "=\x00") || strings.Contains(v, "\x00") {
 			return &os.PathError{Op: opSpawn, Path: k, Err: syscall.EINVAL}
 		}
+	}
+	// The seat's PATH and git identity, before the program is looked up: a program that only
+	// /opt/jr2/bin holds (`rg` in an image with none) is found there (ADR-0037).
+	given := s.opts.Seat.apply(f.Env)
+	env := make([]string, 0, len(given))
+	for k, v := range given {
 		env = append(env, k+"="+v)
 	}
-	secret, err := secretEnv(s.opts.SecretsDir, f.SecretEnv, f.Env)
+	secret, err := secretEnv(s.opts.SecretsDir, f.SecretEnv, given)
 	if err != nil {
 		return err
 	}
 	env = append(env, secret...)
-	path, err := lookPath(f.Argv[0], f.Env["PATH"], f.Cwd)
+	path, err := lookPath(f.Argv[0], given["PATH"], f.Cwd)
 	if err != nil {
 		return err
 	}
