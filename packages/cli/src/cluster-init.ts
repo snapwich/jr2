@@ -187,7 +187,11 @@ export async function clusterInit(
     return 1;
   }
   // The node read and the trial pod are short pods in jr2's namespace.
-  await ensureNamespace(kube, OPERATOR_NAMESPACE, ctx);
+  await ensureNamespace(kube, OPERATOR_NAMESPACE, {
+    ...ctx,
+    ...(opts.pollMs !== undefined ? { pollMs: opts.pollMs } : {}),
+    ...(opts.now !== undefined ? { now: opts.now } : {}),
+  });
   const found = await convergeKata(kube, kata, {
     manifest,
     nodes,

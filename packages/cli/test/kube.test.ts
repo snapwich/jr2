@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
+  awaitDefaultServiceAccount,
+  ensureNamespace,
   kubeFloorRefusal,
   kubectlAdmin,
   kubectlKube,
@@ -856,4 +858,41 @@ test("kubectlAdmin.apply: a fallback that cannot remove the annotation is one wa
     /^warning: the kubectl\.kubernetes\.io\/last-applied-configuration annotation was not removed from Secret jr2-instance, jr2-held-ca \(.*forbidden: cannot patch\)/,
   );
   assert.ok(!warned[0]!.includes("tok") && !warned[0]!.includes(Buffer.from("tok").toString("base64")), "no value");
+});
+
+// --- a new namespace -----------------------------------------------------------------------------
+
+test("ensureNamespace waits for the ServiceAccount default of a new namespace, because the API refuses each pod there until it is made", async () => {
+  // Directly after `kind create cluster`, `jr2 cluster init` made jr2-system and then a pod in it, and the API refused
+  // the pod: `error looking up service account jr2-system/default`.
+  const calls: string[] = [];
+  let reads = 0;
+  const kube = {
+    getJson: async (o: { kind: string; name: string; namespace?: string }) => {
+      calls.push(`get ${o.kind} ${o.namespace ?? ""}/${o.name}`);
+      if (o.kind === "namespace") return undefined;
+      return ++reads >= 3 ? { metadata: { name: "default" } } : undefined;
+    },
+    create: async () => {
+      calls.push("create namespace");
+      return {};
+    },
+  } as unknown as Pick<KubeAdmin, "getJson" | "create">;
+  await ensureNamespace(kube, "jr2-system", { context: "kind-jr2", pollMs: 0 });
+  assert.deepEqual(calls, [
+    "get namespace /jr2-system",
+    "create namespace",
+    "get serviceaccount jr2-system/default",
+    "get serviceaccount jr2-system/default",
+    "get serviceaccount jr2-system/default",
+  ]);
+});
+
+test("a namespace with no ServiceAccount default after the bound is a refusal that names the cause", async () => {
+  let t = 0;
+  const kube = { getJson: async () => undefined } as unknown as Pick<KubeAdmin, "getJson">;
+  await assert.rejects(
+    awaitDefaultServiceAccount(kube, "jr2-system", { timeoutMs: 5_000, pollMs: 0, now: () => (t += 1_000) }),
+    /the namespace jr2-system has no ServiceAccount default after 5s, and the API refuses each pod there/,
+  );
 });

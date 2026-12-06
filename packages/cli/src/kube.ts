@@ -1348,19 +1348,53 @@ export const kubectlKube: KubePort = {
   },
 };
 
-/** Create the namespace `name` when the cluster has none of that name. It sets no label: a namespace of the cluster's
- * (such as `jr2-system`) is not an Instance's. */
+/** How long a new namespace may take to get its ServiceAccount `default`. */
+export const NAMESPACE_SA_WAIT_MS = 60_000;
+
+/**
+ * Wait until the namespace `name` has its ServiceAccount `default`. The cluster's controller makes it some time after
+ * the namespace, and the API refuses each pod of the namespace until it is there (`error looking up service account
+ * <ns>/default`). Directly after `kind create cluster` that time is seconds. Throws a refusal after the bound.
+ */
+export async function awaitDefaultServiceAccount(
+  kube: Pick<KubeAdmin, "getJson">,
+  name: string,
+  opts: { context?: string; timeoutMs?: number; pollMs?: number; now?: () => number },
+): Promise<void> {
+  const now = opts.now ?? Date.now;
+  const timeoutMs = opts.timeoutMs ?? NAMESPACE_SA_WAIT_MS;
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
+  const end = now() + timeoutMs;
+  for (;;) {
+    if ((await kube.getJson({ kind: "serviceaccount", name: "default", namespace: name, ...ctx })) !== undefined)
+      return;
+    if (now() >= end) {
+      throw new Error(
+        `the namespace ${name} has no ServiceAccount default after ${Math.round(timeoutMs / 1000)}s, and the API ` +
+          "refuses each pod there until it has one. The cluster's controller manager makes it: see " +
+          "`kubectl -n kube-system get pods` and the controller manager's log.",
+      );
+    }
+    await sleep(opts.pollMs ?? 1_000);
+  }
+}
+
+/** Create the namespace `name` when the cluster has none of that name, and wait for its ServiceAccount `default`
+ * ({@link awaitDefaultServiceAccount}). It sets no label: a namespace of the cluster's (such as `jr2-system`) is not an
+ * Instance's. */
 export async function ensureNamespace(
   kube: Pick<KubeAdmin, "getJson" | "create">,
   name: string,
-  ctx: { context?: string },
+  opts: { context?: string; timeoutMs?: number; pollMs?: number; now?: () => number },
 ): Promise<void> {
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
   if ((await kube.getJson({ kind: "namespace", name, ...ctx })) === undefined) {
     await kube.create({
       manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name } }),
       ...ctx,
     });
   }
+  await awaitDefaultServiceAccount(kube, name, opts);
 }
 
 /** A ConfigMap as a read gives it. */
