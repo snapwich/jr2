@@ -310,7 +310,7 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 		t.Fatal(err)
 	}
 	s := tm.Spec
-	if len(s.InitContainers) != 1 || s.InitContainers[0].Image != in.C.Kit.Guest.Image ||
+	if len(s.InitContainers) != 2 || s.InitContainers[0].Image != in.C.Kit.Guest.Image ||
 		strings.Join(s.InitContainers[0].Command, " ") != "/jr2-install /opt/jr2" || env(s.InitContainers[0])[EnvSandboxCA] != "PEM" {
 		t.Fatalf("init container: %+v", s.InitContainers)
 	}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -687,10 +688,61 @@ const (
 	DockerdContainer = "dockerd"
 )
 
-// EnvGuestDocker is "1" in the `sandbox` container of a pod with Docker access: the guest agent's
-// preflight then proves that `docker` is on the image's PATH, and fails the pod with the fix when
-// it is not (ADR-0037, ADR-0085). It is no address: no DOCKER_HOST is set.
-const EnvGuestDocker = "JR2_GUEST_DOCKER"
+// PreflightContainer is the init container that proves the floor of ADR-0037 in the user's own
+// image, after jr2-install and before the guest agent starts.
+const PreflightContainer = "preflight"
+
+// preflightScript is the preflight's probe (ADR-0037): a POSIX shell, git on the image's PATH, a
+// HOME that git can write (`git config --global safe.directory "*"`), and jr2's `rg` from
+// /opt/jr2/bin, which goes last on PATH as the guest agent puts it. Each failure says the fix on
+// stderr, which is the container's termination message. It names no field of the Workspace object.
+const preflightScript = `PATH="${PATH:-` + spawnerDefaultPath + `}:` + OptJr2 + `/bin"
+command -v git >/dev/null 2>&1 || { echo "jr2 preflight: no git on the PATH of the Sandbox Image: install git in it (ADR-0037)" >&2; exit 1; }
+git config --global safe.directory "*" || { echo "jr2 preflight: 'git config --global' failed: give the image's user a HOME that it can write (ADR-0037)" >&2; exit 1; }
+rg --version >/dev/null || { echo "jr2 preflight: jr2's rg in ` + OptJr2 + `/bin does not run in the Sandbox Image (ADR-0037)" >&2; exit 1; }
+`
+
+// preflightDocker is the preflight's added line for a Workspace with Docker access (ADR-0085): jr2
+// vendors no Docker client, so the Sandbox Image brings `docker`.
+const preflightDocker = `command -v docker >/dev/null 2>&1 || { echo "jr2 preflight: this workspace() has Docker access, and there is no docker on the PATH of the Sandbox Image: install the docker CLI in it, because jr2 vendors none (ADR-0085)" >&2; exit 1; }
+`
+
+// spawnerDefaultPath is the PATH under /opt/jr2/bin when the image sets none: the guest agent's
+// own (effector/internal/spawner.DefaultPath).
+const spawnerDefaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// preflight is the `preflight` init container (ADR-0037): the Sandbox Image, as the `sandbox`
+// container's user, with its HOME and the Workspace's env, and /opt/jr2 read-only.
+func preflight(in Input, sb *corev1.Container) corev1.Container {
+	script := preflightScript
+	if in.F.Docker != nil {
+		script += preflightDocker
+	}
+	var env []corev1.EnvVar
+	for _, e := range sb.Env {
+		if e.Name == envHome || slices.ContainsFunc(in.F.Env, func(f EnvVar) bool { return f.Name == e.Name }) {
+			env = append(env, e)
+		}
+	}
+	var mounts []corev1.VolumeMount
+	for _, m := range sb.VolumeMounts {
+		if m.Name == volOptJr2 || m.Name == volHome {
+			mounts = append(mounts, m)
+		}
+	}
+	return corev1.Container{
+		Name:         PreflightContainer,
+		Image:        in.F.Image,
+		Command:      []string{"/bin/sh", "-c", script},
+		Env:          env,
+		VolumeMounts: mounts,
+		// Request = limit, so the pod stays Guaranteed (ADR-0060); an init container borrows the
+		// pod's budget while it runs.
+		Resources:                guaranteed("100m", "128Mi"),
+		SecurityContext:          sb.SecurityContext.DeepCopy(),
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+}
 
 // The volumes of Docker access.
 const (
@@ -785,7 +837,6 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		containers = append(containers, user)
 	}
 	if d := in.F.Docker; d != nil {
-		containers[0].Env = append(containers[0].Env, corev1.EnvVar{Name: EnvGuestDocker, Value: "1"})
 		containers[0].VolumeMounts = append(containers[0].VolumeMounts, corev1.VolumeMount{Name: volDockerSock, MountPath: DockerSocketDir})
 		volumes = append(volumes,
 			memoryDir(volDockerSock, "64Mi"),
@@ -805,7 +856,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	t := &corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations},
 		Spec: corev1.PodSpec{
-			InitContainers:               []corev1.Container{install},
+			InitContainers:               []corev1.Container{install, preflight(in, &containers[0])},
 			Containers:                   containers,
 			Volumes:                      volumes,
 			Resources:                    podResources,
