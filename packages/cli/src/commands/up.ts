@@ -1679,6 +1679,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         ...ctx,
       });
       const lines = probeLines(res.stdout);
+      const unreached = bound.filter((url) => lines.find((l) => l.url === url)?.ok !== true);
       for (const url of bound) {
         const line = lines.find((l) => l.url === url);
         if (line?.ok) activity(io, `repo cache: ${url} reaches`);
@@ -1689,6 +1690,17 @@ export async function up(args: string[], io: Io): Promise<number> {
               "clones it fails at provision until it reaches and jr2 up runs again (ADR-0051)",
           );
         }
+      }
+      // Each one fails: said loudly, because then no run of this Instance that clones can start. The cache's policy
+      // refuses the cluster's pod and Service ranges, as each Custodian does (ADR-0084), so a remote served from a
+      // pod or a ClusterIP Service of this cluster never reaches.
+      if (unreached.length === bound.length) {
+        activity(
+          io,
+          `warning: repo cache: no bound Repo reaches the Repo cache (${unreached.length} of ${bound.length} do not) — ` +
+            "every run that clones fails at provision. A remote whose address is in the cluster's pod or Service " +
+            `ranges (${convergedClusterCidrs.join(", ")}) never reaches: the cache's policy refuses them (ADR-0051, ADR-0084)`,
+        );
       }
     }
   }

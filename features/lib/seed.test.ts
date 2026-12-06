@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
-import { lfsPointer, lfsRepoScript, makeRepoScript, type LfsRepoSpec } from "../steps/seed.ts";
+import { lfsPointer, lfsRepoScript, makeRepoScript, MANIFEST, type LfsRepoSpec } from "../steps/seed.ts";
 
 const exec = promisify(execFile);
 
@@ -120,4 +120,25 @@ test("a branch of branchServers names its own LFS server, and a repository with 
   assert.equal((await exec("git", ["-C", z, "show", "main:big.bin"])).stdout, lfsPointer(a));
   assert.equal(await readFile(join(z, "lfs", "objects", "aa", "aa", a.oid), "utf8"), "aaa");
   await assert.rejects(stat(pending), "the pending folder is gone");
+});
+
+test("the seed's name resolves to an address outside the cluster's ranges: its pod is on the node's network, its Service headless (ADR-0051, ADR-0084)", () => {
+  // The Repo cache's policy and each Custodian's proxy refuse the pod and Service ranges, as for any remote.
+  const docs = MANIFEST.split(/^---$/m);
+  const doc = (kind: string, name: string) =>
+    docs.find((d) => new RegExp(`^kind: ${kind}$`, "m").test(d) && new RegExp(`^  name: ${name}$`, "m").test(d));
+  const deployment = doc("Deployment", "seed");
+  const service = doc("Service", "seed");
+  assert.ok(deployment && service);
+  assert.match(deployment, /^      hostNetwork: true$/m, "the seed's pod has the node's address");
+  assert.match(
+    deployment,
+    /^    type: Recreate$/m,
+    "a new pod takes the node's ports only after the old one gave them back",
+  );
+  assert.match(
+    service,
+    /^  clusterIP: None$/m,
+    "kube-dns answers the seed's name with the pod's address, not a Service address",
+  );
 });

@@ -1466,6 +1466,8 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
     w.err.join("\n"),
     /warning: repo cache: https:\/\/e\.test\/a\.git does not reach: ls-remote: no such repo/,
   );
+  // No bound Repo reaches: one line says that every clone fails, and why it can be the remote's address (ADR-0084).
+  assert.match(w.err.join("\n"), /warning: repo cache: no bound Repo reaches the Repo cache \(1 of 1 do not\)/);
 });
 
 test("the Deployment's image annotation makes a second converge spend zero docker; --force overrides it", async () => {
