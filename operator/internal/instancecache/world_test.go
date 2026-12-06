@@ -21,6 +21,7 @@ import (
 	"net/http/cgi"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -37,8 +38,19 @@ import (
 // path to its url, removes each Jr2-* header that the "Sandbox" sent, and
 // sets the cache's headers, as ADR-0053 says `proxy` does. A "Sandbox" is a
 // real git and git-lfs that clone through the stand-in.
+//
+// The cache serves no caller on its own pod's address (ownCaller), and the
+// test's own git-lfs, as the cache's, is on 127.0.0.1. So the stand-in and
+// each request of a test that goes to the cache directly connect from
+// testCaller, which the world's cache permits (Options.LocalCallers).
 
-const testToken = "test-caller-token-0123456789"
+var testCaller = netip.MustParseAddr("127.0.0.2")
+
+// callerDialer connects from testCaller.
+var callerDialer = &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IP(testCaller.AsSlice())}, Timeout: 10 * time.Second}
+
+// callerClient is an http client that connects from testCaller.
+var callerClient = &http.Client{Transport: &http.Transport{DialContext: callerDialer.DialContext}}
 
 type remote struct {
 	t     *testing.T
@@ -258,11 +270,11 @@ func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
 		ports: map[string]bool{}}
 	w.allow(w.remote.srv.URL)
 	o := Options{
-		CacheDir:    t.TempDir(),
-		ScratchDir:  t.TempDir(),
-		SecretsDir:  t.TempDir(),
-		CallerToken: testToken,
-		Limits:      DefaultLimits(),
+		CacheDir:     t.TempDir(),
+		ScratchDir:   t.TempDir(),
+		SecretsDir:   t.TempDir(),
+		Limits:       DefaultLimits(),
+		LocalCallers: func(ip netip.Addr) bool { return ip == testCaller },
 		AllowLoopback: func(port string) bool {
 			w.mu.Lock()
 			defer w.mu.Unlock()
@@ -289,7 +301,7 @@ func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
 	w.srv = &httptest.Server{Listener: ln, Config: s.HTTPServer()}
 	w.srv.Start()
 	target, _ := url.Parse(w.srv.URL)
-	w.proxy = httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+	w.proxy = httptest.NewServer(&httputil.ReverseProxy{Transport: callerClient.Transport, Rewrite: func(pr *httputil.ProxyRequest) {
 		pr.SetURL(target)
 		for k := range pr.In.Header {
 			if strings.HasPrefix(strings.ToLower(k), "jr2-") {
@@ -306,7 +318,6 @@ func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
 				}
 			}
 		}
-		pr.Out.Header.Set(HeaderToken, testToken)
 	}})
 	t.Cleanup(func() {
 		w.proxy.Close()
@@ -429,7 +440,7 @@ func (w *world) direct(method, path string, header map[string]string, body []byt
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := callerClient.Do(req)
 	if err != nil {
 		w.t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ package instancecache
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,8 +19,8 @@ import (
 // (ADR-0051), and its policy admits the Custodians alone (ADR-0084).
 func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) {
 	sts, svc, np := Objects(Shape{Namespace: "jr2-x", Image: "img", ConfigMap: "jr2-repo-cache",
-		TokenSecret: "jr2-repo-cache-token", CredentialSecrets: []string{"jr2-git-0a1b2c3d", "jr2-git-ssh"},
-		ClusterCIDRs: []string{"10.244.0.0/16", "10.96.0.0/12", "fd00::/64"}})
+		CredentialSecrets: []string{"jr2-git-0a1b2c3d", "jr2-git-ssh"},
+		ClusterCIDRs:      []string{"10.244.0.0/16", "10.96.0.0/12", "fd00::/64"}})
 	pod := sts.Spec.Template.Spec
 	if *pod.AutomountServiceAccountToken || pod.HostNetwork || pod.HostPID || pod.HostIPC {
 		t.Fatal("the pod reaches the API server or the node")
@@ -28,6 +29,16 @@ func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) {
 		if v.HostPath != nil {
 			t.Fatalf("the volume %s is a folder of the node", v.Name)
 		}
+	}
+	// The cache needs no caller token: its NetworkPolicy is the gate
+	// (ADR-0051, ADR-0084). It mounts the clone Secrets alone.
+	for _, v := range pod.Volumes {
+		if v.Secret != nil && !strings.HasPrefix(v.Secret.SecretName, "jr2-git-") {
+			t.Fatalf("the pod mounts the Secret %s, which is not a clone Secret", v.Secret.SecretName)
+		}
+	}
+	if slices.ContainsFunc(pod.Containers[0].Args, func(a string) bool { return strings.Contains(a, "token") }) {
+		t.Fatalf("the cache's arguments name a token: %v", pod.Containers[0].Args)
 	}
 	if len(pod.InitContainers) != 0 || len(pod.Containers) != 1 {
 		t.Fatal("the pod has a container beside the cache")

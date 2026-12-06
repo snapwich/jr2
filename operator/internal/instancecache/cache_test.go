@@ -10,7 +10,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -158,7 +158,7 @@ func TestAPushIsRefused(t *testing.T) {
 	req := []string{"PUT", "POST"}
 	for _, m := range req {
 		code, _ := w.direct(m, "/org/app.git/info/lfs/objects/"+zeroOID,
-			map[string]string{HeaderToken: testToken, HeaderRepo: w.remote.url("org/app")}, []byte("x"))
+			map[string]string{HeaderRepo: w.remote.url("org/app")}, []byte("x"))
 		if code != 403 {
 			t.Fatalf("%s of an LFS object gave %d", m, code)
 		}
@@ -168,38 +168,50 @@ func TestAPushIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheCacheChecksItsCallerAndItsRepo: no token, a wrong token, a url that
-// names a local path or an option, and a url that no entry matches.
+// TestTheCacheChecksItsCallerAndItsRepo: a caller on the pod's own address,
+// a url that names a local path or an option, and a url that no entry
+// matches.
 func TestTheCacheChecksItsCallerAndItsRepo(t *testing.T) {
 	w := newWorld(t, func(o *Options) {
 		o.Config = Config{Credentials: []CredentialEntry{{Match: "127.0.0.1:"}}}
 	})
 	path := "/org/app.git/info/refs?service=git-upload-pack"
 	u := w.remote.url("org/app")
-	for _, h := range []map[string]string{
-		{HeaderRepo: u, "Git-Protocol": "version=2"},
-		{HeaderToken: "wrong-token-0123456789", HeaderRepo: u, "Git-Protocol": "version=2"},
-	} {
-		if code, _ := w.direct("GET", path, h, nil); code != 401 {
-			t.Fatalf("%v gave %d, want 401", h, code)
-		}
+	// From 127.0.0.1, as the cache's own git-lfs connects: refused, with
+	// every header right.
+	req, _ := http.NewRequest("GET", w.srv.URL+path, nil)
+	req.Header.Set(HeaderRepo, u)
+	req.Header.Set("Git-Protocol", "version=2")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 403 || !strings.Contains(string(b), "own pod") {
+		t.Fatalf("a caller on loopback gave %d %s", res.StatusCode, b)
 	}
 	for _, bad := range []string{"file:///etc", "/etc", "--upload-pack=touch /tmp/pwned", "ext::sh -c id",
 		"https://evil.example/org/app.git", "http://localhost:1/org/app.git"} {
-		code, body := w.direct("GET", path, map[string]string{HeaderToken: testToken, HeaderRepo: bad,
+		code, body := w.direct("GET", path, map[string]string{HeaderRepo: bad,
 			"Git-Protocol": "version=2"}, nil)
 		if code != 400 && code != 403 && code != 404 {
 			t.Fatalf("the url %q gave %d %s", bad, code, body)
 		}
 	}
 	w2 := newWorld(t, func(o *Options) { o.AllowLoopback = nil })
-	code, body := w2.direct("GET", path, map[string]string{HeaderToken: testToken, HeaderRepo: w2.remote.url("org/app"),
+	code, body := w2.direct("GET", path, map[string]string{HeaderRepo: w2.remote.url("org/app"),
 		"Git-Protocol": "version=2"}, nil)
 	if code != 403 || !strings.Contains(body, "loopback") {
 		t.Fatalf("a loopback remote gave %d %s", code, body)
 	}
 	if w.remote.total()+w2.remote.total() != 0 {
 		t.Fatal("a refused request reached a remote")
+	}
+	_, work := w.remote.repo("org/app")
+	commitFile(t, work, "a.txt", []byte("a\n"))
+	if code, _ := w.direct("GET", path, map[string]string{HeaderRepo: u, "Git-Protocol": "version=2"}, nil); code != 200 {
+		t.Fatalf("the request that loopback made, from a Custodian's address, gave %d", code)
 	}
 }
 
@@ -304,18 +316,18 @@ func TestARequestThatNeverEnds(t *testing.T) {
 		o.Limits.BodyRead, o.Limits.PerCaller, o.Limits.QueueWait = time.Second, 1, 500*time.Millisecond
 	})
 	w.route("org/app")
-	conn, err := net.Dial("tcp", strings.TrimPrefix(w.srv.URL, "http://"))
+	conn, err := callerDialer.Dial("tcp", strings.TrimPrefix(w.srv.URL, "http://"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n%s: %s\r\n"+
+	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n"+
 		"Git-Protocol: version=2\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 100000\r\n\r\n0014",
-		HeaderToken, testToken, HeaderRepo, w.remote.url("org/app"))
+		HeaderRepo, w.remote.url("org/app"))
 
 	// While it holds the caller's one place, the caller's next request waits and gets 429.
 	time.Sleep(100 * time.Millisecond)
-	code, _ := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{HeaderToken: testToken,
+	code, _ := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{
 		HeaderRepo: w.remote.url("org/app"), "Git-Protocol": "version=2",
 		"Content-Type": "application/x-git-upload-pack-request"}, v2("ls-refs", nil))
 	if code != 429 {
@@ -414,7 +426,7 @@ func TestAMadeUpOidOrAnOidOfAnotherRepoMakesNoRequest(t *testing.T) {
 		}
 		// The object's own path: not found, though the cache holds it for the other Repo.
 		code, _ = w.direct("GET", "/org/app.git/info/lfs/objects/"+oid,
-			map[string]string{HeaderToken: testToken, HeaderRepo: w.remote.url("org/app")}, nil)
+			map[string]string{HeaderRepo: w.remote.url("org/app")}, nil)
 		if code != 404 {
 			t.Fatalf("a GET of an oid %s gave %d", name, code)
 		}
@@ -511,7 +523,7 @@ func TestTheURLThatTheCacheFetchesARepoByIsFixed(t *testing.T) {
 	lsRefs := v2("ls-refs", []string{"agent=t"}, "ref-prefix refs/heads/")
 	for _, other := range []string{"ssh://evil@" + host + "/org/app.git", "ssh://" + host + "/org/app.git",
 		"http://evil@" + host + "/org/app.git"} {
-		code, body := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{HeaderToken: testToken,
+		code, body := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{
 			HeaderRepo: other, "Git-Protocol": "version=2", "Content-Type": "application/x-git-upload-pack-request"}, lsRefs)
 		if code != 403 || !strings.Contains(body, "scheme or a user") {
 			t.Fatalf("the spelling %s gave %d %s", other, code, body)
@@ -521,7 +533,7 @@ func TestTheURLThatTheCacheFetchesARepoByIsFixed(t *testing.T) {
 		}
 	}
 	// The same scheme and user, without `.git`: served, by the fixed url.
-	code, body := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{HeaderToken: testToken,
+	code, body := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{
 		HeaderRepo: "http://" + host + "/org/app", "Git-Protocol": "version=2",
 		"Content-Type": "application/x-git-upload-pack-request"}, lsRefs)
 	if code != 200 || !strings.Contains(body, "refs/heads/main") || originURL() != first {
@@ -579,10 +591,9 @@ func TestASlowRemoteHoldsNoBoundRepoFetch(t *testing.T) {
 		go func() {
 			path := fmt.Sprintf("/slow%d", i)
 			req, _ := http.NewRequest("GET", w.srv.URL+path+"/info/refs?service=git-upload-pack", nil)
-			req.Header.Set(HeaderToken, testToken)
 			req.Header.Set(HeaderRepo, tarpit.URL+path+".git")
 			req.Header.Set("Git-Protocol", "version=2")
-			if res, err := http.DefaultClient.Do(req); err == nil {
+			if res, err := callerClient.Do(req); err == nil {
 				_ = res.Body.Close()
 			}
 		}()

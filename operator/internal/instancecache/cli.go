@@ -49,7 +49,6 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	secretsDir := fs.String("secrets-dir", "/var/run/jr2/git", "The folder of the mounted clone Secrets, one folder each.")
 	scratchDir := fs.String("scratch-dir", "/tmp/jr2", "A folder of the pod's own: HOME, TMPDIR, copies of ssh keys.")
 	configPath := fs.String("config", "/etc/jr2/cache/config.json", "The cache's config: git.credentials, names only.")
-	tokenFile := fs.String("token-file", "/var/run/jr2/cache-token/token", "The file of the caller token.")
 	listen := fs.String("listen", ":8080", "The address that `serve` listens on.")
 	ttl := fs.Duration("ttl", 7*24*time.Hour, "For gc: a Repo that no Custodian asked for within it is removed.")
 	var hold multiFlag
@@ -65,17 +64,6 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	o := Options{
 		CacheDir: *cacheDir, SecretsDir: *secretsDir, ScratchDir: *scratchDir, Config: cfg, Limits: DefaultLimits(),
 		Logf: func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, format+"\n", a...) },
-	}
-	if args[0] == "serve" {
-		token, err := os.ReadFile(*tokenFile)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "instance-cache: the caller token: %v\n", err)
-			return 1
-		}
-		o.CallerToken = strings.TrimSpace(string(token))
-	} else {
-		// The tools serve nothing; the token is not theirs to read.
-		o.CallerToken = strings.Repeat("-", 16)
 	}
 	s, err := NewServer(o)
 	if err != nil {

@@ -20,7 +20,6 @@ SPDX-License-Identifier: MIT
 // headers, each set by `proxy` after it removes each header of these names
 // that the Sandbox sent:
 //
-//   - Jr2-Cache-Token: the caller token, which each Custodian holds.
 //   - Jr2-Repo-Url: the Repo's url, as the Workspace's facts or its Workspace
 //     object state it. The cache derives the identity and the key from it.
 //   - Jr2-Repo-Base: the Binding's base of the Repo's first Repo Slot, which
@@ -44,17 +43,24 @@ SPDX-License-Identifier: MIT
 //
 // # Who may call it
 //
+// The cache's NetworkPolicy is the gate: it admits the pods labelled
+// `jr2.dev/role=custodian` alone, and `jr2 up` refuses a cluster whose CNI
+// does not enforce a NetworkPolicy (ADR-0084, pod.go). The cache checks no
+// token of its caller: a static bearer would go in clear text on the pod
+// network, which ADR-0058 rejected, and a `proxy` holds only the Held
+// secrets of its own Workspace (ADR-0005).
+//
 // The cache checks, itself, with no header that a Sandbox could set
-// trusted alone: the caller token (a NetworkPolicy that its CNI does not
-// enforce, or a pod of the Instance that is not a Custodian, does not get
-// in); that the request's path is the path of the Repo that Jr2-Repo-Url
-// names; and that the Repo is admitted, either as a binding that `jr2 up`
-// stated (`probe`) or by a git.credentials entry that matches it (ADR-0051:
-// the list is also the match). It bounds each caller by the address of its
-// connection, which a Sandbox cannot set. It does not know which Repos are
-// of which Workspace: that a Custodian sends only a Repo of its own
-// Workspace is `proxy`'s check (ADR-0053), and that only the Custodians reach
-// the cache is the NetworkPolicy's (ADR-0084, pod.go).
+// trusted alone: that the caller is not on an address of the cache's own
+// pod (git-lfs in the pod follows the href and the headers that an LFS
+// server's batch answer names, so a hostile server could aim it at the
+// cache's own port); that the request's path is the path of the Repo that
+// Jr2-Repo-Url names; and that the Repo is admitted, either as a binding
+// that `jr2 up` stated (`probe`) or by a git.credentials entry that matches
+// it (ADR-0051: the list is also the match). It bounds each caller by the
+// address of its connection, which a Sandbox cannot set. It does not know
+// which Repos are of which Workspace: that a Custodian sends only a Repo of
+// its own Workspace is `proxy`'s check (ADR-0053).
 //
 // # What it dials
 //

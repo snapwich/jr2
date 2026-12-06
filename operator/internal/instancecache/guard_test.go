@@ -161,7 +161,7 @@ func TestAnLFSServerOrARepoOnAnInternalAddressIsNotDialed(t *testing.T) {
 	// A per-run url on a private address, with the scaffold's "*" entry:
 	// refused before git runs, so the answer is at once.
 	code, body := w.direct("GET", "/org/app.git/info/refs?service=git-upload-pack",
-		map[string]string{HeaderToken: testToken, HeaderRepo: "http://10.255.255.1/org/app.git", "Git-Protocol": "version=2"}, nil)
+		map[string]string{HeaderRepo: "http://10.255.255.1/org/app.git", "Git-Protocol": "version=2"}, nil)
 	if code != 502 || !strings.Contains(body, "dial guard") || !strings.Contains(body, "private") {
 		t.Fatalf("a per-run url on a private address gave %d %s", code, body)
 	}
@@ -170,7 +170,7 @@ func TestAnLFSServerOrARepoOnAnInternalAddressIsNotDialed(t *testing.T) {
 	for _, host := range []string{"2130706433", "127.1", "0x7f.0.0.1"} {
 		before := w.remote.total()
 		code, body := w.direct("GET", "/org/app.git/info/refs?service=git-upload-pack",
-			map[string]string{HeaderToken: testToken, HeaderRepo: "http://" + host + ":" + ru.Port() + "/org/app.git",
+			map[string]string{HeaderRepo: "http://" + host + ":" + ru.Port() + "/org/app.git",
 				"Git-Protocol": "version=2"}, nil)
 		if code != 403 || w.remote.total() != before {
 			t.Fatalf("the host %s gave %d %s, and %d requests", host, code, body, w.remote.total()-before)

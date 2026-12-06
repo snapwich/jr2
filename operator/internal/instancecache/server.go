@@ -8,13 +8,13 @@ package instancecache
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,9 +25,6 @@ import (
 // sent. The cache reads no other header of the request but Git-Protocol,
 // Content-Type and Content-Encoding.
 const (
-	// HeaderToken carries the value of the cache's caller token, which the
-	// pod of each Custodian of the Instance holds and no Sandbox holds.
-	HeaderToken = "Jr2-Cache-Token"
 	// HeaderRepo carries the url of the Repo, as the Workspace's facts or its
 	// Workspace object state it (ADR-0053). The cache derives the identity
 	// and the key from it.
@@ -131,13 +128,15 @@ type Options struct {
 	ScratchDir string
 	// Config is the list of git.credentials, names only.
 	Config Config
-	// CallerToken is the value that each request must carry in HeaderToken.
-	CallerToken string
-	Limits      Limits
+	Limits Limits
 	// AllowLoopback permits a loopback address on a port, for a test whose
 	// remotes are on 127.0.0.1. nil permits none: such a url is a way to make
 	// the cache ask its own pod, which no NetworkPolicy covers.
 	AllowLoopback func(port string) bool
+	// LocalCallers permits a caller on an address of the cache's own pod,
+	// for a test whose stand-in for `proxy` connects from 127.0.0.2. nil
+	// permits none: such a caller is git or git-lfs of the cache itself.
+	LocalCallers func(ip netip.Addr) bool
 	// LFSHref gives the url of an object's download in a batch answer; nil
 	// is the Repo's own https url (ADR-0053). A test sets it to the address
 	// of the stand-in for `proxy`.
@@ -167,15 +166,15 @@ type Server struct {
 	stateMu    sync.Mutex
 	staleMu    sync.Mutex
 	stale      map[string]string
+	// own are the addresses of the pod's interfaces, read at the start: a
+	// connection from one of them is the pod's own.
+	own []netip.Addr
 }
 
 // NewServer checks the options and makes the cache's folders.
 func NewServer(o Options) (*Server, error) {
 	if o.CacheDir == "" || o.ScratchDir == "" {
 		return nil, errors.New("the cache needs its CacheDir and its ScratchDir")
-	}
-	if len(o.CallerToken) < 16 {
-		return nil, errors.New("the caller token is shorter than 16 bytes; the cache refuses to serve with no token")
 	}
 	if o.Limits == (Limits{}) {
 		o.Limits = DefaultLimits()
@@ -194,6 +193,7 @@ func NewServer(o Options) (*Server, error) {
 		lfs:        lfsFlights{m: map[string]*lfsFlight{}, failed: map[string]lfsFailure{}},
 		indexes:    map[string]*lfsIndex{},
 		stale:      map[string]string{},
+		own:        ownAddrs(),
 	}
 	if err := s.prepare(); err != nil {
 		stop()
@@ -277,12 +277,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "jr2: the cache failed on this request", http.StatusInternalServerError)
 		}
 	}()
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get(HeaderToken)), []byte(s.opts.CallerToken)) != 1 {
-		// The token's absence is told and its value is not.
-		http.Error(w, "jr2: the cache serves the Custodians of its Instance alone", http.StatusUnauthorized)
+	// The cache checks no token of its caller: the cache's NetworkPolicy
+	// admits the Custodians of the Instance alone, and `jr2 up` refuses a
+	// cluster whose CNI does not enforce a NetworkPolicy (ADR-0084), so the
+	// policy is the gate (ADR-0051). A static bearer would go in clear text
+	// on the pod network (ADR-0058 rejected one), and a `proxy` holds only
+	// the Held secrets of its own Workspace (ADR-0005).
+	caller := callerOf(r.RemoteAddr)
+	if s.ownCaller(caller) {
+		// git-lfs in this pod downloads from the href, with the headers,
+		// that an LFS server's batch answer names, and sends a loopback url
+		// past the connector (guard.go). So a hostile LFS server could make
+		// the cache's own git-lfs ask the cache for another Repo's object.
+		// No Custodian connects from the pod's own address.
+		http.Error(w, "jr2: the cache does not serve its own pod", http.StatusForbidden)
 		return
 	}
-	caller := callerOf(r.RemoteAddr)
 	if !s.callers.allow(caller, s.now()) {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "jr2: too many requests from this Custodian", http.StatusTooManyRequests)
@@ -439,6 +449,41 @@ func (s *Server) enter(caller string) (func(), bool) {
 		<-sem
 		s.callers.busy(caller, -1)
 	}, true
+}
+
+// ownCaller reports a caller on a loopback or unspecified address, or on an
+// address of the pod's own interfaces: the cache's own git or git-lfs, never
+// a Custodian.
+func (s *Server) ownCaller(caller string) bool {
+	ip, err := netip.ParseAddr(caller)
+	if err != nil {
+		// The address of a TCP connection always reads; one that does not
+		// is not a Custodian's.
+		return true
+	}
+	ip = ip.Unmap().WithZone("")
+	if s.opts.LocalCallers != nil && s.opts.LocalCallers(ip) {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() {
+		return true
+	}
+	return slices.Contains(s.own, ip)
+}
+
+// ownAddrs are the addresses of the pod's interfaces.
+func ownAddrs() []netip.Addr {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, p.Addr().Unmap().WithZone(""))
+		}
+	}
+	return out
 }
 
 // callerOf is the address of the caller's connection. The cache never reads

@@ -48,10 +48,6 @@ type Shape struct {
 	// ConfigMap holds the cache's config.json (Config): git.credentials,
 	// names only.
 	ConfigMap string
-	// TokenSecret holds the caller token in its key "token". The pod of
-	// each Custodian of the Instance holds the same Secret, and no Sandbox
-	// does.
-	TokenSecret string
 	// CredentialSecrets are the clone Secrets of git.credentials, each
 	// mounted at /var/run/jr2/git/<name>. The cache reads only the one
 	// whose entry matches a Repo (ADR-0051).
@@ -101,15 +97,11 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 			SizeLimit: ptr.To(resource.MustParse("10Gi"))}}},
 		{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: sh.ConfigMap}}}},
-		{Name: "token", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: sh.TokenSecret, DefaultMode: ptr.To[int32](0o440),
-			Items: []corev1.KeyToPath{{Key: "token", Path: "token"}}}}},
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: "cache", MountPath: "/cache"},
 		{Name: "scratch", MountPath: "/tmp"},
 		{Name: "config", MountPath: "/etc/jr2/cache", ReadOnly: true},
-		{Name: "token", MountPath: "/var/run/jr2/cache-token", ReadOnly: true},
 	}
 	for i, name := range sh.CredentialSecrets {
 		v := "git-" + strconv.Itoa(i)
@@ -125,12 +117,11 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 		Image: sh.Image,
 		Args: []string{"instance-cache", "serve",
 			"--cache-dir=/cache", "--scratch-dir=/tmp/jr2", "--secrets-dir=/var/run/jr2/git",
-			"--config=/etc/jr2/cache/config.json", "--token-file=/var/run/jr2/cache-token/token",
-			"--listen=:" + strconv.Itoa(Port)},
+			"--config=/etc/jr2/cache/config.json", "--listen=:" + strconv.Itoa(Port)},
 		Env:   []corev1.EnvVar{{Name: "HOME", Value: "/tmp/jr2"}, {Name: "TMPDIR", Value: "/tmp/jr2"}},
 		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: Port, Protocol: corev1.ProtocolTCP}},
-		// No endpoint of the cache answers with no token, so the probe is
-		// the port's.
+		// Each endpoint of the cache needs a Repo's url, so the probe is the
+		// port's.
 		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 			TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(Port)}}, PeriodSeconds: 5},
 		Resources: corev1.ResourceRequirements{
@@ -206,7 +197,9 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 }
 
 // networkPolicy admits the Custodians of the Instance on the cache's port,
-// and nothing else (ADR-0051, ADR-0084). Its egress is DNS and the remotes'
+// and nothing else (ADR-0051, ADR-0084). It is the gate of who calls the
+// cache: the cache checks no token, and `jr2 up` refuses a cluster whose CNI
+// does not enforce a NetworkPolicy (ADR-0084). Its egress is DNS and the remotes'
 // ports on addresses outside the cluster and outside the link-local range.
 // It does not exclude the private ranges: a company's git host has a private
 // address, and a policy cannot decide by name. The cache's dial guard

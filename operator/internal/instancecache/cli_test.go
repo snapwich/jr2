@@ -81,7 +81,7 @@ func TestTheProgramPrintsOneJSONLineForEachRepo(t *testing.T) {
 		t.Fatalf("status exited %d: %s", code, errs.String())
 	}
 	if code := Main(append([]string{"serve"}, args...), &out, &errs); code != 1 {
-		t.Fatalf("serve with no config and no token exited %d", code)
+		t.Fatalf("serve with no config exited %d", code)
 	}
 	if code := Main([]string{"push"}, &out, &errs); code != 2 {
 		t.Fatalf("an unknown command exited %d", code)
