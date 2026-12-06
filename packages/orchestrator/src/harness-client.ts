@@ -219,11 +219,8 @@ export type HarnessPinned = {
 export function harnessFetch(pinned: HarnessPinned): typeof globalThis.fetch {
   return pinnedFetch({
     own: pinned.own,
-    peerKey: async () => {
-      const key = typeof pinned.harnessKey === "string" ? pinned.harnessKey : await pinned.harnessKey();
-      if (!key) throw new Error("the Orchestrator knows no key of this placement's Harness (ADR-0058)");
-      return key;
-    },
+    // No key, or a value that is no key, is a `KeyRefusal` of `pinnedFetch`: a fault, not a retry.
+    peerKey: pinned.harnessKey,
     ...(pinned.connect ? { connect: pinned.connect } : {}),
   });
 }

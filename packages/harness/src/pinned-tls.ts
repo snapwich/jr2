@@ -38,7 +38,7 @@ import { request } from "node:http";
 import net from "node:net";
 import { Readable, type Duplex } from "node:stream";
 import { connect as tlsConnect, type PeerCertificate, type TLSSocket, type TlsOptions } from "node:tls";
-import { anchorFor, certKey, type KeyCert } from "./key-cert.ts";
+import { anchorFor, certKey, parseRawKey, type KeyCert } from "./key-cert.ts";
 
 /** How long a TCP connect may take. */
 export const PINNED_CONNECT_MS = 2_000;
@@ -254,9 +254,15 @@ export function pinnedFetch(opts: PinnedFetchOptions): typeof globalThis.fetch {
     signal?.throwIfAborted();
     const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
     const port = Number(url.port || 443);
-    const peerKey = typeof opts.peerKey === "string" ? opts.peerKey : await opts.peerKey();
     let socket: TLSSocket;
     try {
+      // No key, or a value that is no key, is a refusal: this side trusts no other key, so each
+      // retry would be refused the same way (ADR-0058). It is said before any connection.
+      const given = typeof opts.peerKey === "string" ? opts.peerKey : await opts.peerKey();
+      const peerKey = parseRawKey(given);
+      if (peerKey === undefined) {
+        throw new KeyRefusal(PEER_KEY, "this side has no valid key of the peer to pin (ADR-0058)");
+      }
       const raw = await connected(connect(host, port), host, port, connectMs, signal);
       socket = await dialPinned(raw, {
         own: opts.own,

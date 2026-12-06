@@ -134,6 +134,56 @@ test("the seam's key is read for each connection: a key that the seam does not k
     backoffMaxMs: 2,
     log: () => {},
   });
-  await assert.rejects(c.send("coder", "i1", { message: "go", definition: DEFINITION }));
+  await assert.rejects(c.send("coder", "i1", { message: "go", definition: DEFINITION }), SettlementFault);
   assert.equal(fake.connections(), 0, "no connection without a key to pin");
 });
+
+// The status of the Workspace object gives no key, or a value that is no key: the Orchestrator
+// trusts no other key for the placement, so each retry is refused the same way. `wait` settles that
+// as a SettlementFault and does not park the Turn (ADR-0058).
+for (const [what, given] of [
+  ["no key", () => ""],
+  ["a value that is no key", () => "not-a-key"],
+  ["a key of 31 bytes", () => Buffer.alloc(31, 1).toString("base64")],
+] as const) {
+  test(`the seam gives ${what}: send and wait each settle as a SettlementFault, with no connection`, async () => {
+    const harness = makeKeyCert();
+    const fake = fakeHarness(harness, placementKey(SIGNING, "ws-1").publicKey);
+    let reads = 0;
+    const c = createHarnessClient({
+      baseUrl: "http://ws-1.ns.svc:8080",
+      pinned: {
+        own: placementKey(SIGNING, "ws-1"),
+        harnessKey: () => {
+          reads++;
+          return given();
+        },
+        connect: fake.connect,
+      },
+      admitWindowMs: 2_000,
+      backoffInitialMs: 1,
+      backoffMaxMs: 2,
+      log: () => {},
+    });
+    await assert.rejects(c.send("coder", "i1", { message: "go", definition: DEFINITION }), SettlementFault);
+    assert.equal(reads, 1, "the admission is not sent again");
+    reads = 0;
+    const waiting = c.wait({
+      streamUrl: "https://ws-1.ns.svc:8443/agents/coder/i1",
+      offset: "0",
+      submissionId: "s1",
+    } as never);
+    const parked = new Promise<"parked">((resolve) => setTimeout(() => resolve("parked"), 2_000).unref());
+    const outcome = await Promise.race([
+      waiting.then(
+        () => "settled",
+        (err: unknown) => err,
+      ),
+      parked,
+    ]);
+    assert.ok(outcome instanceof SettlementFault, `wait gave ${String(outcome)}`);
+    assert.match(outcome.message, /ADR-0058/);
+    assert.equal(reads, 1, "one read of the seam: no retry");
+    assert.equal(fake.connections(), 0, "no connection without a key to pin");
+  });
+}
