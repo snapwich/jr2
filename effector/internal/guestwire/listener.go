@@ -10,7 +10,10 @@
 //
 //   - the TLS handshake and the hello together have HelloTimeout (5 s), and the hello at most
 //     MaxHello (256) bytes, its newline included;
-//   - at most MaxPending connections are in that stage at one time: one more is closed at once;
+//   - at most MaxPendingPerSource connections of one source address are in that stage at one time,
+//     and at most MaxPending of all sources: one more is closed at once. Each pod has its own
+//     address behind the Fence (ADR-0084), so a Sandbox or a Command pod that holds connections
+//     open fills only its own places, and the hello of another pod still comes in;
 //   - the hello is exactly `{"op":"hello","value":VALUE}`, and VALUE must be a value that the
 //     Effector expects (Expect): the Sandbox's, or a Command pod's. Each compare is of SHA-256
 //     digests, in constant time;
@@ -41,8 +44,13 @@ import (
 var (
 	// HelloTimeout is the time for the TLS handshake and the hello together.
 	HelloTimeout = 5 * time.Second
-	// MaxPending is how many connections may be in the handshake or the hello at one time.
-	MaxPending = 4
+	// MaxPendingPerSource is how many connections of one source address may be in the handshake or
+	// the hello at one time.
+	MaxPendingPerSource = 4
+	// MaxPending is how many connections of all sources may be in the handshake or the hello at one
+	// time: a bound on the listener's goroutines. It is far above what the Sandbox and the Command
+	// pods of one Effector (commandkind.DefaultMaxPods) can fill with their own places.
+	MaxPending = 64
 )
 
 // MaxHello is the longest hello line that the listener reads, its newline included.
@@ -55,11 +63,12 @@ type Listener struct {
 
 	pending chan struct{}
 
-	mu      sync.Mutex
-	values  map[[32]byte]bool
-	live    map[[32]byte]*Conn
-	changed chan struct{}
-	closed  bool
+	mu        sync.Mutex
+	perSource map[string]int
+	values    map[[32]byte]bool
+	live      map[[32]byte]*Conn
+	changed   chan struct{}
+	closed    bool
 }
 
 // NewListener is a listener whose TLS is conf (custodian.GuestTLS). log says why a connection was
@@ -69,7 +78,7 @@ func NewListener(conf *tls.Config, log func(string)) *Listener {
 		log = func(string) {}
 	}
 	return &Listener{tls: conf, log: log, pending: make(chan struct{}, MaxPending),
-		values: map[[32]byte]bool{}, live: map[[32]byte]*Conn{}, changed: make(chan struct{})}
+		perSource: map[string]int{}, values: map[[32]byte]bool{}, live: map[[32]byte]*Conn{}, changed: make(chan struct{})}
 }
 
 func digest(value string) [32]byte { return sha256.Sum256([]byte(value)) }
@@ -118,13 +127,52 @@ func (l *Listener) Serve(ln net.Listener) error {
 			}
 			return err
 		}
+		source := sourceOf(raw)
+		if !l.takeSource(source) {
+			l.log("jr2.effector a guest agent's connection was refused: too many of its address in the handshake (ADR-0084)")
+			_ = raw.Close()
+			continue
+		}
 		select {
 		case l.pending <- struct{}{}:
-			go l.accept(raw)
+			go l.accept(raw, source)
 		default:
+			l.giveSource(source)
 			l.log("jr2.effector a guest agent's connection was refused: too many in the handshake (ADR-0084)")
 			_ = raw.Close()
 		}
+	}
+}
+
+// sourceOf is the IP address of a connection's peer: the pod's own address, which it cannot set
+// behind the Fence. The port is not part of it.
+func sourceOf(c net.Conn) string {
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		return a.IP.String()
+	}
+	host, _, err := net.SplitHostPort(c.RemoteAddr().String())
+	if err != nil {
+		return c.RemoteAddr().String()
+	}
+	return host
+}
+
+// takeSource takes a place of source in the handshake, or says that it has none free.
+func (l *Listener) takeSource(source string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.perSource[source] >= MaxPendingPerSource {
+		return false
+	}
+	l.perSource[source]++
+	return true
+}
+
+func (l *Listener) giveSource(source string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.perSource[source]--; l.perSource[source] <= 0 {
+		delete(l.perSource, source)
 	}
 }
 
@@ -143,12 +191,13 @@ func (l *Listener) Close() {
 	}
 }
 
-func (l *Listener) accept(raw net.Conn) {
+func (l *Listener) accept(raw net.Conn, source string) {
 	pending := true
 	release := func() {
 		if pending {
 			pending = false
 			<-l.pending
+			l.giveSource(source)
 		}
 	}
 	defer release()

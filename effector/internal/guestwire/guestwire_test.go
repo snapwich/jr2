@@ -166,6 +166,41 @@ func TestAGuestAgentThatPinsAnotherKeyNeverConnects(t *testing.T) {
 	}
 }
 
+// ADR-0084: the places in the handshake are bounded by source address. A pod that holds many
+// connections open in the handshake (here 127.0.0.2) fills only its own places: the hello of a
+// guest agent at another address (127.0.0.1) still comes in.
+func TestAFloodFromOneAddressDoesNotStopTheHelloOfAnother(t *testing.T) {
+	r := newRig(t, "command-value")
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	t.Cleanup(func() { cancel(); wg.Wait() })
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.2")}}
+	for range 16 {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				c, err := d.DialContext(ctx, "tcp", r.addr)
+				if err != nil {
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
+				// Held, with no byte sent, until the Effector closes it or the test ends.
+				go func() { <-ctx.Done(); _ = c.Close() }()
+				_, _ = c.Read(make([]byte, 1))
+				_ = c.Close()
+			}
+		})
+	}
+	// The flood holds its places first.
+	time.Sleep(300 * time.Millisecond)
+	r.startGuest(t, r.pub, "command-value")
+	if _, err := r.l.Peer(short(t, 10*time.Second), "command-value"); err != nil {
+		t.Fatalf("the hello of another address did not come in: %v", err)
+	}
+	if !strings.Contains(r.log.all(), "too many of its address") {
+		t.Fatalf("the flood was not bounded by its address: %s", r.log.all())
+	}
+}
+
 // ADR-0084: a hello that is too long, not JSON, or late is refused; the listener is told nothing
 // more, and holds no more than a hello's bytes.
 func TestABadHelloIsRefused(t *testing.T) {
