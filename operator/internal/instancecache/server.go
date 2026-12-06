@@ -1,0 +1,415 @@
+/*
+Copyright 2026 Rich Snapp.
+
+SPDX-License-Identifier: MIT
+*/
+
+package instancecache
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The headers that the cache reads from a caller. A Custodian's `proxy` sets
+// each one and first removes each header of these names that its Sandbox
+// sent. The cache reads no other header of the request but Git-Protocol,
+// Content-Type and Content-Encoding.
+const (
+	// HeaderToken carries the value of the cache's caller token, which the
+	// pod of each Custodian of the Instance holds and no Sandbox holds.
+	HeaderToken = "Jr2-Cache-Token"
+	// HeaderRepo carries the url of the Repo, as the Workspace's facts or its
+	// Workspace object state it (ADR-0053). The cache derives the identity
+	// and the key from it.
+	HeaderRepo = "Jr2-Repo-Url"
+	// HeaderBase carries the Binding's base of the Repo's first Repo Slot,
+	// from the Workspace's facts. It picks the `.lfsconfig` that names the
+	// LFS server (ADR-0051). Absent, the cache reads the Repo's HEAD.
+	HeaderBase = "Jr2-Repo-Base"
+)
+
+// Limits are the cache's bounds for a hostile caller. A Sandbox's requests
+// arrive through its Custodian's `proxy`, so each value here bounds what one
+// Sandbox can make the cache do.
+type Limits struct {
+	// MaxBody bounds a request body, before and after its gzip.
+	MaxBody int64
+	// MaxWants and MaxHaves bound the lines of one fetch request; MaxLines
+	// bounds all its lines.
+	MaxWants, MaxHaves, MaxLines int
+	// UploadPack bounds one `git upload-pack`, from its start to the last
+	// byte of its answer.
+	UploadPack time.Duration
+	// BodyRead bounds the read of a request body.
+	BodyRead time.Duration
+	// PerCaller bounds the requests of one caller that run at once, and
+	// Total those of all callers. A request waits at most QueueWait for a
+	// place, then gets 429.
+	PerCaller, Total int
+	QueueWait        time.Duration
+	// Rate and Burst bound the requests of one caller in time: a token
+	// bucket of Burst, filled at Rate a second.
+	Rate  float64
+	Burst int
+	// ConnsPerCaller and Conns bound the open connections.
+	ConnsPerCaller, Conns int
+	// MaxBatch bounds the objects of one LFS batch request.
+	MaxBatch int
+	// AskBudget is how long a request waits for the ask's fetch before the
+	// cache answers from what it holds (ADR-0053).
+	AskBudget time.Duration
+	// FetchTimeout and CloneTimeout bound the cache's own fetch and clone.
+	FetchTimeout, CloneTimeout time.Duration
+	// LFSBudget bounds the cache's download of the objects of one batch
+	// from the Repo's LFS server.
+	LFSBudget time.Duration
+	// RemoteFetchesAtOnce is how many Repos the cache fetches at once
+	// (ADR-0051: four, a kit value).
+	RemoteFetchesAtOnce int
+}
+
+// DefaultLimits are the kit's values.
+func DefaultLimits() Limits {
+	return Limits{
+		MaxBody:             4 << 20,
+		MaxWants:            20000,
+		MaxHaves:            50000,
+		MaxLines:            80000,
+		UploadPack:          10 * time.Minute,
+		BodyRead:            30 * time.Second,
+		PerCaller:           4,
+		Total:               64,
+		QueueWait:           30 * time.Second,
+		Rate:                10,
+		Burst:               60,
+		ConnsPerCaller:      32,
+		Conns:               1024,
+		MaxBatch:            100,
+		AskBudget:           2 * time.Minute,
+		FetchTimeout:        5 * time.Minute,
+		CloneTimeout:        20 * time.Minute,
+		LFSBudget:           5 * time.Minute,
+		RemoteFetchesAtOnce: 4,
+	}
+}
+
+// Options are the cache's own facts.
+type Options struct {
+	// CacheDir is the root of the cache's volume.
+	CacheDir string
+	// SecretsDir holds one folder for each clone Secret that the pod mounts.
+	SecretsDir string
+	// ScratchDir is a folder of the pod's own (an emptyDir): HOME, TMPDIR,
+	// the copies of ssh keys, the temporary repositories of an LFS ask.
+	ScratchDir string
+	// Config is the list of git.credentials, names only.
+	Config Config
+	// CallerToken is the value that each request must carry in HeaderToken.
+	CallerToken string
+	Limits      Limits
+	// AllowLoopbackRemotes admits a Repo whose host is a loopback address,
+	// for a test whose remote is on 127.0.0.1. The cache refuses one
+	// otherwise: such a url is a way to make the cache ask itself.
+	AllowLoopbackRemotes bool
+	// LFSHref gives the url of an object's download in a batch answer; nil
+	// is the Repo's own https url (ADR-0053). A test sets it to the address
+	// of the stand-in for `proxy`.
+	LFSHref func(repo Repo, oid string) string
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+	// Logf is where the cache logs; nil is the standard logger.
+	Logf func(format string, args ...any)
+}
+
+// Server is the Instance's cache: one pod that serves git's fetch and Git
+// LFS downloads to the Custodians of its Instance (ADR-0051, ADR-0053).
+type Server struct {
+	opts        Options
+	cfg         Config
+	ctx         context.Context
+	stop        context.CancelFunc
+	wg          sync.WaitGroup
+	asks        asker
+	remoteSlots chan struct{}
+	total       chan struct{}
+	callers     *callers
+	lfs         lfsFlights
+	indexMu     sync.Mutex
+	indexes     map[string]*lfsIndex
+	staleMu     sync.Mutex
+	stale       map[string]string
+}
+
+// NewServer checks the options and makes the cache's folders.
+func NewServer(o Options) (*Server, error) {
+	if o.CacheDir == "" || o.ScratchDir == "" {
+		return nil, errors.New("the cache needs its CacheDir and its ScratchDir")
+	}
+	if len(o.CallerToken) < 16 {
+		return nil, errors.New("the caller token is shorter than 16 bytes; the cache refuses to serve with no token")
+	}
+	if o.Limits == (Limits{}) {
+		o.Limits = DefaultLimits()
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	s := &Server{
+		opts:        o,
+		cfg:         o.Config,
+		ctx:         ctx,
+		stop:        stop,
+		asks:        asker{running: map[string]*round{}, next: map[string]*round{}},
+		remoteSlots: make(chan struct{}, max(o.Limits.RemoteFetchesAtOnce, 1)),
+		total:       make(chan struct{}, max(o.Limits.Total, 1)),
+		callers:     newCallers(o.Limits),
+		lfs:         lfsFlights{m: map[string]*lfsFlight{}},
+		indexes:     map[string]*lfsIndex{},
+		stale:       map[string]string{},
+	}
+	if err := s.prepare(); err != nil {
+		stop()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close stops the rounds that run and waits for them.
+func (s *Server) Close() {
+	s.stop()
+	s.wg.Wait()
+}
+
+func (s *Server) now() time.Time {
+	if s.opts.Now != nil {
+		return s.opts.Now()
+	}
+	return time.Now()
+}
+
+func (s *Server) log(format string, args ...any) {
+	if s.opts.Logf != nil {
+		s.opts.Logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
+// HTTPServer is the http.Server of the cache, with the bounds of a hostile
+// caller on its connections.
+func (s *Server) HTTPServer() *http.Server {
+	return &http.Server{
+		Handler:           s,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+		ErrorLog:          log.New(logWriter{s}, "", 0),
+	}
+}
+
+// Listen gives a listener that bounds the open connections, of each caller
+// and of all.
+func (s *Server) Listen(network, addr string) (net.Listener, error) {
+	ln, err := net.Listen(network, addr)
+	if err != nil {
+		return nil, err
+	}
+	return s.callers.wrap(ln), nil
+}
+
+type logWriter struct{ s *Server }
+
+func (w logWriter) Write(p []byte) (int, error) {
+	w.s.log("%s", strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
+// route is what a request path names under the Repo's path.
+type route int
+
+const (
+	routeNone route = iota
+	routeInfoRefs
+	routeUploadPack
+	routeReceivePack
+	routeLFSBatch
+	routeLFSObject
+	routeLFSOther
+)
+
+// maxPath bounds the path of a request.
+const maxPath = 1024
+
+// ServeHTTP checks the caller, the Repo and the route, and serves.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		// A request must not stop the cache, whatever it holds.
+		if v := recover(); v != nil {
+			s.log("a request panicked: %v", v)
+			http.Error(w, "jr2: the cache failed on this request", http.StatusInternalServerError)
+		}
+	}()
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get(HeaderToken)), []byte(s.opts.CallerToken)) != 1 {
+		// The token's absence is told and its value is not.
+		http.Error(w, "jr2: the cache serves the Custodians of its Instance alone", http.StatusUnauthorized)
+		return
+	}
+	caller := callerOf(r.RemoteAddr)
+	if !s.callers.allow(caller, s.now()) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "jr2: too many requests from this Custodian", http.StatusTooManyRequests)
+		return
+	}
+	repo, err := ParseRepo(r.Header.Get(HeaderRepo))
+	if err != nil {
+		http.Error(w, "jr2: the Repo's url: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if reason := s.admit(repo); reason != "" {
+		http.Error(w, "jr2: "+reason, http.StatusForbidden)
+		return
+	}
+	rt, oid, ok := routeOf(r.URL.Path, r.URL.RawPath, repo)
+	if !ok {
+		http.Error(w, "jr2: the path does not name the Repo that the request states", http.StatusNotFound)
+		return
+	}
+	switch rt {
+	case routeReceivePack:
+		http.Error(w, "jr2: a push from a Sandbox is refused; a Machine's push() publishes a branch (ADR-0067)",
+			http.StatusForbidden)
+		return
+	case routeLFSOther:
+		http.Error(w, "jr2: the cache serves Git LFS downloads only; the push Effect uploads (ADR-0053)",
+			http.StatusForbidden)
+		return
+	}
+	release, ok := s.enter(caller)
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "jr2: the cache is busy for this Custodian", http.StatusTooManyRequests)
+		return
+	}
+	defer release()
+	switch rt {
+	case routeInfoRefs:
+		s.serveInfoRefs(w, r, repo)
+	case routeUploadPack:
+		s.serveUploadPack(w, r, repo)
+	case routeLFSBatch:
+		s.serveLFSBatch(w, r, repo)
+	case routeLFSObject:
+		s.serveLFSObject(w, r, repo, oid)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// admit is "" when the cache may fetch the Repo, else the reason it may not.
+// A Repo that `jr2 up` stated as bound is admitted. Any other Repo is a
+// per-run url, which must match an entry of git.credentials (ADR-0051: the
+// list is also the match; the cache refuses it again). A loopback or
+// link-local host is refused: it names the cache's own pod or the node.
+func (s *Server) admit(r Repo) string {
+	host := r.Identity[:strings.IndexByte(r.Identity, '/')]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if !s.opts.AllowLoopbackRemotes {
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+			return "the Repo's host is the cache's own"
+		}
+		if ip, err := netip.ParseAddr(host); err == nil &&
+			(ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()) {
+			return "the Repo's host is a loopback, link-local or unspecified address"
+		}
+	}
+	if st, ok := s.readState(r.Key); ok && st.Bound {
+		return ""
+	}
+	if _, ok := s.cfg.entryFor(r.Identity); ok {
+		return ""
+	}
+	return fmt.Sprintf("no git.credentials entry matches %q, and jr2 up did not state it as a binding", r.Identity)
+}
+
+// routeOf reads a request path: the Repo's own path (with or without
+// `.git`), then a route of git's smart HTTP or of Git LFS. A path that holds
+// an escaped character, or that names another Repo, gives !ok.
+func routeOf(path, rawPath string, r Repo) (route, string, bool) {
+	if rawPath != "" || len(path) > maxPath {
+		return routeNone, "", false
+	}
+	base := r.httpsPath()
+	rest, ok := strings.CutPrefix(path, base+".git")
+	if !ok {
+		rest, ok = strings.CutPrefix(path, base)
+	}
+	if !ok {
+		return routeNone, "", false
+	}
+	switch {
+	case rest == "/info/refs":
+		return routeInfoRefs, "", true
+	case rest == "/git-upload-pack":
+		return routeUploadPack, "", true
+	case rest == "/git-receive-pack":
+		return routeReceivePack, "", true
+	case rest == "/info/lfs/objects/batch":
+		return routeLFSBatch, "", true
+	case strings.HasPrefix(rest, "/info/lfs/objects/"):
+		oid := strings.TrimPrefix(rest, "/info/lfs/objects/")
+		if oidPattern.MatchString(oid) {
+			return routeLFSObject, oid, true
+		}
+		return routeLFSOther, "", true
+	case strings.HasPrefix(rest, "/info/lfs/"):
+		return routeLFSOther, "", true
+	}
+	return routeNone, "", false
+}
+
+// enter takes a place among the requests that run, of the caller and of
+// all, and waits at most QueueWait for one.
+func (s *Server) enter(caller string) (func(), bool) {
+	timer := time.NewTimer(s.opts.Limits.QueueWait)
+	defer timer.Stop()
+	sem := s.callers.hold(caller)
+	select {
+	case sem <- struct{}{}:
+	case <-timer.C:
+		s.callers.busy(caller, -1)
+		return nil, false
+	}
+	select {
+	case s.total <- struct{}{}:
+	case <-timer.C:
+		<-sem
+		s.callers.busy(caller, -1)
+		return nil, false
+	}
+	return func() {
+		<-s.total
+		<-sem
+		s.callers.busy(caller, -1)
+	}, true
+}
+
+// callerOf is the address of the caller's connection. The cache never reads
+// it from a header: a Sandbox can set a header through `proxy`, and it
+// cannot set the address of its Custodian's connection.
+func callerOf(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return remoteAddr
+	}
+	return host
+}

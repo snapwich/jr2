@@ -1,0 +1,459 @@
+/*
+Copyright 2026 Rich Snapp.
+
+SPDX-License-Identifier: MIT
+*/
+
+package instancecache
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestAFilteredCloneAndALazyBlobFetchAfterAForcePush: a "Sandbox" clones with
+// ADR-0051's filter and holds no large blob; the remote's branch is then
+// force-pushed to a history without the blob; the clone's later read of the
+// blob fetches it from the cache, which kept it (ADR-0004).
+func TestAFilteredCloneAndALazyBlobFetchAfterAForcePush(t *testing.T) {
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "small.txt"), []byte("small\n"))
+	write(t, filepath.Join(work, "big.bin"), randomBytes(t, 2<<20))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "one")
+	run(t, work, "push", "-q", "origin", "main")
+	big := run(t, work, "rev-parse", "HEAD:big.bin")
+	first := run(t, work, "rev-parse", "HEAD")
+
+	url := w.route("org/app")
+	clone := filepath.Join(t.TempDir(), "clone")
+	run(t, "", "clone", "-q", "--no-checkout", "--filter=blob:limit=1m", url, clone)
+	if got := run(t, clone, "rev-parse", "HEAD"); got != first {
+		t.Fatalf("the clone's HEAD is %s, want %s", got, first)
+	}
+	missing := run(t, clone, "rev-list", "--objects", "--missing=print", "HEAD")
+	if !strings.Contains(missing, "?"+big) {
+		t.Fatalf("the filtered clone holds the 2 MiB blob:\n%s", missing)
+	}
+
+	// The force push: a new root commit, with no big.bin.
+	run(t, work, "checkout", "-q", "--orphan", "other")
+	run(t, work, "rm", "-q", "--cached", "big.bin")
+	run(t, work, "commit", "-q", "-m", "rewritten")
+	run(t, work, "push", "-q", "--force", "origin", "other:main")
+	run(t, clone, "fetch", "-q", "origin")
+	if got, want := run(t, clone, "rev-parse", "origin/main"), run(t, work, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("after the fetch origin/main is %s, want the remote's %s: the fetch did not ask the remote", got, want)
+	}
+	// The blob of a commit that no ref holds: git fetches it from the cache.
+	run(t, clone, "cat-file", "-e", big)
+	if out := run(t, clone, "cat-file", "-s", big); out != fmt.Sprint(2<<20) {
+		t.Fatalf("the lazy blob has %s bytes", out)
+	}
+}
+
+// TestTheFetchIsTheAskAndTheAskCoalesces: each ls-refs fetches the remote
+// first (ADR-0053), and asks that come while a fetch runs share one later
+// fetch.
+func TestTheFetchIsTheAskAndTheAskCoalesces(t *testing.T) {
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "a"), []byte("a\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a")
+	run(t, work, "push", "-q", "origin", "main")
+	url := w.route("org/app")
+	run(t, "", "ls-remote", url)
+
+	write(t, filepath.Join(work, "b"), []byte("b\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "b")
+	run(t, work, "push", "-q", "origin", "main")
+	want := run(t, work, "rev-parse", "HEAD")
+	if out := run(t, "", "ls-remote", url, "refs/heads/main"); !strings.HasPrefix(out, want) {
+		t.Fatalf("ls-remote gave %q, want the remote's new %s", out, want)
+	}
+
+	before := w.remote.count("GET /org/app.git/info/refs")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if out, err := tryGit("", nil, "ls-remote", url); err != nil {
+				t.Errorf("ls-remote: %v\n%s", err, out)
+			}
+		})
+	}
+	wg.Wait()
+	if n := w.remote.count("GET /org/app.git/info/refs") - before; n < 1 || n > 4 {
+		t.Fatalf("8 asks at once made %d fetches of the remote, want 1 to 4", n)
+	}
+}
+
+// TestAStaleCacheServesAndSaysSo: with the remote down, a clone from a warm
+// cache works, and git prints ADR-0053's line.
+func TestAStaleCacheServesAndSaysSo(t *testing.T) {
+	w := newWorld(t, func(o *Options) { o.Limits.AskBudget = 5 * time.Second })
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "a"), []byte("a\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a")
+	run(t, work, "push", "-q", "origin", "main")
+	url := w.route("org/app")
+	run(t, "", "ls-remote", url)
+
+	w.remote.setDown(true)
+	out := run(t, "", "clone", url, filepath.Join(t.TempDir(), "c"))
+	if !strings.Contains(out, "remote: warning: jr2: remote fetch failed (") ||
+		!strings.Contains(out, "serving the cache as of 20") {
+		t.Fatalf("the clone did not print the stale line:\n%s", out)
+	}
+	// A Repo that the cache does not hold fails with the reason.
+	w.route("org/none")
+	out, err := tryGit("", nil, "clone", w.proxy.URL+"/org/none.git", filepath.Join(t.TempDir(), "n"))
+	if err == nil {
+		t.Fatalf("a clone of a Repo that the cache cannot get worked:\n%s", out)
+	}
+}
+
+// TestAPushIsRefused: git push, through both of its requests, and an LFS
+// upload get 403 with the reason.
+func TestAPushIsRefused(t *testing.T) {
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "a"), []byte("a\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a")
+	run(t, work, "push", "-q", "origin", "main")
+	url := w.route("org/app")
+	clone := filepath.Join(t.TempDir(), "c")
+	run(t, "", "clone", "-q", url, clone)
+	write(t, filepath.Join(clone, "b"), []byte("b\n"))
+	run(t, clone, "add", ".")
+	run(t, clone, "commit", "-q", "-m", "b")
+	before := w.remote.total()
+	out, err := tryGit(clone, nil, "push", "origin", "HEAD:main")
+	if err == nil || !strings.Contains(out, "push() publishes a branch") {
+		t.Fatalf("the push was not refused with the reason: %v\n%s", err, out)
+	}
+	code, body := w.post("/org/app.git/git-receive-pack", "application/x-git-receive-pack-request", []byte("0000"), nil)
+	if code != 403 || !strings.Contains(body, "push") {
+		t.Fatalf("POST git-receive-pack gave %d %s", code, body)
+	}
+	code, body = w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+		[]byte(`{"operation":"upload","objects":[{"oid":"`+zeroOID+`","size":1}]}`), nil)
+	if code != 403 || !strings.Contains(body, "push Effect uploads") {
+		t.Fatalf("an LFS upload gave %d %s", code, body)
+	}
+	req := []string{"PUT", "POST"}
+	for _, m := range req {
+		code, _ := w.direct(m, "/org/app.git/info/lfs/objects/"+zeroOID,
+			map[string]string{HeaderToken: testToken, HeaderRepo: w.remote.url("org/app")}, []byte("x"))
+		if code != 403 {
+			t.Fatalf("%s of an LFS object gave %d", m, code)
+		}
+	}
+	if n := w.remote.total() - before; n != 0 {
+		t.Fatalf("the refused push made %d requests to the remote", n)
+	}
+}
+
+// TestTheCacheChecksItsCallerAndItsRepo: no token, a wrong token, a url that
+// names a local path or an option, and a url that no entry matches.
+func TestTheCacheChecksItsCallerAndItsRepo(t *testing.T) {
+	w := newWorld(t, func(o *Options) {
+		o.Config = Config{Credentials: []CredentialEntry{{Match: "127.0.0.1:"}}}
+	})
+	path := "/org/app.git/info/refs?service=git-upload-pack"
+	u := w.remote.url("org/app")
+	for _, h := range []map[string]string{
+		{HeaderRepo: u, "Git-Protocol": "version=2"},
+		{HeaderToken: "wrong-token-0123456789", HeaderRepo: u, "Git-Protocol": "version=2"},
+	} {
+		if code, _ := w.direct("GET", path, h, nil); code != 401 {
+			t.Fatalf("%v gave %d, want 401", h, code)
+		}
+	}
+	for _, bad := range []string{"file:///etc", "/etc", "--upload-pack=touch /tmp/pwned", "ext::sh -c id",
+		"https://evil.example/org/app.git", "http://localhost:1/org/app.git"} {
+		code, body := w.direct("GET", path, map[string]string{HeaderToken: testToken, HeaderRepo: bad,
+			"Git-Protocol": "version=2"}, nil)
+		if code != 400 && code != 403 && code != 404 {
+			t.Fatalf("the url %q gave %d %s", bad, code, body)
+		}
+	}
+	w2 := newWorld(t, func(o *Options) { o.AllowLoopbackRemotes = false })
+	code, body := w2.direct("GET", path, map[string]string{HeaderToken: testToken, HeaderRepo: w2.remote.url("org/app"),
+		"Git-Protocol": "version=2"}, nil)
+	if code != 403 || !strings.Contains(body, "loopback") {
+		t.Fatalf("a loopback remote gave %d %s", code, body)
+	}
+	if w.remote.total()+w2.remote.total() != 0 {
+		t.Fatal("a refused request reached a remote")
+	}
+}
+
+// TestARefNameAFilterOrACommandThatReachesOutsideIsRefused: each request
+// line that could make git read outside the Repo, or turn on a feature that
+// the cache does not offer, is refused before git reads it.
+func TestARefNameAFilterOrACommandThatReachesOutsideIsRefused(t *testing.T) {
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	write(t, filepath.Join(work, "a"), []byte("a\n"))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "a")
+	run(t, work, "push", "-q", "origin", "main")
+	head := run(t, work, "rev-parse", "HEAD")
+	w.route("org/app")
+	caps := []string{"agent=git/2.43.0", "object-format=sha1"}
+	for name, body := range map[string][]byte{
+		"sparse filter by oid":    v2("fetch", caps, "want "+head, "filter sparse:oid=main:.gitattributes", "done"),
+		"sparse filter by path":   v2("fetch", caps, "want "+head, "filter sparse:path=/etc/passwd", "done"),
+		"combined filter":         v2("fetch", caps, "want "+head, "filter combine:blob:none+tree:0", "done"),
+		"deepen-not outside":      v2("fetch", caps, "want "+head, "deepen-not ../../../etc/passwd", "done"),
+		"deepen-not as an option": v2("fetch", caps, "want "+head, "deepen-not --all", "done"),
+		"want-ref":                v2("fetch", caps, "want-ref refs/heads/../../x", "done"),
+		"packfile-uris":           v2("fetch", caps, "want "+head, "packfile-uris https", "done"),
+		"want that is a name":     v2("fetch", caps, "want main", "done"),
+		"object-info":             v2("object-info", caps, "size", "oid "+head),
+		"bundle-uri":              v2("bundle-uri", caps),
+		"server-option":           v2("ls-refs", append(caps, "server-option=x")),
+		"a ref-prefix with a NUL": []byte("0014command=ls-refs\n0001" + "0013ref-prefix a\x00b\n0000"),
+		"bytes after the flush":   append(v2("ls-refs", caps), []byte("0000")...),
+		"no flush":                []byte("0014command=ls-refs\n0001"),
+		"v0 request":              []byte("0032want " + head + "\n00000009done\n"),
+	} {
+		code, out := w.post("/org/app.git/git-upload-pack", "application/x-git-upload-pack-request", body, gitV2)
+		if code != 400 {
+			t.Errorf("%s: got %d %q, want 400", name, code, out)
+		}
+	}
+	// A request in protocol v0 or v1 is refused at its first request.
+	code, _ := w.post("/org/app.git/git-upload-pack", "application/x-git-upload-pack-request",
+		v2("ls-refs", caps), nil)
+	if code != 400 {
+		t.Errorf("a request with no Git-Protocol header gave %d", code)
+	}
+}
+
+// TestTheBoundsOfAHostileCaller: too many wants, too many haves, a body past
+// its size, a gzip bomb, a batch past its size.
+func TestTheBoundsOfAHostileCaller(t *testing.T) {
+	w := newWorld(t, func(o *Options) {
+		o.Limits.MaxWants, o.Limits.MaxHaves, o.Limits.MaxBody = 10, 10, 64<<10
+	})
+	w.route("org/app")
+	caps := []string{"object-format=sha1"}
+	wants := make([]string, 11)
+	for i := range wants {
+		wants[i] = "want " + strings.Repeat("a", 40)
+	}
+	haves := []string{"want " + strings.Repeat("a", 40)}
+	for range 11 {
+		haves = append(haves, "have "+strings.Repeat("b", 40))
+	}
+	for name, body := range map[string][]byte{
+		"11 wants": v2("fetch", caps, wants...),
+		"11 haves": v2("fetch", caps, haves...),
+		"64 KiB":   v2("ls-refs", caps, strings.Split(strings.Repeat("ref-prefix "+strings.Repeat("r", 900)+"\n", 80), "\n")[:80]...),
+	} {
+		code, out := w.post("/org/app.git/git-upload-pack", "application/x-git-upload-pack-request", body, gitV2)
+		if code != 400 && code != 413 {
+			t.Errorf("%s: got %d %q", name, code, out)
+		}
+	}
+	// A gzip body that grows past the bound.
+	var bomb strings.Builder
+	zw := newGzip(&bomb)
+	_, _ = zw.Write(make([]byte, 1<<20))
+	_ = zw.Close()
+	code, _ := w.post("/org/app.git/git-upload-pack", "application/x-git-upload-pack-request", []byte(bomb.String()),
+		map[string]string{"Git-Protocol": "version=2", "Content-Encoding": "gzip"})
+	if code != 413 {
+		t.Errorf("a gzip bomb gave %d", code)
+	}
+	objs := make([]string, 101)
+	for i := range objs {
+		objs[i] = fmt.Sprintf(`{"oid":"%064x","size":1}`, i)
+	}
+	code, _ = w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+		[]byte(`{"operation":"download","objects":[`+strings.Join(objs, ",")+`]}`), nil)
+	if code != 413 {
+		t.Errorf("a batch of 101 gave %d", code)
+	}
+	if w.remote.total() != 0 {
+		t.Fatal("a refused request reached the remote")
+	}
+}
+
+// TestARequestThatNeverEnds: a body that never comes is cut at BodyRead, and
+// a caller that holds its places makes its next request wait, then get 429,
+// while another caller is served.
+func TestARequestThatNeverEnds(t *testing.T) {
+	w := newWorld(t, func(o *Options) {
+		o.Limits.BodyRead, o.Limits.PerCaller, o.Limits.QueueWait = time.Second, 1, 500*time.Millisecond
+	})
+	w.route("org/app")
+	conn, err := net.Dial("tcp", strings.TrimPrefix(w.srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n%s: %s\r\n"+
+		"Git-Protocol: version=2\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 100000\r\n\r\n0014",
+		HeaderToken, testToken, HeaderRepo, w.remote.url("org/app"))
+
+	// While it holds the caller's one place, the caller's next request waits and gets 429.
+	time.Sleep(100 * time.Millisecond)
+	code, _ := w.direct("POST", "/org/app.git/git-upload-pack", map[string]string{HeaderToken: testToken,
+		HeaderRepo: w.remote.url("org/app"), "Git-Protocol": "version=2",
+		"Content-Type": "application/x-git-upload-pack-request"}, v2("ls-refs", nil))
+	if code != 429 {
+		t.Fatalf("a second request of a caller with no place gave %d, want 429", code)
+	}
+	started := time.Now()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	status, err := bufio.NewReader(conn).ReadString('\n')
+	if err == nil && !strings.Contains(status, "413") {
+		t.Fatalf("the body that never came got %q", status)
+	}
+	if d := time.Since(started); d > 5*time.Second {
+		t.Fatalf("the cache held a body that never came for %s", d)
+	}
+}
+
+// TestAnLFSDownloadOfACommittedPointer: git-lfs in a "Sandbox" gets an
+// object that a committed pointer names; the cache gets it from the remote's
+// LFS server once, then serves it from its own store.
+func TestAnLFSDownloadOfACommittedPointer(t *testing.T) {
+	requireLFS(t)
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	content := randomBytes(t, 3000)
+	pointer, oid := w.remote.putLFS(content)
+	write(t, filepath.Join(work, ".gitattributes"), []byte("*.bin filter=lfs diff=lfs merge=lfs -text\n"))
+	write(t, filepath.Join(work, "data.bin"), []byte(pointer))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "lfs")
+	run(t, work, "push", "-q", "origin", "main")
+	url := w.route("org/app")
+	clone := filepath.Join(t.TempDir(), "c")
+	run(t, "", "clone", "-q", "--no-checkout", url, clone)
+	if out, err := tryGit(clone, nil, "lfs", "fetch", "origin", "main"); err != nil {
+		t.Fatalf("git lfs fetch: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(filepath.Join(clone, ".git", "lfs", "objects", oid[:2], oid[2:4], oid))
+	if err != nil || string(got) != string(content) {
+		t.Fatalf("the clone's LFS object is not the content: %v", err)
+	}
+	if n := w.remote.count("/info/lfs/objects/batch"); n != 1 {
+		t.Fatalf("the remote's LFS server got %d batches, want 1", n)
+	}
+	// A second clone gets it from the cache's store alone.
+	clone2 := filepath.Join(t.TempDir(), "c2")
+	run(t, "", "clone", "-q", "--no-checkout", url, clone2)
+	run(t, clone2, "lfs", "fetch", "origin", "main")
+	if n := w.remote.count("/info/lfs/objects/batch"); n != 1 {
+		t.Fatalf("the remote's LFS server got %d batches after a second clone, want 1", n)
+	}
+	// A pointer of the clone that states another size is not committed.
+	code, body := w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+		fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":%d}]}`, oid, len(content)+1), nil)
+	if code != 200 || !strings.Contains(body, notCommitted) {
+		t.Fatalf("an object of a wrong size gave %d %s", code, body)
+	}
+}
+
+// TestAMadeUpOidOrAnOidOfAnotherRepoMakesNoRequest closes the finding of the
+// old cache: an oid that a Sandbox sent was asked for with no check, so a
+// Sandbox could send data out in made-up oids, and could get an object of
+// another Repo. Now the cache answers "not found" itself, and NO request
+// leaves for any remote.
+func TestAMadeUpOidOrAnOidOfAnotherRepoMakesNoRequest(t *testing.T) {
+	requireLFS(t)
+	w := newWorld(t)
+	for _, name := range []string{"org/app", "org/secret"} {
+		_, work := w.remote.repo(name)
+		pointer, _ := w.remote.putLFS([]byte("the object of " + name + "\n"))
+		write(t, filepath.Join(work, ".gitattributes"), []byte("*.bin filter=lfs -text\n"))
+		write(t, filepath.Join(work, "data.bin"), []byte(pointer))
+		run(t, work, "add", ".")
+		run(t, work, "commit", "-q", "-m", "lfs")
+		run(t, work, "push", "-q", "origin", "main")
+	}
+	app, secret := w.route("org/app"), w.route("org/secret")
+	run(t, "", "clone", "-q", "--no-checkout", app, filepath.Join(t.TempDir(), "a"))
+	sclone := filepath.Join(t.TempDir(), "s")
+	run(t, "", "clone", "-q", "--no-checkout", secret, sclone)
+	run(t, sclone, "lfs", "fetch", "origin", "main")
+	_, secretOID := w.remote.putLFS([]byte("the object of org/secret\n"))
+
+	clone := filepath.Join(t.TempDir(), "made-up")
+	run(t, "", "clone", "-q", "--no-checkout", app, clone)
+
+	// From here, nothing that the "Sandbox" does may reach the remote.
+	before := w.remote.total()
+	madeUp := fmt.Sprintf("%x", []byte("exfiltrated data in an oid!!!!!!"))
+	for name, oid := range map[string]string{"made up": madeUp, "of another Repo": secretOID} {
+		code, body := w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+			fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":25}]}`, oid), nil)
+		var ans lfsBatchAnswer
+		if code != 200 || json.Unmarshal([]byte(body), &ans) != nil || len(ans.Objects) != 1 ||
+			ans.Objects[0].Error == nil || ans.Objects[0].Error.Code != 404 || ans.Objects[0].Actions != nil {
+			t.Fatalf("an oid %s gave %d %s", name, code, body)
+		}
+		// The object's own path: not found, though the cache holds it for the other Repo.
+		code, _ = w.direct("GET", "/org/app.git/info/lfs/objects/"+oid,
+			map[string]string{HeaderToken: testToken, HeaderRepo: w.remote.url("org/app")}, nil)
+		if code != 404 {
+			t.Fatalf("a GET of an oid %s gave %d", name, code)
+		}
+	}
+	// The real git-lfs, with a pointer made up in the clone's own commit.
+	write(t, filepath.Join(clone, "x.bin"),
+		fmt.Appendf(nil, "%s\noid sha256:%s\nsize 25\n", lfsPointerVersion, madeUp))
+	run(t, clone, "add", "x.bin")
+	run(t, clone, "commit", "-q", "-m", "made up")
+	if out, err := tryGit(clone, nil, "lfs", "fetch", "-I", "x.bin", "origin", "HEAD"); err == nil {
+		t.Fatalf("git lfs fetch of a made-up oid worked:\n%s", out)
+	}
+	if n := w.remote.total() - before; n != 0 {
+		t.Fatalf("the asks made %d requests to the remote, want 0", n)
+	}
+}
+
+// TestTheLFSIndexKeepsAPointerThatAForcePushLeft: an object that only an
+// old commit names is still served.
+func TestTheLFSIndexKeepsAPointerThatAForcePushLeft(t *testing.T) {
+	requireLFS(t)
+	w := newWorld(t)
+	_, work := w.remote.repo("org/app")
+	content := []byte("the first version\n")
+	pointer, oid := w.remote.putLFS(content)
+	write(t, filepath.Join(work, "data.bin"), []byte(pointer))
+	run(t, work, "add", ".")
+	run(t, work, "commit", "-q", "-m", "one")
+	run(t, work, "push", "-q", "origin", "main")
+	url := w.route("org/app")
+	run(t, "", "ls-remote", url)
+	run(t, work, "checkout", "-q", "--orphan", "other")
+	run(t, work, "rm", "-q", "--cached", "data.bin")
+	write(t, filepath.Join(work, "a"), []byte("a\n"))
+	run(t, work, "add", "a")
+	run(t, work, "commit", "-q", "-m", "rewritten")
+	run(t, work, "push", "-q", "--force", "origin", "other:main")
+	run(t, "", "ls-remote", url)
+	code, body := w.post("/org/app.git/info/lfs/objects/batch", lfsMediaType,
+		fmt.Appendf(nil, `{"operation":"download","objects":[{"oid":"%s","size":%d}]}`, oid, len(content)), nil)
+	if code != 200 || !strings.Contains(body, `"download"`) {
+		t.Fatalf("the object of a commit that a force push left gave %d %s", code, body)
+	}
+}
