@@ -289,7 +289,9 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &call{label: t.id, scheme: t.scheme, host: t.host, port: t.port, path: t.base + p, query: r.URL.RawQuery,
 		exact: true, harness: true}
-	if !s.check(w, r, gate{label: t.id, port: "harness", bound: t.secrets, open: len(t.secrets) == 0, path: p}, c) {
+	// `paths` are checked on the path that the upstream gets: the base, then the rest (ADR-0059).
+	g := gate{label: t.id, port: "harness", bound: t.secrets, open: len(t.secrets) == 0, path: c.path}
+	if !s.check(w, r, g, c) {
 		return
 	}
 	s.forward(w, r, c, "intercept")

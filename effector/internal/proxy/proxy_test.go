@@ -967,6 +967,43 @@ func TestHarnessListenerNamesTargetsById(t *testing.T) {
 	}
 }
 
+// A secret's `paths` are paths of the upstream, so the Harness's listener checks the path that the
+// upstream gets: the target's base, then the path after the id (ADR-0059: a path outside the
+// secret's paths gives 403).
+func TestHarnessPathsAreCheckedWithTheTargetsBase(t *testing.T) {
+	r := newRig(t, func(cfg map[string]any, _ *Options) {
+		for _, s := range cfg["secrets"].([]map[string]any) {
+			if s["name"] == "MODEL_KEY" {
+				s["paths"] = []string{"/v1/messages"}
+			}
+		}
+	})
+	do := func(path string) (int, string) {
+		req, _ := http.NewRequest("POST", "http://"+r.srv.Addr("harness")+path, strings.NewReader("{}"))
+		req.Header.Set("x-api-key", "jr2-held-MODEL_KEY")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		return res.StatusCode, string(b)
+	}
+	if code, body := do("/model/messages"); code != 200 {
+		t.Fatalf("/model/messages (upstream /v1/messages): %d %q", code, body)
+	}
+	if got := r.up.last(t); got.Path != "/v1/messages" || got.Header.Get("x-api-key") != "mk-real" {
+		t.Fatalf("upstream saw %+v", got)
+	}
+	n := len(r.up.got())
+	if code, body := do("/model/v1/messages"); code != 403 || !strings.Contains(body, "MODEL_KEY may not be sent to this path") {
+		t.Fatalf("/model/v1/messages (upstream /v1/v1/messages): %d %q", code, body)
+	}
+	if len(r.up.got()) != n {
+		t.Fatal("a request outside the secret's paths reached the upstream")
+	}
+}
+
 func TestInstanceRoleHasNoSandboxSide(t *testing.T) {
 	data := []byte(`{"role":"instance","listen":{"health":"127.0.0.1:0","harness":"127.0.0.1:0"}}`)
 	rules, err := Parse(data)
