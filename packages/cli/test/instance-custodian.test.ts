@@ -52,7 +52,7 @@ test("the Instance Custodian: three containers, each with only its own mounts; e
     items.map((i) => `${i.kind}/${i.metadata.name}`),
     [
       "Secret/jr2-instance-custodian-harness",
-      "Secret/jr2-instance-custodian-effector",
+      "Secret/jr2-effector-instance",
       "ConfigMap/jr2-instance-custodian",
       "Service/jr2-instance-custodian",
       "StatefulSet/jr2-instance-custodian",
