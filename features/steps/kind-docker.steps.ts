@@ -509,23 +509,30 @@ Given(
 );
 
 Then(
-  "the converge is refused because the namespace refuses a privileged container on jr2's RuntimeClass",
-  function (this: E2EWorld): void {
+  "the scenario's namespace enforces the Pod Security level {string}, and the converge proved the policy",
+  async function (this: E2EWorld, level: string): Promise<void> {
     const r = this.last;
     assert.ok(r, "the converge ran");
     const out = `${r.stdout}\n${r.stderr}`;
-    assert.notEqual(r.code, 0, `jr2 up refuses an Instance with Docker access in such a namespace:\n${out}`);
+    assert.equal(
+      r.code,
+      0,
+      `jr2 up converges an Instance with Docker access in such a namespace:\n${out.slice(-6000)}`,
+    );
+    assert.ok(this.namespace);
+    const labels = JSON.parse(
+      await kubectl(this, ["get", "namespace", this.namespace, "-o", "jsonpath={.metadata.labels}"]),
+    ) as Record<string, string>;
+    assert.equal(
+      labels["pod-security.kubernetes.io/enforce"],
+      level,
+      `the namespace's labels: ${JSON.stringify(labels)}`,
+    );
     assert.match(
       out,
-      new RegExp(
-        `docker: the namespace ${this.namespace} refuses a pod with a privileged container on the RuntimeClass kata-jr2 ` +
-          '\\(a server-side dry run, which makes nothing: .*PodSecurity "baseline:latest".*\\).*' +
-          `kubectl label namespace ${this.namespace} pod-security\\.kubernetes\\.io/enforce=privileged --overwrite`,
-        "s",
-      ),
-      `the refusal names the namespace, the cluster's reason and the label:\n${out.slice(-6000)}`,
+      /docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and one of the same pod with no RuntimeClass was denied by it/,
+      `the converge proved the policy:\n${out.slice(-6000)}`,
     );
-    console.error(`${this.namespace}: ${out.split("\n").find((l) => l.includes("docker: the namespace")) ?? ""}`);
   },
 );
 

@@ -1614,6 +1614,10 @@ export async function convergeKata(
   return found;
 }
 
+/** The selector of each Sandbox's pod: the role `sandbox` of a pair (the check pod of the Fence has the role, and no
+ * pair). */
+export const SANDBOX_POD_SELECTOR = "jr2.dev/role=sandbox,jr2.dev/pair";
+
 /** The live Sandbox pods of a namespace that are not on jr2's RuntimeClass: in the Kata case each one runs on the
  * node's kernel until it ends (ADR-0085). */
 export async function sandboxesOffKata(
@@ -1625,7 +1629,8 @@ export async function sandboxesOffKata(
     spec?: { runtimeClassName?: string };
   }>({
     kind: "pod",
-    selector: "sandbox.jr2.dev/name",
+    // The pod of a Sandbox, as the operator labels it: the pair's role (operator/internal/workspace names.go).
+    selector: SANDBOX_POD_SELECTOR,
     namespace: opts.namespace,
     ...ctxOf(opts.context),
   });

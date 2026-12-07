@@ -247,9 +247,6 @@ export const LABEL_POD_CREATED = "jr2.dev/pod-created";
  * cluster with no Orchestrator. */
 export const ANNOTATION_POD_UID = "jr2.dev/pod-uid";
 export const ANNOTATION_LOST = "jr2.dev/lost";
-/** The label of each Sandbox pod, from the template (ADR-0001): the Sandbox's name. The Pod watch
- * selects by it (ADR-0063). */
-export const LABEL_SANDBOX_NAME = "sandbox.jr2.dev/name";
 /** `app.kubernetes.io/managed-by` on each Sandbox pod: the Orchestrator composes it. */
 export const SANDBOX_POD_MANAGER = "jr2-orchestrator";
 

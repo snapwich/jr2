@@ -219,6 +219,7 @@ import {
 import { applySandboxPolicies } from "../sandbox-policies.ts";
 import { rootfulWarnings } from "../docker-access.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
+import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
 import {
   convergeKata,
   KATA_RUNTIME_CLASS,
@@ -489,11 +490,16 @@ export async function up(args: string[], io: Io): Promise<number> {
       return 1;
     }
   }
+  // Pod Security (ADR-0085): `restricted`, which each pod of jr2's meets; for an Instance with Docker access the level
+  // that admits the daemon's privileged container, and jr2's admission policy (below) holds the rest of `restricted`.
   await kube.apply({
     manifest: JSON.stringify({
       apiVersion: "v1",
       kind: "Namespace",
-      metadata: { name: namespace, labels: { [LABEL_INSTANCE]: name } },
+      metadata: {
+        name: namespace,
+        labels: { [LABEL_INSTANCE]: name, [POD_SECURITY_ENFORCE]: podSecurityLevel(docker.length > 0) },
+      },
     }),
     ...ctx,
   });
@@ -1203,8 +1209,9 @@ export async function up(args: string[], io: Io): Promise<number> {
     await checkDockerGuard(kube, { namespace, ...ctx });
     activity(
       io,
-      `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a privileged container on ` +
-        `${KATA_RUNTIME_CLASS} was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)`,
+      `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a Sandbox pod with the daemon's ` +
+        `privileged container on ${KATA_RUNTIME_CLASS} was admitted, and one of the same pod with no RuntimeClass was ` +
+        "denied by it (ADR-0085)",
     );
   }
   // --- the converged facts (ADR-0001, ADR-0059, ADR-0068, ADR-0084): computed here, applied with the Instance -------

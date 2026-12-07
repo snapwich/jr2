@@ -444,7 +444,7 @@ class FakeCluster implements KubeAdmin {
     // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it.
     if (opts.kind === "servicecidrs") return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
-    if (opts.kind === "pod" && opts.selector === "sandbox.jr2.dev/name") return this.sandboxPods as T[];
+    if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
       const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
       return (crd ? [crd] : []) as T[];
@@ -5768,7 +5768,7 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
   // The proof says one line when it passes, as each layer does (ADR-0019).
   assert.match(
     w.err.join(""),
-    /docker: jr2-sandbox-privileged is in force: a server-side dry run of a privileged container on kata-jr2 was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it \(ADR-0085\)/,
+    /docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and one of the same pod with no RuntimeClass was denied by it \(ADR-0085\)/,
   );
   // After the namespace, before any pod of the Instance.
   const namespace = w.kube.applied.findIndex((m) => m.includes('"kind":"Namespace"'));
@@ -5780,13 +5780,13 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
     objects.items.map((o) => `${o.kind}/${o.metadata.name}`),
     ["ValidatingAdmissionPolicy/jr2-sandbox-privileged", "ValidatingAdmissionPolicyBinding/jr2-sandbox-privileged"],
   );
-  // The two dry runs: a privileged pod on jr2's RuntimeClass, and a Sandbox pod with none.
+  // The two dry runs: a Sandbox's pod with the daemon's privileged container on jr2's RuntimeClass, and with none.
   const runs = w.kube.dryRuns.map((m) => JSON.parse(m)).filter((p) => p.metadata?.name === "jr2-docker-check");
   assert.deepEqual(
     runs.map((p) => [p.spec.runtimeClassName ?? null, Object.keys(p.metadata.labels ?? {})]),
     [
-      ["kata-jr2", []],
-      [null, ["sandbox.jr2.dev/name"]],
+      ["kata-jr2", ["jr2.dev/role"]],
+      [null, ["jr2.dev/role"]],
     ],
   );
   assert.equal(typeof imagesOf(w).dockerd, "string", "the map names the daemon's Kit image");
@@ -5831,13 +5831,13 @@ test("in the node's-kernel case jr2 up refuses each Machine with Docker access, 
   assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
 });
 
-test("a namespace that refuses a privileged container stops a converge with Docker access, with the label to set (ADR-0085)", async () => {
+test("a namespace that refuses the daemon's privileged container stops a converge with Docker access, and says that jr2 set `privileged` (ADR-0085)", async () => {
   const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);
   w.kube.privilegedRefused = true;
   await assert.rejects(
     up(["--yes"], w.io),
-    /docker: the namespace myinst refuses a pod with a privileged container on the RuntimeClass kata-jr2 .*pod-security\.kubernetes\.io\/enforce=privileged/,
+    /docker: the namespace myinst refuses the pod of a Sandbox with Docker access, whose daemon's container is privileged, on the RuntimeClass kata-jr2 .*jr2 up set the Pod Security level `privileged` on the namespace/,
   );
 });
 
@@ -6245,7 +6245,9 @@ test("each pod that `jr2 up` applies or dry-runs in the Instance's namespace mee
       ...appliedItems(w).map(({ item }) => item),
       ...w.kube.dryRuns.map((m) => JSON.parse(m) as Record<string, any>),
     ].flatMap((i): Array<[string, PodLike]> => {
-      if ((i.metadata?.namespace ?? "myinst") !== "myinst" || i.metadata?.name === "jr2-docker-check") return [];
+      if ((i.metadata?.namespace ?? "myinst") !== "myinst") return [];
+      // The second dry run of Docker access is a pod that the policy must deny.
+      if (i.metadata?.name === "jr2-docker-check" && i.spec.runtimeClassName === undefined) return [];
       if (i.kind === "Pod") return [[`Pod/${i.metadata.name}`, i as PodLike]];
       if (i.spec?.template?.spec !== undefined) return [[`${i.kind}/${i.metadata.name}`, i.spec.template as PodLike]];
       return [];
@@ -6255,6 +6257,24 @@ test("each pod that `jr2 up` applies or dry-runs in the Instance's namespace mee
       "the Orchestrator is among them",
     );
     for (const [name, pod] of pods) assert.deepEqual(restrictedViolations(pod), [], name);
+  }
+});
+
+test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `privileged` with Docker access (ADR-0085)", async () => {
+  for (const [root, level] of [
+    [await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)), "restricted"],
+    [await fullInstance(), "privileged"],
+  ] as const) {
+    const w = mkWorld(root);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+    const ns = appliedItems(w).find(({ item }) => item.kind === "Namespace")!;
+    assert.deepEqual(ns.item.metadata.labels, {
+      "jr2.dev/instance": "myinst",
+      "pod-security.kubernetes.io/enforce": level,
+    });
+    // Before the first pod of the Instance.
+    const firstPod = appliedItems(w).find(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
+    assert.ok(ns.at < firstPod!.at);
   }
 });
 

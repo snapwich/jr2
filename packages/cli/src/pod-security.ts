@@ -69,7 +69,7 @@ export const RESTRICTED_CEL = (() => {
     {
       name: "daemonPod",
       expression:
-        `object.metadata.?labels.orValue({}).?['${LABEL_ROLE}'].orValue('') == '${ROLE_SANDBOX}' && ` +
+        `object.metadata.?labels.orValue({})[?'${LABEL_ROLE}'].orValue('') == '${ROLE_SANDBOX}' && ` +
         `object.spec.?runtimeClassName.orValue('') == '${KATA_RUNTIME_CLASS}'`,
     },
     {

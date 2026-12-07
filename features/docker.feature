@@ -81,15 +81,16 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
       Then the run's status shows "done"
 
   @kvm
-  Rule: a namespace whose Pod Security refuses a privileged container stops the converge of an Instance with Docker access
-    The Docker daemon of a Sandbox is a privileged container in the guest, and Pod Security permits it only at the
-    level `privileged`. So `jr2 up` makes a server-side dry run of such a pod on jr2's RuntimeClass in the Instance's
-    namespace, and refuses with the cluster's reason and the label to set.
+  Rule: the namespace of an Instance with Docker access admits the daemon, and jr2's policy holds the rest of `restricted`
+    Pod Security permits a privileged container only at the level `privileged`, and it cannot judge one container. So
+    `jr2 up` sets `privileged` on the namespace of an Instance with Docker access, also over a level that the namespace
+    had, and its admission policy `jr2-sandbox-privileged` refuses each pod there that does not meet `restricted`, but
+    for the daemon's container of a Sandbox's pod on jr2's RuntimeClass. Two server-side dry runs prove both.
 
-    Scenario: the converge names the namespace and the label to set
+    Scenario: the converge sets the level privileged over baseline, and the policy is in force
       Given the scenario's namespace enforces the Pod Security level "baseline"
       When I converge the kind instance
-      Then the converge is refused because the namespace refuses a privileged container on jr2's RuntimeClass
+      Then the scenario's namespace enforces the Pod Security level "privileged", and the converge proved the policy
 
   @nokvm
   Rule: with no KVM, jr2 up refuses a Machine with Docker access
