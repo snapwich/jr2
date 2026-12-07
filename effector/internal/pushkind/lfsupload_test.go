@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/snapwich/jr2/effector/internal/dialguard"
+	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
@@ -223,6 +224,35 @@ func TestTheHeaderOfGitLFSAuthenticateIsScrubbedFromTheReason(t *testing.T) {
 // credential: so their count, the size of each name and value, and the size of what one push
 // registers are bounded. Above a bound the push is `rejected` at the upload, no PUT is sent, and
 // the branch does not move. A value is never cut: a cut value is a credential that is not scrubbed.
+// The bound of one push counts what the scrubber holds for each form, not only the bytes of the
+// form: short values give many forms, and each form costs at least a 32-byte struct in the sorted
+// slice and an entry of the map that With fills. So at the bound, the bytes of the forms and 64
+// bytes for each form are within lfsBuiltFormsMax, whatever the length of the values.
+func TestTheBoundOfOnePushCountsTheCostOfEachForm(t *testing.T) {
+	old := lfsBuiltFormsMax
+	lfsBuiltFormsMax = 1 << 20
+	t.Cleanup(func() { lfsBuiltFormsMax = old })
+	c := &call{built: map[string]string{}}
+	var err error
+	for i := 0; err == nil; i++ {
+		header := map[string]string{}
+		for j := range lfsActionHeadersMax {
+			header[fmt.Sprintf("X-H%d", j)] = fmt.Sprintf("%08x", i*lfsActionHeadersMax+j)
+		}
+		err = c.addActionHeaders(header)
+	}
+	held := 0
+	for v := range c.built {
+		for _, f := range scrub.Forms(v) {
+			held += len(f) + 64
+		}
+	}
+	if held > lfsBuiltFormsMax {
+		t.Fatalf("the scrubber holds %d bytes for %d values, more than the bound %d", held, len(c.built),
+			lfsBuiltFormsMax)
+	}
+}
+
 func TestTheHeadersOfAnActionAreBounded(t *testing.T) {
 	many := map[string]string{}
 	for i := range lfsActionHeadersMax + 1 {
@@ -248,7 +278,7 @@ func TestTheHeadersOfAnActionAreBounded(t *testing.T) {
 				return map[string]string{"Authorization": "RemoteAuth tok-" + oid}
 			},
 			// One object's value fits; the value of the second object does not.
-			formsMax: formsSize("tok-"+sum256("one\n")) + formsSize("RemoteAuth tok-"+sum256("one\n")) + 1},
+			formsMax: scrubCost("tok-"+sum256("one\n")) + scrubCost("RemoteAuth tok-"+sum256("one\n")) + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.formsMax != 0 {

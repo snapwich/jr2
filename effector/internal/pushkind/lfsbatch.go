@@ -83,11 +83,13 @@ const lfsHeaderNameMax = 256
 // a header line above 8 to 16 KiB, so a longer value cannot be a credential that the href takes.
 const lfsHeaderValueMax = 16 << 10
 
-// lfsBuiltFormsMax bounds the bytes of the forms (scrub.Forms) of the action header values that
-// one push registers with the scrubber: each distinct value is held in each of its forms, which
-// take about 8 times the bytes of a token and up to about 150 times the bytes of a value that is
-// not ASCII. 32 MiB holds the distinct tokens of about 4 MiB of values, more than the batches of
-// lfsObjectsMax objects give with a token for each batch or for each object. A test changes it.
+// lfsBuiltFormsMax bounds the bytes that the scrubber holds for the action header values that one
+// push registers (scrubCost): each distinct value is held in each of its forms (scrub.Forms),
+// which take about 8 times the bytes of a token and up to about 150 times the bytes of a value
+// // that is not ASCII, and each form costs scrubFormCost more. 32 MiB holds a token for each batch
+// of lfsObjectsMax objects, or a `Bearer` token of about 80 bytes for each object. At the bound,
+// the scrubber of the push takes about 40 to 55 MiB of the Effector's memory after a collection.
+// A test changes it.
 var lfsBuiltFormsMax = 32 << 20
 
 // lfsAPI is the batch API of one LFS server: its url, and the headers that git-lfs-authenticate
@@ -396,7 +398,7 @@ func builtParts(value string) []string {
 // addActionHeaders registers the header values of an action with the scrubber, as addBuilt does,
 // after it checks them against the bounds: at most lfsActionHeadersMax headers, each name at most
 // lfsHeaderNameMax bytes and each value at most lfsHeaderValueMax bytes, and at most
-// lfsBuiltFormsMax bytes of forms for the distinct values of the whole push. A header above a
+// lfsBuiltFormsMax bytes in the scrubber for the distinct values of the whole push. A header above a
 // bound is refused and not cut: a cut value is a credential that the scrubber does not hold. The
 // text of a refusal names no header, since a name or a value can carry the credential.
 func (c *call) addActionHeaders(header map[string]string) error {
@@ -417,10 +419,10 @@ func (c *call) addActionHeaders(header map[string]string) error {
 			if _, ok := c.built[part]; ok {
 				continue
 			}
-			c.builtForms += formsSize(part)
+			c.builtForms += scrubCost(part)
 			if c.builtForms > lfsBuiltFormsMax {
 				return fmt.Errorf("the batch answers of this push give more header values than the scrubber "+
-					"holds for one push (%d bytes of their forms)", lfsBuiltFormsMax)
+					"holds for one push (%d bytes)", lfsBuiltFormsMax)
 			}
 			c.built[part] = "lfs:action-header"
 		}
@@ -428,14 +430,22 @@ func (c *call) addActionHeaders(header map[string]string) error {
 	return nil
 }
 
-// formsSize is the bytes of the forms of value that the scrubber holds.
-func formsSize(value string) int {
+// scrubCost is the bytes that the scrubber holds for value: the bytes of each of its forms and
+// scrubFormCost for each form.
+func scrubCost(value string) int {
 	n := 0
 	for _, f := range scrub.Forms(value) {
-		n += len(f)
+		n += len(f) + scrubFormCost
 	}
 	return n
 }
+
+// scrubFormCost is the bytes that the scrubber holds for one form in addition to the form's own
+// bytes: its struct in the sorted slice (32 bytes) and the free half of that slice as it grows, the
+// entry of the map that With fills, and the share of the value's entry in the call's built map.
+// A short value has many short forms, so without this cost a push of short values held about 7
+// times the bound.
+const scrubFormCost = 128
 
 func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
