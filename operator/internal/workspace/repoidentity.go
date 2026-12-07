@@ -141,10 +141,21 @@ func normalizePath(path string) string {
 	return strings.Join(segs, "/")
 }
 
-// MatchCredential is true when identity matches an entry: `*`, or a prefix (ADR-0051).
+// Covers says whether a match that is not `*` covers an identity (ADR-0051): a prefix that ends
+// where a path segment of the identity ends, as the Effector's gitclean.Matches reads it. So
+// `github.com/org` covers `github.com/org/repo` and not `github.com/org-evil/repo`, and
+// `git.example.com` covers neither `git.example.com.attacker.tld/x` nor `git.example.com:2222/x`.
+func Covers(identity, match string) bool {
+	if match == "" || !strings.HasPrefix(identity, match) {
+		return false
+	}
+	return len(identity) == len(match) || strings.HasSuffix(match, "/") || identity[len(match)] == '/'
+}
+
+// MatchCredential is true when identity matches an entry: `*`, or a prefix that Covers it (ADR-0051).
 func MatchCredential(identity string, list []GitCredential) bool {
 	for _, e := range list {
-		if e.Match == "*" || strings.HasPrefix(identity, e.Match) {
+		if e.Match == "*" || Covers(identity, e.Match) {
 			return true
 		}
 	}
@@ -161,7 +172,7 @@ func LongestMatch(identity string, list []GitCredential) *GitCredential {
 		n := len(e.Match)
 		if e.Match == "*" {
 			n = 0
-		} else if !strings.HasPrefix(identity, e.Match) {
+		} else if !Covers(identity, e.Match) {
 			continue
 		}
 		if n > bestLen {

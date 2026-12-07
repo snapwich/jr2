@@ -172,8 +172,11 @@ func TestAPushIsRefused(t *testing.T) {
 // a url that names a local path or an option, and a url that no entry
 // matches.
 func TestTheCacheChecksItsCallerAndItsRepo(t *testing.T) {
-	w := newWorld(t, func(o *Options) {
-		o.Config = Config{Credentials: []CredentialEntry{{Match: "127.0.0.1:"}}}
+	isolate(t)
+	rm := newRemote(t)
+	// The entry's match is the remote's own origin: a match ends where a segment ends.
+	w := newWorldOn(t, rm, func(o *Options) {
+		o.Config = Config{Credentials: []CredentialEntry{{Match: strings.TrimPrefix(rm.srv.URL, "http://")}}}
 	})
 	path := "/org/app.git/info/refs?service=git-upload-pack"
 	u := w.remote.url("org/app")

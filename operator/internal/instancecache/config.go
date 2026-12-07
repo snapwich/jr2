@@ -69,7 +69,18 @@ func LoadConfig(path string) (Config, error) {
 	return c, nil
 }
 
-// entryFor is the entry whose match is the longest prefix of the identity,
+// covers says whether a match that is not `*` covers an identity (ADR-0051): a prefix that ends
+// where a path segment of the identity ends, as the Effector's gitclean.Matches reads it. So
+// `github.com/org` covers `github.com/org/repo` and not `github.com/org-evil/repo`, and
+// `git.example.com` covers neither `git.example.com.attacker.tld/x` nor `git.example.com:2222/x`.
+func covers(identity, match string) bool {
+	if match == "" || !strings.HasPrefix(identity, match) {
+		return false
+	}
+	return len(identity) == len(match) || strings.HasSuffix(match, "/") || identity[len(match)] == '/'
+}
+
+// entryFor is the entry whose match is the longest that covers the identity,
 // "*" at length 0, the first in the list on a tie: the Orchestrator's
 // matchCredential. ok is false when no entry matches.
 func (c Config) entryFor(identity string) (CredentialEntry, bool) {
@@ -78,7 +89,7 @@ func (c Config) entryFor(identity string) (CredentialEntry, bool) {
 		n := -1
 		if e.Match == "*" {
 			n = 0
-		} else if strings.HasPrefix(identity, e.Match) {
+		} else if covers(identity, e.Match) {
 			n = len(e.Match)
 		}
 		if n > length {
