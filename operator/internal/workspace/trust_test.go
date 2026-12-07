@@ -143,6 +143,33 @@ func TestTheTrustVariables(t *testing.T) {
 	}
 }
 
+// ADR-0059: each trust variable is jr2's own, so a Workspace's env, a Command's env and the name of
+// a Held secret (its Stand-in's env name) cannot take one, and the set of reserved names holds
+// each name that trustEnv sets.
+func TestEachTrustVariableIsJr2sOwn(t *testing.T) {
+	for _, v := range trustEnv() {
+		cases := map[string]func(m map[string]any){
+			"a Workspace's env": func(m map[string]any) {
+				coder(m)["env"] = []any{map[string]any{"name": v.Name, "value": "x"}}
+			},
+			"a Command's env": func(m map[string]any) {
+				coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] =
+					[]any{map[string]any{"name": v.Name, "value": "x"}}
+			},
+			"a Held secret's name": func(m map[string]any) {
+				p := coder(m)["proxy"].(map[string]any)
+				p["held"] = append(p["held"].([]any), map[string]any{"name": v.Name, "secret": "s", "key": "k"})
+			},
+		}
+		for where, f := range cases {
+			_, err := ParseConverged(edit(t, f), "0123456789ab")
+			if err == nil || !strings.Contains(err.Error(), "jr2's own") || !strings.Contains(err.Error(), v.Name) {
+				t.Errorf("%s in %s: %v", v.Name, where, err)
+			}
+		}
+	}
+}
+
 // The preflight's trust part, run by a real shell on folders of the test: an image's own bundle
 // stays, with jr2's certificates after it; an image with no bundle gets jr2's; and the RHEL
 // family's name is written where the image has it.

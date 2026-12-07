@@ -180,6 +180,11 @@ func (p *ProxyFacts) check() error {
 		if !heldName.MatchString(h.Name) {
 			return fmt.Errorf("held[%d].name %q is not a Held secret's name", i, h.Name)
 		}
+		// A Held secret's name is the env name of its Stand-in (ADR-0059): it cannot
+		// be a variable that jr2 sets there.
+		if reservedEnv[h.Name] {
+			return fmt.Errorf("held[%d].name %s is jr2's own", i, h.Name)
+		}
 		if held[h.Name] {
 			return fmt.Errorf("held[%d].name %s is held two times", i, h.Name)
 		}
