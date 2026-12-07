@@ -162,12 +162,21 @@ func TestAPortThatProxyCannotServeIsRefused(t *testing.T) {
 		"a Repo on port 70000":              {repo("https://git.example.com:70000/acme/lib.git"), "repos[1] (lib)"},
 		"an ssh Repo on port 70000":         {repo("ssh://git@git.example.com:70000/acme/lib.git"), "repos[1] (lib)"},
 		"an https Repo on port 80":          {repo("https://git.example.com:80/acme/lib.git"), "port 80"},
-		"an Egress entry on port -1":        {egress(map[string]any{"host": "a.example.com", "port": -1}), "egress[3]"},
-		"an Egress entry on port 70000":     {egress(map[string]any{"host": "a.example.com", "port": 70000}), "egress[3]"},
+		"an Egress entry on port -1": {egress(map[string]any{"host": "a.example.com", "port": -1}),
+			`egress[3] (a.example.com): the port "-1" is not 1 to 65535`},
+		"an Egress entry on port 70000": {egress(map[string]any{"host": "a.example.com", "port": 70000}),
+			`egress[3] (a.example.com): the port "70000" is not 1 to 65535`},
 		"an Intercepted host on port 80": {egress(map[string]any{"host": "a.example.com", "port": 80, "intercept": true}),
 			"egress[3] (a.example.com): port 80"},
 		"a raw host with no port": {egress(map[string]any{"host": "a.example.com", "raw": true}), "egress[3] (a.example.com)"},
 		"a raw host on port 80":   {egress(map[string]any{"host": "a.example.com", "port": 80, "raw": true}), "egress[3] (a.example.com)"},
+		"a raw host that is Intercepted": {egress(map[string]any{"host": "a.example.com", "port": 5432, "raw": true, "intercept": true}),
+			"egress[3] (a.example.com): a raw host speaks no TLS"},
+		"two raw hosts on one port": {func(p map[string]any) {
+			p["egress"] = append(p["egress"].([]any),
+				map[string]any{"host": "a.example.com", "port": 5432, "raw": true},
+				map[string]any{"host": "b.example.com", "port": 5432, "raw": true})
+		}, "egress[4] (b.example.com): port 5432 has two hosts that speak neither TLS nor HTTP: a.example.com and b.example.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := edit(t, func(m map[string]any) { tc.f(coder(m)["proxy"].(map[string]any)) })

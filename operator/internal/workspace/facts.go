@@ -174,8 +174,8 @@ func (p *ProxyFacts) check() error {
 		return fmt.Errorf("its lists are above their bounds (egress %d, held %d, targets %d, repos %d)", maxEgress, maxHeld, maxTargets, maxRepos)
 	}
 	for i, e := range p.Egress {
-		if e.Host == "" || len(e.Host) > 253 || e.Port < 0 || e.Port > 65535 {
-			return fmt.Errorf("egress[%d] has no host, or a port out of range", i)
+		if e.Host == "" || len(e.Host) > 253 {
+			return fmt.Errorf("egress[%d] has no host, or a host longer than 253 bytes", i)
 		}
 	}
 	held, err := p.checkHeld()
@@ -240,11 +240,12 @@ func (p *ProxyFacts) checkHeld() (map[string]bool, error) {
 }
 
 // checkPorts refuses each port that `proxy` could not serve (ADR-0084), with the name of its entry:
-// a port that is not 1 to 65535; on a port of the Sandbox (an Egress entry, a bound host of a
+// a port that is not 1 to 65535 (an Egress entry with no port has 443 and 80); on a port of the Sandbox (an Egress entry, a bound host of a
 // granted Held secret, a bound Repo), a port of the Custodian's own (CustodianPorts), because
 // `proxy` could not listen there for the Sandbox; and port 80 where `proxy` must read TLS (an
 // Intercepted host, a granted host, an https Repo) or must know the one host of the port (a raw
-// host). A bound host of a Held secret that the `workspace()` does not grant (`sandbox: false`) is
+// host). A raw host is never Intercepted, and a port has at most one raw host, because `proxy`
+// knows the host of a raw connection only from its port. A bound host of a Held secret that the `workspace()` does not grant (`sandbox: false`) is
 // reached by the Harness alone, through `proxy`'s loopback listener, so it is no port of the
 // Sandbox: it may be a port of the Custodian's own (effector/internal/proxy, config.go, refuses the
 // same).
@@ -255,17 +256,33 @@ func (p *ProxyFacts) checkPorts() error {
 		}
 		return nil
 	}
+	raw := map[int]string{}
 	for i, e := range p.Egress {
 		where := fmt.Sprintf("egress[%d] (%s)", i, e.Host)
+		if e.Port != 0 {
+			if _, err := validPort(strconv.Itoa(e.Port)); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+		}
 		if err := custodian(where, e.Port); err != nil {
 			return err
 		}
 		if e.Intercept && e.Port == PortHTTP {
 			return fmt.Errorf("%s: port 80 carries plain HTTP, so proxy cannot intercept it (ADR-0084)", where)
 		}
-		if e.Raw && (e.Port == 0 || e.Port == PortHTTP) {
+		if !e.Raw {
+			continue
+		}
+		if e.Port == 0 || e.Port == PortHTTP {
 			return fmt.Errorf("%s: a raw host states its port, and port 80 carries HTTP alone (ADR-0084)", where)
 		}
+		if e.Intercept {
+			return fmt.Errorf("%s: a raw host speaks no TLS, so proxy cannot intercept it (ADR-0084)", where)
+		}
+		if other, ok := raw[e.Port]; ok && other != e.Host {
+			return fmt.Errorf("%s: port %d has two hosts that speak neither TLS nor HTTP: %s and %s (ADR-0084)", where, e.Port, other, e.Host)
+		}
+		raw[e.Port] = e.Host
 	}
 	for i, h := range p.Held {
 		for _, host := range h.Hosts {
