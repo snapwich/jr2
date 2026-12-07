@@ -55,8 +55,9 @@ export { KATA_NODE_LABEL } from "./nodes.ts";
 export const KATA_NAMESPACE = "kube-system";
 export const KATA_INSTALL_DISPATCHER = "kata-deploy-install-dispatcher";
 export const KATA_CLEANUP_DISPATCHER = "kata-deploy-cleanup-dispatcher";
-/** jr2's record of the Sandbox nodes that a node read found with no KVM, so that a later converge does not ask to
- * install Kata for them again. In `jr2-system`; `jr2 down --all` removes it with the namespace. */
+/** jr2's record of the facts of each node that a node read answered (`NodeFacts`, by node name): a later converge
+ * does not ask to install Kata for a node with no KVM again, and `jr2 up` with `operator.manage: false` reads the facts
+ * of each Sandbox node from it alone. In `jr2-system`; `jr2 down --all` removes it with the namespace. */
 export const KATA_RECORD = "jr2-kata-nodes";
 /** The start of the node read's result line (`operator/internal/nodefacts`). */
 export const NODE_READ_PREFIX = "jr2.node-read ";
@@ -225,7 +226,6 @@ export function kataObjects(
 // ---- the read before the question --------------------------------------------------------------------
 
 type RuntimeClassObject = KubeObject & { handler?: string; overhead?: { podFixed?: Record<string, string> } };
-type RecordEntry = { uid?: string; why: string };
 
 /** Whether the node's status lists its runtime handlers and `kata-jr2` is not among them. A container runtime that
  * lists none (one older than the field) gives false: jr2 then cannot see it, and the trial on the node does. */
@@ -248,13 +248,16 @@ export type KataPlan = {
    * node's provisioning wrote containerd's configuration again and removed kata-deploy's imports line. On jr2's
    * Kata the converge installs again there, after it asks. */
   noHandler: string[];
-  /** The Sandbox nodes with no Kata that jr2's record does not name: the converge reads them, and installs on each
-   * one that has KVM. */
+  /** The Sandbox nodes with no Kata that jr2's record does not name as nodes with no KVM: the converge reads them,
+   * and installs on each one that has KVM. */
   unread: string[];
   /** The Sandbox nodes with no Kata that jr2's record names as nodes with no KVM. */
   noKvm: Array<{ node: string; why: string }>;
-  /** The record as read (the node read writes it again). */
-  record: Record<string, RecordEntry>;
+  /** The record as read: each entry of the record's form (the node read writes it again). */
+  record: Record<string, NodeFacts>;
+  /** The facts of each Sandbox node whose record entry is its own (the node's uid). A Sandbox node with none is not
+   * read. */
+  read: Record<string, NodeFacts>;
   /** `jr2 cluster init` installs or changes Kata, so it asks. Always false in the plan of `jr2 up`. */
   asks: boolean;
   /** The token of an install of this version that ended Complete on each node with kata-deploy's label, whose
@@ -319,28 +322,19 @@ export async function planKata(
     owner = "foreign";
   } else owner = "none";
 
-  const record: Record<string, RecordEntry> = {};
-  const read = await readConfigMap(kube, { namespace: OPERATOR_NAMESPACE, name: KATA_RECORD, ...ctx });
-  if (read !== "missing" && "forbidden" in read) {
-    throw new Error(`kata: jr2 cannot read its record ${OPERATOR_NAMESPACE}/${KATA_RECORD} (${read.forbidden})`);
-  }
-  if (read !== "missing") {
-    for (const [node, value] of Object.entries(read.data ?? {})) {
-      try {
-        record[node] = JSON.parse(value) as RecordEntry;
-      } catch {
-        // An entry that does not parse names no node: the node is read again.
-      }
-    }
+  const record = await readRecord(kube, ctx);
+  const read: Record<string, NodeFacts> = {};
+  for (const node of opts.nodes) {
+    const entry = record[node.metadata.name];
+    if (entry !== undefined && entry.uid === uidOf(node)) read[node.metadata.name] = entry;
   }
   const unread: string[] = [];
   const noKvm: KataPlan["noKvm"] = [];
   for (const node of opts.nodes) {
     const name = node.metadata.name;
     if (labeled.includes(name)) continue;
-    const entry = record[name];
-    const uid = (node.metadata as { uid?: string }).uid;
-    if (entry && (entry.uid === undefined || entry.uid === uid)) noKvm.push({ node: name, why: entry.why });
+    const entry = read[name];
+    if (entry?.kvm === "no") noKvm.push({ node: name, why: entry.kvmWhy ?? "no KVM" });
     else unread.push(name);
   }
   const noHandler = opts.nodes
@@ -363,7 +357,18 @@ export async function planKata(
     opts.install === true &&
     owner !== "foreign" &&
     (unread.length > 0 || (owner === "jr2" && ((!current && labeled.length > 0) || noHandler.length > 0)));
-  return { owner, current, kataNodes: labeled, noHandler, unread, noKvm, record, asks, ...(stamp ? { stamp } : {}) };
+  return {
+    owner,
+    current,
+    kataNodes: labeled,
+    noHandler,
+    unread,
+    noKvm,
+    record,
+    read,
+    asks,
+    ...(stamp ? { stamp } : {}),
+  };
 }
 
 /** What the install puts on the cluster and on each node, as the question lists it. Undefined when it asks
@@ -420,6 +425,79 @@ export type NodeRead = {
   shmBytes?: number;
   shmWhy?: string;
 };
+
+/** jr2's record of one node (`KATA_RECORD`), as a node read answered it: the node's uid, its KVM (`yes` or `no`, never
+ * unknown: a read that did not answer is not recorded), its vsock facts, the size of its /dev/shm, and the time of the
+ * read (RFC 3339). An entry of another form names no node, and an entry whose uid is not the node's is of another node:
+ * in both cases the node is not read (ADR-0085). */
+export type NodeFacts = Omit<NodeRead, "kvm"> & { uid?: string; kvm: "yes" | "no"; at: string };
+
+const isString = (v: unknown): v is string => typeof v === "string";
+const optional = (v: unknown, is: (v: unknown) => boolean): boolean => v === undefined || is(v);
+const isListener = (v: unknown): boolean => {
+  const l = v as VsockListener | null;
+  return (
+    typeof l === "object" &&
+    l !== null &&
+    Number.isInteger(l.cid) &&
+    Number.isInteger(l.port) &&
+    typeof l.type === "string"
+  );
+};
+
+/** One entry of jr2's record, or undefined when it is not of the record's form. */
+export function nodeFactsOf(value: string): NodeFacts | undefined {
+  let e: Record<string, unknown>;
+  try {
+    e = JSON.parse(value) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (typeof e !== "object" || e === null || Array.isArray(e)) return undefined;
+  const ok =
+    (e.kvm === "yes" || e.kvm === "no") &&
+    typeof e.vsockOk === "boolean" &&
+    isString(e.at) &&
+    !Number.isNaN(Date.parse(e.at)) &&
+    optional(e.uid, isString) &&
+    optional(e.kvmWhy, isString) &&
+    optional(e.vsockWhy, isString) &&
+    optional(e.shmWhy, isString) &&
+    optional(e.shmBytes, (v) => Number.isSafeInteger(v) && (v as number) >= 0) &&
+    optional(e.vsock, (v) => Array.isArray(v) && v.every(isListener));
+  return ok ? (e as unknown as NodeFacts) : undefined;
+}
+
+const uidOf = (n: NodeObject): string | undefined => (n.metadata as { uid?: string }).uid;
+
+/** The facts of one node that a node read answered, for jr2's record. */
+function factsOf(node: NodeObject, read: NodeRead, at: string): NodeFacts | undefined {
+  if (read.kvm === "unknown") return undefined;
+  const uid = uidOf(node);
+  return { ...(uid !== undefined ? { uid } : {}), ...read, kvm: read.kvm, at };
+}
+
+/** jr2's record as read: each entry of the record's form. An absent record has no entry. A record that jr2 cannot read
+ * is a refusal that names it and the right that the cluster's admin grants: a node that jr2 cannot read the record of
+ * is never taken for a node that was read. Each other failure throws. */
+async function readRecord(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Promise<Record<string, NodeFacts>> {
+  const got = await readConfigMap(kube, { namespace: OPERATOR_NAMESPACE, name: KATA_RECORD, ...ctx });
+  if (got !== "missing" && "forbidden" in got) {
+    throw new Error(
+      `kata: jr2 cannot read its record of the nodes, the ConfigMap ${OPERATOR_NAMESPACE}/${KATA_RECORD} ` +
+        `(${got.forbidden}). The cluster's admin grants the user of this command \`list\` on ConfigMaps in ` +
+        `${OPERATOR_NAMESPACE} (a Role and a RoleBinding), then run the command again (ADR-0085).`,
+    );
+  }
+  const record: Record<string, NodeFacts> = {};
+  if (got === "missing") return record;
+  for (const [node, value] of Object.entries(got.data ?? {})) {
+    // An entry of another form names no node: the node is not read.
+    const facts = nodeFactsOf(value);
+    if (facts !== undefined) record[node] = facts;
+  }
+  return record;
+}
 
 /** A short, stable part of a pod name for a node: node names can be 253 characters long. */
 const nodeKey = (node: string): string => createHash("sha256").update(node).digest("hex").slice(0, 10);
@@ -702,12 +780,8 @@ export async function readNodes(
   return reads;
 }
 
-/** Write jr2's record of the Sandbox nodes with no KVM. */
-async function writeRecord(
-  kube: Pick<KubeAdmin, "apply">,
-  record: Record<string, RecordEntry>,
-  ctx: Ctx,
-): Promise<void> {
+/** Write jr2's record of the nodes that a node read answered. */
+async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string, NodeFacts>, ctx: Ctx): Promise<void> {
   await kube.apply({
     manifest: JSON.stringify({
       apiVersion: "v1",
@@ -1424,17 +1498,16 @@ export async function convergeKata(
       ].join("\n"),
     );
   }
-  // The record: each Sandbox node with no KVM, by its uid, so that a later converge does not ask for it again.
-  const record: Record<string, RecordEntry> = {};
+  // The record: the facts of each Sandbox node that this read answered, by its uid, with the time of the read. A later
+  // converge does not ask for a node with no KVM again (ADR-0085). The entries of the other nodes stay.
+  const at = new Date((opts.now ?? Date.now)()).toISOString();
+  const record: Record<string, NodeFacts> = {};
   for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
   for (const n of opts.nodes) {
-    const r = reads.get(n.metadata.name)!;
-    if (r.kvm === "no") {
-      const uid = (n.metadata as { uid?: string }).uid;
-      record[n.metadata.name] = { ...(uid ? { uid } : {}), why: r.kvmWhy ?? "no KVM" };
-    }
+    const facts = factsOf(n, reads.get(n.metadata.name)!, at);
+    if (facts !== undefined) record[n.metadata.name] = facts;
   }
-  if (JSON.stringify(record) !== JSON.stringify(plan.record)) await writeRecord(kube, record, ctx);
+  await writeRecord(kube, record, ctx);
 
   const withKvm = names.filter((n) => reads.get(n)?.kvm === "yes");
   // jr2's Kata keeps the memory of each VM in a file in the node's /dev/shm: the pod's memory limit and the guest's

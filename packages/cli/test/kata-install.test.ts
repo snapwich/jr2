@@ -396,20 +396,58 @@ test("the plan: a cluster with no Kata reads each Sandbox node and asks; the que
   }
 });
 
-test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for again; another uid is", async () => {
+/** An entry of jr2's record, as a node read of `at` wrote it. */
+const factsEntry = (uid: string, kvm: "yes" | "no", more: Json = {}) =>
+  JSON.stringify({ uid, kvm, vsockOk: true, vsock: [], shmBytes: 2 ** 30, at: "2026-12-01T10:00:00.000Z", ...more });
+
+test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for again; another uid, or an entry of another form, is not read", async () => {
   const k = new FakeKata([
     { metadata: { name: "a", uid: "u1" } } as NodeObject,
     { metadata: { name: "b", uid: "u2" } } as NodeObject,
+    { metadata: { name: "c", uid: "u3" } } as NodeObject,
   ]);
   k.record = {
-    a: JSON.stringify({ uid: "u1", why: "the node has no /dev/kvm" }),
-    b: JSON.stringify({ uid: "old", why: "x" }),
+    a: factsEntry("u1", "no", { kvmWhy: "the node has no /dev/kvm" }),
+    b: factsEntry("old", "no", { kvmWhy: "x" }),
+    // The form of the record before it held each read node's facts: it names no node.
+    c: JSON.stringify({ uid: "u3", why: "the node has no /dev/kvm" }),
   };
   const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.deepEqual(plan.noKvm, [{ node: "a", why: "the node has no /dev/kvm" }]);
-  assert.deepEqual(plan.unread, ["b"]);
-  k.record.b = JSON.stringify({ uid: "u2", why: "y" });
+  assert.deepEqual(plan.unread, ["b", "c"]);
+  assert.deepEqual(Object.keys(plan.read), ["a"], "only an entry of the record's form, with the node's uid, is a read");
+  assert.deepEqual(Object.keys(plan.record), ["a", "b"]);
+  // An entry whose KVM is unknown, or with no time of its read, is not of the record's form.
+  for (const bad of [
+    factsEntry("u2", "no").replace('"kvm":"no"', '"kvm":"unknown"'),
+    JSON.stringify({ uid: "u2", kvm: "no", vsockOk: true }),
+    factsEntry("u2", "no", { shmBytes: "1G" }),
+    "[]",
+  ]) {
+    k.record.b = bad;
+    assert.deepEqual((await planKata(asKube(k), { nodes: k.nodes, manifest: m })).read.b, undefined, bad);
+  }
+  k.record.b = factsEntry("u2", "no", { kvmWhy: "y" });
+  k.record.c = factsEntry("u3", "no", { kvmWhy: "y" });
   assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true })).asks, false);
+});
+
+test("a record that jr2 cannot read is a refusal that names the ConfigMap and the right that the cluster's admin grants", async () => {
+  const k = new FakeKata(["a"]);
+  const list = k.listJson.bind(k);
+  k.listJson = (async (opts: { kind: string }) => {
+    if (opts.kind === "configmap") {
+      throw new Error(
+        'configmaps is forbidden: User "dev" cannot list resource "configmaps" in the namespace "jr2-system"',
+      );
+    }
+    return list(opts as never);
+  }) as typeof k.listJson;
+  await assert.rejects(planKata(asKube(k), { nodes: k.nodes, manifest: m }), (err: Error) => {
+    assert.match(err.message, /cannot read its record of the nodes, the ConfigMap jr2-system\/jr2-kata-nodes/);
+    assert.match(err.message, /grants the user of this command `list` on ConfigMaps in jr2-system/);
+    return true;
+  });
 });
 
 test("the plan: jr2's Kata of this version asks nothing; of another version, it asks", async () => {
@@ -491,8 +529,24 @@ test("the converge: Kata goes on the node with KVM, the node with none is record
   });
   const install = k.created.find((a) => a.includes(KATA_INSTALL_DISPATCHER))!;
   assert.ok(install.includes('--nodes=a"'), "only the node with KVM");
-  assert.deepEqual(JSON.parse(k.record!.b!), { uid: "ub", why: "the node has no /dev/kvm" });
-  assert.equal(k.record!.a, undefined);
+  // The record holds the facts of each node that the read answered, with the time of the read.
+  const at = (e: string) => JSON.parse(e).at as string;
+  assert.ok(!Number.isNaN(Date.parse(at(k.record!.a!))));
+  assert.deepEqual(JSON.parse(k.record!.b!), {
+    uid: "ub",
+    kvm: "no",
+    kvmWhy: "the node has no /dev/kvm",
+    vsock: [],
+    vsockOk: true,
+    at: at(k.record!.b!),
+  });
+  assert.deepEqual(JSON.parse(k.record!.a!), {
+    uid: "ua",
+    kvm: "yes",
+    vsock: [{ cid: 4294967295, port: 1, type: "stream" }],
+    vsockOk: true,
+    at: at(k.record!.a!),
+  });
   const text = lines.join("\n");
   assert.match(
     text,
@@ -778,7 +832,7 @@ test("the trial pod reads its guest with /manager guest-read, on jr2's RuntimeCl
 
 test("a node that the record names, and that has KVM now, is not installed on without the question", async () => {
   const k = new FakeKata([{ metadata: { name: "a", uid: "u" } } as NodeObject]);
-  k.record = { a: JSON.stringify({ uid: "u", why: "no /dev/kvm" }) };
+  k.record = { a: factsEntry("u", "no", { kvmWhy: "no /dev/kvm" }) };
   const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true });
   assert.equal(plan.asks, false);
   await assert.rejects(
