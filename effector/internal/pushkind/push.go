@@ -940,7 +940,8 @@ func (c *call) write(ctx context.Context, s *signerKey, tree string, parents []s
 		return "", err
 	}
 	sig = strings.TrimRight(sig, "\n")
-	signedObj := headers + gitclean.GPGSigHeader(c.repo.Format) + " " + strings.ReplaceAll(sig, "\n", "\n ") + "\n\n" + message
+	header := gitclean.GPGSigHeader(c.repo.Format)
+	signedObj := headers + header + " " + strings.ReplaceAll(sig, "\n", "\n ") + "\n\n" + message
 	id, err := c.repo.Git(ctx, strings.NewReader(signedObj), "hash-object", "-t", "commit", "-w", "--stdin")
 	if err != nil {
 		return "", errors.New("a signed commit could not be written")

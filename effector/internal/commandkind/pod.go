@@ -432,7 +432,7 @@ func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spe
 // v2 form for a SHA-1 id, and its v3 form, which names the object format, for a SHA-256 one (git
 // reads a v2 bundle as SHA-1 outside a repository).
 func bundleHeader(pin string) string {
-	if format := gitclean.ObjectFormatOf(pin); format != "sha1" {
+	if format := gitclean.ObjectFormatOf(pin); format != gitclean.FormatSHA1 {
 		return "# v3 git bundle\n@object-format=" + format + "\n" + pin + " " + commandRef + "\n\n"
 	}
 	return "# v2 git bundle\n" + pin + " " + commandRef + "\n\n"

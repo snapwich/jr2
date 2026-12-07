@@ -123,18 +123,24 @@ func (b *tailBuffer) Write(p []byte) (int, error) {
 
 func (b *tailBuffer) String() string { return string(b.buf) }
 
+// The object formats of git.
+const (
+	FormatSHA1   = "sha1"
+	FormatSHA256 = "sha256"
+)
+
 // ObjectFormatOf is the object format of a full commit id: `sha256` for 64 hex, else `sha1`.
 func ObjectFormatOf(id string) string {
 	if len(id) == 64 {
-		return "sha256"
+		return FormatSHA256
 	}
-	return "sha1"
+	return FormatSHA1
 }
 
 // GPGSigHeader is the header of a commit's signature in a repository of an object format: git
 // reads `gpgsig` in a SHA-1 repository and `gpgsig-sha256` in a SHA-256 one.
 func GPGSigHeader(format string) string {
-	if format == "sha256" {
+	if format == FormatSHA256 {
 		return "gpgsig-sha256"
 	}
 	return "gpgsig"
@@ -186,9 +192,9 @@ func New(ctx context.Context, opts Options) (*Repo, error) {
 	}, opts.Env...)
 	format := opts.ObjectFormat
 	if format == "" {
-		format = "sha1"
+		format = FormatSHA1
 	}
-	if format != "sha1" && format != "sha256" {
+	if format != FormatSHA1 && format != FormatSHA256 {
 		r.Close()
 		return nil, fmt.Errorf("the object format %q is not sha1 or sha256", format)
 	}
