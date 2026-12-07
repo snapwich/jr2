@@ -208,6 +208,21 @@ const CAPABILITY_KEY_PRIVATE = "private.pem";
 /** The key of the public half: the base64 of its 32 bytes, which `jr2 up` writes into the cache's config. */
 const CAPABILITY_KEY_PUBLIC = "public";
 
+/** The ConfigMap of the operator's namespace that holds the public half of the capability key alone, as `public`: the
+ * same text as the Secret's `public`. With `operator.manage: false`, `jr2 up` reads only it, so its user needs no
+ * right on the Secrets of the operator's namespace (ADR-0051). It has the Secret's name and the Secret's life. */
+export const CAPABILITY_KEY_CONFIGMAP = "jr2-capability-key";
+
+/** The ConfigMap of the public half of the capability key. */
+export function capabilityKeyConfigMap(namespace: string, publicKey: string): Record<string, unknown> {
+  return {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: { name: CAPABILITY_KEY_CONFIGMAP, namespace, labels: { "app.kubernetes.io/part-of": "jr2" } },
+    data: { [CAPABILITY_KEY_PUBLIC]: publicKey },
+  };
+}
+
 /** A new capability key: the Secret's manifest, and the public half as the cache's config holds it. */
 export function newCapabilityKey(namespace: string): { manifest: Record<string, unknown>; publicKey: string } {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -233,12 +248,21 @@ function rawPublic(key: KeyObject): string {
   return der.subarray(der.length - 32).toString("base64");
 }
 
+/** The public half as the cache reads it: the base64 of exactly 32 bytes, in its one canonical form; else undefined. */
+function strictPublic(text: string | undefined): string | undefined {
+  const pub = text?.trim();
+  return pub !== undefined && /^[A-Za-z0-9+/]{43}=$/.test(pub) && Buffer.from(pub, "base64").length === 32
+    ? pub
+    : undefined;
+}
+
 /** The public half of the capability key from the Secret's data (base64 values, as the API gives them): its `public`
- * key, else the half of its `private.pem`; undefined when neither reads as an Ed25519 key. */
+ * key, else the half of its `private.pem`; undefined when neither reads as an Ed25519 key. A Secret that the cluster's
+ * admin made can hold `private.pem` alone, so the half of it is read when `jr2 up` then manages the key. */
 export function capabilityKeyPublic(data: Record<string, string> | undefined): string | undefined {
   const text = (k: string) => (data?.[k] !== undefined ? Buffer.from(data[k], "base64").toString("utf8") : undefined);
-  const pub = text(CAPABILITY_KEY_PUBLIC)?.trim();
-  if (pub !== undefined && /^[A-Za-z0-9+/]{43}=$/.test(pub) && Buffer.from(pub, "base64").length === 32) return pub;
+  const pub = strictPublic(text(CAPABILITY_KEY_PUBLIC));
+  if (pub !== undefined) return pub;
   const pem = text(CAPABILITY_KEY_PRIVATE);
   if (pem === undefined) return undefined;
   try {
@@ -287,40 +311,48 @@ export function probeLines(output: string): ProbeLine[] {
   return out;
 }
 
-/** The public half of the capability key of the operator's namespace, or undefined when the Secret is absent or holds
- * no Ed25519 key. With `operator.manage: false`, `jr2 up` reads only this (ADR-0051). */
+/** The public half of the capability key from the ConfigMap of the operator's namespace, or undefined when the
+ * ConfigMap is absent or its `public` is not the base64 of 32 bytes. With `operator.manage: false`, `jr2 up` reads only
+ * this, and no Secret of the operator's namespace (ADR-0051). */
 export async function readCapabilityKey(
   kube: Pick<KubeAdmin, "getJson">,
   opts: { namespace: string; context?: string },
 ): Promise<string | undefined> {
-  const secret = await kube.getJson<{ data?: Record<string, string> }>({
-    kind: "secret",
-    name: CAPABILITY_KEY_SECRET,
+  const configMap = await kube.getJson<{ data?: Record<string, string> }>({
+    kind: "configmap",
+    name: CAPABILITY_KEY_CONFIGMAP,
     namespace: opts.namespace,
     ...(opts.context !== undefined ? { context: opts.context } : {}),
   });
-  return capabilityKeyPublic(secret?.data);
+  return strictPublic(configMap?.data?.[CAPABILITY_KEY_PUBLIC]);
 }
 
 /** The capability key of the operator's namespace: made when it is absent, and never replaced (a new key would refuse
- * each capability of the live pairs). It is created, not applied, so no annotation holds its value. Gives its public
- * half; throws, with the Secret's name, when the Secret that exists holds no Ed25519 key (ADR-0051). */
+ * each capability of the live pairs). It is created, not applied, so no annotation holds its value. Then its public
+ * half is applied as the ConfigMap, at each converge, so the ConfigMap agrees with the Secret. Gives the public half;
+ * throws, with the Secret's name, when the Secret that exists holds no Ed25519 key (ADR-0051). */
 export async function ensureCapabilityKey(
-  kube: Pick<KubeAdmin, "getJson" | "create">,
+  kube: Pick<KubeAdmin, "getJson" | "create" | "apply">,
   opts: { namespace: string; context?: string },
 ): Promise<string> {
+  const ctx = opts.context !== undefined ? { context: opts.context } : {};
   const { manifest, publicKey } = newCapabilityKey(opts.namespace);
-  const made = await kube.create({
-    manifest: JSON.stringify(manifest),
-    ...(opts.context !== undefined ? { context: opts.context } : {}),
-  });
-  if (made === "created") return publicKey;
-  const have = await readCapabilityKey(kube, opts);
+  let have: string | undefined = publicKey;
+  if ((await kube.create({ manifest: JSON.stringify(manifest), ...ctx })) !== "created") {
+    const secret = await kube.getJson<{ data?: Record<string, string> }>({
+      kind: "secret",
+      name: CAPABILITY_KEY_SECRET,
+      namespace: opts.namespace,
+      ...ctx,
+    });
+    have = capabilityKeyPublic(secret?.data);
+  }
   if (have === undefined) {
     throw new Error(
       `the Secret ${CAPABILITY_KEY_SECRET} of ${opts.namespace} holds no Ed25519 key (\`${CAPABILITY_KEY_PRIVATE}\`, ` +
         `\`${CAPABILITY_KEY_PUBLIC}\`); delete it, and \`jr2 up\` makes a new one (ADR-0051)`,
     );
   }
+  await kube.apply({ manifest: JSON.stringify(capabilityKeyConfigMap(opts.namespace, have)), ...ctx });
   return have;
 }

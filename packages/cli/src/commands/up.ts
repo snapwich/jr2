@@ -133,6 +133,7 @@ import {
   rawPublicKeyOf,
 } from "../instance-custodian.ts";
 import {
+  CAPABILITY_KEY_CONFIGMAP,
   CAPABILITY_KEY_SECRET,
   ensureCapabilityKey,
   probeLines,
@@ -1330,7 +1331,8 @@ export async function up(args: string[], io: Io): Promise<number> {
 
   // --- operator (per-cluster, shared): after the provider preflight ------------------------------
   // The public half of the operator's capability key, which the Repo cache's config holds (ADR-0051): the operator
-  // signs each pair's capability with the private half, which only its Deployment mounts.
+  // signs each pair's capability with the private half, which only its Deployment mounts. With operator.manage: false,
+  // jr2 up reads the public half from its ConfigMap alone, so its user needs no right on the Secrets of jr2-system.
   let capabilityKey: string | undefined;
   if (config.operator?.manage === false) {
     activity(
@@ -1345,10 +1347,12 @@ export async function up(args: string[], io: Io): Promise<number> {
       if (capabilityKey === undefined) {
         activity(
           io,
-          `refusing: the Secret ${CAPABILITY_KEY_SECRET} of ${OPERATOR_NAMESPACE} holds no Ed25519 key that jr2 up can ` +
-            "read. With operator.manage: false, your operator mounts it (`private.pem`, a PKCS #8 PEM) and the Repo " +
-            "cache needs its public half (`public`, the base64 of its 32 bytes); create it, or remove operator.manage, " +
-            "and jr2 up makes it (ADR-0051).",
+          `refusing: the ConfigMap ${CAPABILITY_KEY_CONFIGMAP} of ${OPERATOR_NAMESPACE} is absent, or its \`public\` ` +
+            "is not the base64 of 32 bytes. With operator.manage: false, the cluster's admin makes two objects in " +
+            `${OPERATOR_NAMESPACE}: the Secret ${CAPABILITY_KEY_SECRET} with \`private.pem\` (the PKCS #8 PEM of an ` +
+            `Ed25519 key), which your operator mounts; and the ConfigMap ${CAPABILITY_KEY_CONFIGMAP} with \`public\` ` +
+            "(the base64 of the 32 bytes of its public key), which jr2 up reads for the Repo cache. jr2 up reads no " +
+            "Secret there. Or remove operator.manage, and jr2 up makes both (ADR-0051).",
         );
         return 1;
       }
