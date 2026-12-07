@@ -227,7 +227,7 @@ func (c *call) copyLFSFromCache(ctx context.Context, o lfsObject, dst string) er
 	}
 	// The cache is the Instance's own, at the address that the operator gave: named exactly.
 	client := &http.Client{
-		Transport:     &http.Transport{Proxy: nil, DialContext: c.r.Guard.DialContext(nil, dialguard.Exact)},
+		Transport:     &http.Transport{Proxy: nil, DialContext: c.r.Guard.DialContext(c.lookup, dialguard.Exact)},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
