@@ -6,9 +6,13 @@
 // The check:
 //
 //   - It reads an IPv4-mapped IPv6 address as the IPv4 address, and the IPv4 address inside a
-//     NAT64 (64:ff9b::/96, 64:ff9b:1::/48) or 6to4 (2002::/16) address as that IPv4 address.
+//     NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address as that IPv4 address.
 //   - It always refuses a loopback, link-local (the cloud metadata address 169.254.169.254 and
-//     AWS's fd00:ec2::254 included), unspecified, multicast or reserved (240.0.0.0/4) address.
+//     AWS's fd00:ec2::254 included), unspecified, multicast or reserved (240.0.0.0/4) address, an
+//     IPv4-compatible (::/96) or IPv4-translated (::ffff:0:0:0/96) address, and an address of the
+//     local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215). In that prefix the network chooses the
+//     length of its own prefix, and so where the IPv4 address is (RFC 6052 §2.2): the guard cannot
+//     read which IPv4 address a translator would connect to.
 //   - It refuses a private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10,
 //     fc00::/7, fec0::/10) and each cluster CIDR of the config, unless the dial is for a target
 //     that the person who wrote the config named exactly (exact = true). A `*.` entry and `["*"]`
@@ -52,6 +56,7 @@ const (
 	reasonLinkLocal   = "link-local"
 	reasonMulticast   = "multicast"
 	reasonReserved    = "reserved"
+	reasonLocalNAT64  = "local-use NAT64"
 )
 
 var (
@@ -69,8 +74,12 @@ var (
 		{netip.MustParsePrefix("fe80::/10"), reasonLinkLocal},
 		{netip.MustParsePrefix("ff00::/8"), reasonMulticast},
 		{netip.MustParsePrefix("fd00:ec2::254/128"), reasonLinkLocal},
-		// The IPv4-compatible form (deprecated): no real host has such an address.
+		// The IPv4-compatible form (deprecated) and the IPv4-translated form of SIIT (RFC 6145): no
+		// real host has such an address.
 		{netip.MustParsePrefix("::/96"), reasonReserved},
+		{netip.MustParsePrefix("::ffff:0:0:0/96"), reasonReserved},
+		// The local-use NAT64 prefix (RFC 8215): where its IPv4 address is cannot be read.
+		{netip.MustParsePrefix("64:ff9b:1::/48"), reasonLocalNAT64},
 	}
 	private = []netip.Prefix{
 		netip.MustParsePrefix("10.0.0.0/8"),
@@ -81,7 +90,6 @@ var (
 		netip.MustParsePrefix("fec0::/10"),
 	}
 	nat64     = netip.MustParsePrefix("64:ff9b::/96")
-	nat64Long = netip.MustParsePrefix("64:ff9b:1::/48")
 	sixToFour = netip.MustParsePrefix("2002::/16")
 )
 
@@ -142,9 +150,6 @@ func embedded(a netip.Addr) (netip.Addr, bool) {
 	switch {
 	case nat64.Contains(a):
 		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
-	case nat64Long.Contains(a):
-		// RFC 6052 with a /48 prefix: the IPv4 bytes are 6, 7, 9 and 10 (byte 8 is zero).
-		return netip.AddrFrom4([4]byte{b[6], b[7], b[9], b[10]}), true
 	case sixToFour.Contains(a):
 		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
 	}
