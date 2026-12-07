@@ -79,6 +79,10 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "git-credential" {
 		os.Exit(pushkind.Helper(os.Args[2:], os.Stdin, os.Stdout))
 	}
+	if len(os.Args) > 1 && os.Args[1] == pushkind.SSHDialCommand {
+		// ssh's ProxyCommand: ssh dials through the dial guard (ADR-0068).
+		os.Exit(pushkind.SSHDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "keep" {
 		os.Exit(reaper.Keep(os.Args[2:]))
 	}

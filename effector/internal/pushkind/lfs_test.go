@@ -1253,7 +1253,8 @@ func TestAnSSHPushUploadsThroughTheCallsSSHCommand(t *testing.T) {
 	sawLFS := false
 	for l := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		if !strings.Contains(l, "/push-key ") || !strings.Contains(l, filepath.Join(dir, secrets.KnownHostsFile)) || !strings.Contains(l, "StrictHostKeyChecking=yes") ||
-			!strings.Contains(l, "BatchMode=yes") || !strings.Contains(l, "git@lfs-host.test") {
+			!strings.Contains(l, "BatchMode=yes") || !strings.Contains(l, "git@lfs-host.test") ||
+			!strings.Contains(l, "ProxyCommand='"+f.runner.Helper+"' ssh-dial --exact lfs-host.test ") {
 			t.Errorf("an ssh call without the call's command: %s", l)
 		}
 		if strings.Contains(l, "git-lfs-") {

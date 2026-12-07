@@ -426,9 +426,15 @@ func (c *call) configure(ctx context.Context) error {
 		// ssh's own stderr goes to a file of the call's, beside git's (ADR-0068): git's words for an ssh
 		// failure name no cause. git runs this through the shell, which takes the redirection.
 		c.sshLog = filepath.Join(repo.Work, "ssh.stderr")
+		// ssh does not dial for itself: its ProxyCommand is this binary, which dials through the dial
+		// guard (ADR-0068). ssh then looks up no name, and CheckHostIP has no address to check; the
+		// host key is checked against known_hosts by the host's name, as before.
+		if strings.ContainsAny(c.spec.URL, "'\"\\") {
+			return errors.New("the ssh url holds a quote, which jr2 does not give ssh")
+		}
 		cmd := fmt.Sprintf("'%s' -F /dev/null -i '%s' -o IdentitiesOnly=yes -o IdentityAgent=none "+
-			"-o UserKnownHostsFile='%s' -o StrictHostKeyChecking=yes -o BatchMode=yes 2>>'%s'", ssh, key, known,
-			c.sshLog)
+			"-o UserKnownHostsFile='%s' -o StrictHostKeyChecking=yes -o BatchMode=yes -o CheckHostIP=no "+
+			"-o \"ProxyCommand='%s' %s\" 2>>'%s'", ssh, key, known, c.r.Helper, c.sshDialArgs(), c.sshLog)
 		if _, err := repo.Git(ctx, nil, "config", "core.sshCommand", cmd); err != nil {
 			return err
 		}
@@ -529,8 +535,7 @@ func (c *call) failure(stderr string, ctx context.Context) (string, string) {
 	if ssh == "" {
 		return reason, tail(stderr)
 	}
-	lines := strings.Split(ssh, "\n")
-	return reason + ": ssh: " + strings.TrimSpace(lines[len(lines)-1]),
+	return reason + ": ssh: " + sshLine(ssh),
 		strings.TrimSpace(tail(stderr) + "\nssh:\n" + tail(ssh))
 }
 

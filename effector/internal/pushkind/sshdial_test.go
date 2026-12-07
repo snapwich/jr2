@@ -1,0 +1,174 @@
+package pushkind
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/snapwich/jr2/effector/internal/gitclean"
+	"github.com/snapwich/jr2/effector/internal/secrets"
+	"github.com/snapwich/jr2/effector/internal/wire"
+)
+
+// banners is a listener on loopback that answers each connection as an ssh server starts, and
+// keeps the first line that the client sends: ssh's own banner.
+type banners struct {
+	ln   net.Listener
+	mu   sync.Mutex
+	seen []string
+}
+
+func newBanners(t *testing.T) *banners {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &banners{ln: ln}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+				_, _ = io.WriteString(conn, "SSH-2.0-jr2test\r\n")
+				line, _ := bufio.NewReader(conn).ReadString('\n')
+				b.mu.Lock()
+				b.seen = append(b.seen, strings.TrimSpace(line))
+				b.mu.Unlock()
+			}()
+		}
+	}()
+	return b
+}
+
+func (b *banners) lines() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.seen...)
+}
+
+func (b *banners) port() string {
+	_, p, _ := net.SplitHostPort(b.ln.Addr().String())
+	return p
+}
+
+// sshFixture is a push fixture with an ssh push credential and the host's real ssh.
+func sshFixture(t *testing.T) *fixture {
+	t.Helper()
+	if _, err := gitclean.Look("ssh"); err != nil {
+		t.Skip("no ssh in " + gitclean.Path)
+	}
+	f := newFixture(t, "")
+	dir := filepath.Join(f.runner.GitRoot, "push")
+	for name, body := range map[string]string{secrets.PushKeyFile: "not a key\n", secrets.KnownHostsFile: ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.runner.Config.Git[0].Push = &secrets.GitAuth{SSHKey: "push"}
+	f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+	return f
+}
+
+// ssh reaches its server through the Effector's binary as its ProxyCommand: the server gets ssh's
+// banner over the dial of ssh-dial. It is not a real ssh server, so the push is rejected.
+func TestAnSSHPushConnectsThroughTheEffectorsProxyCommand(t *testing.T) {
+	f := sshFixture(t)
+	b := newBanners(t)
+	req := f.request(false, nil)
+	req.Push.URL = "ssh://git@127.0.0.1:" + b.port() + "/app.git"
+	out := f.runner.Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeRejected {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	seen := b.lines()
+	if len(seen) == 0 || !strings.HasPrefix(seen[0], "SSH-2.0-") {
+		t.Fatalf("the server got %q; reason %q", seen, out.Reason)
+	}
+}
+
+// ssh does not dial for itself: a dial of loopback, which the guard always refuses, reaches no
+// server, and the push's reason names the guard's reason.
+func TestTheGuardJudgesTheDialOfAnSSHPush(t *testing.T) {
+	f := sshFixture(t)
+	f.runner.Guard = nil
+	b := newBanners(t)
+	req := f.request(false, nil)
+	req.Push.URL = "ssh://git@127.0.0.1:" + b.port() + "/app.git"
+	out := f.runner.Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "fetch" {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if !strings.Contains(out.Reason, "the dial guard refuses 127.0.0.1 (loopback)") {
+		t.Fatalf("the reason does not name the guard: %q", out.Reason)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if seen := b.lines(); len(seen) != 0 {
+		t.Fatalf("the server got %q", seen)
+	}
+}
+
+// ssh-dial judges each dial as the connector does: a private address only for the host that
+// --exact names, never loopback without the test's exemption; it carries the bytes both ways.
+func TestSSHDialCarriesOnlyWhatTheGuardPermits(t *testing.T) {
+	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.255.255.1")}, nil
+	}
+	var stderr bytes.Buffer
+	if code := sshDial([]string{"--", "inner.example.com", "22"}, strings.NewReader(""), io.Discard, &stderr,
+		lookup); code != 1 || !strings.Contains(stderr.String(), "the dial guard refuses 10.255.255.1 (private)") {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := sshDial([]string{"--exact", "git.example.com", "--", "inner.example.com", "22"},
+		strings.NewReader(""), io.Discard, &stderr, lookup); code != 1 ||
+		!strings.Contains(stderr.String(), "private") {
+		t.Fatalf("a host that --exact does not name: exit %d: %s", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := sshDial([]string{"--cluster", "203.0.113.0/24", "--", "203.0.113.7", "22"},
+		strings.NewReader(""), io.Discard, &stderr, lookup); code != 1 ||
+		!strings.Contains(stderr.String(), "the dial guard refuses 203.0.113.7 (cluster)") {
+		t.Fatalf("a range of the cluster: exit %d: %s", code, stderr.String())
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(conn, conn)
+		_ = conn.Close()
+	}()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	stderr.Reset()
+	if code := sshDial([]string{"--", "127.0.0.1", port}, strings.NewReader("x"), io.Discard, &stderr,
+		lookup); code != 1 || !strings.Contains(stderr.String(), "(loopback)") {
+		t.Fatalf("loopback: exit %d: %s", code, stderr.String())
+	}
+	var out bytes.Buffer
+	stderr.Reset()
+	if code := sshDial([]string{"--exempt", "127.0.0.0/8", "--", "127.0.0.1", port},
+		strings.NewReader("both ways\n"), &out, &stderr, lookup); code != 0 || out.String() != "both ways\n" {
+		t.Fatalf("exit %d, %q: %s", code, out.String(), stderr.String())
+	}
+}
