@@ -142,6 +142,8 @@ class FakeCluster implements KubeAdmin {
     if (opts.kind === "runtimeclass") {
       return this.runtimeClasses.find((c) => c.metadata?.name === opts.name) as T | undefined;
     }
+    // The cluster's controller has made each namespace's ServiceAccount `default`.
+    if (opts.kind === "serviceaccount" && opts.name === "default") return { metadata: { name: "default" } } as T;
     // The Service addresses that the check of the Fence dials (ADR-0084), as kind gives them.
     if (opts.kind === "service" && opts.namespace === "default" && opts.name === "kubernetes") {
       return { spec: { clusterIP: "10.96.0.1" } } as T;
@@ -6378,11 +6380,38 @@ test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `
       "jr2.dev/instance": "myinst",
       "pod-security.kubernetes.io/enforce": level,
     });
-    // The first level before any pod; the last one before the first pod in the Instance's namespace.
+    // The first level before any pod; the last one before the first pod of the Instance in its namespace. The trial
+    // pod of jr2's Kata is in the namespace too, and comes after the first level, which it meets (`restricted`).
     const pods = appliedItems(w).filter(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
     assert.ok(levels[0]!.at < pods[0]!.at);
-    assert.ok(ns.at < pods.find(({ item }) => item.metadata?.namespace === "myinst")!.at);
+    const trial = pods.find(({ item }) => item.metadata?.labels?.app === "jr2-kata-trial");
+    assert.equal(trial?.item.metadata.namespace, "myinst", "the trial pod is in the Instance's namespace");
+    assert.ok(levels[0]!.at < trial!.at);
+    assert.ok(
+      ns.at <
+        pods.find(
+          ({ item }) => item.metadata?.namespace === "myinst" && item.metadata?.labels?.app !== "jr2-kata-trial",
+        )!.at,
+    );
   }
+});
+
+test("`jr2 up` waits for the ServiceAccount default of the Instance's namespace before the trial pod of jr2's Kata there, because the API refuses each pod of a namespace until it has one (ADR-0085)", async () => {
+  const w = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  const trace: string[] = [];
+  const get = w.kube.getJson.bind(w.kube);
+  w.kube.getJson = (async (opts: { kind: string; name: string; namespace?: string }) => {
+    if (opts.kind === "serviceaccount") trace.push(`serviceaccount ${opts.namespace}/${opts.name}`);
+    return get(opts);
+  }) as typeof w.kube.getJson;
+  const apply = w.kube.apply.bind(w.kube);
+  w.kube.apply = async (opts: { manifest: string; serverSide?: boolean }) => {
+    if (opts.manifest.includes('"app":"jr2-kata-trial"')) trace.push("kata trial");
+    return apply(opts);
+  };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const sa = trace.indexOf("serviceaccount myinst/default");
+  assert.ok(sa >= 0 && sa < trace.indexOf("kata trial"), trace.join(", "));
 });
 
 /** The order of what `jr2 up` does to an Instance's Pod Security: each level that it sets on the namespace, the policy

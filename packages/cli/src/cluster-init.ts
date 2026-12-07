@@ -200,6 +200,8 @@ export async function clusterInit(
       return node ? [{ node, why: e.reason }] : [];
     }),
     image: publishedKitRefs(opts.kitRegistry).operator,
+    // The command has no Instance: its trial pods are in jr2-system, beside its node read.
+    trialNamespace: OPERATOR_NAMESPACE,
     install: true,
     ...(opts.kitRegistry ? { kitRegistry: opts.kitRegistry } : {}),
     ...ctx,

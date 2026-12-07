@@ -590,15 +590,17 @@ export const KATA_TRIAL_PREFIX = "jr2.kata-trial ";
 const TRIAL_EMPTYDIR = "/scratch";
 
 /** The trial pod of one node: on jr2's RuntimeClass, as a Sandbox, with no privilege. `/manager guest-read` prints
- * its kernel, its seccomp mode and the mount of its emptyDir. */
-export function kataTrialPod(opts: { name: string; node: string; image: string }): Json {
+ * its kernel, its seccomp mode and the mount of its emptyDir. It meets Pod Security `restricted`, so it runs in the
+ * namespace of an Instance (`jr2 up`) as in `jr2-system` (`jr2 cluster init`, which has no Instance). Its labels are
+ * not those of a Sandbox or of a pod of the Instance (`app` alone), so nothing takes it for one of them. */
+export function kataTrialPod(opts: { name: string; node: string; image: string; namespace: string }): Json {
   const size = KIT_POD_SIZES.kataTrial;
   return {
     apiVersion: "v1",
     kind: "Pod",
     metadata: {
       name: opts.name,
-      namespace: OPERATOR_NAMESPACE,
+      namespace: opts.namespace,
       labels: { app: KATA_TRIAL_APP, "app.kubernetes.io/managed-by": "jr2" },
       annotations: { "jr2.dev/node": opts.node },
     },
@@ -656,9 +658,38 @@ export function guestReadOf(message: string | undefined): GuestRead | undefined 
 
 type EventObject = { reason?: string; message?: string; count?: number; lastTimestamp?: string };
 
+/** How old a short pod must be before a later command deletes it as one that an interrupted command left: twice the
+ * time that a command waits for its own pod, so no command still waits for it. */
+export const SHORT_POD_LEFT_MS = 2 * POD_WAIT_MS;
+
+/** Delete each short pod of this `app` in the namespace that an interrupted command left (older than
+ * {@link SHORT_POD_LEFT_MS}). The pod ends at its `activeDeadlineSeconds`, and its object stays until a delete: in the
+ * namespace of an Instance, this delete at the next converge, or the removal of the namespace by `jr2 down`. A read
+ * or a delete that fails leaves the pods for the next command: it stops no command. */
+async function deleteLeftPods(
+  kube: Pick<KubeAdmin, "listJson" | "deleteObject">,
+  opts: { app: string; namespace: string; now: () => number },
+  ctx: Ctx,
+): Promise<void> {
+  const pods = await kube
+    .listJson<{ metadata: { name: string; creationTimestamp?: string } }>({
+      kind: "pod",
+      selector: `app=${opts.app}`,
+      namespace: opts.namespace,
+      ...ctx,
+    })
+    .catch(() => []);
+  for (const p of pods) {
+    const born = Date.parse(p.metadata.creationTimestamp ?? "");
+    if (Number.isNaN(born) || opts.now() - born < SHORT_POD_LEFT_MS) continue;
+    await kube.deleteObject({ kind: "pod", name: p.metadata.name, namespace: opts.namespace, ...ctx }).catch(() => {});
+  }
+}
+
 /**
- * Apply one short pod on each node, wait for each to end, and give each node's pod as it ended (or the kubelet's
- * reason when it cannot start). The pods go in every case.
+ * Apply one short pod on each node in `namespace`, wait for each to end, and give each node's pod as it ended (or the
+ * kubelet's reason when it cannot start). The pods go in every case. First it deletes the pods of the same `app` that
+ * an interrupted command left there.
  */
 async function runShortPods(
   kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
@@ -666,6 +697,7 @@ async function runShortPods(
     nodes: readonly string[];
     pod: (name: string, node: string) => Json;
     prefix: string;
+    namespace: string;
     context?: string;
     pollMs?: number;
     now?: () => number;
@@ -677,6 +709,8 @@ async function runShortPods(
   const names = new Map(opts.nodes.map((n) => [n, `${opts.prefix}-${nodeKey(n)}-${tag}`]));
   const out = new Map<string, { pod?: ShortPod; stuck?: string }>();
   if (opts.nodes.length === 0) return out;
+  // The wall clock: a pod's creationTimestamp is the API server's time, not the poll clock of this command.
+  await deleteLeftPods(kube, { app: opts.prefix, namespace: opts.namespace, now: Date.now }, ctx);
   await kube.apply({
     manifest: JSON.stringify({
       apiVersion: "v1",
@@ -690,7 +724,7 @@ async function runShortPods(
     while (out.size < names.size) {
       for (const [node, name] of names) {
         if (out.has(node)) continue;
-        const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx });
+        const pod = await kube.getJson<ShortPod>({ kind: "pod", name, namespace: opts.namespace, ...ctx });
         const phase = pod?.status?.phase;
         if (phase === "Succeeded" || phase === "Failed") {
           out.set(node, { pod: pod! });
@@ -707,7 +741,7 @@ async function runShortPods(
             .listJson<EventObject>({
               kind: "event",
               fieldSelector: `involvedObject.name=${name}`,
-              namespace: OPERATOR_NAMESPACE,
+              namespace: opts.namespace,
               ...ctx,
             })
             .catch(() => [] as EventObject[]);
@@ -744,7 +778,7 @@ async function runShortPods(
     }
   } finally {
     for (const name of names.values()) {
-      await kube.deleteObject({ kind: "pod", name, namespace: OPERATOR_NAMESPACE, ...ctx }).catch(() => {});
+      await kube.deleteObject({ kind: "pod", name, namespace: opts.namespace, ...ctx }).catch(() => {});
     }
   }
   return out;
@@ -761,6 +795,7 @@ export async function readNodes(
   const ended = await runShortPods(kube, {
     ...opts,
     prefix: NODE_READ_APP,
+    namespace: OPERATOR_NAMESPACE,
     pod: (name, node) => nodeReadPod({ name, node, image: opts.image }),
   });
   const reads = new Map<string, NodeRead>();
@@ -1332,12 +1367,14 @@ export function kataGapOf(
   return undefined;
 }
 
-/** Run the trial pod on each node, and return each node that fails it. */
+/** Run the trial pod on each node, in `namespace`, and return each node that fails it. */
 export async function trialKata(
   kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
   opts: {
     nodes: readonly NodeObject[];
     image: string;
+    /** The namespace of the trial pods: the Instance's in `jr2 up`, `jr2-system` in `jr2 cluster init`. */
+    namespace: string;
     context?: string;
     pollMs?: number;
     now?: () => number;
@@ -1347,7 +1384,7 @@ export async function trialKata(
     ...opts,
     nodes: opts.nodes.map((n) => n.metadata.name),
     prefix: KATA_TRIAL_APP,
-    pod: (name, node) => kataTrialPod({ name, node, image: opts.image }),
+    pod: (name, node) => kataTrialPod({ name, node, image: opts.image, namespace: opts.namespace }),
   });
   const gaps: KataGap[] = [];
   const kernels = new Map<string, string>();
@@ -1463,6 +1500,9 @@ export async function convergeKata(
      * case, the warning names each one that has jr2's Kata. */
     others?: ReadonlyArray<{ node: NodeObject; why: string }>;
     image: string;
+    /** The namespace of the trial pods: the Instance's in `jr2 up`, which needs no right in `jr2-system` for them;
+     * `jr2-system` in `jr2 cluster init`, which has no Instance. The node read is always in `jr2-system`. */
+    trialNamespace: string;
     /** The memory of the largest Size of the Instance's Sandboxes: with the guest's own memory of jr2's handler,
      * the file of one VM in the node's /dev/shm. Unset, the size of /dev/shm is not judged. */
     sandboxMemoryBytes?: number;
@@ -1653,6 +1693,7 @@ export async function convergeKata(
   const { gaps } = await trialKata(kube, {
     nodes: kataNodes.filter((n) => reads.get(n.metadata.name)?.kvm !== "no"),
     image: opts.image,
+    namespace: opts.trialNamespace,
     ...ctx,
     ...pollOpts(opts),
   });

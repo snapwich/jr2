@@ -27,6 +27,7 @@ import {
   kataManifest,
   kataObjects,
   KIND_CONFIG_URL,
+  SHORT_POD_LEFT_MS,
   NODE_READ_APP,
   nodeReadPod,
   planKata,
@@ -36,6 +37,7 @@ import {
   type NodeRead,
 } from "../src/kata-install.ts";
 import type { KubeAdmin, KubeObject } from "../src/kube.ts";
+import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 import type { NodeObject } from "../src/nodes.ts";
 
 const m: KataManifest = await kataManifest();
@@ -81,6 +83,10 @@ class FakeKata {
   private jobUid = 0;
   deletedManifests: string[] = [];
   pods = new Map<string, Json>();
+  /** Each request about a short pod (apply, read, list of its events, delete), as `<verb> <namespace>/<app or name>`. */
+  podRequests: string[] = [];
+  /** The pods that a list by `app` gives: pods that an interrupted command left, with their creationTimestamp. */
+  leftPods: Json[] = [];
   /** The trial pods whose first sandbox failed, with the reads of the pod left before it passes. */
   late = new Map<string, number>();
   jobs = new Map<string, Json>();
@@ -94,6 +100,7 @@ class FakeKata {
     const items: Json[] = doc.kind === "List" ? doc.items : [doc];
     for (const o of items) {
       if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) this.record = o.data;
+      if (o.kind === "Pod") this.podRequests.push(`apply ${o.metadata.namespace}/${o.metadata.labels?.app}`);
       if (o.kind === "Pod" && o.metadata.labels?.app === NODE_READ_APP) {
         const node = o.spec.nodeName as string;
         const r = this.reads[node] ?? { kvm: "yes", vsock: [], vsockOk: true, shmBytes: 32 * 2 ** 30 };
@@ -236,6 +243,7 @@ class FakeKata {
     if (opts.kind === "runtimeclass") this.onClassRead?.();
     if ((this.readFails[opts.kind] ?? 0) > 0) return undefined;
     if (opts.kind === "pod") {
+      this.podRequests.push(`get ${opts.namespace}/${opts.name.split("-").slice(0, 3).join("-")}`);
       const left = this.late.get(opts.name);
       if (left !== undefined) {
         this.late.set(opts.name, left - 1);
@@ -274,8 +282,15 @@ class FakeKata {
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
     if (opts.kind === "configmap")
       return (this.record ? [{ metadata: { name: KATA_RECORD }, data: this.record }] : []) as T[];
+    if (opts.kind === "pod") {
+      this.podRequests.push(`list ${opts.namespace}/${(opts as { selector?: string }).selector}`);
+      return this.leftPods.filter(
+        (p) => `app=${p.metadata.labels?.app}` === (opts as { selector?: string }).selector,
+      ) as T[];
+    }
     if (opts.kind === "event") {
       const name = opts.fieldSelector?.split("=")[1] ?? "";
+      this.podRequests.push(`events ${opts.namespace}/${name.split("-").slice(0, 3).join("-")}`);
       if (this.late.has(name)) {
         return [{ reason: "FailedCreatePodSandBox", message: "vsock: failed to connect within 30s", count: 1 }] as T[];
       }
@@ -289,6 +304,7 @@ class FakeKata {
   }
   async deleteObject(opts: { kind: string; name: string; namespace?: string }): Promise<void> {
     this.deleted.push(`${opts.kind}/${opts.name}`);
+    if (opts.kind === "pod") this.podRequests.push(`delete ${opts.namespace}/${opts.name}`);
     if (opts.kind === "pod") this.pods.delete(opts.name);
     if (opts.kind === "job") this.jobs.delete(opts.name);
   }
@@ -308,7 +324,9 @@ const fastClock = () => {
   let t = 0;
   return () => (t += 30_000);
 };
-const quiet = { pollMs: 0, now: fastClock() };
+/** The trial pods of a converge are in the namespace of its Instance; the tests that are not about it use
+ * `jr2-system`, the namespace of `jr2 cluster init`'s trial. */
+const quiet = { pollMs: 0, now: fastClock(), trialNamespace: "jr2-system" };
 
 test("the shipped manifest: each object carries jr2's annotation, each image is pinned to its digest, and the node list is a placeholder", () => {
   for (const o of [...m.install, ...m.cleanup] as Json[]) {
@@ -498,7 +516,7 @@ test("the node read's pod: the node's network and /dev read-only, no privilege; 
   assert.deepEqual(c.securityContext.capabilities, { drop: ["ALL"] });
   assert.equal(read.spec.securityContext.runAsNonRoot, true);
   assert.deepEqual(c.command, ["/manager", "node-read", "--dev", "/host/dev"]);
-  const check = kataTrialPod({ name: "c", node: "a", image: "op" }) as Json;
+  const check = kataTrialPod({ name: "c", node: "a", image: "op", namespace: "myinst" }) as Json;
   assert.equal(check.spec.runtimeClassName, KATA_RUNTIME_CLASS);
   assert.equal(check.spec.nodeName, "a");
   assert.equal(check.spec.securityContext.seccompProfile.type, "RuntimeDefault");
@@ -722,6 +740,7 @@ test("a trial pod whose first sandbox fails passes at the kubelet's next try, an
     manifest: m,
     nodes: k.nodes,
     image: "op",
+    trialNamespace: "jr2-system",
     install: true,
     log: () => {},
     pollMs: 0,
@@ -817,7 +836,7 @@ test("a gap of the guest gets the fix of the handler or the guest kernel, not th
 });
 
 test("the trial pod reads its guest with /manager guest-read, on jr2's RuntimeClass, with an emptyDir", () => {
-  const pod = kataTrialPod({ name: "t", node: "n", image: "op" }) as {
+  const pod = kataTrialPod({ name: "t", node: "n", image: "op", namespace: "myinst" }) as {
     spec: {
       runtimeClassName: string;
       containers: Array<{ command: string[]; volumeMounts: Array<{ mountPath: string }> }>;
@@ -828,6 +847,55 @@ test("the trial pod reads its guest with /manager guest-read, on jr2's RuntimeCl
   assert.deepEqual(pod.spec.containers[0]!.command, ["/manager", "guest-read", "--emptydir", "/scratch"]);
   assert.equal(pod.spec.containers[0]!.volumeMounts[0]!.mountPath, "/scratch");
   assert.ok(pod.spec.volumes[0]!.emptyDir);
+});
+
+test("the trial pod is in the namespace that the converge names and meets Pod Security restricted; the node read stays in jr2-system (ADR-0085)", async () => {
+  const pod = kataTrialPod({ name: "t", node: "n", image: "op", namespace: "myinst" }) as Json;
+  assert.equal(pod.metadata.namespace, "myinst");
+  assert.deepEqual(restrictedViolations(pod as PodLike), [], "the namespace of an Instance admits it");
+  // Not a pod of a Sandbox or of the Instance: no role, no pair, no owner, no label of the Instance.
+  assert.deepEqual(Object.keys(pod.metadata.labels).sort(), ["app", "app.kubernetes.io/managed-by"]);
+  assert.equal(pod.metadata.ownerReferences, undefined);
+
+  const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } }]);
+  k.classes = [jr2Class()];
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: () => {},
+    ...quiet,
+    trialNamespace: "myinst",
+  });
+  assert.equal(found.case, "kata");
+  const of = (app: string) => k.podRequests.filter((r) => r.includes(app));
+  assert.ok(of(NODE_READ_APP).length > 0 && of(NODE_READ_APP).every((r) => r.includes(" jr2-system/")));
+  assert.ok(of(KATA_TRIAL_APP).length > 0);
+  for (const r of of(KATA_TRIAL_APP)) assert.match(r, / myinst\//, r);
+});
+
+test("a short pod that an interrupted command left is deleted by the next one; a young one, which a command may still wait for, stays (ADR-0085)", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } }]);
+  k.classes = [jr2Class()];
+  const old = new Date(Date.now() - SHORT_POD_LEFT_MS - 60_000).toISOString();
+  const young = new Date(Date.now() - 60_000).toISOString();
+  k.leftPods = [
+    { metadata: { name: "jr2-kata-trial-old", creationTimestamp: old, labels: { app: KATA_TRIAL_APP } } },
+    { metadata: { name: "jr2-kata-trial-young", creationTimestamp: young, labels: { app: KATA_TRIAL_APP } } },
+    { metadata: { name: "jr2-node-read-old", creationTimestamp: old, labels: { app: NODE_READ_APP } } },
+  ];
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: () => {},
+    ...quiet,
+    trialNamespace: "myinst",
+  });
+  const deletes = k.podRequests.filter((r) => r.startsWith("delete ") && /-(old|young)$/.test(r));
+  assert.deepEqual(deletes, ["delete jr2-system/jr2-node-read-old", "delete myinst/jr2-kata-trial-old"]);
 });
 
 test("a node that the record names, and that has KVM now, is not installed on without the question", async () => {

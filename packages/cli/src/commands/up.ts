@@ -237,6 +237,7 @@ import { planCallerTokens } from "../caller-tokens.ts";
 import { resolveRoot } from "../instance.ts";
 import { resolvePackage } from "../kit-version.ts";
 import {
+  awaitDefaultServiceAccount,
   kubeFloorRefusal,
   serviceCidrRefusal,
   podResourcesProbe,
@@ -770,6 +771,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   // and the line names `jr2 cluster init`. The case is printed at each converge.
   let isolation: IsolationCase | undefined;
   if (kataPlan !== undefined) {
+    // The API refuses each pod of a namespace until the namespace has its ServiceAccount `default`, and a first
+    // contact made the namespace only now.
+    await awaitDefaultServiceAccount(kube, namespace, ctx);
     isolation = await convergeKata(kube, kataPlan, {
       manifest: kata!,
       nodes: sandboxNodeList,
@@ -778,6 +782,9 @@ export async function up(args: string[], io: Io): Promise<number> {
         return node ? [{ node, why: e.reason }] : [];
       }),
       image: operatorImage!,
+      // The trial pods are pods of the Instance's namespace (Pod Security `restricted`, set above), so the user of
+      // `jr2 up` needs no right to make a pod in jr2-system for them (ADR-0085, ADR-0051).
+      trialNamespace: namespace,
       ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
       ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
       ...ctx,
