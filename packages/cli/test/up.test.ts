@@ -2870,6 +2870,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
   // Not managed, and the cluster refuses the read of the ConfigMap: the refusal says that jr2 cannot read it and what
   // the cluster's admin grants, and does not say that it is absent.
   const refused = mkWorld(root);
+  recordedNodes(refused);
   refused.kube.objects.set(`jr2-system/configmap/${CAPABILITY_KEY_CONFIGMAP}`, configMap);
   const list = refused.kube.listJson.bind(refused.kube);
   refused.kube.listJson = (async (opts: Parameters<typeof list>[0]) => {
