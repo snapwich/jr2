@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,5 +122,34 @@ func TestControlRefusesWhatItCannotRead(t *testing.T) {
 	g := &Guard{}
 	if err := g.Control(true)("tcp", "not-an-address", nil); !IsRefused(err) {
 		t.Fatalf("Control: %v", err)
+	}
+}
+
+// Each name is looked up as it is written, fully qualified: no search domain of the pod applies,
+// so no Service of the cluster answers for a host of the config. A name that already ends in a dot
+// keeps one dot.
+func TestSystemLookupAsksForTheNameAsItIsWritten(t *testing.T) {
+	var asked []string
+	old := resolve
+	resolve = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		asked = append(asked, host)
+		return []netip.Addr{netip.MustParseAddr("203.0.113.1")}, nil
+	}
+	t.Cleanup(func() { resolve = old })
+	for _, name := range []string{"github.com", "github.com.", "github", "jr2-repo-cache.jr2.svc.cluster.local"} {
+		if _, err := SystemLookup(t.Context(), name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"github.com.", "github.com.", "github.", "jr2-repo-cache.jr2.svc.cluster.local."}
+	if strings.Join(asked, " ") != strings.Join(want, " ") {
+		t.Fatalf("asked %q, want %q", asked, want)
+	}
+	// The guard's own dial asks the same way.
+	asked = nil
+	g := &Guard{Timeout: 100 * time.Millisecond}
+	_, _ = g.Dial(t.Context(), nil, "github.com", 443, true)
+	if len(asked) != 1 || asked[0] != "github.com." {
+		t.Fatalf("the dial asked %q", asked)
 	}
 }

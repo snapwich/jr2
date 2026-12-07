@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/netip"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -171,10 +172,21 @@ func (g *Guard) Control(exact bool) func(network, address string, c syscall.RawC
 // Lookup gives the addresses of a host name.
 type Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 
-// SystemLookup looks the name up as it is written: it adds a trailing dot, so no search list of
-// the pod applies (ADR-0084: an entry for a Service of the cluster names its full name).
+// SystemLookup looks the name up as it is written: as a fully qualified name, with its trailing
+// dot, so no search list of the pod applies (ADR-0084: an entry for a Service of the cluster names
+// its full name). In a pod, a name with fewer dots than `ndots` is first asked under each search
+// domain, so a Service `github` in a namespace `com` would answer for `github.com`, and a dial for
+// a host that the config names exactly would then reach its private address.
 func SystemLookup(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host+".")
+	return resolve(ctx, "ip", Absolute(host))
+}
+
+// resolve is the system's resolver; a test replaces it to read the name that it is asked.
+var resolve = net.DefaultResolver.LookupNetIP
+
+// Absolute is a name with one trailing dot: a fully qualified name, which no search list extends.
+func Absolute(host string) string {
+	return strings.TrimRight(host, ".") + "."
 }
 
 // Dial connects to host:port. host is a name or an address. Each address of a name is tried in
