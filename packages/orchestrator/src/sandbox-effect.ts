@@ -488,7 +488,7 @@ export function commandEnvParts(env: CommandEnv): Pick<CommandParts, "env" | "se
 export function commandStartOf(
   parts: CommandParts,
   argv: string[],
-  ref: RepoRef,
+  ref: RepoRef & { url: string },
   branch: string,
   pin?: string,
   value?: string,
@@ -497,6 +497,7 @@ export function commandStartOf(
     kind: "command",
     command: {
       repo: { gitDir: ref.gitDir, worktree: ref.worktree, cache: ref.cache },
+      url: ref.url,
       branch,
       ...(pin ? { pin } : {}),
       argv,
