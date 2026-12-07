@@ -25,13 +25,14 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
   [ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), so a corporate gateway whose
   certificate chains to the private CA is trusted. The Harness reaches its model through the `proxy` beside it, so the
   one check is `proxy`'s.
-- **A Sandbox also trusts its own CA, in variables and never in the image's store** (ADR-0059,
+- **A Sandbox also trusts its own CA, in the system store of each container and in variables** (ADR-0059,
   [ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)). `proxy` ends the TLS of each Intercepted host
   with a leaf of the Sandbox's CA. The init container of a Sandbox writes two files beside the guest agent: `extra.crt`
-  (`caBundle` + that CA), which `NODE_EXTRA_CA_CERTS` names; and `bundle.crt` (the roots + both), which `SSL_CERT_FILE`,
-  `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO` name, because those replace a tool's store. The User
-  Container gets no variable of jr2's ([ADR-0005](0005-sandbox-pod-composition.md)). The Instance Custodian has no
-  Sandbox and so no CA.
+  (`caBundle` + that CA), which `NODE_EXTRA_CA_CERTS` names; and `bundle.crt` (the roots + both). Each container mounts
+  a bundle with `caBundle` and that CA on `/etc/ssl/certs`: the container of the Sandbox Image its image's own bundle
+  with `extra.crt` after it, and each other container `bundle.crt`. `SSL_CERT_FILE` and the other variables of ADR-0059
+  name that bundle. The User Container gets no variable of jr2's ([ADR-0005](0005-sandbox-pod-composition.md)). The
+  Instance Custodian has no Sandbox and so no CA.
 - **The provider preflight trusts the same bundle the same way** (the `proxy` of the check pod mounts `jr2-ca`, as each
   `proxy` does, ADR-0019). A preflight that fails where the Harness would succeed — or passes where it would fail — is a
   broken promise; sharing the mechanism keeps the two verdicts identical.
@@ -51,8 +52,10 @@ mount + `NODE_EXTRA_CA_CERTS` via `harness.env`), the runbook shape ADR-0019 exi
 
 - Rotating or adding a CA is a `ca.crt` edit + `jr2 up` + pod restart — the same ConfigMap-update path as Agent
   definition edits (ADR-0018).
-- `NODE_EXTRA_CA_CERTS` _adds to_ Node's trust store, so public endpoints keep working. In every Sandbox `bundle.crt`
-  reaches curl, git and Python too; the cost is that it REPLACES their store, so a private CA the Sandbox Image trusts
-  on its own, and `caBundle` does not name, stops being trusted by them there (ADR-0059).
+- `NODE_EXTRA_CA_CERTS` _adds to_ Node's trust store, so public endpoints keep working. In the container of the Sandbox
+  Image, `caBundle` reaches curl, git and Python too, through the system store, and a private CA that the Sandbox Image
+  trusts on its own stays trusted. In the User Container, the Docker daemon's container and a Command pod, `bundle.crt`
+  REPLACES the store, so a private CA that such an image trusts on its own, and `caBundle` does not name, stops being
+  trusted there (ADR-0059).
 - The Instance's cache mounts `jr2-ca` too, so a Repo behind a private CA clones
   ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)).

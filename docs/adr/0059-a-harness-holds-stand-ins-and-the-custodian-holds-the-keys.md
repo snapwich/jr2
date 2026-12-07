@@ -256,19 +256,39 @@ Sandbox hold Stand-ins.
   ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). The operator reads the CA's certificate from
   the Custodian pod with its public keys (ADR-0058), and gives it to the Sandbox in its template (ADR-0001). Keys are
   ECDSA P-256. The Instance Custodian has no Sandbox, so it has no CA.
-- **Trust in a Sandbox is in variables and in one file of `/work`.** jr2 mounts no file over the image's own CA bundle,
-  so the bundle of a brought image stays as its owner made it. The init container of a Sandbox writes two files beside
-  the guest agent ([ADR-0005](0005-sandbox-pod-composition.md)): `extra.crt` (the user's `caBundle` and the Sandbox's
-  CA) and `bundle.crt` (the roots, `caBundle` and the Sandbox's CA). The container of the Sandbox Image has
-  `NODE_EXTRA_CA_CERTS` for the first, and `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO`
-  for the second, in its own env, so each program there has them, a person's shell too. A copy of `bundle.crt` is in
-  `/work`, for what has no env of jr2's: git in the User Container reads it through the checkout's own config
-  (ADR-0005), and Workspace code mounts it into a container that Docker starts
+- **Trust in a Sandbox is in the system store of each container, in variables and in one file of `/work`.** The init
+  container of a Sandbox writes two files beside the guest agent ([ADR-0005](0005-sandbox-pod-composition.md)):
+  `extra.crt` (the user's `caBundle` and the Sandbox's CA) and `bundle.crt` (the roots, `caBundle` and the Sandbox's
+  CA). Each container of the Sandbox pod, and the container of a Command pod, mounts a volume in memory on
+  `/etc/ssl/certs`, the folder of the system store. So a program that reads only that store trusts the Sandbox's CA,
+  also one that starts with an empty env.
+  - **The container of the Sandbox Image keeps its image's own store.** The preflight
+    ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)) runs in that image with the
+    image's folder in view. It copies the folder into the volume, with its links and its folders (OpenSSL's hash links,
+    Debian's `java/cacerts`), and then writes the bundle, `ca-certificates.crt`: the image's own bundle with `extra.crt`
+    after it. So a CA that the image's owner put in the store stays trusted. An image with no bundle gets `bundle.crt`.
+    On an image of the RHEL family `/etc/ssl/certs` is a link to `/etc/pki/tls/certs`, so the mount is on that folder,
+    and the name of its bundle, `ca-bundle.crt`, becomes a link to the bundle that the preflight wrote.
+  - **The `user` and `dockerd` containers and the container of a Command pod get jr2's bundle.** They do not run that
+    preflight (a User Container can have no shell), so they mount a volume that the init container fills with
+    `bundle.crt`, under both names. There jr2's bundle replaces the image's store (below).
+  - **Each such mount is a whole volume.** A Kata guest resolves a `subPath` of an emptyDir on the node: the container
+    got an empty folder at the path of the bundle, and nothing reported an error (measured on Kata 4.3.1;
+    [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
+  - **The variables are for the clients that do not read the system store.** The container of the Sandbox Image and the
+    container of a Command pod have `NODE_EXTRA_CA_CERTS`, which names `extra.crt` and adds it to Node's own roots;
+    `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `PIP_CERT`,
+    `DENO_CERT` and `AWS_CA_BUNDLE`, which name the bundle of the system store; and `UV_NATIVE_TLS=true`. Each program
+    there has them, a person's shell too. The User Container gets no variable of jr2's (ADR-0005).
+
+  A copy of `bundle.crt` is in `/work`, for what has no env of jr2's: git in the User Container reads it through the
+  checkout's own config (ADR-0005), and Workspace code mounts it into a container that Docker starts
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Workspace code can
   change that copy, and then breaks only its own trust. "Roots" are the Mozilla roots of the Node that runs `jr2 up`,
   which the `jr2-ca` ConfigMap carries with `caBundle`; `proxy` and the Effector verify their upstreams against the same
   file, and never against a CA of jr2's. A ConfigMap that carries the roots is applied server-side, so client-side
   apply's annotation does not limit its size.
+
 - **Every Secret is applied server-side.** A client-side apply copies the whole object into its
   `kubectl.kubernetes.io/last-applied-configuration` annotation, so the values of a Secret are then in plaintext for
   each reader of its metadata. So `jr2 up` applies each Secret that it writes server-side. The field manager is `jr2`,
@@ -334,10 +354,14 @@ Sandbox hold Stand-ins.
   exists while its Agents run.
 - **One CA for the Instance, with no name constraints.** Rejected: its key lives as long as the Instance, and it can
   sign a leaf for any name.
-- **A bundle mounted over the image's system bundle path.** Each tool that reads the system store then trusts the
-  Sandbox's CA with no variable, also a program that starts with an empty env. Rejected: it replaces the bundle of a
-  brought image, which can hold a CA that the image's owner put there; the path differs from one distribution to the
-  next; and one file of a volume needs a `subPath`, which a Kata guest resolves on the node (ADR-0085).
+- **Trust in variables alone, with no mount over the image's store.** Rejected: a program that reads only the system
+  store, or that starts with an empty env, fails TLS to an Intercepted host, and each toolchain has a variable of its
+  own, which jr2 must know.
+- **One file mounted over the bundle of the store, with a `subPath`.** Rejected: on jr2's RuntimeClass the container
+  gets an empty folder at that path when the file is in an emptyDir (measured, ADR-0085), and the path of the bundle
+  differs between the Debian and the RHEL families. A `subPath` of a ConfigMap does give the file in a Kata guest
+  (measured), but a ConfigMap cannot hold the roots of the image, and it would put the roots into one more object for
+  each pair.
 - **The dial guard refuses each private address, also for an exact name.** Rejected: a company's own git host and
   registry have private addresses, and the person who wrote the exact name chose that host.
 
@@ -366,12 +390,15 @@ Sandbox hold Stand-ins.
 - **One container holds every Held secret of its Sandbox, and no more.** A fault in `proxy` gives the keys of one
   Workspace and the model keys of its Agents. The keys of the Custodian's wires, the Effect secrets and the push and
   signing keys are in other containers (ADR-0058, ADR-0068), and another Sandbox's secrets are in another pod.
-- **Clients that do not trust the Sandbox's CA** (Java, a client with its own store or a pinned certificate, a program
-  with an empty env that reads only the system store) fail TLS to an Intercepted host. They fail closed and send
-  nothing. A client that must show a client certificate to the host fails there too. Tunneled hosts still work for each.
-- **`SSL_CERT_FILE` replaces an OpenSSL tool's store.** A private CA baked into the Sandbox Image, and not put in
-  `caBundle`, stops being trusted by curl, git and Python in every Sandbox. The fix is `caBundle`. The gain: `caBundle`
-  reaches curl, git and Python as well ([ADR-0020](0020-private-ca-trust-is-a-named-concept.md)).
+- **Clients that do not trust the Sandbox's CA** fail TLS to an Intercepted host: a client whose store is not a PEM
+  bundle (a JVM's `cacerts`), a client with a pinned certificate, and a client that reads a bundle at another path than
+  the two that jr2 writes in `/etc/ssl/certs` (on the RHEL family, a file under `/etc/pki/ca-trust`). They fail closed
+  and send nothing. A client that must show a client certificate to the host fails there too. Tunneled hosts still work
+  for each.
+- **In the `user` and `dockerd` containers and in a Command pod, jr2's bundle replaces the image's store.** A private CA
+  baked into such an image, and not put in `caBundle`, stops being trusted there, and a store of another form in that
+  folder (Debian's `java/cacerts`) is hidden. The fix for the CA is `caBundle`
+  ([ADR-0020](0020-private-ca-trust-is-a-named-concept.md)). The container of the Sandbox Image keeps its image's store.
 - **Signing credentials cannot be held.** A SigV4 or ADC credential signs the request with the secret, and a Stand-in
   cannot be swapped into a signature. `jr2 up` warns. The fix is the Effector (ADR-0068): a signing credential is a real
   value there, in a container where no Workspace code runs, and a credentialed `command`

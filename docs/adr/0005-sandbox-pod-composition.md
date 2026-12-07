@@ -48,19 +48,21 @@ Effector, no key and no secret of jr2's is in the Sandbox pod
 
 What each container of the Sandbox pod mounts, stated once:
 
-| Container | Mounts                                                                                                                                                                                                                |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sandbox` | `/work`; `/opt/jr2` read-only; the fallback HOME, for a built image that declares no user (ADR-0037); a memory-backed `/dev/shm`; the folder of Docker's socket, in a pod with Docker access. No Secret and no token. |
-| `user`    | `/work`, and `/opt/jr2` read-only, and nothing else.                                                                                                                                                                  |
-| `dockerd` | `/work`, at the same path; the folder of Docker's socket; an emptyDir of its own for Docker's data. No `/opt/jr2` (ADR-0085).                                                                                         |
+| Container | Mounts                                                                                                                                                                                                                                                                                                    |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox` | `/work`; `/opt/jr2` read-only; the fallback HOME, for a built image that declares no user (ADR-0037); a memory-backed `/dev/shm`; its image's own system store with the Sandbox's CA, on `/etc/ssl/certs` (ADR-0059); the folder of Docker's socket, in a pod with Docker access. No Secret and no token. |
+| `user`    | `/work`, `/opt/jr2` read-only, and jr2's bundle as the system store, on `/etc/ssl/certs` (ADR-0059), and nothing else.                                                                                                                                                                                    |
+| `dockerd` | `/work`, at the same path; the folder of Docker's socket; an emptyDir of its own for Docker's data; jr2's bundle as the system store, on `/etc/ssl/certs` (ADR-0059). No `/opt/jr2` (ADR-0085).                                                                                                           |
 
 `/opt/jr2` is a volume in memory that an init container fills before the guest agent starts (ADR-0037): the guest agent,
 a static git-lfs and ripgrep, jr2's git config, and the trust files
 ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The User Container mounts it because
 the checkouts need it: a clone's config names that git-lfs as its filter
 ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), so a seat with `/work`
-alone holds checkouts whose `git checkout` of a large file fails. The Stand-in of each Held secret that the Workspace
-grants is in the env of the `sandbox` container alone (ADR-0059).
+alone holds checkouts whose `git checkout` of a large file fails. Each container mounts a system store that holds the
+Sandbox's CA, so a program there reaches an Intercepted host with no variable of jr2's: that is a mount, and jr2 still
+puts no env, no command and no probe into the User Container. The Stand-in of each Held secret that the Workspace grants
+is in the env of the `sandbox` container alone (ADR-0059).
 
 A clone's `origin` is the Repo's own https url, and the path of the CA bundle that git needs for it is in the clone's
 own config and names a file of `/work`, `/work/.jr2/bundle.crt` (ADR-0053, ADR-0059). So `git fetch origin` works in
