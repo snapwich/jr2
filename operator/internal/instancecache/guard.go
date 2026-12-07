@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,6 +49,9 @@ type dialPolicy struct {
 	loopback func(port string) bool
 	// cluster holds the cluster's pod and Service CIDRs (`clusterCidrs`).
 	cluster []netip.Prefix
+	// own gives the addresses of the pod's own interfaces, which the guard always refuses. nil is
+	// the addresses that net.InterfaceAddrs gives, read once in the process. A test sets it.
+	own func() ([]netip.Addr, error)
 }
 
 // parseCIDRs reads the cluster's CIDRs of the config.
@@ -143,6 +147,12 @@ func (p dialPolicy) refuse(ip netip.Addr, port, host string) string {
 	if ip == broadcast {
 		return reasonNoRemote
 	}
+	// A dial to an address of the pod's own interfaces reaches each listener of
+	// the pod, not only the one that a url names: never a remote, also for the
+	// host that the config names exactly.
+	if r := p.ownAddress(ip); r != "" {
+		return r
+	}
 	if p.namedHost != "" && strings.EqualFold(host, p.namedHost) {
 		return ""
 	}
@@ -155,6 +165,40 @@ func (p dialPolicy) refuse(ip netip.Addr, port, host string) string {
 		if r.Contains(ip) {
 			return "an address of the cluster's pods or Services, and the config does not name this host exactly"
 		}
+	}
+	return ""
+}
+
+// systemOwn is the addresses of the pod's own interfaces, read once: a pod
+// keeps its addresses.
+var systemOwn = sync.OnceValues(func() ([]netip.Addr, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		if pfx, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, pfx.Addr().Unmap().WithZone(""))
+		}
+	}
+	return out, nil
+})
+
+// ownAddress is the reason to refuse ip when it is an address of the pod's
+// own interfaces, else "". When the guard cannot read them, it refuses each
+// address: a dial that it cannot judge is not made.
+func (p dialPolicy) ownAddress(ip netip.Addr) string {
+	read := p.own
+	if read == nil {
+		read = systemOwn
+	}
+	addrs, err := read()
+	if err != nil {
+		return "an address that the guard cannot judge: the pod's own addresses cannot be read"
+	}
+	if slices.Contains(addrs, ip) {
+		return "an address of the pod's own interfaces"
 	}
 	return ""
 }
