@@ -351,7 +351,9 @@ const (
 	// effectorScratchLimit holds a push's new bare repository: the commits that it fetches from
 	// the cache (one Repo of the cache is at most 5 GiB, instancecache MaxRepoBytes), the
 	// Sandbox's bundle (at most 1 GiB, pushkind DefaultMaxPack) and its index, with room for a
-	// second push or the LFS objects of one.
+	// second push. The LFS objects that a push stages there have no bound of their own today: the
+	// limit keeps them from the node's disk, and a push whose objects fill it evicts the pod, which
+	// ends the Workspace (ADR-0021), in place of a refusal of the push.
 	effectorScratchLimit = "10Gi"
 )
 
