@@ -94,6 +94,9 @@ type Runner struct {
 	// MaxPack bounds the bytes of the objects that a push reads from the Sandbox. Default
 	// DefaultMaxPack.
 	MaxPack int64
+	// MaxSyncBundle bounds the bytes of the sync bundle that a push answers. Default
+	// DefaultMaxSyncBundle.
+	MaxSyncBundle int64
 	// RepoCache is the host:port of the Instance's Repo cache, which the Effector of a Sandbox's
 	// Custodian asks for the commits and the LFS objects that the cache holds (ADR-0067); "" asks
 	// none (guest.go).
@@ -773,6 +776,13 @@ func (c *call) sign(ctx context.Context, sha, pub string, base []string) (*signe
 	return &signed{target: target, via: via, made: mine[target]}, nil
 }
 
+// DefaultMaxSyncBundle is the bound on the bytes of the sync bundle that a push answers: 32 MiB.
+// The bundle rides the push's answer as base64 (4/3 of its bytes, about 43 MiB), and the
+// Orchestrator reads at most 64 MiB of an Effector's answer (MAX_EFFECTOR_ANSWER_BYTES), so the
+// rest of the answer keeps room. The bundle holds the published commits, whose trees and blobs the
+// Agent's store holds, so a push of a few thousand commits is far below it.
+const DefaultMaxSyncBundle = 32 << 20
+
 // bundleOf is the sync's bundle: the signed commits only. Its prerequisite is the Agent's own tip,
 // so it carries commit objects and no tree or blob the Agent's store does not hold.
 func (c *call) bundleOf(ctx context.Context, target, sha string) (string, *wire.Output) {
@@ -784,9 +794,22 @@ func (c *call) bundleOf(ctx context.Context, target, sha string) (string, *wire.
 	if _, err := repo.Git(ctx, nil, "bundle", "create", "-q", file, "refs/jr2/out", not, sha); err != nil {
 		return "", ptr(rejected("sign", "the sync bundle could not be written", tail(stderrOf(err))))
 	}
-	raw, err := os.ReadFile(file)
+	most := c.r.MaxSyncBundle
+	if most <= 0 {
+		most = DefaultMaxSyncBundle
+	}
+	f, err := os.Open(file)
 	if err != nil {
 		return "", ptr(rejected("sign", "the sync bundle could not be read", ""))
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, most+1))
+	if err != nil {
+		return "", ptr(rejected("sign", "the sync bundle could not be read", ""))
+	}
+	if int64(len(raw)) > most {
+		return "", ptr(rejected("sign", fmt.Sprintf("the sync bundle of the published commits is more than the %d "+
+			"bytes that a push's answer carries; push fewer commits at a time; nothing was pushed", most), ""))
 	}
 	return base64.StdEncoding.EncodeToString(raw), nil
 }

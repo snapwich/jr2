@@ -637,3 +637,22 @@ func TestTheNewCommitsCountGivesRevListNoOptionOnStdin(t *testing.T) {
 		}
 	}
 }
+
+// The sync bundle is bounded (Runner.MaxSyncBundle): it rides the push's answer. A signed push
+// whose bundle is above the bound is `rejected` before anything is pushed, and the reason says
+// what the Agent can do.
+func TestASyncBundleAboveTheBoundIsRejectedAndNothingIsPushed(t *testing.T) {
+	f := newFixture(t, "ssh")
+	f.runner.MaxSyncBundle = 64
+	f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+	f.pod.Commit("two", map[string]string{"b.txt": "b\n"})
+	before := remoteRef(f)
+	out := f.push(true, nil)
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "sign" ||
+		!strings.Contains(out.Reason, "more than the 64 bytes") || !strings.Contains(out.Reason, "fewer commits") {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if out.Push.Bundle != "" || remoteRef(f) != before {
+		t.Fatal("a bundle was answered, or the branch moved")
+	}
+}
