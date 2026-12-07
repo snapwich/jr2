@@ -139,3 +139,14 @@ test("the public key that the Orchestrator pins is the key that the Harness prov
   const pub = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") }, format: "jwk" });
   assert.ok(verify(null, Buffer.from("x"), pub, sig));
 });
+
+test("the Instance Custodian's proxy file carries a Held secret's stated scheme, so its swap changes that scheme alone (ADR-0059)", () => {
+  const base = input();
+  const held = [
+    { ...base.proxy.held[0]!, scheme: "Splunk" },
+    { ...base.proxy.held[0]!, name: "OTHER", key: "OTHER" },
+  ];
+  const file = instanceProxyFile({ ...base, proxy: { ...base.proxy, held } });
+  assert.equal(file.secrets[0]?.scheme, "Splunk");
+  assert.equal("scheme" in file.secrets[1]!, false, "absent: the token schemes and the bare Stand-in");
+});

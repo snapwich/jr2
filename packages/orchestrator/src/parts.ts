@@ -1053,8 +1053,26 @@ export function placedEffectsOf(root: AnyStateMachine): CarriedEffect[] {
 }
 
 /**
+ * The schemes whose credential is the raw token, which the Custodian swaps with no `scheme` stated
+ * (ADR-0059): `Bearer` (OAuth 2.0), `Token` (`gh`, GitHub), `ApiKey` and `Bot` (common APIs), `SSWS`
+ * (Okta). `TokenSchemes` of effector/internal/proxy is the same list, and
+ * effector/testdata/token-schemes.json holds it for a test on each side.
+ */
+export const TOKEN_SCHEMES: readonly string[] = ["Bearer", "Token", "ApiKey", "Bot", "SSWS"];
+
+/** The lowercase of the ASCII letters alone: a scheme is ASCII, and no other rune folds to one. */
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** Whether `lead` is a scheme of {@link TOKEN_SCHEMES}, in any ASCII case, and one space. */
+function tokenSchemeLead(lead: string): boolean {
+  if (!lead.endsWith(" ")) return false;
+  const scheme = asciiLower(lead.slice(0, -1));
+  return TOKEN_SCHEMES.some((t) => t.toLowerCase() === scheme);
+}
+
+/**
  * One secret in one header of an http Effect, and its form (ADR-0059's swap): `value` (the secret
- * alone), `scheme` (`Bearer`, in any case, a space, the secret), `basic` (the password of a `basic`
+ * alone), `scheme` (a scheme of {@link TOKEN_SCHEMES}, in any case, one space, the secret), `basic` (the password of a `basic`
  * auth whose user is text), or `other` (any other mix of text and secrets, another scheme among
  * them, which the Custodian does not swap: a Sandbox Effector refuses it). `url`: the url's path of the same Effect also names the
  * secret, so a Sandbox Effector must hold its value too, and refuses it (ADR-0068).
@@ -1077,7 +1095,7 @@ function headerForms(header: string, text: readonly TextPart[]): HeaderSecret[] 
       ? "other"
       : text.length === 1
         ? "value"
-        : lead !== undefined && last !== undefined && "secret" in last && /^bearer $/i.test(lead)
+        : lead !== undefined && last !== undefined && "secret" in last && tokenSchemeLead(lead)
           ? "scheme"
           : "other";
   return secrets.map((secret) => ({ secret, header, form }));

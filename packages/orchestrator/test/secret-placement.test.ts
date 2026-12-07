@@ -10,7 +10,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import type { JR2Config } from "../src/config.ts";
 import { effectorBindingName, heldSecretsOf, leafStem, workspaceHeldPod } from "../src/held-secrets.ts";
-import { partsOf, placedEffectsOf, workspacePodsOf, type CarriedEffect, type WorkspacePod } from "../src/parts.ts";
+import {
+  partsOf,
+  placedEffectsOf,
+  TOKEN_SCHEMES,
+  workspacePodsOf,
+  type CarriedEffect,
+  type WorkspacePod,
+} from "../src/parts.ts";
 import { basic, bearer, file, http, secret, text } from "../src/http-effect.ts";
 import { jr2Setup } from "../src/setup.ts";
 import { dispatch } from "../src/dispatch-effect.ts";
@@ -1107,6 +1114,35 @@ test("the Custodian holds a file-body http's bearer, Basic password and header s
   assert.notEqual(effectorBindingName("a-b"), effectorBindingName("a_b"), "one to one");
 });
 
+// effector/testdata/token-schemes.json is the one table of the swap's token schemes: `proxy`'s swap
+// reads it too, so the form that `jr2 up` lets the Custodian hold and the form that the Custodian
+// swaps cannot drift apart unseen (ADR-0059, ADR-0068).
+test("a header secret in a scheme of the token schemes' table, and in no other form of the table, is one the Custodian swaps (ADR-0059, ADR-0068)", async () => {
+  const table = JSON.parse(
+    await readFile(new URL("../../../effector/testdata/token-schemes.json", import.meta.url), "utf8"),
+  ) as { schemes: string[]; cases: Array<{ lead: string; tail?: string; swapped: boolean }> };
+  assert.deepEqual(TOKEN_SCHEMES, table.schemes);
+  assert.ok(table.cases.length > 0);
+  const config: JR2Config = { secrets: [{ name: "key", value: VALUE }] };
+  for (const c of table.cases) {
+    const header = text`${c.lead}${secret("key")}${c.tail ?? ""}`;
+    const run = () =>
+      refuseEffectSecrets(
+        config,
+        effectorWorkspace({
+          up: http({ method: "PUT", url: "https://files.example.com/r", body: file("r"), headers: { "x-k": header } }),
+        }),
+      );
+    if (c.swapped) run();
+    else
+      assert.throws(
+        run,
+        /its x-k header holds secret\("key"\) in a form the Custodian cannot swap: .* "Bearer", "Token", "ApiKey", "Bot" or "SSWS" in any case/,
+        JSON.stringify(c),
+      );
+  }
+});
+
 test("a header secret the Custodian cannot swap, or one the Sandbox Effector must also hold as a value, is refused with the fix (ADR-0068)", () => {
   const config: JR2Config = {
     secrets: [
@@ -1126,9 +1162,13 @@ test("a header secret the Custodian cannot swap, or one the Sandbox Effector mus
       refuseEffectSecrets(config, effectorWorkspace({ up: put({ headers: { "x-k": text`a ${secret("aws")} b` } }) })),
     /its x-k header holds secret\("aws"\) in a form the Custodian cannot swap/,
   );
-  // The Custodian swaps `Bearer` and the Stand-in, and no other scheme: `Token <Stand-in>` and
-  // `Basic <Stand-in>` would reach the upstream with no value (ADR-0059).
-  for (const header of [text`Token ${secret("aws")}`, text`Basic ${secret("aws")}`, text`Bearerx ${secret("aws")}`]) {
+  // The Custodian swaps a scheme of its token schemes and the Stand-in, and no other scheme:
+  // `Negotiate <Stand-in>` and `Basic <Stand-in>` would reach the upstream with no value (ADR-0059).
+  for (const header of [
+    text`Negotiate ${secret("aws")}`,
+    text`Basic ${secret("aws")}`,
+    text`Bearerx ${secret("aws")}`,
+  ]) {
     assert.throws(
       () => refuseEffectSecrets(config, effectorWorkspace({ up: put({ headers: { "x-k": header } }) })),
       /its x-k header holds secret\("aws"\) in a form the Custodian cannot swap/,

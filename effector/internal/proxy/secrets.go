@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ type secret struct {
 	headers []string
 	paths   []string
 	basic   bool
+	scheme  string
 	sandbox bool
 
 	mu    sync.Mutex
@@ -87,21 +89,64 @@ func readValue(name, file string) (string, error) {
 // errNoSwap: the header holds no form of this secret's Stand-in.
 var errNoSwap = errors.New("no swap")
 
+// TokenSchemes are the schemes that the swap changes for a secret that states no scheme of its own
+// (ADR-0059): the common schemes whose credential is the raw token, with no signature and no
+// encoding, so that the Stand-in can stand where the token stands. `Bearer` is OAuth 2.0's
+// (RFC 6750); `Token` is what `gh` and GitHub's API take; `ApiKey` and `Bot` are what common APIs
+// (Elastic, Discord) take; `SSWS` is Okta's. effector/testdata/token-schemes.json holds the same
+// list, and packages/orchestrator checks an http Effect's header against it.
+var TokenSchemes = []string{"Bearer", "Token", "ApiKey", "Bot", "SSWS"}
+
+// asciiEqualFold says whether a and b are equal when ASCII case is ignored. strings.EqualFold also
+// folds a few non-ASCII runes to ASCII letters (the Kelvin sign to `k`), and a scheme is ASCII.
+func asciiEqualFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		x, y := a[i], b[i]
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// tokenScheme says whether the swap changes this scheme and the Stand-in: the secret's own scheme
+// when it states one, else a scheme of TokenSchemes; in any case.
+func (s *secret) tokenScheme(scheme string) bool {
+	if s.scheme != "" {
+		return asciiEqualFold(scheme, s.scheme)
+	}
+	return slices.ContainsFunc(TokenSchemes, func(t string) bool { return asciiEqualFold(scheme, t) })
+}
+
 // swap is the swap of one header value (ADR-0059). It changes only these forms:
 //
-//   - the Stand-in alone becomes the value;
-//   - `Bearer` and the Stand-in (the scheme in any case) becomes `Bearer` and the value;
+//   - the Stand-in alone becomes the value, for a secret that states no `scheme`;
+//   - a scheme of TokenSchemes (in any case), one space, and the Stand-in becomes the scheme, as
+//     the caller sent it, one space, and the value; for a secret that states its `scheme`, that
+//     scheme alone, in place of the list;
 //   - for a secret that states `basic`, a Basic pair whose password is the Stand-in becomes the
 //     pair with the value as its password, and a pair whose password is already the value is
 //     carried unchanged: the bound host handed it back (an LFS action).
 //
-// Each other form is no swap (errNoSwap): another scheme with the Stand-in, a Basic pair of a
-// secret that does not state `basic`, `Basic` and a bare Stand-in. The caller then removes the
-// header or refuses the request, so the upstream gets neither the Stand-in nor the value in a form
-// that the config does not state. need says whether the Stand-in was there in a form that is
-// swapped, so a bad value can be refused only for a request that needs it.
+// A secret that states its `scheme` names the one form that its host takes, so the bare Stand-in
+// and the list's other schemes are no swap for it. Each other form is no swap (errNoSwap): another
+// scheme with the Stand-in, two spaces or a tab
+// after the scheme, a Stand-in in a longer word, a Basic pair of a secret that does not state
+// `basic`, and `Basic` and a bare Stand-in. The caller then removes the header or refuses the
+// request, so the upstream gets neither the Stand-in nor the value in a form that the config does
+// not state. need says whether the Stand-in was there in a form that is swapped, so a bad value
+// can be refused only for a request that needs it.
 func (s *secret) swap(v string) (out string, need bool, err error) {
-	if v == s.standIn {
+	if v == s.standIn && s.scheme == "" {
 		val, err := s.Value()
 		return val, true, err
 	}
@@ -109,7 +154,7 @@ func (s *secret) swap(v string) (out string, need bool, err error) {
 	if !ok {
 		return "", false, errNoSwap
 	}
-	if strings.EqualFold(scheme, "bearer") && rest == s.standIn {
+	if rest == s.standIn && s.tokenScheme(scheme) {
 		val, err := s.Value()
 		return scheme + " " + val, true, err
 	}

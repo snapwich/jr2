@@ -124,6 +124,7 @@ export function instanceProxyFile(input: Pick<InstanceCustodianInput, "proxy" | 
       ...(h.headers ? { headers: h.headers } : {}),
       ...(h.paths ? { paths: h.paths } : {}),
       ...(h.basic ? { basic: true } : {}),
+      ...(h.scheme !== undefined ? { scheme: h.scheme } : {}),
     })),
     targets: input.proxy.targets,
     ...(input.trust ? { roots: `${TRUST_DIR}/roots.crt` } : {}),

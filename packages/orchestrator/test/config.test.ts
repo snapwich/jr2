@@ -209,6 +209,17 @@ test("loadConfig checks secrets and harness.catalog by SHAPE — in-cluster, whe
     /at secrets\[1\]\.hosts: .*\(ADR-0059, ADR-0068\)/,
   );
   await assert.rejects(() => write(`{ secrets: [{ name: "A", valu: "x" }] }`), /at secrets\[0\]/);
+  // A Held secret can state the one scheme that the Custodian swaps (ADR-0059); its rule is `jr2 up`'s.
+  assert.deepEqual(
+    await write(`{ secrets: [{ name: "A", value: "x", hosts: ["a.example.com"], scheme: "Splunk" }] }`),
+    {
+      secrets: [{ name: "A", value: "x", hosts: ["a.example.com"], scheme: "Splunk" }],
+    },
+  );
+  await assert.rejects(
+    () => write(`{ secrets: [{ name: "A", value: "x", scheme: 1 }] }`),
+    /at secrets\[0\]\.scheme: .*scheme\?.*\(ADR-0059, ADR-0068\)/,
+  );
   await assert.rejects(
     () => write(`{ secrets: [{ name: "A", valueFrom: { secretKeyRef: { name: "s" } } }] }`),
     /at secrets\[0\]\.valueFrom\.secretKeyRef\.key/,

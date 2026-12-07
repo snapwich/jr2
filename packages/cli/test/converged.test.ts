@@ -43,7 +43,7 @@ const config: JR2Config = {
   name: "demo",
   secrets: [
     { name: "ANTHROPIC_API_KEY", value: VALUES.ANTHROPIC_API_KEY },
-    { name: "GITHUB_TOKEN", value: VALUES.GITHUB_TOKEN, hosts: ["api.github.com"] },
+    { name: "GITHUB_TOKEN", value: VALUES.GITHUB_TOKEN, hosts: ["api.github.com"], scheme: "token" },
     { name: "LINEAR_TOKEN", valueFrom: { secretKeyRef: { name: "user-linear", key: "token" } } },
     { name: "aws", value: VALUES.aws },
   ],
@@ -225,6 +225,16 @@ test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Har
       ["LINEAR_TOKEN", "user-linear", "token", false],
       ["JR2_PROVIDER_API_KEY", `jr2-held-secrets-${ids[0]}`, "JR2_PROVIDER_API_KEY", false],
     ],
+  );
+  assert.deepEqual(
+    c.proxy.held?.map((h) => [h.name, h.scheme]),
+    [
+      ["ANTHROPIC_API_KEY", undefined],
+      ["GITHUB_TOKEN", "token"],
+      ["LINEAR_TOKEN", undefined],
+      ["JR2_PROVIDER_API_KEY", undefined],
+    ],
+    "a stated scheme rides the fact to proxy (ADR-0059)",
   );
   assert.deepEqual(
     c.proxy.targets?.map((t) => t.id),

@@ -1170,8 +1170,8 @@ func TestAnExactTargetNeverReachesThePodsOwnAddress(t *testing.T) {
 	}
 }
 
-// The swap changes only the forms of ADR-0059: the Stand-in alone, `Bearer` and the Stand-in, and,
-// for a secret that states `basic`, a Basic pair whose password is the Stand-in. Another form is no
+// The swap changes only the forms of ADR-0059: the Stand-in alone, a scheme of TokenSchemes and the
+// Stand-in, and, for a secret that states `basic`, a Basic pair whose password is the Stand-in. Another form is no
 // swap: toward a bound host the request gets 403 and never leaves `proxy`; toward a bound host that
 // an entry also names, the header is removed. So the upstream gets neither the Stand-in nor the
 // value in such a form.
@@ -1182,7 +1182,8 @@ func TestSwapChangesOnlyTheFormsThatTheSecretStates(t *testing.T) {
 	n := len(r.up.got())
 	for _, hdr := range []map[string]string{
 		{"Authorization": "BogusScheme jr2-held-API_KEY"},
-		{"Authorization": "Token jr2-held-API_KEY"},
+		{"Authorization": "Negotiate jr2-held-API_KEY"},
+		{"Authorization": "token  jr2-held-API_KEY"},
 		{"x-api-key": "Bearer2 jr2-held-API_KEY2"},
 		// API_KEY does not state basic.
 		{"Authorization": pair("u", "jr2-held-API_KEY")},
@@ -1211,7 +1212,8 @@ func TestSwapChangesOnlyTheFormsThatTheSecretStates(t *testing.T) {
 		}
 	}
 	// The forms that the secret states are swapped; the scheme's case is kept.
-	for v, want := range map[string]string{"bearer jr2-held-API_KEY": "bearer sk-real-1", "BEARER jr2-held-API_KEY": "BEARER sk-real-1"} {
+	for v, want := range map[string]string{"bearer jr2-held-API_KEY": "bearer sk-real-1", "BEARER jr2-held-API_KEY": "BEARER sk-real-1",
+		"token jr2-held-API_KEY": "token sk-real-1", "SSWS jr2-held-API_KEY": "SSWS sk-real-1"} {
 		if code, _, _ := r.do(c, "GET", "https://api.test/", map[string]string{"Authorization": v}); code != 200 || r.up.last(t).Header.Get("Authorization") != want {
 			t.Fatalf("%q: %d %q", v, code, r.up.last(t).Header.Get("Authorization"))
 		}
