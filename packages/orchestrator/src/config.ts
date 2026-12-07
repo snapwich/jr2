@@ -902,7 +902,10 @@ export type JR2Config = {
      * after a node joins. `jr2 up` names each Sandbox node that the record does not have, and it
      * refuses when the record has no Sandbox node. With `true`, `jr2 up` reads each Sandbox node
      * with a short pod in `jr2-system` at each converge, and writes the record. In both cases the
-     * trial pod of jr2's Kata runs in the Instance's namespace.
+     * trial pod of jr2's Kata runs in the Instance's namespace. One more read names `jr2-system`:
+     * after each converge, the sweep of images lists the pods of each namespace, so it needs
+     * `list` on pods in all namespaces, and it keeps each image that a pod of `jr2-system` runs.
+     * With no such right, the sweep is skipped with a warning, and the converge stands.
      *
      * Default: `true`. */
     manage?: boolean;

@@ -6766,6 +6766,10 @@ function operatorNamespaceRequests(w: World): { requests: string[]; pods: string
         };
         const one = opts.name ?? /^metadata\.name=(.+)$/.exec(opts.fieldSelector ?? "")?.[1] ?? "(each)";
         if (opts.namespace === "jr2-system") requests.push(`${name} ${opts.kind}/${one}`);
+        // A manifest of YAML (or of another text) that names jr2-system at all is a request there.
+        if (typeof opts.manifest === "string" && !opts.manifest.trimStart().startsWith("{")) {
+          if (/\bjr2-system\b/.test(opts.manifest)) requests.push(`${name} (text) ${opts.manifest.slice(0, 200)}`);
+        }
         if (typeof opts.manifest === "string" && opts.manifest.trimStart().startsWith("{")) {
           const doc = JSON.parse(opts.manifest) as { kind: string; items?: any[] };
           for (const o of doc.kind === "List" ? doc.items! : [doc]) {
