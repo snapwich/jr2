@@ -116,6 +116,13 @@ test("the Instance Custodian: three containers, each with only its own mounts; e
   assert.ok(!cm.includes("PRIVATE KEY"), "no key in the ConfigMap");
 });
 
+test("the Instance Custodian's pod opts out of a voluntary disruption, as a Sandbox's Custodian does (ADR-0060)", () => {
+  const items = (JSON.parse(instanceCustodianObjects(input())) as { items: Item[] }).items;
+  const annotations = items.find((i) => i.kind === "StatefulSet")!.spec.template.metadata.annotations;
+  assert.equal(annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"], "false");
+  assert.equal(annotations["karpenter.sh/do-not-disrupt"], "true");
+});
+
 test("the public key that the Orchestrator pins is the key that the Harness proves", () => {
   const pem = newCustodianKey();
   const raw = Buffer.from(rawPublicKeyOf(pem), "base64");

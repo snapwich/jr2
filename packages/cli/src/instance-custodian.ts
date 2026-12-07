@@ -31,6 +31,12 @@ export const HARNESS_KEY_FILE = "harness.key";
 export const EFFECTOR_KEY_FILE = "effector.key";
 
 const UID = 65532;
+/** The annotations of a pod whose move loses work (ADR-0060), as the operator puts them on a pair's pods
+ * (operator/internal/workspace names.go `NoDisrupt`). */
+const NO_DISRUPT = {
+  "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+  "karpenter.sh/do-not-disrupt": "true",
+} as const;
 const KEY_DIR = "/var/run/jr2/keys";
 const TRUST_DIR = "/etc/jr2/ca";
 const PROXY_CONFIG_DIR = "/etc/jr2/proxy";
@@ -340,6 +346,8 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
           metadata: {
             labels: podLabels,
             annotations: {
+              // Moving the pod loses live conversations and the Effects in flight (ADR-0060): no voluntary disruption.
+              ...NO_DISRUPT,
               "jr2.dev/inputs": input.digest,
               ...(input.effectorDigest !== undefined ? { "jr2.dev/effector-digest": input.effectorDigest } : {}),
             },
