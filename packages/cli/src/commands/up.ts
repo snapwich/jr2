@@ -485,19 +485,20 @@ export async function up(args: string[], io: Io): Promise<number> {
       return 1;
     }
   }
-  // Pod Security (ADR-0085): `restricted`, which each pod of jr2's meets; for an Instance with Docker access the level
-  // that admits the daemon's privileged container, and jr2's admission policy (below) holds the rest of `restricted`.
-  await kube.apply({
-    manifest: JSON.stringify({
-      apiVersion: "v1",
-      kind: "Namespace",
-      metadata: {
-        name: namespace,
-        labels: { [LABEL_INSTANCE]: name, [POD_SECURITY_ENFORCE]: podSecurityLevel(docker.length > 0) },
-      },
-    }),
-    ...ctx,
-  });
+  // Pod Security (ADR-0085): `restricted`, which each pod of jr2's meets. An Instance with Docker access gets the level
+  // that admits the daemon's privileged container only later, after jr2's admission policy, which holds the rest of
+  // `restricted` there, is applied and proved in force (below): so no converge leaves the namespace at `privileged`
+  // without the policy, also one that stops before the proof.
+  const setPodSecurity = (level: "restricted" | "privileged") =>
+    kube.apply({
+      manifest: JSON.stringify({
+        apiVersion: "v1",
+        kind: "Namespace",
+        metadata: { name: namespace, labels: { [LABEL_INSTANCE]: name, [POD_SECURITY_ENFORCE]: level } },
+      }),
+      ...ctx,
+    });
+  await setPodSecurity(podSecurityLevel(false));
   // --- pod-level resources (ADR-0060): the whole Size is one pod-level ceiling (KEP-2837) ------
   // A server with the PodLevelResources gate off drops `spec.resources` silently, and every
   // Sandbox runs Burstable. A server-side dry-run shows it; it needs the namespace, so it runs here,
@@ -1130,11 +1131,27 @@ export async function up(args: string[], io: Io): Promise<number> {
     caBundle: caPem,
   });
 
-  // The admission policy of Docker access (ADR-0085), in the Kata case, before any pod of a pair: the namespace admits
-  // a privileged container on jr2's RuntimeClass, and jr2's policy denies one without it.
-  // One line when it passes, as each layer says what it proved (ADR-0019).
-  if (docker.length > 0 && isolation?.case === "kata") {
-    await checkDockerGuard(kube, { namespace, ...ctx });
+  // The admission policy of Docker access (ADR-0085), in the Kata case (found now, or kept from an earlier converge
+  // while no Sandbox node is there: a Sandbox with Docker access then waits for a node, and its pod must be admitted),
+  // before any pod of a pair. The namespace goes to `privileged` only here, after the policy is applied and the checks
+  // above passed; then the namespace must admit a privileged container on jr2's RuntimeClass, and jr2's policy must
+  // deny one without it. When the proof fails, or throws, the namespace is `restricted` again before the error goes
+  // on. One line when it passes, as each layer says what it proved (ADR-0019).
+  if (docker.length > 0 && (isolation ?? keptIsolation)?.case === "kata") {
+    await setPodSecurity(podSecurityLevel(true));
+    try {
+      await checkDockerGuard(kube, { namespace, ...ctx });
+    } catch (err) {
+      await setPodSecurity(podSecurityLevel(false)).catch((back: unknown) =>
+        activity(
+          io,
+          `warning: docker: jr2 could not set the Pod Security level of the namespace ${namespace} back to ` +
+            `\`restricted\` (${(back instanceof Error ? back.message : String(back)).split("\n")[0]}); set the label ` +
+            `${POD_SECURITY_ENFORCE}=restricted on it with kubectl (ADR-0085)`,
+        ),
+      );
+      throw err;
+    }
     activity(
       io,
       `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a Sandbox pod with the daemon's ` +

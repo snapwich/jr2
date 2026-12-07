@@ -6175,15 +6175,89 @@ test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `
   ] as const) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-    const ns = appliedItems(w).find(({ item }) => item.kind === "Namespace")!;
+    // The namespace is `restricted` first; with Docker access `privileged` later (the order: the test after this one).
+    const levels = appliedItems(w).filter(({ item }) => item.kind === "Namespace");
+    assert.equal(levels[0]!.item.metadata.labels["pod-security.kubernetes.io/enforce"], "restricted");
+    const ns = levels.at(-1)!;
     assert.deepEqual(ns.item.metadata.labels, {
       "jr2.dev/instance": "myinst",
       "pod-security.kubernetes.io/enforce": level,
     });
-    // Before the first pod of the Instance.
-    const firstPod = appliedItems(w).find(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
-    assert.ok(ns.at < firstPod!.at);
+    // The first level before any pod; the last one before the first pod in the Instance's namespace.
+    const pods = appliedItems(w).filter(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
+    assert.ok(levels[0]!.at < pods[0]!.at);
+    assert.ok(ns.at < pods.find(({ item }) => item.metadata?.namespace === "myinst")!.at);
   }
+});
+
+/** The order of what `jr2 up` does to an Instance's Pod Security: each level that it sets on the namespace, the policy
+ * of Docker access, the trial of jr2's Kata, the dry run of pod-level resources and each dry run of Docker access. */
+function podSecurityTrace(w: World): string[] {
+  const trace: string[] = [];
+  const apply = w.kube.apply.bind(w.kube);
+  w.kube.apply = async (opts: { manifest: string; serverSide?: boolean }) => {
+    const doc = opts.manifest.trimStart().startsWith("{") ? (JSON.parse(opts.manifest) as Record<string, any>) : {};
+    if (doc.kind === "Namespace") trace.push(`namespace ${doc.metadata.labels["pod-security.kubernetes.io/enforce"]}`);
+    if (opts.manifest.includes('"name":"jr2-sandbox-privileged"')) trace.push("policy");
+    if (opts.manifest.includes('"app":"jr2-kata-trial"')) trace.push("kata trial");
+    return apply(opts);
+  };
+  const dryRun = w.kube.dryRunCreate.bind(w.kube);
+  w.kube.dryRunCreate = async (opts: { manifest: string }) => {
+    const pod = JSON.parse(opts.manifest) as Record<string, any>;
+    trace.push(
+      pod.metadata?.name === "jr2-docker-check"
+        ? `docker dry run ${pod.spec.runtimeClassName ?? "with no RuntimeClass"}`
+        : "pod resources dry run",
+    );
+    return dryRun(opts);
+  };
+  return trace;
+}
+
+test("`jr2 up` keeps the namespace at `restricted` until the policy of Docker access is applied and the checks pass, sets `privileged` only for the dry runs of the policy, and sets `restricted` again when they fail (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  const trace = podSecurityTrace(w);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(trace, [
+    "namespace restricted",
+    "pod resources dry run",
+    "policy",
+    "kata trial",
+    "namespace privileged",
+    "docker dry run kata-jr2",
+    "docker dry run with no RuntimeClass",
+  ]);
+  // A namespace that refuses the daemon's privileged container: the check throws, and the level is `restricted` again.
+  const refused = mkWorld(root);
+  refused.kube.privilegedRefused = true;
+  const refusedTrace = podSecurityTrace(refused);
+  await assert.rejects(up(["--yes"], refused.io), /docker: the namespace myinst refuses the pod of a Sandbox/);
+  assert.deepEqual(refusedTrace.slice(-3), ["namespace privileged", "docker dry run kata-jr2", "namespace restricted"]);
+  // The node's kernel: Docker access is refused, and the namespace was never `privileged`.
+  const node = mkWorld(root);
+  node.kube.runtimeClasses = [];
+  node.kube.nodes[0]!.metadata.labels = {};
+  node.kube.kvm["kind-test-control-plane"] = "no";
+  const nodeTrace = podSecurityTrace(node);
+  assert.equal(await up(["--yes"], node.io), 1);
+  assert.ok(!nodeTrace.includes("namespace privileged"), nodeTrace.join(", "));
+  // No Sandbox node right now, and the Kata case of an earlier converge kept: a Sandbox with Docker access waits for a
+  // node, so its pod must be admitted; the dry runs prove the policy before the namespace stays at `privileged`.
+  const kept = mkWorld(
+    await withDocker(
+      await mkInstance(`export default { name: "myinst", sandbox: { nodeSelector: { pool: "agents" } } };\n`),
+    ),
+  );
+  orchestratorOfKata(kept);
+  const keptTrace = podSecurityTrace(kept);
+  assert.equal(await up(["--yes"], kept.io), 0, kept.err.join(""));
+  assert.deepEqual(keptTrace.slice(-3), [
+    "namespace privileged",
+    "docker dry run kata-jr2",
+    "docker dry run with no RuntimeClass",
+  ]);
 });
 
 test("the Orchestrator runs as uid 65532 with a read-only root and a /tmp of its own, and its state volume is its group's (ADR-0085, ADR-0005)", () => {
