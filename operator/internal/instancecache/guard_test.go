@@ -245,3 +245,36 @@ func TestAnSSHLFSServerIsTheReposOwnHost(t *testing.T) {
 		}
 	}
 }
+
+// TestTheDialGuardRefusesEachAddressWithAZone: an address with a zone is in
+// no prefix (netip.Prefix.Contains is false for it), and it is not equal to
+// the same address with no zone, so each range check misses it. The guard
+// refuses it before any range check, also for the host that the config names
+// exactly: as an address that it judges, as a literal host, and as the
+// answer of a lookup.
+func TestTheDialGuardRefusesEachAddressWithAZone(t *testing.T) {
+	zoned := []string{"::1%lo", "fd00:ec2::254%eth0", "fe80::1%eth0", "64:ff9b::a9fe:a9fe%eth0", "fc00::1%eth0",
+		"2606:4700::1111%eth0"}
+	host := "git.corp.example"
+	p := dialPolicy{namedHost: host, loopback: func(string) bool { return true }}
+	for _, s := range zoned {
+		ip := netip.MustParseAddr(s)
+		if p.refuse(ip, "443", host) == "" {
+			t.Errorf("%s passed the guard for the host that the config names exactly", s)
+		}
+		if _, err := resolveGuarded(context.Background(), s, "443", p); err == nil {
+			t.Errorf("the literal host %s passed", s)
+		}
+		old := lookupNetIP
+		lookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{ip}, nil }
+		_, err := resolveGuarded(context.Background(), host, "443", p)
+		lookupNetIP = old
+		if err == nil {
+			t.Errorf("a name that resolves to %s passed", s)
+		}
+		ctl := p.dialer(host).Control
+		if err := ctl("tcp6", netip.AddrPortFrom(ip, 443).String(), nil); err == nil {
+			t.Errorf("the dialer's Control passed %s", s)
+		}
+	}
+}

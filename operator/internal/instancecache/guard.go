@@ -65,10 +65,16 @@ var (
 )
 
 // refuse is "" when the policy permits a dial of the address for the host,
-// else the reason. It reads an IPv4-mapped address as the IPv4 address, and
-// the IPv4 address that a NAT64, IPv4-compatible or 6to4 address carries as
-// that address. A local-use NAT64 address is a private address.
+// else the reason. It refuses an address with a zone first, also for the
+// host that the config names exactly: a prefix never contains such an
+// address, so no range check below can judge it. It reads an IPv4-mapped
+// address as the IPv4 address, and the IPv4 address that a NAT64,
+// IPv4-compatible or 6to4 address carries as that address. A local-use NAT64
+// address is a private address.
 func (p dialPolicy) refuse(ip netip.Addr, port, host string) string {
+	if ip.Zone() != "" {
+		return "an address with a zone"
+	}
 	ip = ip.Unmap()
 	if ip.Is6() && !ip.IsLoopback() && !ip.IsUnspecified() &&
 		(nat64.Contains(ip) || v4Compat.Contains(ip) || sixToFour.Contains(ip)) {
