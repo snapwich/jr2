@@ -1186,18 +1186,16 @@ test("up refuses a cluster whose API server does not answer the version read, na
 });
 
 test("up refuses a cluster below the Kubernetes floor, naming what it found (ADR-0037)", async () => {
-  // A Sandbox's /opt/jr2 is an `image` volume, on by default from 1.35, and there is no fallback
-  // mechanism below it — so a cluster under the floor would converge and then leave every Sandbox
-  // Pending on a volume type its kubelet does not know. The refusal comes before first contact:
-  // nothing to confirm, nothing applied, nothing built.
+  // 1.30, where ValidatingAdmissionPolicy is stable (ADR-0085). The refusal comes before first
+  // contact: nothing to confirm, nothing applied, nothing built.
   const root = await mkInstance(`export default { name: "myinst" };\n`);
   const old = mkWorld(root);
-  old.kube.version = "v1.34.2";
+  old.kube.version = "v1.29.2";
 
   assert.equal(await up([], old.io), 1);
   const said = old.err.join("\n");
-  assert.match(said, /refusing: .*v1\.34\.2/, "the version the server reported");
-  assert.match(said, /1\.35/, "and the floor");
+  assert.match(said, /refusing: .*v1\.29\.2/, "the version the server reported");
+  assert.match(said, /1\.30/, "and the floor");
   assert.match(said, /kind-test/, "on which context — the one fact the user can change");
   assert.deepEqual(old.kube.applied, [], "not even the namespace");
   assert.deepEqual(old.built, ["bundle"], "staged before any cluster spend, and nothing built");

@@ -351,13 +351,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   );
 
   // --- the Kubernetes floor (ADR-0037) ----------------------------------------------------------
-  // Every Sandbox mounts jr2's runtime as an `image` volume, and there is no fallback below the
-  // version that turns them on — so a cluster under it is refused HERE, naming what it runs and the
-  // floor (ADR-0046), rather than converging and leaving every Sandbox Pending on a volume type its
-  // kubelet does not know. Before ownership, so first contact never asks to deploy somewhere that
-  // cannot host it. Unconditional: the floor is the Instance's, not one Machine's. The container
-  // runtime owes image volumes too (containerd ≥ 2.1, CRI-O ≥ 1.31); that is not cheaply visible
-  // from here, so an older one fails at the first provision, in the pod's own events.
+  // 1.30, where ValidatingAdmissionPolicy is stable (ADR-0085). A cluster under it is refused HERE,
+  // naming what it runs and the floor (ADR-0046). Before ownership, so first contact never asks to
+  // deploy somewhere that cannot host it. Unconditional: the floor is the Instance's, not one
+  // Machine's.
   let serverVersion: string;
   try {
     serverVersion = await kube.serverVersion(ctx);
