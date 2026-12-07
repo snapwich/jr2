@@ -873,6 +873,15 @@ export type JR2Config = {
   /** Settings of the operator layer, for kit development. */
   operator?: {
     /** `false`: `jr2 up` does not converge the operator, and you run its controller yourself.
+     *
+     * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
+     * cache with an Ed25519 key. Then you make the Secret `jr2-capability-key` in `jr2-system`
+     * yourself, with two keys: `private.pem`, the PKCS #8 PEM of the private key, which your
+     * operator mounts; and `public`, the base64 of the 32 bytes of the public key. `jr2 up` reads
+     * the public key (from `public`, or else from `private.pem`) and writes it into the Repo
+     * cache's config. When it cannot read it, it refuses and names the Secret. With `true`,
+     * `jr2 up` makes this Secret when it is absent.
+     *
      * Default: `true`. */
     manage?: boolean;
   };

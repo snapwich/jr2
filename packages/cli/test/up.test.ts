@@ -54,7 +54,7 @@ const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts"
 };
 const { preflightLine, PREFLIGHT_MODEL_BUDGET_SECONDS } = harnessLines;
 import type { KubeAdmin, KubeObject, PodEnd } from "../src/kube.ts";
-import { newCapabilityKey } from "../src/repo-cache.ts";
+import { CAPABILITY_KEY_SECRET, newCapabilityKey } from "../src/repo-cache.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { Io } from "../src/output.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
@@ -2706,6 +2706,15 @@ test("`jr2 up` keeps the capability key that exists, and with operator.manage: f
   assert.equal(await up(["--yes"], none.io), 1);
   assert.match(none.err.join("\n"), /jr2-capability-key/);
   assert.equal(appliedObjects(none).get("ConfigMap/jr2-repo-cache"), undefined);
+});
+
+test("the TSDoc of operator.manage, the source of the config Reference, names the Secret that operator.manage: false needs (ADR-0051)", async () => {
+  const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config.ts"), "utf8");
+  const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*manage\?: boolean;/.exec(source)?.[1];
+  assert.ok(doc !== undefined, "no TSDoc on operator.manage");
+  for (const fact of [CAPABILITY_KEY_SECRET, "jr2-system", "`private.pem`", "`public`"]) {
+    assert.ok(doc.includes(fact), `the TSDoc of operator.manage does not name ${fact}`);
+  }
 });
 
 test("live workspaces on an older image are reported, and nothing re-images them", async () => {
