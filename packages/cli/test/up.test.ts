@@ -3093,13 +3093,23 @@ test("secret: token + signing key persist across re-runs; harness.env literals m
   // rides slot 0's Secret, and its Stand-ins `jr2-instance-harness-standins` (ADR-0084).
   assert.equal(instance.stringData.JR2_INSTANCE_HARNESS_TOKEN, undefined);
 
-  // The ADR-0013 boundary: harness env lands in its OWN Secret — the Harness container envFroms
-  // jr2-harness-env, and the Instance token/signing key must be unreachable from Agent code.
-  const harnessEnv = items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-harness-env")!;
-  assert.ok(harnessEnv, "a separate jr2-harness-env Secret is applied");
-  assert.equal(harnessEnv.stringData.API_KEY, "k123", "config env values materialize there");
-  assert.equal(instance.stringData.API_KEY, undefined, "…and not beside the Instance token");
-  assert.equal(harnessEnv.stringData.JR2_INSTANCE_TOKEN, undefined, "the token never rides the harness Secret");
+  // `harness.env` never reaches the Instance token's Secret (ADR-0013).
+  assert.equal(instance.stringData.API_KEY, undefined, "config env values are not beside the Instance token");
+});
+
+test("`jr2 up` writes no Secret that no pod reads (jr2-held-ca, jr2-held-tls, jr2-harness-env), and deletes each one that an earlier Kit wrote (ADR-0059, ADR-0084)", async () => {
+  for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
+    const w = mkWorld(root);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+    const names = appliedItems(w)
+      .map(({ item }) => item)
+      .filter((i) => i.kind === "Secret")
+      .map((i) => i.metadata.name);
+    for (const stale of ["jr2-held-ca", "jr2-held-tls", "jr2-harness-env"]) {
+      assert.ok(!names.includes(stale), `${stale} is not applied`);
+      assert.ok(w.kube.deleted.includes(`myinst/secret/${stale}`), `${stale} is deleted`);
+    }
+  }
 });
 
 test("named Caller tokens: a value per name in its own Secret, kept across converges; the Orchestrator mounts only the digests; an undeclared name's Secret is deleted (ADR-0078)", async () => {
@@ -4831,7 +4841,6 @@ test("jr2-held grows by one manifest per Workspace — 40 Workspaces stay under 
       manifest: wsManifest(i),
       values: {},
     })),
-    leaves: {},
   });
   const heldCm = (n: number): { text: string; data: Record<string, string> } => {
     const list = JSON.parse(
@@ -4840,7 +4849,6 @@ test("jr2-held grows by one manifest per Workspace — 40 Workspaces stay under 
         namespace: "myinst",
         image: "jr2-orchestrator:o",
         secretData: {},
-        harnessEnvData: {},
         held: heldOf(n),
         imageRefs: {},
       }),
@@ -4875,8 +4883,7 @@ test("the push manifest rides jr2-held with names only, and each entry's push Se
       namespace: "myinst",
       image: "jr2-orchestrator:o",
       secretData: {},
-      harnessEnvData: {},
-      held: { pods: [], leaves: {} },
+      held: { pods: [] },
       imageRefs: {},
       gitPush: {
         secrets: [
@@ -6184,8 +6191,7 @@ test("the Orchestrator runs as uid 65532 with a read-only root and a /tmp of its
       namespace: "myinst",
       image: "jr2-orchestrator:o",
       secretData: {},
-      harnessEnvData: {},
-      held: { pods: [], leaves: {} },
+      held: { pods: [] },
       imageRefs: {},
     }),
   ) as { items: Array<Record<string, any>> };
@@ -6211,8 +6217,7 @@ test("every env name that jr2 up sets on the Orchestrator's container has a read
       namespace: "myinst",
       image: "jr2-orchestrator:o",
       secretData: {},
-      harnessEnvData: {},
-      held: { pods: [], leaves: {} },
+      held: { pods: [] },
       imageRefs: {},
       instanceHarness: { address: "https://h:8443", key: "k" },
       instanceEffector: { address: "h:8444", key: "k" },

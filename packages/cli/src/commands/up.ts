@@ -67,6 +67,7 @@ import {
   storedValueSha256,
   defaultImageContext,
   heldSecretsOf,
+  HARNESS_ENV_SECRET,
   HELD_CA_SECRET,
   HELD_TLS_SECRET,
   INSTANCE_HARNESS_HELD_POD,
@@ -156,7 +157,6 @@ import {
   type ResolvedImageRef,
 } from "../converged.ts";
 import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
-import { caFits, issueCa, issueLeaf, leafFits, trustBundles, type Pem } from "@jr2/orchestrator/internal";
 import {
   assertEmulation,
   buildSandboxImage,
@@ -1040,13 +1040,6 @@ export async function up(args: string[], io: Io): Promise<number> {
   const gitClone = carried.composesSandbox ? gitCloneSecretsOf(config.git?.credentials ?? [], (n) => io.env[n]) : [];
   for (const s of gitClone) activity(io, `git.credentials "${s.match}": clone Secret ${s.name}`);
 
-  // The HARNESS containers' env — a separate Secret (ADR-0013): Agent code executes where these
-  // land, so the Instance token/signing key above must be unreachable from it. Values declared in
-  // config (usually read off process.env/.env) materialize here (ADR-0019). The provider key does
-  // NOT: it is a held secret (ADR-0059), and the Agent can read everything in this Secret.
-  const harnessEnvData: Record<string, string> = {};
-  for (const v of config.harness?.env ?? []) if (v.value !== undefined) harnessEnvData[v.name] = v.value;
-
   // Preflight referenced-but-unmanaged Secrets: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
   // keeps each one's key NAMES (never a value), which the held-secret rules check for a model key.
@@ -1425,7 +1418,6 @@ export async function up(args: string[], io: Io): Promise<number> {
     secretData,
     callerTokens: callerTokens.values,
     hookDigests,
-    harnessEnvData,
     harness: config.harness,
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
@@ -1511,17 +1503,17 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (pushSecrets.has(secret.metadata.name)) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  // A pod's literal values go when it holds none any more, or when the pod is gone; with no secret
-  // held anywhere, the leaves go too. The CA stays (`jr2-held-ca`), so a later converge that holds
-  // one again issues leaves under the same CA.
+  // A pod's literal values go when it holds none any more, or when the pod is gone.
   const literalPods = new Set(held.objects.pods.filter((p) => Object.keys(p.values).length).map((p) => p.pod));
   const stale = await kube.listJson<KubeObject>({ kind: "secret", selector: LABEL_HELD_POD, namespace, ...ctx });
   for (const secret of stale) {
     if (literalPods.has(secret.metadata.labels?.[LABEL_HELD_POD] ?? "")) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  if (!held.objects.ca) {
-    await kube.deleteObject({ kind: "secret", name: HELD_TLS_SECRET, namespace, ...ctx });
+  // The Secrets of the older design that no pod reads (ADR-0059, ADR-0084): each Custodian's `proxy` has a CA of its
+  // own, and no Harness reads `jr2-harness-env`. A converge deletes each one that an earlier Kit wrote.
+  for (const stale of [HELD_CA_SECRET, HELD_TLS_SECRET, HARNESS_ENV_SECRET]) {
+    await kube.deleteObject({ kind: "secret", name: stale, namespace, ...ctx });
   }
 
   // --- the converged ConfigMap and the containers' Secrets (ADR-0001, ADR-0059, ADR-0068) --------------------------
@@ -2084,10 +2076,9 @@ async function sweepAfterConverge(
 
 /**
  * Held secrets, resolved (ADR-0059): the rules (`heldSecretsOf`, over the names some pod claims, fed
- * what only the cluster knows), each pod's own manifest, values and Custodian config, the
- * per-Instance CA (kept, or minted on first need), one leaf per bound target (reused while it still
- * fits), and the trust bundles. Narrated one line per secret — its name, its hosts, its source — and
- * never a value.
+ * what only the cluster knows), and each pod's own manifest, values and Custodian config. Each
+ * Custodian's `proxy` has a CA of its own (ADR-0084), so `jr2 up` mints none. Narrated one line per
+ * secret — its name, its hosts, its source — and never a value.
  */
 async function resolveHeld(
   io: Io,
@@ -2109,15 +2100,11 @@ async function resolveHeld(
   },
 ): Promise<{
   objects: HeldObjects;
-  bundles?: { extra: string; bundle: string; upstream: string };
   /** The normalized Held secrets and their literal values: the converged ConfigMap's source. */
   manifest: HeldManifest;
   values: Record<string, string>;
 }> {
-  const { config, namespace, ctx } = opts;
-  type Data = KubeObject & { data?: Record<string, string> };
-  const decode = (data: Record<string, string> | undefined, key: string): string | undefined =>
-    data?.[key] === undefined ? undefined : Buffer.from(data[key], "base64").toString("utf8");
+  const { config } = opts;
 
   const { manifest, values, warnings } = heldSecretsOf(config, opts.claimed, {
     envFromKeys: opts.envFromKeys,
@@ -2149,30 +2136,14 @@ async function resolveHeld(
     ]);
     return { pod: plan.pod, manifest: own, values: literals };
   });
-  if (manifest.secrets.length === 0) return { objects: { pods, leaves: {} }, manifest, values };
+  if (manifest.secrets.length === 0) return { objects: { pods }, manifest, values };
   for (const s of manifest.secrets) {
     const where = s.hosts.map((h) => (h.port === 443 ? h.host : `${h.host}:${h.port}`)).join(", ");
     const source = s.source.kind === "literal" ? "literal" : `secret ${s.source.secret}/${s.source.key}`;
     activity(io, `held secret ${s.name} → ${where} (${source})`);
   }
 
-  // The CA: kept whenever the cluster holds a usable one — a live pod's Harness trusts it from its
-  // start, so a leaf a restarted Custodian reads must still chain to it. A human rotates it by
-  // deleting the Secret.
-  const stored = await kube.getJson<Data>({ kind: "secret", name: HELD_CA_SECRET, namespace, ...ctx });
-  const kept = { cert: decode(stored?.data, "ca.crt") ?? "", key: decode(stored?.data, "ca.key") ?? "" };
-  const ca: Pem = stored && caFits(kept) ? kept : issueCa(opts.name);
-  if (ca !== kept) activity(io, `held secrets: minted the Instance's CA into ${HELD_CA_SECRET}`);
-
-  const tls = await kube.getJson<Data>({ kind: "secret", name: HELD_TLS_SECRET, namespace, ...ctx });
-  const leaves: Record<string, Pem> = {};
-  const leafOf = (host: string, stem: string): void => {
-    if (leaves[stem]) return;
-    const existing = { cert: decode(tls?.data, `${stem}.crt`) ?? "", key: decode(tls?.data, `${stem}.key`) ?? "" };
-    leaves[stem] = leafFits(existing, ca, host) ? existing : issueLeaf(ca, host);
-  };
-  for (const s of manifest.secrets) for (const h of s.hosts) leafOf(h.host, h.leaf);
-  return { objects: { pods, ca, leaves }, bundles: trustBundles(ca.cert, opts.caBundle), manifest, values };
+  return { objects: { pods }, manifest, values };
 }
 
 /**
