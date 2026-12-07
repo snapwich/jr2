@@ -749,8 +749,10 @@ func (c *call) namedHost(host string) bool {
 
 // lfsBatch sends one batch request of an operation (`download` or `upload`, the `basic`
 // transfer) and reads its answer, at most lfsAnswerMax bytes and at most one object for each
-// object that it asked about. A 401 asks the credential helper for the batch url, once, and sends
-// again with the pair it gives: auth keeps it for the next batch.
+// object that it asked about. A 401 of a batch url on the push url's own origin asks the credential
+// helper, once, and sends again with the pair it gives: auth keeps it for the next batch. auth goes
+// only to a batch url on the push url's origin, since an href on that origin can also fill it, and
+// a batch API on another origin gets no token (ADR-0051).
 func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, operation string, objects []lfsObject,
 	auth *string) ([]lfsAnswer, error) {
 	type object struct {
@@ -783,6 +785,7 @@ func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, o
 	} else if err := c.hrefRefusal(u); err != nil {
 		return nil, fmt.Errorf("the LFS server's batch url is refused: %w", err)
 	}
+	onOrigin := c.onPushOrigin(target)
 	for attempt := 0; ; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(raw))
 		if err != nil {
@@ -793,8 +796,10 @@ func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, o
 		for k, v := range api.header {
 			req.Header.Set(k, v)
 		}
-		if *auth != "" {
+		sentToken := false
+		if *auth != "" && onOrigin {
 			req.Header.Set("Authorization", *auth)
+			sentToken = true
 		}
 		res, err := client.Do(req)
 		if err != nil {
@@ -805,8 +810,11 @@ func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, o
 		}
 		answer, readErr := io.ReadAll(io.LimitReader(res.Body, lfsAnswerMax+1))
 		_ = res.Body.Close()
-		if res.StatusCode == http.StatusUnauthorized && attempt == 0 && *auth == "" {
-			if *auth = c.lfsCredential(ctx, target); *auth != "" {
+		if res.StatusCode == http.StatusUnauthorized && attempt == 0 && !sentToken && onOrigin {
+			if *auth == "" {
+				*auth = c.lfsCredential(ctx, target)
+			}
+			if *auth != "" {
 				continue
 			}
 		}
@@ -814,8 +822,8 @@ func (c *call) lfsBatch(ctx context.Context, client *http.Client, api *lfsAPI, o
 			why := fmt.Sprintf("the LFS server answered the batch request %d", res.StatusCode)
 			switch {
 			// The origin rule is why only when the push holds a token that the rule withheld.
-			case res.StatusCode == http.StatusUnauthorized && *auth == "" && !api.authenticated && c.holdsToken() &&
-				!c.onPushOrigin(target):
+			case res.StatusCode == http.StatusUnauthorized && !sentToken && !api.authenticated && c.holdsToken() &&
+				!onOrigin:
 				why += ": " + originRule + ", and the LFS server is on another origin"
 			case res.StatusCode == http.StatusUnauthorized, res.StatusCode == http.StatusForbidden:
 				why += ": the server refused the credential"

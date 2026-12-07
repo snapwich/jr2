@@ -977,6 +977,55 @@ func TestAnHrefOnTheBindingsOriginGetsTheTokenAfterA401(t *testing.T) {
 	}
 }
 
+// The token that an href on the push url's origin gets after a 401 goes to no batch API on another
+// origin: `.lfsconfig` names a batch API on another port, its hrefs are on the push url's origin,
+// and the push has more objects than one batch holds, so a second upload batch follows the PUT
+// that got the token (ADR-0051).
+func TestTheTokenOfAnHrefGoesToNoLaterBatchOnAnotherOrigin(t *testing.T) {
+	f := lfsFixture(t, "")
+	lfs := newLFSServer(t, f)
+	srv, want := httpsLFS(t, f, lfs)
+	lfs.hrefWant = want
+	foreign := newLFSServer(t, f)
+	foreign.hrefs = srv.URL + "/info/lfs"
+	api := httptest.NewTLSServer(foreign)
+	t.Cleanup(api.Close)
+	lfsConfigAtBase(t, f, api.URL+"/lfs")
+	files := map[string]string{}
+	for i := range lfsBatchSize + 1 {
+		content := fmt.Sprintf("object %d\n", i)
+		sum := sha256.Sum256([]byte(content))
+		oid := hex.EncodeToString(sum[:])
+		putObject(t, f.pod.GitDir, oid, []byte(content))
+		files[fmt.Sprintf("big/%03d.bin", i)] = pointerOf(content)
+	}
+	f.pod.Commit("add many large files", files)
+
+	req := f.lfsRequest(false)
+	req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
+	out := f.runner.Run(t.Context(), req)
+	t.Logf("%s %s", out.Outcome, out.Reason)
+	put := false
+	for _, r := range puts(lfs.requests()) {
+		put = put || r.Auth == want
+	}
+	if !put {
+		t.Fatalf("no PUT on the push url's origin carried the token: %+v", lfs.requests())
+	}
+	batches := 0
+	for _, r := range foreign.requests() {
+		if strings.HasSuffix(r.Path, "/objects/batch") {
+			batches++
+		}
+		if r.Auth != "" {
+			t.Fatalf("the batch API on another origin got an Authorization: %+v", r)
+		}
+	}
+	if batches < 2 {
+		t.Fatalf("the batch API on another origin got %d batches: %+v", batches, foreign.requests())
+	}
+}
+
 // A private LFS server that `.lfsconfig` names on another host gets no token: the batch that
 // the check sends before the upload answers 401, the reason names the origin rule, and nothing
 // is pushed.
