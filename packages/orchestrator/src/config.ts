@@ -380,7 +380,9 @@ export type SecretEntry = {
    * case, one space and the Stand-in. With a `scheme`, it swaps only that scheme, in any case, one
    * space and the Stand-in: not the Stand-in alone, and not another scheme of the list. A scheme is
    * an RFC 7235 token of at most 64 characters, and not `Basic`:
-   * `secrets[<i>].scheme "<scheme>" is not an auth scheme`. */
+   * `secrets[<i>].scheme "<scheme>" is not an auth scheme`. The secret of an MCP server states no
+   * scheme or `Bearer`, because the Harness sends it as `Bearer <Stand-in>`:
+   * `secrets[<i>].scheme "<scheme>" is not Bearer`. */
   scheme?: string;
 };
 

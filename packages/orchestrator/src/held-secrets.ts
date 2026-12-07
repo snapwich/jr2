@@ -604,6 +604,16 @@ export function heldSecretsOf(
             "make from a Held secret — drop scheme, or name the scheme that the host takes (ADR-0059)",
         );
       }
+      // For an MCP server's secret (ADR-0079): the Harness sends `Bearer <Stand-in>`, and the
+      // Custodian swaps the stated scheme alone, so another scheme removes the header on each call.
+      for (const s of serverHosts.get(e.name) ?? []) {
+        if (e.scheme.toLowerCase() === "bearer") break;
+        throw new Error(
+          `${e.at}.scheme ${JSON.stringify(e.scheme)} is not Bearer, the scheme in which the Harness sends the ` +
+            `Stand-in of ${e.name} to mcp.${s.server}.url — the Custodian would not swap it, and each call of that ` +
+            "server would arrive with no credential. Drop scheme, or state Bearer (ADR-0059, ADR-0079)",
+        );
+      }
     }
 
     // R5 (+ the §3.4 default and R9)

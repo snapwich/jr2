@@ -588,6 +588,26 @@ test("an MCP server's secret with no hosts is bound to its url's host, in author
   for (const paths of [["/"], ["/mcp"], ["/other", "/m/", "/mcp"]]) {
     assert.doesNotThrow(() => rules({ secrets: [{ name: "A_TOKEN", value: SECRET, paths }], mcp }), paths.join());
   }
+  // A stated scheme that is not Bearer is refused: the Harness sends `Bearer <Stand-in>`, which the
+  // Custodian then does not swap, and so it removes the header on each call.
+  for (const scheme of ["Splunk", "Token"]) {
+    assert.throws(
+      () => rules({ secrets: [{ name: "A_TOKEN", value: SECRET, scheme }], mcp }),
+      {
+        message:
+          `secrets[0].scheme "${scheme}" is not Bearer, the scheme in which the Harness sends the Stand-in of ` +
+          "A_TOKEN to mcp.a.url — the Custodian would not swap it, and each call of that server would arrive with " +
+          "no credential. Drop scheme, or state Bearer (ADR-0059, ADR-0079)",
+      },
+      scheme,
+    );
+  }
+  for (const scheme of ["Bearer", "bearer"]) {
+    assert.equal(
+      rules({ secrets: [{ name: "A_TOKEN", value: SECRET, scheme }], mcp }).manifest.secrets[0]?.scheme,
+      scheme,
+    );
+  }
   // A server that is not named does not bind: nothing claims its secret.
   assert.deepEqual(
     heldSecretsOf({ secrets: [{ name: "A_TOKEN", value: SECRET }], mcp }, new Set()).manifest.secrets,
