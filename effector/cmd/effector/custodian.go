@@ -167,8 +167,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		runner.Lock = &kinds.Lock{}
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
 			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
-			GitLFS: pushkind.DefaultGitLFS, Sandbox: sandbox,
-			SandboxRoot: sandboxRoot, RepoCache: repoCache}
+			Sandbox: sandbox, SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
 			PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
 	}

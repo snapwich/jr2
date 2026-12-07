@@ -50,7 +50,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snapwich/jr2/effector/internal/dialguard"
+	"github.com/snapwich/jr2/effector/internal/connector"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -179,11 +179,23 @@ func (c *call) fetchFromCache(ctx context.Context) ([]string, bool) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, CacheTimeout)
 	defer cancel()
+	// The cache is named exactly for this fetch alone (ADR-0059): its own connector, whose only
+	// host is the cache's. The call's connector, which each dial toward the remote takes, never
+	// reaches it.
+	conn, err := connector.Start(connector.Options{Guard: c.r.Guard, Lookup: c.cacheLookup, Exact: c.isCacheHost})
+	if err != nil {
+		return nil, false
+	}
+	defer func() {
+		conn.Close()
+		c.cacheRefused = conn.Refused()
+	}()
 	specs := []string{"+refs/heads/*:refs/jr2/cache/heads/*"}
 	if name == "" {
 		specs = append(specs, "+HEAD:refs/jr2/cache/HEAD")
 	}
-	args := append(c.cacheHeaders(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", url)
+	args := append(append([]string{"-c", "http.proxy=" + conn.URL()}, c.cacheHeaders()...), "fetch", "-q",
+		"--no-tags", "--no-write-fetch-head", "--", url)
 	if _, err := c.repo.GitEnv(ctx, nil, []string{"GIT_ALLOW_PROTOCOL=http"}, append(args, specs...)...); err != nil {
 		return nil, false
 	}
@@ -225,9 +237,10 @@ func (c *call) copyLFSFromCache(ctx context.Context, o lfsObject, dst string) er
 	if c.spec.Base != "" {
 		req.Header.Set(HeaderRepoBase, c.spec.Base)
 	}
-	// The cache is the Instance's own, at the address that the operator gave: named exactly.
+	// The cache is the Instance's own, at the address that the operator gave: named exactly, and no
+	// other host is.
 	client := &http.Client{
-		Transport:     &http.Transport{Proxy: nil, DialContext: c.r.Guard.DialContext(c.lookup, dialguard.Exact)},
+		Transport:     &http.Transport{Proxy: nil, DialContext: c.r.Guard.DialContext(c.cacheLookup, c.isCacheHost)},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {

@@ -11,7 +11,7 @@
 //
 // Outcomes, every one output: `pushed` (the published commit, its source — the Agent's commit —
 // what the remote held before, and how many new commits it sent), `rejected` (a stage — fetch,
-// import, sign, upload, push — and git's or git-lfs's words), `diverged` (signing: the published
+// import, sign, upload, push — and git's or the LFS server's words), `diverged` (signing: the published
 // commit is not in the Agent's history, and no fallback pairs it; nothing was pushed), `unknown`
 // (the push may have reached the remote, and no answer came).
 //
@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -69,14 +70,11 @@ type Runner struct {
 	WorkRoot, ReposRoot, GitRoot, Scratch string
 	// Helper is this binary's path: git's credential helper for a token.
 	Helper string
-	// GitLFS is jr2's own git-lfs, which uploads a push's LFS objects (ADR-0067). Default
-	// DefaultGitLFS, in the Effector's image.
-	GitLFS string
 	// CAFile is the instance's caBundle (ADR-0020), when one is mounted.
 	CAFile   string
 	Scrubber *scrub.Scrubber
-	// Guard judges each address that the push's own HTTP clients dial: the LFS batch, and the
-	// Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
+	// Guard judges each address that the push's own HTTP clients dial: the LFS batch API, the
+	// upload's hrefs, and the Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
 	Guard *dialguard.Guard
 	// Lookup gives the addresses of a name for each dial of a push: its own, and its connector's.
 	// nil looks each name up as it is written (dialguard.SystemLookup), and the Repo cache's name
@@ -96,6 +94,9 @@ type Runner struct {
 	// MaxPack bounds the bytes of the objects that a push reads from the Sandbox. Default
 	// DefaultMaxPack.
 	MaxPack int64
+	// MaxSyncBundle bounds the bytes of the sync bundle that a push answers. Default
+	// DefaultMaxSyncBundle.
+	MaxSyncBundle int64
 	// RepoCache is the host:port of the Instance's Repo cache, which the Effector of a Sandbox's
 	// Custodian asks for the commits and the LFS objects that the cache holds (ADR-0067); "" asks
 	// none (guest.go).
@@ -153,9 +154,12 @@ type call struct {
 	// sshCommand is the call's ssh command, as core.sshCommand holds it: the LFS batch's
 	// git-lfs-authenticate runs it too.
 	sshCommand string
-	// conn is the call's connector (ADR-0068): the `http.proxy` of each git and git-lfs that the
-	// call starts, so that the dial guard judges their dials.
+	// conn is the call's connector (ADR-0068): the `http.proxy` of each git that the call starts
+	// toward the remote, so that the dial guard judges their dials. It names only the push url's
+	// own host exactly, and never reaches the Instance's Repo cache.
 	conn *connector.Connector
+	// cacheRefused are the dials of the fetch from the Repo cache that its own connector refused.
+	cacheRefused []string
 	// agentGroup is the process group of the gpg-agent this call started: the call stops it and
 	// waits for it to end before the push settles and releases the Lock's `gpg` class (ADR-0068).
 	agentGroup int
@@ -174,7 +178,7 @@ func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	}
 	if c.conn != nil {
 		c.conn.Close()
-		out = withRefusals(out, c.conn.Refused())
+		out = withRefusals(out, append(c.cacheRefused, c.conn.Refused()...))
 	}
 	s := r.Scrubber.With(c.built)
 	out.Reason = s.String(out.Reason)
@@ -184,8 +188,8 @@ func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	return out
 }
 
-// withRefusals names, in the reason of an outcome that did not push, each dial of git or git-lfs
-// that the guard refused: git's own words for it name no cause.
+// withRefusals names, in the reason of an outcome that did not push, each dial of git that the
+// guard refused: git's own words for it name no cause.
 func withRefusals(out wire.Output, refused []string) wire.Output {
 	if len(refused) == 0 || out.Outcome == wire.OutcomePushed {
 		return out
@@ -220,8 +224,11 @@ func (c *call) run(ctx context.Context) wire.Output {
 	if err != nil {
 		return rejected("push", err.Error(), "")
 	}
-	// git and git-lfs dial through the call's connector alone (ADR-0068).
-	if c.conn, err = connector.Start(connector.Options{Guard: r.Guard, Lookup: c.lookup, Exact: c.exactHost}); err != nil {
+	// git dials through the call's connector alone (ADR-0068). Toward the remote, only the push
+	// url's own host is named exactly, and the Repo cache's name has no address: the fetch from the
+	// cache has a connector of its own (fetchFromCache).
+	if c.conn, err = connector.Start(connector.Options{Guard: r.Guard, Lookup: c.remoteLookup,
+		Exact: c.namedHost}); err != nil {
 		return rejected("push", "the connector could not start: "+err.Error(), "")
 	}
 	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: caches,
@@ -373,6 +380,9 @@ func (c *call) credential() ([]string, string, error) {
 		if c.entry.Push.SSHKey == "" {
 			return nil, "", errors.New("the url is ssh and the git.credentials entry's push credential is a token")
 		}
+		if _, err := sshHost(strings.TrimSpace(c.spec.URL)); err != nil {
+			return nil, "", err
+		}
 		return nil, "ssh", nil
 	case gitclean.SchemeLocal:
 		// A local repository: no credential crosses. Only the tests' remotes are one (AllowLocal).
@@ -390,9 +400,8 @@ func (c *call) credential() ([]string, string, error) {
 // is one ssh refuses).
 func (c *call) configure(ctx context.Context) error {
 	repo := c.repo
-	// Each connection of git and git-lfs goes through the call's connector, which judges its dial
-	// (ADR-0068). The environment holds no proxy (gitclean clears it), and git-lfs reads
-	// `http.proxy` as git does.
+	// Each connection of git goes through the call's connector, which judges its dial (ADR-0068).
+	// The environment holds no proxy (gitclean clears it).
 	if _, err := repo.Git(ctx, nil, "config", "http.proxy", c.conn.URL()); err != nil {
 		return err
 	}
@@ -441,6 +450,51 @@ func (c *call) configure(ctx context.Context) error {
 		c.sshCommand = cmd
 	}
 	return nil
+}
+
+// sshHost is the host of an ssh url as git reads it: git percent-decodes an `ssh://` url
+// (url_decode in its connect.c) and does not decode a scp-like `[user@]host:path`. ssh puts the
+// host into its ProxyCommand (%h), which a shell reads, so the host must be a plain name or an IP
+// address with no zone; any other host is refused before any ssh starts.
+func sshHost(raw string) (string, error) {
+	var host string
+	if _, rest, ok := strings.Cut(raw, "://"); ok {
+		authority, _, _ := strings.Cut(rest, "/")
+		decoded, err := url.PathUnescape(authority)
+		if err != nil {
+			return "", errors.New("the ssh url's host is not percent-encoded as a url's is")
+		}
+		host = decoded[strings.LastIndex(decoded, "@")+1:]
+		if strings.HasPrefix(host, "[") {
+			end := strings.Index(host, "]")
+			if end < 0 {
+				return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone", host)
+			}
+			host = host[1:end]
+		} else {
+			host, _, _ = strings.Cut(host, ":")
+		}
+	} else {
+		colon := strings.Index(raw, ":")
+		if strings.HasPrefix(raw, "[") || strings.Contains(raw, "@[") {
+			// `[host]:path` and `user@[host]:path`: the colon after the bracket ends the host.
+			if end := strings.Index(raw, "]:"); end >= 0 {
+				colon = end + 1
+			}
+		}
+		if colon < 0 {
+			return "", errors.New("the ssh url names no host")
+		}
+		host = raw[:colon]
+		host = strings.Trim(host[strings.LastIndex(host, "@")+1:], "[]")
+	}
+	if hostName.MatchString(host) {
+		return host, nil
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() == "" {
+		return host, nil
+	}
+	return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone", host)
 }
 
 func copyKey(from, to string) (string, error) {
@@ -722,6 +776,13 @@ func (c *call) sign(ctx context.Context, sha, pub string, base []string) (*signe
 	return &signed{target: target, via: via, made: mine[target]}, nil
 }
 
+// DefaultMaxSyncBundle is the bound on the bytes of the sync bundle that a push answers: 32 MiB.
+// The bundle rides the push's answer as base64 (4/3 of its bytes, about 43 MiB), and the
+// Orchestrator reads at most 64 MiB of an Effector's answer (MAX_EFFECTOR_ANSWER_BYTES), so the
+// rest of the answer keeps room. The bundle holds the published commits, whose trees and blobs the
+// Agent's store holds, so a push of a few thousand commits is far below it.
+const DefaultMaxSyncBundle = 32 << 20
+
 // bundleOf is the sync's bundle: the signed commits only. Its prerequisite is the Agent's own tip,
 // so it carries commit objects and no tree or blob the Agent's store does not hold.
 func (c *call) bundleOf(ctx context.Context, target, sha string) (string, *wire.Output) {
@@ -733,9 +794,22 @@ func (c *call) bundleOf(ctx context.Context, target, sha string) (string, *wire.
 	if _, err := repo.Git(ctx, nil, "bundle", "create", "-q", file, "refs/jr2/out", not, sha); err != nil {
 		return "", ptr(rejected("sign", "the sync bundle could not be written", tail(stderrOf(err))))
 	}
-	raw, err := os.ReadFile(file)
+	most := c.r.MaxSyncBundle
+	if most <= 0 {
+		most = DefaultMaxSyncBundle
+	}
+	f, err := os.Open(file)
 	if err != nil {
 		return "", ptr(rejected("sign", "the sync bundle could not be read", ""))
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(f, most+1))
+	if err != nil {
+		return "", ptr(rejected("sign", "the sync bundle could not be read", ""))
+	}
+	if int64(len(raw)) > most {
+		return "", ptr(rejected("sign", fmt.Sprintf("the sync bundle of the published commits is more than the %d "+
+			"bytes that a push's answer carries; push fewer commits at a time; nothing was pushed", most), ""))
 	}
 	return base64.StdEncoding.EncodeToString(raw), nil
 }

@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -106,6 +107,8 @@ func TestAnSSHPushConnectsThroughTheEffectorsProxyCommand(t *testing.T) {
 func TestTheGuardJudgesTheDialOfAnSSHPush(t *testing.T) {
 	f := sshFixture(t)
 	f.runner.Guard = nil
+	// ssh-dial runs as the test binary under its own name: no exemption.
+	f.runner.Helper = os.Args[0]
 	b := newBanners(t)
 	req := f.request(false, nil)
 	req.Push.URL = "ssh://git@127.0.0.1:" + b.port() + "/app.git"
@@ -123,25 +126,26 @@ func TestTheGuardJudgesTheDialOfAnSSHPush(t *testing.T) {
 }
 
 // ssh-dial judges each dial as the connector does: a private address only for the host that
-// --exact names, never loopback without the test's exemption; it carries the bytes both ways.
+// --exact names, never loopback without the test's exemption (the seam of sshDial); it carries the
+// bytes both ways.
 func TestSSHDialCarriesOnlyWhatTheGuardPermits(t *testing.T) {
 	lookup := func(_ context.Context, host string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("10.255.255.1")}, nil
 	}
 	var stderr bytes.Buffer
 	if code := sshDial([]string{"--", "inner.example.com", "22"}, strings.NewReader(""), io.Discard, &stderr,
-		lookup); code != 1 || !strings.Contains(stderr.String(), "the dial guard refuses 10.255.255.1 (private)") {
+		lookup, nil); code != 1 || !strings.Contains(stderr.String(), "the dial guard refuses 10.255.255.1 (private)") {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
 	stderr.Reset()
 	if code := sshDial([]string{"--exact", "git.example.com", "--", "inner.example.com", "22"},
-		strings.NewReader(""), io.Discard, &stderr, lookup); code != 1 ||
+		strings.NewReader(""), io.Discard, &stderr, lookup, nil); code != 1 ||
 		!strings.Contains(stderr.String(), "private") {
 		t.Fatalf("a host that --exact does not name: exit %d: %s", code, stderr.String())
 	}
 	stderr.Reset()
 	if code := sshDial([]string{"--cluster", "203.0.113.0/24", "--", "203.0.113.7", "22"},
-		strings.NewReader(""), io.Discard, &stderr, lookup); code != 1 ||
+		strings.NewReader(""), io.Discard, &stderr, lookup, nil); code != 1 ||
 		!strings.Contains(stderr.String(), "the dial guard refuses 203.0.113.7 (cluster)") {
 		t.Fatalf("a range of the cluster: exit %d: %s", code, stderr.String())
 	}
@@ -162,13 +166,71 @@ func TestSSHDialCarriesOnlyWhatTheGuardPermits(t *testing.T) {
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	stderr.Reset()
 	if code := sshDial([]string{"--", "127.0.0.1", port}, strings.NewReader("x"), io.Discard, &stderr,
-		lookup); code != 1 || !strings.Contains(stderr.String(), "(loopback)") {
+		lookup, nil); code != 1 || !strings.Contains(stderr.String(), "(loopback)") {
 		t.Fatalf("loopback: exit %d: %s", code, stderr.String())
 	}
 	var out bytes.Buffer
 	stderr.Reset()
-	if code := sshDial([]string{"--exempt", "127.0.0.0/8", "--", "127.0.0.1", port},
-		strings.NewReader("both ways\n"), &out, &stderr, lookup); code != 0 || out.String() != "both ways\n" {
+	if code := sshDial([]string{"--", "127.0.0.1", port}, strings.NewReader("both ways\n"), &out, &stderr, lookup,
+		loopback); code != 0 || out.String() != "both ways\n" {
 		t.Fatalf("exit %d, %q: %s", code, out.String(), stderr.String())
+	}
+}
+
+// The exemption of the guard is a seam of the tests, never an option of the product's binary: a
+// caller in the pod that can run `ssh-dial` cannot give one.
+func TestSSHDialHasNoExemptOption(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	var stderr bytes.Buffer
+	if code := SSHDial([]string{"--exempt", "127.0.0.0/8", "--", "127.0.0.1", port}, strings.NewReader(""),
+		io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "flag provided but not defined: -exempt") {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+}
+
+// The host of an ssh push url is checked as git reads it: git percent-decodes an `ssh://` url, and
+// ssh puts the host into its ProxyCommand. A host that is not a plain name or an IP address with
+// no zone, after the decode, is refused before any ssh starts. A url that Go's parser refuses is
+// refused as a scheme that jr2 does not push over, before any ssh too.
+func TestAnSSHHostIsCheckedAfterItsPercentDecode(t *testing.T) {
+	const notAHost, notAScheme = "not a host name", "scheme is not one jr2 pushes over"
+	for i, tc := range []struct{ url, why string }{
+		{"ssh://git@[fe80::1%25eth0]/app.git", notAHost},
+		{"ssh://git@[::1%25lo]:22/app.git", notAHost},
+		{"ssh://git@-oProxyCommand=x/app.git", notAHost},
+		{"git@a$(id).example:app.git", notAHost},
+		{"git@[fe80::1%eth0]:app.git", notAHost},
+		{"ssh://git@evil%27%3Btouch%20pwned%3B%27.example/app.git", notAScheme},
+		{"ssh://git@%5Bfe80::1%25eth0%5D/app.git", notAScheme},
+		{"ssh://git@lfs-host.test/app.git", ""},
+		{"ssh://git@[2001:db8::1]:22/app.git", ""},
+		{"git@lfs-host.test:app.git", ""},
+	} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			f := lfsFixture(t, "")
+			log := sshServerTools(t, sshServer{})
+			f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+			req := sshPush(t, f)
+			req.Push.URL = tc.url
+			out := f.runner.Run(t.Context(), req)
+			raw, _ := os.ReadFile(log)
+			if tc.why == "" {
+				if strings.Contains(out.Reason, notAHost) || len(raw) == 0 {
+					t.Fatalf("%s: a good host was refused, or ssh did not start: %+v; ssh log %q", tc.url, out, raw)
+				}
+				return
+			}
+			if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "push" || !strings.Contains(out.Reason, tc.why) {
+				t.Fatalf("%s: got %+v %+v", tc.url, out, out.Push)
+			}
+			if len(raw) != 0 {
+				t.Fatalf("%s: ssh started: %s", tc.url, raw)
+			}
+		})
 	}
 }

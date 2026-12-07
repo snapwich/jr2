@@ -1,31 +1,35 @@
 package pushkind
 
 // A push uploads its large files first (ADR-0067). When the commits that a push publishes hold
-// Git LFS pointers, the Effector uploads those objects before it updates the branch:
+// Git LFS pointers, the Effector uploads those objects before it updates the branch, with its own
+// client of the batch API (lfsbatch.go): no git-lfs process runs in a push (ADR-0068).
 //
 //  1. It lists the pointers: each blob of `rev-list --objects <published> --not <held>` that is
-//     at most 1024 bytes and parses as a pointer. A push with no pointer runs no git-lfs.
-//  2. It asks the LFS server's batch API which objects the server holds, with a download batch
-//     (lfsbatch.go). An object that the server holds is not uploaded, and needs no local copy. An
-//     object that the answer leaves out is `rejected` at once.
+//     at most 1024 bytes and parses as a pointer, as git-lfs reads one. A push with no pointer
+//     asks no LFS server. A push of more than lfsObjectsMax objects is `rejected`, so the batches
+//     of one push are bounded too.
+//  2. It asks the LFS server's batch API which objects the server holds, with a download batch.
+//     An object that the server holds is not uploaded, and needs no local copy. An object that the
+//     answer leaves out is `rejected` at once.
 //  3. It reads each object that the server lacks as DATA: from the Agent's
 //     `<git dir>/lfs/objects`, opened beneath the git dir with no symlink (package beneath), else
 //     from the node cache's `lfs/objects`. It checks each one against its oid (sha256) and its
 //     size, and copies it into the call's own scratch repository. git never runs with the
 //     Agent's repository as its repository, and nothing of the Agent's config is read.
-//  4. It runs jr2's own git-lfs (GitLFS) as `push --object-id` in the scratch repository, to the
-//     push url.
+//  4. It uploads them: an upload batch, then, for each object that the answer gives an `upload`
+//     action, a PUT of its bytes to the action's href and a POST to its `verify` action (the
+//     `basic` transfer). An ssh server is asked over git-lfs-transfer (put-object,
+//     verify-object), else over https with the header that git-lfs-authenticate gives.
 //  5. It asks the batch API again, with a download batch: the server must hold each object that
-//     was uploaded. git-lfs's exit code alone does not say so: a PUT or a verify that answers 422
-//     makes it exit 0.
+//     was uploaded. A PUT and a verify that answer 200 do not prove that the server stored it.
 //
 // The LFS server is the first of `lfs.pushurl`, `lfs.url`, `remote.origin.lfspushurl` and
 // `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base in the node cache, as git-lfs
-// chooses for an upload; else git-lfs derives it from the push url.
+// chooses for an upload; else the one that git-lfs derives from the push url.
 //
-// The credential is the push's own: an https token goes only through the origin-scoped helper,
-// so an LFS server or an upload href on another origin gets no token, and an href there gets only
-// the headers of the batch answer (ADR-0051). An upload that fails is `rejected` at stage
+// The credential is the push's own: an https token goes, after a 401, only to the push url's own
+// origin (ADR-0051), so an LFS server or an upload href on another origin gets no token, and an
+// href there gets only the headers of its action. An upload that fails is `rejected` at stage
 // `upload`, and nothing is pushed.
 
 import (
@@ -38,25 +42,16 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/snapwich/jr2/effector/internal/beneath"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
-	"github.com/snapwich/jr2/effector/internal/reaper"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
-
-// DefaultGitLFS is jr2's own git-lfs in the Effector's image (deploy/effector/Dockerfile copies it
-// there), in a folder of gitclean.Path. The Effector runs only in a Custodian (ADR-0068), whose
-// `effector` container mounts no /opt/jr2: that volume is the Sandbox's and the Command pod's
-// (ADR-0037). jr2's code calls git-lfs by its absolute path, never by PATH (ADR-0053).
-const DefaultGitLFS = "/usr/local/bin/git-lfs"
 
 // lfsPointerMax is the largest blob that git-lfs reads as a pointer.
 const lfsPointerMax = 1024
@@ -66,6 +61,10 @@ const lfsBatchChunk = 1024
 
 // stageUpload is the stage of an output whose LFS upload failed.
 const stageUpload = "upload"
+
+// lfsObjectsMax bounds the LFS objects of one push: each question to the server is then at most
+// lfsObjectsMax/lfsBatchSize batches. A test changes it.
+var lfsObjectsMax = 10_000
 
 // lfsObject is one LFS object that a push publishes, and the first path that points to it.
 type lfsObject struct {
@@ -91,6 +90,10 @@ func (c *call) uploadLFS(ctx context.Context, published string, held []string) *
 	}
 	if len(objects) == 0 {
 		return nil
+	}
+	if len(objects) > lfsObjectsMax {
+		return ptr(rejected(stageUpload, fmt.Sprintf("the commits to publish hold %d LFS objects, more than the %d "+
+			"that one push uploads; push the commits in smaller parts; nothing was pushed", len(objects), lfsObjectsMax), ""))
 	}
 	endpoint, err := c.lfsEndpoint(ctx)
 	if err != nil {
@@ -131,15 +134,15 @@ func (c *call) uploadLFS(ctx context.Context, published string, held []string) *
 			return ptr(rejected(stageUpload, err.Error()+"; nothing was pushed", ""))
 		}
 	}
-	words, out := c.runLFS(ctx, endpoint, need)
-	if out != nil {
-		return out
+	if err := c.lfsUpload(ctx, endpoint, need); err != nil {
+		return ptr(rejected(stageUpload, "the LFS objects of "+namesOf(need)+" could not be uploaded: "+
+			withoutQueries(err.Error())+"; nothing was pushed", ""))
 	}
-	// git-lfs exited 0. The server must hold each object now: ask it.
+	// The server must hold each object now: ask it.
 	after, err := c.lfsHeld(ctx, endpoint, need)
 	if err != nil {
 		return ptr(rejected(stageUpload, "the upload of the LFS objects of "+namesOf(need)+" could not be "+
-			"confirmed: "+withoutQueries(err.Error())+"; nothing was pushed", tail(words)))
+			"confirmed: "+withoutQueries(err.Error())+"; nothing was pushed", ""))
 	}
 	var lacking []lfsObject
 	why := ""
@@ -158,10 +161,7 @@ func (c *call) uploadLFS(ctx context.Context, published string, held []string) *
 	if why != "" {
 		reason += " (" + why + ")"
 	}
-	if last := lastLine(words); last != "" {
-		reason += "; git-lfs: " + last
-	}
-	return ptr(rejected(stageUpload, reason+"; nothing was pushed", tail(words)))
+	return ptr(rejected(stageUpload, reason+"; nothing was pushed", ""))
 }
 
 // lfsPointers lists the pointer blobs that published adds to held, one per oid, sorted by path.
@@ -505,122 +505,14 @@ var (
 	hostName   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 )
 
-// runLFS runs git-lfs `push --object-id` in the scratch repository, to the push url, with the
-// push's credential config (the helper or the ssh command, the CA file). It answers git-lfs's
-// words with no query of a url, and an output when git-lfs failed. An exit of 0 is not proof that
-// the server holds the objects: the caller asks the server.
-func (c *call) runLFS(ctx context.Context, endpoint string, objects []lfsObject) (string, *wire.Output) {
-	repo := c.repo
-	settings := [][2]string{
-		// A lock is not the push's business: git-lfs asks the server about none.
-		{"lfs.locksverify", "false"},
-		// git-lfs's own default, set so that nothing else chooses it: an ssh server is asked over
-		// the pure SSH protocol (git-lfs-transfer) when it speaks it, else through
-		// git-lfs-authenticate. The check (lfsHeldSSH) negotiates in the same order as the upload,
-		// so a server that speaks only one of them works.
-		{"lfs.sshtransfer", "negotiate"},
-		// git-lfs multiplexes its ssh sessions by default, through a sock-* folder that it makes in
-		// XDG_RUNTIME_DIR or TMPDIR and never removes: each ssh push would leave one. The cache
-		// agent sets the same.
-		{"lfs.ssh.automultiplex", "false"},
-	}
-	if endpoint != "" {
-		settings = append(settings, [2]string{"lfs.url", endpoint})
-	}
-	for _, kv := range settings {
-		if _, err := repo.Git(ctx, nil, "config", kv[0], kv[1]); err != nil {
-			return "", ptr(rejected(stageUpload, "the LFS upload could not be configured; nothing was pushed",
-				tail(stderrOf(err))))
-		}
-	}
-	program := c.r.GitLFS
-	if program == "" {
-		program = DefaultGitLFS
-	}
-	var oids strings.Builder
-	for _, o := range objects {
-		oids.WriteString(o.oid + "\n")
-	}
-	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, program, "push", "--object-id", "--stdin", c.spec.URL)
-	cmd.Env = append(repo.Env(), "GIT_DIR="+repo.Dir)
-	cmd.Dir = repo.Dir
-	cmd.Stdin = strings.NewReader(oids.String())
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.WaitDelay = time.Second
-	err := reaper.Run(ctx, cmd)
-	words := withoutQueries(strings.TrimSpace(stdout.String() + "\n" + stderr.String()))
-	if err == nil {
-		return words, nil
-	}
-	reason := "the LFS objects of " + namesOf(objects) + " could not be uploaded"
-	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		reason += ": the timeout passed"
-	case errors.Is(err, exec.ErrNotFound), errors.Is(err, os.ErrNotExist):
-		reason += ": this Effector holds no git-lfs at " + program
-	default:
-		switch why := classify(words, ctx); {
-		case why == refusedCredential && c.namesOtherOrigin(words):
-			// The helper gave git-lfs no token for that url: say why, not that a token was refused.
-			reason += ": a url on another origin asked for a credential, and " + originRule
-		case why == refusedCredential, why == "the remote's TLS certificate is not trusted":
-			reason += ": " + why
-		}
-		if last := lastLine(words); last != "" {
-			reason += "; git-lfs: " + last
-		}
-	}
-	return words, ptr(rejected(stageUpload, reason+"; nothing was pushed", tail(words)))
-}
-
-// namesOtherOrigin reports that the push holds a token (an https push url) and that git-lfs's
-// words name an http(s) url whose origin is not the push url's: the credential helper answers no
-// such url.
-func (c *call) namesOtherOrigin(words string) bool {
-	if !c.holdsToken() {
-		return false
-	}
-	for _, u := range httpURL.FindAllString(words, -1) {
-		if !c.onPushOrigin(u) {
-			return true
-		}
-	}
-	return false
-}
-
-var httpURL = regexp.MustCompile(`(?i)\bhttps?://[^\s"'<>]+`)
-
-// urlQuery is the query and the fragment of a url in git-lfs's words.
+// urlQuery is the query and the fragment of a url in a reason.
 var urlQuery = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s?#"'<>]*)[?#][^\s"'<>]*`)
 
-// withoutQueries removes the query and the fragment of each url in git-lfs's words. An upload
-// href can carry its credential in its query (a presigned url), and the scrubber does not know
-// that value, so the Agent must not read it.
+// withoutQueries removes the query and the fragment of each url in a reason. An upload href can
+// carry its credential in its query (a presigned url), and the scrubber does not know that value,
+// so the Agent must not read it.
 func withoutQueries(words string) string {
 	return urlQuery.ReplaceAllString(words, "$1?…")
-}
-
-// lastLine is git-lfs's summary of a failure, at most 300 bytes: the last line that says
-// "failed" or "error", else the last line that is not its progress.
-func lastLine(words string) string {
-	last, failed := "", ""
-	for line := range strings.FieldsFuncSeq(words, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if line = strings.TrimSpace(line); line == "" || strings.HasPrefix(line, "Uploading LFS objects") {
-			continue
-		}
-		last = line
-		if l := strings.ToLower(line); strings.Contains(l, "failed") || strings.Contains(l, "error") {
-			failed = line
-		}
-	}
-	if failed != "" {
-		last = failed
-	}
-	if len(last) > 300 {
-		last = last[:300] + "…"
-	}
-	return last
 }
 
 // namesOf names the files of an upload: the first three, and how many more.

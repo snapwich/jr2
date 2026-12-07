@@ -25,25 +25,26 @@ const sshDialPrefix = "jr2 ssh-dial:"
 // SSHDial is the ProxyCommand of each ssh that a push starts: it connects stdin and stdout to
 // host:port through the dial guard, and ends when either side ends. Its arguments:
 //
-//	ssh-dial [--exact HOST] [--cluster CIDR]... [--exempt CIDR]... -- HOST PORT
+//	ssh-dial [--exact HOST] [--cluster CIDR]... -- HOST PORT
 //
 // --exact names the host that the config names exactly (the push url's own host, ADR-0059):
 // only a dial for it may reach a private address. --cluster is a range of the cluster
-// (dialguard.Guard.Cluster), and --exempt a test's seam (dialguard.Guard.TestExempt), which only a
-// test's Runner sets. The name is looked up as it is written (dialguard.SystemLookup). A refused
-// dial writes the guard's reason to stderr, which ssh copies into its own: the push's reason
-// names it.
+// (dialguard.Guard.Cluster). No option exempts an address from the guard: a caller in the pod
+// that can run ssh-dial must not reach what the guard refuses. The name is looked up as it is
+// written (dialguard.SystemLookup). A refused dial writes the guard's reason to stderr, which ssh
+// copies into its own: the push's reason names it.
 func SSHDial(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
-	return sshDial(args, stdin, stdout, stderr, dialguard.SystemLookup)
+	return sshDial(args, stdin, stdout, stderr, dialguard.SystemLookup, nil)
 }
 
-func sshDial(args []string, stdin io.Reader, stdout, stderr io.Writer, lookup dialguard.Lookup) int {
+func sshDial(args []string, stdin io.Reader, stdout, stderr io.Writer, lookup dialguard.Lookup,
+	exempt []netip.Prefix) int {
 	fs := flag.NewFlagSet(SSHDialCommand, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	exact := fs.String("exact", "", "the host that the config names exactly")
-	g := &dialguard.Guard{}
+	// exempt is the tests' seam (dialguard.Guard.TestExempt): only a test binary passes one.
+	g := &dialguard.Guard{TestExempt: exempt}
 	fs.Func("cluster", "a range of the cluster", prefixInto(&g.Cluster))
-	fs.Func("exempt", "an exempt range (tests alone)", prefixInto(&g.TestExempt))
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -107,9 +108,6 @@ func (c *call) sshDialArgs() string {
 	if g := c.r.Guard; g != nil {
 		for _, p := range g.Cluster {
 			words = append(words, "--cluster", p.String())
-		}
-		for _, p := range g.TestExempt {
-			words = append(words, "--exempt", p.String())
 		}
 	}
 	return strings.Join(append(words, "--", "'%h'", "%p"), " ")

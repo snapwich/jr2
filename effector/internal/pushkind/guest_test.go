@@ -525,7 +525,10 @@ func newFakeCache(t *testing.T, f *fixture) *fakeCache {
 	gittest.Git(t, c.root, "clone", "-q", "--mirror", f.pod.Remote, c.mirror)
 	srv := httptest.NewServer(c)
 	t.Cleanup(srv.Close)
-	f.runner.RepoCache = srv.Listener.Addr().String()
+	// By a name of its own: the LFS server of a test is on 127.0.0.1, and the cache is never a
+	// target of an upload.
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	f.runner.RepoCache = net.JoinHostPort("localhost", port)
 	return c
 }
 

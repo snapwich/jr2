@@ -13,12 +13,13 @@ import (
 	"testing"
 
 	"github.com/snapwich/jr2/effector/internal/gitclean"
+	"github.com/snapwich/jr2/effector/internal/secrets"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
 // names makes the runner's lookup answer the test's names: each one is an address of the map, and
-// any other name is not found. A name that git or git-lfs dials for itself is not found, so a
-// push to one of these names works only through the call's connector (ADR-0068).
+// any other name is not found. A name that git dials for itself is not found, so a push to one of
+// these names works only through the call's connector (ADR-0068).
 func names(f *fixture, m map[string]string) {
 	f.runner.Lookup = func(_ context.Context, host string) ([]netip.Addr, error) {
 		if a, ok := m[host]; ok {
@@ -48,8 +49,9 @@ func hrefsOn(t *testing.T, lfs *lfsServer, name string) string {
 }
 
 // The push, its fetch and its LFS upload reach an https server by a name that only the call's
-// lookup knows: git and git-lfs dial through the connector, which dials through the guard.
-func TestAnHTTPSPushAndItsLFSUploadGoThroughTheConnector(t *testing.T) {
+// lookup knows: git dials through the connector, and the upload through the Effector's own
+// client, each of which dials through the guard.
+func TestAnHTTPSPushAndItsLFSUploadGoThroughTheGuard(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
 	srv, _ := httpsLFS(t, f, lfs)
@@ -69,19 +71,22 @@ func TestAnHTTPSPushAndItsLFSUploadGoThroughTheConnector(t *testing.T) {
 }
 
 // An href of a batch answer, and a redirect of a PUT, are the LFS server's word: a host that they
-// name is not named exactly, so it reaches no private address. git-lfs dials it through the
-// connector, the guard refuses it, the push is `rejected` at the upload with the guard's reason,
-// and the branch does not move.
-func TestAnLFSHrefOrARedirectToAPrivateAddressIsRefusedByTheGuard(t *testing.T) {
-	for _, how := range []string{"href", "redirect"} {
-		t.Run(how, func(t *testing.T) {
+// name is not named exactly, so it reaches no private address. The guard refuses the href's dial,
+// and a redirect of a PUT that carries its action's header goes to no other host. The push is
+// `rejected` at the upload with the reason, and the branch does not move.
+func TestAnLFSHrefOrARedirectToAPrivateAddressIsRefused(t *testing.T) {
+	for _, tc := range []struct{ how, reason string }{
+		{"href", "the dial guard refuses 10.255.255.1 (private)"},
+		{"redirect", "redirected the upload to another host, inner.example.com"},
+	} {
+		t.Run(tc.how, func(t *testing.T) {
 			f := lfsFixture(t, "")
 			lfs := newLFSServer(t, f)
 			srv, _ := httpsLFS(t, f, lfs)
 			names(f, map[string]string{"git.example.com": "127.0.0.1", "lfs.example.com": "127.0.0.1",
 				"inner.example.com": "10.255.255.1"})
 			inner := onName(t, srv.URL, "inner.example.com")
-			if how == "href" {
+			if tc.how == "href" {
 				lfs.hrefs = inner
 			} else {
 				lfs.hrefs = hrefsOn(t, lfs, "lfs.example.com")
@@ -93,7 +98,7 @@ func TestAnLFSHrefOrARedirectToAPrivateAddressIsRefusedByTheGuard(t *testing.T) 
 			req.Push.URL = onName(t, srv.URL, "git.example.com") + "/" + filepath.Base(f.pod.Remote)
 			out := f.runner.Run(t.Context(), req)
 			if out.Outcome != wire.OutcomeRejected || out.Push.Stage != stageUpload ||
-				!strings.Contains(out.Reason, "the dial guard refuses 10.255.255.1 (private)") {
+				!strings.Contains(out.Reason, tc.reason) {
 				t.Fatalf("got %+v %+v", out, out.Push)
 			}
 			if remoteRef(f) != before {
@@ -121,11 +126,12 @@ func TestTheRepoCacheIsAskedThroughTheConnector(t *testing.T) {
 	}
 }
 
-// Each git and git-lfs of a call that can reach the network has the call's connector as its
-// proxy, and no proxy of the environment: a wrapper of each logs, before it runs the real program,
-// the repository's `http.proxy` and each proxy variable of its environment. The Effector's own
-// environment names a proxy, which none of them gets.
-func TestEachGitAndGitLFSOfACallHasTheConnectorAsItsProxy(t *testing.T) {
+// Each git of a call that can reach the network has the call's connector as its proxy, and no
+// proxy of the environment, and no git-lfs runs in a push (ADR-0068): a wrapper of git and of
+// git-lfs logs, before it runs the real program, the repository's `http.proxy` and each proxy
+// variable of its environment. The Effector's own environment names a proxy, which none of them
+// gets.
+func TestEachGitOfACallHasTheConnectorAsItsProxyAndNoGitLFSRuns(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
 	srv, _ := httpsLFS(t, f, lfs)
@@ -140,31 +146,30 @@ func TestEachGitAndGitLFSOfACallHasTheConnectorAsItsProxy(t *testing.T) {
 	}
 	dir := t.TempDir()
 	log := filepath.Join(t.TempDir(), "calls.log")
-	// git: the wrapper reads the repository of --git-dir, gitclean's first argument.
-	wrap := func(name, real, gitDir string) {
+	// The wrapper reads the repository of --git-dir, gitclean's first argument.
+	wrap := func(name, real string) {
 		script := "#!/bin/sh\n" +
-			"{ printf 'CALL %s %s\\n' '" + name + "' \"$*\"; printf 'PROXY %s\\n' \"$('" + realGit + "' " + gitDir +
+			"{ printf 'CALL %s %s\\n' '" + name + "' \"$*\"; printf 'PROXY %s\\n' \"$('" + realGit + "' \"$1\"" +
 			" config --get http.proxy)\"; env | grep -i -E '^(https?|all|no)_proxy=' | sed 's/^/ENV /'; } >> '" + log + "'\n" +
 			"exec '" + real + "' \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wrap("git", realGit, `"$1"`)
-	wrap("git-lfs", f.runner.GitLFS, `--git-dir="$GIT_DIR"`)
+	wrap("git", realGit)
+	wrap("git-lfs", "/bin/false")
 	if p, err := exec.LookPath("sh"); err == nil {
 		_ = os.Symlink(p, filepath.Join(dir, "sh"))
 	}
 	old := gitclean.Path
 	gitclean.Path = dir
 	t.Cleanup(func() { gitclean.Path = old })
-	f.runner.GitLFS = filepath.Join(dir, "git-lfs")
 
-	sha, _ := largeFile(t, f, "big.bin", "each process\n", true)
+	sha, oid := largeFile(t, f, "big.bin", "each process\n", true)
 	req := f.request(false, nil)
 	req.Push.URL = onName(t, srv.URL, "git.example.com") + "/" + filepath.Base(f.pod.Remote)
 	out := f.runner.Run(t.Context(), req)
-	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha {
+	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || lfs.held(oid) == nil {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
 	raw, err := os.ReadFile(log)
@@ -174,15 +179,16 @@ func TestEachGitAndGitLFSOfACallHasTheConnectorAsItsProxy(t *testing.T) {
 	var call string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		switch {
+		case strings.HasPrefix(line, "CALL git-lfs "):
+			t.Errorf("git-lfs ran: %s", line)
 		case strings.HasPrefix(line, "CALL "):
 			call = line
 		case strings.HasPrefix(line, "ENV "):
 			t.Errorf("%s has a proxy of the environment: %s", call, line)
 		case strings.HasPrefix(line, "PROXY "):
 			fields := strings.Fields(call)
-			// `git --git-dir=… fetch|push|ls-remote`, and git-lfs.
-			network := len(fields) > 1 && fields[1] == "git-lfs" ||
-				len(fields) > 3 && (fields[3] == "fetch" || fields[3] == "push" || fields[3] == "ls-remote")
+			// `git --git-dir=… fetch|push|ls-remote`.
+			network := len(fields) > 3 && (fields[3] == "fetch" || fields[3] == "push" || fields[3] == "ls-remote")
 			if !network {
 				continue
 			}
@@ -191,13 +197,39 @@ func TestEachGitAndGitLFSOfACallHasTheConnectorAsItsProxy(t *testing.T) {
 			}
 		}
 	}
-	sawFetch, sawPush, sawLFS := false, false, false
+	sawFetch, sawPush := false, false
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		sawFetch = sawFetch || strings.Contains(line, " fetch ")
 		sawPush = sawPush || strings.Contains(line, " push --porcelain")
-		sawLFS = sawLFS || strings.HasPrefix(line, "CALL git-lfs ")
 	}
-	if !sawFetch || !sawPush || !sawLFS {
-		t.Fatalf("not each call was seen (fetch %v, push %v, git-lfs %v):\n%s", sawFetch, sawPush, sawLFS, raw)
+	if !sawFetch || !sawPush {
+		t.Fatalf("not each call was seen (fetch %v, push %v):\n%s", sawFetch, sawPush, raw)
+	}
+}
+
+// The Instance's Repo cache is named exactly only for the fetch from the cache: a dial toward the
+// remote never reaches it. A push url on the cache's host is refused at the connector, and no
+// connection reaches the cache's listener.
+func TestADialTowardTheRemoteNeverReachesTheRepoCache(t *testing.T) {
+	f := newFixture(t, "")
+	if err := os.WriteFile(filepath.Join(f.runner.GitRoot, "push", secrets.TokenFile), []byte(token+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	tg := listenTarget(t, "127.0.0.1:0")
+	f.runner.RepoCache = "jr2-repo-cache.test:" + tg.port()
+	names(f, map[string]string{"jr2-repo-cache.test": "127.0.0.1"})
+	f.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	before := remoteRef(f)
+	req := f.request(false, nil)
+	req.Push.URL = "https://jr2-repo-cache.test:" + tg.port() + "/app.git"
+	out := f.runner.Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "Repo cache") {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if n := tg.connections(); n != 0 {
+		t.Fatalf("%d connections reached the Repo cache", n)
+	}
+	if remoteRef(f) != before {
+		t.Fatal("the branch moved")
 	}
 }
