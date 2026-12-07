@@ -155,17 +155,20 @@ func ComposeProxyFile(in Input, pf PairFacts) ProxyFile {
 
 // EffectorFile is the Effector's config file, as the Effector reads it at `JR2_EFFECTOR_CONFIG`
 // (effector/internal/secrets): version 1, the placement (the Workspace object's name, which only
-// the operator knows), and the targets of the Workspace's Effects. The Effector refuses unknown
-// fields.
+// the operator knows), the targets of the Workspace's Effects, and the cluster's ranges, which the
+// Effector's dial guard refuses as `proxy`'s does (ADR-0059, ADR-0068). The Effector refuses
+// unknown fields.
 type EffectorFile struct {
-	Version   int              `json:"version"`
-	Placement string           `json:"placement"`
-	Targets   []EffectorTarget `json:"targets"`
+	Version      int              `json:"version"`
+	Placement    string           `json:"placement"`
+	Targets      []EffectorTarget `json:"targets"`
+	ClusterCIDRs []string         `json:"clusterCidrs"`
 }
 
 // ComposeEffectorFile is the Effector's config file of the pair.
 func ComposeEffectorFile(in Input) EffectorFile {
-	return EffectorFile{Version: 1, Placement: in.WS.Name, Targets: append([]EffectorTarget{}, in.F.Effector.Targets...)}
+	return EffectorFile{Version: 1, Placement: in.WS.Name, Targets: append([]EffectorTarget{}, in.F.Effector.Targets...),
+		ClusterCIDRs: append([]string{}, in.C.ClusterCIDRs...)}
 }
 
 // ProxyConfig is the pair's ConfigMap: `proxy`'s config file, the Effector's, and the per-run

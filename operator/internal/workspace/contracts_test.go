@@ -191,6 +191,9 @@ func TestTheComposedProxyFile(t *testing.T) {
 	if e.Version != 1 || e.Placement != in.WS.Name || len(e.Targets) != 1 || e.Targets[0].Host != "hooks.slack.com" {
 		t.Fatalf("the Effector's file: %+v", e)
 	}
+	if !slices.Equal(e.ClusterCIDRs, input(t).C.ClusterCIDRs) || len(e.ClusterCIDRs) == 0 {
+		t.Fatalf("the Effector's file holds the cluster's ranges, for its dial guard: %+v", e)
+	}
 	if CacheService != instancecache.Name || CachePort != instancecache.Port {
 		t.Fatal("the operator gives proxy the address of the cache's own Service")
 	}

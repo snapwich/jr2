@@ -3,7 +3,11 @@
     "effector.json": {
       "version": 1,
       "placement": "ws-run1-review",
-      "targets": []
+      "targets": [],
+      "clusterCidrs": [
+        "10.244.0.0/16",
+        "10.96.0.0/16"
+      ]
     },
     "proxy.json": {
       "role": "sandbox",
@@ -63,6 +67,10 @@
             "slack"
           ]
         }
+      ],
+      "clusterCidrs": [
+        "10.244.0.0/16",
+        "10.96.0.0/16"
       ]
     },
     "proxy.json": {

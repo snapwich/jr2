@@ -4441,6 +4441,8 @@ test("an mcp Effect places its server's secret in the Instance Effector, and eff
     placement: "instance",
     targets: [{ scheme: "https", host: "mcp.slack.example", port: 443, secrets: ["SLACK_TOKEN"] }],
     mcp: { "slack-acme": { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeoutMs: 90_000 } },
+    // The cluster's ranges, for the Effector's dial guard (ADR-0059).
+    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
   });
   assert.equal(custodian.pod.terminationGracePeriodSeconds, 120, "the server's timeout, plus the read margin");
 });
@@ -4498,6 +4500,8 @@ test("an http Effect places its secret in the Instance Effector, a container of 
     version: 1,
     placement: "instance",
     targets: [{ scheme: "https", host: "jira.example.com", port: 443, secrets: ["jira"] }],
+    // The cluster's ranges, for the Effector's dial guard (ADR-0059).
+    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
   });
   const { pod, effector } = custodian;
   assert.equal(pod.terminationGracePeriodSeconds, 150, "the longest Effect timeout, plus the read margin");

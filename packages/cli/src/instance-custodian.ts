@@ -129,13 +129,15 @@ export function instanceProxyFile(input: Pick<InstanceCustodianInput, "proxy" | 
   };
 }
 
-/** The Effector's config file (effector/internal/secrets): the Instance Effector's targets and MCP servers. */
-export function instanceEffectorFile(plan: EffectorPlan | undefined) {
+/** The Effector's config file (effector/internal/secrets): the Instance Effector's targets and MCP servers, and
+ * the cluster's ranges, which its dial guard refuses as `proxy`'s does (ADR-0059, ADR-0068). */
+export function instanceEffectorFile(plan: EffectorPlan | undefined, clusterCidrs: readonly string[]) {
   return {
     version: 1,
     placement: "instance",
     targets: plan?.targets ?? [],
     ...(plan && Object.keys(plan.mcp).length ? { mcp: plan.mcp } : {}),
+    clusterCidrs: [...clusterCidrs],
   };
 }
 
@@ -317,7 +319,7 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       metadata: meta(INSTANCE_CUSTODIAN),
       data: {
         "proxy.json": JSON.stringify(instanceProxyFile(input), null, 2),
-        "effector.json": JSON.stringify(instanceEffectorFile(plan), null, 2),
+        "effector.json": JSON.stringify(instanceEffectorFile(plan, input.clusterCidrs), null, 2),
       },
     },
     {
