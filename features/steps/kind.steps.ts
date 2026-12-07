@@ -763,9 +763,12 @@ When(
   async function (this: E2EWorld, name: string): Promise<void> {
     await waitForAttached(this);
     assert.ok(this.provider && this.providerUrl, "the scenario's scripted model is running (World.setupKind)");
+    // Three forms of the Stand-in, one request each (ADR-0059): alone, after a scheme of the token schemes, as `gh`
+    // sends it, and after a scheme that is neither in the list nor stated.
     const send =
-      `fetch(process.argv[1]+"/probe",{headers:{"x-probe-key":process.env[${JSON.stringify(name)}]??""}})` +
-      `.then(r=>console.log("PROBE-SENT",r.status)).catch(e=>console.log("PROBE-SENT ERR",e.message,e.cause?.code??""))`;
+      `(async()=>{const s=process.env[${JSON.stringify(name)}]??"";for(const v of [s,"token "+s,"Negotiate "+s]){` +
+      `try{const r=await fetch(process.argv[1]+"/probe",{headers:{"x-probe-key":v}});console.log("PROBE-SENT",r.status)}` +
+      `catch(e){console.log("PROBE-SENT ERR",e.message,e.cause?.code??"")}}})()`;
     await this.provider.release("bash", {
       command:
         `printf 'PROBE-ENV {"granted":"%s","model":"%s"}\\n' "\${${name}:-}" "\${JR2_PROVIDER_API_KEY:-}"; ` +
@@ -783,7 +786,13 @@ Then(
     // A Stand-in is `jr2-held-<NAME>` (ADR-0059, effector/internal/proxy).
     assert.equal(env.granted, `jr2-held-${granted}`, "the granted Stand-in");
     assert.equal(env.model, "", `the child's env holds no ${model}`);
-    assert.match(text, /PROBE-SENT 200/, `the probe reached the model's host: ${text}`);
+    // The Stand-in alone and `token` with it reached the model's host. `Negotiate` with it is no form that the
+    // Custodian swaps, so the Custodian refused that request (ADR-0059).
+    assert.deepEqual(
+      [...text.matchAll(/PROBE-SENT (.*)/g)].map((m) => m[1]),
+      ["200", "200", "403"],
+      `the probes' answers: ${text}`,
+    );
   },
 );
 
@@ -791,7 +800,11 @@ Then(
   "the model's host received the value of {string}, and no Stand-in",
   function (this: E2EWorld, _name: string): void {
     const seen = this.provider!.probes.map((h) => h["x-probe-key"]);
-    assert.deepEqual(seen, [this.probeKey], "the Custodian put the value in place of the Stand-in");
+    assert.deepEqual(
+      seen,
+      [this.probeKey, `token ${this.probeKey}`],
+      "the Custodian put the value in place of the Stand-in, alone and after a token scheme, and sent no other form",
+    );
   },
 );
 
