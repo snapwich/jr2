@@ -1,0 +1,268 @@
+// Pod Security on an Instance's namespace (ADR-0085, ADR-0005): `jr2 up` sets the level `restricted` on the namespace
+// of an Instance that has no Workspace with Docker access, and each pod of jr2's there meets it. Pod Security permits a
+// privileged container only at the level `privileged`, and it cannot judge one container; so for an Instance with
+// Docker access, `jr2 up` sets `privileged`, and jr2's ValidatingAdmissionPolicy `jr2-sandbox-privileged`
+// (docker-guard.ts) refuses each pod there that does not meet `restricted`, but for one container: the daemon's
+// container of a Sandbox's pod that names the RuntimeClass `kata-jr2`.
+//
+// This module holds both forms of that judgment: the CEL of the policy, and `restrictedViolations`, the same checks in
+// TypeScript, for the unit tests that hold each pod of jr2's to `restricted` and for a reader. The checks are the ones
+// of the Pod Security Standards at the level `restricted` (k8s.io/pod-security-admission, policy/check_*.go), for a
+// CREATE: a pod has no ephemeral container at its create.
+
+import { DOCKERD_CONTAINER } from "@jr2/orchestrator/internal";
+import { LABEL_ROLE } from "./deploy.ts";
+import { KATA_RUNTIME_CLASS } from "./kata-install.ts";
+
+/** The label of Pod Security's enforced level on a namespace. */
+export const POD_SECURITY_ENFORCE = "pod-security.kubernetes.io/enforce";
+
+/** The level of an Instance's namespace: `restricted`, or `privileged` for an Instance with Docker access. */
+export const podSecurityLevel = (dockerAccess: boolean): "restricted" | "privileged" =>
+  dockerAccess ? "privileged" : "restricted";
+
+/** The value of the label `jr2.dev/role` on a Sandbox's pod (operator/internal/workspace names.go). */
+export const ROLE_SANDBOX = "sandbox";
+
+/** The volume types that `restricted` admits. */
+const VOLUME_TYPES = [
+  "configMap",
+  "csi",
+  "downwardAPI",
+  "emptyDir",
+  "ephemeral",
+  "persistentVolumeClaim",
+  "projected",
+  "secret",
+] as const;
+/** The sysctls that `baseline` admits (Kubernetes 1.32 and later). */
+const SAFE_SYSCTLS = [
+  "kernel.shm_rmid_forced",
+  "net.ipv4.ip_local_port_range",
+  "net.ipv4.tcp_syncookies",
+  "net.ipv4.ping_group_range",
+  "net.ipv4.ip_unprivileged_port_start",
+  "net.ipv4.ip_local_reserved_ports",
+  "net.ipv4.tcp_keepalive_time",
+  "net.ipv4.tcp_fin_timeout",
+  "net.ipv4.tcp_keepalive_intvl",
+  "net.ipv4.tcp_keepalive_probes",
+  "net.ipv4.tcp_rmem",
+  "net.ipv4.tcp_wmem",
+] as const;
+/** The SELinux types that `baseline` admits. */
+const SELINUX_TYPES = ["", "container_t", "container_init_t", "container_kvm_t", "container_engine_t"] as const;
+const SECCOMP_TYPES = ["RuntimeDefault", "Localhost"] as const;
+const APPARMOR_ANNOTATION = "container.apparmor.security.beta.kubernetes.io/";
+
+const list = (values: readonly string[]): string => `[${values.map((v) => `'${v}'`).join(", ")}]`;
+
+/**
+ * The CEL of `restricted`, as the variables and the validations of a ValidatingAdmissionPolicy on pods. The variable
+ * `daemonPod` is a Sandbox's pod on jr2's RuntimeClass; its container `dockerd` alone is exempt from the checks of a
+ * container. Each validation names the check that it holds.
+ */
+export const RESTRICTED_CEL = (() => {
+  const sc = "object.spec.?securityContext";
+  // A container's field, or the pod's where the container states none.
+  const variables: Array<{ name: string; expression: string }> = [
+    {
+      name: "daemonPod",
+      expression:
+        `object.metadata.?labels.orValue({})[?'${LABEL_ROLE}'].orValue('') == '${ROLE_SANDBOX}' && ` +
+        `object.spec.?runtimeClassName.orValue('') == '${KATA_RUNTIME_CLASS}'`,
+    },
+    {
+      name: "containers",
+      expression:
+        "object.spec.containers.filter(c, !(variables.daemonPod && c.name == " +
+        `'${DOCKERD_CONTAINER}')) + object.spec.?initContainers.orValue([])`,
+    },
+    { name: "podNonRoot", expression: `${sc}.?runAsNonRoot.orValue(false)` },
+    { name: "podSeccomp", expression: `${sc}.?seccompProfile.?type.orValue('')` },
+  ];
+  const seLinux = (o: string) =>
+    `(!has(${o}.seLinuxOptions) || (${o}.seLinuxOptions.?type.orValue('') in ${list(SELINUX_TYPES)} && ` +
+    `${o}.seLinuxOptions.?user.orValue('') == '' && ${o}.seLinuxOptions.?role.orValue('') == ''))`;
+  const hostIn = (probe: string) =>
+    `c.?${probe}.?httpGet.?host.orValue('') == '' && c.?${probe}.?tcpSocket.?host.orValue('') == ''`;
+  const validations: Array<{ name: string; expression: string }> = [
+    {
+      name: "host namespaces",
+      expression:
+        "!object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) && " +
+        "!object.spec.?hostIPC.orValue(false)",
+    },
+    {
+      name: "volume types",
+      expression: `object.spec.?volumes.orValue([]).all(v, ${VOLUME_TYPES.map((t) => `has(v.${t})`).join(" || ")})`,
+    },
+    {
+      name: "sysctls",
+      expression: `${sc}.?sysctls.orValue([]).all(s, s.name in ${list(SAFE_SYSCTLS)})`,
+    },
+    {
+      name: "pod securityContext",
+      expression:
+        `${sc}.?runAsUser.orValue(1) != 0 && variables.podSeccomp != 'Unconfined' && ` +
+        `${sc}.?appArmorProfile.?type.orValue('') != 'Unconfined' && ` +
+        `!${sc}.?windowsOptions.?hostProcess.orValue(false) && ` +
+        `(!has(object.spec.securityContext) || ${seLinux("object.spec.securityContext")})`,
+    },
+    {
+      name: "AppArmor annotations",
+      expression:
+        `object.metadata.?annotations.orValue({}).all(k, !k.startsWith('${APPARMOR_ANNOTATION}') || ` +
+        "object.metadata.annotations[k] == 'runtime/default' || object.metadata.annotations[k].startsWith('localhost/'))",
+    },
+    { name: "privileged", expression: "variables.containers.all(c, !c.?securityContext.?privileged.orValue(false))" },
+    {
+      name: "allowPrivilegeEscalation",
+      expression: "variables.containers.all(c, c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false)",
+    },
+    {
+      name: "capabilities",
+      expression:
+        "variables.containers.all(c, c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') && " +
+        "c.?securityContext.?capabilities.?add.orValue([]).all(x, x == 'NET_BIND_SERVICE'))",
+    },
+    {
+      name: "runAsNonRoot",
+      expression: "variables.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(variables.podNonRoot))",
+    },
+    { name: "runAsUser", expression: "variables.containers.all(c, c.?securityContext.?runAsUser.orValue(1) != 0)" },
+    {
+      name: "seccompProfile",
+      expression:
+        "variables.containers.all(c, c.?securityContext.?seccompProfile.?type.orValue(variables.podSeccomp) in " +
+        `${list(SECCOMP_TYPES)})`,
+    },
+    {
+      name: "container securityContext",
+      expression:
+        "variables.containers.all(c, c.?securityContext.?procMount.orValue('Default') == 'Default' && " +
+        "c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' && " +
+        "!c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && " +
+        `(!has(c.securityContext) || ${seLinux("c.securityContext")}))`,
+    },
+    {
+      name: "hostPorts and hosts of probes",
+      expression:
+        "variables.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && " +
+        `${hostIn("livenessProbe")} && ${hostIn("readinessProbe")} && ${hostIn("startupProbe")} && ` +
+        "c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && " +
+        "c.?lifecycle.?preStop.?httpGet.?host.orValue('') == '' && " +
+        "c.?lifecycle.?postStart.?tcpSocket.?host.orValue('') == '' && " +
+        "c.?lifecycle.?preStop.?tcpSocket.?host.orValue('') == '')",
+    },
+  ];
+  return { variables, validations };
+})();
+
+// ---- the same checks in TypeScript ----------------------------------------------------------------------------------
+
+type SecurityContext = {
+  privileged?: boolean;
+  allowPrivilegeEscalation?: boolean;
+  capabilities?: { add?: string[]; drop?: string[] };
+  runAsNonRoot?: boolean;
+  runAsUser?: number;
+  seccompProfile?: { type?: string };
+  appArmorProfile?: { type?: string };
+  procMount?: string;
+  windowsOptions?: { hostProcess?: boolean };
+  seLinuxOptions?: { type?: string; user?: string; role?: string };
+  sysctls?: Array<{ name: string }>;
+};
+type Handler = { httpGet?: { host?: string }; tcpSocket?: { host?: string } };
+type Container = {
+  name: string;
+  securityContext?: SecurityContext;
+  ports?: Array<{ hostPort?: number }>;
+  livenessProbe?: Handler;
+  readinessProbe?: Handler;
+  startupProbe?: Handler;
+  lifecycle?: { postStart?: Handler; preStop?: Handler };
+};
+/** A pod, or a pod template: what `restricted` reads of it. */
+export type PodLike = {
+  metadata?: { name?: string; labels?: Record<string, string>; annotations?: Record<string, string> };
+  spec: {
+    runtimeClassName?: string;
+    hostNetwork?: boolean;
+    hostPID?: boolean;
+    hostIPC?: boolean;
+    securityContext?: SecurityContext;
+    volumes?: Array<Record<string, unknown>>;
+    containers: Container[];
+    initContainers?: Container[];
+  };
+};
+
+/**
+ * What `jr2-sandbox-privileged` refuses in this pod, one line for each check that fails: the CEL of
+ * {@link RESTRICTED_CEL}, check by check. Empty: the pod meets `restricted`, but for the container `dockerd` of a
+ * Sandbox's pod on jr2's RuntimeClass.
+ */
+export function restrictedViolations(pod: PodLike): string[] {
+  const { spec } = pod;
+  const psc = spec.securityContext ?? {};
+  const daemonPod = pod.metadata?.labels?.[LABEL_ROLE] === ROLE_SANDBOX && spec.runtimeClassName === KATA_RUNTIME_CLASS;
+  const containers = [
+    ...spec.containers.filter((c) => !(daemonPod && c.name === DOCKERD_CONTAINER)),
+    ...(spec.initContainers ?? []),
+  ];
+  const seLinuxOk = (o?: SecurityContext["seLinuxOptions"]) =>
+    o === undefined || ((SELINUX_TYPES as readonly string[]).includes(o.type ?? "") && !o.user && !o.role);
+  const out: string[] = [];
+  if (spec.hostNetwork || spec.hostPID || spec.hostIPC) out.push("host namespaces");
+  for (const v of spec.volumes ?? []) {
+    if (!VOLUME_TYPES.some((t) => t in v)) out.push(`volume ${String(v.name)}: its type`);
+  }
+  for (const s of psc.sysctls ?? []) {
+    if (!(SAFE_SYSCTLS as readonly string[]).includes(s.name)) out.push(`sysctl ${s.name}`);
+  }
+  if (
+    psc.runAsUser === 0 ||
+    psc.seccompProfile?.type === "Unconfined" ||
+    psc.appArmorProfile?.type === "Unconfined" ||
+    psc.windowsOptions?.hostProcess === true ||
+    !seLinuxOk(psc.seLinuxOptions)
+  ) {
+    out.push("pod securityContext");
+  }
+  for (const [k, v] of Object.entries(pod.metadata?.annotations ?? {})) {
+    if (k.startsWith(APPARMOR_ANNOTATION) && v !== "runtime/default" && !v.startsWith("localhost/")) {
+      out.push(`annotation ${k}`);
+    }
+  }
+  const hosts = (h?: Handler) => !!(h?.httpGet?.host || h?.tcpSocket?.host);
+  for (const c of containers) {
+    const sc = c.securityContext ?? {};
+    const at = (check: string) => out.push(`container ${c.name}: ${check}`);
+    if (sc.privileged) at("privileged");
+    if (sc.allowPrivilegeEscalation !== false) at("allowPrivilegeEscalation");
+    if (
+      !(sc.capabilities?.drop ?? []).includes("ALL") ||
+      (sc.capabilities?.add ?? []).some((x) => x !== "NET_BIND_SERVICE")
+    )
+      at("capabilities");
+    if (!(sc.runAsNonRoot ?? psc.runAsNonRoot ?? false)) at("runAsNonRoot");
+    if (sc.runAsUser === 0) at("runAsUser");
+    if (!(SECCOMP_TYPES as readonly string[]).includes(sc.seccompProfile?.type ?? psc.seccompProfile?.type ?? ""))
+      at("seccompProfile");
+    if (
+      (sc.procMount ?? "Default") !== "Default" ||
+      sc.appArmorProfile?.type === "Unconfined" ||
+      sc.windowsOptions?.hostProcess === true ||
+      !seLinuxOk(sc.seLinuxOptions)
+    )
+      at("securityContext");
+    if (
+      (c.ports ?? []).some((p) => (p.hostPort ?? 0) !== 0) ||
+      [c.livenessProbe, c.readinessProbe, c.startupProbe, c.lifecycle?.postStart, c.lifecycle?.preStop].some(hosts)
+    )
+      at("hostPorts and hosts of probes");
+  }
+  return out;
+}

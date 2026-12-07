@@ -577,7 +577,7 @@ test("the walk reports every workspace()'s Size and User Container split, locate
 test("one workspace() Machine under two Actor slots is two pods: the walk reports its Size and its Docker access at each route (ADR-0060, ADR-0085)", () => {
   const ws = workspace(carrier("inner", "coder", "p/m"), {
     repos: { app: "https://example.test/app.git" },
-    docker: "rootful",
+    docker: true,
   });
   const top = setup({ actors: { first: ws, second: ws } }).createMachine({
     id: "top",
@@ -588,8 +588,8 @@ test("one workspace() Machine under two Actor slots is two pods: the walk report
   assert.deepEqual(
     parts.sizes.map((s) => [s.path, s.route, s.docker]),
     [
-      [["first"], ["first"], "rootful"],
-      [["second"], ["second"], "rootful"],
+      [["first"], ["first"], true],
+      [["second"], ["second"], true],
     ],
   );
   // The same pods as the placement walk lists.

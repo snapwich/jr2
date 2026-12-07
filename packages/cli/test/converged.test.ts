@@ -96,7 +96,6 @@ const review: WorkspacePod = {
   egress: ["registry-1.docker.io", "auth.docker.io", "production.cloudfront.docker.com"],
   models: ["local/qwen"],
   effects: [],
-  docker: "rootless",
   bindings: {},
   noSlot: true,
 };
@@ -146,7 +145,7 @@ export function fixtureInput(over: Partial<ConvergedInput> = {}): ConvergedInput
         path: [],
         route: ["review"],
         resources: { limits: { cpu: "1", memory: "2Gi" } },
-        docker: "rootless",
+        docker: true,
       }),
     ],
     placements,

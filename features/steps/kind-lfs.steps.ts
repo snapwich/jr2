@@ -321,7 +321,7 @@ async function watchAsks(world: E2EWorld, stop: Promise<unknown>): Promise<AskSe
       () => '{"items":[]}',
     );
     const repos = await kubectl(world, ["get", "repos.core.jr2.dev", "-o", "json"]).catch(() => '{"items":[]}');
-    const pods = await kubectl(world, ["get", "pods", "-l", "sandbox.jr2.dev/name", "-o", "json"]).catch(
+    const pods = await kubectl(world, ["get", "pods", "-l", "jr2.dev/role=sandbox,jr2.dev/pair", "-o", "json"]).catch(
       () => '{"items":[]}',
     );
     const now = Date.now();

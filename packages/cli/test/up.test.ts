@@ -40,6 +40,7 @@ import {
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
 import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
 import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
+import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
@@ -178,7 +179,6 @@ class FakeCluster implements KubeAdmin {
   kataTrial: Record<string, string> = {};
   /** The uid that the trial pod's status reports for its container (the kubelet's `user.linux.uid`); undefined for a
    * kubelet or container runtime that reports none. */
-  trialUid: number | undefined = 1000;
   kataReads: string[] = [];
   kataTrials: string[] = [];
   /** Each install of Kata, as its node list. */
@@ -265,7 +265,6 @@ class FakeCluster implements KubeAdmin {
           containerStatuses: [
             {
               state: { terminated: { message, exitCode: 0 } },
-              ...(check && this.trialUid !== undefined ? { user: { linux: { uid: this.trialUid } } } : {}),
             },
           ],
         },
@@ -443,7 +442,7 @@ class FakeCluster implements KubeAdmin {
     // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it.
     if (opts.kind === "servicecidrs") return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
-    if (opts.kind === "pod" && opts.selector === "sandbox.jr2.dev/name") return this.sandboxPods as T[];
+    if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
       const crd = this.objects.get("/customresourcedefinition/sandboxes.agents.x-k8s.io");
       return (crd ? [crd] : []) as T[];
@@ -991,7 +990,7 @@ async function mkKit(): Promise<string> {
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     // The Docker daemon's Kit image (ADR-0085).
-    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind-rootless\n",
+    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
     "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
     // The other Kit images of ADR-0038's set: each one's own folder, and the Go programs it builds.
     "deploy/proxy/Dockerfile": "FROM scratch\n",
@@ -1187,18 +1186,16 @@ test("up refuses a cluster whose API server does not answer the version read, na
 });
 
 test("up refuses a cluster below the Kubernetes floor, naming what it found (ADR-0037)", async () => {
-  // A Sandbox's /opt/jr2 is an `image` volume, on by default from 1.35, and there is no fallback
-  // mechanism below it — so a cluster under the floor would converge and then leave every Sandbox
-  // Pending on a volume type its kubelet does not know. The refusal comes before first contact:
-  // nothing to confirm, nothing applied, nothing built.
+  // 1.30, where ValidatingAdmissionPolicy is stable (ADR-0085). The refusal comes before first
+  // contact: nothing to confirm, nothing applied, nothing built.
   const root = await mkInstance(`export default { name: "myinst" };\n`);
   const old = mkWorld(root);
-  old.kube.version = "v1.34.2";
+  old.kube.version = "v1.29.2";
 
   assert.equal(await up([], old.io), 1);
   const said = old.err.join("\n");
-  assert.match(said, /refusing: .*v1\.34\.2/, "the version the server reported");
-  assert.match(said, /1\.35/, "and the floor");
+  assert.match(said, /refusing: .*v1\.29\.2/, "the version the server reported");
+  assert.match(said, /1\.30/, "and the floor");
   assert.match(said, /kind-test/, "on which context — the one fact the user can change");
   assert.deepEqual(old.kube.applied, [], "not even the namespace");
   assert.deepEqual(old.built, ["bundle"], "staged before any cluster spend, and nothing built");
@@ -2356,7 +2353,7 @@ test("a bound Repo is narrated as the boot's to create; each token git.credentia
   // policies), and the Harnesses dial the Orchestrator's own listener (ADR-0058).
   assert.deepEqual(
     podSpec.volumes.map((v: { name: string }) => v.name),
-    ["state", "images", "held", "callers", "hooks"],
+    ["state", "tmp", "images", "held", "callers", "hooks"],
   );
   assert.deepEqual(
     podSpec.containers[0].env.map((e: { name: string }) => e.name),
@@ -3094,13 +3091,23 @@ test("secret: token + signing key persist across re-runs; harness.env literals m
   // rides slot 0's Secret, and its Stand-ins `jr2-instance-harness-standins` (ADR-0084).
   assert.equal(instance.stringData.JR2_INSTANCE_HARNESS_TOKEN, undefined);
 
-  // The ADR-0013 boundary: harness env lands in its OWN Secret — the Harness container envFroms
-  // jr2-harness-env, and the Instance token/signing key must be unreachable from Agent code.
-  const harnessEnv = items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-harness-env")!;
-  assert.ok(harnessEnv, "a separate jr2-harness-env Secret is applied");
-  assert.equal(harnessEnv.stringData.API_KEY, "k123", "config env values materialize there");
-  assert.equal(instance.stringData.API_KEY, undefined, "…and not beside the Instance token");
-  assert.equal(harnessEnv.stringData.JR2_INSTANCE_TOKEN, undefined, "the token never rides the harness Secret");
+  // `harness.env` never reaches the Instance token's Secret (ADR-0013).
+  assert.equal(instance.stringData.API_KEY, undefined, "config env values are not beside the Instance token");
+});
+
+test("`jr2 up` writes no Secret that no pod reads (jr2-held-ca, jr2-held-tls, jr2-harness-env), and deletes each one that an earlier Kit wrote (ADR-0059, ADR-0084)", async () => {
+  for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
+    const w = mkWorld(root);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+    const names = appliedItems(w)
+      .map(({ item }) => item)
+      .filter((i) => i.kind === "Secret")
+      .map((i) => i.metadata.name);
+    for (const stale of ["jr2-held-ca", "jr2-held-tls", "jr2-harness-env"]) {
+      assert.ok(!names.includes(stale), `${stale} is not applied`);
+      assert.ok(w.kube.deleted.includes(`myinst/secret/${stale}`), `${stale} is deleted`);
+    }
+  }
 });
 
 test("named Caller tokens: a value per name in its own Secret, kept across converges; the Orchestrator mounts only the digests; an undeclared name's Secret is deleted (ADR-0078)", async () => {
@@ -4832,7 +4839,6 @@ test("jr2-held grows by one manifest per Workspace — 40 Workspaces stay under 
       manifest: wsManifest(i),
       values: {},
     })),
-    leaves: {},
   });
   const heldCm = (n: number): { text: string; data: Record<string, string> } => {
     const list = JSON.parse(
@@ -4841,7 +4847,6 @@ test("jr2-held grows by one manifest per Workspace — 40 Workspaces stay under 
         namespace: "myinst",
         image: "jr2-orchestrator:o",
         secretData: {},
-        harnessEnvData: {},
         held: heldOf(n),
         imageRefs: {},
       }),
@@ -4876,8 +4881,7 @@ test("the push manifest rides jr2-held with names only, and each entry's push Se
       namespace: "myinst",
       image: "jr2-orchestrator:o",
       secretData: {},
-      harnessEnvData: {},
-      held: { pods: [], leaves: {} },
+      held: { pods: [] },
       imageRefs: {},
       gitPush: {
         secrets: [
@@ -5721,8 +5725,8 @@ test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes wi
 
 // --- Docker access (ADR-0085) --------------------------------------------------------------------
 
-/** A workflow whose `workspace()` has Docker access, rootless unless `docker` says otherwise. */
-async function withDocker(root: string, docker = '"rootless"', name = "dockered"): Promise<string> {
+/** A workflow whose `workspace()` has Docker access: `docker: true` unless `docker` says otherwise. */
+async function withDocker(root: string, docker = "true", name = "dockered"): Promise<string> {
   await writeFile(
     join(root, "workflows", `${name}.ts`),
     `import { jr2Setup, workspace } from ${JSON.stringify(KIT_SRC)};\n` +
@@ -5763,11 +5767,11 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
 
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-  assert.match(w.err.join(""), /docker: workflow "dockered": rootless Docker access \(ADR-0085\)/);
+  assert.match(w.err.join(""), /docker: workflow "dockered": Docker access \(ADR-0085\)/);
   // The proof says one line when it passes, as each layer does (ADR-0019).
   assert.match(
     w.err.join(""),
-    /docker: jr2-sandbox-privileged is in force: a server-side dry run of a privileged container on kata-jr2 was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it \(ADR-0085\)/,
+    /docker: jr2-sandbox-privileged is in force: a server-side dry run of a Sandbox pod with the daemon's privileged container on kata-jr2 was admitted, and one of the same pod with no RuntimeClass was denied by it \(ADR-0085\)/,
   );
   // After the namespace, before any pod of the Instance.
   const namespace = w.kube.applied.findIndex((m) => m.includes('"kind":"Namespace"'));
@@ -5779,13 +5783,13 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
     objects.items.map((o) => `${o.kind}/${o.metadata.name}`),
     ["ValidatingAdmissionPolicy/jr2-sandbox-privileged", "ValidatingAdmissionPolicyBinding/jr2-sandbox-privileged"],
   );
-  // The two dry runs: a privileged pod on jr2's RuntimeClass, and a Sandbox pod with none.
+  // The two dry runs: a Sandbox's pod with the daemon's privileged container on jr2's RuntimeClass, and with none.
   const runs = w.kube.dryRuns.map((m) => JSON.parse(m)).filter((p) => p.metadata?.name === "jr2-docker-check");
   assert.deepEqual(
     runs.map((p) => [p.spec.runtimeClassName ?? null, Object.keys(p.metadata.labels ?? {})]),
     [
-      ["kata-jr2", []],
-      [null, ["sandbox.jr2.dev/name"]],
+      ["kata-jr2", ["jr2.dev/role"]],
+      [null, ["jr2.dev/role"]],
     ],
   );
   assert.equal(typeof imagesOf(w).dockerd, "string", "the map names the daemon's Kit image");
@@ -5825,154 +5829,55 @@ test("in the node's-kernel case jr2 up refuses each Machine with Docker access, 
   assert.equal(await up(["--yes"], w.io), 1);
   assert.match(
     w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with Docker access \("rootless"\), and this Instance's Isolation case is the node's kernel: .*\(ADR-0085\)/,
+    /refusing: workflow "dockered" has a workspace\(\) with Docker access, and this Instance's Isolation case is the node's kernel: .*\(ADR-0085\)\. .*or set `docker: false` on that workspace\(\)/,
   );
   assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
 });
 
-test("a namespace that refuses a privileged container stops a converge with Docker access, with the label to set (ADR-0085)", async () => {
+test("a namespace that refuses the daemon's privileged container stops a converge with Docker access, and says that jr2 set `privileged` (ADR-0085)", async () => {
   const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);
   w.kube.privilegedRefused = true;
   await assert.rejects(
     up(["--yes"], w.io),
-    /docker: the namespace myinst refuses a pod with a privileged container on the RuntimeClass kata-jr2 .*pod-security\.kubernetes\.io\/enforce=privileged/,
+    /docker: the namespace myinst refuses the pod of a Sandbox with Docker access, whose daemon's container is privileged, on the RuntimeClass kata-jr2 .*jr2 up set the Pod Security level `privileged` on the namespace/,
   );
 });
 
-test("a built Sandbox Image whose USER is a uid of the Docker daemon is refused for a Workspace with Docker access (ADR-0085)", async () => {
-  const root = await withDocker(await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"));
-  const w = mkWorld(root, { imageUser: "2375:2000" });
-  assert.equal(await up(["--yes"], w.io), 1);
-  assert.match(
-    w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its Sandbox Image declares `USER 2375:2000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the Harness on a volume that they share\. Give the image a USER that is not one of these uids \(ADR-0085\)\./,
-  );
-  // A uid of the daemon's subordinate range is the daemon's too: root in its container holds each
-  // capability over a file of that uid.
-  for (const user of ["100000", "165535:2000"]) {
-    const ranged = mkWorld(root, { imageUser: user });
-    assert.equal(await up(["--yes"], ranged.io), 1, `USER ${user}`);
-    assert.match(
-      ranged.err.join(""),
-      new RegExp(`its Sandbox Image declares \`USER ${user}\`, a uid of the Docker daemon`),
-    );
-  }
-  // Another uid converges, and so does a USER by name, whose uid the provision reads off the pod.
-  for (const user of ["1000", "99999", "165536"]) {
-    const ok = mkWorld(root, { imageUser: user });
-    assert.equal(await up(["--yes"], ok.io), 0, ok.err.join(""));
-  }
-});
-
-test("a built User Container image or Sandbox Effector image whose USER is a uid of the Docker daemon is refused for a Workspace with rootless Docker access (ADR-0085)", async () => {
-  // The Sandbox Image is a registry ref, which the converge does not read: the refusal is the other image's.
-  const instance = async (seat: string) => {
-    const root = await mkInstance(`export default { name: "myinst" };\n`);
-    await mkdir(join(root, "workflows", "seat"), { recursive: true });
-    await writeFile(join(root, "workflows", "seat", "Dockerfile"), "FROM node:24-slim\n");
-    return withDocker(
-      root,
-      `"rootless", image: "registry.example.test/sandbox:1", ${seat}: import.meta.resolve("./seat")`,
-    );
-  };
-  const user = await instance("user");
-  const refused = mkWorld(user, { imageUser: "120000" });
-  assert.equal(await up(["--yes"], refused.io), 1);
-  assert.match(
-    refused.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its User Container's image declares `USER 120000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the User Container/,
-  );
-  const userOk = mkWorld(user, { imageUser: "1000" });
-  assert.equal(await up(["--yes"], userOk.io), 0, userOk.err.join(""));
-  const effector = await instance("effector");
-  await writeFile(
-    join(effector, "workflows", "dockered.ts"),
-    (await readFile(join(effector, "workflows", "dockered.ts"), "utf8")).replace(
-      'effector: import.meta.resolve("./seat")',
-      'effector: { image: import.meta.resolve("./seat") }',
-    ),
-  );
-  const effectorRefused = mkWorld(effector, { imageUser: "2375" });
-  assert.equal(await up(["--yes"], effectorRefused.io), 1);
-  assert.match(
-    effectorRefused.err.join(""),
-    /and its Sandbox Effector's image declares `USER 2375`, a uid of the Docker daemon .*the files of the Sandbox Effector/,
-  );
-});
-
-test("rootful Docker access converges with a warning of what its Workspace code can do, and the daemon's uid is no refusal there (ADR-0085)", async () => {
-  // A User Container beside it: the warning names it.
+test("Docker access with a User Container converges with one warning of the User Container, and an image's USER is no refusal (ADR-0085)", async () => {
   const root = await withDocker(
     await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"),
-    '"rootful", user: "registry.example.test/user:1"',
+    'true, user: "registry.example.test/user:1"',
   );
+  // The daemon is root in the guest: no uid of a seat is the daemon's.
   const w = mkWorld(root, { imageUser: "2375" });
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const err = w.err.join("");
-  assert.match(err, /docker: workflow "dockered": rootful Docker access \(ADR-0085\)/);
-  assert.match(
-    err,
-    /warning: docker: workflow "dockered" has a workspace\(\) with rootful Docker access, so the token protection is off in its Sandbox/,
-  );
-  assert.match(
-    err,
-    /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard/,
-  );
-  assert.match(err, /send entries to the record of each Agent's conversation that the Orchestrator keeps/);
-  // The converge's placements have a Held plan for each Workspace, also one that holds nothing.
-  assert.match(err, /spend the Stand-in of no Held secret: the Sandbox holds none/);
-  assert.match(err, /reach the files and processes of the User Container/);
+  assert.match(err, /docker: workflow "dockered": Docker access \(ADR-0085\)/);
+  const warnings = err.split("\n").filter((l) => l.startsWith("warning: docker:"));
+  assert.deepEqual(warnings, [
+    'warning: docker: workflow "dockered" has a workspace() with Docker access and a User Container: Workspace code ' +
+      "can be root in the Sandbox's kernel and reach the files and processes of the User Container, and so the " +
+      "credentials of a person's session there, such as a forwarded ssh agent, which jr2 does not see (ADR-0085, ADR-0005)",
+  ]);
   assert.ok(
     w.kube.applied.some((m) => m.includes('"name":"jr2-sandbox-privileged"')),
     "the policy is applied",
   );
-  assert.equal(typeof imagesOf(w).dockerd, "string", "one Kit image for both values");
+  assert.equal(typeof imagesOf(w).dockerd, "string");
 });
 
-test("rootless Docker access gives no warning of the token protection (ADR-0085)", async () => {
+test("Docker access with no User Container converges with no warning of Docker access (ADR-0085)", async () => {
   const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-  assert.doesNotMatch(w.err.join(""), /token protection/);
-});
-
-test("a trial pod whose status reports no uid stops a converge with rootless Docker access, by name; rootful and no Docker converge (ADR-0085)", async () => {
-  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
-  const w = mkWorld(root);
-  w.kube.trialUid = undefined;
-  assert.equal(await up(["--yes"], w.io), 1);
-  assert.match(
-    w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and the trial pod on the RuntimeClass kata-jr2 on kind-test-control-plane reported no uid for its container .*\(ADR-0085\)/,
-  );
-  assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
-  // Rootful Docker access reads no uid at its provision, and an Instance with no Docker access reads none.
-  const rootful = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"'));
-  rootful.kube.trialUid = undefined;
-  assert.equal(await up(["--yes"], rootful.io), 0, rootful.err.join(""));
-  const plain = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
-  plain.kube.trialUid = undefined;
-  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
-});
-
-test("in the node's-kernel case jr2 up refuses rootful Docker access with its value (ADR-0085)", async () => {
-  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"');
-  const w = mkWorld(root);
-  w.kube.runtimeClasses = [];
-  w.kube.nodes[0]!.metadata.labels = {};
-  w.kube.kvm["kind-test-control-plane"] = "no";
-  assert.equal(await up(["--yes"], w.io), 1);
-  assert.match(
-    w.err.join(""),
-    /workflow "dockered" has a workspace\(\) with Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
-  );
+  assert.doesNotMatch(w.err.join(""), /warning: docker:/);
 });
 
 test("a Docker daemon's share that leaves the Harness below its floor is refused at jr2 up, by name (ADR-0085, ADR-0060)", async () => {
   const root = await withDocker(
     await mkInstance(`export default { name: "myinst" };\n`),
-    '{ access: "rootless", resources: { limits: { memory: "1920Mi" } } }',
+    '{ enabled: true, resources: { limits: { memory: "1920Mi" } } }',
   );
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 1);
@@ -6236,6 +6141,73 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
   }
 });
 
+test("each pod that `jr2 up` applies or dry-runs in the Instance's namespace meets Pod Security `restricted` (ADR-0085, ADR-0005)", async () => {
+  for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
+    const w = mkWorld(root);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+    const pods = [
+      ...appliedItems(w).map(({ item }) => item),
+      ...w.kube.dryRuns.map((m) => JSON.parse(m) as Record<string, any>),
+    ].flatMap((i): Array<[string, PodLike]> => {
+      if ((i.metadata?.namespace ?? "myinst") !== "myinst") return [];
+      // The second dry run of Docker access is a pod that the policy must deny.
+      if (i.metadata?.name === "jr2-docker-check" && i.spec.runtimeClassName === undefined) return [];
+      if (i.kind === "Pod") return [[`Pod/${i.metadata.name}`, i as PodLike]];
+      if (i.spec?.template?.spec !== undefined) return [[`${i.kind}/${i.metadata.name}`, i.spec.template as PodLike]];
+      return [];
+    });
+    assert.ok(
+      pods.some(([n]) => n === "Deployment/jr2-orchestrator"),
+      "the Orchestrator is among them",
+    );
+    for (const [name, pod] of pods) assert.deepEqual(restrictedViolations(pod), [], name);
+  }
+});
+
+test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `privileged` with Docker access (ADR-0085)", async () => {
+  for (const [root, level] of [
+    [await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)), "restricted"],
+    [await fullInstance(), "privileged"],
+  ] as const) {
+    const w = mkWorld(root);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+    const ns = appliedItems(w).find(({ item }) => item.kind === "Namespace")!;
+    assert.deepEqual(ns.item.metadata.labels, {
+      "jr2.dev/instance": "myinst",
+      "pod-security.kubernetes.io/enforce": level,
+    });
+    // Before the first pod of the Instance.
+    const firstPod = appliedItems(w).find(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
+    assert.ok(ns.at < firstPod!.at);
+  }
+});
+
+test("the Orchestrator runs as uid 65532 with a read-only root and a /tmp of its own, and its state volume is its group's (ADR-0085, ADR-0005)", () => {
+  const list = JSON.parse(
+    instanceObjects({
+      name: "myinst",
+      namespace: "myinst",
+      image: "jr2-orchestrator:o",
+      secretData: {},
+      held: { pods: [] },
+      imageRefs: {},
+    }),
+  ) as { items: Array<Record<string, any>> };
+  const spec = list.items.find((i) => i.kind === "Deployment" && i.metadata.name === "jr2-orchestrator")!.spec.template
+    .spec;
+  assert.deepEqual(spec.securityContext, {
+    runAsNonRoot: true,
+    runAsUser: 65532,
+    runAsGroup: 65532,
+    fsGroup: 65532,
+    fsGroupChangePolicy: "OnRootMismatch",
+    seccompProfile: { type: "RuntimeDefault" },
+  });
+  const container = spec.containers[0];
+  assert.equal(container.securityContext.readOnlyRootFilesystem, true);
+  assert.ok(container.volumeMounts.some((m: { mountPath: string }) => m.mountPath === "/tmp"));
+});
+
 test("every env name that jr2 up sets on the Orchestrator's container has a reader in the Orchestrator's source (ADR-0058)", async () => {
   const list = JSON.parse(
     instanceObjects({
@@ -6243,8 +6215,7 @@ test("every env name that jr2 up sets on the Orchestrator's container has a read
       namespace: "myinst",
       image: "jr2-orchestrator:o",
       secretData: {},
-      harnessEnvData: {},
-      held: { pods: [], leaves: {} },
+      held: { pods: [] },
       imageRefs: {},
       instanceHarness: { address: "https://h:8443", key: "k" },
       instanceEffector: { address: "h:8444", key: "k" },

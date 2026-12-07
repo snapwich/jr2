@@ -1359,9 +1359,7 @@ export function credentialedCommandWith(
  * `worktree()` cut of that path, so an Agent that moves `HEAD` does not change what jr2 pushes.
  *
  * It runs in the Effector of the Workspace's Custodian, with the push credential of the
- * `git.credentials` entry that the Binding matches. The Agent never reads that credential, except
- * in a Sandbox with rootful Docker access, where Workspace code can read each file of the Sandbox
- * Effector (ADR-0085). It
+ * `git.credentials` entry that the Binding matches. The Agent never reads that credential. It
  * pushes one commit: the tip of the Agent's branch when the Effect starts, or, with `pin`, the
  * commit that the input names. After an Orchestrator restart, jr2 pushes only that same commit
  * again. With `sign` or `squash`, the commit on the remote is not the Agent's own. Then jr2 moves

@@ -554,24 +554,20 @@ export type CarriedSize = {
   resources?: Size;
   /** The User Container's split, as stated; absent when it states none. */
   user?: Size;
-  /** True when the `workspace()` has a User Container (ADR-0005): with rootful Docker access, `jr2 up`
-   * names it in its warning, because a person's session there can hold that person's credentials. */
+  /** True when the `workspace()` has a User Container (ADR-0005): with Docker access, `jr2 up` warns
+   * of it, because a person's session there can hold that person's credentials. */
   userContainer?: true;
-  /** Its Docker access (ADR-0085), only when it has one: what `jr2 up` refuses in the node's-kernel
-   * case, warns of when it is rootful, and what makes it apply the admission policy and deliver the
-   * daemon's Kit image. */
-  docker?: "rootless" | "rootful";
+  /** True when it has Docker access (ADR-0085): what `jr2 up` refuses outside the VM case, warns of
+   * with a User Container, and what makes it apply the admission policy and deliver the daemon's Kit
+   * image. */
+  docker?: true;
   /** The Docker daemon's split of the Size, as stated; absent when it states none (ADR-0085). */
   dockerResources?: Size;
-  /** Its Sandbox Image as the `workspace()` names it; absent when it names none (ADR-0037). With
-   * rootless Docker access, `jr2 up` refuses a built image whose `USER` is a uid of the daemon. */
+  /** Its Sandbox Image as the `workspace()` names it; absent when it names none (ADR-0037). */
   image?: string;
   /** Its User Container's image as the `workspace()` names it (ADR-0005); absent with no User
-   * Container. Judged as {@link CarriedSize.image} is. */
+   * Container. */
   userImage?: string;
-  /** Its Sandbox Effector's image as the `workspace()` names it (ADR-0068); absent when it names
-   * none, and the Effector then runs the Sandbox Image. Judged as {@link CarriedSize.image} is. */
-  effectorImage?: string;
   /** The `workspace()`'s `workGroup`, the pod's `fsGroup` (ADR-0005); absent: the kit's. `jr2 up` writes it into
    * the converged ConfigMap (ADR-0001). */
   workGroup?: number;
@@ -944,11 +940,10 @@ export function partsOf(machines: Iterable<AnyStateMachine>): CarriedParts {
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
         ...(user.resources !== undefined ? { user: user.resources } : {}),
         ...(user.image !== undefined ? { userContainer: true as const } : {}),
-        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker !== undefined ? { docker: true as const } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
         ...(user.image !== undefined ? { userImage: user.image } : {}),
-        ...(parts.effector?.image !== undefined ? { effectorImage: parts.effector.image } : {}),
         ...(parts.workGroup !== undefined ? { workGroup: parts.workGroup } : {}),
         ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
       });
@@ -1271,9 +1266,6 @@ export type WorkspacePod = {
   /** The `workspace()`'s own `image`, as written — its Sandbox Image. Absent → `images/default`,
    * then the stock Harness (ADR-0037). */
   image?: string;
-  /** The `workspace()`'s Docker access (ADR-0085), only when it has one. With `"rootful"`, Workspace
-   * code can read each Stand-in of the pod, so it can spend each secret that the pod holds. */
-  docker?: "rootless" | "rootful";
   /** Each Repo Slot's Binding url as the Machine binds it, by slot, in order; undefined for an open
    * or per-run slot, whose url `jr2 up` cannot read. A push resolves its credential through it. */
   bindings: Record<string, string | undefined>;
@@ -1351,7 +1343,6 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
       const mcp: NonNullable<WorkspacePod["mcp"]> = [];
       modelsIn(machine, models, new Set(), effects, cuts, mcp, path, route);
       const parts = sandboxPartsOf(machine);
-      const docker = dockerSeatOf(parts.docker);
       const bindings: Record<string, string | undefined> = {};
       if (parts.repos !== open) {
         for (const [slot, value] of Object.entries(parts.repos)) {
@@ -1370,7 +1361,6 @@ export function workspacePodsOf(root: AnyStateMachine): WorkspacePod[] {
         ...(mcp.length ? { mcp } : {}),
         ...(parts.effector ? { effector: { ...parts.effector } } : {}),
         ...(parts.image !== undefined ? { image: parts.image } : {}),
-        ...(docker !== undefined ? { docker: docker.access } : {}),
         bindings,
         ...(parts.repos !== open && Object.keys(parts.repos).length === 0 ? { noSlot: true as const } : {}),
       });

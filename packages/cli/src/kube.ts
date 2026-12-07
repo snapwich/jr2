@@ -487,10 +487,9 @@ export function rolloutStatusArgs({
   ];
 }
 
-/** ADR-0037's Kubernetes floor: every Sandbox's `/opt/jr2` is an `image` volume of the harness
- * image, and image volumes are on by default from 1.35 (GA in 1.36). There is no fallback below it
- * — a second pod shape kept alive for clusters no Instance runs on — so `jr2 up` refuses there. */
-export const KUBE_FLOOR = { major: 1, minor: 35 } as const;
+/** ADR-0037's Kubernetes floor: 1.30, where ValidatingAdmissionPolicy is stable, which jr2's admission policy of
+ * Docker access is (ADR-0085). `jr2 up` refuses below it. */
+export const KUBE_FLOOR = { major: 1, minor: 30 } as const;
 
 /**
  * Why this server version cannot host an Instance, or undefined when it can. Pure, so the floor is
@@ -501,7 +500,7 @@ export const KUBE_FLOOR = { major: 1, minor: 35 } as const;
  */
 export function kubeFloorRefusal(gitVersion: string): string | undefined {
   const floor = `${KUBE_FLOOR.major}.${KUBE_FLOOR.minor}`;
-  const why = `jr2 needs Kubernetes ${floor} or newer (every Sandbox mounts jr2's runtime as an image volume, ADR-0037)`;
+  const why = `jr2 needs Kubernetes ${floor} or newer, where ValidatingAdmissionPolicy is stable (ADR-0037, ADR-0085)`;
   const m = /^v?(\d+)\.(\d+)/.exec(gitVersion);
   if (!m) return `reports version "${gitVersion}", which names no major.minor; ${why}`;
   const [major, minor] = [Number(m[1]), Number(m[2])];
@@ -1231,8 +1230,8 @@ function execStdinOut(cmd: string[], stdin: string): Promise<string> {
  * The pod ADR-0060's check dry-runs: one that states pod-level resources (KEP-2837). A server
  * whose PodLevelResources gate is off drops `spec.resources` at admission without a word, and
  * every Sandbox then runs Burstable — a User Container with no split unbounded, against "jr2
- * reserves the whole Size". On by default from 1.34, below KUBE_FLOOR, so only an owner who turned
- * it off trips this. Shaped for the `restricted` Pod Security level, so a namespace that enforces
+ * reserves the whole Size". On by default from 1.34, above KUBE_FLOOR, so a server from 1.30 to 1.33,
+ * or one whose owner turned it off, trips this. Shaped for the `restricted` Pod Security level, so a namespace that enforces
  * it does not refuse the probe for another reason. Never scheduled, never pulled.
  */
 export function podResourcesProbe(namespace: string): object {

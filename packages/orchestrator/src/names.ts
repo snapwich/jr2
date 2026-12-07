@@ -128,8 +128,8 @@ export function callerTokenSecret(name: string): string {
   return `jr2-caller-${name}`;
 }
 
-/** The HARNESS containers' env Secret — the literal `harness.env` values, never the Instance token
- * (ADR-0013) and never a model key (ADR-0059: those are held). */
+/** A Secret of the older design that held the literal `harness.env` values. No pod reads it: `jr2 up`
+ * deletes it where it finds it. */
 export const HARNESS_ENV_SECRET = "jr2-harness-env";
 
 /** The instance's trust ConfigMap (ADR-0020): the user's `harness.caBundle` as `ca.crt`, and
@@ -137,8 +137,9 @@ export const HARNESS_ENV_SECRET = "jr2-harness-env";
  * own trust ConfigMap, and the Custodian's `upstream.crt` in its own. Public data by nature. */
 export const CA_CONFIGMAP = "jr2-ca";
 
-/** Held secrets (ADR-0059). The per-Instance CA — its key included — that `jr2 up` alone reads over
- * the kube API, and that NO pod mounts: every leaf is issued before a pod starts. */
+/** A Secret of the older design that held a CA of the Instance for the Held secrets' hosts. Each
+ * Custodian's `proxy` now has a CA of its own (ADR-0059, ADR-0084), so no pod reads it: `jr2 up`
+ * deletes it where it finds it. */
 export const HELD_CA_SECRET = "jr2-held-ca";
 /** The prefix of each pod's literal held values (`heldSecretsSecret`): one Secret per pod, one key
  * per name it holds — which only the Custodian reads. */
@@ -147,7 +148,8 @@ export const HELD_SECRETS_SECRET = "jr2-held-secrets";
 export function heldSecretsSecret(pod: string): string {
   return `${HELD_SECRETS_SECRET}-${pod}`;
 }
-/** One leaf per bound `host:port` (`<stem>.crt`, `<stem>.key`) — the Custodians' alone. */
+/** A Secret of the older design that held a leaf for each bound host under {@link HELD_CA_SECRET}.
+ * No pod reads it: `jr2 up` deletes it where it finds it. */
 export const HELD_TLS_SECRET = "jr2-held-tls";
 /** What `jr2 up` DECLARES about held secrets: each pod's held manifest (`heldManifestKey` — names,
  * bindings, headers; never a value), and each Sandbox Effector's and the push manifest. Nothing
@@ -247,9 +249,6 @@ export const LABEL_POD_CREATED = "jr2.dev/pod-created";
  * cluster with no Orchestrator. */
 export const ANNOTATION_POD_UID = "jr2.dev/pod-uid";
 export const ANNOTATION_LOST = "jr2.dev/lost";
-/** The label of each Sandbox pod, from the template (ADR-0001): the Sandbox's name. The Pod watch
- * selects by it (ADR-0063). */
-export const LABEL_SANDBOX_NAME = "sandbox.jr2.dev/name";
 /** `app.kubernetes.io/managed-by` on each Sandbox pod: the Orchestrator composes it. */
 export const SANDBOX_POD_MANAGER = "jr2-orchestrator";
 

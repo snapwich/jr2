@@ -116,7 +116,7 @@ class FakeSandbox implements SandboxPort {
   /** The `projectContext` each provision was asked for (ADR-0062), as the Machine states it. */
   projectContexts: Array<string | undefined> = [];
   /** The Docker access each provision was asked for (ADR-0085), as the Machine states it. */
-  dockers: Array<string | undefined> = [];
+  dockers: Array<true | undefined> = [];
   /** The Docker daemon's share of the Size each provision was asked for (ADR-0085). */
   dockerShares: unknown[] = [];
   /** The Repo Slots each provision resolved (ADR-0051), in declaration order. */
@@ -435,45 +435,48 @@ test("`projectContext` is a static option that reaches the provision as the Mach
   assert.deepEqual(sandbox.projectContexts, ["workspace", undefined]);
 });
 
-test("`docker` is a static option: rootless and rootful reach the provision with a share, none and absent ask for no daemon (ADR-0085)", async () => {
+test("`docker` is a static option: true and the object form reach the provision with a share, false and absent ask for no daemon (ADR-0085)", async () => {
   const sandbox = new FakeSandbox();
   const host = new RunHost({ store: await mkStore(), sandbox });
   const share = { limits: { memory: "1Gi" } };
-  host.register({ name: "dockered", machine: workspace(slotlessBody, { docker: "rootless" }), provide: () => ({}) });
-  host.register({ name: "rootful", machine: workspace(slotlessBody, { docker: "rootful" }), provide: () => ({}) });
+  host.register({ name: "dockered", machine: workspace(slotlessBody, { docker: true }), provide: () => ({}) });
   host.register({
     name: "shared",
-    machine: workspace(slotlessBody, { docker: { access: "rootful", resources: share } }),
+    machine: workspace(slotlessBody, { docker: { enabled: true, resources: share } }),
     provide: () => ({}),
   });
-  host.register({ name: "none", machine: workspace(slotlessBody, { docker: "none" }), provide: () => ({}) });
+  host.register({ name: "off", machine: workspace(slotlessBody, { docker: false }), provide: () => ({}) });
   host.register({ name: "plain", machine: workspace(slotlessBody, {}), provide: () => ({}) });
-  for (const name of ["dockered", "rootful", "shared", "none", "plain"]) {
+  for (const name of ["dockered", "shared", "off", "plain"]) {
     const { runId } = await host.start(name);
     await waitFor(() => host.gates(runId).length === 1);
     await host.stop(runId);
   }
-  assert.deepEqual(sandbox.dockers, ["rootless", "rootful", "rootful", undefined, undefined]);
-  assert.deepEqual(sandbox.dockerShares, [undefined, undefined, share, undefined, undefined]);
+  assert.deepEqual(sandbox.dockers, [true, true, undefined, undefined]);
+  assert.deepEqual(sandbox.dockerShares, [undefined, share, undefined, undefined]);
 });
 
-test("a `docker` that is not a value or { access, resources? } is refused when the Machine is built (ADR-0085)", () => {
-  for (const docker of ["yes", true, "", null, ["rootless"]] as never[]) {
+test("a `docker` that is not a boolean or { enabled: true, resources? } is refused when the Machine is built (ADR-0085)", () => {
+  for (const docker of ["yes", "rootless", "rootful", "none", "", null, ["rootless"]] as never[]) {
     assert.throws(
       () => workspace(slotlessBody, { docker }),
-      /workspace\(\): `docker` is "none", "rootless", "rootful" or \{ access, resources\? \} \(got .*\) — .*\(ADR-0085\)/,
+      /workspace\(\): `docker` is true, false or \{ enabled: true, resources\? \} \(got .*\) — .*\(ADR-0085\)/,
     );
   }
   assert.throws(
-    () => workspace(slotlessBody, { docker: { access: "none" } as never }),
-    /workspace\(\): docker\.access is "rootless" or "rootful" in the object form \(got "none"\)/,
+    () => workspace(slotlessBody, { docker: { enabled: false } as never }),
+    /workspace\(\): docker\.enabled is true in the object form \(got false\)/,
   );
   assert.throws(
-    () => workspace(slotlessBody, { docker: { access: "rootless", memory: "1Gi" } as never }),
+    () => workspace(slotlessBody, { docker: { access: "rootless" } as never }),
+    /workspace\(\): docker\.access is not accepted/,
+  );
+  assert.throws(
+    () => workspace(slotlessBody, { docker: { enabled: true, memory: "1Gi" } as never }),
     /workspace\(\): docker\.memory is not accepted/,
   );
   assert.throws(
-    () => workspace(slotlessBody, { docker: { access: "rootless", resources: { requests: {} } } as never }),
+    () => workspace(slotlessBody, { docker: { enabled: true, resources: { requests: {} } } as never }),
     /workspace\(\) docker\.resources\.requests is not accepted/,
   );
 });

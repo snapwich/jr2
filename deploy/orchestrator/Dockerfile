@@ -23,8 +23,10 @@
 # closure.json equals the lockfile's closure, and the install step below asserts that npm installed
 # exactly closure.json.
 #
-# No USER, as the image an Instance produced had none. No label here: `jr2.dev/kind=kit` rides
-# the build command line, so this file stays plain (ADR-0039).
+# It runs as uid 65532, as each Kit container of jr2's does (ADR-0005), so that its pod meets Pod
+# Security `restricted` (ADR-0085). Its pod's `fsGroup` gives it the state volume, and an emptyDir
+# is its /tmp; it writes nothing else. No label here: `jr2.dev/kind=kit` rides the build command
+# line, so this file stays plain (ADR-0039).
 
 # ---------------------------------------------------------------------------------------------
 # Pack stage — discarded. It turns the kit packages into the tarballs a registry would serve.
@@ -124,5 +126,6 @@ RUN node -e ' \
  && test -f node_modules/@jr2/orchestrator/bin/custodian-control.ts \
  && test -f node_modules/@jr2/agent-protocol/package.json
 
+USER 65532:65532
 EXPOSE 4000
 CMD ["tsx", "node_modules/@jr2/orchestrator/bin/server.ts"]

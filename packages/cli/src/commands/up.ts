@@ -67,6 +67,7 @@ import {
   storedValueSha256,
   defaultImageContext,
   heldSecretsOf,
+  HARNESS_ENV_SECRET,
   HELD_CA_SECRET,
   HELD_TLS_SECRET,
   INSTANCE_HARNESS_HELD_POD,
@@ -78,9 +79,7 @@ import {
   doorCompat,
   matchCredential,
   packAssembly,
-  DOCKERD_UIDS_TEXT,
   SANDBOX_PRIVILEGED_POLICY,
-  isDockerdUser,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
@@ -158,7 +157,6 @@ import {
   type ResolvedImageRef,
 } from "../converged.ts";
 import { awaitMounts, digestSecretsOf, mountedDigests, staleLine } from "../mount-wait.ts";
-import { caFits, issueCa, issueLeaf, leafFits, trustBundles, type Pem } from "@jr2/orchestrator/internal";
 import {
   assertEmulation,
   buildSandboxImage,
@@ -217,8 +215,9 @@ import {
   planAgentSandbox,
 } from "../agent-sandbox-install.ts";
 import { applySandboxPolicies } from "../sandbox-policies.ts";
-import { rootfulWarnings } from "../docker-access.ts";
+import { userContainerWarnings } from "../docker-access.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
+import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
 import {
   convergeKata,
   KATA_RUNTIME_CLASS,
@@ -352,13 +351,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   );
 
   // --- the Kubernetes floor (ADR-0037) ----------------------------------------------------------
-  // Every Sandbox mounts jr2's runtime as an `image` volume, and there is no fallback below the
-  // version that turns them on — so a cluster under it is refused HERE, naming what it runs and the
-  // floor (ADR-0046), rather than converging and leaving every Sandbox Pending on a volume type its
-  // kubelet does not know. Before ownership, so first contact never asks to deploy somewhere that
-  // cannot host it. Unconditional: the floor is the Instance's, not one Machine's. The container
-  // runtime owes image volumes too (containerd ≥ 2.1, CRI-O ≥ 1.31); that is not cheaply visible
-  // from here, so an older one fails at the first provision, in the pod's own events.
+  // 1.30, where ValidatingAdmissionPolicy is stable (ADR-0085). A cluster under it is refused HERE,
+  // naming what it runs and the floor (ADR-0046). Before ownership, so first contact never asks to
+  // deploy somewhere that cannot host it. Unconditional: the floor is the Instance's, not one
+  // Machine's.
   let serverVersion: string;
   try {
     serverVersion = await kube.serverVersion(ctx);
@@ -489,11 +485,16 @@ export async function up(args: string[], io: Io): Promise<number> {
       return 1;
     }
   }
+  // Pod Security (ADR-0085): `restricted`, which each pod of jr2's meets; for an Instance with Docker access the level
+  // that admits the daemon's privileged container, and jr2's admission policy (below) holds the rest of `restricted`.
   await kube.apply({
     manifest: JSON.stringify({
       apiVersion: "v1",
       kind: "Namespace",
-      metadata: { name: namespace, labels: { [LABEL_INSTANCE]: name } },
+      metadata: {
+        name: namespace,
+        labels: { [LABEL_INSTANCE]: name, [POD_SECURITY_ENFORCE]: podSecurityLevel(docker.length > 0) },
+      },
     }),
     ...ctx,
   });
@@ -816,31 +817,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     for (const d of docker) {
       activity(
         io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access ("${d.access}"), ` +
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access, ` +
           "and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker " +
           "daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, " +
-          'or set `docker: "none"` on that workspace() (or with customize() where it is registered).',
-      );
-    }
-    return 1;
-  }
-  // The provision of a Workspace with rootless Docker access reads each container's uid from the pod's status,
-  // and fails a pod that reports none (ADR-0085). A trial pod on jr2's RuntimeClass that reports none shows a kubelet
-  // or container runtime that never reports it, so each such Machine is refused here, by name, and not at each
-  // provision of a run.
-  const noUid = isolation?.case === "kata" ? (isolation.noUid ?? []) : [];
-  const unreadable = docker.filter((d) => d.access === "rootless");
-  if (unreadable.length > 0 && noUid.length > 0) {
-    for (const d of unreadable) {
-      activity(
-        io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and ` +
-          `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} on ${noUid.join(", ")} reported no uid for its ` +
-          "container (`status.containerStatuses[].user.linux.uid`): jr2 reads the uid of each container of a " +
-          "Sandbox pod with Docker access there, to see that none runs as a uid of the Docker daemon, and a uid that " +
-          "the kubelet does not report is never taken for another (ADR-0085). The kubelet and the container runtime " +
-          'of each Sandbox node must report it (a kubelet and a containerd that support it), or set `docker: "none"` ' +
-          "on that workspace() (or with customize() where it is registered).",
+          "or set `docker: false` on that workspace() (or with customize() where it is registered).",
       );
     }
     return 1;
@@ -1016,45 +996,6 @@ export async function up(args: string[], io: Io): Promise<number> {
       }
       converged.sandbox[key] = ref;
     }
-    // Rootless Docker access keeps ADR-0076's guarantee only when no container of the pod but the daemon's runs as
-    // a uid of the daemon: its own, or one of its subordinate range (ADR-0085). Each BUILT image of such a Workspace
-    // whose `USER` is such a uid is refused here, before the first provision: the Sandbox Image (the Harness, and the
-    // Sandbox Effector when it names no image of its own), the User Container's image and the Sandbox Effector's own
-    // image. A registry ref's `USER` is not read (ADR-0037), and nor is the uid of a `USER` given by name: the
-    // provision reads each such uid off the pod. A rootful daemon runs as root, so the other uids change nothing
-    // there.
-    const builtKey = (url: string): string | undefined => {
-      const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
-      return dir && contextDigests.get(dir);
-    };
-    for (const d of docker) {
-      if (d.access !== "rootless") continue;
-      const seats: Array<{ key: string | undefined; image: string; seat: string }> = [
-        {
-          key: d.image === undefined ? (fallback ? "default" : undefined) : builtKey(d.image),
-          image: "Sandbox Image",
-          seat: "the Harness",
-        },
-        ...(d.userImage !== undefined
-          ? [{ key: builtKey(d.userImage), image: "User Container's image", seat: "the User Container" }]
-          : []),
-        ...(d.effectorImage !== undefined
-          ? [{ key: builtKey(d.effectorImage), image: "Sandbox Effector's image", seat: "the Sandbox Effector" }]
-          : []),
-      ];
-      for (const { key, image, seat } of seats) {
-        const user = key !== undefined ? converged.sandboxUser[key] : undefined;
-        if (user === undefined || !isDockerdUser(user)) continue;
-        activity(
-          io,
-          `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and its ` +
-            `${image} declares \`USER ${user}\`, a uid of the Docker daemon (${DOCKERD_UIDS_TEXT}): root in a ` +
-            `container of the daemon could then read and change the files of ${seat} on a volume that they share. ` +
-            "Give the image a USER that is not one of these uids (ADR-0085).",
-        );
-        return 1;
-      }
-    }
   } else {
     activity(io, "sandbox images: skipped (no registered Machine composes a Sandbox)");
   }
@@ -1095,13 +1036,6 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Only when a registered Machine composes a Sandbox: nothing else clones.
   const gitClone = carried.composesSandbox ? gitCloneSecretsOf(config.git?.credentials ?? [], (n) => io.env[n]) : [];
   for (const s of gitClone) activity(io, `git.credentials "${s.match}": clone Secret ${s.name}`);
-
-  // The HARNESS containers' env — a separate Secret (ADR-0013): Agent code executes where these
-  // land, so the Instance token/signing key above must be unreachable from it. Values declared in
-  // config (usually read off process.env/.env) materialize here (ADR-0019). The provider key does
-  // NOT: it is a held secret (ADR-0059), and the Agent can read everything in this Secret.
-  const harnessEnvData: Record<string, string> = {};
-  for (const v of config.harness?.env ?? []) if (v.value !== undefined) harnessEnvData[v.name] = v.value;
 
   // Preflight referenced-but-unmanaged Secrets: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
@@ -1173,8 +1107,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   const placements = secretPlacementsOf(config, placementWalk, { secretKeys, valueLength });
   for (const line of placements.report) activity(io, line);
   for (const warning of placements.warnings) activity(io, `warning: ${warning}`);
-  // Rootful Docker access (ADR-0085): what Workspace code can do in such a Sandbox, from the placements just read.
-  for (const line of rootfulWarnings(docker, placements)) activity(io, line);
+  // Docker access with a User Container (ADR-0085): Workspace code reaches a person's session there.
+  for (const line of userContainerWarnings(docker)) activity(io, line);
   // The `token` Hooks' digests (ADR-0078): the sha-256 of each value, which the Orchestrator mounts
   // in `jr2-hook-digests`. The value itself never leaves this host or the user's Secret.
   const hookDigests: Record<string, string> = {};
@@ -1203,8 +1137,9 @@ export async function up(args: string[], io: Io): Promise<number> {
     await checkDockerGuard(kube, { namespace, ...ctx });
     activity(
       io,
-      `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a privileged container on ` +
-        `${KATA_RUNTIME_CLASS} was admitted, and one of a Sandbox pod with no RuntimeClass was denied by it (ADR-0085)`,
+      `docker: ${SANDBOX_PRIVILEGED_POLICY} is in force: a server-side dry run of a Sandbox pod with the daemon's ` +
+        `privileged container on ${KATA_RUNTIME_CLASS} was admitted, and one of the same pod with no RuntimeClass was ` +
+        "denied by it (ADR-0085)",
     );
   }
   // --- the converged facts (ADR-0001, ADR-0059, ADR-0068, ADR-0084): computed here, applied with the Instance -------
@@ -1480,7 +1415,6 @@ export async function up(args: string[], io: Io): Promise<number> {
     secretData,
     callerTokens: callerTokens.values,
     hookDigests,
-    harnessEnvData,
     harness: config.harness,
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
@@ -1566,17 +1500,17 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (pushSecrets.has(secret.metadata.name)) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  // A pod's literal values go when it holds none any more, or when the pod is gone; with no secret
-  // held anywhere, the leaves go too. The CA stays (`jr2-held-ca`), so a later converge that holds
-  // one again issues leaves under the same CA.
+  // A pod's literal values go when it holds none any more, or when the pod is gone.
   const literalPods = new Set(held.objects.pods.filter((p) => Object.keys(p.values).length).map((p) => p.pod));
   const stale = await kube.listJson<KubeObject>({ kind: "secret", selector: LABEL_HELD_POD, namespace, ...ctx });
   for (const secret of stale) {
     if (literalPods.has(secret.metadata.labels?.[LABEL_HELD_POD] ?? "")) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  if (!held.objects.ca) {
-    await kube.deleteObject({ kind: "secret", name: HELD_TLS_SECRET, namespace, ...ctx });
+  // The Secrets of the older design that no pod reads (ADR-0059, ADR-0084): each Custodian's `proxy` has a CA of its
+  // own, and no Harness reads `jr2-harness-env`. A converge deletes each one that an earlier Kit wrote.
+  for (const stale of [HELD_CA_SECRET, HELD_TLS_SECRET, HARNESS_ENV_SECRET]) {
+    await kube.deleteObject({ kind: "secret", name: stale, namespace, ...ctx });
   }
 
   // --- the converged ConfigMap and the containers' Secrets (ADR-0001, ADR-0059, ADR-0068) --------------------------
@@ -2139,10 +2073,9 @@ async function sweepAfterConverge(
 
 /**
  * Held secrets, resolved (ADR-0059): the rules (`heldSecretsOf`, over the names some pod claims, fed
- * what only the cluster knows), each pod's own manifest, values and Custodian config, the
- * per-Instance CA (kept, or minted on first need), one leaf per bound target (reused while it still
- * fits), and the trust bundles. Narrated one line per secret — its name, its hosts, its source — and
- * never a value.
+ * what only the cluster knows), and each pod's own manifest, values and Custodian config. Each
+ * Custodian's `proxy` has a CA of its own (ADR-0084), so `jr2 up` mints none. Narrated one line per
+ * secret — its name, its hosts, its source — and never a value.
  */
 async function resolveHeld(
   io: Io,
@@ -2164,15 +2097,11 @@ async function resolveHeld(
   },
 ): Promise<{
   objects: HeldObjects;
-  bundles?: { extra: string; bundle: string; upstream: string };
   /** The normalized Held secrets and their literal values: the converged ConfigMap's source. */
   manifest: HeldManifest;
   values: Record<string, string>;
 }> {
-  const { config, namespace, ctx } = opts;
-  type Data = KubeObject & { data?: Record<string, string> };
-  const decode = (data: Record<string, string> | undefined, key: string): string | undefined =>
-    data?.[key] === undefined ? undefined : Buffer.from(data[key], "base64").toString("utf8");
+  const { config } = opts;
 
   const { manifest, values, warnings } = heldSecretsOf(config, opts.claimed, {
     envFromKeys: opts.envFromKeys,
@@ -2204,30 +2133,14 @@ async function resolveHeld(
     ]);
     return { pod: plan.pod, manifest: own, values: literals };
   });
-  if (manifest.secrets.length === 0) return { objects: { pods, leaves: {} }, manifest, values };
+  if (manifest.secrets.length === 0) return { objects: { pods }, manifest, values };
   for (const s of manifest.secrets) {
     const where = s.hosts.map((h) => (h.port === 443 ? h.host : `${h.host}:${h.port}`)).join(", ");
     const source = s.source.kind === "literal" ? "literal" : `secret ${s.source.secret}/${s.source.key}`;
     activity(io, `held secret ${s.name} → ${where} (${source})`);
   }
 
-  // The CA: kept whenever the cluster holds a usable one — a live pod's Harness trusts it from its
-  // start, so a leaf a restarted Custodian reads must still chain to it. A human rotates it by
-  // deleting the Secret.
-  const stored = await kube.getJson<Data>({ kind: "secret", name: HELD_CA_SECRET, namespace, ...ctx });
-  const kept = { cert: decode(stored?.data, "ca.crt") ?? "", key: decode(stored?.data, "ca.key") ?? "" };
-  const ca: Pem = stored && caFits(kept) ? kept : issueCa(opts.name);
-  if (ca !== kept) activity(io, `held secrets: minted the Instance's CA into ${HELD_CA_SECRET}`);
-
-  const tls = await kube.getJson<Data>({ kind: "secret", name: HELD_TLS_SECRET, namespace, ...ctx });
-  const leaves: Record<string, Pem> = {};
-  const leafOf = (host: string, stem: string): void => {
-    if (leaves[stem]) return;
-    const existing = { cert: decode(tls?.data, `${stem}.crt`) ?? "", key: decode(tls?.data, `${stem}.key`) ?? "" };
-    leaves[stem] = leafFits(existing, ca, host) ? existing : issueLeaf(ca, host);
-  };
-  for (const s of manifest.secrets) for (const h of s.hosts) leafOf(h.host, h.leaf);
-  return { objects: { pods, ca, leaves }, bundles: trustBundles(ca.cert, opts.caBundle), manifest, values };
+  return { objects: { pods }, manifest, values };
 }
 
 /**

@@ -9,14 +9,13 @@ import {
   applyDockerGuard,
   checkDockerGuard,
   dockerGuardObjects,
-  dockerGuardRefusal,
-  PRIVILEGED_GUARD,
+  dockerProbePod,
   removeDockerGuard,
-  SANDBOX_POD_LABEL,
 } from "../src/docker-guard.ts";
+import { restrictedViolations, RESTRICTED_CEL, type PodLike } from "../src/pod-security.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
 
-test("the policy judges only a Sandbox's pod in an Instance's namespace, and denies a privileged one off kata-jr2", () => {
+test("the policy judges each pod in an Instance's namespace by the checks of `restricted`, each with its message", () => {
   const { items } = dockerGuardObjects() as { items: Array<Record<string, any>> };
   const [policy, binding] = items;
   assert.equal(policy!.kind, "ValidatingAdmissionPolicy");
@@ -26,25 +25,94 @@ test("the policy judges only a Sandbox's pod in an Instance's namespace, and den
     matchExpressions: [{ key: "jr2.dev/instance", operator: "Exists" }],
   });
   assert.deepEqual(policy!.spec.matchConstraints.resourceRules[0].operations, ["CREATE"]);
-  assert.match(policy!.spec.matchConditions[0].expression, new RegExp(`'${SANDBOX_POD_LABEL}' in object`));
-  assert.equal(policy!.spec.validations[0].expression, "!variables.privileged || variables.kata");
-  // The message is one CEL string literal: a quote inside it ends the literal, and the API server refuses the policy.
-  const message = policy!.spec.validations[0].messageExpression as string;
-  assert.doesNotMatch(message.slice(1, message.indexOf("' + object")), /'/);
-  assert.doesNotMatch(message.slice(message.indexOf("object.metadata.name + '") + 25, -1), /'/);
-  assert.match(PRIVILEGED_GUARD.kata, /'kata-jr2'/);
-  assert.match(PRIVILEGED_GUARD.privileged, /initContainers/);
+  // Each pod of the namespace, not a Sandbox's pod alone.
+  assert.equal(policy!.spec.matchConditions, undefined);
+  assert.deepEqual(policy!.spec.variables, RESTRICTED_CEL.variables);
+  assert.match(policy!.spec.variables[0].expression, /\[\?'jr2\.dev\/role'\]\.orValue\(''\) == 'sandbox'/);
+  assert.match(policy!.spec.variables[0].expression, /'kata-jr2'/);
+  assert.match(policy!.spec.variables[1].expression, /c\.name == 'dockerd'/);
+  assert.deepEqual(
+    policy!.spec.validations.map((v: { expression: string }) => v.expression),
+    RESTRICTED_CEL.validations.map((v) => v.expression),
+  );
+  for (const v of policy!.spec.validations as Array<{ messageExpression: string }>) {
+    // The message is one CEL string literal around the pod's name: a quote inside it ends the literal, and the API
+    // server refuses the policy.
+    const m = v.messageExpression;
+    assert.doesNotMatch(m.slice(1, m.indexOf("' + object")), /'/);
+    assert.doesNotMatch(m.slice(m.indexOf("object.metadata.name + '") + 25, -1), /'/);
+  }
   assert.deepEqual(binding!.spec, { policyName: "jr2-sandbox-privileged", validationActions: ["Deny"] });
 });
 
-test("the rule in TypeScript: privileged off kata-jr2 is refused; on it, or unprivileged, is admitted", () => {
-  const privileged = { securityContext: { privileged: true } };
-  const plain = { securityContext: { privileged: false } };
-  assert.match(dockerGuardRefusal({ containers: [plain, privileged] })!, /must name the RuntimeClass kata-jr2/);
-  assert.match(dockerGuardRefusal({ containers: [plain], initContainers: [privileged] })!, /kata-jr2/);
-  assert.match(dockerGuardRefusal({ runtimeClassName: "kata", containers: [privileged] })!, /kata-jr2/);
-  assert.equal(dockerGuardRefusal({ runtimeClassName: "kata-jr2", containers: [privileged] }), undefined);
-  assert.equal(dockerGuardRefusal({ containers: [plain, {}] }), undefined);
+/** A Sandbox's pod with the Docker daemon, as the operator composes it (operator/internal/workspace compose.go). */
+function daemonPod(runtimeClassName?: string, role = "sandbox"): PodLike {
+  const restricted = {
+    runAsNonRoot: true,
+    allowPrivilegeEscalation: false,
+    capabilities: { drop: ["ALL"] },
+    seccompProfile: { type: "RuntimeDefault" },
+  };
+  return {
+    metadata: { labels: { "jr2.dev/role": role, "jr2.dev/pair": "p" } },
+    spec: {
+      ...(runtimeClassName ? { runtimeClassName } : {}),
+      securityContext: { runAsNonRoot: true, fsGroup: 2000, seccompProfile: { type: "RuntimeDefault" } } as never,
+      volumes: [{ name: "work", emptyDir: {} }],
+      initContainers: [{ name: "jr2-install", securityContext: restricted }],
+      containers: [
+        { name: "sandbox", securityContext: restricted },
+        {
+          name: "dockerd",
+          securityContext: {
+            privileged: true,
+            runAsUser: 0,
+            runAsNonRoot: false,
+            seccompProfile: { type: "Unconfined" },
+          },
+        },
+      ],
+    },
+  };
+}
+
+test("the rule in TypeScript: only the container dockerd of a Sandbox's pod on kata-jr2 is exempt from `restricted`", () => {
+  assert.deepEqual(restrictedViolations(daemonPod("kata-jr2")), []);
+  const daemon = [
+    "container dockerd: privileged",
+    "container dockerd: allowPrivilegeEscalation",
+    "container dockerd: capabilities",
+    "container dockerd: runAsNonRoot",
+    "container dockerd: runAsUser",
+    "container dockerd: seccompProfile",
+  ];
+  assert.deepEqual(restrictedViolations(daemonPod()), daemon, "no RuntimeClass");
+  assert.deepEqual(restrictedViolations(daemonPod("kata")), daemon, "another RuntimeClass");
+  assert.deepEqual(restrictedViolations(daemonPod("kata-jr2", "custodian")), daemon, "not a Sandbox's pod");
+  // Another container of the same pod that is privileged is refused also on kata-jr2.
+  const other = daemonPod("kata-jr2");
+  other.spec.containers[0]!.securityContext = { ...other.spec.containers[0]!.securityContext, privileged: true };
+  assert.deepEqual(restrictedViolations(other), ["container sandbox: privileged"]);
+  const init = daemonPod("kata-jr2");
+  init.spec.initContainers![0]!.name = "dockerd";
+  init.spec.initContainers![0]!.securityContext = { privileged: true };
+  assert.ok(restrictedViolations(init).includes("container dockerd: privileged"), "an init container is not exempt");
+  // What `restricted` refuses of a pod: a host path, a host namespace, an unsafe sysctl, root.
+  const pod = daemonPod("kata-jr2");
+  pod.spec.volumes!.push({ name: "node", hostPath: { path: "/" } });
+  pod.spec.hostPID = true;
+  pod.spec.securityContext = { ...pod.spec.securityContext, runAsUser: 0, sysctls: [{ name: "kernel.msgmax" }] };
+  assert.deepEqual(restrictedViolations(pod), [
+    "host namespaces",
+    "volume node: its type",
+    "sysctl kernel.msgmax",
+    "pod securityContext",
+  ]);
+});
+
+test("the dry runs' pods are a Sandbox's pod with the daemon, on kata-jr2 and on no RuntimeClass", () => {
+  assert.deepEqual(restrictedViolations(dockerProbePod("inst", { runtimeClassName: "kata-jr2" }) as PodLike), []);
+  assert.ok(restrictedViolations(dockerProbePod("inst", {}) as PodLike).includes("container dockerd: privileged"));
 });
 
 /** A recorded API for the dry runs: `answer` says what each one gets. */
@@ -72,10 +140,10 @@ test("the check passes when kata-jr2 admits privilege and the policy denies a Sa
   const { kube, seen } = dryRuns((pod) => (pod.spec.runtimeClassName ? undefined : DENIED));
   await checkDockerGuard(kube, { namespace: "inst" });
   assert.deepEqual(
-    seen.map((p) => [p.metadata.namespace, p.spec.runtimeClassName ?? null, p.metadata.labels ?? null]),
+    seen.map((p) => [p.metadata.namespace, p.spec.runtimeClassName ?? null, p.metadata.labels]),
     [
-      ["inst", "kata-jr2", null],
-      ["inst", null, { [SANDBOX_POD_LABEL]: "jr2-docker-check" }],
+      ["inst", "kata-jr2", { "jr2.dev/role": "sandbox" }],
+      ["inst", null, { "jr2.dev/role": "sandbox" }],
     ],
   );
   assert.ok(seen.every((p) => p.spec.containers[0].securityContext.privileged === true));
@@ -85,7 +153,7 @@ test("a namespace that refuses privilege, a policy not in force and a foreign re
   const pss = dryRuns(() => 'pods "jr2-docker-check" is forbidden: violates PodSecurity "baseline:latest"');
   await assert.rejects(
     checkDockerGuard(pss.kube, { namespace: "inst" }),
-    /the namespace inst refuses a pod with a privileged container on the RuntimeClass kata-jr2 .*enforce=privileged/,
+    /the namespace inst refuses the pod of a Sandbox with Docker access, whose daemon's container is privileged, on the RuntimeClass kata-jr2 .*jr2 up set the Pod Security level `privileged`/,
   );
   // Admitted past the settle time: the policy is not in force. Tried again until then.
   let clock = 0;

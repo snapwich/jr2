@@ -19,10 +19,8 @@ import {
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
   GIT_SSH_SECRET,
-  HELD_CA_SECRET,
   HELD_CONFIGMAP,
   HELD_MOUNT,
-  HELD_TLS_SECRET,
   heldManifestKey,
   heldSecretsSecret,
   HARNESS_ENV_SECRET,
@@ -59,7 +57,6 @@ import {
   type HeldManifest,
   type PriorityClasses,
 } from "@jr2/orchestrator/internal";
-import type { Pem } from "@jr2/orchestrator/internal";
 
 export {
   INSTANCE_HARNESS_PODS_SERVICE,
@@ -81,6 +78,8 @@ export const LABEL_VERSION = "jr2.dev/version";
 export const ANNOTATION_IMAGES = "jr2.dev/images";
 
 export const ORCHESTRATOR_SA = "jr2-orchestrator";
+/** The Orchestrator's uid and group: 65532, as each Kit container of jr2's (ADR-0005). The image's `USER` is the same. */
+export const ORCHESTRATOR_UID = 65532;
 
 /**
  * The rules of the Orchestrator's Role in its namespace, whole (ADR-0001): the Orchestrator only asks. It creates a
@@ -463,11 +462,6 @@ export type HeldPodObjects = {
 export type HeldObjects = {
   /** Every Harness pod the walk found, each with what its Custodian holds. */
   pods: HeldPodObjects[];
-  /** The per-Instance CA — kept across converges; present whenever a secret is held or the Instance
-   * is on the Fence (ADR-0084). */
-  ca?: Pem;
-  /** One leaf per bound target of any pod, by file stem (`leafStem`). */
-  leaves: Record<string, Pem>;
 };
 
 /** Does any pod hold a secret? */
@@ -537,10 +531,6 @@ export function instanceObjects(opts: {
   /** The sha-256 digests of the `token` Hooks' secrets, by secret name (ADR-0078): the Orchestrator
    * mounts them in `jr2-hook-digests` (`hookDigestsObject`). Absent: none. */
   hookDigests?: Readonly<Record<string, string>>;
-  /** The HARNESS containers' literal `harness.env` values — a SEPARATE Secret from `secretData` by
-   * doctrine (ADR-0013): Agent code executes where this lands, so the Instance token and signing
-   * key must never share a Secret with it, and no model key rides it either (ADR-0059). */
-  harnessEnvData: Record<string, string>;
   harness?: HarnessConfig;
   /** The config's `mcp` block (ADR-0079), for the `jr2-harness` ConfigMap. */
   mcp?: JR2Config["mcp"];
@@ -712,16 +702,6 @@ export function instanceObjects(opts: {
     // never `jr2-caller-digests`, which `jr2 caller rotate` writes whole. Never a value.
     hookDigestsObject(opts.hookDigests ?? {}, meta),
     {
-      // What the HARNESS containers envFrom (see `harnessEnvData` above): Agent creds, never the
-      // Instance token. Always applied (possibly empty) so the Sandbox spec can reference it
-      // unconditionally.
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: meta(HARNESS_ENV_SECRET),
-      type: "Opaque",
-      stringData: opts.harnessEnvData,
-    },
-    {
       apiVersion: "apps/v1",
       kind: "Deployment",
       metadata: {
@@ -756,11 +736,26 @@ export function instanceObjects(opts: {
             // Control tier (ADR-0060): small, fixed, needed by every Sandbox. No disruption opt-out:
             // a restarted Orchestrator re-attaches (ADR-0007).
             priorityClassName: priority.control,
+            // Pod Security `restricted` (ADR-0085, ADR-0005): the uid of jr2's other Kit containers, which is not root.
+            // The process writes its state volume, which `fsGroup` gives to its group, and `/tmp` (tsx's cache).
+            securityContext: {
+              runAsNonRoot: true,
+              runAsUser: ORCHESTRATOR_UID,
+              runAsGroup: ORCHESTRATOR_UID,
+              fsGroup: ORCHESTRATOR_UID,
+              fsGroupChangePolicy: "OnRootMismatch",
+              seccompProfile: { type: "RuntimeDefault" },
+            },
             containers: [
               {
                 name: "orchestrator",
                 image: opts.image,
                 imagePullPolicy: "IfNotPresent",
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  capabilities: { drop: ["ALL"] },
+                  readOnlyRootFilesystem: true,
+                },
                 ports: [
                   { name: "api", containerPort: ORCHESTRATOR_PORT },
                   { name: "harnesses", containerPort: HARNESS_LISTENER_PORT },
@@ -802,6 +797,7 @@ export function instanceObjects(opts: {
                 // git token is in this container's env: state, the image map and the manifests.
                 volumeMounts: [
                   { name: "state", mountPath: "/instance/.jr2" },
+                  { name: "tmp", mountPath: "/tmp" },
                   // The image map, read per provision (ADR-0038). A mount, so `jr2 up` rewriting
                   // it costs one kubelet propagation window instead of a rollout.
                   { name: "images", mountPath: IMAGES_MOUNT, readOnly: true },
@@ -851,6 +847,7 @@ export function instanceObjects(opts: {
             ],
             volumes: [
               { name: "state", persistentVolumeClaim: { claimName: STATE_PVC } },
+              { name: "tmp", emptyDir: { sizeLimit: "256Mi" } },
               { name: "images", configMap: { name: IMAGES_CONFIGMAP } },
               { name: "held", configMap: { name: HELD_CONFIGMAP } },
               { name: "callers", secret: { secretName: CALLER_DIGESTS_SECRET } },
@@ -884,42 +881,27 @@ export function instanceObjects(opts: {
 export const LABEL_HELD_POD = "jr2.dev/held-pod";
 
 /**
- * The held-secret Secrets (ADR-0059, ADR-0084), present while the Instance has a CA: while a secret
- * is held, or a Harness pod that `jr2 up` makes is on the Fence. The CA (which NO pod mounts —
- * `jr2 up` alone reads it back), each pod's literal values (the Custodian's alone) and the leaves
- * (`jr2 up` reads them back, and copies each into the slot Secret of a pod it makes).
- * `stringData` as written: no trailing newline is added to a value.
+ * The Secret of each pod's literal held values (ADR-0059), the Custodian's alone, for each pod whose Secret the
+ * converged facts do not write. `stringData` as written: no trailing newline is added to a value.
  */
 function heldSecretObjects(
   held: HeldObjects,
   meta: (name: string) => KubeManifest,
   convergedPods: ReadonlySet<string> = new Set(),
 ): KubeManifest[] {
-  if (!held.ca) return [];
-  const secret = (name: string, stringData: Record<string, string>, pod?: string): KubeManifest => {
-    const m = meta(name);
-    return {
-      apiVersion: "v1",
-      kind: "Secret",
-      metadata: pod === undefined ? m : { ...m, labels: { ...(m.labels as object), [LABEL_HELD_POD]: pod } },
-      type: "Opaque",
-      stringData,
-    };
-  };
-  const leaves: Record<string, string> = {};
-  for (const [stem, pem] of Object.entries(held.leaves)) {
-    leaves[`${stem}.crt`] = pem.cert;
-    leaves[`${stem}.key`] = pem.key;
-  }
-  return [
-    secret(HELD_CA_SECRET, { "ca.crt": held.ca.cert, "ca.key": held.ca.key }),
-    ...held.pods.flatMap((p) =>
-      Object.keys(p.values).length && !convergedPods.has(p.pod)
-        ? [secret(heldSecretsSecret(p.pod), p.values, p.pod)]
-        : [],
-    ),
-    secret(HELD_TLS_SECRET, leaves),
-  ];
+  return held.pods.flatMap((p) => {
+    if (!Object.keys(p.values).length || convergedPods.has(p.pod)) return [];
+    const m = meta(heldSecretsSecret(p.pod));
+    return [
+      {
+        apiVersion: "v1",
+        kind: "Secret",
+        metadata: { ...m, labels: { ...(m.labels as object), [LABEL_HELD_POD]: p.pod } },
+        type: "Opaque",
+        stringData: p.values,
+      },
+    ];
+  });
 }
 
 /**
