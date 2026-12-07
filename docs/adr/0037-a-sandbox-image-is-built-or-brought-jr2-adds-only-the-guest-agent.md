@@ -172,9 +172,14 @@ becomes the owner of every build) and promotes incidental image properties into 
   grants and nothing else (ADR-0059).
 - **No C library floor.** An image on musl, such as Alpine, serves, because each program that jr2 adds is static.
 - **A Kubernetes floor: 1.30**, where ValidatingAdmissionPolicy is stable (ADR-0085). `jr2 up` reads the server version
-  and refuses below it. An Agent with a guest harness needs 1.35 (above), and a container runtime with image volumes
-  (containerd ≥ 2.1, CRI-O ≥ 1.31); jr2 cannot see the runtime cheaply, so an older one fails at the first provision, in
-  the pod's own events.
+  and refuses below it. A Workspace, and the Instance Custodian, need 1.33, where the ServiceCIDR object states the
+  cluster's Service range, which each dial guard refuses
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): no other object of the API states
+  it. `jr2 up` refuses below 1.33, naming the version found and the floor: before it applies anything when the Machines
+  show the need (a `workspace()`, or a Menu-only Agent), and at its read of the cluster's ranges when only an Effect or
+  a Hook in the Instance Effector shows it. An Agent with a guest harness needs 1.35 (above), and a container runtime
+  with image volumes (containerd ≥ 2.1, CRI-O ≥ 1.31); jr2 cannot see the runtime cheaply, so an older one fails at the
+  first provision, in the pod's own events.
 - **An image volume serves a Sandbox in the VM case too** (ADR-0085): containerd mounts the image on the node, and Kata
   shares it into the guest. A run of jr2's Sandbox pod on Kata 4.3.1 saw image volumes work, with jr2's runtime as the
   image. The volume of a guest harness's program is mounted whole, with no `subPath`.

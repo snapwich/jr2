@@ -125,10 +125,10 @@ The layers of `up`:
   `workspace()` asks for it outside the VM case, sets the Pod Security level of the Instance's namespace, and applies
   and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the first-contact
   confirmation (ADR-0085).
-- **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, and it refuses an Agent with a
-  guest harness below 1.35 (ADR-0037). It refuses a Workspace whose User Container or Docker daemon states no split of
-  the Size on a server that drops pod-level resources
-  ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
+- **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, a Workspace or the Instance
+  Custodian below 1.33, where the ServiceCIDR object states the Service range, and an Agent with a guest harness below
+  1.35 (ADR-0037). It refuses a Workspace whose User Container or Docker daemon states no split of the Size on a server
+  that drops pod-level resources ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)).
 - **Provider preflight**: `up` checks each provider that a carried model names, and the tool list of each remote MCP
   server that an Agent names (below). It checks from inside the cluster, with one trivial tool-call completion for a
   model. An endpoint that the pods cannot reach, a wrong or missing key, or a vLLM without `--enable-auto-tool-choice`

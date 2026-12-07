@@ -28,8 +28,8 @@ A **Workspace object** asks for one Sandbox and its Custodian. It states only wh
 
 - `shutdownTime`, which the Lease moves (below), and the Lease's hold mark (ADR-0021);
 - `publicKey`, the Orchestrator's public key for this placement
-  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and a random value, which the Sandbox's guest agent
-  gives when it connects to its Custodian (ADR-0084).
+  ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)), and a random value, from which the operator derives
+  the value that the Sandbox's guest agent gives to each listener of its Custodian (ADR-0084).
 
 A **Command object** asks for one Command pod
 ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). It names its Workspace
@@ -58,7 +58,8 @@ jr2's code only. From one Workspace object it makes four objects, in three steps
    before its policy;
 2. the Custodian pod: the Harness, the Effector and `proxy`, each with only the Secrets that the ConfigMap names for it
    ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md), ADR-0068), the Orchestrator's public
-   key and the Workspace object's random value, and for the Harness the Sandbox's CPUs and Size, which it tells each
+   key, for the Harness and for the Effector each the value of its own guest listener, which the operator derives from
+   the Workspace object's random value (ADR-0084), and for the Harness the Sandbox's CPUs and Size, which it tells each
    Agent ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md));
 3. the `Sandbox` CR of agent-sandbox, after the Custodian pod is Ready and the operator has read the public keys of its
    Harness and Effector (ADR-0058) and the certificate of the Sandbox's CA (ADR-0059), because the template holds them.
@@ -85,8 +86,8 @@ The template of the Sandbox CR holds:
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement from `sandbox.*`, and a
   soft affinity that keeps the Sandbox and its Custodian on one node
   ([ADR-0052](0052-a-sandbox-lands-where-an-ordinary-pod-lands-and-its-custodian-is-an-ordinary-pod.md));
-- the public keys that the guest agent answers (ADR-0058), the Workspace object's random value, and the certificate of
-  the Sandbox's CA (ADR-0059).
+- the public keys that the guest agent answers (ADR-0058), the two values that the guest agent gives, one for each
+  listener of the Custodian (ADR-0084), and the certificate of the Sandbox's CA (ADR-0059).
 
 The operator gives each object labels of its own, with a random id for the pair, and it copies no label and no
 annotation from the Workspace object. The Workspace object owns each of the four from its creation, so the garbage
@@ -117,6 +118,18 @@ exit code and message), and the conditions of scheduling (ADR-0063).
 and pods, Services and NetworkPolicies in each Instance's namespace, and it reads the converged ConfigMaps. It holds no
 `get` and no `list` on a Secret: a pod names a Secret, and the kubelet reads it. It takes the name of each Secret from a
 converged ConfigMap, which the person who runs `jr2 up` wrote, and never from a Workspace object or a Command object.
+The one Secret that it holds is its own signing key of the Repo cache's capabilities, which its Deployment mounts
+([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)).
+
+**A policy holds the operator's writes to the namespaces of the Instances.** RBAC cannot name those namespaces, which
+come and go, so the ClusterRole lets the operator write in each namespace. The ValidatingAdmissionPolicy
+`jr2-operator-boundary`, with its binding, `failurePolicy: Fail` and the action `Deny`, refuses a create, an update or a
+delete by the operator's ServiceAccount of a namespaced object of a kind that its ClusterRole can write, or of a
+subresource of one, in a namespace that does not have the label `jr2.dev/instance`. Its own namespace has no such label,
+so the operator writes no pod there either. A cluster-scoped request is not matched, and neither is its leader election
+(Leases and Events in its own namespace), so a policy that fails to load cannot stop the election. When `jr2 up`
+converges the operator, it applies the policy first, and it stops when the cluster refuses the policy; `jr2 down --all`
+removes it after the operator.
 
 ## The Custodian's images are the kit's; the Sandbox's are the author's
 
@@ -187,11 +200,13 @@ These are accepted gaps, recorded so that they are not forgotten.
 - **Consumers must gate on the Workspace object's status.** Only the phase that the operator writes, from the Ready of
   the two pods with the recorded UIDs (ADR-0063), means "serving". agent-sandbox's own `Ready` condition on the CR knows
   nothing of the Custodian.
-- **Two controllers can create pods in each namespace.** agent-sandbox's ClusterRole has `pods`, `services` and
+- **agent-sandbox's controller can create pods in each namespace.** Its ClusterRole has `pods`, `services` and
   `persistentvolumeclaims` (all verbs) in each namespace, and no Secrets, so who can create a Sandbox CR in a namespace
-  can make each pod that the namespace admits there. The operator's ClusterRole has that right, and it can make a pod in
-  each Instance's namespace. These two are the parts that cross Instances, and neither runs an author's code. The
-  Orchestrator's Role holds neither right.
+  can make each pod that the namespace admits there. No policy of jr2 holds it to the Instances' namespaces: another
+  owner's Sandboxes can be on the cluster, in namespaces that jr2 does not know. The operator's ClusterRole can create a
+  Sandbox CR, and `jr2-operator-boundary` holds that right, and each other write of the operator, to the namespaces of
+  the Instances. These two are the parts that cross Instances, and neither runs an author's code. The Orchestrator's
+  Role holds neither right.
 - **A Sandbox does not suspend.** A run parked on a Gate holds two pods for hours. agent-sandbox can delete a pod and
   make a new one later, but `/work` is an emptyDir, so the new pod continues nothing (ADR-0021). The problem is the one
   that Agent Substrate exists for, and upstream Kubernetes has no production checkpoint and restore to build it on.

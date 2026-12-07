@@ -24,10 +24,11 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   for both clients, and a Hook's secret adds one: it can forge a delivery that answers a Gate.
 - **One static Go binary, `effector`, in a Kit image of its own.** A top-level Go module, `effector/`, beside
   `operator/`: the same toolchain and lint, `make test` and `make lint`, the standard library only. The image,
-  `jr2-effector`, holds the binary and the programs that a push runs: `git`, `git-lfs`, `ssh`, `ssh-keygen`, `gpg` and
-  `gpg-agent`, each at the version that the kit pins. So a push needs nothing of the Sandbox Image but the `git` of
-  ADR-0037's floor, and `jr2 up` reads no image for a push form. The binary is configured by its env, which names where
-  its own mounts hold things and never a value: `JR2_EFFECTOR_PORT` (default 8082), `JR2_EFFECTOR_GUEST_PORT`,
+  `jr2-effector`, holds the binary and the programs that a push runs: `git`, `ssh`, `ssh-keygen`, `gpg` and `gpg-agent`,
+  each at the version that the kit pins. It holds no `git-lfs`: the binary uploads the Git LFS objects of a push with
+  its own client of the batch API (ADR-0067). So a push needs nothing of the Sandbox Image but the `git` of ADR-0037's
+  floor, and `jr2 up` reads no image for a push form. The binary is configured by its env, which names where its own
+  mounts hold things and never a value: `JR2_EFFECTOR_PORT` (default 8082), `JR2_EFFECTOR_GUEST_PORT`,
   `JR2_EFFECTOR_KEY`, `JR2_ORCHESTRATOR_PUBLIC_KEY`, `JR2_EFFECTOR_CONFIG`, `JR2_EFFECTOR_SECRETS`, `JR2_EFFECTOR_GIT`,
   `JR2_EFFECTOR_SCRATCH`, `JR2_CA_FILE`, `JR2_EFFECTOR_DRAIN_SECONDS` and `POD_NAME`.
 - **Two placements, one binary.** The Instance Effector, in the Instance Custodian, runs `http` with no Worktree file,
@@ -52,10 +53,19 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   own scratch (ADR-0067).
 - **Each call out is the Effector's own dial.** The Effector is on the cluster's network, outside the Fence, so no host
   of an Effect needs an entry on an Egress list ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
-  Each connection that it opens goes through the dial guard (ADR-0059). `git`, `git-lfs` and `ssh` do not dial for
-  themselves: git and git-lfs connect through a connector that the Effector serves on the pod's loopback (`http.proxy`),
-  and ssh through the Effector's own binary as its `ProxyCommand`, so the guard judges those dials too. No proxy is read
-  from the environment.
+  Each connection that it opens goes through the dial guard (ADR-0059). `git` and `ssh` do not dial for themselves: git
+  connects through a connector that the Effector serves on the pod's loopback (`http.proxy`), and ssh through the
+  Effector's own binary as its `ProxyCommand`, so the guard judges those dials too. That `ProxyCommand` has no option
+  that exempts an address from the guard, so a process of the pod that runs the binary gains nothing by it. The LFS
+  upload of a push is the Effector's own HTTP client, with the guard in its dial (ADR-0067). No proxy is read from the
+  environment.
+  - **The Instance's Repo cache is named exactly only for the fetch from the cache.** That fetch has a connector of its
+    own, whose one host is the cache's, and the read of one LFS object there names the cache alone. A dial toward the
+    remote (git's fetch and push, the LFS upload) gets no address for the cache's name. So a push url, an LFS href or a
+    redirect on the cache's host does not reach the cache.
+  - **The host of an ssh push url is checked before any ssh starts.** The Effector reads it as git reads it: after the
+    percent-decode of an `ssh://` url, and as written in a scp-like url. It must be a plain host name or an IP address
+    with no zone, else the push is `rejected`: ssh puts that host into its `ProxyCommand`, which a shell reads.
 - **The Instance Effector serves the Hook door with two operations, and the Orchestrator never holds a Hook's secret.**
   A Hook with a `mac` verifier
   ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)) names its secret as an
@@ -103,25 +113,41 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   - **The Effector drives it.** The Orchestrator sends the start to the Effector of the Workspace's Custodian, with the
     same random value. The guest agent of the Command pod connects to that Effector, as a Sandbox's guest agent does,
     and gives the value. So the Effector knows the pod of this command, and neither the Sandbox nor another Command pod
-    can answer in its place, because neither has the value. The Effector waits for that connection within the command's
-    own timeout. A pod that does not start (an image that does not pull, a node with no room) is in the status of the
-    Command object, where the Orchestrator reads it, stops the Effect, and settles it as a command that could not start
-    (ADR-0067).
+    can answer in its place, because neither has the value: the operator refuses a Command object whose value is the
+    Workspace object's value or one that it derives from it for a Sandbox (ADR-0084). The Effector waits for that
+    connection within the command's own timeout. A pod that does not start (an image that does not pull, a node with no
+    room) is in the status of the Command object, where the Orchestrator reads it, stops the Effect, and settles it as a
+    command that could not start (ADR-0067).
   - **The command runs against one commit, by its id.** The Effector reads the commit from the Sandbox's guest agent:
-    the tip of the branch of the cut's row, or the commit that a `pin` names. The guest agent of the Command pod clones
-    the Repo as a Sandbox's attach does, from the cache
-    ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). The Effector then carries a git
-    bundle of the commits that the cache does not hold from the Sandbox's guest agent to the Command pod's, and does not
-    parse it. It is a pipe: it reads a chunk from the Sandbox only when the Command pod took the last one, so it holds
-    no whole bundle, and it counts the bytes against the bound of a Handoff, 1 GiB
-    ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). Past the bound it stops, and the command
-    settles as one that could not start. The Command pod's guest agent takes the commit as a nested Workspace's cut
-    takes a Handoff (ADR-0080), and for the same reason: git before about 2.46 runs no fsck on a fetch from a bundle. It
-    refuses a bundle unless it has exactly one ref, at the commit. It unbundles into a git folder of its own, whose
-    alternates are the clone's objects, and the clone fetches that ref over `file://` with `fetch.fsckObjects=true`. So
-    only the commit's closure enters the clone, and git checks each object. Then it checks the commit out. A commit's id
-    is the hash of its content, so a bundle that the Sandbox made cannot put another tree under that id. No LFS filter
-    runs, so each Git LFS file is its pointer
+    the tip of the branch of the cut's row, or the commit that a `pin` names. The start of the command carries the url
+    of the Repo Slot's Binding, from the Orchestrator and not from the Sandbox's git config, which is the Sandbox's
+    word. The guest agent of the Command pod clones that url as a Sandbox's attach does, with the blob filter and no
+    checkout ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)): the pod is behind the
+    Fence of its Sandbox, so the clone goes to the pair's `proxy`, which sends it to the cache with the pair's
+    capability, and the Effector holds no part of it. A clone that fails (the cache does not answer, or it refuses the
+    Repo) settles the command as one that could not start, with git's last lines, the cache's reason among them. When
+    the clone holds the commit, the Effector carries nothing. Else it carries a git bundle of the commit from the
+    Sandbox's guest agent to the Command pod's, and does not parse it. The prerequisites of the bundle are the commits
+    that the two repositories both hold, which the Effector finds in two directions: the newest remote tips of the pod's
+    clone (at most 256) that the Sandbox holds, and the Sandbox's own remote tips that the pod's clone holds. The second
+    direction is the usual one: the clone makes the cache ask the remote
+    ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), so the cache is often
+    ahead of the Sandbox on each branch. Each list is one pod's word that the other pod confirms, and an answer that
+    names a commit that the Effector did not ask about is refused. Neither question makes git fetch an object, so
+    nothing is written into the Sandbox. With no common commit (a Sandbox that never fetched, and a remote that was
+    force-pushed since) the bundle is the whole history. The carry is a pipe: it reads a chunk from the Sandbox only
+    when the Command pod took the last one, so it holds no whole bundle, and it counts the bytes against the bound of a
+    Handoff, 1 GiB ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)). Past the bound it stops, and the
+    command settles as one that could not start. The Command pod's guest agent takes the commit as a nested Workspace's
+    cut takes a Handoff (ADR-0080), and for the same reason: git before about 2.46 runs no fsck on a fetch from a
+    bundle. It refuses a bundle unless it has exactly one ref, at the commit. It unbundles into a git folder of its own,
+    whose alternates are the clone's objects, and git refuses the bundle there when the clone lacks a prerequisite. The
+    clone fetches that ref over `file://` with `fetch.fsckObjects=true`. So only the commit's closure enters the clone,
+    and git checks each object. It does not check each link: the clone is partial, so a tree of the bundle can name a
+    blob above the filter that neither the clone nor the bundle holds, and the Sandbox's git packs no blob that its own
+    partial clone lacks. The checkout gets such a blob from the cache, as a Sandbox's checkout does. A commit's id is
+    the hash of its content, so neither a bundle that the Sandbox made nor an object that the cache gives can put
+    another tree under that id. No LFS filter runs, so each Git LFS file is its pointer
     ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)). The answer carries
     `dirty: true` when the Sandbox's guest agent says that the Worktree held an edit that is not committed. That is the
     Sandbox's word: it informs, and it decides nothing.
@@ -362,6 +388,10 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
 - **A code generator for the wire types.** Rejected for now: the wire is small. Later, zod 4 emits JSON Schema and Go
   types can be generated from it; the fixtures stay either way.
 - **Follow redirects.** Rejected: the host is the definition's, and a redirect names another.
+- **`git-lfs` in the Effector for the upload of a push, with its dials through the connector.** Rejected: git-lfs does
+  not send a loopback address through a proxy, so an LFS server could name a listener of the pod as an href, and git-lfs
+  dialed it directly, past the connector and the dial guard (measured with git-lfs 3.4.1). It also kept its output in a
+  buffer with no bound. The Effector's own client puts the guard in each dial and bounds each answer that it reads.
 - **A pod of its own for the Instance Effector, which rolls with a second pod beside the first.** Rejected: it adds a
   pod, a key pair and a policy for a rollout with no wait. The Instance Custodian is one pod, so during its rollout a
   start waits for the new Effector, within the Effect's timeout.
@@ -384,10 +414,12 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   Sandbox, and it cannot outlive its pod. With `pin`, the commit is one that a Gate approved.
 - **git in the Effector reads bytes that the Sandbox made, beside the push and signing keys.** A push imports a bundle
   from the Sandbox's guest agent, and nothing confines that git but its container. jr2 limits what it reads: a new bare
-  repository on a scratch volume with a size limit, a bound on the bytes of the bundle, a check of each object
-  (`fsckObjects`), no hook, no checkout, and no transport but the push itself (ADR-0067). A fault of git's parser that
-  those do not stop is a fault in the container that holds the keys of that Workspace's pushes. A credentialed command
-  does not add to it: the Effector does not parse the bundle that it carries.
+  repository on a scratch volume of 10Gi (an emptyDir whose `sizeLimit` holds the largest Repo of the cache, 5 GiB, and
+  the largest bundle of a push, 1 GiB, with its index;
+  [ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), a bound on the bytes of the bundle, a
+  check of each object (`fsckObjects`), no hook, no checkout, and no transport but the push itself (ADR-0067). A fault
+  of git's parser that those do not stop is a fault in the container that holds the keys of that Workspace's pushes. A
+  credentialed command does not add to it: the Effector does not parse the bundle that it carries.
 - **A field added to the wire skews with a live Custodian.** Go decodes with unknown fields disallowed, and a live
   Custodian keeps the image that it started with. So after a `jr2 up` that adds a request field, the Orchestrator sends
   that field to an Effector that started before it, and that Effector refuses the request until its Workspace ends. jr2
@@ -398,7 +430,7 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   that proves no key, or the key of another placement, starts nothing; a DELETE stops a command, `exited` with SIGTERM,
   a program that catches SIGTERM gives its code beside the signal, and one that ignores it is killed past the grace; a
   DELETE on a push or an `http` path answers 405; a command start that arrives after a DELETE of its id runs nothing,
-  while a push or an `http` start does; and `git`, `git-lfs` and `ssh` reach no address that the guard refuses.
+  while a push or an `http` start does; and `git`, `ssh` and the LFS upload reach no address that the guard refuses.
 - The `@kind` tier carries the proofs a unit test cannot: an echo server in the seed namespace answers each header and
   the url in every encoding, and the run's snapshot, its feed and the answer the model reads must hold no form of the
   value — the step decodes every base64 and percent-encoded run it reads, so a leak of what the Effector built

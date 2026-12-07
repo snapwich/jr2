@@ -101,18 +101,27 @@ Sandbox hold Stand-ins.
   - The method must be GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS, else 405. A server that answers TRACE echoes the
     request, the value among it, back to the Agent. A header name with `_` gives 400: `x_api_key` is not `x-api-key` to
     the strip, but some servers read it as one.
-  - An encoded `/`, `.` or `\` in the path gives 400. A path outside the secret's `paths` gives 403. It is checked after
-    `proxy` removes dot segments and reads `\` as `/` and `..;` as `..`, and the upstream gets that path. So IIS and
-    Tomcat cannot read a different path. A credential header sent twice gives 400.
-  - The swap: in each header that the secret names, the Stand-in alone, one auth scheme and the Stand-in
-    (`Bearer <Stand-in>`), or a Basic pair whose password is the Stand-in, becomes the value. `proxy` decodes a Basic
-    pair, puts the value in place of the password, keeps the user, and encodes the pair again: git sends a token that
-    way. A Basic pair whose password is already the value of a secret that rides Basic is carried unchanged, toward that
-    secret's own host alone: the host handed back the product of the swap, as an LFS server puts the batch request's
-    pair into its upload and verify actions, which git-lfs sends as they are. Nothing else is rewritten. The Stand-in
-    chooses the secret: when several secrets are bound to one target and one header, the header gets the value of the
-    secret whose Stand-in it carries. So two MCP servers of one service, with two tokens, can be in one Custodian
-    (ADR-0079).
+  - An encoded `.` or `\`, or a control byte, in the path gives 400 on every host. `proxy` removes dot segments and
+    reads `\` as `/` and `..;` as `..`, so IIS and Tomcat cannot read a different path. On a host where jr2 judges the
+    path (a host of a Held secret that has `paths`, a host of a bound or per-run Repo, the cache's route among them, and
+    a target of the config), an encoded `/` gives 400 too, and so does the path decoded once when it holds an encoded
+    `.`, `/`, `\` or `%`: the double-encoded forms (`%252e`, `%252f`, `%255c`, also `%25%32%65`, whose hex digits are
+    encoded). There the path is checked after the dot segments go, a path outside the secret's `paths` gives 403, and
+    the upstream gets the path that jr2 judged. On each other host an encoded `/` goes upstream as the client wrote it,
+    neither decoded nor encoded again, because an npm registry (`/@scope%2fpkg`) and GitLab (`group%2frepo`) read it as
+    a part of one segment; `proxy` encodes only each byte that a path must hold encoded (`{`, `"`, a byte above 0x7f). A
+    credential header sent twice gives 400.
+  - The swap: in each header that the secret names, the Stand-in alone becomes the value, and `Bearer` (in any case) and
+    the Stand-in becomes `Bearer` and the value. For a secret that rides a Basic pair, a Basic pair whose password is
+    the Stand-in gets the value as its password: `proxy` decodes the pair, puts the value in place of the password,
+    keeps the user, and encodes the pair again, as git sends a token. A Basic pair whose password is already the value
+    of such a secret is carried unchanged, toward that secret's own host alone: the host handed back the product of the
+    swap, as an LFS server puts the batch request's pair into its upload and verify actions. No other form is swapped:
+    another scheme with the Stand-in (`token <Stand-in>`), a Basic pair of a secret that does not ride one, and `Basic`
+    with a bare Stand-in. Such a header is not the product of a swap (below), so the upstream gets neither the Stand-in
+    nor the value in a form that the config does not state. Nothing else is rewritten. The Stand-in chooses the secret:
+    when several secrets are bound to one target and one header, the header gets the value of the secret whose Stand-in
+    it carries. So two MCP servers of one service, with two tokens, can be in one Custodian (ADR-0079).
   - Every credential header that is not the product of a swap is removed, also on a host that the Egress list marks
     `intercept: true` and that no secret is bound to. A request to a host that a Held secret is bound to gets 403 when
     it has no swap, and it never leaves `proxy`: `jr2 custodian: <target> needs the stand-in of <NAME> in <headers>`.
@@ -153,16 +162,29 @@ Sandbox hold Stand-ins.
 - **The dial guard is in the dial.** Each connection that `proxy` or the Effector opens to the outside goes through one
   check, in the dialer itself (`net.Dialer.Control`), so the address that it judges is the address that it connects to:
   each address of a name is judged, and a name that changes its answer gains nothing. It reads an IPv4-mapped address as
-  the IPv4 address.
-  - It always refuses a loopback, link-local (the cloud metadata address included, and AWS's `fd00:ec2::254`) or
-    unspecified address.
-  - It refuses a private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7), where the pods
-    and the Services of a cluster are, unless the person who wrote the config named the target exactly: an exact name of
-    the Egress list, or the URL of a model, an MCP server or an Effect in the config. A `*.` entry and `["*"]` never
-    reach a private address, because the owner of the name, not the person who wrote the list, chooses its address.
+  the IPv4 address, and the IPv4 address inside a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`) address as that IPv4
+  address.
+  - It refuses each address that has a zone (`fe80::1%eth0`), first, also for a target that the config names exactly: no
+    range contains an address with a zone, so no check below could judge it.
+  - It always refuses an address of the pod's own interfaces, also for an exact name: a dial to it reaches each listener
+    of each container of the pod. It reads them one time in its process, and refuses each dial when it cannot read them.
+  - It always refuses a loopback, link-local (the cloud metadata address included, and AWS's `fd00:ec2::254`),
+    unspecified, multicast or reserved (240.0.0.0/4) address, an IPv4-compatible (`::/96`) or IPv4-translated
+    (`::ffff:0:0:0/96`) address, which no real host has, and an address of the local-use NAT64 prefix `64:ff9b:1::/48`,
+    where the network chooses where the IPv4 address is, so the guard cannot read which address a translator connects
+    to.
+  - It refuses a private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7, fec0::/10) and
+    each pod and Service range of the cluster, unless the person who wrote the config named the target exactly: an exact
+    name of the Egress list, or the URL of a model, an MCP server or an Effect in the config. `jr2 up` reads the
+    cluster's ranges, each node's `podCIDRs` and each ServiceCIDR object, and writes them into the config of each
+    Custodian and of the Repo cache. A `*.` entry and `["*"]` never reach such an address, because the owner of the
+    name, not the person who wrote the list, chooses its address.
 
-  A refused dial is refused like a refused name, with a `reason=guard` line. The second barrier is the Custodian's own
-  NetworkPolicy, which admits no Custodian to another (ADR-0084).
+  `proxy` and the Effector use one guard. The Repo cache's guard has the same ranges, but for the pod's own addresses,
+  in a copy that one table of cases tests with this one
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). A refused dial is refused like a
+  refused name, with a `reason=guard` line. The second barrier is the Custodian's own NetworkPolicy, which admits no
+  Custodian to another (ADR-0084).
 
 - **The log is a contract.** One line per decision on `proxy`'s stdout, with the prefix `jr2.custodian` and `key=value`
   pairs: `ready secrets=… hosts=N` when its rules and each value are read,
@@ -271,7 +293,9 @@ Sandbox hold Stand-ins.
     and the name of its bundle, `ca-bundle.crt`, becomes a link to the bundle that the preflight wrote.
   - **The `user` and `dockerd` containers and the container of a Command pod get jr2's bundle.** They do not run that
     preflight (a User Container can have no shell), so they mount a volume that the init container fills with
-    `bundle.crt`, under both names. There jr2's bundle replaces the image's store (below).
+    `bundle.crt`, under both names. There jr2's bundle replaces the image's store (below). The volume is in memory, with
+    a `sizeLimit` of 16Mi: the init container writes the bundle, at most 4 MiB, to a temporary file and renames it, so a
+    restart of it holds two copies for a time. The volume of the Sandbox Image's store has the same limit.
   - **Each such mount is a whole volume.** A Kata guest resolves a `subPath` of an emptyDir on the node: the container
     got an empty folder at the path of the bundle, and nothing reported an error (measured on Kata 4.3.1;
     [ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)).
@@ -279,7 +303,11 @@ Sandbox hold Stand-ins.
     container of a Command pod have `NODE_EXTRA_CA_CERTS`, which names `extra.crt` and adds it to Node's own roots;
     `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `PIP_CERT`,
     `DENO_CERT` and `AWS_CA_BUNDLE`, which name the bundle of the system store; and `UV_NATIVE_TLS=true`. Each program
-    there has them, a person's shell too. The User Container gets no variable of jr2's (ADR-0005).
+    there has them, a person's shell too. The User Container gets no variable of jr2's (ADR-0005). These names are
+    jr2's: the operator refuses each of them, and each other name that jr2 sets in a Sandbox (`PATH`, `HOME`, the proxy
+    variables, the CPU hints, `LD_PRELOAD`), as a Held secret's name, which is the env name of its Stand-in, and in the
+    env of a Workspace and of a command, because a name that they set would replace the trust that jr2 gives. The
+    operator takes the trust variables from the list that sets them, so the two cannot differ.
 
   A copy of `bundle.crt` is in `/work`, for what has no env of jr2's: git in the User Container reads it through the
   checkout's own config (ADR-0005), and Workspace code mounts it into a container that Docker starts
@@ -417,9 +445,10 @@ Sandbox hold Stand-ins.
   its CA in `caBundle`, or no key.
 - **No proxy chaining.** `proxy` cannot forward to a corporate proxy. R11 says so rather than fail silently.
 - **The dial guard is a control.** A Custodian is a pod of the cluster, and it dials the names that a Sandbox may reach.
-  Without the guard, a name that resolves to the metadata address would give a Sandbox the node's metadata service. A
-  cluster whose pods or Services have addresses outside the private ranges is not covered against a `*.` entry: there
-  the Custodian's NetworkPolicy and each target's own check are what holds.
+  Without the guard, a name that resolves to the metadata address would give a Sandbox the node's metadata service. The
+  guard knows the cluster's ranges only as `jr2 up` reads them, so `jr2 up` refuses a cluster whose nodes state no pod
+  range (a CNI that gives pod addresses from pools of its own) and a cluster with no ServiceCIDR object, which
+  Kubernetes has from 1.33 ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)).
 - **The `@kind` tier's model wants a key.** Its fake provider serves HTTPS under the tier's CA and refuses a request
   without the key, which is `harness.provider.apiKey`, so every turn in the tier crosses `proxy`, in both placements. A
   Rule proves that the key is in no env and no file of a Harness container or of a Sandbox.

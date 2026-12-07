@@ -62,7 +62,12 @@ as another, whatever it writes.
   Handoff ([ADR-0080](0080-a-nested-workspace-takes-a-handoff-at-its-cut.md)) use this one read. A program in the
   Sandbox that copies a file (`cat`) is not used for them: it follows a link, and it waits at a FIFO.
 
-  The tools that the model calls do not change: `bash` takes a command, and `read`, `write` and `edit` take a path.
+  The tools that the model calls do not change: `bash` takes a command, and `read`, `write` and `edit` take a path. The
+  guest agent's `read` and `write` of one whole file, which the file tools use, follow a link, as the tool's path does,
+  but they too open only a regular file, so that no open waits and holds a thread of the guest agent. They read the kind
+  first with an `O_PATH` open, which opens no FIFO and no device: a folder gives `EISDIR`, and a FIFO, a socket or a
+  device gives `ENOTREG` with a reason that names its kind. Then they open the path non-blocking, and that open must be
+  the same regular file.
 
 - **The guest agent holds no secret and decides nothing.** It is jr2's one program in a Sandbox, and the first process
   of the container of the Sandbox Image ([ADR-0005](0005-sandbox-pod-composition.md)). It starts the programs that its

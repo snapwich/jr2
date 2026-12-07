@@ -51,6 +51,15 @@ and that holds when Workspace code is root in the Sandbox.
   has the same address, so only the first bytes of a connection say which name it is for. TLS and HTTP say it. For a
   protocol that does not, such as SSH or a database, the port itself must say it: such an entry is an exact name, and
   `jr2 up` refuses a Workspace whose list has two of them on one port, and names both. Port 80 carries HTTP alone.
+- **A port is one that `proxy` can serve, and the operator refuses each other at parse.** A port is 1 to 65535. A port
+  of the Custodian itself (the resolver, the two ports where a guest agent connects, the Orchestrator's ports, the ports
+  of the keys and of health, and `proxy`'s loopback ports) is no port of the Sandbox: the containers of the pod share
+  its network, so `proxy` cannot listen there. So an entry, a bound host of a secret that the `workspace()` grants, and
+  a Repo cannot name one. A host bound to a secret that only the Harness reaches can, because `proxy` serves it on its
+  loopback listener and on no port of the Sandbox. Port 80 is refused for an `intercept: true` entry, a granted bound
+  host and a Repo, because `proxy` must end their TLS. A host that speaks neither TLS nor HTTP states its port, which is
+  not 80, and it is never Intercepted. When the operator reads the converged facts, it refuses each of these with the
+  name of its entry, as `proxy` refuses them at its start, so no pair is made whose `proxy` cannot start.
 - **A host is an Intercepted host or a Tunneled host.** The Custodian ends the TLS of an Intercepted host, so it can
   read the request, swap a Stand-in and check the `Host` header
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). These are each host that the
@@ -69,9 +78,9 @@ and that holds when Workspace code is root in the Sandbox.
   are in the Custodian, on the cluster's network. So a model call, an MCP call, the Menu, an Effect's call and a push
   start outside the Sandbox, and the host of each needs no entry: a model endpoint with no key, an MCP server with no
   token and a model on the local network that has only an address are each reached by the Custodian, and no code in the
-  Sandbox can reach them. The Custodian's own dials pass its dial guard (ADR-0059), which refuses a private address but
-  for a target that the config names exactly. A guest harness is in the Sandbox: it calls its model at a name of jr2's
-  own, which the resolver answers and `proxy` serves (ADR-0059).
+  Sandbox can reach them. The Custodian's own dials pass its dial guard (ADR-0059), which refuses a private address and
+  an address of the cluster's pods and Services but for a target that the config names exactly. A guest harness is in
+  the Sandbox: it calls its model at a name of jr2's own, which the resolver answers and `proxy` serves (ADR-0059).
 - **A Custodian has a policy too.** Its NetworkPolicy admits its own Sandbox to the ports of `proxy` and to the two
   ports where a guest agent connects, the Command pods of its Workspace to the ports of `proxy` and to the Effector's
   port of the two, this Instance's Orchestrator to the ports of the Harness and the Effector, and the operator to the
@@ -81,12 +90,18 @@ and that holds when Workspace code is root in the Sandbox.
 - **The guest agent dials its Custodian.** The Sandbox admits no connection, so the guest agent opens each connection to
   the Harness and to the Effector, each on a port for the guest agent alone, over TLS in which it accepts only their two
   keys (ADR-0058), and they send their calls on those connections. At the start of each connection the guest agent gives
-  the random value of its Workspace object (ADR-0001), and the guest agent of a Command pod gives the value of its
-  Command object ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). So the
-  Harness and the Effector know which pod a connection is from, and a Command pod cannot answer as the Sandbox. The
-  value is not a secret from Workspace code of the pod that holds it: it names the pod, and each answer on the
-  connection is still that pod's word. So a Sandbox needs no Service and no ingress rule, and the Custodian needs no
-  address of the Sandbox.
+  the value of that listener. The operator derives one value for each listener from the random value of the Workspace
+  object (ADR-0001): HMAC-SHA256 keyed with that value, over `jr2-guest/harness` and over `jr2-guest/effector`, in
+  base64url with no padding. The `harness` container holds only the first, the `effector` container only the second, and
+  the Sandbox's guest agent both; no container of the Custodian holds the Workspace object's value. The two containers
+  share the pod's network, so each can reach the other's guest listener, and with one value for both the `harness`
+  container could give the hello that the Effector's listener accepts. The guest agent of a Command pod gives the value
+  of its Command object to the Effector alone
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and the operator refuses a
+  Command object whose value is the Workspace object's value or one of the two derived from it. So the Harness and the
+  Effector know which pod a connection is from, and a Command pod cannot answer as the Sandbox. A value is not a secret
+  from Workspace code of the pod that holds it: it names the pod, and each answer on the connection is still that pod's
+  word. So a Sandbox needs no Service and no ingress rule, and the Custodian needs no address of the Sandbox.
 - **A Command pod is behind the Fence of its Workspace's Sandbox.** Its policy and its DNS setting are the Sandbox's:
   one peer, that Sandbox's Custodian, on the ports of `proxy` and on the port where a guest agent connects to the
   Effector, with the same Egress list (ADR-0068). It does not reach the port where a guest agent connects to the
