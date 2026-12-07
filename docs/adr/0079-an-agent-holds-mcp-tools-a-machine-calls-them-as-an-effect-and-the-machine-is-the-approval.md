@@ -38,10 +38,10 @@ second approval in the Harness would be a state that the Machine cannot see.
   load refuses it. `secret` names an entry of the top-level `secrets` list. With no `hosts`, that entry is bound to the
   host of the server's `url`, as a model key is bound to its provider's host. The Harness sends it as
   `Authorization: Bearer <Stand-in>`, so `jr2 up` refuses explicit `headers` on that entry that leave out
-  `authorization`, explicit `hosts` that leave out the url's host, and explicit `paths` that do not cover the url's
-  path. A server with a `secret` needs an `https://` url, as a model endpoint with a bound key does
-  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); a server with no secret can use
-  `http://`, as a keyless model endpoint can. The Harness and the Effector call a server from a Custodian, so the
+  `authorization`, explicit `hosts` that leave out the url's host, explicit `paths` that do not cover the url's path,
+  and a `scheme` other than `Bearer`. A server with a `secret` needs an `https://` url, as a model endpoint with a bound
+  key does ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)); a server with no secret can
+  use `http://`, as a keyless model endpoint can. The Harness and the Effector call a server from a Custodian, so the
   server's host needs no entry on an Egress list ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
   In v1 a credential is a static bearer token, a Held secret or an Effect secret. OAuth grants are the next round.
   `timeout` is for one call, 60 seconds by default.
