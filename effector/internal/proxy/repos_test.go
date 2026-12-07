@@ -1065,7 +1065,10 @@ func TestAnEncodedSlashIsRefusedOnlyWhereJr2JudgesThePath(t *testing.T) {
 		"https://git.repo.test/acme/app.git/info%2frefs?service=git-upload-pack": nil,
 		"https://git.run.test/acme/lib.git%2finfo/refs?service=git-upload-pack":  nil,
 	}
-	for _, enc := range []string{"%252f", "%252e", "%255c", "%252F", "%255C"} {
+	// A `%` written as `%25` and followed by an encoded hex digit is a double-encoded form too:
+	// `%25%32%65` decodes once to `%2e`. A `%25` that decodes to `%25` is a third encoding.
+	for _, enc := range []string{"%252f", "%252e", "%255c", "%252F", "%255C", "%25%32%65", "%25%32%66",
+		"%25%35%63", "%25%32e", "%25%32F", "%25%35C", "%2525%32%65", "%25%32%35%32%65"} {
 		judged["https://paths.test/allowed/a"+enc+"b"] = pathKey
 	}
 	for u, hdr := range judged {
@@ -1074,7 +1077,8 @@ func TestAnEncodedSlashIsRefusedOnlyWhereJr2JudgesThePath(t *testing.T) {
 		}
 	}
 	// A target of the config is a fixed route: an encoded `/` and a double-encoded one are refused.
-	for _, p := range []string{"/model/a%2fb", "/model/a%252fb", "/model/a%252e%252e/b"} {
+	for _, p := range []string{"/model/a%2fb", "/model/a%252fb", "/model/a%252e%252e/b", "/model/a%25%32%65%25%32%65/b",
+		"/model/a%25%32%66b"} {
 		req, _ := http.NewRequest("GET", "http://"+r.srv.Addr("harness")+p, nil)
 		req.Header.Set("x-api-key", "jr2-held-MODEL_KEY")
 		res, err := http.DefaultClient.Do(req)

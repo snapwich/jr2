@@ -88,7 +88,7 @@ func (s *Server) refuse(w http.ResponseWriter, label, port string, status int, r
 // and a control byte are refused, `\` is read as `/`, a segment whose part before `;` is `.` or
 // `..` is a dot segment (Tomcat reads `..;` as `..`), and the dot segments are removed. judged says
 // that jr2 judges the path on this host (a Held secret's `paths`, a Repo's routes, a target of the
-// config): there an encoded `/` and a double-encoded `.`, `/` or `\` (`%252e`) are refused too, so
+// config): there an encoded `/` and a double-encoded `.`, `/` or `\` (`%252e`, `%25%32%65`) are refused too, so
 // no upstream reads a path other than the one that jr2 judged. On another host an encoded `/` is
 // part of its segment, as an npm registry (`/@scope%2fpkg`) and GitLab (`group%2frepo`) read it.
 //
@@ -102,7 +102,7 @@ func cleanPath(path string, judged bool) (p, raw string, err error) {
 	low := strings.ToLower(path)
 	refused := []string{"%2e", "%5c"}
 	if judged {
-		refused = append(refused, "%2f", "%252e", "%252f", "%255c")
+		refused = append(refused, "%2f")
 	}
 	for _, e := range refused {
 		if strings.Contains(low, e) {
@@ -112,6 +112,16 @@ func cleanPath(path string, judged bool) (p, raw string, err error) {
 	dec, err := url.PathUnescape(path)
 	if err != nil {
 		return "", "", errors.New("the path is not valid percent-encoding")
+	}
+	if judged {
+		// The path decoded once shows each double-encoded form, also one whose hex digits are
+		// encoded (`%25%32%65` is `%2e`). An encoded `%` before `25` is a third encoding.
+		lowDec := strings.ToLower(dec)
+		for _, e := range []string{"%2e", "%2f", "%5c", "%25"} {
+			if strings.Contains(lowDec, e) {
+				return "", "", errors.New("a double-encoded /, . or \\ in the path")
+			}
+		}
 	}
 	for _, c := range []byte(dec) {
 		if c < 0x20 || c == 0x7f {
