@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from "node:crypto";
 import {
   capabilityKeyConfigMap,
   capabilityKeyPublic,
@@ -82,18 +82,25 @@ test("the capability key: a PKCS #8 Ed25519 key in the operator's namespace, and
   const pub = createPublicKey({ key: spki, format: "der", type: "spki" });
   const msg = Buffer.from("jr2-cache-capability-v1\n{}");
   assert.ok(verify(null, msg, pub, sign(null, msg, priv)));
-  // The API gives the data in base64: the public key, else the half of the private one; else nothing.
+  // The API gives the data in base64: the half of the private key alone, which the operator signs with.
   const b64 = (v: string) => Buffer.from(v).toString("base64");
-  assert.equal(capabilityKeyPublic({ public: b64(publicKey) }), publicKey);
   assert.equal(capabilityKeyPublic({ "private.pem": b64(m.stringData["private.pem"]!) }), publicKey);
+  // A `public` alone is no key: the operator cannot sign with it.
+  assert.equal(capabilityKeyPublic({ public: b64(publicKey) }), undefined);
   assert.equal(capabilityKeyPublic({ public: b64("short") }), undefined);
+  // A `private.pem` that holds the PEM of a public key is no key either: the operator cannot sign with it.
+  const publicPem = createPublicKey(m.stringData["private.pem"]!).export({ format: "pem", type: "spki" }).toString();
+  assert.equal(capabilityKeyPublic({ "private.pem": b64(publicPem), public: b64(publicKey) }), undefined);
+  // A private key that is not Ed25519 is no key.
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ format: "pem", type: "pkcs8" });
+  assert.equal(capabilityKeyPublic({ "private.pem": b64(rsa.toString()) }), undefined);
   assert.equal(capabilityKeyPublic({}), undefined);
   assert.equal(capabilityKeyPublic(undefined), undefined);
   assert.notEqual(newCapabilityKey("jr2-system").publicKey, publicKey, "each key is new");
 });
 
 /** A cluster that records each read and each write, with the objects of `have` by `<namespace>/<kind>/<name>`. */
-function fakeKube(have: Record<string, unknown> = {}) {
+function fakeKube(have: Record<string, unknown> = {}, forbidden?: string) {
   const reads: string[] = [];
   const applied: Array<Record<string, any>> = [];
   const objects = new Map(Object.entries(have));
@@ -103,7 +110,15 @@ function fakeKube(have: Record<string, unknown> = {}) {
     async getJson<T>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
       const key = `${opts.namespace ?? ""}/${opts.kind.toLowerCase()}/${opts.name}`;
       reads.push(key);
+      if (forbidden !== undefined) return undefined; // getJson reads each failure as absent
       return objects.get(key) as T | undefined;
+    },
+    async listJson<T>(opts: { kind: string; fieldSelector?: string; namespace?: string }): Promise<T[]> {
+      const key = `${opts.namespace ?? ""}/${opts.kind.toLowerCase()}/${opts.fieldSelector?.replace(/^metadata\.name=/, "")}`;
+      reads.push(key);
+      if (forbidden !== undefined) throw new Error(forbidden);
+      const one = objects.get(key);
+      return (one !== undefined ? [one] : []) as T[];
     },
     async create(opts: { manifest: string }): Promise<"created" | "exists"> {
       const obj = JSON.parse(opts.manifest);
@@ -169,6 +184,20 @@ test("the public half of a Secret is the half of the private.pem that the operat
   assert.deepEqual(mixed.applied, [capabilityKeyConfigMap("jr2-system", a.publicKey)]);
 });
 
+test("a Secret of the capability key with no valid private.pem is a refusal that names private.pem, also when its public is a key (ADR-0051)", async () => {
+  const b = newCapabilityKey("jr2-system");
+  const b64 = (v: string) => Buffer.from(v).toString("base64");
+  for (const data of [{ public: b64(b.publicKey) }, { "private.pem": b64("not a pem"), public: b64(b.publicKey) }]) {
+    const kube = fakeKube({ "jr2-system/secret/jr2-capability-key": { data } });
+    await assert.rejects(ensureCapabilityKey(kube, { namespace: "jr2-system" }), (err: Error) => {
+      assert.match(err.message, /jr2-capability-key of jr2-system holds no valid `private\.pem`/);
+      assert.match(err.message, /PKCS #8 PEM of an Ed25519 key/);
+      return true;
+    });
+    assert.deepEqual(kube.applied, [], "no ConfigMap is applied");
+  }
+});
+
 test("with operator.manage: false the public half is read from the ConfigMap alone, by the strict check, and never from a Secret (ADR-0051)", async () => {
   const pub = Buffer.alloc(32, 7).toString("base64");
   const at = "jr2-system/configmap/jr2-capability-key";
@@ -196,4 +225,15 @@ test("with operator.manage: false the public half is read from the ConfigMap alo
   }
   assert.equal(await read({ [at]: { data: {} } }), undefined);
   assert.equal(await read({ [at]: {} }), undefined);
+});
+
+test("with operator.manage: false a read of the ConfigMap that the cluster refuses is a refusal that says so, and names the right that the admin grants (ADR-0051)", async () => {
+  const kube = fakeKube({}, 'Error from server (Forbidden): configmaps is forbidden: User "dev" cannot list resource');
+  await assert.rejects(readCapabilityKey(kube, { namespace: "jr2-system" }), (err: Error) => {
+    assert.match(err.message, /jr2 cannot read the ConfigMap jr2-capability-key of jr2-system/);
+    assert.match(err.message, /Forbidden/);
+    assert.match(err.message, /`list` on ConfigMaps in jr2-system/);
+    assert.doesNotMatch(err.message, /absent/);
+    return true;
+  });
 });
