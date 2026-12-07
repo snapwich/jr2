@@ -483,6 +483,32 @@ func TestPathIsNormalAndAllowed(t *testing.T) {
 	}
 }
 
+// The upstream reads the path that `proxy` judged: `proxy` sends the normal path, decoded once, encoded again, so an
+// upstream that decodes it once reads what `paths` matched. A `%` that the client encoded stays a `%`, never a `.` or
+// a `/` (ADR-0059).
+func TestTheUpstreamReadsThePathThatWasJudged(t *testing.T) {
+	r := newRig(t, nil)
+	c := r.client(false)
+	for raw, want := range map[string]string{
+		"/allowed/%252e%252e/secret": "/allowed/%2e%2e/secret",
+		"/allowed/%252f/x":           "/allowed/%2f/x",
+		"/allowed/a;b/c":             "/allowed/a;b/c",
+		"/allowed//../x":             "/allowed/x",
+	} {
+		code, body, _ := r.do(c, "GET", "https://paths.test"+raw, map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"})
+		if code != 200 {
+			t.Fatalf("%s: %d %s", raw, code, body)
+		}
+		if got := r.up.last(t); got.Path != want {
+			t.Fatalf("%s: the upstream read %q, want %q", raw, got.Path, want)
+		}
+	}
+	// A segment with `;` is not the segment before it: `/allowed;x/` is not under `/allowed/`.
+	if code, _, _ := r.do(c, "GET", "https://paths.test/allowed;x/y", map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"}); code != 403 {
+		t.Fatalf("/allowed;x/y: %d, want 403", code)
+	}
+}
+
 func TestBackslashIsReadAsSlash(t *testing.T) {
 	r := newRig(t, nil)
 	conn, err := tls.Dial("tcp", r.srv.Addr("tls"), &tls.Config{ServerName: "paths.test", RootCAs: r.sandbox, NextProtos: []string{"http/1.1"}})
