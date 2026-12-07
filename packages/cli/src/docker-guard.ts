@@ -2,9 +2,10 @@
 // the level `privileged`, and it cannot judge one container; so on the namespace of an Instance with Docker access
 // `jr2 up` sets `privileged`, and this policy holds the rest of `restricted` there (pod-security.ts):
 //
-//   jr2-sandbox-privileged   a pod (CREATE) in a namespace with the label `jr2.dev/instance` must meet Pod Security
-//                            `restricted`, but for one container: the daemon's container `dockerd` of a Sandbox's pod
-//                            (the label `jr2.dev/role: sandbox`) that names the RuntimeClass `kata-jr2`.
+//   jr2-sandbox-privileged   a pod (its CREATE, and each UPDATE of its ephemeral containers) in a namespace with the
+//                            label `jr2.dev/instance` must meet Pod Security `restricted`, but for one container: the
+//                            daemon's container `dockerd` of a Sandbox's pod (the label `jr2.dev/role: sandbox`) that
+//                            names the RuntimeClass `kata-jr2`.
 //
 // The daemon's container is privileged in the guest of the Sandbox's VM, where the guest's kernel holds the node; on
 // the node's kernel the same container is root on the node. The operator never composes such a pod outside the VM
@@ -35,9 +36,14 @@ export function dockerGuardObjects(): Json & { items: Json[] } {
     spec: {
       failurePolicy: "Fail",
       matchConstraints: {
-        // Only the namespace of an Instance: the label that `jr2 up` sets on it. Each pod there.
+        // Only the namespace of an Instance: the label that `jr2 up` sets on it. Each pod there, at its create, and
+        // each ephemeral container that an UPDATE of pods/ephemeralcontainers adds (`object` is then the whole pod).
+        // No other write after the create can add a container or change a security context (pod-security.ts).
         namespaceSelector: { matchExpressions: [{ key: LABEL_INSTANCE, operator: "Exists" }] },
-        resourceRules: [{ apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["pods"] }],
+        resourceRules: [
+          { apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["pods"] },
+          { apiGroups: [""], apiVersions: ["v1"], operations: ["UPDATE"], resources: ["pods/ephemeralcontainers"] },
+        ],
       },
       variables: RESTRICTED_CEL.variables,
       validations: RESTRICTED_CEL.validations.map(({ name, expression }) => ({

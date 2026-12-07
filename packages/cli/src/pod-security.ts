@@ -7,8 +7,12 @@
 //
 // This module holds both forms of that judgment: the CEL of the policy, and `restrictedViolations`, the same checks in
 // TypeScript, for the unit tests that hold each pod of jr2's to `restricted` and for a reader. The checks are the ones
-// of the Pod Security Standards at the level `restricted` (k8s.io/pod-security-admission, policy/check_*.go), for a
-// CREATE: a pod has no ephemeral container at its create.
+// of the Pod Security Standards at the level `restricted` (k8s.io/pod-security-admission, policy/check_*.go), for each
+// container of a pod: its containers, its init containers and its ephemeral containers. An ephemeral container comes
+// by an UPDATE of the subresource pods/ephemeralcontainers, so the policy judges that write too; it is never the exempt
+// daemon. No other write after the create changes a container's security context: an UPDATE of a pod changes only its
+// images, its tolerations and some timeouts of a container (Pod Security re-judges only a change of image, and no check
+// of `restricted` reads an image).
 
 import { DOCKERD_CONTAINER } from "@jr2/orchestrator/internal";
 import { LABEL_ROLE } from "./deploy.ts";
@@ -78,6 +82,8 @@ export const RESTRICTED_CEL = (() => {
         "object.spec.containers.filter(c, !(variables.daemonPod && c.name == " +
         `'${DOCKERD_CONTAINER}')) + object.spec.?initContainers.orValue([])`,
     },
+    // A list of EphemeralContainer is another type than one of Container, so the checks read it as a second list.
+    { name: "ephemeralContainers", expression: "object.spec.?ephemeralContainers.orValue([])" },
     { name: "podNonRoot", expression: `${sc}.?runAsNonRoot.orValue(false)` },
     { name: "podSeccomp", expression: `${sc}.?seccompProfile.?type.orValue('')` },
   ];
@@ -86,6 +92,9 @@ export const RESTRICTED_CEL = (() => {
     `${o}.seLinuxOptions.?user.orValue('') == '' && ${o}.seLinuxOptions.?role.orValue('') == ''))`;
   const hostIn = (probe: string) =>
     `c.?${probe}.?httpGet.?host.orValue('') == '' && c.?${probe}.?tcpSocket.?host.orValue('') == ''`;
+  // A check of each judged container: the containers (but the exempt daemon), and the ephemeral containers.
+  const each = (check: string) =>
+    `variables.containers.all(c, ${check}) && variables.ephemeralContainers.all(c, ${check})`;
   const validations: Array<{ name: string; expression: string }> = [
     {
       name: "host namespaces",
@@ -115,45 +124,48 @@ export const RESTRICTED_CEL = (() => {
         `object.metadata.?annotations.orValue({}).all(k, !k.startsWith('${APPARMOR_ANNOTATION}') || ` +
         "object.metadata.annotations[k] == 'runtime/default' || object.metadata.annotations[k].startsWith('localhost/'))",
     },
-    { name: "privileged", expression: "variables.containers.all(c, !c.?securityContext.?privileged.orValue(false))" },
+    { name: "privileged", expression: each("!c.?securityContext.?privileged.orValue(false)") },
     {
       name: "allowPrivilegeEscalation",
-      expression: "variables.containers.all(c, c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false)",
+      expression: each("c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false"),
     },
     {
       name: "capabilities",
-      expression:
-        "variables.containers.all(c, c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') && " +
-        "c.?securityContext.?capabilities.?add.orValue([]).all(x, x == 'NET_BIND_SERVICE'))",
+      expression: each(
+        "c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') && " +
+          "c.?securityContext.?capabilities.?add.orValue([]).all(x, x == 'NET_BIND_SERVICE')",
+      ),
     },
     {
       name: "runAsNonRoot",
-      expression: "variables.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(variables.podNonRoot))",
+      expression: each("c.?securityContext.?runAsNonRoot.orValue(variables.podNonRoot)"),
     },
-    { name: "runAsUser", expression: "variables.containers.all(c, c.?securityContext.?runAsUser.orValue(1) != 0)" },
+    { name: "runAsUser", expression: each("c.?securityContext.?runAsUser.orValue(1) != 0") },
     {
       name: "seccompProfile",
-      expression:
-        "variables.containers.all(c, c.?securityContext.?seccompProfile.?type.orValue(variables.podSeccomp) in " +
-        `${list(SECCOMP_TYPES)})`,
+      expression: each(
+        `c.?securityContext.?seccompProfile.?type.orValue(variables.podSeccomp) in ${list(SECCOMP_TYPES)}`,
+      ),
     },
     {
       name: "container securityContext",
-      expression:
-        "variables.containers.all(c, c.?securityContext.?procMount.orValue('Default') == 'Default' && " +
-        "c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' && " +
-        "!c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && " +
-        `(!has(c.securityContext) || ${seLinux("c.securityContext")}))`,
+      expression: each(
+        "c.?securityContext.?procMount.orValue('Default') == 'Default' && " +
+          "c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' && " +
+          "!c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && " +
+          `(!has(c.securityContext) || ${seLinux("c.securityContext")})`,
+      ),
     },
     {
       name: "hostPorts and hosts of probes",
-      expression:
-        "variables.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && " +
-        `${hostIn("livenessProbe")} && ${hostIn("readinessProbe")} && ${hostIn("startupProbe")} && ` +
-        "c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && " +
-        "c.?lifecycle.?preStop.?httpGet.?host.orValue('') == '' && " +
-        "c.?lifecycle.?postStart.?tcpSocket.?host.orValue('') == '' && " +
-        "c.?lifecycle.?preStop.?tcpSocket.?host.orValue('') == '')",
+      expression: each(
+        "c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && " +
+          `${hostIn("livenessProbe")} && ${hostIn("readinessProbe")} && ${hostIn("startupProbe")} && ` +
+          "c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && " +
+          "c.?lifecycle.?preStop.?httpGet.?host.orValue('') == '' && " +
+          "c.?lifecycle.?postStart.?tcpSocket.?host.orValue('') == '' && " +
+          "c.?lifecycle.?preStop.?tcpSocket.?host.orValue('') == ''",
+      ),
     },
   ];
   return { variables, validations };
@@ -196,13 +208,15 @@ export type PodLike = {
     volumes?: Array<Record<string, unknown>>;
     containers: Container[];
     initContainers?: Container[];
+    ephemeralContainers?: Container[];
   };
 };
 
 /**
  * What `jr2-sandbox-privileged` refuses in this pod, one line for each check that fails: the CEL of
  * {@link RESTRICTED_CEL}, check by check. Empty: the pod meets `restricted`, but for the container `dockerd` of a
- * Sandbox's pod on jr2's RuntimeClass.
+ * Sandbox's pod on jr2's RuntimeClass. An ephemeral container is judged as each other container, and is never the
+ * exempt one.
  */
 export function restrictedViolations(pod: PodLike): string[] {
   const { spec } = pod;
@@ -211,6 +225,7 @@ export function restrictedViolations(pod: PodLike): string[] {
   const containers = [
     ...spec.containers.filter((c) => !(daemonPod && c.name === DOCKERD_CONTAINER)),
     ...(spec.initContainers ?? []),
+    ...(spec.ephemeralContainers ?? []),
   ];
   const seLinuxOk = (o?: SecurityContext["seLinuxOptions"]) =>
     o === undefined || ((SELINUX_TYPES as readonly string[]).includes(o.type ?? "") && !o.user && !o.role);
