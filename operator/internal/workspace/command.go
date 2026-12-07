@@ -55,10 +55,13 @@ func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxK
 	mounts := []corev1.VolumeMount{
 		{Name: volWork, MountPath: WorkDir},
 		{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
+		// The system store, with the Sandbox's CA and the `caBundle` (ADR-0059).
+		{Name: volKitCerts, MountPath: SystemCerts, ReadOnly: true},
 	}
 	volumes := []corev1.Volume{
 		{Name: volWork, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		memoryDir(volOptJr2, "256Mi"),
+		memoryDir(volKitCerts, "4Mi"),
 		guestTrustVolume(in.C),
 	}
 	sc := restricted(false)
@@ -97,7 +100,7 @@ func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxK
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: CommandPodName(string(cmd.UID)), Namespace: cmd.Namespace, Labels: labels, Annotations: annotations},
 		Spec: corev1.PodSpec{
-			InitContainers:               []corev1.Container{guestInstall(in.C, k.CA)},
+			InitContainers:               []corev1.Container{guestInstall(in.C, k.CA, true)},
 			Containers:                   []corev1.Container{command},
 			Volumes:                      volumes,
 			AutomountServiceAccountToken: ptr.To(false),

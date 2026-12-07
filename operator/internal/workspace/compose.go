@@ -762,10 +762,16 @@ type SandboxKeys struct {
 
 // Paths in the Sandbox pod (ADR-0005, ADR-0037, ADR-0059).
 const (
-	OptJr2       = "/opt/jr2"
-	GuestBinary  = "/opt/jr2/bin/jr2-guest"
-	ExtraCerts   = "/opt/jr2/etc/ssl/extra.crt"
-	BundleCerts  = "/opt/jr2/etc/ssl/bundle.crt"
+	OptJr2      = "/opt/jr2"
+	GuestBinary = "/opt/jr2/bin/jr2-guest"
+	ExtraCerts  = "/opt/jr2/etc/ssl/extra.crt"
+	BundleCerts = "/opt/jr2/etc/ssl/bundle.crt"
+	// SystemCerts is the folder of a Linux system's CA store, and SystemBundle its bundle. Each
+	// container of a Sandbox pod and of a Command pod mounts a whole volume there, so a program
+	// that reads only the system store trusts the Sandbox's CA (ADR-0059). No `subPath`: a Kata
+	// guest resolves one on the node, and the container then sees an empty folder (ADR-0085).
+	SystemCerts  = "/etc/ssl/certs"
+	SystemBundle = SystemCerts + "/ca-certificates.crt"
 	WorkDir      = "/work"
 	FallbackHome = "/home/jr2"
 	// DockerSocketDir is the folder of Docker's own socket, `/var/run/docker.sock`, which the
@@ -780,6 +786,21 @@ const (
 	DockerdContainer = "dockerd"
 )
 
+// The volumes of the system store (ADR-0059), each in memory and mounted whole on SystemCerts.
+const (
+	// volSandboxCerts holds the Sandbox Image's own store folder, with the Sandbox's CA and the
+	// `caBundle` added to its bundle. The preflight writes it; the `sandbox` container mounts it.
+	volSandboxCerts = "sandbox-certs"
+	// volKitCerts holds `bundle.crt` under the names of a system store. jr2-install writes it; a
+	// container that does not run the Sandbox Image's preflight mounts it.
+	volKitCerts = "jr2-certs"
+	// sandboxCertsDir and kitCertsDir are where the two init containers mount them.
+	sandboxCertsDir = "/run/jr2-ca"
+	kitCertsDir     = "/run/jr2-certs"
+	// EnvSystemCerts tells jr2-install the folder of volKitCerts (effector/cmd/jr2-install).
+	EnvSystemCerts = "JR2_SYSTEM_CERTS"
+)
+
 // PreflightContainer is the init container that proves the floor of ADR-0037 in the user's own
 // image, after jr2-install and before the guest agent starts.
 const PreflightContainer = "preflight"
@@ -792,6 +813,27 @@ const preflightScript = `PATH="${PATH:-` + spawnerDefaultPath + `}:` + OptJr2 + 
 command -v git >/dev/null 2>&1 || { echo "jr2 preflight: no git on the PATH of the Sandbox Image: install git in it (ADR-0037)" >&2; exit 1; }
 git config --global safe.directory "*" || { echo "jr2 preflight: 'git config --global' failed: give the image's user a HOME that it can write (ADR-0037)" >&2; exit 1; }
 rg --version >/dev/null || { echo "jr2 preflight: jr2's rg in ` + OptJr2 + `/bin does not run in the Sandbox Image (ADR-0037)" >&2; exit 1; }
+`
+
+// preflightTrust is the preflight's last part (ADR-0059): it fills the volume that the `sandbox`
+// container mounts on /etc/ssl/certs. It copies the image's own folder, with its links and its
+// folders (OpenSSL's hash links, Debian's `java/cacerts`), then writes the bundle: the image's own
+// bundle (Debian's and Alpine's path, else the RHEL family's) with `extra.crt` after it, so a CA
+// that the image's owner put there stays trusted; an image with no bundle gets jr2's `bundle.crt`.
+// The bundle has the name `ca-certificates.crt`. Where the image's folder has the RHEL family's
+// name, `ca-bundle.crt`, that name becomes a link to the bundle: on such an image
+// /etc/ssl/certs is a link to /etc/pki/tls/certs, so the mount is on that folder. A copy of the
+// folder that fails in part is not an error; a bundle that cannot be written is, because the
+// mount hides the image's folder.
+const preflightTrust = `ca=` + sandboxCertsDir + `
+if [ -d ` + SystemCerts + ` ]; then cp -a ` + SystemCerts + `/. "$ca"/ 2>/dev/null || true; fi
+own=
+for f in ` + SystemBundle + ` /etc/pki/tls/certs/ca-bundle.crt; do if [ -s "$f" ]; then own=$f; break; fi; done
+if [ -n "$own" ]; then { cat "$own" && echo && cat ` + ExtraCerts + `; } > "$ca/.jr2-merged"; else cat ` + BundleCerts + ` > "$ca/.jr2-merged"; fi || { echo "jr2 preflight: cannot write the Sandbox's CA bundle in $ca (ADR-0059)" >&2; exit 1; }
+rhel=
+if [ -e "$ca/ca-bundle.crt" ] || [ -L "$ca/ca-bundle.crt" ]; then rhel=1; fi
+rm -f "$ca/ca-certificates.crt" "$ca/ca-bundle.crt" && mv "$ca/.jr2-merged" "$ca/ca-certificates.crt" && chmod 644 "$ca/ca-certificates.crt" || { echo "jr2 preflight: cannot write $ca/ca-certificates.crt (ADR-0059)" >&2; exit 1; }
+if [ -n "$rhel" ]; then ln -s ca-certificates.crt "$ca/ca-bundle.crt" || { echo "jr2 preflight: cannot write $ca/ca-bundle.crt (ADR-0059)" >&2; exit 1; }; fi
 `
 
 // preflightDocker is the preflight's added line for a Workspace with Docker access (ADR-0085): jr2
@@ -810,6 +852,7 @@ func preflight(in Input, sb *corev1.Container) corev1.Container {
 	if in.F.Docker != nil {
 		script += preflightDocker
 	}
+	script += preflightTrust
 	var env []corev1.EnvVar
 	for _, e := range sb.Env {
 		if e.Name == envHome || slices.ContainsFunc(in.F.Env, func(f EnvVar) bool { return f.Name == e.Name }) {
@@ -822,6 +865,8 @@ func preflight(in Input, sb *corev1.Container) corev1.Container {
 			mounts = append(mounts, m)
 		}
 	}
+	// The image's own /etc/ssl/certs is in view here, and the volume is beside it, to write.
+	mounts = append(mounts, corev1.VolumeMount{Name: volSandboxCerts, MountPath: sandboxCertsDir})
 	return corev1.Container{
 		Name:         PreflightContainer,
 		Image:        in.F.Image,
@@ -867,11 +912,13 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	mounts := []corev1.VolumeMount{
 		{Name: volWork, MountPath: WorkDir},
 		{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
+		{Name: volSandboxCerts, MountPath: SystemCerts, ReadOnly: true},
 		{Name: "shm", MountPath: "/dev/shm"},
 	}
 	volumes := []corev1.Volume{
 		{Name: volWork, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		memoryDir(volOptJr2, "256Mi"),
+		memoryDir(volSandboxCerts, "16Mi"),
 		{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: &shm}}},
 	}
 	sc := restricted(false)
@@ -901,8 +948,13 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	}
 	probes(&sandbox, in.C.Kit.Guest.Probe)
 
-	install := guestInstall(in.C, k.CA)
+	// The `user` and `dockerd` containers do not run the Sandbox Image, so they get jr2's bundle.
+	kitCerts := in.F.User != nil || in.F.Docker != nil
+	install := guestInstall(in.C, k.CA, kitCerts)
 	volumes = append(volumes, guestTrustVolume(in.C))
+	if kitCerts {
+		volumes = append(volumes, memoryDir(volKitCerts, "4Mi"))
+	}
 
 	containers := []corev1.Container{sandbox}
 	// A container with no whole split shares the pod's budget: pod-level resources then hold the
@@ -911,8 +963,9 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	shares := false
 	if u := in.F.User; u != nil {
 		// The User Container (ADR-0005): its own entrypoint, untouched. jr2 puts no env, no
-		// command and no probe in it, and it mounts what the checkouts need and nothing else: not
-		// Docker's socket, not a Secret. Pod Security `restricted` holds on it as on the `sandbox`
+		// command and no probe in it, and it mounts what the checkouts need, and the system
+		// store with the Sandbox's CA (ADR-0059), and nothing else: not Docker's socket, not a
+		// Secret. Pod Security `restricted` holds on it as on the `sandbox`
 		// container: that is the pod's business, and it puts nothing in the process.
 		user := corev1.Container{
 			Name:  "user",
@@ -920,6 +973,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: volWork, MountPath: WorkDir},
 				{Name: volOptJr2, MountPath: OptJr2, ReadOnly: true},
+				{Name: volKitCerts, MountPath: SystemCerts, ReadOnly: true},
 			},
 			Resources:                splitResources(u.Split),
 			SecurityContext:          restricted(false),
@@ -981,6 +1035,9 @@ func dockerdContainer(img *KitImage, d *DockerAccess) corev1.Container {
 			{Name: volWork, MountPath: WorkDir},
 			{Name: volDockerSock, MountPath: DockerSocketDir},
 			{Name: volDockerData, MountPath: DockerDataDir},
+			// The daemon reads the system store for a pull: with the Sandbox's CA and the
+			// `caBundle` there, it pulls from an Intercepted registry and from one with a private CA.
+			{Name: volKitCerts, MountPath: SystemCerts, ReadOnly: true},
 		},
 		Resources: splitResources(d.Split),
 		SecurityContext: &corev1.SecurityContext{
@@ -1042,16 +1099,17 @@ func behindFence(in Input, s *corev1.PodSpec, address string, workGroup int64) e
 	return nil
 }
 
-// trustEnv points the common TLS clients at the trust files that the init container writes:
-// the Sandbox's CA and the user's `caBundle` (ADR-0059).
+// trustEnv points the TLS clients that do not read the system store at the trust files
+// (ADR-0059): Node adds `extra.crt` to its own roots, and each other client reads the system
+// bundle, which in these containers holds the Sandbox's CA and the user's `caBundle`. uv reads the
+// system store when it is told to.
 func trustEnv() []corev1.EnvVar {
-	return []corev1.EnvVar{
-		{Name: "NODE_EXTRA_CA_CERTS", Value: ExtraCerts},
-		{Name: "SSL_CERT_FILE", Value: BundleCerts},
-		{Name: "REQUESTS_CA_BUNDLE", Value: BundleCerts},
-		{Name: "CURL_CA_BUNDLE", Value: BundleCerts},
-		{Name: "GIT_SSL_CAINFO", Value: BundleCerts},
+	env := []corev1.EnvVar{{Name: "NODE_EXTRA_CA_CERTS", Value: ExtraCerts}}
+	for _, name := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
+		"CARGO_HTTP_CAINFO", "PIP_CERT", "DENO_CERT", "AWS_CA_BUNDLE"} {
+		env = append(env, corev1.EnvVar{Name: name, Value: SystemBundle})
 	}
+	return append(env, corev1.EnvVar{Name: "UV_NATIVE_TLS", Value: "true"})
 }
 
 // cpuHints tell the programs of the container its CPU limit (ADR-0060).
@@ -1065,17 +1123,24 @@ func cpuHints(container string) []corev1.EnvVar {
 }
 
 // guestInstall is the init container that copies the guest agent and jr2's files into /opt/jr2
-// and writes the trust files (ADR-0037, ADR-0059).
-func guestInstall(c *Converged, ca string) corev1.Container {
+// and writes the trust files (ADR-0037, ADR-0059). With kitCerts it also writes `bundle.crt` into
+// the volume volKitCerts, under the names of a system store.
+func guestInstall(c *Converged, ca string, kitCerts bool) corev1.Container {
+	env := []corev1.EnvVar{{Name: EnvSandboxCA, Value: ca}}
+	mounts := []corev1.VolumeMount{
+		{Name: volOptJr2, MountPath: OptJr2},
+		{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
+	}
+	if kitCerts {
+		env = append(env, corev1.EnvVar{Name: EnvSystemCerts, Value: kitCertsDir})
+		mounts = append(mounts, corev1.VolumeMount{Name: volKitCerts, MountPath: kitCertsDir})
+	}
 	return corev1.Container{
-		Name:    "jr2-install",
-		Image:   c.Kit.Guest.Image,
-		Command: append(append([]string(nil), c.Kit.Guest.Install...), OptJr2),
-		Env:     []corev1.EnvVar{{Name: EnvSandboxCA, Value: ca}},
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: volOptJr2, MountPath: OptJr2},
-			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
-		},
+		Name:         "jr2-install",
+		Image:        c.Kit.Guest.Image,
+		Command:      append(append([]string(nil), c.Kit.Guest.Install...), OptJr2),
+		Env:          env,
+		VolumeMounts: mounts,
 		// Request = limit for cpu and memory too, so the pod stays Guaranteed (ADR-0060). The
 		// files that it writes to the memory volume are charged to it while it runs.
 		Resources:                guaranteed("100m", "128Mi"),

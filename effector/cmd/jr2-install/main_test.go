@@ -197,3 +197,35 @@ func TestAWrongCall(t *testing.T) {
 		}
 	}
 }
+
+// With JR2_SYSTEM_CERTS, the folder gets bundle.crt under the two names of a system store (the
+// RHEL family's name is a link, and a second run makes it again), so a
+// container that mounts it on /etc/ssl/certs trusts the Sandbox's CA with no variable (ADR-0059).
+func TestItWritesTheSystemStoreFolder(t *testing.T) {
+	sandboxCA, user, roots := cert(t, "sandbox"), cert(t, "user"), cert(t, "root")
+	dest := image(t, map[string]string{"ca.crt": user, "roots.crt": roots + user})
+	system := t.TempDir()
+	env := func(k string) string {
+		return map[string]string{EnvSandboxCA: sandboxCA, EnvSystemCerts: system}[k]
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{dest}, env, &out, &errb); code != 0 {
+		t.Fatalf("exit %d %s", code, errb.String())
+	}
+	if code := run([]string{dest}, env, &out, &errb); code != 0 {
+		t.Fatalf("a second run: exit %d %s", code, errb.String())
+	}
+	want := read(t, filepath.Join(dest, "etc", "ssl", "bundle.crt"))
+	for _, name := range []string{SystemBundleName, SystemBundleLink} {
+		if got := read(t, filepath.Join(system, name)); got != want || got != roots+user+sandboxCA {
+			t.Errorf("%s is bundle.crt, got\n%s", name, got)
+		}
+	}
+	if to, err := os.Readlink(filepath.Join(system, SystemBundleLink)); err != nil || to != SystemBundleName {
+		t.Errorf("%s is a link to %s: %q %v", SystemBundleLink, SystemBundleName, to, err)
+	}
+	env = func(k string) string { return map[string]string{EnvSandboxCA: sandboxCA, EnvSystemCerts: "certs"}[k] }
+	if code := run([]string{dest}, env, &out, &errb); code != 2 {
+		t.Errorf("a path that is not absolute: exit %d", code)
+	}
+}

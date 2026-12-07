@@ -208,7 +208,7 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 	if _, ok := e[EnvGuestHarnessKey]; ok {
 		t.Fatal("a Command pod's guest agent has no Harness key")
 	}
-	if e["AWS_REGION"] != "eu-west-1" || e["SSL_CERT_FILE"] != BundleCerts || e["HOME"] != FallbackHome {
+	if e["AWS_REGION"] != "eu-west-1" || e["SSL_CERT_FILE"] != SystemBundle || e["HOME"] != FallbackHome {
 		t.Fatalf("command env: %v", e)
 	}
 	for _, v := range c.Env {

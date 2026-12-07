@@ -336,7 +336,7 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 		t.Fatalf("the guest agent's second connection, to the Effector: %v", e)
 	}
 	if e[EnvGuestHarness] != "10.96.0.12:7443" || e[EnvGuestHarnessKey] != k.Harness || e[EnvGuestValue] != in.WS.Spec.Value ||
-		e["SSL_CERT_FILE"] != BundleCerts || e["NODE_EXTRA_CA_CERTS"] != ExtraCerts || e["GITHUB_TOKEN"] != "jr2-held-GITHUB_TOKEN" || e["HOME"] != FallbackHome {
+		e["SSL_CERT_FILE"] != SystemBundle || e["NODE_EXTRA_CA_CERTS"] != ExtraCerts || e["GITHUB_TOKEN"] != "jr2-held-GITHUB_TOKEN" || e["HOME"] != FallbackHome {
 		t.Fatalf("sandbox env: %v", e)
 	}
 	if *sb.SecurityContext.RunAsUser != FallbackUID || sb.SecurityContext.ReadOnlyRootFilesystem != nil {

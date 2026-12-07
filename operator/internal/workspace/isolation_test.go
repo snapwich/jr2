@@ -217,9 +217,10 @@ func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for e
 		t.Fatalf("dockerd's security context: %+v", sc)
 	}
 	// It mounts /work at /work, the folder of Docker's socket, and its own emptyDir for Docker's
-	// data; no /opt/jr2, no trust file, no Secret.
+	// data, and the system store with the Sandbox's CA (ADR-0059); no /opt/jr2, no Secret.
 	dm := mountsOf(d)
-	if len(dm) != 3 || dm[volWork].MountPath != WorkDir || dm[volDockerSock].MountPath != "/var/run" || dm[volDockerData].MountPath != "/var/lib/docker" {
+	if len(dm) != 4 || dm[volWork].MountPath != WorkDir || dm[volDockerSock].MountPath != "/var/run" || dm[volDockerData].MountPath != "/var/lib/docker" ||
+		dm[volKitCerts].MountPath != SystemCerts || !dm[volKitCerts].ReadOnly {
 		t.Fatalf("dockerd's mounts: %+v", d.VolumeMounts)
 	}
 	vols := map[string]corev1.Volume{}
@@ -345,8 +346,9 @@ func TestTheDockerDaemonsShare(t *testing.T) {
 		t.Fatalf("containers: %+v", tm.Spec.Containers)
 	}
 	u := tm.Spec.Containers[1]
-	if um := mountsOf(u); len(um) != 2 || um[volWork].MountPath != WorkDir || !um[volOptJr2].ReadOnly {
-		t.Fatalf("the User Container mounts /work and /opt/jr2 alone: %+v", u.VolumeMounts)
+	if um := mountsOf(u); len(um) != 3 || um[volWork].MountPath != WorkDir || !um[volOptJr2].ReadOnly ||
+		um[volKitCerts].MountPath != SystemCerts || !um[volKitCerts].ReadOnly {
+		t.Fatalf("the User Container mounts /work, /opt/jr2 and the system store alone: %+v", u.VolumeMounts)
 	}
 	if len(u.Env) != 0 || u.Command != nil || u.Args != nil || u.ReadinessProbe != nil || u.StartupProbe != nil || u.LivenessProbe != nil {
 		t.Fatal("jr2 puts nothing into the User Container")

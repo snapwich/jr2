@@ -14,6 +14,12 @@
 //	bundle.crt  the roots (/etc/jr2/ca/roots.crt, which holds the roots and the caBundle; else the
 //	            roots of this image and the caBundle) and the Sandbox's CA
 //
+// With the env JR2_SYSTEM_CERTS, the absolute path of a folder that the pod mounts as a whole
+// volume, it also writes bundle.crt there as `ca-certificates.crt`, the name of a system store's
+// bundle on Debian and Alpine, with the RHEL family's name, `ca-bundle.crt`, as a link to it. A
+// container that mounts that folder on `/etc/ssl/certs` trusts the Sandbox's CA with no variable
+// (ADR-0059).
+//
 // The Sandbox's CA is the env JR2_SANDBOX_CA: the PEM certificate that the operator read from the
 // Custodian's `proxy` (`GET :8081/keys`). Each input is checked: only PEM CERTIFICATE blocks that
 // parse, each file bounded in size. A value that fails a check ends the install with exit 1 and one
@@ -45,6 +51,17 @@ var (
 // EnvSandboxCA is the env of the Sandbox's CA (operator/internal/workspace: EnvSandboxCA).
 const EnvSandboxCA = "JR2_SANDBOX_CA"
 
+// EnvSystemCerts is the env of the folder that gets bundle.crt under a system store's names
+// (operator/internal/workspace: EnvSystemCerts). Absent: no such folder.
+const EnvSystemCerts = "JR2_SYSTEM_CERTS"
+
+// The names of the system's bundle in its folder: Debian's and Alpine's, which is the file, and
+// the RHEL family's, which is a link to it.
+const (
+	SystemBundleName = "ca-certificates.crt"
+	SystemBundleLink = "ca-bundle.crt"
+)
+
 // The bounds of what it reads: the Sandbox's CA is one certificate; the user's caBundle is some
 // certificates; the roots are about 150 of them (about 220 KiB).
 const (
@@ -64,14 +81,19 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		_, _ = fmt.Fprintln(stderr, "usage: jr2-install <volume>, an absolute path")
 		return 2
 	}
-	if err := install(args[0], getenv(EnvSandboxCA), stdout); err != nil {
+	system := getenv(EnvSystemCerts)
+	if system != "" && !filepath.IsAbs(system) {
+		_, _ = fmt.Fprintf(stderr, "jr2-install: %s must be an absolute path: got %q\n", EnvSystemCerts, system)
+		return 2
+	}
+	if err := install(args[0], system, getenv(EnvSandboxCA), stdout); err != nil {
 		_, _ = fmt.Fprintf(stderr, "jr2-install: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func install(dest, sandboxCA string, stdout io.Writer) error {
+func install(dest, system, sandboxCA string, stdout io.Writer) error {
 	info, err := os.Lstat(dest)
 	if err != nil {
 		return err
@@ -116,6 +138,19 @@ func install(dest, sandboxCA string, stdout io.Writer) error {
 	}
 	if err := writeFile(filepath.Join(ssl, "bundle.crt"), join(roots, ca), 0o644); err != nil {
 		return err
+	}
+	if system != "" {
+		if err := writeFile(filepath.Join(system, SystemBundleName), join(roots, ca), 0o644); err != nil {
+			return err
+		}
+		// A restart of the init container finds the link of the first run: make it again.
+		link := filepath.Join(system, SystemBundleLink)
+		if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err := os.Symlink(SystemBundleName, link); err != nil {
+			return err
+		}
 	}
 	_, _ = fmt.Fprintf(stdout, "jr2-install: %d files in %s; extra.crt %d and bundle.crt %d certificates\n",
 		n, dest, len(user)+len(ca), len(roots)+len(ca))
