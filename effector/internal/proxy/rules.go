@@ -222,3 +222,18 @@ func (r *Rules) Decide(n string, p int) (v verdict, exact bool) {
 
 // HealthAddr is the address of the health listener.
 func (r *Rules) HealthAddr() string { return r.cfg.Listen.Health }
+
+// judged says whether jr2 judges the path of a request to the Intercepted host hp (ADR-0059): a
+// Held secret bound to it has `paths`, or a Repo of the Workspace is on it (its routes, the cache's
+// among them, are read from the path). There an encoded `/` is refused.
+func (r *Rules) judged(hp hostPort) bool {
+	if len(r.repos[hp]) > 0 {
+		return true
+	}
+	for _, sec := range r.bound[hp] {
+		if len(sec.paths) > 0 {
+			return true
+		}
+	}
+	return false
+}

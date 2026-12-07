@@ -42,8 +42,11 @@ type call struct {
 	host   string
 	port   int
 	path   string // the normal path, with the target's base before it
-	query  string
-	exact  bool
+	// rawPath is the path as the client wrote it, its dot segments removed, for a host where jr2
+	// does not judge the path; "" sends path, encoded again.
+	rawPath string
+	query   string
+	exact   bool
 	// harness says that the Harness's listener made the call. With exact, it chooses the pool.
 	harness bool
 	// cache says that the call goes to the Instance's cache, for the Repo repo (ADR-0053). turn is
@@ -81,34 +84,46 @@ func (s *Server) refuse(w http.ResponseWriter, label, port string, status int, r
 	_, _ = io.WriteString(w, "jr2 custodian: "+text+"\n")
 }
 
-// cleanPath reads the path of a request as an upstream would: an encoded `/`, `.` or `\` is
-// refused, `\` is read as `/`, a segment whose part before `;` is `.` or `..` is a dot segment
-// (Tomcat reads `..;` as `..`), and the dot segments are removed (ADR-0059). The result is decoded;
-// the upstream gets it.
-func cleanPath(raw string) (string, error) {
-	if !strings.HasPrefix(raw, "/") {
-		return "", errors.New("the path does not start with /")
+// cleanPath reads the path of a request as an upstream would (ADR-0059): an encoded `.` or `\`
+// and a control byte are refused, `\` is read as `/`, a segment whose part before `;` is `.` or
+// `..` is a dot segment (Tomcat reads `..;` as `..`), and the dot segments are removed. judged says
+// that jr2 judges the path on this host (a Held secret's `paths`, a Repo's routes, a target of the
+// config): there an encoded `/` and a double-encoded `.`, `/` or `\` (`%252e`) are refused too, so
+// no upstream reads a path other than the one that jr2 judged. On another host an encoded `/` is
+// part of its segment, as an npm registry (`/@scope%2fpkg`) and GitLab (`group%2frepo`) read it.
+//
+// p is the decoded path, which `paths` and the Repo routes judge. raw is the same path as the client
+// wrote it, its dot segments removed: on a host where jr2 does not judge the path, the upstream gets
+// raw, so an encoded `/` is neither decoded nor encoded again.
+func cleanPath(path string, judged bool) (p, raw string, err error) {
+	if !strings.HasPrefix(path, "/") {
+		return "", "", errors.New("the path does not start with /")
 	}
-	low := strings.ToLower(raw)
-	for _, e := range []string{"%2f", "%2e", "%5c"} {
+	low := strings.ToLower(path)
+	refused := []string{"%2e", "%5c"}
+	if judged {
+		refused = append(refused, "%2f", "%252e", "%252f", "%255c")
+	}
+	for _, e := range refused {
 		if strings.Contains(low, e) {
-			return "", errors.New("an encoded /, . or \\ in the path")
+			return "", "", errors.New("an encoded /, . or \\ in the path")
 		}
 	}
-	dec, err := url.PathUnescape(raw)
+	dec, err := url.PathUnescape(path)
 	if err != nil {
-		return "", errors.New("the path is not valid percent-encoding")
+		return "", "", errors.New("the path is not valid percent-encoding")
 	}
 	for _, c := range []byte(dec) {
 		if c < 0x20 || c == 0x7f {
-			return "", errors.New("a control byte in the path")
+			return "", "", errors.New("a control byte in the path")
 		}
 	}
-	dec = strings.ReplaceAll(dec, "\\", "/")
-	segs := strings.Split(dec[1:], "/")
+	// A `\` here is the client's own byte: `%5c` is refused above.
+	segs := strings.Split(strings.ReplaceAll(path, "\\", "/")[1:], "/")
 	out := make([]string, 0, len(segs))
 	for i, seg := range segs {
-		base, _, _ := strings.Cut(seg, ";")
+		d, _ := url.PathUnescape(seg)
+		base, _, _ := strings.Cut(d, ";")
 		last := i == len(segs)-1
 		switch base {
 		case ".":
@@ -127,7 +142,9 @@ func cleanPath(raw string) (string, error) {
 		}
 		out = append(out, seg)
 	}
-	return "/" + strings.Join(out, "/"), nil
+	raw = "/" + strings.Join(out, "/")
+	p, _ = url.PathUnescape(raw)
+	return p, raw, nil
 }
 
 // gate is the check of one request toward an Intercepted host or a target of the Harness, and the
@@ -226,34 +243,34 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, g gate, c *call) 
 
 // common checks each request toward an Intercepted host or a target of the Harness: the method,
 // a protocol upgrade, a header name with `_`, and the path. It gives the normal path and the query.
-func (s *Server) common(w http.ResponseWriter, r *http.Request, label, port string) (string, bool) {
+func (s *Server) common(w http.ResponseWriter, r *http.Request, label, port string, judged bool) (string, string, bool) {
 	if !slices.Contains(methods, r.Method) {
 		s.refuse(w, label, port, http.StatusMethodNotAllowed, "method",
 			label+" takes GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS here")
-		return "", false
+		return "", "", false
 	}
 	if r.Header.Get("Upgrade") != "" {
 		s.refuse(w, label, port, http.StatusNotImplemented, "upgrade", label+" takes no protocol upgrade here")
-		return "", false
+		return "", "", false
 	}
 	for k := range r.Header {
 		if strings.Contains(k, "_") {
 			s.refuse(w, label, port, http.StatusBadRequest, "header", "a header name with _")
-			return "", false
+			return "", "", false
 		}
 	}
 	raw := r.RequestURI
 	if raw == "*" || !strings.HasPrefix(raw, "/") {
 		s.refuse(w, label, port, http.StatusBadRequest, "path", "the request target is not a path")
-		return "", false
+		return "", "", false
 	}
 	raw, _, _ = strings.Cut(raw, "?")
-	p, err := cleanPath(raw)
+	p, raw, err := cleanPath(raw, judged)
 	if err != nil {
 		s.refuse(w, label, port, http.StatusBadRequest, "path", err.Error())
-		return "", false
+		return "", "", false
 	}
-	return p, true
+	return p, raw, true
 }
 
 // serveIntercept serves one request of a Sandbox toward an Intercepted host, its TLS ended.
@@ -264,7 +281,8 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 		label = net.JoinHostPort(info.name, strconv.Itoa(info.port))
 	}
 	port := strconv.Itoa(info.port)
-	p, ok := s.common(w, r, label, port)
+	hp := hostPort{info.name, info.port}
+	p, raw, ok := s.common(w, r, label, port, s.rules.judged(hp))
 	if !ok {
 		return
 	}
@@ -279,7 +297,6 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, label, port, http.StatusMisdirectedRequest, "host", "Host does not name "+label)
 		return
 	}
-	hp := hostPort{info.name, info.port}
 	if s.serveRepo(w, r, label, port, hp, p) {
 		return
 	}
@@ -292,6 +309,9 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &call{label: label, scheme: schemeHTTPS, host: info.name, port: info.port, path: p, query: r.URL.RawQuery,
 		exact: true}
+	if !s.rules.judged(hp) {
+		c.rawPath = raw
+	}
 	if !s.check(w, r, gate{label: label, port: port, bound: s.rules.bound[hp], open: s.rules.open[hp], path: p}, c) {
 		return
 	}
@@ -315,7 +335,8 @@ func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.RequestURI = "/" + after
-	p, ok := s.common(w, r, t.id, listenHarness)
+	// A target of the config is a fixed route: jr2 judges its path.
+	p, _, ok := s.common(w, r, t.id, listenHarness, true)
 	if !ok {
 		return
 	}
@@ -418,7 +439,7 @@ func (s *Server) newReverseProxy() *httputil.ReverseProxy {
 				u.Host = net.JoinHostPort(c.host, strconv.Itoa(c.port))
 			}
 			if c.path != "" {
-				u.Path = c.path
+				u.Path, u.RawPath = c.path, c.rawPath
 				u.RawQuery = c.query
 			} else {
 				// A tunneled request: its target as it came.

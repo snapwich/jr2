@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cgi"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1019,5 +1020,84 @@ func TestRepoConfigIsChecked(t *testing.T) {
 	_ = os.Remove(filepath.Join(dir, ReposFile))
 	if _, err := Load(cfgPath); err != nil {
 		t.Fatalf("no repos.json: %v", err)
+	}
+}
+
+// An encoded `/` is refused only on a host where jr2 judges the path: a host of a Held secret that
+// has `paths`, a host of a bound or a per-run Repo (the cache's route among them), and a target of
+// the config. On each other host it goes upstream as the client wrote it, so a scoped npm package
+// (`/@scope%2fpkg`) and a GitLab project (`group%2frepo`) work. A dot segment, an encoded `.` or `\`
+// and a control byte are refused on every host; a double-encoded `.`, `/` or `\` where jr2 judges
+// the path (ADR-0059).
+func TestAnEncodedSlashIsRefusedOnlyWhereJr2JudgesThePath(t *testing.T) {
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) {
+		cfg["_runRepos"] = []map[string]any{
+			{"slot": "lib", "url": "git@git.run.test:acme/lib.git", "identity": "git.run.test/acme/lib"},
+		}
+	})
+	c := r.client(false)
+	key := map[string]string{"x-api-key": "jr2-held-API_KEY2"}
+	pathKey := map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"}
+	// Hosts where jr2 does not judge the path: the path goes upstream as the client wrote it.
+	for _, k := range []struct {
+		url string
+		hdr map[string]string
+	}{
+		{"https://open.test/@scope%2fpkg", nil},
+		{"https://open.test/api/v4/projects/group%2Frepo/merge_requests", nil},
+		{"https://api.test/v1/a%2fb", key},
+	} {
+		code, body, _ := r.do(c, "GET", k.url, k.hdr)
+		if code != 200 {
+			t.Errorf("%s: %d %q, want 200", k.url, code, body)
+			continue
+		}
+		u, _ := url.Parse(k.url)
+		if got := r.up.last(t).URI; got != u.RawPath {
+			t.Errorf("%s: the upstream got %q, want %q", k.url, got, u.RawPath)
+		}
+	}
+	// Hosts where jr2 judges the path.
+	n := len(r.up.got())
+	judged := []struct {
+		url string
+		hdr map[string]string
+	}{
+		{"https://paths.test/allowed/a%2fb", pathKey},
+		{"https://git.repo.test/acme%2fapp.git/info/refs?service=git-upload-pack", nil},
+		{"https://git.repo.test/acme/app.git/info%2frefs?service=git-upload-pack", nil},
+		{"https://git.run.test/acme/lib.git%2finfo/refs?service=git-upload-pack", nil},
+	}
+	for _, enc := range []string{"%252f", "%252e", "%255c", "%252F", "%255C"} {
+		judged = append(judged, struct {
+			url string
+			hdr map[string]string
+		}{"https://paths.test/allowed/a" + enc + "b", pathKey})
+	}
+	for _, k := range judged {
+		if code, body, _ := r.do(c, "GET", k.url, k.hdr); code != 400 || !strings.Contains(body, "encoded") {
+			t.Errorf("%s: %d %q, want 400", k.url, code, body)
+		}
+	}
+	if got := r.up.got(); len(got) != n {
+		t.Fatalf("a refused path reached the upstream: %+v", got[n:])
+	}
+	if len(r.cache.got()) != 0 {
+		t.Fatalf("a refused path reached the cache")
+	}
+	// The other refusals hold on every host.
+	for _, u := range []string{"https://open.test/a%2e%2e/b", "https://open.test/a%5cb", "https://open.test/a%00b",
+		"https://api.test/a/%2E/b"} {
+		hdr := map[string]string(nil)
+		if strings.HasPrefix(u, "https://api.test") {
+			hdr = key
+		}
+		if code, body, _ := r.do(c, "GET", u, hdr); code != 400 {
+			t.Errorf("%s: %d %q, want 400", u, code, body)
+		}
+	}
+	// A dot segment is removed on every host, also beside an encoded `/` that goes as it was written.
+	if code, _, _ := r.do(c, "GET", "https://open.test/x/../@scope%2fpkg", nil); code != 200 || r.up.last(t).URI != "/@scope%2fpkg" {
+		t.Fatalf("a dot segment beside %%2f: %d %q", code, r.up.last(t).URI)
 	}
 }

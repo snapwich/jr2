@@ -441,7 +441,6 @@ func TestInterceptRefusals(t *testing.T) {
 		{"PROPFIND", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 405, "takes GET"},
 		{"GET", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2", "x_api_key": "y"}, 400, "header name with _"},
 		{"GET", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2", "Host": "git.test"}, 421, "Host does not name api.test"},
-		{"GET", "https://api.test/a%2fb", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 400, "encoded"},
 		{"GET", "https://api.test/a%2E%2E/b", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 400, "encoded"},
 		{"GET", "https://api.test/a%5Cb", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 400, "encoded"},
 		{"GET", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2", "Upgrade": "websocket", "Connection": "upgrade"}, 501, "no protocol upgrade"},
@@ -499,16 +498,15 @@ func TestPathIsNormalAndAllowed(t *testing.T) {
 }
 
 // The upstream reads the path that `proxy` judged: `proxy` sends the normal path, decoded once, encoded again, so an
-// upstream that decodes it once reads what `paths` matched. A `%` that the client encoded stays a `%`, never a `.` or
-// a `/` (ADR-0059).
+// upstream that decodes it once reads what `paths` matched. A `%` that the client encoded stays a `%`; a double-encoded
+// `.`, `/` or `\` is refused where jr2 judges the path (ADR-0059).
 func TestTheUpstreamReadsThePathThatWasJudged(t *testing.T) {
 	r := newRig(t, nil)
 	c := r.client(false)
 	for raw, want := range map[string]string{
-		"/allowed/%252e%252e/secret": "/allowed/%2e%2e/secret",
-		"/allowed/%252f/x":           "/allowed/%2f/x",
-		"/allowed/a;b/c":             "/allowed/a;b/c",
-		"/allowed//../x":             "/allowed/x",
+		"/allowed/%2541": "/allowed/%41",
+		"/allowed/a;b/c": "/allowed/a;b/c",
+		"/allowed//../x": "/allowed/x",
 	} {
 		code, body, _ := r.do(c, "GET", "https://paths.test"+raw, map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"})
 		if code != 200 {
@@ -997,8 +995,12 @@ func TestHarnessListenerNamesTargetsById(t *testing.T) {
 	if code, _ := do("GET", "/nope/x", nil); code != 404 {
 		t.Fatalf("an unknown id: %d", code)
 	}
-	if code, _ := do("GET", "/model/a%2f..", map[string]string{"x-api-key": "jr2-held-MODEL_KEY"}); code != 400 {
-		t.Fatalf("an encoded path: %d", code)
+	// A target of the config is a host where jr2 judges the path: an encoded `/` and a double-encoded
+	// `/` are refused (ADR-0059).
+	for _, p := range []string{"/model/a%2f..", "/model/a%2fb", "/model/a%252fb", "/model/a%252e%252e/b"} {
+		if code, _ := do("GET", p, map[string]string{"x-api-key": "jr2-held-MODEL_KEY"}); code != 400 {
+			t.Fatalf("an encoded path %s: %d", p, code)
+		}
 	}
 	if code, _ := do("GET", "/model/../../x", map[string]string{"x-api-key": "jr2-held-MODEL_KEY"}); code != 200 || r.up.last(t).Path != "/v1/x" {
 		t.Fatalf("dot segments leave the base: %q", r.up.last(t).Path)
