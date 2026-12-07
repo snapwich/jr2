@@ -279,6 +279,22 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(pod(custodianName(name))).To(BeNil())
 	})
 
+	It("keeps a live pair Ready and copies its Lease when the Repo cache and the key fail after the pair config is written", func() {
+		const name = "ws-live-cache"
+		ready(name)
+		var svc corev1.Service
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.CacheService}, &svc)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, &svc)).To(Succeed())
+		r.CapabilityKey = func() (ed25519.PrivateKey, error) { return nil, os.ErrNotExist }
+		w := get(name)
+		w.Spec.ShutdownTime = metav1.NewTime(w.Spec.ShutdownTime.Add(time.Hour))
+		Expect(k8sClient.Update(ctx, w)).To(Succeed())
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseReady), w.Status.Message)
+		got, _, _ := unstructured.NestedString(sandboxCR(name).Object, "spec", "shutdownTime")
+		Expect(got).To(Equal(w.Spec.ShutdownTime.UTC().Format(time.RFC3339)), "the Lease's renewal reaches the Sandbox CR")
+	})
+
 	It("refuses a Workspace whose capability is larger than the cache reads, and writes no pair config", func() {
 		const name = "ws-bigcap"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, func(w *jr2v1alpha1.Workspace) {
