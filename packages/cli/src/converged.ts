@@ -81,6 +81,7 @@ export type HeldFact = {
   headers?: string[];
   paths?: string[];
   basic?: boolean;
+  scheme?: string;
   sandbox?: boolean;
 };
 export type ProxyTarget = { id: string; url: string; secrets?: string[] };
@@ -406,6 +407,7 @@ export function heldPartOf(
     ...(b.headers.length ? { headers: [...b.headers] } : {}),
     ...(b.paths?.length ? { paths: [...b.paths] } : {}),
     ...(b.basic ? { basic: true } : {}),
+    ...(b.scheme !== undefined ? { scheme: b.scheme } : {}),
     ...(granted.has(b.name) ? { sandbox: true } : {}),
   }));
   const heldNames = new Set(held.map((h) => h.name));

@@ -164,6 +164,7 @@
               "x-goog-api-key",
               "api-key"
             ],
+            "scheme": "token",
             "sandbox": true
           },
           {

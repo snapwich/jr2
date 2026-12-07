@@ -84,6 +84,10 @@ type HeldSecret struct {
 	// Basic is true when it rides a Basic pair (git).
 	// +optional
 	Basic bool `json:"basic,omitempty"`
+	// Scheme is the one auth scheme that `proxy` swaps for it, in place of its default token
+	// schemes and the bare Stand-in (ADR-0059).
+	// +optional
+	Scheme string `json:"scheme,omitempty"`
 	// Sandbox is true when the `workspace()` grants it: the ports of the Sandbox swap its
 	// Stand-in.
 	// +optional

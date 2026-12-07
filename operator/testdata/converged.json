@@ -69,6 +69,7 @@
             "secret": "jr2-held-ticket-coder",
             "key": "GITHUB_TOKEN",
             "hosts": ["api.github.com"],
+            "scheme": "token",
             "sandbox": true
           },
           {

@@ -106,6 +106,7 @@
           "hosts": [
             "api.github.com"
           ],
+          "scheme": "token",
           "sandbox": true
         },
         {
