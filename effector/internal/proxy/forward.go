@@ -301,14 +301,14 @@ func (s *Server) serveIntercept(w http.ResponseWriter, r *http.Request) {
 // serveHarness serves the Harness's listener: `/<id>/<rest>` goes to the URL of the target `id`
 // (ADR-0059). The Harness cannot name a host.
 func (s *Server) serveHarness(w http.ResponseWriter, r *http.Request) {
-	raw := r.RequestURI
-	rest := strings.TrimPrefix(raw, "/")
-	if path, _, _ := strings.Cut(raw, "?"); path == RouteFetches {
+	// The id and the path end at the first `?`: a `/` in the query is the query's. The query goes
+	// to the upstream from r.URL.
+	raw, _, _ := strings.Cut(r.RequestURI, "?")
+	if raw == RouteFetches {
 		s.serveFetches(w, r)
 		return
 	}
-	id, after, deeper := strings.Cut(rest, "/")
-	id, _, _ = strings.Cut(id, "?")
+	id, after, deeper := strings.Cut(strings.TrimPrefix(raw, "/"), "/")
 	t := s.rules.targets[id]
 	if t == nil {
 		s.refuse(w, id, listenHarness, http.StatusNotFound, "no-target", "no target has the id "+strconv.Quote(id))

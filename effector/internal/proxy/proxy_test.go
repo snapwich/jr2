@@ -973,6 +973,15 @@ func TestHarnessListenerNamesTargetsById(t *testing.T) {
 	if code, _ := do("POST", "/local?x=1", nil); code != 200 || r.up.last(t).Path != "/base" || r.up.last(t).Query != "x=1" {
 		t.Fatalf("the id alone, with a query: %d %+v", code, r.up.last(t))
 	}
+	// A `/` in the query is the query's: the id and the path end at the first `?`.
+	if code, _ := do("POST", "/local?next=/a/b", nil); code != 200 || r.up.last(t).Path != "/base" ||
+		r.up.last(t).Query != "next=/a/b" {
+		t.Fatalf("the id alone, with a / in the query: %d %+v", code, r.up.last(t))
+	}
+	if code, _ := do("POST", "/local/p?next=/a/b", nil); code != 200 || r.up.last(t).Path != "/base/p" ||
+		r.up.last(t).Query != "next=/a/b" {
+		t.Fatalf("a path, with a / in the query: %d %+v", code, r.up.last(t))
+	}
 	if code, _ := do("POST", "/local/", nil); code != 200 || r.up.last(t).Path != "/base/" {
 		t.Fatalf("the id and a slash: %d %q", code, r.up.last(t).Path)
 	}
