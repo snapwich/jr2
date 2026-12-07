@@ -17,6 +17,12 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# A CA of the image's owner, in the image's own system store: a scenario proves that it is still
+# trusted in the Sandbox, where jr2 adds the Sandbox's CA to that store (ADR-0059). Its key was
+# never kept.
+COPY owner-ca.crt /usr/local/share/ca-certificates/jr2-e2e-owner.crt
+RUN update-ca-certificates
+
 # A marker tool the STOCK Harness image does not carry — the whole point of the feature, made
 # assertable: a scenario has the Agent run it through a Working tool, which proves the tools
 # execute in THIS image (ADR-0027/0037) rather than in something jr2 chose.

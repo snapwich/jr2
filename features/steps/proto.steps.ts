@@ -161,6 +161,101 @@ Then(
   },
 );
 
+// --- the system store (ADR-0059) -------------------------------------------------------------------
+
+/** One shell line in the `sandbox` container, by `kubectl exec`: not through the guest agent, so no env of a Turn. */
+const inSandbox = (world: E2EWorld, pod: string, script: string): Promise<string> =>
+  kubectl(world, ["exec", `pod/${pod}`, "-c", SANDBOX_CONTAINER, "--", "/bin/sh", "-c", script]);
+
+Then(
+  "a program of the Sandbox with an empty env reaches the model's host over TLS",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.providerUrl?.startsWith("https://"), `the model's host is reached over TLS: ${this.providerUrl}`);
+    const { pod } = await readyWorkspace(this);
+    // git with `env -i` has no variable of jr2's, so its libcurl reads the system store alone. The host is
+    // Intercepted: its certificate is the Custodian's leaf, which only the Sandbox's CA signs.
+    const out = await inSandbox(
+      this,
+      pod,
+      `env -i /usr/bin/git ls-remote ${JSON.stringify(`${this.providerUrl}/jr2-e2e-no-such-repo.git`)} 2>&1; echo "RC=$?"`,
+    );
+    assert.doesNotMatch(out, /certificate|SSL|TLS|CAfile/i, `the TLS handshake passed with the system store: ${out}`);
+    assert.match(
+      out,
+      /returned error: \d{3}|not found|not valid: is this a git repository/i,
+      `git got an HTTP answer: ${out}`,
+    );
+  },
+);
+
+Then(
+  "the Sandbox's system store holds the image's own CA and the Sandbox's CA",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const { pod } = await readyWorkspace(this);
+    const pem = (text: string): string[] =>
+      text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+    const store = pem(await inSandbox(this, pod, "cat /etc/ssl/certs/ca-certificates.crt"));
+    const owner = pem(await inSandbox(this, pod, "cat /usr/local/share/ca-certificates/jr2-e2e-owner.crt"));
+    const extra = pem(await inSandbox(this, pod, "cat /opt/jr2/etc/ssl/extra.crt"));
+    assert.equal(owner.length, 1, "the image has its owner's CA");
+    assert.ok(extra.length >= 1, "extra.crt holds the Sandbox's CA");
+    assert.ok(store.includes(owner[0]!), "the bundle of the system store still holds the image owner's CA");
+    for (const c of extra)
+      assert.ok(store.includes(c), "the bundle of the system store holds each certificate of extra.crt");
+    assert.ok(store.length > 100, `the image's own roots are there too: ${store.length} certificates`);
+    // The image's hash link of that CA is still in the folder, and it still leads to the certificate.
+    const link = await inSandbox(this, pod, "cat /etc/ssl/certs/jr2-e2e-owner.pem");
+    assert.deepEqual(pem(link), owner, "the image's own link in /etc/ssl/certs still resolves");
+  },
+);
+
+/** jr2's bundle as the system store of a container that does not run the Sandbox Image's preflight (ADR-0059): the
+ * bundle under Debian's name, the RHEL family's name as a link to it, and the Sandbox's CA in it. `extra` is the text
+ * of the pod's `extra.crt`, read where a container mounts /opt/jr2. */
+async function assertKitStore(world: E2EWorld, pod: string, container: string, extra: string): Promise<void> {
+  const exec = (argv: string[]): Promise<string> =>
+    kubectl(world, ["exec", `pod/${pod}`, "-c", container, "--", ...argv]);
+  const pem = (text: string): string[] =>
+    text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
+  const store = pem(await exec(["cat", "/etc/ssl/certs/ca-certificates.crt"]));
+  assert.ok(store.length > 100, `${container}: the system store holds the roots: ${store.length} certificates`);
+  for (const c of pem(extra)) assert.ok(store.includes(c), `${container}: the system store holds the Sandbox's CA`);
+  assert.equal((await exec(["readlink", "/etc/ssl/certs/ca-bundle.crt"])).trim(), "ca-certificates.crt");
+}
+
+Then(
+  "the Command pod's system store holds the Sandbox's CA",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const running = (await commandsOf(this)).find((c) => c.phase === "Running");
+    assert.ok(running, "a Command object of the run is Running");
+    const pod = running.pod?.name ?? running.name;
+    const extra = await kubectl(this, [
+      "exec",
+      `pod/${pod}`,
+      "-c",
+      "command",
+      "--",
+      "cat",
+      "/opt/jr2/etc/ssl/extra.crt",
+    ]);
+    await assertKitStore(this, pod, "command", extra);
+  },
+);
+
+Then(
+  "the Docker daemon's system store holds the Sandbox's CA",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const { pod } = await readyWorkspace(this);
+    // The daemon's container does not mount /opt/jr2: the `sandbox` container of the same pod does.
+    const extra = await inSandbox(this, pod, "cat /opt/jr2/etc/ssl/extra.crt");
+    await assertKitStore(this, pod, "dockerd", extra);
+  },
+);
+
 // --- (b) the Egress list ---------------------------------------------------------------------------
 
 /** The probe of the Fence (ADR-0084). For each target, a TCP connection, then a TLS handshake with no check of the

@@ -17,6 +17,8 @@ Feature: the prototype of the v1 data plane, from end to end on kind
     When the Agent's bash sends the "PROBE_KEY" Stand-in from its env to the model's host
     Then the Agent's bash held the "PROBE_KEY" Stand-in and no "JR2_PROVIDER_API_KEY"
     And the model's host received the value of "PROBE_KEY", and no Stand-in
+    And a program of the Sandbox with an empty env reaches the model's host over TLS
+    And the Sandbox's system store holds the image's own CA and the Sandbox's CA
 
   Scenario: the Egress list lets a Sandbox reach a host on it, and no other host, pod, API server, node, metadata address, cluster DNS or public address
     Given the kind instance is serving
@@ -48,6 +50,7 @@ Feature: the prototype of the v1 data plane, from end to end on kind
     When I start the "effected" workflow in mode "stop" detached
     Then a Command object of the run is Running, and its pod is not the Sandbox's
     And no env and no file of the Sandbox container holds the "echo-token" value
+    And the Command pod's system store holds the Sandbox's CA
     When the state that runs the credentialed command exits
     Then the run has no Command object
 
@@ -58,3 +61,4 @@ Feature: the prototype of the v1 data plane, from end to end on kind
     Then the run's Workspace object becomes Ready
     When the Agent's bash runs a container with docker run
     Then the container's output reached the Agent's bash
+    And the Docker daemon's system store holds the Sandbox's CA
