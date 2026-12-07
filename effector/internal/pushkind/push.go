@@ -11,7 +11,7 @@
 //
 // Outcomes, every one output: `pushed` (the published commit, its source — the Agent's commit —
 // what the remote held before, and how many new commits it sent), `rejected` (a stage — fetch,
-// import, sign, upload, push — and git's or git-lfs's words), `diverged` (signing: the published
+// import, sign, upload, push — and git's or the LFS server's words), `diverged` (signing: the published
 // commit is not in the Agent's history, and no fallback pairs it; nothing was pushed), `unknown`
 // (the push may have reached the remote, and no answer came).
 //
@@ -69,14 +69,11 @@ type Runner struct {
 	WorkRoot, ReposRoot, GitRoot, Scratch string
 	// Helper is this binary's path: git's credential helper for a token.
 	Helper string
-	// GitLFS is jr2's own git-lfs, which uploads a push's LFS objects (ADR-0067). Default
-	// DefaultGitLFS, in the Effector's image.
-	GitLFS string
 	// CAFile is the instance's caBundle (ADR-0020), when one is mounted.
 	CAFile   string
 	Scrubber *scrub.Scrubber
-	// Guard judges each address that the push's own HTTP clients dial: the LFS batch, and the
-	// Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
+	// Guard judges each address that the push's own HTTP clients dial: the LFS batch API, the
+	// upload's hrefs, and the Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
 	Guard *dialguard.Guard
 	// Lookup gives the addresses of a name for each dial of a push: its own, and its connector's.
 	// nil looks each name up as it is written (dialguard.SystemLookup), and the Repo cache's name
@@ -153,8 +150,8 @@ type call struct {
 	// sshCommand is the call's ssh command, as core.sshCommand holds it: the LFS batch's
 	// git-lfs-authenticate runs it too.
 	sshCommand string
-	// conn is the call's connector (ADR-0068): the `http.proxy` of each git and git-lfs that the
-	// call starts, so that the dial guard judges their dials.
+	// conn is the call's connector (ADR-0068): the `http.proxy` of each git that the call starts,
+	// so that the dial guard judges their dials.
 	conn *connector.Connector
 	// agentGroup is the process group of the gpg-agent this call started: the call stops it and
 	// waits for it to end before the push settles and releases the Lock's `gpg` class (ADR-0068).
@@ -184,8 +181,8 @@ func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	return out
 }
 
-// withRefusals names, in the reason of an outcome that did not push, each dial of git or git-lfs
-// that the guard refused: git's own words for it name no cause.
+// withRefusals names, in the reason of an outcome that did not push, each dial of git that the
+// guard refused: git's own words for it name no cause.
 func withRefusals(out wire.Output, refused []string) wire.Output {
 	if len(refused) == 0 || out.Outcome == wire.OutcomePushed {
 		return out
@@ -220,7 +217,7 @@ func (c *call) run(ctx context.Context) wire.Output {
 	if err != nil {
 		return rejected("push", err.Error(), "")
 	}
-	// git and git-lfs dial through the call's connector alone (ADR-0068).
+	// git dials through the call's connector alone (ADR-0068).
 	if c.conn, err = connector.Start(connector.Options{Guard: r.Guard, Lookup: c.lookup, Exact: c.exactHost}); err != nil {
 		return rejected("push", "the connector could not start: "+err.Error(), "")
 	}
@@ -390,9 +387,8 @@ func (c *call) credential() ([]string, string, error) {
 // is one ssh refuses).
 func (c *call) configure(ctx context.Context) error {
 	repo := c.repo
-	// Each connection of git and git-lfs goes through the call's connector, which judges its dial
-	// (ADR-0068). The environment holds no proxy (gitclean clears it), and git-lfs reads
-	// `http.proxy` as git does.
+	// Each connection of git goes through the call's connector, which judges its dial (ADR-0068).
+	// The environment holds no proxy (gitclean clears it).
 	if _, err := repo.Git(ctx, nil, "config", "http.proxy", c.conn.URL()); err != nil {
 		return err
 	}

@@ -232,16 +232,10 @@ func newLFSServer(t *testing.T, f *fixture) *lfsServer {
 		branch: func() string { return remoteRef(f) }}
 }
 
-// lfsFixture is a push fixture whose runner has a real git-lfs; it skips without one.
+// lfsFixture is a push fixture for a push with Git LFS pointers.
 func lfsFixture(t *testing.T, sign string) *fixture {
 	t.Helper()
-	program, err := exec.LookPath("git-lfs")
-	if err != nil {
-		t.Skip("no git-lfs")
-	}
-	f := newFixture(t, sign)
-	f.runner.GitLFS = program
-	return f
+	return newFixture(t, sign)
 }
 
 // largeFile commits a pointer at name in the Agent's Worktree. With store, the object goes into
@@ -349,7 +343,7 @@ func TestANewLargeFileIsUploadedBeforeTheBranchMoves(t *testing.T) {
 		t.Fatalf("an unchanged push spoke to the LFS server: %+v", lfs.requests()[n:])
 	}
 
-	// A next commit that keeps the file and adds none: no pointer is new, so no git-lfs runs.
+	// A next commit that keeps the file and adds none: no pointer is new, so no LFS server is asked.
 	f.pod.Commit("small", map[string]string{"notes.txt": "n\n"})
 	if next := f.runner.Run(t.Context(), f.lfsRequest(false)); next.Outcome != wire.OutcomePushed {
 		t.Fatalf("next: %+v %+v", next, next.Push)
@@ -639,9 +633,8 @@ func TestAServerThatRefusesTheUploadIsRejectedAndTheBranchDoesNotMove(t *testing
 	}
 }
 
-// git-lfs exits 0 when a PUT or a verify answers 422 ("Uploading failed due to unsupported
-// Content-Type header(s)"). The Effector asks the server after the upload, so the push is
-// rejected and the branch does not move.
+// A PUT or a verify that answers 422 or 403 makes the push `rejected`, and the branch does not
+// move.
 func TestAnUploadThatTheServerAnswers422IsRejectedAndTheBranchDoesNotMove(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -808,23 +801,21 @@ func TestASignedPushUploadsTheSameObject(t *testing.T) {
 	}
 }
 
-func TestAPushWithNoPointerStartsNoGitLFS(t *testing.T) {
+// A blob that looks almost like a pointer is not one: the push asks no LFS server.
+func TestAPushWithNoPointerAsksNoLFSServer(t *testing.T) {
 	f := newFixture(t, "")
-	marker := filepath.Join(f.pod.Root, "git-lfs-ran")
-	fake := filepath.Join(f.pod.Root, "fake-git-lfs")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.runner.GitLFS = fake
-	// A small blob that looks almost like a pointer is not one.
+	lfs := newLFSServer(t, f)
+	srv := httptest.NewServer(lfs)
+	t.Cleanup(srv.Close)
+	lfsConfigAtBase(t, f, srv.URL+"/lfs")
 	sha := f.pod.Commit("work", map[string]string{"a.txt": "a\n",
 		"near.txt": "version https://git-lfs.github.com/spec/v1\noid sha256:xyz\nsize 3\n"})
-	out := f.push(false, nil)
+	out := f.runner.Run(t.Context(), f.lfsRequest(false))
 	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
-	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("git-lfs ran for a push with no pointer")
+	if len(lfs.requests()) != 0 {
+		t.Fatalf("the LFS server was asked: %+v", lfs.requests())
 	}
 }
 
@@ -925,9 +916,9 @@ func TestAnHTTPSTokenGoesToTheBindingsHostOnlyAndAnHrefGetsOnlyTheAnswersHeaders
 	}
 }
 
-// An href on another origin that answers 401 gets no token, also after the 401 (Q19): git-lfs
-// fails, the push is `rejected`, and the reason says that jr2 sends the token only to the push
-// url's origin, not that the server refused it.
+// An href on another origin that answers 401 gets no token, also after the 401 (Q19): the push is
+// `rejected`, and the reason says that jr2 sends the token only to the push url's origin, not that
+// the server refused it.
 func TestAnHrefOnAnotherOriginThatAsksForACredentialGetsNone(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
@@ -962,8 +953,8 @@ func TestAnHrefOnAnotherOriginThatAsksForACredentialGetsNone(t *testing.T) {
 	}
 }
 
-// An href on the push url's own origin (scheme, host, port) gets the token after a 401, as
-// git-lfs asks the helper for it; the helper answers that origin alone (ADR-0051).
+// An href on the push url's own origin (scheme, host, port) gets the token after a 401, from the
+// credential helper, which answers that origin alone (ADR-0051).
 func TestAnHrefOnTheBindingsOriginGetsTheTokenAfterA401(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
@@ -1134,7 +1125,7 @@ func TestANonCanonicalPointerWhoseObjectNoStoreHoldsIsRejected(t *testing.T) {
 func TestAFailedHrefsQueryIsNotInTheOutput(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
-	// git-lfs names the href, query and all, in its error line for a 400 (after its retries).
+	// The PUT's href carries a presigned query, and the PUT answers 400.
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 	}))
@@ -1214,8 +1205,8 @@ exit 1
 	return logFile
 }
 
-// An ssh push uploads through the call's own ssh command: the push key, the known hosts, batch
-// mode, to the push url's host. The batch gets the header that git-lfs-authenticate gave.
+// An ssh push asks git-lfs-authenticate through the call's own ssh command: the push key, the
+// known hosts, batch mode, to the push url's host. The batch gets the header that it gave.
 func TestAnSSHPushUploadsThroughTheCallsSSHCommand(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
@@ -1262,7 +1253,7 @@ func TestAnSSHPushUploadsThroughTheCallsSSHCommand(t *testing.T) {
 		}
 	}
 	if !sawLFS {
-		t.Error("git-lfs never used ssh")
+		t.Error("the upload never used ssh")
 	}
 }
 
