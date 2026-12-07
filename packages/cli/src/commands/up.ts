@@ -4,7 +4,8 @@
 // folder, not the cluster) → typecheck → the Machine walk → staging the Assembly (ADR-0069) → the Kubernetes floor
 // (ADR-0037) → ownership → the state volume → the nodes, and what the cluster has of Kata (read only, ADR-0085) →
 // first contact → the namespace → the admission policy of Docker access → the PriorityClasses → image resolution →
-// the operator image → the Isolation case (a node read and a trial pod on each Sandbox node; found and printed, never
+// the operator image → the Isolation case (a node read in jr2-system, or with `operator.manage: false` jr2's record of
+// the nodes alone, and a trial pod on each Sandbox node in the Instance's namespace; found and printed, never
 // installed: `jr2 cluster init` installs Kata, ADR-0085) → the other Kit images → Sandbox Images → Secrets (+
 // preflight of referenced Secrets) → [the provider preflight: a seam] → the namespace's NetworkPolicies of the Fence
 // (ADR-0084) → the operator with its two CRDs → agent-sandbox and its policy → git ssh keys → apply → rollout →
@@ -228,6 +229,8 @@ import {
   KATA_RUNTIME_CLASS,
   kataManifest,
   kataPodOverhead,
+  KATA_RECORD,
+  notReadRefusal,
   planKata,
   sandboxesOffKata,
   type IsolationCase,
@@ -470,6 +473,16 @@ export async function up(args: string[], io: Io): Promise<number> {
   const kata = carried.composesSandbox && sandboxNodeList.length > 0 ? await kataManifest() : undefined;
   const kataPlan =
     kata !== undefined ? await planKata(kube, { nodes: sandboxNodeList, manifest: kata, ...ctx }) : undefined;
+  // With operator.manage: false the facts of each Sandbox node come from jr2's record alone, which `jr2 cluster init`
+  // writes (ADR-0085): with no Sandbox node read, the Isolation case cannot be found, and nothing is applied.
+  const kataFromRecord = config.operator?.manage === false;
+  if (kataPlan !== undefined && kataFromRecord) {
+    const refused = notReadRefusal(
+      kataPlan,
+      sandboxNodeList.map((n) => n.metadata.name),
+    );
+    if (refused) throw refused;
+  }
   // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
   // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
   // jr2 writes refuses here. Its install, and the policies, are parts of the same question.
@@ -607,8 +620,8 @@ export async function up(args: string[], io: Io): Promise<number> {
     ? await kitImageRefs(kitRoot, { platforms, registry })
     : publishedKitRefs(config.kitRegistry);
   // Which Kit images this converge deploys (ADR-0038): each one that a pod of this Instance runs. The Orchestrator,
-  // always. The operator, unless `operator.manage: false` and no Machine has a Workspace (its image also reads each
-  // Sandbox node and runs the trial pod of the Isolation case, ADR-0085). The three containers of a Custodian, for an
+  // always. The operator, unless `operator.manage: false` and no Machine has a Workspace (its image also runs the
+  // trial pod of the Isolation case, and, unless `operator.manage: false`, the read of each Sandbox node, ADR-0085). The three containers of a Custodian, for an
   // Instance with a Harness pod: a Workspace's Custodian, or the Instance Custodian. The guest agent, the stock
   // Sandbox Image and the Repo cache, for an Instance with a Workspace. The Docker daemon, for a Machine with Docker
   // access.
@@ -758,7 +771,8 @@ export async function up(args: string[], io: Io): Promise<number> {
 
   // --- operator (per-cluster, shared) ------------------------------------------------------------
   // The operator IMAGE is resolved whenever anything this converge deploys runs it: the operator layer itself, or the
-  // short pods that read each Sandbox node and try jr2's RuntimeClass there (ADR-0085). Applied after the provider
+  // short pods that try jr2's RuntimeClass on each Sandbox node and (unless `operator.manage: false`, where the facts
+  // of each node come from jr2's record) read each Sandbox node (ADR-0085). Applied after the provider
   // preflight (below): the operator is the cluster's, and a converge whose provider check fails must not have changed
   // it.
   const operatorImage = kitDeployed.includes("operator") ? await ensureKitImage("operator") : undefined;
@@ -778,6 +792,10 @@ export async function up(args: string[], io: Io): Promise<number> {
         return node ? [{ node, why: e.reason }] : [];
       }),
       image: operatorImage!,
+      // The trial pods are pods of the Instance's namespace (Pod Security `restricted`, set above), so the user of
+      // `jr2 up` needs no right to make a pod in jr2-system for them (ADR-0085, ADR-0051).
+      trialNamespace: namespace,
+      ...(kataFromRecord ? { fromRecord: true } : {}),
       ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
       ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
       ...ctx,
@@ -1339,7 +1357,9 @@ export async function up(args: string[], io: Io): Promise<number> {
       io,
       "operator: skipped (operator.manage: false — run the controller loop yourself)" +
         (operatorImage !== undefined
-          ? `; its image ${operatorImage} still reads the Sandbox nodes and runs the trial pods (ADR-0085)`
+          ? `; its image ${operatorImage} still runs the trial pods of jr2's Kata, in this Instance's namespace, and ` +
+            `the facts of each Sandbox node come from jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD}, which ` +
+            "`jr2 cluster init` writes (ADR-0085)"
           : ""),
     );
     if (carried.composesSandbox) {

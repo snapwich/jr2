@@ -142,6 +142,8 @@ class FakeCluster implements KubeAdmin {
     if (opts.kind === "runtimeclass") {
       return this.runtimeClasses.find((c) => c.metadata?.name === opts.name) as T | undefined;
     }
+    // The cluster's controller has made each namespace's ServiceAccount `default`.
+    if (opts.kind === "serviceaccount" && opts.name === "default") return { metadata: { name: "default" } } as T;
     // The Service addresses that the check of the Fence dials (ADR-0084), as kind gives them.
     if (opts.kind === "service" && opts.namespace === "default" && opts.name === "kubernetes") {
       return { spec: { clusterIP: "10.96.0.1" } } as T;
@@ -2711,31 +2713,77 @@ test("an Instance with no Workspace installs nothing of agent-sandbox and makes 
   assert.deepEqual(w.kube.statusDryRuns, []);
 });
 
-test("operator.manage: false with a data plane still resolves the operator image — the node read of the Isolation case runs it (ADR-0085)", async () => {
-  // The controller loop may be somebody else's (manage: false), but the pods that read each Sandbox node and try
-  // jr2's RuntimeClass there are THIS converge's, and they run the same image — so the image is built, delivered,
-  // recorded, and run, while the operator manifest itself stays untouched.
+/** jr2's record of the nodes (ADR-0085), as a `jr2 cluster init` of the cluster's admin wrote it: an entry of each node
+ * of the world, with KVM. */
+function recordedNodes(w: World): void {
+  const at = "2026-12-01T10:00:00.000Z";
+  w.kube.objects.set("jr2-system/configmap/jr2-kata-nodes", {
+    metadata: { name: "jr2-kata-nodes" },
+    data: Object.fromEntries(
+      w.kube.nodes.map((n) => [
+        n.metadata.name,
+        JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], shmBytes: 2 ** 34, at }),
+      ]),
+    ),
+  } as unknown as KubeObject);
+}
+
+/** The ConfigMap of the capability key's public half, as the cluster's admin made it beside the Secret (ADR-0051). */
+function adminCapabilityKey(w: World): void {
+  w.kube.objects.set("jr2-system/configmap/jr2-capability-key", {
+    metadata: { name: "jr2-capability-key" },
+    data: { public: Buffer.alloc(32, 1).toString("base64") },
+  } as unknown as KubeObject);
+}
+
+test("operator.manage: false with a data plane still resolves the operator image — the trial pod of the Isolation case runs it, in the Instance's namespace, and no node read runs (ADR-0085)", async () => {
+  // The controller loop may be somebody else's (manage: false), but the trial pods that try jr2's RuntimeClass on each
+  // Sandbox node are THIS converge's, and they run the same image — so the image is built, delivered, recorded, and
+  // run, while the operator manifest itself stays untouched. The facts of each node come from jr2's record.
   const kit = await mkKit();
   const root = await withWorkspace(
     await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
   );
   const w = mkWorld(root, { kitDir: kit });
-  // The user's operator mounts its capability key; `jr2 up` reads the public half for the cache from the ConfigMap
-  // that the cluster's admin made beside the Secret (ADR-0051).
-  w.kube.objects.set("jr2-system/configmap/jr2-capability-key", {
-    metadata: { name: "jr2-capability-key" },
-    data: { public: Buffer.alloc(32, 1).toString("base64") },
-  } as unknown as KubeObject);
-  assert.equal(await up(["--yes"], w.io), 0);
+  adminCapabilityKey(w);
+  recordedNodes(w);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
 
   assert.ok(!w.kube.applied.some((m) => m.includes("controller-manager")), "the operator layer is skipped");
   assert.match(w.err.join("\n"), /operator: skipped \(operator\.manage: false/);
+  assert.match(
+    w.err.join("\n"),
+    /still runs the trial pods of jr2's Kata, in this Instance's namespace, and the facts of each Sandbox node come from jr2's record jr2-system\/jr2-kata-nodes/,
+  );
+  assert.doesNotMatch(w.err.join("\n"), /reads the Sandbox nodes/);
   const built = w.built.find((b) => b.startsWith("build jr2-operator:"));
-  assert.ok(built, `the operator image is built for the node read (got: ${w.built.join(", ")})`);
+  assert.ok(built, `the operator image is built for the trial pod (got: ${w.built.join(", ")})`);
   const ref = built.slice("build ".length);
   assert.equal(imagesOf(w).operator, ref, "…and recorded, so the next converge can skip the build");
-  const read = w.kube.applied.find((m) => m.includes(`"app":"jr2-node-read"`))!;
-  assert.ok(read.includes(`"image":"${ref}"`), "the node read runs the operator image of this converge");
+  const trial = w.kube.applied.find((m) => m.includes(`"app":"jr2-kata-trial"`))!;
+  assert.ok(trial.includes(`"image":"${ref}"`), "the trial pod runs the operator image of this converge");
+  assert.ok(trial.includes(`"namespace":"myinst"`), "in the Instance's namespace");
+  assert.ok(!w.kube.applied.some((m) => m.includes(`"app":"jr2-node-read"`)), "no node read");
+  assert.match(w.err.join("\n"), /vsock: kind-test-control-plane \(read at 2026-12-01T10:00:00\.000Z\)/);
+});
+
+test("operator.manage: false with no Sandbox node in jr2's record refuses, names the node and jr2 cluster init, and applies nothing (ADR-0085)", async () => {
+  const root = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
+  );
+  const w = mkWorld(root);
+  adminCapabilityKey(w);
+  await assert.rejects(up(["--yes"], w.io), (err: Error) => {
+    assert.match(
+      err.message,
+      /jr2 has read no Sandbox node: its record jr2-system\/jr2-kata-nodes has no entry of kind-test-control-plane/,
+    );
+    assert.match(err.message, /`jr2 cluster init`/);
+    return true;
+  });
+  assert.deepEqual(w.kube.applied, [], "nothing applied");
+  assert.deepEqual(w.kube.created, [], "nothing created");
+  assert.ok(!w.err.join("\n").includes("isolation: the node's kernel"), "never the node's-kernel case");
 });
 
 test("`jr2 up` keeps the capability key that exists and applies its public half as a ConfigMap; with operator.manage: false it reads that ConfigMap alone, or fails with its name (ADR-0051)", async () => {
@@ -2780,6 +2828,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
   );
   const own = mkWorld(root);
+  recordedNodes(own);
   own.kube.objects.set("jr2-system/secret/jr2-capability-key", existing);
   own.kube.objects.set(`jr2-system/configmap/${CAPABILITY_KEY_CONFIGMAP}`, configMap);
   const ownReads = secretReads(own);
@@ -2799,6 +2848,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     ["a ConfigMap whose public is not 32 bytes", { configMap: { data: { public: "c2hvcnQ=" } } }],
   ] as const) {
     const none = mkWorld(root);
+    recordedNodes(none);
     if ("secret" in have) none.kube.objects.set("jr2-system/secret/jr2-capability-key", have.secret);
     if ("configMap" in have) {
       none.kube.objects.set(
@@ -2836,7 +2886,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
   assert.equal(appliedObjects(refused).get("ConfigMap/jr2-repo-cache"), undefined);
 });
 
-test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMap that operator.manage: false needs (ADR-0051)", async () => {
+test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMaps that operator.manage: false needs, and where the Isolation case reads and tries the nodes (ADR-0051, ADR-0085)", async () => {
   const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config.ts"), "utf8");
   const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*manage\?: boolean;/.exec(source)?.[1];
   assert.ok(doc !== undefined, "no TSDoc on operator.manage");
@@ -2847,6 +2897,12 @@ test("the TSDoc of operator.manage, the source of the config Reference, names th
     "`private.pem`",
     "`public`",
     "no right on the Secrets",
+    // The Isolation case with operator.manage: false (ADR-0085): no pod and no write in jr2-system, the record that
+    // `jr2 cluster init` writes, and the trial pod in the Instance's namespace.
+    "makes no pod and writes no object in `jr2-system`",
+    "ConfigMap `jr2-kata-nodes`",
+    "`jr2 cluster init`",
+    "in the Instance's namespace",
   ]) {
     assert.ok(doc.includes(fact), `the TSDoc of operator.manage does not name ${fact}`);
   }
@@ -6396,11 +6452,55 @@ test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `
       "jr2.dev/instance": "myinst",
       "pod-security.kubernetes.io/enforce": level,
     });
-    // The first level before any pod; the last one before the first pod in the Instance's namespace.
+    // The first level before any pod; the last one before the first pod of the Instance in its namespace. The trial
+    // pod of jr2's Kata is in the namespace too, and comes after the first level, which it meets (`restricted`).
     const pods = appliedItems(w).filter(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
     assert.ok(levels[0]!.at < pods[0]!.at);
-    assert.ok(ns.at < pods.find(({ item }) => item.metadata?.namespace === "myinst")!.at);
+    const trial = pods.find(({ item }) => item.metadata?.labels?.app === "jr2-kata-trial");
+    assert.equal(trial?.item.metadata.namespace, "myinst", "the trial pod is in the Instance's namespace");
+    assert.ok(levels[0]!.at < trial!.at);
+    assert.ok(
+      ns.at <
+        pods.find(
+          ({ item }) => item.metadata?.namespace === "myinst" && item.metadata?.labels?.app !== "jr2-kata-trial",
+        )!.at,
+    );
   }
+});
+
+test("`jr2 up` makes the trial pod of jr2's Kata again while the API refuses it because the Instance's namespace has no ServiceAccount default yet, and reads no ServiceAccount, so its user needs no right on ServiceAccounts (ADR-0085)", async () => {
+  const w = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  const trace: string[] = [];
+  const get = w.kube.getJson.bind(w.kube);
+  w.kube.getJson = (async (opts: { kind: string; name: string; namespace?: string }) => {
+    // The user of `jr2 up` has no right to read a ServiceAccount: kubectl's get answers nothing.
+    if (opts.kind === "serviceaccount") {
+      trace.push(`serviceaccount ${opts.namespace}/${opts.name}`);
+      return undefined;
+    }
+    return get(opts);
+  }) as typeof w.kube.getJson;
+  const apply = w.kube.apply.bind(w.kube);
+  let refusals = 2;
+  w.kube.apply = async (opts: { manifest: string; serverSide?: boolean }) => {
+    if (opts.manifest.includes('"app":"jr2-kata-trial"')) {
+      trace.push("kata trial");
+      if (refusals-- > 0) {
+        throw new Error(
+          'kubectl apply -f - exited (1): Error from server (Forbidden): error when creating "STDIN": pods ' +
+            '"jr2-kata-trial-x" is forbidden: error looking up service account myinst/default: serviceaccount ' +
+            '"default" not found',
+        );
+      }
+    }
+    return apply(opts);
+  };
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(
+    trace.filter((t) => t.startsWith("serviceaccount ")),
+    [],
+  );
+  assert.equal(trace.filter((t) => t === "kata trial").length, 3, trace.join(", "));
 });
 
 /** The order of what `jr2 up` does to an Instance's Pod Security: each level that it sets on the namespace, the policy
@@ -6654,4 +6754,85 @@ test("the trust ConfigMap holds ca.crt and roots.crt, the roots and the caBundle
   const host = JSON.parse(trustObject({ name: "i", namespace: "ns", caBundle: ca })!);
   assert.ok((host.data["roots.crt"].match(/BEGIN CERTIFICATE/g) ?? []).length > 50, "the roots of this Node");
   assert.equal(trustObject({ name: "i", namespace: "ns" }), undefined);
+});
+
+/** Each request of the converge to the cluster that names the namespace `jr2-system`, as `<method> <kind>/<name>`: a
+ * request whose `namespace` is it, and an apply, a create, a replace or a dry run of a manifest with an object there
+ * (or of the namespace itself). The fake's own calls between its methods are not requests. */
+function operatorNamespaceRequests(w: World): { requests: string[]; pods: string[] } {
+  const requests: string[] = [];
+  const pods: string[] = [];
+  const kube = w.kube as unknown as Record<string, unknown>;
+  const names = Object.getOwnPropertyNames(Object.getPrototypeOf(w.kube)).filter(
+    // The methods of the API (each one async); the fake's own helpers are not requests.
+    (n) =>
+      n !== "constructor" &&
+      typeof kube[n] === "function" &&
+      (kube[n] as Function).constructor.name === "AsyncFunction",
+  );
+  let depth = 0;
+  for (const name of names) {
+    const real = (kube[name] as (...a: unknown[]) => unknown).bind(w.kube);
+    kube[name] = async (...args: unknown[]) => {
+      if (depth === 0) {
+        const opts = (args[0] ?? {}) as {
+          kind?: string;
+          name?: string;
+          namespace?: string;
+          manifest?: string;
+          fieldSelector?: string;
+        };
+        const one = opts.name ?? /^metadata\.name=(.+)$/.exec(opts.fieldSelector ?? "")?.[1] ?? "(each)";
+        if (opts.namespace === "jr2-system") requests.push(`${name} ${opts.kind}/${one}`);
+        // A manifest of YAML (or of another text) that names jr2-system at all is a request there.
+        if (typeof opts.manifest === "string" && !opts.manifest.trimStart().startsWith("{")) {
+          if (/\bjr2-system\b/.test(opts.manifest)) requests.push(`${name} (text) ${opts.manifest.slice(0, 200)}`);
+        }
+        if (typeof opts.manifest === "string" && opts.manifest.trimStart().startsWith("{")) {
+          const doc = JSON.parse(opts.manifest) as { kind: string; items?: any[] };
+          for (const o of doc.kind === "List" ? doc.items! : [doc]) {
+            const ns = o.metadata?.namespace;
+            if (ns === "jr2-system" || (o.kind === "Namespace" && o.metadata?.name === "jr2-system")) {
+              requests.push(`${name} ${o.kind}/${o.metadata?.name}`);
+            }
+            if (o.kind === "Pod" && (name === "apply" || name === "create")) pods.push(`${ns}/${o.metadata?.name}`);
+          }
+        }
+      }
+      depth++;
+      try {
+        return await real(...args);
+      } finally {
+        depth--;
+      }
+    };
+  }
+  return { requests, pods };
+}
+
+test("with operator.manage: false, each request of `jr2 up` that names jr2-system is a read of the ConfigMap jr2-capability-key or jr2-kata-nodes, and each pod that it makes is in the Instance's namespace (ADR-0085, ADR-0051)", async () => {
+  for (const root of [
+    await withWorkspace(await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`)),
+    await withHttpEffect(
+      await withDocker(
+        await withWorkspace(
+          await mkInstance(
+            `export default { name: "myinst", operator: { manage: false }, secrets: [{ name: "jira", value: "jira-value-0123" }] };\n`,
+          ),
+        ),
+      ),
+    ),
+  ]) {
+    const w = mkWorld(root);
+    adminCapabilityKey(w);
+    recordedNodes(w);
+    const { requests, pods } = operatorNamespaceRequests(w);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+    assert.ok(requests.length > 0, "the converge reads the two ConfigMaps");
+    for (const r of requests) {
+      assert.match(r, /^(getJson|listJson) configmap\/(jr2-capability-key|jr2-kata-nodes)$/, r);
+    }
+    assert.ok(pods.length > 0, "the trial pod");
+    for (const p of pods) assert.match(p, /^myinst\//, p);
+  }
 });

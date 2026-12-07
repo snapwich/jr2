@@ -12,7 +12,13 @@ import {
   GVISOR_RUNTIME_CLASS,
   type ClusterInitFacts,
 } from "../src/cluster-init.ts";
-import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
+import {
+  KATA_ANNOTATION,
+  KATA_NODE_LABEL,
+  KATA_RECORD,
+  KATA_RUNTIME_CLASS,
+  kataManifest,
+} from "../src/kata-install.ts";
 import type { KubeAdmin } from "../src/kube.ts";
 import type { NodeObject } from "../src/nodes.ts";
 import { COMMANDS, commandNamed } from "../src/command-table.ts";
@@ -131,11 +137,81 @@ function fakeKube(nodes: NodeObject[], classes: Array<Record<string, any>>) {
   return { kube, writes };
 }
 
-test("jr2 cluster init on a cluster where it has nothing to change asks nothing and writes nothing", async () => {
+/** A cluster whose node read answers: each node read's pod ends at once with the node's facts (`answer`, KVM by
+ * default), and each write is recorded, as `<kind> <namespace>/<name or app>`. `record` is jr2's record of the nodes
+ * (each entry as text), and a write of the record replaces it. */
+function readingKube(
+  nodes: NodeObject[],
+  classes: Array<Record<string, any>>,
+  opts: { record?: Record<string, string>; answer?: Record<string, unknown> } = {},
+) {
+  const writes: string[] = [];
+  const pods = new Map<string, unknown>();
+  let record = opts.record;
+  const answer = opts.answer ?? { kvm: "yes", vsockOk: true, shmBytes: 2 ** 30 };
+  const kube = {
+    context: async () => "kind-test",
+    listJson: async (o: { kind: string }) =>
+      (o.kind === "node"
+        ? nodes
+        : o.kind === "runtimeclass"
+          ? classes
+          : o.kind === "configmap" && record !== undefined
+            ? [{ metadata: { name: KATA_RECORD }, data: record }]
+            : []) as any,
+    getJson: async (opts: { kind: string; name: string }) =>
+      opts.kind === "pod"
+        ? pods.get(opts.name)
+        : opts.kind === "namespace" || opts.kind === "serviceaccount"
+          ? {}
+          : undefined,
+    apply: async (opts: { manifest: string }) => {
+      const doc = JSON.parse(opts.manifest) as { kind: string; items?: any[] };
+      for (const o of doc.kind === "List" ? doc.items! : [doc]) {
+        writes.push(`${o.kind} ${o.metadata.namespace}/${o.metadata.labels?.app ?? o.metadata.name}`);
+        if (o.kind === "Pod") {
+          pods.set(o.metadata.name, {
+            status: {
+              phase: "Succeeded",
+              containerStatuses: [
+                {
+                  state: {
+                    terminated: {
+                      message: `jr2.node-read ${JSON.stringify(answer)}`,
+                    },
+                  },
+                },
+              ],
+            },
+          });
+        }
+        if (o.kind === "ConfigMap") {
+          writes.push(`data ${JSON.stringify(o.data)}`);
+          record = o.data;
+        }
+      }
+    },
+    create: async (opts: { manifest: string }) => {
+      writes.push(`create ${opts.manifest}`);
+      return "created";
+    },
+    replace: async () => {
+      throw new Error("a replace");
+    },
+    deleteObject: async () => {},
+    deleteIf: async () => {
+      throw new Error("a delete");
+    },
+    logs: async () => "",
+  } as unknown as KubeAdmin;
+  return { kube, writes };
+}
+
+test("jr2 cluster init on a cluster where it has nothing to install asks nothing, changes no node, and reads each node into the record (ADR-0085)", async () => {
   const m = await kataManifest();
-  const { kube, writes } = fakeKube(
+  const { kube, writes } = readingKube(
     [
-      { metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } },
+      { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } } },
       { metadata: { name: "cp" }, spec: { unschedulable: true } },
     ] as NodeObject[],
     [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
@@ -149,12 +225,73 @@ test("jr2 cluster init on a cluster where it has nothing to change asks nothing 
       return true;
     },
     log: (l) => lines.push(l),
+    pollMs: 0,
   });
   assert.equal(code, 0);
   assert.deepEqual(asked, []);
-  assert.deepEqual(writes, []);
+  // The node read's pod on each node of the list, in jr2-system, and the record of what it read; no other write.
+  assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
+  assert.equal(writes.length, 3, writes.join("\n"));
+  const data = JSON.parse(writes[2]!.slice("data ".length)) as Record<string, string>;
+  assert.deepEqual(Object.keys(data), ["a"]);
+  const entry = JSON.parse(data.a!);
+  assert.equal(entry.uid, "ua");
+  assert.equal(entry.kvm, "yes");
+  assert.equal(entry.shmBytes, 2 ** 30);
+  assert.ok(!Number.isNaN(Date.parse(entry.at)), "the time of the read");
   assert.match(lines[0]!, /^cluster init: nothing to change — jr2's Kata is on a/);
   assert.match(lines[1]!, /^ {2}left out: cp \(cordoned/);
+});
+
+test("jr2 cluster init reads again each node that its record names with no KVM before it refuses or leaves the node out, so a node that has KVM now is asked for, and a refusal comes from a fresh read (ADR-0085)", async () => {
+  const m = await kataManifest();
+  const stale = {
+    a: JSON.stringify({ uid: "ua", kvm: "no", kvmWhy: "no /dev/kvm", vsockOk: true, at: "2026-11-01T00:00:00Z" }),
+  };
+  // The node has KVM now: the run reads it, records it, and asks to install there.
+  {
+    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
+      record: { ...stale },
+    });
+    const lines: string[] = [];
+    const asked: Array<readonly string[]> = [];
+    const code = await clusterInit(kube, {
+      manifest: m,
+      confirm: async (_q, l) => {
+        asked.push(l);
+        return false;
+      },
+      log: (l) => lines.push(l),
+      pollMs: 0,
+    });
+    assert.equal(asked.length, 1, lines.join("\n"));
+    assert.match(asked[0]!.join("\n"), /installs Kata Containers/);
+    assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
+    const entry = JSON.parse((JSON.parse(writes[2]!.slice("data ".length)) as Record<string, string>).a!);
+    assert.equal(entry.kvm, "yes");
+    assert.notEqual(entry.at, "2026-11-01T00:00:00Z");
+    assert.equal(code, 1);
+    assert.deepEqual(lines, ["cluster init: aborted — no node was changed; the record of the nodes was written"]);
+  }
+  // The node still has no KVM: the refusal names the reason of this run's read, and the record is fresh.
+  {
+    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
+      record: { ...stale },
+      answer: { kvm: "no", kvmWhy: "the node has no /dev/kvm now", vsockOk: true },
+    });
+    const lines: string[] = [];
+    const code = await clusterInit(kube, {
+      manifest: m,
+      confirm: async () => assert.fail("a refusal asks nothing"),
+      log: (l) => lines.push(l),
+      pollMs: 0,
+    });
+    assert.equal(code, 1);
+    assert.match(lines.join("\n"), /no node has KVM/);
+    assert.match(lines.join("\n"), /a: the node has no \/dev\/kvm now/);
+    assert.doesNotMatch(lines.join("\n"), /a: no \/dev\/kvm$/m);
+    assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
+  }
 });
 
 test("jr2 cluster init reads a tainted node, because an Instance may put its Sandboxes there (ADR-0052)", async () => {

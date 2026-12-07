@@ -896,6 +896,18 @@ export type JR2Config = {
      * `jr2 up` refuses and names the ConfigMap. With `true`, `jr2 up` makes the Secret when it is
      * absent, and at each converge it applies the ConfigMap from the Secret's public key.
      *
+     * With `false`, `jr2 up` makes no pod and writes no object in `jr2-system`. It reads only the
+     * ConfigMap `jr2-capability-key` and the ConfigMap `jr2-kata-nodes` there. The second is the
+     * record of the facts of each node (KVM, vsock and the size of `/dev/shm`) that
+     * `jr2 cluster init` writes, so the cluster's admin runs `jr2 cluster init` first, and again
+     * after a node joins. `jr2 up` names each Sandbox node that the record does not have, and it
+     * refuses when the record has no Sandbox node. With `true`, `jr2 up` reads each Sandbox node
+     * with a short pod in `jr2-system` at each converge, and writes the record. In both cases the
+     * trial pod of jr2's Kata runs in the Instance's namespace. One more read names `jr2-system`:
+     * after each converge, the sweep of images lists the pods of each namespace, so it needs
+     * `list` on pods in all namespaces, and it keeps each image that a pod of `jr2-system` runs.
+     * With no such right, the sweep is skipped with a warning, and the converge stands.
+     *
      * Default: `true`. */
     manage?: boolean;
   };
