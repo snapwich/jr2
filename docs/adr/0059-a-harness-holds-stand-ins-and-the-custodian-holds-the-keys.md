@@ -111,17 +111,24 @@ Sandbox hold Stand-ins.
     neither decoded nor encoded again, because an npm registry (`/@scope%2fpkg`) and GitLab (`group%2frepo`) read it as
     a part of one segment; `proxy` encodes only each byte that a path must hold encoded (`{`, `"`, a byte above 0x7f). A
     credential header sent twice gives 400.
-  - The swap: in each header that the secret names, the Stand-in alone becomes the value, and `Bearer` (in any case) and
-    the Stand-in becomes `Bearer` and the value. For a secret that rides a Basic pair, a Basic pair whose password is
+  - The swap: in each header that the secret names, the Stand-in alone becomes the value, and a token scheme and the
+    Stand-in becomes that scheme and the value. The token schemes are `Bearer`, `Token`, `ApiKey`, `Bot` and `SSWS`, in
+    any case: each is a scheme whose credential is the token itself, so a tool that sends one of them (`gh` sends
+    `token <Stand-in>`) works with no setting. An entry that states `scheme` names one scheme, and then the swap changes
+    that scheme and the Stand-in alone: neither the Stand-in alone nor a scheme of the list. A scheme is compared by its
+    ASCII letters alone, one space is between the scheme and the Stand-in, and the scheme goes upstream in the case that
+    the client wrote. `proxy` refuses at its load a `scheme` that `jr2 up` would refuse, an empty one among them, and a
+    `scheme` on a secret that rides a Basic pair. For a secret that rides a Basic pair, a Basic pair whose password is
     the Stand-in gets the value as its password: `proxy` decodes the pair, puts the value in place of the password,
     keeps the user, and encodes the pair again, as git sends a token. A Basic pair whose password is already the value
     of such a secret is carried unchanged, toward that secret's own host alone: the host handed back the product of the
-    swap, as an LFS server puts the batch request's pair into its upload and verify actions. No other form is swapped:
-    another scheme with the Stand-in (`token <Stand-in>`), a Basic pair of a secret that does not ride one, and `Basic`
-    with a bare Stand-in. Such a header is not the product of a swap (below), so the upstream gets neither the Stand-in
-    nor the value in a form that the config does not state. Nothing else is rewritten. The Stand-in chooses the secret:
-    when several secrets are bound to one target and one header, the header gets the value of the secret whose Stand-in
-    it carries. So two MCP servers of one service, with two tokens, can be in one Custodian (ADR-0079).
+    swap, as an LFS server puts the batch request's pair into its upload and verify actions. No other form is swapped: a
+    scheme that is neither in the list nor stated (`Negotiate <Stand-in>`), a Basic pair of a secret that does not ride
+    one, and `Basic` with a bare Stand-in. Such a header is not the product of a swap (below), so the upstream gets
+    neither the Stand-in nor the value in a form that the config does not state. Nothing else is rewritten. The Stand-in
+    chooses the secret: when several secrets are bound to one target and one header, the header gets the value of the
+    secret whose Stand-in it carries. So two MCP servers of one service, with two tokens, can be in one Custodian
+    (ADR-0079).
   - Every credential header that is not the product of a swap is removed, also on a host that the Egress list marks
     `intercept: true` and that no secret is bound to. A request to a host that a Held secret is bound to gets 403 when
     it has no swap, and it never leaves `proxy`: `jr2 custodian: <target> needs the stand-in of <NAME> in <headers>`.
@@ -201,13 +208,13 @@ Sandbox hold Stand-ins.
 - **The config surface** (`jr2.config.ts`,
   [ADR-0018](0018-instance-agents-are-definitions-jr2-assembles-the-harness.md)): the top-level `secrets` list, whose
   entry is
-  `{ name; value | valueFrom.secretKeyRef; hosts?; headers?, default `authorization`, `x-api-key`, `x-goog-api-key`, `api-key`; paths? }`,
+  `{ name; value | valueFrom.secretKeyRef; hosts?; headers?, default `authorization`, `x-api-key`, `x-goog-api-key`, `api-key`; paths?; scheme? }`,
   and `harness.catalog` (a catalog provider id → `{ baseUrl }`). The list serves both sides (ADR-0068).
   `harness.provider.apiKey` is an entry too, implicitly: `JR2_PROVIDER_API_KEY`, bound to its `baseUrl`'s host.
   `loadConfig` checks the shape in both worlds.
 - **Naming is placement: a Custodian's `proxy` holds the Held secrets that something of its placement names.** Placement
-  is read, never declared (`secretPlacementsOf`), and an entry's `hosts`, `headers` and `paths` are its binding, where
-  `proxy` may put the value, never its placement:
+  is read, never declared (`secretPlacementsOf`), and an entry's `hosts`, `headers`, `paths` and `scheme` are its
+  binding, where and in which form `proxy` may put the value, never its placement:
 
   | Custodian              | The Held secrets that its `proxy` holds                                                                                              |
   | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -228,22 +235,22 @@ Sandbox hold Stand-ins.
   `jr2 up` alone checks the claimed entries (`heldSecretsOf`), host-side, because `.env` values are absent in-cluster.
   An entry that no Custodian claims is not checked as a Held secret:
 
-  | #   | Refused                                                                                                                                                                                                                                                                                                                     |
-  | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | R1  | A known model key (`MODEL_KEYS`) in `harness.env`, or as a key of a Secret or ConfigMap `harness.envFrom` names.                                                                                                                                                                                                            |
-  | R2  | A Held secret's name that is `JR2_*` or a proxy or trust variable.                                                                                                                                                                                                                                                          |
-  | R3  | One name held twice, or held and set by `harness.env`.                                                                                                                                                                                                                                                                      |
-  | R4  | Not exactly one of `value`/`valueFrom`; an empty value; a byte outside `0x20`–`0x7E`; leading or trailing space.                                                                                                                                                                                                            |
-  | R5  | A claimed entry with no `hosts` where no default exists; a wildcard, userinfo, a non-`https` scheme, a bare-host path, a bad port, an address.                                                                                                                                                                              |
-  | R6  | A `headers` entry that is not a lowercase token, or that frames or routes the request; a duplicate; explicit `headers` on an MCP server's secret that leave out `authorization`, where the Harness sends its Stand-in.                                                                                                      |
-  | R7  | `provider.apiKey` with a non-`https` `baseUrl`; a non-`https` catalog `baseUrl`; an MCP server with a `secret` and a non-`https` `url`.                                                                                                                                                                                     |
-  | R8  | A catalog key that is not a known provider, or that is the custom provider's id.                                                                                                                                                                                                                                            |
-  | R9  | Explicit `hosts` on a known model key that leave out where a carried Agent's provider sends its calls, or on an MCP server's secret that leave out the host of the `url` of a server that names it.                                                                                                                         |
-  | R10 | A `secretKeyRef` whose Secret or key does not exist.                                                                                                                                                                                                                                                                        |
-  | R11 | `harness.env` sets a proxy or trust variable.                                                                                                                                                                                                                                                                               |
-  | R12 | A `paths` entry that does not start with `/`, or holds `..`, `;`, `\`, `%2e`, `%2f` or `%5c`; explicit `paths` on an MCP server's secret that do not cover the path of the server's `url`.                                                                                                                                  |
-  | R13 | A held value that also reaches the Harness: its Secret loaded by `harness.envFrom`, its key read by a `harness.env` `secretKeyRef`, or its literal set by `harness.env`. A kit Secret named by either: `jr2-instance`, and each Secret whose name starts with `jr2-held-`, `jr2-effector-`, `jr2-git-` or `jr2-custodian-`. |
-  | R14 | A Held secret's name that is also a key of a Secret that `harness.envFrom` names. The message names the Secret, the key and the Held secret.                                                                                                                                                                                |
+  | #   | Refused                                                                                                                                                                                                                                                                                                                                                                 |
+  | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | R1  | A known model key (`MODEL_KEYS`) in `harness.env`, or as a key of a Secret or ConfigMap `harness.envFrom` names.                                                                                                                                                                                                                                                        |
+  | R2  | A Held secret's name that is `JR2_*` or a proxy or trust variable.                                                                                                                                                                                                                                                                                                      |
+  | R3  | One name held twice, or held and set by `harness.env`.                                                                                                                                                                                                                                                                                                                  |
+  | R4  | Not exactly one of `value`/`valueFrom`; an empty value; a byte outside `0x20`–`0x7E`; leading or trailing space.                                                                                                                                                                                                                                                        |
+  | R5  | A claimed entry with no `hosts` where no default exists; a wildcard, userinfo, a non-`https` scheme, a bare-host path, a bad port, an address.                                                                                                                                                                                                                          |
+  | R6  | A `headers` entry that is not a lowercase token, or that frames or routes the request; a duplicate; explicit `headers` on an MCP server's secret that leave out `authorization`, where the Harness sends its Stand-in. A `scheme` that is not an RFC 7235 token of at most 64 characters, or that is `Basic`; a `scheme` other than `Bearer` on an MCP server's secret. |
+  | R7  | `provider.apiKey` with a non-`https` `baseUrl`; a non-`https` catalog `baseUrl`; an MCP server with a `secret` and a non-`https` `url`.                                                                                                                                                                                                                                 |
+  | R8  | A catalog key that is not a known provider, or that is the custom provider's id.                                                                                                                                                                                                                                                                                        |
+  | R9  | Explicit `hosts` on a known model key that leave out where a carried Agent's provider sends its calls, or on an MCP server's secret that leave out the host of the `url` of a server that names it.                                                                                                                                                                     |
+  | R10 | A `secretKeyRef` whose Secret or key does not exist.                                                                                                                                                                                                                                                                                                                    |
+  | R11 | `harness.env` sets a proxy or trust variable.                                                                                                                                                                                                                                                                                                                           |
+  | R12 | A `paths` entry that does not start with `/`, or holds `..`, `;`, `\`, `%2e`, `%2f` or `%5c`; explicit `paths` on an MCP server's secret that do not cover the path of the server's `url`.                                                                                                                                                                              |
+  | R13 | A held value that also reaches the Harness: its Secret loaded by `harness.envFrom`, its key read by a `harness.env` `secretKeyRef`, or its literal set by `harness.env`. A kit Secret named by either: `jr2-instance`, and each Secret whose name starts with `jr2-held-`, `jr2-effector-`, `jr2-git-` or `jr2-custodian-`.                                             |
+  | R14 | A Held secret's name that is also a key of a Secret that `harness.envFrom` names. The message names the Secret, the key and the Held secret.                                                                                                                                                                                                                            |
 
   R1, R13 and R14 exist because the Harness uses a Held secret and never holds it: `harness.env` and `harness.envFrom`
   are the env of the Harness container, and a real value there is a value in the container that holds the engine. `up`
@@ -390,6 +397,11 @@ Sandbox hold Stand-ins.
   differs between the Debian and the RHEL families. A `subPath` of a ConfigMap does give the file in a Kata guest
   (measured), but a ConfigMap cannot hold the roots of the image, and it would put the roots into one more object for
   each pair.
+- **The swap changes the Stand-in after any scheme.** Rejected: the scheme tells the upstream how to read the
+  credential, so Workspace code would choose a reading of the value that the config does not state.
+- **The swap changes `Bearer` alone, and each other scheme is stated in the entry.** Rejected: `Token`, `ApiKey`, `Bot`
+  and `SSWS` carry the token itself, as `Bearer` does, so the list adds no reading of the value, and an entry for `gh`
+  would need a setting that states nothing new.
 - **The dial guard refuses each private address, also for an exact name.** Rejected: a company's own git host and
   registry have private addresses, and the person who wrote the exact name chose that host.
 

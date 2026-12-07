@@ -122,8 +122,12 @@ decision: **what a Machine says about a repository, and what the cluster does wi
     and never replaces it, because a new key would refuse each capability of the live pairs. The operator's Deployment
     mounts `private.pem` read-only, with mode 0440 for the group of the image's user: the kubelet reads the Secret, and
     the operator keeps no right on Secrets (ADR-0001). `jr2 up` writes the public half and the Instance's namespace into
-    the cache's config (`capabilityKey`, `namespace`). With `operator.manage: false`, `jr2 up` reads the public half
-    (from `public`, else from `private.pem`), and it refuses, naming the Secret, when it cannot.
+    the cache's config (`capabilityKey`, `namespace`), and at each converge it writes the public half into the ConfigMap
+    `jr2-capability-key` of the operator's namespace (`public`). With `operator.manage: false`, `jr2 up` reads the
+    public half from that ConfigMap alone, and it refuses, naming the ConfigMap, when it cannot: `jr2 up` then makes no
+    request for a Secret of the operator's namespace, where the private key is. Where `jr2 up` manages the key, the
+    public half is that of `private.pem`, the key that the operator signs with, also when the Secret's `public` names
+    another key.
   - **The capability.** When the operator composes a pair's config, it signs
     `{"v":1,"namespace":"<Instance namespace>","pair":"<pair name>","repos":[…]}`: the identities of the Workspace's
     bound and per-run Repos, sorted, each one time. The signature is Ed25519 over `jr2-cache-capability-v1\n` and the
@@ -304,9 +308,12 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md) rejects for the wires of the Orchestrator, where a proof
   is needed in both directions and the Orchestrator would write a Secret: here the cache needs no proof of its answer,
   the operator signs the value with no Secret for each pair, and the value only narrows what the policy admits.
-- **`operator.manage: false` needs the Secret.** Who runs the operator makes `jr2-capability-key` in the operator's
-  namespace, with `private.pem` for the operator and `public` for `jr2 up`, before `jr2 up` converges an Instance whose
-  Machines compose a Sandbox.
+- **`operator.manage: false` needs the Secret and the ConfigMap.** Who runs the operator makes both in the operator's
+  namespace, each named `jr2-capability-key`: the Secret with `private.pem` for the operator, and the ConfigMap with
+  `public` for `jr2 up`, before `jr2 up` converges an Instance whose Machines compose a Sandbox. Nothing checks that the
+  two agree: with a ConfigMap of another key, the cache refuses each capability. `jr2 up` still makes its node read and
+  its Kata trial ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) as pods
+  of the operator's namespace, and who can make a pod in a namespace can mount its Secrets.
 - The operator has no git: there is no `Repo` kind and no cache agent. A Sandbox pod carries no git semantics and mounts
   no Repo; the clone is the attach's step after the Sandbox is Ready, and a Worktree is a Machine's cut (ADR-0004).
 - `workspace()`'s `repos` names at least one slot, or is `open` whole — in which case the `customize` that names the map
