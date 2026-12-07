@@ -17,6 +17,14 @@ func TestCheckRefusesEachRange(t *testing.T) {
 		"::ffff:127.0.0.1", "::ffff:169.254.169.254",
 		// NAT64 and 6to4 carry an IPv4 address.
 		"64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "2002:a9fe:a9fe::1", "64:ff9b:1:a9fe:a9:fe00::",
+		// The local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215): the network chooses where in it the IPv4 address
+		// is (RFC 6052 §2.2), so the guard cannot read it. 169.254.169.254 by a /56, a /64 and a /96 prefix of it,
+		// and 8.8.8.8 by its /96.
+		"64:ff9b:1:aba9:fe:a9fe::", "64:ff9b:1:abcd:a9:fea9:fe00::", "64:ff9b:1:abcd::a9fe:a9fe",
+		"64:ff9b:1::808:808",
+		// The IPv4-compatible (::/96) and the IPv4-translated (::ffff:0:0:0/96, RFC 6145) forms: no real host has
+		// such an address.
+		"::7f00:1", "::a9fe:a9fe", "::808:808", "::ffff:0:7f00:1", "::ffff:0:a9fe:a9fe", "::ffff:0:808:808",
 	}
 	for _, s := range always {
 		for _, exact := range []bool{false, true} {
@@ -34,7 +42,7 @@ func TestCheckRefusesEachRange(t *testing.T) {
 			t.Errorf("%s was refused for a name that the config names exactly: %v", s, err)
 		}
 	}
-	for _, s := range []string{"8.8.8.8", "2606:4700::1111", "172.32.0.1", "100.128.0.1"} {
+	for _, s := range []string{"8.8.8.8", "2606:4700::1111", "172.32.0.1", "100.128.0.1", "64:ff9b::808:808"} {
 		if err := g.Check(netip.MustParseAddr(s), false); err != nil {
 			t.Errorf("%s was refused: %v", s, err)
 		}

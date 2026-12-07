@@ -22,7 +22,8 @@ export const FENCE_CHECK_APP = "jr2-fence-check";
 /** The first word of the check's line in its termination message. */
 export const FENCE_CHECK_WORD = "jr2.fence-check";
 
-/** A public address of each family (Cloudflare's resolver), which answers TCP 443 and UDP 53 from most networks. */
+/** A public address of each family (Cloudflare's resolver), which answers TCP 443, UDP 53 and QUIC on UDP 443 from
+ * most networks. */
 export const PUBLIC_V4 = "1.1.1.1";
 export const PUBLIC_V6 = "2606:4700:4700::1111";
 /** The link-local metadata address of the clouds. */
@@ -56,8 +57,9 @@ export function fenceTargets(opts: { api: string; dns?: string }): FenceTarget[]
  * then once more with a bound of 5 s, so a CNI that enforces a pod's policy only some time after the pod starts fails
  * the check at each converge, not at some (ADR-0084). It writes one line, the word and the list of what each target
  * got, to the termination message and to stdout. A runtime such as node needs 200 to 500 ms to start, and kindnet's
- * time with no policy was 0.6 to 0.8 s, so a check in node passed about one converge in two there. A UDP datagram is a
- * DNS query, which a DNS server and most QUIC servers answer. */
+ * time with no policy was 0.6 to 0.8 s, so a check in node passed about one converge in two there. Each UDP dial sends
+ * a DNS query and a QUIC packet of 1200 bytes with a version that no server supports: a DNS server answers the first,
+ * and a QUIC server, which drops the first, answers the second with Version Negotiation (RFC 9000 §6, §14.1). */
 export const FENCE_CHECK_PROGRAM = "/usr/local/bin/jr2-probe";
 
 /** The check's pod: of the role `sandbox`, unprivileged, with no DNS of the cluster, where a Sandbox runs. */

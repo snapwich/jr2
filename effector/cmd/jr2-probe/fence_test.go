@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"net"
 	"os"
@@ -123,6 +124,53 @@ func TestFenceCatchesAUDPAnswerAtTheStart(t *testing.T) {
 	seen := fence([]fenceTarget{{Name: "dns", Proto: "udp", Host: host, Port: port}}, testTimes, time.Now())
 	if s := seen[0]; !s.Answered || s.How != "a datagram came back" || s.AtEnd || *s.LastMs > 450 {
 		t.Errorf("got %+v, want an answer in the first 300 ms alone", s)
+	}
+}
+
+// A QUIC server drops a datagram that is not a long-header packet of at least 1200 bytes (RFC 9000 §14.1), and
+// answers one with a version that it does not support with a Version Negotiation packet (RFC 9000 §6), with no state.
+// A server that answers only that packet must be seen as a target that answered, or the check of UDP 443 cannot see
+// an open UDP 443.
+func TestFenceSeesAQUICServerOnUDP(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			p := buf[:n]
+			// A long header with the fixed bit, at least 1200 bytes, a version that is not 1, and connection IDs
+			// that fit in the datagram.
+			if n < 1200 || p[0]&0xc0 != 0xc0 || binary.BigEndian.Uint32(p[1:5]) == 1 {
+				continue
+			}
+			dlen := int(p[5])
+			if dlen > 20 || 6+dlen >= n {
+				continue
+			}
+			dcid := p[6 : 6+dlen]
+			slen := int(p[6+dlen])
+			if slen > 20 || 7+dlen+slen > n {
+				continue
+			}
+			scid := p[7+dlen : 7+dlen+slen]
+			// Version Negotiation: version 0, the client's SCID as the DCID and its DCID as the SCID, version 1.
+			vn := append([]byte{0x80, 0, 0, 0, 0, byte(slen)}, scid...)
+			vn = append(append(vn, byte(dlen)), dcid...)
+			vn = append(vn, 0, 0, 0, 1)
+			_, _ = pc.WriteTo(vn, from)
+		}
+	}()
+	host, port := hostPort(t, pc.LocalAddr())
+	seen := fence([]fenceTarget{{Name: "quic", Proto: "udp", Host: host, Port: port}}, testTimes, time.Now())
+	if s := seen[0]; !s.Answered || s.How != "a datagram came back" || !s.AtEnd {
+		t.Errorf("got %+v, want an answer to the end", s)
 	}
 }
 

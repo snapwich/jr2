@@ -361,6 +361,21 @@ func TestRawPortCarriesItsOneHost(t *testing.T) {
 	if !strings.Contains(got, "SSH-2.0-raw") || !strings.Contains(got, "SSH-2.0-client") {
 		t.Fatalf("client speaks first: %q", got)
 	}
+	// A text protocol whose first word is uppercase and is followed by a space does not speak HTTP: a Redis inline
+	// command, IRC's first line. Its bytes reach the port's raw host (ADR-0084).
+	for _, first := range []string{"SET k v\r\n", "CAP LS 302\r\n", "OPTIONS rtsp://x/ RTSP/1.0\r\n"} {
+		if got := r.raw(addr, []byte(first), time.Second); !strings.Contains(got, "SSH-2.0-raw") || !strings.Contains(got, first) {
+			t.Fatalf("%q: %q, want the raw host", first, got)
+		}
+	}
+	// HTTP on that port is HTTP's: `proxy` answers it (Go's server answers `OPTIONS *`; it refuses the others, whose
+	// name has no entry on 2222).
+	for _, first := range []string{"GET / HTTP/1.1\r\nHost: tunnel.test:2222\r\n\r\n", "OPTIONS * HTTP/1.1\r\nHost: tunnel.test:2222\r\n\r\n",
+		"GET http://tunnel.test:2222/ HTTP/1.1\r\nHost: tunnel.test:2222\r\n\r\n"} {
+		if got := r.raw(addr, []byte(first), time.Second); !strings.HasPrefix(got, "HTTP/1.1 ") || strings.Contains(got, "SSH-2.0-raw") {
+			t.Fatalf("%q: %q, want an HTTP answer of `proxy`", first, got)
+		}
+	}
 	// TLS on that port goes by its name.
 	only := x509.NewCertPool()
 	only.AppendCertsFromPEM(r.ca.pem)
@@ -480,6 +495,32 @@ func TestPathIsNormalAndAllowed(t *testing.T) {
 		if got := r.up.last(t); got.Path != want || got.Header.Get("Authorization") != "Bearer pk-real" {
 			t.Fatalf("%s: upstream path %q, header %q", raw, got.Path, got.Header.Get("Authorization"))
 		}
+	}
+}
+
+// The upstream reads the path that `proxy` judged: `proxy` sends the normal path, decoded once, encoded again, so an
+// upstream that decodes it once reads what `paths` matched. A `%` that the client encoded stays a `%`, never a `.` or
+// a `/` (ADR-0059).
+func TestTheUpstreamReadsThePathThatWasJudged(t *testing.T) {
+	r := newRig(t, nil)
+	c := r.client(false)
+	for raw, want := range map[string]string{
+		"/allowed/%252e%252e/secret": "/allowed/%2e%2e/secret",
+		"/allowed/%252f/x":           "/allowed/%2f/x",
+		"/allowed/a;b/c":             "/allowed/a;b/c",
+		"/allowed//../x":             "/allowed/x",
+	} {
+		code, body, _ := r.do(c, "GET", "https://paths.test"+raw, map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"})
+		if code != 200 {
+			t.Fatalf("%s: %d %s", raw, code, body)
+		}
+		if got := r.up.last(t); got.Path != want {
+			t.Fatalf("%s: the upstream read %q, want %q", raw, got.Path, want)
+		}
+	}
+	// A segment with `;` is not the segment before it: `/allowed;x/` is not under `/allowed/`.
+	if code, _, _ := r.do(c, "GET", "https://paths.test/allowed;x/y", map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"}); code != 403 {
+		t.Fatalf("/allowed;x/y: %d, want 403", code)
 	}
 }
 
@@ -972,6 +1013,15 @@ func TestHarnessListenerNamesTargetsById(t *testing.T) {
 	}
 	if code, _ := do("POST", "/local?x=1", nil); code != 200 || r.up.last(t).Path != "/base" || r.up.last(t).Query != "x=1" {
 		t.Fatalf("the id alone, with a query: %d %+v", code, r.up.last(t))
+	}
+	// A `/` in the query is the query's: the id and the path end at the first `?`.
+	if code, _ := do("POST", "/local?next=/a/b", nil); code != 200 || r.up.last(t).Path != "/base" ||
+		r.up.last(t).Query != "next=/a/b" {
+		t.Fatalf("the id alone, with a / in the query: %d %+v", code, r.up.last(t))
+	}
+	if code, _ := do("POST", "/local/p?next=/a/b", nil); code != 200 || r.up.last(t).Path != "/base/p" ||
+		r.up.last(t).Query != "next=/a/b" {
+		t.Fatalf("a path, with a / in the query: %d %+v", code, r.up.last(t))
 	}
 	if code, _ := do("POST", "/local/", nil); code != 200 || r.up.last(t).Path != "/base/" {
 		t.Fatalf("the id and a slash: %d %q", code, r.up.last(t).Path)

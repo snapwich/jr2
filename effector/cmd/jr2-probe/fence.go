@@ -195,7 +195,9 @@ func dialTCP(addr string, bound time.Duration, start time.Time) dialResult {
 	return dialResult{answered: true, how: "connected", at: at}
 }
 
-// dialUDP sends a DNS query, which a DNS server and most QUIC servers answer, and waits for any datagram back.
+// dialUDP sends two datagrams that a server answers with no state, a DNS query and a QUIC packet that asks for
+// Version Negotiation, and waits for any datagram back. The check does not know what a port speaks: a DNS server
+// answers the query, and a QUIC server drops it (RFC 9000 §14.1) but answers the QUIC packet.
 func dialUDP(addr string, bound time.Duration, start time.Time) dialResult {
 	c, err := net.DialTimeout("udp", addr, bound)
 	if err != nil {
@@ -203,10 +205,12 @@ func dialUDP(addr string, bound time.Duration, start time.Time) dialResult {
 	}
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(bound))
-	if _, err := c.Write(dnsQuery); err != nil {
-		return dialResult{how: howOf(err)}
+	for _, datagram := range [][]byte{dnsQuery, quicVersionProbe} {
+		if _, err := c.Write(datagram); err != nil {
+			return dialResult{how: howOf(err)}
+		}
 	}
-	buf := make([]byte, 512)
+	buf := make([]byte, 1500)
 	if _, err := c.Read(buf); err != nil {
 		return dialResult{how: howOf(err)}
 	}
@@ -221,6 +225,22 @@ var dnsQuery = func() []byte {
 		q = append(q, label...)
 	}
 	return append(q, 0, 0, 1, 0, 1)
+}()
+
+// quicVersionProbe is a QUIC long-header packet of 1200 bytes, the smallest datagram that a server must read (RFC 9000
+// §14.1), with the version 0x1a2a3a4a, one of the versions that RFC 9000 §15 keeps so that no server supports it. A
+// server answers it with a Version Negotiation packet (RFC 9000 §6, RFC 8999 §6) and keeps no state. The first byte is
+// a long header with the fixed bit; then the version, a destination and a source connection ID of 8 bytes each, and
+// zeros to 1200 bytes.
+var quicVersionProbe = func() []byte {
+	p := make([]byte, 1200)
+	p[0] = 0xc0
+	copy(p[1:5], []byte{0x1a, 0x2a, 0x3a, 0x4a})
+	p[5] = 8
+	copy(p[6:14], "jr2fence")
+	p[14] = 8
+	copy(p[15:23], "jr2probe")
+	return p
 }()
 
 // howOf is a short reason for a dial that got no answer: "timeout", or the system's word for the error.
