@@ -21,8 +21,8 @@ package pushkind
 // server's word: it is named exactly only when it is the push url's own host and port. An href
 // with an address that has a zone, or
 // at the Instance's Repo cache, is refused before any dial: the cache is never a target of an
-// upload. A redirect of an upload that carries a credential (its action's header, or the token)
-// goes to no other host. Each answer that the Effector reads is bounded (lfsAnswerMax,
+// upload. A redirect of an upload keeps its scheme, and one that carries a credential (its
+// action's header, or the token) goes to no other host. Each answer that the Effector reads is bounded (lfsAnswerMax,
 // lfsErrorMax), and so is each count (the objects of an answer, the objects of a push).
 
 import (
@@ -559,9 +559,11 @@ func zoned(host string) bool {
 	return strings.Contains(host, "%") || (err == nil && a.Zone() != "")
 }
 
-// checkRedirect is the redirect rule of an upload: at most lfsRedirectsMax, the same method, an
-// href that hrefRefusal permits, and no other host and port when the first request carried a
-// credential (an action's header, or the token).
+// checkRedirect is the redirect rule of an upload: at most lfsRedirectsMax, the same method, the
+// same scheme, an href that hrefRefusal permits, and no other host and port when the first request
+// carried a credential (an action's header, or the token). A redirect from https to http on the
+// same host and port would send that credential in clear text, so a redirect to another scheme is
+// never followed.
 func (c *call) checkRedirect(req *http.Request, via []*http.Request) error {
 	first := via[0]
 	switch {
@@ -569,6 +571,9 @@ func (c *call) checkRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("the server redirected the upload more than %d times", lfsRedirectsMax)
 	case req.Method != first.Method:
 		return fmt.Errorf("the server redirected the %s to a %s", first.Method, req.Method)
+	case !strings.EqualFold(req.URL.Scheme, first.URL.Scheme):
+		return fmt.Errorf("the server redirected the upload from scheme %s to scheme %s: jr2 follows a redirect "+
+			"of an upload only on its own scheme", first.URL.Scheme, req.URL.Scheme)
 	}
 	if err := c.hrefRefusal(req.URL); err != nil {
 		return fmt.Errorf("a redirect of the upload is refused: %w", err)

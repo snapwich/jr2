@@ -1347,3 +1347,50 @@ func TestAnHrefIsNamedExactlyOnlyOnThePushURLsHostAndPort(t *testing.T) {
 		}
 	}
 }
+
+// A redirect of an upload keeps the first request's scheme: a redirect from https to http on the
+// same host and port would send the action's header, or the token, in clear text, so it is never
+// followed. A redirect to another scheme is refused also when the first request carries no
+// credential (ADR-0059).
+func TestARedirectOfAnUploadKeepsItsScheme(t *testing.T) {
+	c := &call{r: &Runner{}, spec: &wire.PushSpec{URL: "https://git.example.com/ourorg/app.git"}}
+	for _, tc := range []struct {
+		name, first, next string
+		credential        bool
+		refused           bool
+	}{
+		{"https to http on port 443, with a credential", "https://git.example.com/put",
+			"http://git.example.com:443/put", true, true},
+		{"https to http on port 443, with no credential", "https://git.example.com/put",
+			"http://git.example.com:443/put", false, true},
+		{"HTTPS to http in another case", "HTTPS://git.example.com/put", "http://git.example.com:443/put",
+			true, true},
+		{"http to https", "http://git.example.com:8080/put", "https://git.example.com:8080/put", false, true},
+		{"https to https on the same host", "https://git.example.com/put", "https://git.example.com/other",
+			true, false},
+		{"https to HTTPS on the same host", "https://git.example.com/put", "HTTPS://git.example.com/other",
+			true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, err := http.NewRequest(http.MethodPut, tc.first, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Header.Set("Content-Type", "application/octet-stream")
+			if tc.credential {
+				first.Header.Set("Authorization", "RemoteAuth a-credential-value")
+			}
+			next, err := http.NewRequest(http.MethodPut, tc.next, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.checkRedirect(next, []*http.Request{first})
+			if tc.refused && (err == nil || !strings.Contains(err.Error(), "scheme")) {
+				t.Fatalf("the redirect was not refused for its scheme: %v", err)
+			}
+			if !tc.refused && err != nil {
+				t.Fatalf("the redirect was refused: %v", err)
+			}
+		})
+	}
+}
