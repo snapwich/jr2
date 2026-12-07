@@ -37,6 +37,9 @@ const NO_DISRUPT = {
   "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
   "karpenter.sh/do-not-disrupt": "true",
 } as const;
+/** The sizeLimit of each emptyDir on disk of the Instance Custodian (ADR-0060): temporary files of
+ * its programs. The Instance Effector pushes nothing, so its scratch holds no repository. */
+const TMP_LIMIT = "1Gi";
 const KEY_DIR = "/var/run/jr2/keys";
 const TRUST_DIR = "/etc/jr2/ca";
 const PROXY_CONFIG_DIR = "/etc/jr2/proxy";
@@ -277,7 +280,7 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       },
     },
     memoryDir("proxy-keys", "16Mi"),
-    { name: "harness-tmp", emptyDir: {} },
+    { name: "harness-tmp", emptyDir: { sizeLimit: TMP_LIMIT } },
     {
       name: "proxy-config",
       configMap: { name: INSTANCE_CUSTODIAN, items: [{ key: "proxy.json", path: "proxy.json" }] },
@@ -289,8 +292,8 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
     effectSources.length
       ? { name: "effect-secrets", projected: { defaultMode: 0o400, sources: effectSources } }
       : { name: "effect-secrets", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } },
-    { name: "effector-scratch", emptyDir: {} },
-    { name: "effector-tmp", emptyDir: {} },
+    { name: "effector-scratch", emptyDir: { sizeLimit: TMP_LIMIT } },
+    { name: "effector-tmp", emptyDir: { sizeLimit: TMP_LIMIT } },
     ...(input.trust ? [{ name: "trust", configMap: { name: "jr2-ca" } }] : []),
     ...(heldSources.length ? [{ name: "held-secrets", projected: { defaultMode: 0o400, sources: heldSources } }] : []),
   ];

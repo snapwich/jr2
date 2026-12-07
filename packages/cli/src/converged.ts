@@ -745,7 +745,7 @@ function coverOf(v6: boolean, ranges: ReadonlyArray<{ bits: bigint; prefix: numb
 /**
  * The pod and Service ranges of the cluster (ADR-0084): each node's `podCIDRs`, and each ServiceCIDR
  * object's `cidrs` (networking.k8s.io/v1, Kubernetes 1.33 and later). `proxy` refuses each address in
- * them, and the cache's policy excludes them. More than 8 ranges of one family (a /24 for each node)
+ * them, and so do the dial guards of the Effector and of the cache. More than 8 ranges of one family (a /24 for each node)
  * become the one smallest range that holds them. Each value is the API's, and a value that does not
  * parse is left out. A refusal, with the fix, when either kind of range is not found: a gap in the
  * list is an address of the cluster that a Sandbox could reach.

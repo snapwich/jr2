@@ -123,6 +123,14 @@ test("the Instance Custodian's pod opts out of a voluntary disruption, as a Sand
   assert.equal(annotations["karpenter.sh/do-not-disrupt"], "true");
 });
 
+test("each emptyDir of the Instance Custodian's pod has a sizeLimit, so no volume can fill the node's disk (ADR-0060)", () => {
+  const items = (JSON.parse(instanceCustodianObjects(input())) as { items: Item[] }).items;
+  const pod = (items.find((i) => i.kind === "StatefulSet") as any).spec.template;
+  const dirs = (pod.spec.volumes as Array<any>).filter((v) => v.emptyDir !== undefined);
+  assert.ok(dirs.length >= 3);
+  for (const v of dirs) assert.ok(v.emptyDir.sizeLimit, `${v.name} has a sizeLimit`);
+});
+
 test("the public key that the Orchestrator pins is the key that the Harness proves", () => {
   const pem = newCustodianKey();
   const raw = Buffer.from(rawPublicKeyOf(pem), "base64");
