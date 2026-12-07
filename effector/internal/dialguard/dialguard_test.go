@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,52 @@ func TestSystemLookupAsksForTheNameAsItIsWritten(t *testing.T) {
 	_, _ = g.Dial(t.Context(), nil, "github.com", 443, true)
 	if len(asked) != 1 || asked[0] != "github.com." {
 		t.Fatalf("the dial asked %q", asked)
+	}
+}
+
+// zoned holds addresses with a zone. netip.Prefix.Contains is false for an address with a zone, so
+// the guard refuses each one before any range check, also for a name that the config names exactly.
+var zoned = []string{"::1%lo", "fd00:ec2::254%eth0", "fe80::1%eth0", "64:ff9b::a9fe:a9fe%eth0", "fc00::1%eth0",
+	"2606:4700::1111%eth0"}
+
+func TestCheckRefusesEachAddressWithAZone(t *testing.T) {
+	g := &Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("::/0")}}
+	for _, s := range zoned {
+		for _, exact := range []bool{false, true} {
+			err := g.Check(netip.MustParseAddr(s), exact)
+			if !IsRefused(err) {
+				t.Errorf("%s (exact %v) passed; the guard refuses each address with a zone", s, exact)
+			} else if !strings.Contains(err.Error(), "zone") {
+				t.Errorf("%s: %v, want the reason zone", s, err)
+			}
+		}
+	}
+}
+
+func TestDialRefusesAZonedAddressWithNoConnection(t *testing.T) {
+	// A listener on ::1: a dial of ::1%lo at its port would connect, if the guard let it.
+	l, got := listen(t, "[::1]:0")
+	port := strconv.Itoa(portOf(l))
+	g := &Guard{Timeout: time.Second}
+	for _, s := range zoned {
+		a := netip.MustParseAddr(s)
+		lookup := func(context.Context, string) ([]netip.Addr, error) { return []netip.Addr{a}, nil }
+		for _, exact := range []bool{false, true} {
+			// A literal of the address.
+			if _, err := g.DialContext(nil, func(string) bool { return exact })(t.Context(), "tcp",
+				net.JoinHostPort(s, port)); !IsRefused(err) {
+				t.Errorf("the literal %s (exact %v): %v, want a refusal", s, exact, err)
+			}
+			// A name whose lookup gives the address.
+			if _, err := g.DialContext(lookup, func(string) bool { return exact })(t.Context(), "tcp",
+				"zoned.test:"+port); !IsRefused(err) {
+				t.Errorf("a name of %s (exact %v): %v, want a refusal", s, exact, err)
+			}
+		}
+	}
+	select {
+	case <-got:
+		t.Fatal("the loopback listener got a connection")
+	case <-time.After(100 * time.Millisecond):
 	}
 }

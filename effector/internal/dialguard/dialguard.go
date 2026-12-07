@@ -5,6 +5,7 @@
 //
 // The check:
 //
+//   - It refuses each address that has a zone (fe80::1%eth0), before any other check.
 //   - It reads an IPv4-mapped IPv6 address as the IPv4 address, and the IPv4 address inside a
 //     NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address as that IPv4 address.
 //   - It always refuses a loopback, link-local (the cloud metadata address 169.254.169.254 and
@@ -58,6 +59,7 @@ const (
 	reasonMulticast   = "multicast"
 	reasonReserved    = "reserved"
 	reasonLocalNAT64  = "local-use NAT64"
+	reasonZone        = "zone"
 )
 
 var (
@@ -108,6 +110,12 @@ type Guard struct {
 
 // Check judges one address. exact says whether the config names the target exactly.
 func (g *Guard) Check(a netip.Addr, exact bool) error {
+	// netip.Prefix.Contains is false for an address with a zone, so no range below would match
+	// ::1%lo or fd00:ec2::254%eth0. A zone names an interface of the pod, and no target of the
+	// config needs one: the guard refuses each such address first, also for an exact name.
+	if a.Zone() != "" {
+		return &RefusedError{Addr: a, Reason: reasonZone}
+	}
 	a = a.Unmap()
 	for _, p := range g.TestExempt {
 		if p.Contains(a) {
