@@ -335,6 +335,32 @@ func memoryDir(name string, limit string) corev1.Volume {
 	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: &q}}}
 }
 
+// diskDir is an emptyDir on the node's disk with a sizeLimit: past it the kubelet evicts the pod,
+// so the limit holds what the volume is for and bounds what a fault can take of the node's disk.
+func diskDir(name string, limit string) corev1.Volume {
+	q := resource.MustParse(limit)
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &q}}}
+}
+
+// The sizeLimits of the Custodian's volumes on disk (ADR-0060, ADR-0068).
+const (
+	// conversationsLimit holds the conversations of the Workspace's Agents: text, far below 1Gi.
+	conversationsLimit = "1Gi"
+	// tmpLimit is the /tmp of `harness` and of `effector`: temporary files of their programs.
+	tmpLimit = "1Gi"
+	// effectorScratchLimit holds a push's new bare repository: the commits that it fetches from
+	// the cache (one Repo of the cache is at most 5 GiB, instancecache MaxRepoBytes), the
+	// Sandbox's bundle (at most 1 GiB, pushkind DefaultMaxPack) and its index, with room for a
+	// second push or the LFS objects of one.
+	effectorScratchLimit = "10Gi"
+)
+
+// emptyTrust is the trust folder when the Instance has no trust ConfigMap: an empty folder that
+// nothing writes.
+func emptyTrust() corev1.Volume {
+	return memoryDir(volTrust, "1Mi")
+}
+
 func trustVolume(name string) corev1.Volume {
 	return corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: name}, Optional: ptr.To(true),
@@ -480,13 +506,13 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 	volumes := []corev1.Volume{
 		memoryDir("harness-keys", "1Mi"),
 		memoryDir("proxy-keys", "16Mi"),
-		{Name: "conversations", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		{Name: "harness-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		diskDir("conversations", conversationsLimit),
+		diskDir("harness-tmp", tmpLimit),
 		configItems("proxy-config", ProxyConfigName(in.Pair), ProxyConfigKey, ReposKey),
 		trustVolume(in.C.Trust),
 	}
 	if in.C.Trust == "" {
-		volumes[len(volumes)-1] = corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+		volumes[len(volumes)-1] = emptyTrust()
 	}
 	// Each Held secret's Secret, in `proxy` alone (ADR-0005, ADR-0059).
 	for i, s := range ProxySecrets(in.F) {
@@ -570,8 +596,8 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 	volumes := []corev1.Volume{
 		memoryDir("effector-keys", "1Mi"),
 		configItems("effector-config", ProxyConfigName(in.Pair), EffectorConfigKey, ReposKey),
-		{Name: "effector-scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		{Name: "effector-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		diskDir("effector-scratch", effectorScratchLimit),
+		diskDir("effector-tmp", tmpLimit),
 	}
 	if len(in.F.Secrets.Effector) > 0 {
 		volumes = append(volumes, secretFiles("effect-secrets", in.F.Secrets.Effector))
@@ -1161,7 +1187,7 @@ func guestTrustVolume(c *Converged) corev1.Volume {
 	if c.Trust != "" {
 		return trustVolume(c.Trust)
 	}
-	return corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+	return emptyTrust()
 }
 
 // SandboxCR is agent-sandbox's Sandbox CR of the pair (ADR-0001). It writes `service: false`,
