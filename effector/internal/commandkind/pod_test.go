@@ -119,7 +119,7 @@ func (r *podRig) startGuest(addr, value string, opts spawner.Options) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: r.pub, Value: value}, opts, io.Discard)
+		guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: r.pub, EffectorValue: value}, opts, io.Discard)
 		close(done)
 	}()
 	r.t.Cleanup(func() { cancel(); <-done })

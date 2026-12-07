@@ -53,7 +53,11 @@ export type CustodianEnv = {
   orchestratorKey: string;
   /** `host:port` of the Orchestrator's listener for Harnesses. */
   orchestratorAddr: string;
-  /** The random value of the Workspace object, which the guest agent gives. Absent for `instance`. */
+  /**
+   * The value that the guest agent gives to this Harness: the operator derives it from the Workspace
+   * object's value for the Harness alone, and the Effector's listener accepts another (ADR-0084).
+   * Absent for `instance`.
+   */
   guestValue?: string;
   /** The memory volume where the key pair is kept. */
   keyDir: string;

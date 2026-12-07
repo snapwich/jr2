@@ -7,7 +7,8 @@ package main
 //	JR2_PLACEMENT         the Workspace object's name, or `instance`
 //	JR2_ORCHESTRATOR_KEY  the Orchestrator's public key for this placement, raw 32 bytes, base64
 //	JR2_KEY_DIR           the memory volume of the key pair (`effector.key`, PKCS#8 PEM)
-//	JR2_GUEST_VALUE       the random value that the Sandbox's guest agent gives (not for `instance`)
+//	JR2_GUEST_VALUE       the value that the Sandbox's guest agent gives to this Effector, which the
+//	                      operator derives for the Effector alone (not for `instance`, ADR-0084)
 //	POD_IP                the pod's address, which the replica names
 //
 // It serves:

@@ -50,7 +50,7 @@ func TestThePreflightInitContainer(t *testing.T) {
 	if env(pf)["HOME"] != env(sb)["HOME"] || env(pf)["GITHUB_TOKEN"] != env(sb)["GITHUB_TOKEN"] {
 		t.Fatalf("the preflight has the sandbox container's HOME and the Workspace's env: %v", env(pf))
 	}
-	for _, name := range []string{EnvGuestHarnessKey, EnvGuestEffectorKey, EnvGuestValue} {
+	for _, name := range []string{EnvGuestHarnessKey, EnvGuestEffectorKey, EnvGuestValue, EnvGuestHarnessValue, EnvGuestEffectorValue} {
 		if _, ok := env(pf)[name]; ok {
 			t.Fatalf("the preflight has the guest agent's %s", name)
 		}

@@ -49,7 +49,9 @@ func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxK
 	env := []corev1.EnvVar{
 		{Name: EnvGuestEffector, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestEffector))},
 		{Name: EnvGuestEffectorKey, Value: k.Effector},
-		{Name: EnvGuestValue, Value: cmd.Spec.Value},
+		// The Command object's value, which the Orchestrator gives the Effector in the start: the
+		// guest agent of a Command pod dials the Effector alone (ADR-0068, ADR-0084).
+		{Name: EnvGuestEffectorValue, Value: cmd.Spec.Value},
 	}
 	env = append(append(env, trustEnv()...), cpuHints("command")...)
 	mounts := []corev1.VolumeMount{

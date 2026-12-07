@@ -27,7 +27,7 @@ func testTheEffector(t *testing.T, in Input, pod *corev1.Pod, e corev1.Container
 		t.Fatalf("effector image and probe: %s %+v", e.Image, e.StartupProbe)
 	}
 	ee := env(e)
-	if ee[EnvPlacement] != in.WS.Name || ee[EnvOrchestratorKey] != in.WS.Spec.PublicKey || ee[EnvGuestValue] != in.WS.Spec.Value ||
+	if ee[EnvPlacement] != in.WS.Name || ee[EnvOrchestratorKey] != in.WS.Spec.PublicKey || ee[EnvGuestValue] != effectorGuestValue ||
 		ee[EnvKeyDir] != KeyDir || ee[EnvEffectorSecrets] != EffectSecretsDir || ee[EnvEffectorGit] != EffectorGitEntries ||
 		ee[EnvEffectorConfig] != EffectorConfigDir+"/"+EffectorConfigKey || ee[EnvCAFile] != TrustDir+"/ca.crt" {
 		t.Fatalf("effector env: %v", ee)
@@ -199,7 +199,7 @@ func TestTheCommandPod(t *testing.T) { //nolint:gocyclo // one assertion for eac
 		t.Fatalf("the guest agent is copied in as in a Sandbox: %+v", ic)
 	}
 	e := env(c)
-	if e[EnvGuestEffector] != "10.96.0.12:7444" || e[EnvGuestEffectorKey] != k.Effector || e[EnvGuestValue] != cmd.Spec.Value {
+	if e[EnvGuestEffector] != "10.96.0.12:7444" || e[EnvGuestEffectorKey] != k.Effector || e[EnvGuestEffectorValue] != cmd.Spec.Value {
 		t.Fatalf("the guest agent dials the Effector with the Command's value: %v", e)
 	}
 	if _, ok := e[EnvGuestHarness]; ok {

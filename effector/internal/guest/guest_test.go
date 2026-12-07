@@ -79,7 +79,7 @@ func start(t *testing.T, addr string, key ed25519.PublicKey) *syncBuffer {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{Harness: addr, Key: key, Value: "pod-value-1"}, spawner.Options{}, stderr)
+		Run(ctx, Config{Harness: addr, Key: key, HarnessValue: "pod-value-1"}, spawner.Options{}, stderr)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -295,23 +295,34 @@ func TestAConnectionThatEndsIsDialedAgainAndItsProcessesRunOn(t *testing.T) {
 }
 
 func TestTheConfigIsCheckedAtStart(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	good := map[string]string{
-		EnvHarness: "harness.example:7443",
-		EnvKey:     base64.StdEncoding.EncodeToString(make([]byte, 32)),
-		EnvValue:   "abc-123",
+		EnvHarness:       "harness.example:7443",
+		EnvKey:           key,
+		EnvHarnessValue:  "abc-123",
+		EnvEffector:      "effector.example:7444",
+		EnvEffectorKey:   key,
+		EnvEffectorValue: "def-456",
 	}
-	if _, err := ConfigFromEnv(func(k string) string { return good[k] }); err != nil {
+	c, err := ConfigFromEnv(func(k string) string { return good[k] })
+	if err != nil {
 		t.Fatalf("a good config: %v", err)
 	}
+	if c.HarnessValue != "abc-123" || c.EffectorValue != "def-456" {
+		t.Fatalf("each listener's value: %+v", c)
+	}
 	for name, change := range map[string][2]string{
-		"no harness":           {EnvHarness, ""},
-		"a harness no port":    {EnvHarness, "harness.example"},
-		"no key":               {EnvKey, ""},
-		"a key not base64":     {EnvKey, "!!"},
-		"a short key":          {EnvKey, base64.StdEncoding.EncodeToString(make([]byte, 31))},
-		"no value":             {EnvValue, ""},
-		"a value with a quote": {EnvValue, `a"b`},
-		"a value too long":     {EnvValue, strings.Repeat("a", 201)},
+		"no harness":                    {EnvHarness, ""},
+		"a harness no port":             {EnvHarness, "harness.example"},
+		"no key":                        {EnvKey, ""},
+		"a key not base64":              {EnvKey, "!!"},
+		"a short key":                   {EnvKey, base64.StdEncoding.EncodeToString(make([]byte, 31))},
+		"no Harness value":              {EnvHarnessValue, ""},
+		"a value with a quote":          {EnvHarnessValue, `a"b`},
+		"a value too long":              {EnvHarnessValue, strings.Repeat("a", 201)},
+		"no Effector value":             {EnvEffectorValue, ""},
+		"an Effector value with space":  {EnvEffectorValue, "a b"},
+		"the same value for both peers": {EnvEffectorValue, "abc-123"},
 	} {
 		env := maps.Clone(good)
 		env[change[0]] = change[1]
@@ -322,6 +333,35 @@ func TestTheConfigIsCheckedAtStart(t *testing.T) {
 	}
 	if len(Hello(strings.Repeat("a", 200))) > 256 {
 		t.Fatal("the longest hello is longer than the Harness reads")
+	}
+}
+
+// ADR-0084: the guest agent gives each listener of its Custodian its own value: the Harness's to
+// the Harness, the Effector's to the Effector. Neither peer sees the other's value.
+func TestTheGuestAgentGivesEachListenerItsOwnValue(t *testing.T) {
+	hKey, hCert := harnessKey(t)
+	eKey, eCert := harnessKey(t)
+	hLn, eLn := listen(t, hCert), listen(t, eCert)
+	cfg, err := ConfigFromEnv(func(k string) string {
+		return map[string]string{
+			EnvHarness: hLn.Addr().String(), EnvKey: base64.StdEncoding.EncodeToString(hKey), EnvHarnessValue: "harness-value-1",
+			EnvEffector: eLn.Addr().String(), EnvEffectorKey: base64.StdEncoding.EncodeToString(eKey),
+			EnvEffectorValue: "effector-value-1",
+		}[k]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var loops sync.WaitGroup
+	loops.Go(func() { Run(ctx, cfg, spawner.Options{}, io.Discard) })
+	loops.Go(func() { RunEffector(ctx, cfg, spawner.Options{}, io.Discard) })
+	t.Cleanup(func() { cancel(); loops.Wait() })
+	if h := accept(t, hLn).line(); h["op"] != "hello" || h["value"] != "harness-value-1" {
+		t.Fatalf("the Harness's hello: %v", h)
+	}
+	if h := accept(t, eLn).line(); h["op"] != "hello" || h["value"] != "effector-value-1" {
+		t.Fatalf("the Effector's hello: %v", h)
 	}
 }
 
@@ -338,7 +378,7 @@ func TestHeldSaysReadyOnlyWhileEachConnectionIsHeld(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, Config{Harness: ln.Addr().String(), Key: key, Value: "pod-value-1"}, spawner.Options{}, io.Discard,
+		Run(ctx, Config{Harness: ln.Addr().String(), Key: key, HarnessValue: "pod-value-1"}, spawner.Options{}, io.Discard,
 			&held.Harness)
 	}()
 	t.Cleanup(func() { cancel(); <-done })

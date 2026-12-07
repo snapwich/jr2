@@ -223,7 +223,7 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 	}
 	h, p, e := pod.Spec.Containers[0], pod.Spec.Containers[1], pod.Spec.Containers[2]
 	he := env(h)
-	if he[EnvPlacement] != in.WS.Name || he[EnvOrchestratorKey] != in.WS.Spec.PublicKey || he[EnvGuestValue] != in.WS.Spec.Value ||
+	if he[EnvPlacement] != in.WS.Name || he[EnvOrchestratorKey] != in.WS.Spec.PublicKey || he[EnvGuestValue] != harnessGuestValue ||
 		he[EnvOrchestratorAddr] != in.C.Orchestrator.Address || he[EnvKeyDir] != KeyDir {
 		t.Fatalf("harness env: %v", he)
 	}
@@ -335,7 +335,7 @@ func TestTheSandboxTemplate(t *testing.T) { //nolint:gocyclo // one assertion fo
 	if e[EnvGuestEffector] != "10.96.0.12:7444" || e[EnvGuestEffectorKey] != k.Effector {
 		t.Fatalf("the guest agent's second connection, to the Effector: %v", e)
 	}
-	if e[EnvGuestHarness] != "10.96.0.12:7443" || e[EnvGuestHarnessKey] != k.Harness || e[EnvGuestValue] != in.WS.Spec.Value ||
+	if e[EnvGuestHarness] != "10.96.0.12:7443" || e[EnvGuestHarnessKey] != k.Harness || e[EnvGuestHarnessValue] != harnessGuestValue || e[EnvGuestEffectorValue] != effectorGuestValue ||
 		e["SSL_CERT_FILE"] != SystemBundle || e["NODE_EXTRA_CA_CERTS"] != ExtraCerts || e["GITHUB_TOKEN"] != "jr2-held-GITHUB_TOKEN" || e["HOME"] != FallbackHome {
 		t.Fatalf("sandbox env: %v", e)
 	}

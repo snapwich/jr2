@@ -80,7 +80,9 @@ type Env struct {
 	OrchestratorKey ed25519.PublicKey
 	// KeyDir is the memory volume where the key pair is kept.
 	KeyDir string
-	// GuestValue is the random value that the Sandbox's guest agent gives. Empty for `instance`.
+	// GuestValue is the value that the Sandbox's guest agent gives to this Effector: the operator
+	// derives it from the Workspace object's value, and it is not the value that the Harness's
+	// listener accepts (ADR-0084). Empty for `instance`.
 	GuestValue string
 	// Ports are the four ports, as Ports gives them.
 	Ports Ports

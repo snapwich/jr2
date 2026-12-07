@@ -26,8 +26,8 @@ func envOf(m map[string]string) func(string) string { return func(k string) stri
 func TestOnlyACommandPodsGuestAgentReadsSecretFiles(t *testing.T) {
 	key := base64.StdEncoding.EncodeToString(make([]byte, ed25519.PublicKeySize))
 	sandbox, err := guest.ConfigFromEnv(envOf(map[string]string{
-		guest.EnvHarness: "harness:7443", guest.EnvKey: key,
-		guest.EnvEffector: "effector:7444", guest.EnvEffectorKey: key, guest.EnvValue: value}))
+		guest.EnvHarness: "harness:7443", guest.EnvKey: key, guest.EnvHarnessValue: "harness-" + value,
+		guest.EnvEffector: "effector:7444", guest.EnvEffectorKey: key, guest.EnvEffectorValue: value}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestOnlyACommandPodsGuestAgentReadsSecretFiles(t *testing.T) {
 		t.Fatalf("a Sandbox's guest agent reads secret files from %q", got)
 	}
 	pod, err := guest.ConfigFromEnv(envOf(map[string]string{
-		guest.EnvEffector: "effector:7444", guest.EnvEffectorKey: key, guest.EnvValue: value}))
+		guest.EnvEffector: "effector:7444", guest.EnvEffectorKey: key, guest.EnvEffectorValue: value}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +44,8 @@ func TestOnlyACommandPodsGuestAgentReadsSecretFiles(t *testing.T) {
 	}
 	// One key of a pair alone is a config error, never a guest agent with less.
 	if _, err := guest.ConfigFromEnv(envOf(map[string]string{
-		guest.EnvHarness: "harness:7443", guest.EnvKey: key, guest.EnvEffector: "effector:7444",
-		guest.EnvValue: value})); err == nil {
+		guest.EnvHarness: "harness:7443", guest.EnvKey: key, guest.EnvHarnessValue: "harness-" + value,
+		guest.EnvEffector: "effector:7444", guest.EnvEffectorValue: value})); err == nil {
 		t.Fatal("an Effector address with no key was taken")
 	}
 }
@@ -73,8 +73,8 @@ func TestTheSandboxsGuestAgentRefusesASecretEnvOnTheEffectorsConnection(t *testi
 	t.Cleanup(func() { _ = ln.Close(); l.Close() })
 	raw := base64.StdEncoding.EncodeToString(pub)
 	cfg, err := guest.ConfigFromEnv(envOf(map[string]string{
-		guest.EnvHarness: "127.0.0.1:1", guest.EnvKey: raw,
-		guest.EnvEffector: ln.Addr().String(), guest.EnvEffectorKey: raw, guest.EnvValue: value}))
+		guest.EnvHarness: "127.0.0.1:1", guest.EnvKey: raw, guest.EnvHarnessValue: "harness-" + value,
+		guest.EnvEffector: ln.Addr().String(), guest.EnvEffectorKey: raw, guest.EnvEffectorValue: value}))
 	if err != nil {
 		t.Fatal(err)
 	}

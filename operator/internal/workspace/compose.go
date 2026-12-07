@@ -380,7 +380,10 @@ const (
 	EnvGuestHarnessKey  = "JR2_GUEST_HARNESS_KEY"
 	EnvGuestEffector    = "JR2_GUEST_EFFECTOR"
 	EnvGuestEffectorKey = "JR2_GUEST_EFFECTOR_KEY"
-	EnvSandboxCA        = "JR2_SANDBOX_CA"
+	// The guest agent's value for each listener (GuestValues, ADR-0084).
+	EnvGuestHarnessValue  = "JR2_GUEST_HARNESS_VALUE"
+	EnvGuestEffectorValue = "JR2_GUEST_EFFECTOR_VALUE"
+	EnvSandboxCA          = "JR2_SANDBOX_CA"
 	// The env of the `effector` container that names where its own mounts hold things (ADR-0068).
 	EnvEffectorConfig  = "JR2_EFFECTOR_CONFIG"
 	EnvEffectorSecrets = "JR2_EFFECTOR_SECRETS"
@@ -525,13 +528,15 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 // ADR-0068): its key in a memory volume of its own, the Effect secrets of the Workspace as files,
 // each push Secret in a folder of its own, its config, and a scratch folder.
 func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []corev1.Volume) {
+	_, effectorValue := GuestValues(in.WS.Spec.Value)
 	c := corev1.Container{
 		Name:  "effector",
 		Image: in.C.Kit.Effector.Image,
 		Env: []corev1.EnvVar{
 			{Name: EnvPlacement, Value: in.WS.Name},
 			{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
-			{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+			// The Effector's own value, never the Harness's (GuestValues, ADR-0084).
+			{Name: EnvGuestValue, Value: effectorValue},
 			{Name: EnvKeyDir, Value: KeyDir},
 			{Name: EnvEffectorConfig, Value: EffectorConfigDir + "/" + EffectorConfigKey},
 			{Name: EnvEffectorSecrets, Value: EffectSecretsDir},
@@ -608,18 +613,20 @@ func PushSecrets(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []
 }
 
 // harnessEnv is the env of the `harness` container (ADR-0058, ADR-0059, ADR-0062): its placement,
-// the Orchestrator's key and address, the guest agent's value, its key folder, the Sandbox's CPUs
+// the Orchestrator's key and address, the value that its listener for the guest agent accepts, its key folder, the Sandbox's CPUs
 // and memory, the harness config, the names of the Held secrets whose Stand-ins it holds, those
 // that the `workspace()` grants, the project context, and `proxy`'s loopback listener.
 func harnessEnv(in Input, shareCPU, shareMem resource.Quantity) []corev1.EnvVar {
 	// The Harness tells each Agent the Sandbox's CPUs and memory (ADR-0062). Its own cgroup is the
 	// Custodian's, so it reads them from here: the `sandbox` container's share, the CPUs rounded
 	// up as the Downward API rounds `JR2_CPUS`, the memory in bytes.
+	harnessValue, _ := GuestValues(in.WS.Spec.Value)
 	env := []corev1.EnvVar{
 		{Name: EnvPlacement, Value: in.WS.Name},
 		{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
 		{Name: EnvOrchestratorAddr, Value: in.C.Orchestrator.Address},
-		{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+		// The Harness's own value, never the Effector's (GuestValues, ADR-0084).
+		{Name: EnvGuestValue, Value: harnessValue},
 		{Name: EnvKeyDir, Value: KeyDir},
 		{Name: EnvSandboxCPUs, Value: strconv.FormatInt(shareCPU.MilliValue()/1000+boolInt(shareCPU.MilliValue()%1000 != 0), 10)},
 		{Name: EnvSandboxMemory, Value: strconv.FormatInt(shareMem.Value(), 10)},
@@ -896,6 +903,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	if err != nil {
 		return nil, err
 	}
+	harnessValue, effectorValue := GuestValues(in.WS.Spec.Value)
 	shm := shareMem.DeepCopy()
 	shm.Set(shareMem.Value() / 4)
 	if floor := resource.MustParse("64Mi"); shm.Cmp(floor) < 0 {
@@ -906,7 +914,8 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		{Name: EnvGuestHarnessKey, Value: k.Harness},
 		{Name: EnvGuestEffector, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestEffector))},
 		{Name: EnvGuestEffectorKey, Value: k.Effector},
-		{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+		{Name: EnvGuestHarnessValue, Value: harnessValue},
+		{Name: EnvGuestEffectorValue, Value: effectorValue},
 	}
 	env = append(append(env, trustEnv()...), cpuHints("sandbox")...)
 	mounts := []corev1.VolumeMount{
