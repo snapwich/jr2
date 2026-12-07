@@ -65,7 +65,7 @@ import {
   type HostPort,
   type RequiredHost,
 } from "./egress.ts";
-import { routeText, type CarriedEffect, type WorkspacePod } from "./parts.ts";
+import { routeText, TOKEN_SCHEMES, type CarriedEffect, type WorkspacePod } from "./parts.ts";
 
 /** The shortest Effect secret jr2 accepts (ADR-0068) — the Effector refuses a shorter file at start. */
 export const EFFECT_SECRET_MIN_LENGTH = 8;
@@ -468,6 +468,11 @@ function sandboxPlanOf(
   };
 }
 
+/** The token schemes as a refusal names them: `"Bearer", "Token", … or "SSWS"`. */
+const schemeList = `${TOKEN_SCHEMES.slice(0, -1)
+  .map((t) => `"${t}"`)
+  .join(", ")} or "${TOKEN_SCHEMES.at(-1)}"`;
+
 /** The longest binding name the Custodian's control process takes (an env name, ADR-0059). */
 const BINDING_NAME_MAX = 128;
 
@@ -476,7 +481,7 @@ type CustodianHeld = { hosts: Array<{ host: string; port: number }>; headers: st
 /**
  * The secrets that ride a header of the Workspace's file-body `http`s (ADR-0068), by name: the
  * targets and headers the Custodian binds each to, and whether it rides Basic. Throws, with the fix,
- * on a form the Custodian cannot swap (ADR-0059: the Stand-in alone, `Bearer` and the Stand-in, or
+ * on a form the Custodian cannot swap (ADR-0059: the Stand-in alone, a scheme of `TOKEN_SCHEMES` and the Stand-in, or
  * a Basic pair whose password is the Stand-in), on a target whose scheme does not agree with its
  * port (the Custodian reads plain HTTP on port 80 alone, ADR-0084), on a secret that the Effector
  * must also hold as a value (in a url's path, or in a credentialed command's env: its file holds one
@@ -498,8 +503,8 @@ function custodianHeldOf(ws: PlacedWorkspace): Map<string, CustodianHeld> {
         throw new Error(
           `${at}, and its ${h.header} header holds secret("${h.secret}") in a form the Custodian cannot swap: ` +
             "the Custodian holds a Sandbox Effector's header secret, and swaps its Stand-in when the header is the " +
-            'secret alone, "Bearer " and the secret, or a Basic pair whose user is text and ' +
-            "whose password is the secret (ADR-0068, ADR-0059)",
+            `secret alone, a scheme, one space and the secret, where the scheme is ${schemeList} in any case, or a ` +
+            "Basic pair whose user is text and whose password is the secret (ADR-0068, ADR-0059)",
         );
       }
       if ((t.scheme === "http") !== (t.port === 80)) {
