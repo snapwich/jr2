@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -170,5 +171,47 @@ func TestSSHDialCarriesOnlyWhatTheGuardPermits(t *testing.T) {
 	if code := sshDial([]string{"--exempt", "127.0.0.0/8", "--", "127.0.0.1", port},
 		strings.NewReader("both ways\n"), &out, &stderr, lookup); code != 0 || out.String() != "both ways\n" {
 		t.Fatalf("exit %d, %q: %s", code, out.String(), stderr.String())
+	}
+}
+
+// The host of an ssh push url is checked as git reads it: git percent-decodes an `ssh://` url, and
+// ssh puts the host into its ProxyCommand. A host that is not a plain name or an IP address with
+// no zone, after the decode, is refused before any ssh starts. A url that Go's parser refuses is
+// refused as a scheme that jr2 does not push over, before any ssh too.
+func TestAnSSHHostIsCheckedAfterItsPercentDecode(t *testing.T) {
+	const notAHost, notAScheme = "not a host name", "scheme is not one jr2 pushes over"
+	for i, tc := range []struct{ url, why string }{
+		{"ssh://git@[fe80::1%25eth0]/app.git", notAHost},
+		{"ssh://git@[::1%25lo]:22/app.git", notAHost},
+		{"ssh://git@-oProxyCommand=x/app.git", notAHost},
+		{"git@a$(id).example:app.git", notAHost},
+		{"git@[fe80::1%eth0]:app.git", notAHost},
+		{"ssh://git@evil%27%3Btouch%20pwned%3B%27.example/app.git", notAScheme},
+		{"ssh://git@%5Bfe80::1%25eth0%5D/app.git", notAScheme},
+		{"ssh://git@lfs-host.test/app.git", ""},
+		{"ssh://git@[2001:db8::1]:22/app.git", ""},
+		{"git@lfs-host.test:app.git", ""},
+	} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			f := lfsFixture(t, "")
+			log := sshServerTools(t, sshServer{})
+			f.pod.Commit("one", map[string]string{"a.txt": "a\n"})
+			req := sshPush(t, f)
+			req.Push.URL = tc.url
+			out := f.runner.Run(t.Context(), req)
+			raw, _ := os.ReadFile(log)
+			if tc.why == "" {
+				if strings.Contains(out.Reason, notAHost) || len(raw) == 0 {
+					t.Fatalf("%s: a good host was refused, or ssh did not start: %+v; ssh log %q", tc.url, out, raw)
+				}
+				return
+			}
+			if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "push" || !strings.Contains(out.Reason, tc.why) {
+				t.Fatalf("%s: got %+v %+v", tc.url, out, out.Push)
+			}
+			if len(raw) != 0 {
+				t.Fatalf("%s: ssh started: %s", tc.url, raw)
+			}
+		})
 	}
 }

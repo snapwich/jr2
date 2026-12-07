@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -376,6 +377,9 @@ func (c *call) credential() ([]string, string, error) {
 		if c.entry.Push.SSHKey == "" {
 			return nil, "", errors.New("the url is ssh and the git.credentials entry's push credential is a token")
 		}
+		if _, err := sshHost(strings.TrimSpace(c.spec.URL)); err != nil {
+			return nil, "", err
+		}
 		return nil, "ssh", nil
 	case gitclean.SchemeLocal:
 		// A local repository: no credential crosses. Only the tests' remotes are one (AllowLocal).
@@ -443,6 +447,51 @@ func (c *call) configure(ctx context.Context) error {
 		c.sshCommand = cmd
 	}
 	return nil
+}
+
+// sshHost is the host of an ssh url as git reads it: git percent-decodes an `ssh://` url
+// (url_decode in its connect.c) and does not decode a scp-like `[user@]host:path`. ssh puts the
+// host into its ProxyCommand (%h), which a shell reads, so the host must be a plain name or an IP
+// address with no zone; any other host is refused before any ssh starts.
+func sshHost(raw string) (string, error) {
+	var host string
+	if _, rest, ok := strings.Cut(raw, "://"); ok {
+		authority, _, _ := strings.Cut(rest, "/")
+		decoded, err := url.PathUnescape(authority)
+		if err != nil {
+			return "", errors.New("the ssh url's host is not percent-encoded as a url's is")
+		}
+		host = decoded[strings.LastIndex(decoded, "@")+1:]
+		if strings.HasPrefix(host, "[") {
+			end := strings.Index(host, "]")
+			if end < 0 {
+				return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone", host)
+			}
+			host = host[1:end]
+		} else {
+			host, _, _ = strings.Cut(host, ":")
+		}
+	} else {
+		colon := strings.Index(raw, ":")
+		if strings.HasPrefix(raw, "[") || strings.Contains(raw, "@[") {
+			// `[host]:path` and `user@[host]:path`: the colon after the bracket ends the host.
+			if end := strings.Index(raw, "]:"); end >= 0 {
+				colon = end + 1
+			}
+		}
+		if colon < 0 {
+			return "", errors.New("the ssh url names no host")
+		}
+		host = raw[:colon]
+		host = strings.Trim(host[strings.LastIndex(host, "@")+1:], "[]")
+	}
+	if hostName.MatchString(host) {
+		return host, nil
+	}
+	if a, err := netip.ParseAddr(host); err == nil && a.Zone() == "" {
+		return host, nil
+	}
+	return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone", host)
 }
 
 func copyKey(from, to string) (string, error) {
