@@ -175,9 +175,9 @@ func TestAClientThatStopsReadingIsCutAtTheUploadPackBound(t *testing.T) {
 	}
 	defer func() { _ = conn.Close() }()
 	body := v2("fetch", []string{"agent=t"}, "want "+head, "done")
-	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n"+
+	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n%s: %s\r\n"+
 		"Git-Protocol: version=2\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: %d\r\n\r\n%s",
-		HeaderRepo, w.remote.url("org/app"), len(body), body)
+		HeaderRepo, w.remote.url("org/app"), HeaderCapability, testCapability(w.repoOf("org/app").Identity), len(body), body)
 	time.Sleep(3 * time.Second)
 	// The cache cut the answer: the read ends with the connection's end
 	// before the whole pack (the kernel's buffers hold less than 16 MiB),

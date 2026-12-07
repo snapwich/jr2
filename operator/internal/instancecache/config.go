@@ -31,6 +31,15 @@ type Config struct {
 	// range as a private range, unless the config names the host exactly, as
 	// the guard of each Custodian does (ADR-0059).
 	ClusterCIDRs []string `json:"clusterCidrs"`
+	// CapabilityKey is the standard base64 of the 32 bytes of the Ed25519
+	// public key of the cluster's jr2 operator, whose private half is the
+	// Secret `jr2-capability-key` of the operator's namespace. The cache
+	// serves a request only with a capability that this key signed
+	// (capability.go). Absent, the cache serves no request (ADR-0051).
+	CapabilityKey string `json:"capabilityKey,omitempty"`
+	// Namespace is the Instance's namespace: a capability for another
+	// namespace is refused.
+	Namespace string `json:"namespace,omitempty"`
 }
 
 // CredentialEntry is one entry of `git.credentials`, as the cache reads it.
@@ -71,6 +80,14 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if _, err := parseCIDRs(c.ClusterCIDRs); err != nil {
 		return Config{}, fmt.Errorf("%s: %v", path, err)
+	}
+	if c.CapabilityKey != "" {
+		if _, err := ParseCapabilityKey(c.CapabilityKey); err != nil {
+			return Config{}, fmt.Errorf("%s: %v", path, err)
+		}
+		if c.Namespace == "" {
+			return Config{}, fmt.Errorf("%s: capabilityKey needs the Instance's namespace (namespace)", path)
+		}
 	}
 	for i, e := range c.Credentials {
 		if e.Match == "" {

@@ -24,6 +24,9 @@ SPDX-License-Identifier: MIT
 //     object state it. The cache derives the identity and the key from it.
 //   - Jr2-Repo-Base: the Binding's base of the Repo's first Repo Slot, which
 //     picks the `.lfsconfig` that names the LFS server. Optional.
+//   - Jr2-Capability: the Custodian's capability, which the operator signed
+//     for the Repos of its Workspace (capability.go). The Effector's fetch
+//     from the cache sends it too.
 //
 // The routes, under the Repo's path:
 //
@@ -68,12 +71,18 @@ SPDX-License-Identifier: MIT
 //
 // # Who may call it
 //
-// The cache's NetworkPolicy is the gate: it admits the pods labelled
-// `jr2.dev/role=custodian` alone, and `jr2 up` refuses a cluster whose CNI
-// does not enforce a NetworkPolicy (ADR-0084, pod.go). The cache checks no
-// token of its caller: a static bearer would go in clear text on the pod
-// network, which ADR-0058 rejected, and a `proxy` holds only the Held
-// secrets of its own Workspace (ADR-0005).
+// The cache's NetworkPolicy admits the pods labelled `jr2.dev/role=custodian`
+// alone, and `jr2 up` refuses a cluster whose CNI does not enforce a
+// NetworkPolicy (ADR-0084, pod.go). Each request also carries its Custodian's
+// capability: `{"v":1,"namespace":…,"pair":…,"repos":[…]}`, signed with
+// Ed25519 by the cluster's jr2 operator when it composes the pair's config,
+// for the identities of the Workspace's bound and per-run Repos. The cache
+// checks, in this order and before any work: the header exists and reads,
+// the signature verifies with the config's capabilityKey, the version is 1,
+// the namespace is the cache's own, and the request's Repo is one that the
+// capability names. A failure is 403 with a reason that names the step. A
+// config with no capabilityKey serves no request. So a Custodian gets only
+// the Repos of its own Workspace, whatever its `proxy` sends (ADR-0051).
 //
 // The cache checks, itself, with no header that a Sandbox could set
 // trusted alone: that the caller is not on an address of the cache's own
@@ -83,9 +92,7 @@ SPDX-License-Identifier: MIT
 // Jr2-Repo-Url names; and that the Repo is admitted, either as a binding
 // that `jr2 up` stated (`probe`) or by a git.credentials entry that matches
 // it (ADR-0051: the list is also the match). It bounds each caller by the
-// address of its connection, which a Sandbox cannot set. It does not know
-// which Repos are of which Workspace: that a Custodian sends only a Repo of
-// its own Workspace is `proxy`'s check (ADR-0053).
+// address of its connection, which a Sandbox cannot set.
 //
 // # What it dials
 //

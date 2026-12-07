@@ -8,6 +8,7 @@ package instancecache
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
@@ -171,6 +172,9 @@ type Server struct {
 	own []netip.Addr
 	// cluster is the config's clusterCidrs, read.
 	cluster []netip.Prefix
+	// capKey is the config's capabilityKey, read; nil when the config has
+	// none, and then the cache serves no request (capability.go).
+	capKey ed25519.PublicKey
 }
 
 // NewServer checks the options and makes the cache's folders.
@@ -185,8 +189,15 @@ func NewServer(o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	var capKey ed25519.PublicKey
+	if o.Config.CapabilityKey != "" {
+		if capKey, err = ParseCapabilityKey(o.Config.CapabilityKey); err != nil {
+			return nil, err
+		}
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Server{
+		capKey:     capKey,
 		cluster:    cluster,
 		opts:       o,
 		cfg:        o.Config,
@@ -284,12 +295,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "jr2: the cache failed on this request", http.StatusInternalServerError)
 		}
 	}()
-	// The cache checks no token of its caller: the cache's NetworkPolicy
-	// admits the Custodians of the Instance alone, and `jr2 up` refuses a
-	// cluster whose CNI does not enforce a NetworkPolicy (ADR-0084), so the
-	// policy is the gate (ADR-0051). A static bearer would go in clear text
-	// on the pod network (ADR-0058 rejected one), and a `proxy` holds only
-	// the Held secrets of its own Workspace (ADR-0005).
+	// The cache's NetworkPolicy admits the Custodians of the Instance
+	// alone (ADR-0084), and each request carries its Custodian's capability:
+	// the operator signed it for the Repos of that Custodian's Workspace, so
+	// a Custodian gets only its own Repos (capability.go, ADR-0051).
 	caller := callerOf(r.RemoteAddr)
 	if s.ownCaller(caller) {
 		// git-lfs in this pod downloads from the href, with the headers,
@@ -305,16 +314,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "jr2: too many requests from this Custodian", http.StatusTooManyRequests)
 		return
 	}
+	capability, reason := s.readCapability(r.Header.Get(HeaderCapability))
+	if reason != "" {
+		http.Error(w, "jr2: "+reason, http.StatusForbidden)
+		return
+	}
 	repo, err := ParseRepo(r.Header.Get(HeaderRepo))
 	if err != nil {
 		http.Error(w, "jr2: the Repo's url: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !slices.Contains(capability.Repos, repo.Identity) {
+		http.Error(w, "jr2: capability: the Custodian's capability does not name the Repo "+repo.Identity,
+			http.StatusForbidden)
 		return
 	}
 	if reason := s.admit(repo); reason != "" {
 		http.Error(w, "jr2: "+reason, http.StatusForbidden)
 		return
 	}
-	repo, reason := s.fixedURL(repo)
+	repo, reason = s.fixedURL(repo)
 	if reason != "" {
 		http.Error(w, "jr2: "+reason, http.StatusForbidden)
 		return
