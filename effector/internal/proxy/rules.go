@@ -50,6 +50,7 @@ type Rules struct {
 	repos      map[hostPort][]*repo // the Repos of the Workspace, by the Intercepted host of each
 	repoList   []*repo              // the same, in the order of the config, then of repos.json
 	cache      hostPort             // the Instance's cache; no host: none
+	capability string               // the pair's capability at the cache; "": none
 	skippedN   [][]string           // the log lines of the per-run Repos that Load skipped
 }
 

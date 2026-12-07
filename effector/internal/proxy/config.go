@@ -36,8 +36,10 @@
 //     `POST …/info/lfs/objects/batch` and `GET …/info/lfs/objects/<oid>` go to the cache
 //     (`cache`), on the path `/<path>.git/…`. The cache gets git's and git-lfs's own headers
 //     (Git-Protocol, Content-Type, Content-Encoding, Accept, Accept-Encoding, User-Agent) and
-//     `Jr2-Repo-Url` (the Repo's url) and `Jr2-Repo-Base` (its `base`, when set), and no other
-//     header of the Sandbox: no credential and no `Jr2-` header.
+//     `Jr2-Repo-Url` (the Repo's url), `Jr2-Repo-Base` (its `base`, when set) and
+//     `Jr2-Capability` (the config's `cacheCapability`, when set: the pair's capability, which
+//     the operator signed for the Workspace's Repos, ADR-0051), and no other header of the
+//     Sandbox: no credential and no `Jr2-` header.
 //   - git's push service (`…/git-receive-pack`, `…/info/refs?service=git-receive-pack`) gets 403
 //     with the reason, and so does each other `…/info/lfs/` route.
 //   - Each other request follows the Egress list: it reaches the host only when an entry or a
@@ -181,6 +183,9 @@ type Config struct {
 	Repos []RepoConfig `json:"repos"`
 	// Cache is the Instance's cache: host or host:port of the Service `jr2-repo-cache`.
 	Cache string `json:"cache"`
+	// CacheCapability is the pair's capability, which the operator signed for the Repos of the
+	// Workspace: `proxy` sends it to the cache in Jr2-Capability on each request (ADR-0051).
+	CacheCapability string `json:"cacheCapability"`
 }
 
 // Listen holds each listen address.
@@ -396,6 +401,15 @@ func (c *Config) rules() (*Rules, error) {
 		return nil, errors.New("cache: the Instance Custodian has no Sandbox, so no fetch")
 	}
 	r.cache = cache
+	if c.CacheCapability != "" {
+		if cache.host == "" {
+			return nil, errors.New("cacheCapability: the config names no cache")
+		}
+		if !capabilityText.MatchString(c.CacheCapability) || len(c.CacheCapability) > maxCapability {
+			return nil, errors.New("cacheCapability: it is not two base64url parts with no padding")
+		}
+		r.capability = c.CacheCapability
+	}
 	if err := r.addBoundRepos(c.Repos); err != nil {
 		return nil, err
 	}
