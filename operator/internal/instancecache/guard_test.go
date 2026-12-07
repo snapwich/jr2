@@ -8,6 +8,7 @@ package instancecache
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -48,6 +49,13 @@ func TestTheDialGuardJudgesEachAddress(t *testing.T) {
 		{"64:ff9b::a00:5", "evil.example", open, true},
 		{"2002:a00:5::1", "evil.example", open, true},
 		{"64:ff9b::7f00:1", "git.corp.example", named, true},
+		// The IPv4-compatible form and the local-use NAT64 prefix.
+		{"::a00:5", "evil.example", open, true},
+		{"::7f00:1", "git.corp.example", named, true},
+		{"::a9fe:a9fe", "git.corp.example", named, true},
+		{"64:ff9b:1::a00:5", "evil.example", open, true},
+		{"64:ff9b:1:a00:5::", "evil.example", open, true},
+		{"::8c52:7003", "github.com", open, false},
 		// A private address of the host that the config names exactly.
 		{"10.0.0.5", "git.corp.example", named, false},
 		{"10.0.0.5", "other.corp.example", named, true},
@@ -174,6 +182,66 @@ func TestAnLFSServerOrARepoOnAnInternalAddressIsNotDialed(t *testing.T) {
 				"Git-Protocol": "version=2"}, nil)
 		if code != 403 || w.remote.total() != before {
 			t.Fatalf("the host %s gave %d %s, and %d requests", host, code, body, w.remote.total()-before)
+		}
+	}
+}
+
+// TestTheGuardLooksUpANameAsItIsWritten: the cache's pod has the cluster's
+// search list, so a name with no trailing dot is first asked under the
+// pod's own domains, where a Service of the cluster can answer for it. The
+// guard looks up each name with its trailing dot.
+func TestTheGuardLooksUpANameAsItIsWritten(t *testing.T) {
+	var asked []string
+	old := lookupNetIP
+	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		asked = append(asked, host)
+		return []netip.Addr{netip.MustParseAddr("140.82.112.3")}, nil
+	}
+	t.Cleanup(func() { lookupNetIP = old })
+	for _, h := range []string{"github.com", "github.com.", "seed"} {
+		if _, err := resolveGuarded(context.Background(), h, "443", dialPolicy{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(asked, " ") != "github.com. github.com. seed." {
+		t.Fatalf("the names asked: %v", asked)
+	}
+	if fqdn("10.0.0.5") != "10.0.0.5" || fqdn("::1") != "::1" {
+		t.Fatal("an address is kept as it is")
+	}
+}
+
+// TestAnSSHLFSServerIsTheReposOwnHost: `.lfsconfig` can name an ssh LFS
+// server on the host of an ssh Repo's url alone (ADR-0051), on any port of
+// it; ssh then connects to the address that the guard judged for the Repo
+// (HostName), and checks the host key of the Repo's host (HostKeyAlias), so
+// the Repo's key goes to no other host.
+func TestAnSSHLFSServerIsTheReposOwnHost(t *testing.T) {
+	repo, err := ParseRepo("ssh://git@git.example.com/org/app.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	https, err := ParseRepo("https://git.example.com/org/app.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		raw  string
+		repo Repo
+		ok   bool
+	}{
+		{"ssh://git@git.example.com/org/app.git", repo, true},
+		{"ssh://git@git.example.com:2222/org/app.git", repo, true},
+		{"git@git.example.com:org/app.git", repo, true},
+		{"ssh://git@other.example.com/org/app.git", repo, false},
+		{"git@other.example.com:org/app.git", repo, false},
+		{"ssh://git@git.example.com/org/app.git", https, false},
+		{"https://lfs.example.com/x", repo, true},
+		{"file:///cache/x", repo, false},
+		{"/cache/x", repo, false},
+	} {
+		if got := lfsServerAllowed(c.raw, c.repo); got != c.ok {
+			t.Errorf("%s for %s: %v, want %v", c.raw, c.repo.URL, got, c.ok)
 		}
 	}
 }

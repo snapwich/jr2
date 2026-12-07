@@ -77,6 +77,15 @@ const (
 	WorkEphemeralStorage = "10Gi"
 )
 
+// CustodianPorts are the ports of a Custodian that no Egress entry, bound host or Repo may name
+// (ADR-0084): the resolver, the guest agent's two ports, the Orchestrator's two, the key ports of
+// `harness`, `proxy` and `effector`, the health ports of the Harness and the Effector, and the two
+// loopback ports of `proxy`. The containers of a pod share its network, so `proxy` could not listen
+// on such a port for the Sandbox. `jr2 up` (CUSTODIAN_PORTS of packages/cli/src/converged.ts) and
+// `proxy` (ReservedPorts of effector/internal/proxy) refuse them too.
+var CustodianPorts = []int{PortDNS, PortGuestHarness, PortGuestEffector, 8079, PortHarnessKeys, PortProxyKeys, PortEffectorKeys,
+	8083, PortOrchHarness, PortOrchEffector, 9080, 9081}
+
 // Names of the objects of a pair. The Sandbox CR, and so its pod, has the Workspace object's name
 // (a DNS label of at most 63 characters). Each other object has a name made from the pair's id,
 // with the prefix `jr2-`, which no Workspace object's name can have (its CRD refuses it), so that

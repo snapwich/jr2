@@ -219,6 +219,36 @@ func (p *ProxyFacts) check() error {
 			return fmt.Errorf("repos[%d].url: %w", i, err)
 		}
 	}
+	return p.checkPorts()
+}
+
+// checkPorts refuses a port of an Egress entry, of a bound host of a Held secret or of a bound
+// Repo that is a port of the Custodian's own (CustodianPorts, ADR-0084): `proxy` could not listen
+// there for the Sandbox.
+func (p *ProxyFacts) checkPorts() error {
+	refuse := func(where string, n int32) error {
+		if slices.Contains(CustodianPorts, int(n)) {
+			return fmt.Errorf("%s: port %d is a port of the Custodian itself, so proxy cannot serve the Sandbox there (ADR-0084)", where, n)
+		}
+		return nil
+	}
+	for i, e := range p.Egress {
+		if err := refuse(fmt.Sprintf("egress[%d]", i), int32(e.Port)); err != nil {
+			return err
+		}
+	}
+	for i, h := range p.Held {
+		for _, host := range h.Hosts {
+			if err := refuse(fmt.Sprintf("held[%d] (%s) host %s", i, h.Name, host), heldHostPort(host)); err != nil {
+				return err
+			}
+		}
+	}
+	for i, r := range p.Repos {
+		if err := refuse(fmt.Sprintf("repos[%d] (%s)", i, r.Slot), repoSandboxPort(r.URL)); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

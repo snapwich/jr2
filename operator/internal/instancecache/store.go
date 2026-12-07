@@ -125,26 +125,50 @@ func (s *Server) readState(key string) (State, bool) {
 	return st, true
 }
 
-// writeState replaces the Repo's state by a write to a temporary file and a
-// rename, so a reader sees the old state or the new one.
+// writeState replaces the Repo's state by a write to a temporary file of its
+// own and a rename, so a reader sees the old state or the new one.
 func (s *Server) writeState(st State) error {
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := s.stateFile(st.Key) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(s.stateFile(st.Key)), st.Key+".json.*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.stateFile(st.Key))
+	_, err = f.Write(raw)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), s.stateFile(st.Key))
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
-// updateState reads the state, applies change, and writes it. The caller
-// holds the Repo's lock, or accepts that a field written at the same moment
-// by another process is lost (LastServed).
+// updateState reads the state, applies change, and writes it, under the
+// state's own lock: an flock on a file of the volume, so the server and a
+// `probe` or a `gc` that `kubectl exec` starts in the same pod (another
+// process) never lose each other's update, as a Bound that `probe` writes
+// while the server writes LastServed. It is not the Repo's lock, which a
+// fetch holds for minutes.
 func (s *Server) updateState(r Repo, change func(*State)) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	f, err := os.OpenFile(filepath.Join(s.opts.CacheDir, locksDir, r.Key+".state"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		s.log("lock the state of %s: %v", r.Key, err)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		s.log("lock the state of %s: %v", r.Key, err)
+		return
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
 	st, ok := s.readState(r.Key)
 	if !ok {
 		// The first url that the cache admits is the one that it fetches

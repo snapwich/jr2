@@ -125,6 +125,7 @@
             }
           ],
           "enableServiceLinks": false,
+          "priorityClassName": "jr2-control",
           "securityContext": {
             "fsGroup": 65532,
             "fsGroupChangePolicy": "OnRootMismatch",

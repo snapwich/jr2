@@ -49,11 +49,16 @@ type dialPolicy struct {
 }
 
 var (
-	cgnat      = netip.MustParsePrefix("100.64.0.0/10")
-	thisNet    = netip.MustParsePrefix("0.0.0.0/8")
-	broadcast  = netip.MustParseAddr("255.255.255.255")
-	siteLocal  = netip.MustParsePrefix("fec0::/10")
-	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
+	thisNet   = netip.MustParsePrefix("0.0.0.0/8")
+	broadcast = netip.MustParseAddr("255.255.255.255")
+	siteLocal = netip.MustParsePrefix("fec0::/10")
+	nat64     = netip.MustParsePrefix("64:ff9b::/96")
+	// v4Compat is the IPv4-compatible form (RFC 4291, deprecated), and
+	// localNAT64 the local-use NAT64 prefix (RFC 8215), whose IPv4 address
+	// the network's own translator chooses.
+	v4Compat   = netip.MustParsePrefix("::/96")
+	localNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
 	sixToFour  = netip.MustParsePrefix("2002::/16")
 	awsMetaV6  = netip.MustParseAddr("fd00:ec2::254")
 	reservedV4 = netip.MustParsePrefix("240.0.0.0/4")
@@ -61,16 +66,18 @@ var (
 
 // refuse is "" when the policy permits a dial of the address for the host,
 // else the reason. It reads an IPv4-mapped address as the IPv4 address, and
-// the IPv4 address that a NAT64 or 6to4 address carries as that address.
+// the IPv4 address that a NAT64, IPv4-compatible or 6to4 address carries as
+// that address. A local-use NAT64 address is a private address.
 func (p dialPolicy) refuse(ip netip.Addr, port, host string) string {
 	ip = ip.Unmap()
-	if ip.Is6() && (nat64.Contains(ip) || sixToFour.Contains(ip)) {
+	if ip.Is6() && !ip.IsLoopback() && !ip.IsUnspecified() &&
+		(nat64.Contains(ip) || v4Compat.Contains(ip) || sixToFour.Contains(ip)) {
 		b := ip.As16()
 		var v4 [4]byte
-		if nat64.Contains(ip) {
-			copy(v4[:], b[12:16])
-		} else {
+		if sixToFour.Contains(ip) {
 			copy(v4[:], b[2:6])
+		} else {
+			copy(v4[:], b[12:16])
 		}
 		if r := p.refuse(netip.AddrFrom4(v4), port, host); r != "" {
 			return r + " (inside " + ip.String() + ")"
@@ -87,7 +94,7 @@ func (p dialPolicy) refuse(ip netip.Addr, port, host string) string {
 	case ip.IsUnspecified() || thisNet.Contains(ip) || ip.IsMulticast() || ip == broadcast ||
 		reservedV4.Contains(ip) || siteLocal.Contains(ip):
 		return "an address that names no remote"
-	case ip.IsPrivate() || cgnat.Contains(ip):
+	case ip.IsPrivate() || cgnat.Contains(ip) || localNAT64.Contains(ip):
 		if p.namedHost != "" && strings.EqualFold(host, p.namedHost) {
 			return ""
 		}
@@ -127,7 +134,7 @@ func resolveGuarded(ctx context.Context, host, port string, p dialPolicy) ([]net
 	} else {
 		lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		addrs, err = net.DefaultResolver.LookupNetIP(lctx, "ip", host)
+		addrs, err = lookupNetIP(lctx, "ip", fqdn(host))
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %v", host, err)
 		}
@@ -141,6 +148,23 @@ func resolveGuarded(ctx context.Context, host, port string, p dialPolicy) ([]net
 		}
 	}
 	return addrs, nil
+}
+
+// lookupNetIP is the resolver of the guard; a test replaces it.
+var lookupNetIP = net.DefaultResolver.LookupNetIP
+
+// fqdn is a DNS name with its trailing dot, so the resolver looks it up as
+// it is written and never under a domain of the pod's search list: in a
+// cluster, `github.com` is first asked as `github.com.<namespace>.svc.<domain>`,
+// a name that a Service of the cluster can hold. An address is kept as it is.
+func fqdn(host string) string {
+	if host == "" || strings.HasSuffix(host, ".") {
+		return host
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return host
+	}
+	return host + "."
 }
 
 // dialer is a net.Dialer whose Control judges each address that it is about
@@ -277,7 +301,7 @@ func (c *connector) serve(conn net.Conn) {
 	var up net.Conn
 	if err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		up, err = c.policy.dialer(host).DialContext(ctx, "tcp", net.JoinHostPort(host, port))
+		up, err = c.policy.dialer(host).DialContext(ctx, "tcp", net.JoinHostPort(fqdn(host), port))
 		cancel()
 	}
 	if err != nil {

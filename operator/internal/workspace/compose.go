@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,24 +86,88 @@ func port(n int32, proto corev1.Protocol) networkingv1.NetworkPolicyPort {
 	return networkingv1.NetworkPolicyPort{Protocol: ptr.To(proto), Port: &p}
 }
 
-// proxyPorts are the ports of `proxy` that a Sandbox reaches (ADR-0084).
-func proxyPorts() []networkingv1.NetworkPolicyPort {
-	return []networkingv1.NetworkPolicyPort{
-		port(PortDNS, corev1.ProtocolUDP), port(PortDNS, corev1.ProtocolTCP),
-		port(PortHTTP, corev1.ProtocolTCP), port(PortTLS, corev1.ProtocolTCP),
+// SandboxPorts are the TCP ports where `proxy` serves the Sandbox and the Command pods of the
+// Workspace, sorted (ADR-0084): 80 and 443, the port of each entry of the Egress list (an entry
+// with no port: 443 and 80), the port of each host that a granted Held secret binds (none: 443),
+// and the port where the Sandbox fetches each bound Repo (repoSandboxPort). These are the ports
+// that `proxy` listens on (effector/internal/proxy, config.go); a per-run Repo adds none, because
+// `proxy` refuses one on another port. The check of the facts refuses each port of the
+// Custodian's own (CustodianPorts).
+func SandboxPorts(f *WorkspaceFacts) []int32 {
+	set := map[int32]bool{PortHTTP: true, PortTLS: true}
+	for _, e := range f.Proxy.Egress {
+		if e.Port != 0 {
+			set[int32(e.Port)] = true
+		}
 	}
+	for _, h := range f.Proxy.Held {
+		if !h.Sandbox {
+			continue
+		}
+		for _, host := range h.Hosts {
+			set[heldHostPort(host)] = true
+		}
+	}
+	for _, r := range f.Proxy.Repos {
+		set[repoSandboxPort(r.URL)] = true
+	}
+	out := make([]int32, 0, len(set))
+	for p := range set {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// heldHostPort is the port of a bound host of a Held secret, `host` or `host:port`: 443 when it
+// names none, as `proxy` reads it.
+func heldHostPort(hostPort string) int32 {
+	if _, p, err := net.SplitHostPort(hostPort); err == nil {
+		if n, err := strconv.ParseInt(p, 10, 32); err == nil {
+			return int32(n)
+		}
+	}
+	return PortTLS
+}
+
+// repoSandboxPort is the port where the Sandbox fetches a Repo through `proxy` (ADR-0053): the
+// url's port for an `https` url that names one, else 443. The cache, not the Sandbox, dials an
+// `ssh` or `http` remote at its own port, so that port is no port of `proxy` (parseRepo of
+// effector/internal/proxy, repos.go).
+func repoSandboxPort(raw string) int32 {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, schemeHTTPS) || u.Port() == "" {
+		return PortTLS
+	}
+	n, err := strconv.ParseInt(u.Port(), 10, 32)
+	if err != nil {
+		return PortTLS
+	}
+	return int32(n)
+}
+
+// proxyPorts are the ports of `proxy` that a Sandbox reaches (ADR-0084): DNS on UDP and TCP, and
+// each port of SandboxPorts.
+func proxyPorts(f *WorkspaceFacts) []networkingv1.NetworkPolicyPort {
+	ports := SandboxPorts(f)
+	out := make([]networkingv1.NetworkPolicyPort, 0, len(ports)+2)
+	out = append(out, port(PortDNS, corev1.ProtocolUDP), port(PortDNS, corev1.ProtocolTCP))
+	for _, p := range ports {
+		out = append(out, port(p, corev1.ProtocolTCP))
+	}
+	return out
 }
 
 // commandPorts are the ports of the Custodian that a Command pod reaches: the ports of `proxy` and
 // the Effector's port for a guest agent, and not the Harness's (ADR-0084).
-func commandPorts() []networkingv1.NetworkPolicyPort {
-	return append(proxyPorts(), port(PortGuestEffector, corev1.ProtocolTCP))
+func commandPorts(f *WorkspaceFacts) []networkingv1.NetworkPolicyPort {
+	return append(proxyPorts(f), port(PortGuestEffector, corev1.ProtocolTCP))
 }
 
 // SandboxPolicy is the Fence of the Sandbox (ADR-0084): one peer, its own Custodian, on the ports
 // of `proxy` and the two ports where a guest agent connects. No other egress and no ingress.
 func SandboxPolicy(in Input) *networkingv1.NetworkPolicy {
-	ports := append(proxyPorts(), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
+	ports := append(proxyPorts(in.F), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
 	return &networkingv1.NetworkPolicy{
 		ObjectMeta: in.meta(SandboxPolicyName(in.Pair), RoleSandbox),
 		Spec: networkingv1.NetworkPolicySpec{
@@ -131,7 +196,7 @@ func CommandPolicy(in Input) *networkingv1.NetworkPolicy {
 			Ingress:     []networkingv1.NetworkPolicyIngressRule{},
 			Egress: []networkingv1.NetworkPolicyEgressRule{{
 				To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: in.selector(RoleCustodian)}}},
-				Ports: commandPorts(),
+				Ports: commandPorts(in.F),
 			}},
 		},
 	}
@@ -143,7 +208,7 @@ func CommandPolicy(in Input) *networkingv1.NetworkPolicy {
 // the Effector; the operator to the ports where it reads the public keys. Its egress is open: a
 // policy cannot decide by name, and the dial guard and the Egress list do (ADR-0084).
 func CustodianPolicy(in Input) *networkingv1.NetworkPolicy {
-	sandboxPorts := append(proxyPorts(), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
+	sandboxPorts := append(proxyPorts(in.F), port(PortGuestHarness, corev1.ProtocolTCP), port(PortGuestEffector, corev1.ProtocolTCP))
 	return &networkingv1.NetworkPolicy{
 		ObjectMeta: in.meta(CustodianPolicyName(in.Pair), RoleCustodian),
 		Spec: networkingv1.NetworkPolicySpec{
@@ -156,7 +221,7 @@ func CustodianPolicy(in Input) *networkingv1.NetworkPolicy {
 				},
 				{
 					From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: in.selector(RoleCommand)}}},
-					Ports: commandPorts(),
+					Ports: commandPorts(in.F),
 				},
 				{
 					From:  []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: in.C.Orchestrator.PodLabels}}},
@@ -181,7 +246,7 @@ func svcPort(name string, n int32, proto corev1.Protocol) corev1.ServicePort {
 
 // Service is the Custodian's Service (ADR-0084): one address family, and each port's port, target
 // port and container port are one number. It carries the ports that a Sandbox, a Command pod and
-// the Orchestrator reach: the Orchestrator dials the Harness and the Effector at the Service's
+// the Orchestrator reach, each port of SandboxPorts included: the Orchestrator dials the Harness and the Effector at the Service's
 // address (ADR-0058). The operator reads the keys at the pod's own address.
 func Service(in Input) *corev1.Service {
 	return &corev1.Service{
@@ -190,7 +255,7 @@ func Service(in Input) *corev1.Service {
 			Type:           corev1.ServiceTypeClusterIP,
 			Selector:       in.selector(RoleCustodian),
 			IPFamilyPolicy: ptr.To(corev1.IPFamilyPolicySingleStack),
-			Ports: []corev1.ServicePort{
+			Ports: append([]corev1.ServicePort{
 				svcPort("dns-udp", PortDNS, corev1.ProtocolUDP),
 				svcPort("dns-tcp", PortDNS, corev1.ProtocolTCP),
 				svcPort("http", PortHTTP, corev1.ProtocolTCP),
@@ -199,9 +264,21 @@ func Service(in Input) *corev1.Service {
 				svcPort("orch-harness", PortOrchHarness, corev1.ProtocolTCP),
 				svcPort("guest-effector", PortGuestEffector, corev1.ProtocolTCP),
 				svcPort("orch-effector", PortOrchEffector, corev1.ProtocolTCP),
-			},
+			}, otherProxyPorts(in.F, svcPort)...),
 		},
 	}
+}
+
+// otherProxyPorts are the ports of SandboxPorts other than 80 and 443, each made by mk with the
+// name `egress-<port>`: the Service and the `proxy` container carry each one (ADR-0084).
+func otherProxyPorts[T any](f *WorkspaceFacts, mk func(name string, n int32, proto corev1.Protocol) T) []T {
+	var out []T
+	for _, p := range SandboxPorts(f) {
+		if p != PortHTTP && p != PortTLS {
+			out = append(out, mk("egress-"+strconv.Itoa(int(p)), p, corev1.ProtocolTCP))
+		}
+	}
+	return out
 }
 
 // configItems is a volume of the pair's ConfigMap with only the given keys.
@@ -381,10 +458,12 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 			{Name: EnvProxyConfig, Value: ProxyConfigDir + "/" + ProxyConfigKey},
 			{Name: EnvKeyDir, Value: KeyDir},
 		},
-		Ports: []corev1.ContainerPort{
+		Ports: append([]corev1.ContainerPort{
 			{Name: "dns-udp", ContainerPort: PortDNS, Protocol: corev1.ProtocolUDP},
 			tcp("dns-tcp", PortDNS), tcp("http", PortHTTP), tcp("tls", PortTLS), tcp("proxy-keys", PortProxyKeys),
-		},
+		}, otherProxyPorts(in.F, func(name string, n int32, proto corev1.Protocol) corev1.ContainerPort {
+			return corev1.ContainerPort{Name: name, ContainerPort: n, Protocol: proto}
+		})...),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: "proxy-keys", MountPath: KeyDir},
 			{Name: "proxy-config", MountPath: ProxyConfigDir, ReadOnly: true},
@@ -470,8 +549,13 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 			{Name: "effector-tmp", MountPath: "/tmp"},
 			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
-		// A push runs git on a bundle of up to 1 GiB in its scratch (ADR-0067, ADR-0080).
-		Resources:                kitResources("100m", "512Mi"),
+		// The second exception to request = limit (ADR-0060): a push imports its bundle with
+		// `git index-pack` in its scratch (ADR-0067, ADR-0080), and an OOM there costs the Effects in
+		// flight, which the ledger settles.
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
 		SecurityContext:          restricted(true),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}

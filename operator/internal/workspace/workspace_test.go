@@ -262,7 +262,8 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 		if c.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError || c.StartupProbe.Exec == nil || c.ReadinessProbe.Exec == nil {
 			t.Fatalf("%s: probes and termination message", c.Name)
 		}
-		if _, ok := c.Resources.Limits[corev1.ResourceCPU]; ok || !c.Resources.Requests.Memory().Equal(*c.Resources.Limits.Memory()) {
+		// The effector is the exception to request = limit (ADR-0060, TestTheEffectorsResources).
+		if _, ok := c.Resources.Limits[corev1.ResourceCPU]; ok || (c.Name != "effector" && !c.Resources.Requests.Memory().Equal(*c.Resources.Limits.Memory())) {
 			t.Fatalf("%s: memory request = limit and no cpu limit: %+v", c.Name, c.Resources)
 		}
 	}
