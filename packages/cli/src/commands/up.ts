@@ -133,7 +133,10 @@ import {
   rawPublicKeyOf,
 } from "../instance-custodian.ts";
 import {
+  CAPABILITY_KEY_SECRET,
+  ensureCapabilityKey,
   probeLines,
+  readCapabilityKey,
   REPO_CACHE,
   repoCacheConfigMap,
   repoCacheObjects,
@@ -1295,6 +1298,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
 
   // --- operator (per-cluster, shared): after the provider preflight ------------------------------
+  // The public half of the operator's capability key, which the Repo cache's config holds (ADR-0051): the operator
+  // signs each pair's capability with the private half, which only its Deployment mounts.
+  let capabilityKey: string | undefined;
   if (config.operator?.manage === false) {
     activity(
       io,
@@ -1303,6 +1309,19 @@ export async function up(args: string[], io: Io): Promise<number> {
           ? `; its image ${operatorImage} still reads the Sandbox nodes and runs the trial pods (ADR-0085)`
           : ""),
     );
+    if (carried.composesSandbox) {
+      capabilityKey = await readCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
+      if (capabilityKey === undefined) {
+        activity(
+          io,
+          `refusing: the Secret ${CAPABILITY_KEY_SECRET} of ${OPERATOR_NAMESPACE} holds no Ed25519 key that jr2 up can ` +
+            "read. With operator.manage: false, your operator mounts it (`private.pem`, a PKCS #8 PEM) and the Repo " +
+            "cache needs its public half (`public`, the base64 of its 32 bytes); create it, or remove operator.manage, " +
+            "and jr2 up makes it (ADR-0051).",
+        );
+        return 1;
+      }
+    }
   } else {
     const image = operatorImage!;
     const existing = await kube.getJson({
@@ -1314,12 +1333,15 @@ export async function up(args: string[], io: Io): Promise<number> {
     const deployed = existing?.metadata.labels?.[LABEL_VERSION];
     if (deployed && compareVersions(deployed, KIT_VERSION) > 0) {
       activity(io, `operator: leaving v${deployed} (newer than this kit's v${KIT_VERSION} — never downgraded)`);
+      capabilityKey = await ensureCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
     } else {
       activity(io, `operator: applying v${KIT_VERSION} (${image})${deployed ? ` over v${deployed}` : ""}`);
       await kube.apply({
         manifest: await operatorManifest(image, priorityClassNames(config.priorityClasses).control),
         ...ctx,
       });
+      // The operator's pod mounts the key, so it is there before the rollout: made when absent, never replaced.
+      capabilityKey = await ensureCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
       await kube.label({
         kind: "deployment",
         name: OPERATOR_DEPLOYMENT,
@@ -1615,7 +1637,14 @@ export async function up(args: string[], io: Io): Promise<number> {
         apiVersion: "v1",
         kind: "List",
         items: [
-          repoCacheConfigMap({ namespace, labels: cacheLabels, credentials, clusterCidrs: convergedClusterCidrs }),
+          repoCacheConfigMap({
+            namespace,
+            labels: cacheLabels,
+            credentials,
+            clusterCidrs: convergedClusterCidrs,
+            // Set above: by the operator's converge, or read with operator.manage: false (ADR-0051).
+            capabilityKey: capabilityKey!,
+          }),
           ...repoCacheObjects({
             namespace,
             image: refs["repo-cache"],

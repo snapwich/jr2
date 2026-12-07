@@ -3,5 +3,7 @@
     { "match": "github.com/acme/", "tokenSecret": "jr2-git-01234567" },
     { "match": "*", "sshSecret": "jr2-git-ssh" }
   ],
-  "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/16"]
+  "clusterCidrs": ["10.244.0.0/16", "10.96.0.0/16"],
+  "capabilityKey": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+  "namespace": "jr2-demo"
 }

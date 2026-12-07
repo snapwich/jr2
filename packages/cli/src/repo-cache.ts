@@ -1,7 +1,9 @@
 // The Instance's Repo cache (ADR-0051, ADR-0053, ADR-0084): one pod with a volume, the StatefulSet
-// `jr2-repo-cache`, its Service on port 8080 with no token, and its NetworkPolicy, which admits the
-// Custodians of the Instance alone and has no egress rule: the cache's egress is open, as a Custodian's
-// is, and its dial guard decides each address (operator/internal/instancecache/guard.go).
+// `jr2-repo-cache`, its Service on port 8080, and its NetworkPolicy, which admits the Custodians of the
+// Instance alone and has no egress rule. Each request carries its Custodian's capability, which the
+// operator signs with the key of the Secret `jr2-capability-key`; the cache's config holds the public
+// half. The cache's egress is open, as a Custodian's is, and its dial guard decides each address
+// (operator/internal/instancecache/guard.go).
 // `jr2 up` applies these objects when a registered Machine composes a Sandbox with a Repo Slot.
 //
 // The objects are the operator's `instancecache.Objects` for the same Shape: the golden file
@@ -11,6 +13,9 @@
 //
 // The cache has no Role, and the Orchestrator has no way to it (ADR-0051). `jr2 up` states each bound
 // Repo to it with `probe`, by `kubectl exec`, with the rights of the person who runs `jr2 up`.
+
+import { createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import type { KubeAdmin } from "./kube.ts";
 
 /** The name of the cache's StatefulSet, Service, NetworkPolicy and ConfigMap. */
 export const REPO_CACHE = "jr2-repo-cache";
@@ -166,23 +171,82 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
   return [statefulSet, service, policy];
 }
 
-/** The cache's ConfigMap (instancecache.Config): `git.credentials`, names only, and the cluster's pod and Service
- * CIDRs, which the cache's dial guard refuses as a private range unless the config names the host exactly. The cache's
- * NetworkPolicy admits ingress alone, so its guard is its only egress control (ADR-0051, ADR-0059). */
+/** The cache's ConfigMap (instancecache.Config): `git.credentials`, names only; the cluster's pod and Service
+ * CIDRs, which the cache's dial guard refuses as a private range unless the config names the host exactly (the cache's
+ * NetworkPolicy admits ingress alone, so its guard is its only egress control, ADR-0059); and the public half of the
+ * operator's capability key with the Instance's namespace: the cache serves a request only with a capability that
+ * the key signed for this namespace (ADR-0051). */
 export function repoCacheConfigMap(opts: {
   namespace: string;
   labels: Record<string, string>;
   credentials: readonly RepoCacheCredential[];
   clusterCidrs: readonly string[];
+  /** The base64 of the 32 bytes of the operator's Ed25519 public key (`capabilityKeyPublic`). */
+  capabilityKey: string;
 }): Record<string, unknown> {
   return {
     apiVersion: "v1",
     kind: "ConfigMap",
     metadata: { name: REPO_CACHE, namespace: opts.namespace, labels: { ...opts.labels, ...OWN } },
     data: {
-      "config.json": JSON.stringify({ credentials: opts.credentials, clusterCidrs: [...opts.clusterCidrs] }),
+      "config.json": JSON.stringify({
+        credentials: opts.credentials,
+        clusterCidrs: [...opts.clusterCidrs],
+        capabilityKey: opts.capabilityKey,
+        namespace: opts.namespace,
+      }),
     },
   };
+}
+
+/** The Secret of the operator's namespace that holds the operator's Ed25519 key, which signs each pair's capability at
+ * the cache (ADR-0051; operator/internal/workspace `CapabilityKeySecret`). The operator's Deployment mounts its
+ * `private.pem` read-only; the operator has no right on Secrets. */
+export const CAPABILITY_KEY_SECRET = "jr2-capability-key";
+/** The key of the PKCS #8 PEM of the private key, which the operator reads. */
+const CAPABILITY_KEY_PRIVATE = "private.pem";
+/** The key of the public half: the base64 of its 32 bytes, which `jr2 up` writes into the cache's config. */
+const CAPABILITY_KEY_PUBLIC = "public";
+
+/** A new capability key: the Secret's manifest, and the public half as the cache's config holds it. */
+export function newCapabilityKey(namespace: string): { manifest: Record<string, unknown>; publicKey: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pub = rawPublic(publicKey);
+  return {
+    publicKey: pub,
+    manifest: {
+      apiVersion: "v1",
+      kind: "Secret",
+      metadata: { name: CAPABILITY_KEY_SECRET, namespace, labels: { "app.kubernetes.io/part-of": "jr2" } },
+      type: "Opaque",
+      stringData: {
+        [CAPABILITY_KEY_PRIVATE]: privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+        [CAPABILITY_KEY_PUBLIC]: pub,
+      },
+    },
+  };
+}
+
+/** The base64 of the 32 bytes of an Ed25519 public key: the last 32 bytes of its SPKI DER. */
+function rawPublic(key: KeyObject): string {
+  const der = key.export({ format: "der", type: "spki" });
+  return der.subarray(der.length - 32).toString("base64");
+}
+
+/** The public half of the capability key from the Secret's data (base64 values, as the API gives them): its `public`
+ * key, else the half of its `private.pem`; undefined when neither reads as an Ed25519 key. */
+export function capabilityKeyPublic(data: Record<string, string> | undefined): string | undefined {
+  const text = (k: string) => (data?.[k] !== undefined ? Buffer.from(data[k], "base64").toString("utf8") : undefined);
+  const pub = text(CAPABILITY_KEY_PUBLIC)?.trim();
+  if (pub !== undefined && /^[A-Za-z0-9+/]{43}=$/.test(pub) && Buffer.from(pub, "base64").length === 32) return pub;
+  const pem = text(CAPABILITY_KEY_PRIVATE);
+  if (pem === undefined) return undefined;
+  try {
+    const key = createPublicKey({ key: pem, format: "pem" });
+    return key.asymmetricKeyType === "ed25519" ? rawPublic(key) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The argv of `probe` in the cache's container (ADR-0051): it states each url as a binding of a
@@ -221,4 +285,42 @@ export function probeLines(output: string): ProbeLine[] {
     });
   }
   return out;
+}
+
+/** The public half of the capability key of the operator's namespace, or undefined when the Secret is absent or holds
+ * no Ed25519 key. With `operator.manage: false`, `jr2 up` reads only this (ADR-0051). */
+export async function readCapabilityKey(
+  kube: Pick<KubeAdmin, "getJson">,
+  opts: { namespace: string; context?: string },
+): Promise<string | undefined> {
+  const secret = await kube.getJson<{ data?: Record<string, string> }>({
+    kind: "secret",
+    name: CAPABILITY_KEY_SECRET,
+    namespace: opts.namespace,
+    ...(opts.context !== undefined ? { context: opts.context } : {}),
+  });
+  return capabilityKeyPublic(secret?.data);
+}
+
+/** The capability key of the operator's namespace: made when it is absent, and never replaced (a new key would refuse
+ * each capability of the live pairs). It is created, not applied, so no annotation holds its value. Gives its public
+ * half; throws, with the Secret's name, when the Secret that exists holds no Ed25519 key (ADR-0051). */
+export async function ensureCapabilityKey(
+  kube: Pick<KubeAdmin, "getJson" | "create">,
+  opts: { namespace: string; context?: string },
+): Promise<string> {
+  const { manifest, publicKey } = newCapabilityKey(opts.namespace);
+  const made = await kube.create({
+    manifest: JSON.stringify(manifest),
+    ...(opts.context !== undefined ? { context: opts.context } : {}),
+  });
+  if (made === "created") return publicKey;
+  const have = await readCapabilityKey(kube, opts);
+  if (have === undefined) {
+    throw new Error(
+      `the Secret ${CAPABILITY_KEY_SECRET} of ${opts.namespace} holds no Ed25519 key (\`${CAPABILITY_KEY_PRIVATE}\`, ` +
+        `\`${CAPABILITY_KEY_PUBLIC}\`); delete it, and \`jr2 up\` makes a new one (ADR-0051)`,
+    );
+  }
+  return have;
 }
