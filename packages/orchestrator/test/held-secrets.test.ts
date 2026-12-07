@@ -255,6 +255,19 @@ test("R2: the kit's names are not a held secret's to take", () => {
   assert.match(refusal(held({ name: "lower_case" })), /not an env var name/);
 });
 
+// The TSDoc of `SecretEntry.name` is the source of the Reference page (ADR-0072): the R2 refusal
+// that it quotes is the refusal that `jr2 up` gives.
+test("R2: the TSDoc of secrets[].name quotes the refusal that jr2 up gives", async () => {
+  const source = await readFile(new URL("../src/config.ts", import.meta.url), "utf8");
+  const quoted = /`(secrets\[<i>\]\.name <NAME> is the kit's[^`]*)`/.exec(source)?.[1];
+  assert.ok(quoted, "config.ts quotes the R2 refusal");
+  const message = refusal(held({ name: "HTTPS_PROXY" }));
+  assert.ok(
+    message.startsWith(quoted.replace("<i>", "0").replace("<NAME>", "HTTPS_PROXY")),
+    `the TSDoc quotes:\n  ${quoted}\njr2 up gives:\n  ${message}`,
+  );
+});
+
 // operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
 // converge and the Harness check their lists against it too, so a name that one refuses and
 // another lets through cannot come unseen (ADR-0059, ADR-0084).

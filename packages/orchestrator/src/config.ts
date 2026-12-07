@@ -333,8 +333,9 @@ export type SecretEntry = {
    * `workspace()` lists it under `secrets`. As an Effect secret, the name that `secret("<name>")` names, and the name of the
    * Effector's file. For a Held secret, it must match `[A-Z_][A-Z0-9_]*`:
    * `secrets[<i>].name "<name>" is not an env var name ([A-Z_][A-Z0-9_]*)`. It must not start with
-   * `JR2_` and must not be a proxy or trust variable of the kit:
-   * `secrets[<i>].name <NAME> is the kit's — JR2_ names and the proxy and trust variables belong to the mechanism`.
+   * `JR2_`, and must not be a proxy or trust variable of the kit, `LD_PRELOAD`, or a name of the
+   * Agent's own env (`PATH`, `HOME`, `TMPDIR`, the CPU hints, git's system config):
+   * `secrets[<i>].name <NAME> is the kit's — JR2_ names, the proxy and trust variables, LD_PRELOAD and the names of the Agent's own env (PATH, HOME, TMPDIR, the CPU hints, git's system config) belong to the mechanism`.
    * One name, one entry: `secrets[<i>].name <NAME> is held twice`. */
   name: string;
   // `jr2 up` writes it into the Secret of each placement that names it —
