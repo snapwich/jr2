@@ -73,6 +73,10 @@ var repoCache = pushkind.DefaultRepoCache
 // binary's tests set it.
 var commandPodRoot string
 
+// commandCloneURL gives the url that a Command pod clones: nil is the Repo's own https url (package
+// commandkind). Only this binary's tests set it: no Repo cache serves their remotes.
+var commandCloneURL func(repoURL string) (string, error)
+
 // guardOf is the dial guard of each kind of this Effector (ADR-0059, ADR-0068): the cluster's
 // ranges of its config, and the tests' exemption of loopback (dialGuard) when they set one.
 func guardOf(config *secrets.Config) *dialguard.Guard {
@@ -170,7 +174,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
 			Sandbox: sandbox, SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
-			PodRoot: commandPodRoot, Secrets: held, Scrubber: scrubber}
+			PodRoot: commandPodRoot, CloneURL: commandCloneURL, Secrets: held, Scrubber: scrubber}
 	}
 	opts := server.Options{Runner: runner, Scrubber: scrubber, Replica: replica, Log: logger}
 	if runner.Mac != nil {

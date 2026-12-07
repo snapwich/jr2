@@ -157,6 +157,7 @@ export const COMMAND_VALUE_PATTERN = /^[A-Za-z0-9._~+/=-]{16,200}$/;
 
 /**
  * A credentialed `command` start: argv against the pinned commit, with only the env named.
+ * `url` is the Repo Slot's Binding url, which the Command pod clones from the cache (ADR-0068).
  * `value` is the random value of the Command object that the Orchestrator wrote for this start
  * (ADR-0068): the guest agent of the Command pod gives it when it connects to the Effector, so the
  * Effector knows that pod, and neither the Sandbox nor another Command pod can answer in its place.
@@ -167,6 +168,9 @@ export const CommandStartShape = z.strictObject({
   kind: z.literal("command"),
   command: z.strictObject({
     repo: RepoRefShape,
+    // The Repo Slot's Binding url: the guest agent of the Command pod clones the Repo by its own
+    // https url, which the pair's `proxy` sends to the cache, as a Sandbox's attach does (ADR-0068).
+    url: z.string(),
     branch: z.string(),
     pin: z.string().optional(),
     argv: z.array(z.string()).min(1),

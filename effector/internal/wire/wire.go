@@ -187,7 +187,11 @@ type EnvRef struct {
 // CommandSpec is a credentialed command's part of a start (ADR-0067): argv, run against the
 // pinned commit checked out into the Effect's own scratch, with only the env the author named.
 type CommandSpec struct {
-	Repo   RepoRef           `json:"repo"`
+	Repo RepoRef `json:"repo"`
+	// URL is the Repo Slot's Binding url. The guest agent of a Command pod clones the Repo by its own
+	// https url, which the pair's `proxy` sends to the Instance's cache, as a Sandbox's attach does
+	// (ADR-0068, ADR-0051). The Effector of a Sandbox's Custodian refuses a start with none.
+	URL    string            `json:"url,omitempty"`
 	Branch string            `json:"branch"`
 	Pin    string            `json:"pin,omitempty"`
 	Argv   []string          `json:"argv"`

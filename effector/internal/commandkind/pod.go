@@ -11,20 +11,37 @@ package commandkind
 //     the Command pod: neither the Sandbox nor another Command pod has the value. It waits for that
 //     connection within the command's own timeout. At most MaxPods commands wait for or hold a pod
 //     at one time; one more could not start.
-//  2. The commit (the pin, read from the Sandbox's guest agent when the start came) goes from the
-//     Sandbox to the pod as a git bundle of its whole history (carry), and never through the Repo
-//     cache. Nothing is written into the Sandbox: the Effector writes the bundle's header (one ref,
-//     `refs/heads/command`, at the pin) into the pod, then the pack that the Sandbox's git streams
-//     (`pack-objects --revs --stdout` of the pin) by the safe stream write, a part at a time: it
-//     reads the next part of the Sandbox's output only when the pod wrote all but a small window of
-//     what came before, so it never holds the bundle, and it counts the bytes against the bound of
-//     a Handoff, 1 GiB (ADR-0080). In the pod, as a nested Workspace's
-//     cut takes a Handoff (ADR-0080): the bundle must name exactly one ref, at the pin; it is
-//     unbundled into a git folder of its own whose alternates are the clone's objects; the clone
-//     fetches that ref over file:// with fetch.fsckObjects, so git checks each object that enters
-//     it; the fetched ref must be the pin; then a detached checkout of the pin. A commit's id is the
-//     hash of its content, so a Sandbox that bundles another commit, or other objects, cannot put
-//     another tree under the pin. No LFS filter is configured, so each Git LFS file is its pointer.
+//  2. The commit (the pin, read from the Sandbox's guest agent when the start came) comes from the
+//     Repo cache first, and the Effector carries only what the cache does not hold (ADR-0068,
+//     ADR-0051). The pod's guest agent clones the Repo as a Sandbox's attach does: its own https
+//     url, the blob filter, no checkout (clone). The pod is behind the Fence of its Sandbox, so the
+//     clone goes to the pair's `proxy`, which sends it to the cache with the pair's capability; the
+//     Effector holds no part of it. A clone that fails is a command that could not start, with
+//     git's words, the cache's reason among them. When the clone holds the pin, nothing is carried.
+//     Else the Effector finds the commits that both hold, in the two directions: it asks the pod for
+//     its clone's tips (the newest remote branches, at most maxTips) and the Sandbox which of them
+//     it holds, then the Sandbox for its own remote tips and the pod which of them its clone holds.
+//     The cache is often ahead of the Sandbox on each branch (a fetch of the clone makes the cache
+//     ask the remote, ADR-0053), and then only the Sandbox's own tips are common. It carries a
+//     bundle of the pin with the common tips as its prerequisites: an answer of either pod that
+//     names a commit the Effector did not ask about is refused. Nothing is written into the
+//     Sandbox: the Effector writes the bundle's
+//     header (the prerequisites, and one ref, `refs/heads/command`, at the pin) into the pod, then
+//     the pack that the Sandbox's git streams (`pack-objects --revs --stdout` of the pin, less the
+//     prerequisites) by the safe stream write, a part at a time: it reads the next part of the
+//     Sandbox's output only when the pod wrote all but a small window of what came before, so it
+//     never holds the bundle, and it counts the bytes against the bound of a Handoff, 1 GiB
+//     (ADR-0080). In the pod, as a nested Workspace's cut takes a Handoff (ADR-0080): the bundle
+//     must name exactly one ref, at the pin; it is unbundled into a git folder of its own whose
+//     alternates are the clone's objects, and git refuses it there when the clone lacks a
+//     prerequisite; the clone fetches that ref over file:// with fetch.fsckObjects, so git checks
+//     each object that enters it (each object alone: the clone is partial, so a link to a blob
+//     above the filter is not checked; carryMissing); the fetched ref must be the pin; then a
+//     detached checkout of the pin. A blob above the filter that the new commits did not change is
+//     in neither the clone nor the bundle: the checkout gets it from the cache, by git's own fetch
+//     of a missing object, as a Sandbox's checkout does. A commit's id is the hash of its content,
+//     so a Sandbox that bundles another commit, or other objects, cannot put another tree under the
+//     pin, and neither can a cache. No LFS filter is configured, so each Git LFS file is its pointer (ADR-0053).
 //  3. The command is spawned in the pod, in the checkout, with PATH (the pod's own), HOME and TMPDIR
 //     (folders of the pod that are not the checkout), and each variable the author named as a
 //     `secretEnv`: the pod's guest agent reads each value from its own secret file. The Effector
@@ -41,13 +58,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
+	"github.com/snapwich/jr2/effector/internal/proxy"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -93,6 +114,9 @@ type PodRunner struct {
 	MaxBundle int64
 	// MaxPods is the most commands that wait for or hold a pod; 0 is DefaultMaxPods.
 	MaxPods int
+	// CloneURL gives the url that the Command pod clones for the Repo's url; nil is the Repo's own
+	// https url. Only tests, whose guest agents run on the test's host, set it.
+	CloneURL func(repoURL string) (string, error)
 
 	mu   sync.Mutex
 	pods int
@@ -103,6 +127,10 @@ type PodRunner struct {
 func (r *PodRunner) Missing(req *wire.StartRequest) string {
 	if req.Command.Value == "" {
 		return "none, and no Command object's value (command.value): a credentialed command runs in a Command pod (ADR-0068)"
+	}
+	if _, err := proxy.RepoHTTPSURL(req.Command.URL); err != nil {
+		return "none, and no Repo url that the cache takes (command.url): the Command pod clones the Repo from the " +
+			"cache (ADR-0068): " + err.Error()
 	}
 	for _, name := range req.Secrets() {
 		if _, ok := r.Secrets[name]; !ok {
@@ -274,11 +302,22 @@ var DirtyTimeout = 30 * time.Second
 // with more is said dirty, and no status runs.
 const maxFilterKeys = 64
 
+// The two pods whose guest agents the Effector asks: their words name them.
+const (
+	whoPod     = "the Command pod"
+	whoSandbox = "the Sandbox"
+)
+
 // git runs one git in the Command pod, and gives its stdout, or the words of why it failed.
 func git(ctx context.Context, conn *guestwire.Conn, g guestwire.Git) (string, string) {
-	const who = "the Command pod"
+	return gitOf(ctx, conn, whoPod, g, maxGitAnswer)
+}
+
+// gitOf runs one git in the pod of who, and gives at most most bytes of its stdout, or the words of
+// why it failed.
+func gitOf(ctx context.Context, conn *guestwire.Conn, who string, g guestwire.Git, most int64) (string, string) {
 	var out bytes.Buffer
-	g.Stdout, g.MaxStdout = &out, maxGitAnswer
+	g.Stdout, g.MaxStdout = &out, most
 	exit, err := conn.RunGit(ctx, g)
 	if err != nil {
 		return "", failure(ctx, who+"'s git did not run", err)
@@ -302,8 +341,30 @@ func writeSmall(ctx context.Context, conn *guestwire.Conn, root, rel, data strin
 	return w.Close()
 }
 
-// checkout carries the pinned commit from the Sandbox into the pod and checks it out there. It
-// gives "" or the words of why the command could not start.
+// cloneFilter is the blob filter of the clone: the attach's (CLONE_FILTER, packages/harness,
+// ADR-0051). A Command pod checks out one commit, so a slot's `clone: "full"` does not apply.
+const cloneFilter = "--filter=blob:limit=1m"
+
+// podCABundle is the bundle of the system store of a Command pod, which the operator mounts with
+// the Sandbox's CA in it (ADR-0059): the clone trusts `proxy` by it. The git of the guest agent runs
+// with a cleared env, so GIT_SSL_CAINFO of the pod's env does not reach it; the clone's config
+// keeps the path, for the fetch of a missing object too.
+const podCABundle = "/etc/ssl/certs/ca-certificates.crt"
+
+// maxTips is the most tips of the clone that the Effector asks about: the newest remote branches.
+// A tip that is not among them is not a prerequisite, so the bundle is larger, and still correct.
+const maxTips = 256
+
+// maxCloneWords is the most bytes of a failed clone's stderr that its outcome keeps.
+const maxCloneWords = 600
+
+// commitRemote is the remote, given on the command line alone, by which the clone fetches the
+// bundle's ref from the bundle's own git folder.
+const commitRemote = "jr2-commit"
+
+// checkout clones the Repo from the cache into the pod, carries what the clone lacks of the pinned
+// commit from the Sandbox, and checks the commit out there. It gives "" or the words of why the
+// command could not start.
 func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec) string {
 	podRoot := or(r.PodRoot, PodRoot)
 	for _, dir := range []string{"in", "checkout", "home", "tmp"} {
@@ -312,17 +373,188 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 		}
 	}
 	clone := path.Join(podRoot, "checkout")
-	// The pod's git folders are made in the pin's object format: a SHA-256 Repo pins a 64-hex id.
+	if why := r.clone(run, pod, spec, podRoot, clone); why != "" {
+		return why
+	}
+	cloneGit := path.Join(clone, ".git")
+	held, why := holds(run, pod, whoPod, cloneGit, []string{spec.Pin})
+	if why != "" {
+		return why
+	}
+	if len(held) == 0 {
+		if why := r.carryMissing(run, sandbox, pod, spec, podRoot, clone); why != "" {
+			return why
+		}
+	}
+	got, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
+		Args: []string{"rev-parse", "--verify", "-q", spec.Pin + "^{commit}"}})
+	if why != "" || strings.TrimSpace(got) != spec.Pin {
+		return "the Command pod's clone does not hold commit " + spec.Pin
+	}
+	if _, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
+		Args: []string{"--work-tree=" + clone, "checkout", "-q", "--detach", spec.Pin}}); why != "" {
+		return "commit " + spec.Pin + " could not be checked out: " + why
+	}
+	// The bundle and its git folder go before the command runs: it sees the checkout alone.
+	if err := pod.Remove(run, podRoot, "in"); err != nil {
+		return failure(run, "the Command pod's bundle could not be removed", err)
+	}
+	return ""
+}
+
+// clone clones the Repo into the pod's checkout folder, as a Sandbox's attach does
+// (packages/harness/src/attach.ts, ADR-0051): `git clone --no-checkout --filter=blob:limit=1m` of
+// the Repo's own https url, with the trust of the system store, under the clean config of each git
+// of the Effector. The pod's resolver and its Fence send it to the pair's `proxy`, and `proxy` to
+// the cache. It gives "" or the words of why the command could not start: git's last lines, which
+// hold the cache's reason.
+func (r *PodRunner) clone(run context.Context, pod *guestwire.Conn, spec *wire.CommandSpec, podRoot,
+	clone string) string {
+	cloneURL := r.CloneURL
+	if cloneURL == nil {
+		cloneURL = proxy.RepoHTTPSURL
+	}
+	url, err := cloneURL(spec.URL)
+	if err != nil {
+		return "the Repo's url has no https form that the cache takes: " + guestwire.Words(err.Error(), 300)
+	}
+	exit, err := pod.RunGit(run, guestwire.Git{Dir: podRoot,
+		Args: []string{"clone", "--no-checkout", cloneFilter, "--config", "http.sslCAInfo=" + podCABundle, "--",
+			url, clone}, Stdout: io.Discard, MaxStdout: maxGitAnswer})
+	if err != nil {
+		return failure(run, "the Command pod could not clone the Repo from the Repo cache", err)
+	}
+	if exit.Code != 0 || exit.Signal != "" {
+		return "the Command pod could not clone the Repo from the Repo cache: " + lastLines(exit.Stderr)
+	}
+	return ""
+}
+
+// lastLines is the end of a git's stderr, as words fit for an outcome: its last lines, joined, at
+// most maxCloneWords bytes. git prints the server's reason (`remote: ...`) before its own last line.
+func lastLines(stderr string) string {
+	var lines []string
+	for line := range strings.SplitSeq(strings.TrimSpace(stderr), "\n") {
+		// git's own note of where it clones names a folder of the pod, and no reason.
+		if !strings.HasPrefix(line, "Cloning into ") {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) > 4 {
+		lines = lines[len(lines)-4:]
+	}
+	for i := range lines {
+		lines[i] = strings.TrimSpace(lines[i])
+	}
+	text := strings.Join(lines, "; ")
+	if len(text) > maxCloneWords {
+		text = text[len(text)-maxCloneWords:]
+	}
+	return guestwire.Words(text, maxCloneWords)
+}
+
+// holds asks the git of who which of the commits ids its repository at gitDir holds, and gives
+// them. It fetches no missing object: `rev-list --missing=allow-any` turns off the lazy fetch of a
+// partial clone. An answer that names a commit the Effector did not ask about is refused: it is
+// the pod's word.
+func holds(run context.Context, conn *guestwire.Conn, who, gitDir string, ids []string) ([]string, string) {
+	asked := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		asked[id] = true
+	}
+	out, why := gitOf(run, conn, who, guestwire.Git{GitDir: gitDir,
+		Args:  []string{"rev-list", "--missing=allow-any", "--ignore-missing", "--no-walk", "--stdin"},
+		Stdin: []byte(strings.Join(ids, "\n") + "\n")}, int64(len(ids))*(64+2)+1)
+	if why != "" {
+		return nil, why
+	}
+	var held []string
+	for id := range strings.FieldsSeq(out) {
+		if !asked[id] {
+			return nil, who + "'s git named commit " + guestwire.Words(id, 80) + ", which the Effector did not ask about"
+		}
+		if !slices.Contains(held, id) {
+			held = append(held, id)
+		}
+	}
+	return held, ""
+}
+
+// tips are the tips of who's repository at gitDir: its newest remote branches, at most maxTips,
+// each a commit id of the pin's format. It is that pod's word: the other pod says which of them it
+// holds, and git in the Command pod refuses a bundle whose prerequisite its clone lacks.
+func tips(run context.Context, conn *guestwire.Conn, who, gitDir, pin string) ([]string, string) {
+	out, why := gitOf(run, conn, who, guestwire.Git{GitDir: gitDir,
+		Args: []string{"for-each-ref", "--sort=-committerdate", "--count=" + strconv.Itoa(maxTips),
+			"--format=%(objectname)", "refs/remotes/origin/"}}, maxTips*(64+2))
+	if why != "" {
+		return nil, why
+	}
+	var ids []string
+	for id := range strings.FieldsSeq(out) {
+		if !gitclean.IsSha(id) || len(id) != len(pin) {
+			return nil, who + "'s repository named a tip that is not a commit id: " + guestwire.Words(id, 80)
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) > maxTips {
+		return nil, who + "'s repository named more than " + strconv.Itoa(maxTips) + " tips"
+	}
+	return ids, ""
+}
+
+// common is the commits that both the Sandbox's repository and the pod's clone hold, which are the
+// bundle's prerequisites: the clone's tips that the Sandbox holds, and the Sandbox's own remote tips
+// that the clone holds. Each list of tips is one pod's word, and the other pod says which of them
+// it holds, so a commit is common only by the word of both.
+func (r *PodRunner) common(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+	cloneGit string) ([]string, string) {
+	sandboxGit := guestwire.In(r.SandboxRoot, spec.Repo.GitDir)
+	var both []string
+	for _, side := range []struct {
+		from, ask       *guestwire.Conn
+		fromWho, askWho string
+		fromGit, askGit string
+	}{
+		{pod, sandbox, whoPod, whoSandbox, cloneGit, sandboxGit},
+		{sandbox, pod, whoSandbox, whoPod, sandboxGit, cloneGit},
+	} {
+		have, why := tips(run, side.from, side.fromWho, side.fromGit, spec.Pin)
+		if why != "" {
+			return nil, why
+		}
+		if len(have) == 0 {
+			continue
+		}
+		held, why := holds(run, side.ask, side.askWho, side.askGit, have)
+		if why != "" {
+			return nil, why
+		}
+		for _, id := range held {
+			if !slices.Contains(both, id) {
+				both = append(both, id)
+			}
+		}
+	}
+	return both, ""
+}
+
+// carryMissing carries the commits of the pin that the pod's clone lacks from the Sandbox into the
+// clone, as refs/jr2/command. It gives "" or the words of why it could not.
+func (r *PodRunner) carryMissing(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+	podRoot, clone string) string {
+	cloneGit := path.Join(clone, ".git")
+	prerequisites, why := r.common(run, sandbox, pod, spec, cloneGit)
+	if why != "" {
+		return why
+	}
+	if why := r.carry(run, sandbox, pod, spec, podRoot, prerequisites); why != "" {
+		return why
+	}
+
 	format := "--object-format=" + gitclean.ObjectFormatOf(spec.Pin)
-	if _, why := git(run, pod, guestwire.Git{Dir: podRoot,
-		Args: []string{"init", "-q", "--template=", format, clone}}); why != "" {
-		return why
-	}
-
-	if why := r.carry(run, sandbox, pod, spec, podRoot); why != "" {
-		return why
-	}
-
 	in := path.Join(podRoot, "in")
 	bundle := path.Join(in, "commit.bundle")
 	heads, why := git(run, pod, guestwire.Git{Dir: in, Args: []string{"bundle", "list-heads", bundle}})
@@ -340,9 +572,23 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 	if err := pod.Mkdir(run, podRoot, "in/git/objects/info"); err != nil {
 		return failure(run, "the Command pod's git folder could not be made", err)
 	}
-	alternates := path.Join(clone, ".git", "objects") + "\n"
+	alternates := path.Join(cloneGit, "objects") + "\n"
 	if err := writeSmall(run, pod, podRoot, "in/git/objects/info/alternates", alternates); err != nil {
 		return failure(run, "the Command pod's git folder could not be made", err)
+	}
+	// git checks here that the clone holds each prerequisite, and that what each one reaches is
+	// in the folder's history. The clean config reads no ref of an alternate
+	// (core.alternateRefsCommand), and a blob above the filter is in neither the clone nor this
+	// folder, so each prerequisite is a ref of the folder first: git then walks none of them.
+	if len(prerequisites) > 0 {
+		var refs strings.Builder
+		for i, p := range prerequisites {
+			fmt.Fprintf(&refs, "create refs/jr2/have/%d %s\n", i, p)
+		}
+		if _, why := git(run, pod, guestwire.Git{GitDir: quarantine,
+			Args: []string{"update-ref", "--stdin"}, Stdin: []byte(refs.String())}); why != "" {
+			return "the Command pod's clone does not hold a tip that it named: " + why
+		}
 	}
 	if _, why := git(run, pod, guestwire.Git{GitDir: quarantine,
 		Args: []string{"bundle", "unbundle", bundle}}); why != "" {
@@ -352,10 +598,20 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 		Args: []string{"update-ref", commandRef, spec.Pin}}); why != "" {
 		return "the Sandbox's bundle does not hold commit " + spec.Pin + " (" + why + ")"
 	}
-	cloneGit := path.Join(clone, ".git")
+	// The clone is partial: a tree of the bundle can name a blob above the filter that neither the
+	// clone nor the bundle holds, which the checkout gets from the cache. git checks the links of a
+	// fetch (`index-pack --strict`) unless the fetch is from a promisor remote, where it checks each
+	// object alone (`--fsck-objects`). So the bundle's git folder is a promisor remote of this fetch
+	// alone, on the command line, with a filter that its upload-pack does not serve (its config has
+	// no uploadpack.allowFilter), so the fetch takes each object of the bundle that the clone lacks.
+	// Nothing of it is written into the clone's config.
 	if _, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
-		Args: []string{"-c", "fetch.fsckObjects=true", "-c", "protocol.file.allow=always", "fetch", "-q",
-			"--no-tags", "--no-write-fetch-head", "file://" + quarantine, "+" + commandRef + ":refs/jr2/command"}}); why != "" {
+		Args: []string{"-c", "fetch.fsckObjects=true", "-c", "protocol.file.allow=always",
+			"-c", "remote." + commitRemote + ".url=file://" + quarantine,
+			"-c", "remote." + commitRemote + ".promisor=true",
+			"-c", "remote." + commitRemote + ".partialCloneFilter=blob:limit=1m",
+			"fetch", "-q", "--no-tags", "--no-write-fetch-head", commitRemote,
+			"+" + commandRef + ":refs/jr2/command"}}); why != "" {
 		return "the commit's objects were refused: " + why
 	}
 	got, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
@@ -363,38 +619,33 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 	if why != "" || strings.TrimSpace(got) != spec.Pin {
 		return "the Command pod's clone does not hold commit " + spec.Pin
 	}
-	if _, why := git(run, pod, guestwire.Git{GitDir: cloneGit, Dir: clone,
-		Args: []string{"--work-tree=" + clone, "checkout", "-q", "--detach", spec.Pin}}); why != "" {
-		return "commit " + spec.Pin + " could not be checked out: " + why
-	}
-	// The bundle and its git folder go before the command runs: it sees the checkout alone.
-	if err := pod.Remove(run, podRoot, "in"); err != nil {
-		return failure(run, "the Command pod's bundle could not be removed", err)
-	}
 	return ""
 }
 
 // carry writes the bundle of the pin into the pod, as <podRoot>/in/commit.bundle, and writes
-// nothing into the Sandbox (ADR-0068). The bundle is git's v2 form (v3 for a SHA-256 pin): a header that the Effector
-// writes, with one ref, refs/heads/command, at the pin and no prerequisite, then the pack of the pin
-// and all that it reaches, which the Sandbox's git streams (`pack-objects --revs --stdout`, against
-// the Agent's own objects, under the clean config). `git bundle create` cannot serve: it writes a
-// file, and it names its tips by refs, where the pin is a commit id. The pack goes straight from
-// the Sandbox's connection into the pod's file: each part is written into the pod, which takes at
-// most a window that it did not write yet, before the Effector reads the next part of the Sandbox's
-// output. The spawn's output has no credit of its own, so this wait holds the Sandbox's connection:
-// while a part waits for the pod, no other call on that connection moves, at most until the
-// command's timeout. The bytes count against the bound of a Handoff. The Effector does not parse
-// the pack: the pod's git checks it. It gives "" or the words of why it could not.
+// nothing into the Sandbox (ADR-0068). The bundle is git's v2 form (v3 for a SHA-256 pin): a header
+// that the Effector writes, with the prerequisites and one ref, refs/heads/command, at the pin,
+// then the pack of the pin and all that it reaches less what the prerequisites reach, which the
+// Sandbox's git streams (`pack-objects --revs --stdout`, against the Agent's own objects, under the
+// clean config). `--missing=allow-promisor` packs no blob that the Agent's own partial clone does
+// not hold, and fetches none: the cache holds each such blob, and the pod's checkout gets it from
+// there. `git bundle create` cannot serve: it writes a file, and it names its tips by refs, where
+// the pin is a commit id. The pack goes straight from the Sandbox's connection into the pod's file:
+// each part is written into the pod, which takes at most a window that it did not write yet, before
+// the Effector reads the next part of the Sandbox's output. The spawn's output has no credit of its
+// own, so this wait holds the Sandbox's connection: while a part waits for the pod, no other call on
+// that connection moves, at most until the command's timeout. The bytes count against the bound of
+// a Handoff. The Effector does not parse the pack: the pod's git checks it. It gives "" or the words
+// of why it could not.
 func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
-	podRoot string) string {
+	podRoot string, prerequisites []string) string {
 	maxBundle := r.MaxBundle
 	if maxBundle <= 0 {
 		maxBundle = DefaultMaxBundle
 	}
 	tooLarge := fmt.Sprintf("the bundle of commit %s is more than %d bytes, the bound of a Handoff (ADR-0080)",
 		spec.Pin, maxBundle)
-	header := bundleHeader(spec.Pin)
+	header := bundleHeader(spec.Pin, prerequisites)
 	if int64(len(header)) >= maxBundle {
 		return tooLarge
 	}
@@ -406,9 +657,14 @@ func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spe
 		to.Cancel()
 		return failure(run, "the bundle could not be carried from the Sandbox to the Command pod", err)
 	}
+	var revs strings.Builder
+	revs.WriteString(spec.Pin + "\n")
+	for _, p := range prerequisites {
+		revs.WriteString("^" + p + "\n")
+	}
 	exit, err := sandbox.RunGit(run, guestwire.Git{GitDir: guestwire.In(r.SandboxRoot, spec.Repo.GitDir),
-		Args:  []string{"pack-objects", "--revs", "--stdout", "-q"},
-		Stdin: []byte(spec.Pin + "\n"), Stdout: to, MaxStdout: maxBundle - int64(len(header))})
+		Args:  []string{"pack-objects", "--revs", "--stdout", "-q", "--missing=allow-promisor"},
+		Stdin: []byte(revs.String()), Stdout: to, MaxStdout: maxBundle - int64(len(header))})
 	if err != nil {
 		to.Cancel()
 		var big *guestwire.ErrTooLarge
@@ -428,14 +684,21 @@ func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spe
 	return ""
 }
 
-// bundleHeader is the header of a bundle of one ref, commandRef, at pin, with no prerequisite: git's
+// bundleHeader is the header of a bundle of one ref, commandRef, at pin, with prerequisites: git's
 // v2 form for a SHA-1 id, and its v3 form, which names the object format, for a SHA-256 one (git
 // reads a v2 bundle as SHA-1 outside a repository).
-func bundleHeader(pin string) string {
+func bundleHeader(pin string, prerequisites []string) string {
+	var b strings.Builder
 	if format := gitclean.ObjectFormatOf(pin); format != gitclean.FormatSHA1 {
-		return "# v3 git bundle\n@object-format=" + format + "\n" + pin + " " + commandRef + "\n\n"
+		b.WriteString("# v3 git bundle\n@object-format=" + format + "\n")
+	} else {
+		b.WriteString("# v2 git bundle\n")
 	}
-	return "# v2 git bundle\n" + pin + " " + commandRef + "\n\n"
+	for _, p := range prerequisites {
+		b.WriteString("-" + p + "\n")
+	}
+	b.WriteString(pin + " " + commandRef + "\n\n")
+	return b.String()
 }
 
 // execute spawns the command in the pod's checkout and follows it to its outcome.

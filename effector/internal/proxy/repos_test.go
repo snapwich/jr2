@@ -1178,3 +1178,31 @@ func TestAnEncodedSlashStaysEncodedBesideAByteThatMustBeEncoded(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0053, ADR-0068: the Repo's own https url, as the Harness's attach makes it (httpsUrlOf of
+// packages/harness, repo-network.ts): the same cases give the same urls, and a url that the cache
+// refuses has none.
+func TestTheHTTPSURLOfARepoIsTheAttachs(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://github.com/acme/app.git":         "https://github.com/acme/app.git",
+		"https://GitHub.com/acme/app":             "https://github.com/acme/app.git",
+		"https://git.corp.example:8443/a/b.git":   "https://git.corp.example:8443/a/b.git",
+		"https://git.corp.example:443/a/b":        "https://git.corp.example/a/b.git",
+		"git@github.com:acme/app.git":             "https://github.com/acme/app.git",
+		"ssh://git@git.corp.example:2222/a/b.git": "https://git.corp.example/a/b.git",
+		"http://git.corp.example:8080/a/b":        "https://git.corp.example/a/b.git",
+	} {
+		got, err := RepoHTTPSURL(raw)
+		if err != nil || got != want {
+			t.Errorf("%s: got %q %v, want %q", raw, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "-u", "file:///etc/passwd", "ext::sh -c id", "https://10.0.0.1/a/b",
+		"https://github.com/a/../b", "https://github.com/a/b%2f", "https://u:p@github.com/a/b",
+		"https://github.com/a/b?x=1", "https://github.com/", "https://gith ub.com/a",
+		"https://github.com/" + strings.Repeat("a", 600)} {
+		if got, err := RepoHTTPSURL(bad); err == nil {
+			t.Errorf("%q: got %q, and no refusal", bad, got)
+		}
+	}
+}

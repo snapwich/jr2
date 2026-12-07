@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,6 +87,10 @@ func newPodRigFormat(t *testing.T, sandboxPath, format string) *podRig {
 	go func() { _ = l.Serve(ln) }()
 	t.Cleanup(func() { _ = ln.Close(); l.Close() })
 	r := &podRig{t: t, l: l, addr: ln.Addr().String(), pub: pub, pod: gittest.NewPodFormat(t, branch, format), logs: logs}
+	// The Instance's Repo cache: the fixture's bare cache, which serves a filtered clone and a
+	// fetch of one object, as the cache does (operator/internal/instancecache, uploadpack.go).
+	gittest.Git(t, r.pod.Cache, "config", "uploadpack.allowFilter", "true")
+	gittest.Git(t, r.pod.Cache, "config", "uploadpack.allowAnySHA1InWant", "true")
 
 	// The Sandbox: its guest agent dials the Effector with the Sandbox's value. Its PATH is the
 	// Sandbox's word, which a hostile Sandbox chooses.
@@ -109,7 +115,9 @@ func newPodRigFormat(t *testing.T, sandboxPath, format string) *podRig {
 	r.runner = &PodRunner{Guests: l,
 		Sandbox:     func(ctx context.Context) (*guestwire.Conn, error) { return l.Peer(ctx, sandboxValue) },
 		SandboxRoot: r.pod.Work, PodRoot: r.podDir,
-		Secrets: map[string]string{"token": tokenValue}, Scrubber: scrub.New(map[string]string{"token": tokenValue})}
+		// The tests' guest agents run on the host: the pod clones the fixture's cache by its path.
+		CloneURL: func(string) (string, error) { return "file://" + r.pod.Cache, nil },
+		Secrets:  map[string]string{"token": tokenValue}, Scrubber: scrub.New(map[string]string{"token": tokenValue})}
 	return r
 }
 
@@ -166,6 +174,7 @@ func (r *podRig) start(value string, timeout time.Duration, argv ...string) *wir
 	r.t.Helper()
 	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: timeout.Milliseconds(), Command: &wire.CommandSpec{
 		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-run-1", Cache: "app-key"},
+		URL:    "https://github.com/ourorg/app.git",
 		Branch: branch, Argv: argv, Tail: 4096, Value: value,
 		Env: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}, "TOKEN_FILE": {Secret: "token", Path: true}},
 	}}
@@ -582,4 +591,268 @@ func waitGone(t *testing.T, file string) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("process %d still runs", pid)
+}
+
+// toCache publishes the Agent's branch tip to the fixture's cache as main: the cache then holds
+// that commit and its history.
+func (r *podRig) toCache() {
+	r.t.Helper()
+	gittest.Git(r.t, r.pod.Tree, "push", "-q", "--", r.pod.Cache, "HEAD:refs/heads/main")
+}
+
+// randomText is n bytes of random base64: git cannot compress it.
+func randomText(n int) string {
+	b := make([]byte, n*3/4)
+	_, _ = rand.Read(b)
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+// ADR-0068, ADR-0051: the Command pod clones the Repo from the cache, and the Effector carries only
+// the commits that the cache does not hold. The cache's history is far above the bound of the
+// bundle, and the command runs: what crossed the Effector is the Agent's one new commit. The pod's
+// clone is the attach's filtered clone, with the Repo's url as its origin.
+func TestOnlyTheCommitsThatTheCacheDoesNotHoldCrossTheEffector(t *testing.T) {
+	r := newPodRig(t, "")
+	for i := range 20 {
+		r.pod.Commit(fmt.Sprintf("history %d", i), map[string]string{fmt.Sprintf("h%d.txt", i): randomText(64 << 10)})
+	}
+	r.toCache()
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "committed\n"})
+	r.runner.MaxBundle = 16 << 10
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c",
+		`git rev-parse HEAD; cat a.txt; git config remote.origin.url; git config remote.origin.promisor; `+
+			`git config remote.origin.partialclonefilter; wc -c < h0.txt`))
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	want := sha + "\ncommitted\nfile://" + r.pod.Cache + "\ntrue\nblob:limit=1048576\n"
+	if !strings.HasPrefix(out.Command.Tail, want) {
+		t.Fatalf("the tail is %q, not %q and the size of h0.txt", out.Command.Tail, want)
+	}
+}
+
+// ownObjects makes the Sandbox's repository hold its objects itself, as a clone over the network
+// does: the fixture's clone reads the cache's objects through its alternates.
+func (r *podRig) ownObjects() {
+	r.t.Helper()
+	dflt := filepath.Join(r.pod.Work, r.pod.Slot, "default")
+	gittest.Git(r.t, dflt, "repack", "-q", "-a", "-d")
+	if err := os.Remove(filepath.Join(r.pod.GitDir, "objects", "info", "alternates")); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// upstream pushes one commit onto the cache's main from a clone of its own, as a commit of another
+// person comes into the cache when it asks the remote (ADR-0053). files go in the commit.
+func (r *podRig) upstream(files map[string]string) {
+	r.t.Helper()
+	up := filepath.Join(r.t.TempDir(), "upstream")
+	gittest.Git(r.t, r.pod.Root, "clone", "-q", "--", r.pod.Cache, up)
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(up, name), []byte(body), 0o644); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	gittest.Git(r.t, up, "add", "-A")
+	gittest.Git(r.t, up, "commit", "-qm", "upstream")
+	gittest.Git(r.t, up, "push", "-q", "origin", "HEAD:refs/heads/main")
+}
+
+// ADR-0068, ADR-0053: the cache has a commit on each branch that the Sandbox did not fetch, so no
+// tip of the pod's clone is in the Sandbox. The Sandbox's own remote tips are in the pod's clone,
+// and they are the bundle's prerequisites: what crosses the Effector is the Agent's one new commit,
+// not the history.
+func TestOnlyTheNewCommitsCrossTheEffectorWhenTheCacheIsAhead(t *testing.T) {
+	r := newPodRig(t, "")
+	for i := range 20 {
+		r.pod.Commit(fmt.Sprintf("history %d", i), map[string]string{fmt.Sprintf("h%d.txt", i): randomText(64 << 10)})
+	}
+	r.toCache()
+	gittest.Git(t, filepath.Join(r.pod.Work, r.pod.Slot, "default"), "fetch", "-q", "origin")
+	r.ownObjects()
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "committed\n"})
+	r.upstream(map[string]string{"up.txt": "upstream\n"})
+	r.runner.MaxBundle = 64 << 10
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != sha+"\ncommitted\n" {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+}
+
+// ADR-0068, ADR-0051: the Sandbox is a partial clone, and its history has a blob above the filter
+// that it does not hold. When no commit is common to the Sandbox and the pod's clone, the bundle is
+// the pin's whole history: the Sandbox's git packs no blob that it does not hold, and fetches none,
+// so nothing is written into the Sandbox; the pod's checkout gets the blob from the cache.
+func TestThePackOfAPartialSandboxFetchesNothingIntoTheSandbox(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The Sandbox says that it holds no tip of the pod's clone, and that it has no remote tip.
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *--ignore-missing*) cat >/dev/null; exit 0;; *for-each-ref*refs/remotes/*) exit 0;; esac\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newPodRig(t, bin+":"+hostPath)
+	r.ownObjects()
+	dflt := filepath.Join(r.pod.Work, r.pod.Slot, "default")
+	gittest.Git(t, dflt, "config", "remote.origin.promisor", "true")
+	gittest.Git(t, dflt, "config", "remote.origin.partialclonefilter", "blob:limit=1m")
+	big := make([]byte, 2<<20)
+	_, _ = rand.Read(big)
+	r.upstream(map[string]string{"big.bin": string(big)})
+	gittest.Git(t, dflt, "fetch", "-q", "origin")
+	// The Agent's commit on the new main, made with no checkout: a checkout would fetch the blob.
+	commit := gittest.Git(t, dflt, "commit-tree", "-p", "origin/main", "-m", "work", "origin/main^{tree}")
+	gittest.Git(t, dflt, "update-ref", "refs/heads/"+branch, commit)
+	before := snapshot(t, filepath.Join(r.pod.GitDir, "objects"))
+	r.runner.MaxBundle = 64 << 10
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; git hash-object big.bin"))
+	want := commit + "\n" + gittest.Git(t, r.pod.Cache, "rev-parse", "main:big.bin") + "\n"
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != want {
+		t.Fatalf("got %+v %+v, want the tail %q", out, out.Command, want)
+	}
+	if after := snapshot(t, filepath.Join(r.pod.GitDir, "objects")); after != before {
+		t.Fatalf("the Sandbox's objects changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// ADR-0068: a pin that the cache holds already is in the pod's clone, and nothing is carried: no
+// bundle of one byte fits, and the Sandbox's git packs nothing.
+func TestAPinThatTheCacheHoldsCarriesNothing(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := filepath.Join(t.TempDir(), "calls")
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nexec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newPodRig(t, bin+":"+hostPath)
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "published\n"})
+	r.toCache()
+	r.runner.MaxBundle = 1
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != sha+"\npublished\n" {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	ran, _ := os.ReadFile(calls)
+	if strings.Contains(string(ran), "pack-objects") {
+		t.Fatalf("the Sandbox's git packed objects: %s", ran)
+	}
+}
+
+// ADR-0051, ADR-0053: the clone takes no blob above 1 MiB, and the new commits did not change the
+// large file, so its blob is in neither the clone nor the bundle: the checkout gets it from the
+// cache, by git's own fetch of a missing object, as a Sandbox's checkout does. No LFS filter runs.
+func TestALargeBlobThatTheNewCommitsDidNotChangeComesFromTheCache(t *testing.T) {
+	r := newPodRig(t, "")
+	big := make([]byte, 2<<20)
+	_, _ = rand.Read(big)
+	r.pod.Commit("large", map[string]string{"big.bin": string(big)})
+	r.toCache()
+	r.pod.Commit("work", map[string]string{"a.txt": "small change\n"})
+	r.runner.MaxBundle = 64 << 10
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git hash-object big.bin; cat a.txt"))
+	want := gittest.Git(t, r.pod.Tree, "rev-parse", "HEAD:big.bin") + "\nsmall change\n"
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != want {
+		t.Fatalf("got %+v %+v, want the tail %q", out, out.Command, want)
+	}
+}
+
+// ADR-0068: which of the clone's tips the Sandbox holds is the Sandbox's word. An answer that names
+// a commit the Effector did not ask about is refused: it would be a prerequisite of the bundle that
+// the pod's clone lacks. The command does not run.
+func TestASandboxThatNamesAPrerequisiteThatThePodLacksIsRefused(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newPodRig(t, bin+":"+hostPath)
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	// Each question of which commits it holds is answered with the pin, which the pod's clone lacks.
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *--ignore-missing*) cat >/dev/null; echo " + sha + "; exit 0;; esac\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
+		!strings.Contains(out.Command.Tail, "the Sandbox's git named commit "+sha+", which the Effector did not ask about") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
+		t.Fatal("the command ran")
+	}
+}
+
+// ADR-0068, ADR-0051: a clone that the cache refuses settles the command as one that could not
+// start, with the cache's reason, and nothing is written into the Sandbox.
+func TestACloneThatTheCacheRefusesCouldNotStart(t *testing.T) {
+	r := newPodRig(t, "")
+	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	cache := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "the capability does not name this Repo\n")
+	}))
+	t.Cleanup(cache.Close)
+	r.runner.CloneURL = func(string) (string, error) { return cache.URL + "/ourorg/app.git", nil }
+	before := snapshot(t, r.pod.Root)
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "touch ran"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 127 ||
+		!strings.Contains(out.Command.Tail, "the Command pod could not clone the Repo from the Repo cache") ||
+		!strings.Contains(out.Command.Tail, "the capability does not name this Repo") ||
+		!strings.Contains(out.Command.Tail, "it did not run") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+	if _, err := os.Stat(filepath.Join(r.podDir, "checkout", "ran")); !os.IsNotExist(err) {
+		t.Fatal("the command ran")
+	}
+	if after := snapshot(t, r.pod.Root); after != before {
+		t.Fatalf("the Sandbox's root changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// ADR-0068: the Command pod clones the Repo by its url, so a start that names none, or one that the
+// cache would refuse, is a defect of jr2: nothing starts.
+func TestACommandWithNoRepoURLIsADefect(t *testing.T) {
+	runner := &PodRunner{Secrets: map[string]string{"token": tokenValue}}
+	for _, url := range []string{"", "file:///srv/app.git", "https://10.0.0.1/app.git"} {
+		req := &wire.StartRequest{Kind: wire.KindCommand, Command: &wire.CommandSpec{URL: url, Value: newValue(),
+			Env: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}}}}
+		if m := runner.Missing(req); !strings.Contains(m, "command.url") {
+			t.Errorf("%q: Missing is %q", url, m)
+		}
+	}
 }
