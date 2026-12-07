@@ -157,7 +157,7 @@ func (s *secret) swap(v string) (out string, need bool, err error) {
 		val, err := s.Value()
 		return scheme + " " + val, true, err
 	}
-	if !s.basic || !strings.EqualFold(scheme, "basic") || len(rest) > 4096 {
+	if !s.basic || !asciiEqualFold(scheme, "basic") || len(rest) > 4096 {
 		return "", false, errNoSwap
 	}
 	pair, err := base64.StdEncoding.Strict().DecodeString(rest)

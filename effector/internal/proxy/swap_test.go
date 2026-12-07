@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -73,5 +74,22 @@ func TestTheTokenSchemesAreTheSharedTable(t *testing.T) {
 	// The bare Stand-in is swapped as before.
 	if out, need, err := s.swap(s.standIn); err != nil || !need || out != "real" {
 		t.Errorf("the bare Stand-in: %q %v %v", out, need, err)
+	}
+}
+
+// The scheme `Basic` is matched in ASCII case alone: `Baſic` (U+017F, a long s, which Unicode folds
+// to `s`) is another scheme, so its pair is no swap (ADR-0059).
+func TestABasicSchemeWithANonASCIILetterIsNoSwap(t *testing.T) {
+	s := testSecret(t, "G", "real-value", func(s *secret) { s.basic = true })
+	pair := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + s.standIn))
+	for _, scheme := range []string{"Basic", "BASIC", "basic"} {
+		if _, need, err := s.swap(scheme + " " + pair); err != nil || !need {
+			t.Errorf("%q: %v %v", scheme, need, err)
+		}
+	}
+	for _, scheme := range []string{"Baſic", "baſic", "BAſIC"} {
+		if out, need, err := s.swap(scheme + " " + pair); !errors.Is(err, errNoSwap) || need || out != "" {
+			t.Errorf("%q: %q %v %v, want no swap", scheme, out, need, err)
+		}
 	}
 }
