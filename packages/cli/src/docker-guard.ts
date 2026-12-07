@@ -2,10 +2,10 @@
 // the level `privileged`, and it cannot judge one container; so on the namespace of an Instance with Docker access
 // `jr2 up` sets `privileged`, and this policy holds the rest of `restricted` there (pod-security.ts):
 //
-//   jr2-sandbox-privileged   a pod (its CREATE, and each UPDATE of its ephemeral containers) in a namespace with the
-//                            label `jr2.dev/instance` must meet Pod Security `restricted`, but for one container: the
-//                            daemon's container `dockerd` of a Sandbox's pod (the label `jr2.dev/role: sandbox`) that
-//                            names the RuntimeClass `kata-jr2`.
+//   jr2-sandbox-privileged   a pod (its CREATE, each UPDATE, and each UPDATE of its ephemeral containers) in a
+//                            namespace with the label `jr2.dev/instance` must meet Pod Security `restricted`, but for
+//                            one container: the daemon's container `dockerd` of a Sandbox's pod (the label
+//                            `jr2.dev/role: sandbox`) that names the RuntimeClass `kata-jr2`.
 //
 // The daemon's container is privileged in the guest of the Sandbox's VM, where the guest's kernel holds the node; on
 // the node's kernel the same container is root on the node. The operator never composes such a pod outside the VM
@@ -36,12 +36,14 @@ export function dockerGuardObjects(): Json & { items: Json[] } {
     spec: {
       failurePolicy: "Fail",
       matchConstraints: {
-        // Only the namespace of an Instance: the label that `jr2 up` sets on it. Each pod there, at its create, and
-        // each ephemeral container that an UPDATE of pods/ephemeralcontainers adds (`object` is then the whole pod).
-        // No other write after the create can add a container or change a security context (pod-security.ts).
+        // Only the namespace of an Instance: the label that `jr2 up` sets on it. Each pod there, at its create and at
+        // each UPDATE, and each ephemeral container that an UPDATE of pods/ephemeralcontainers adds (`object` is then
+        // the whole pod). Today an UPDATE of a pod changes no field that the checks read (pod-security.ts); the policy
+        // judges it too, so that the rule holds if a later Kubernetes makes such a field mutable. A pod that met the
+        // policy at its create meets it at each UPDATE.
         namespaceSelector: { matchExpressions: [{ key: LABEL_INSTANCE, operator: "Exists" }] },
         resourceRules: [
-          { apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["pods"] },
+          { apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE", "UPDATE"], resources: ["pods"] },
           { apiGroups: [""], apiVersions: ["v1"], operations: ["UPDATE"], resources: ["pods/ephemeralcontainers"] },
         ],
       },

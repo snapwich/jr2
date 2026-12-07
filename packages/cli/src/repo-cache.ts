@@ -14,8 +14,8 @@
 // The cache has no Role, and the Orchestrator has no way to it (ADR-0051). `jr2 up` states each bound
 // Repo to it with `probe`, by `kubectl exec`, with the rights of the person who runs `jr2 up`.
 
-import { createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import type { KubeAdmin } from "./kube.ts";
+import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { readConfigMap, type KubeAdmin } from "./kube.ts";
 
 /** The name of the cache's StatefulSet, Service, NetworkPolicy and ConfigMap. */
 export const REPO_CACHE = "jr2-repo-cache";
@@ -259,17 +259,24 @@ function strictPublic(text: string | undefined): string | undefined {
 }
 
 /** The public half of the capability key from the Secret's data (base64 values, as the API gives them): the half of
- * its `private.pem`, which the operator signs with, else its `public` key; undefined when the key that it holds is not
- * an Ed25519 key. A `private.pem` wins over a `public` that names another key, so the ConfigMap and the cache's config
- * hold the key that verifies the operator's signatures. A Secret that the cluster's admin made can hold `private.pem`
- * alone, so the half of it is read when `jr2 up` then manages the key. */
+ * its `private.pem`, the PKCS #8 PEM of the Ed25519 key that the operator signs with; undefined when `private.pem` is
+ * absent or its first PEM block is not an Ed25519 private key. The Secret's `public` is never read: a key that the operator cannot sign
+ * with, a `public` alone or the PEM of a public key, would make the ConfigMap and the cache's config hold a key that
+ * verifies no signature of the operator. */
 export function capabilityKeyPublic(data: Record<string, string> | undefined): string | undefined {
-  const text = (k: string) => (data?.[k] !== undefined ? Buffer.from(data[k], "base64").toString("utf8") : undefined);
-  const pem = text(CAPABILITY_KEY_PRIVATE);
-  if (pem === undefined) return strictPublic(text(CAPABILITY_KEY_PUBLIC));
+  const raw = data?.[CAPABILITY_KEY_PRIVATE];
+  if (raw === undefined) return undefined;
+  const pem = Buffer.from(raw, "base64").toString("utf8");
+  // The operator reads the first PEM block alone (Go's pem.Decode), and it must be a PKCS #8 private key.
+  if (/-----BEGIN [^-]*-----/.exec(pem)?.[0] !== "-----BEGIN PRIVATE KEY-----") return undefined;
   try {
-    const key = createPublicKey({ key: pem, format: "pem" });
-    return key.asymmetricKeyType === "ed25519" ? rawPublic(key) : undefined;
+    // createPrivateKey refuses the PEM of a public key. The public half comes from the private key object (the `x` of
+    // its JWK), not from the text: a reader of a public key takes a `PUBLIC KEY` block of the text first, which can be
+    // another key's.
+    const key = createPrivateKey({ key: pem, format: "pem" });
+    if (key.asymmetricKeyType !== "ed25519") return undefined;
+    const x = key.export({ format: "jwk" }).x;
+    return x === undefined ? undefined : Buffer.from(x, "base64url").toString("base64");
   } catch {
     return undefined;
   }
@@ -315,24 +322,32 @@ export function probeLines(output: string): ProbeLine[] {
 
 /** The public half of the capability key from the ConfigMap of the operator's namespace, or undefined when the
  * ConfigMap is absent or its `public` is not the base64 of 32 bytes. With `operator.manage: false`, `jr2 up` reads only
- * this, and no Secret of the operator's namespace (ADR-0051). */
+ * this, and no Secret of the operator's namespace (ADR-0051). A read that the cluster refuses throws, with the right
+ * that the cluster's admin grants: it is not an absent ConfigMap. */
 export async function readCapabilityKey(
-  kube: Pick<KubeAdmin, "getJson">,
+  kube: Pick<KubeAdmin, "listJson">,
   opts: { namespace: string; context?: string },
 ): Promise<string | undefined> {
-  const configMap = await kube.getJson<{ data?: Record<string, string> }>({
-    kind: "configmap",
-    name: CAPABILITY_KEY_CONFIGMAP,
+  const read = await readConfigMap(kube, {
     namespace: opts.namespace,
+    name: CAPABILITY_KEY_CONFIGMAP,
     ...(opts.context !== undefined ? { context: opts.context } : {}),
   });
-  return strictPublic(configMap?.data?.[CAPABILITY_KEY_PUBLIC]);
+  if (read === "missing") return undefined;
+  if ("forbidden" in read) {
+    throw new Error(
+      `jr2 cannot read the ConfigMap ${CAPABILITY_KEY_CONFIGMAP} of ${opts.namespace} (${read.forbidden}). The ` +
+        `cluster's admin gives the user of this context \`list\` on ConfigMaps in ${opts.namespace}; jr2 up needs ` +
+        "no right on its Secrets (ADR-0051).",
+    );
+  }
+  return strictPublic(read.data?.[CAPABILITY_KEY_PUBLIC]);
 }
 
 /** The capability key of the operator's namespace: made when it is absent, and never replaced (a new key would refuse
  * each capability of the live pairs). It is created, not applied, so no annotation holds its value. Then its public
  * half is applied as the ConfigMap, at each converge, so the ConfigMap agrees with the Secret. Gives the public half;
- * throws, with the Secret's name, when the Secret that exists holds no Ed25519 key (ADR-0051). */
+ * throws, with the Secret's name, when the Secret that exists holds no valid `private.pem` (ADR-0051). */
 export async function ensureCapabilityKey(
   kube: Pick<KubeAdmin, "getJson" | "create" | "apply">,
   opts: { namespace: string; context?: string },
@@ -351,8 +366,9 @@ export async function ensureCapabilityKey(
   }
   if (have === undefined) {
     throw new Error(
-      `the Secret ${CAPABILITY_KEY_SECRET} of ${opts.namespace} holds no Ed25519 key (\`${CAPABILITY_KEY_PRIVATE}\`, ` +
-        `\`${CAPABILITY_KEY_PUBLIC}\`); delete it, and \`jr2 up\` makes a new one (ADR-0051)`,
+      `the Secret ${CAPABILITY_KEY_SECRET} of ${opts.namespace} holds no valid \`${CAPABILITY_KEY_PRIVATE}\` (the ` +
+        "PKCS #8 PEM of an Ed25519 key, which the operator signs with); delete it, and `jr2 up` makes a new one " +
+        "(ADR-0051)",
     );
   }
   await kube.apply({ manifest: JSON.stringify(capabilityKeyConfigMap(opts.namespace, have)), ...ctx });

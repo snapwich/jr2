@@ -68,6 +68,8 @@ type lfsServer struct {
 	// echoAuth answers each batch that carries the Authorization it wants 403, with a message that
 	// echoes that Authorization, as a server that dumps the request does.
 	echoAuth string
+	// actionHeader, when set, gives the headers of each action of an object.
+	actionHeader func(oid string) map[string]string
 }
 
 const hrefHeader = "X-Jr2-Href-Header"
@@ -142,6 +144,9 @@ func (s *lfsServer) batch(w http.ResponseWriter, r *http.Request, base string) {
 			continue
 		}
 		obj := object{Oid: o.Oid, Size: o.Size}
+		if s.actionHeader != nil {
+			header = s.actionHeader(o.Oid)
+		}
 		switch {
 		case req.Operation == "download" && s.held(o.Oid) != nil:
 			obj.Actions = map[string]action{"download": {Href: base + "/down/" + o.Oid, Header: header}}
@@ -1344,6 +1349,82 @@ func TestAnHrefIsNamedExactlyOnlyOnThePushURLsHostAndPort(t *testing.T) {
 	} {
 		if got := exact(tc.host, tc.port); got != tc.want {
 			t.Errorf("%s:%s: got %v, want %v", tc.host, tc.port, got, tc.want)
+		}
+	}
+}
+
+// A redirect of an upload keeps the first request's scheme: a redirect from https to http on the
+// same host and port would send the action's header, or the token, in clear text, so it is never
+// followed. A redirect to another scheme is refused also when the first request carries no
+// credential (ADR-0059).
+func TestARedirectOfAnUploadKeepsItsScheme(t *testing.T) {
+	c := &call{r: &Runner{}, spec: &wire.PushSpec{URL: "https://git.example.com/ourorg/app.git"}}
+	for _, tc := range []struct {
+		name, first, next string
+		credential        bool
+		refused           bool
+	}{
+		{"https to http on port 443, with a credential", "https://git.example.com/put",
+			"http://git.example.com:443/put", true, true},
+		{"https to http on port 443, with no credential", "https://git.example.com/put",
+			"http://git.example.com:443/put", false, true},
+		{"HTTPS to http in another case", "HTTPS://git.example.com/put", "http://git.example.com:443/put",
+			true, true},
+		{"http to https", "http://git.example.com:8080/put", "https://git.example.com:8080/put", false, true},
+		{"https to https on the same host", "https://git.example.com/put", "https://git.example.com/other",
+			true, false},
+		{"https to HTTPS on the same host", "https://git.example.com/put", "HTTPS://git.example.com/other",
+			true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, err := http.NewRequest(http.MethodPut, tc.first, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first.Header.Set("Content-Type", "application/octet-stream")
+			if tc.credential {
+				first.Header.Set("Authorization", "RemoteAuth a-credential-value")
+			}
+			next, err := http.NewRequest(http.MethodPut, tc.next, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.checkRedirect(next, []*http.Request{first})
+			if tc.refused && (err == nil || !strings.Contains(err.Error(), "scheme")) {
+				t.Fatalf("the redirect was not refused for its scheme: %v", err)
+			}
+			if !tc.refused && err != nil {
+				t.Fatalf("the redirect was refused: %v", err)
+			}
+		})
+	}
+}
+
+// The batch API of an https push url is named exactly only on the push url's own host and port:
+// a `.lfsconfig` that names another port of that host is the repository's word, so the dial guard
+// judges its address. The batch API of an ssh push url is on another port than ssh's by nature,
+// so its host alone is named exactly (ADR-0059).
+func TestTheBatchAPIOfAnHTTPSPushIsNamedExactlyOnlyOnItsHostAndPort(t *testing.T) {
+	for _, tc := range []struct {
+		push, host, port string
+		want             bool
+	}{
+		{"https://git.example.com/ourorg/app.git", "git.example.com", "443", true},
+		{"https://git.example.com/ourorg/app.git", "GIT.example.com", "443", true},
+		{"https://git.example.com/ourorg/app.git", "git.example.com", "6443", false},
+		{"https://git.example.com/ourorg/app.git", "git.example.com", "80", false},
+		{"https://git.example.com:8443/ourorg/app.git", "git.example.com", "8443", true},
+		{"https://git.example.com:8443/ourorg/app.git", "git.example.com", "443", false},
+		{"http://10.0.0.5:3000/ourorg/app.git", "10.0.0.5", "3000", true},
+		{"http://10.0.0.5:3000/ourorg/app.git", "10.0.0.5", "22", false},
+		{"https://git.example.com/ourorg/app.git", "lfs.example.com", "443", false},
+		{"git@git.example.com:ourorg/app.git", "git.example.com", "443", true},
+		{"ssh://git@git.example.com/ourorg/app.git", "git.example.com", "8443", true},
+		{"git@git.example.com:ourorg/app.git", "lfs.example.com", "443", false},
+	} {
+		c := &call{spec: &wire.PushSpec{URL: tc.push}}
+		if got := c.apiExact(tc.host, tc.port); got != tc.want {
+			t.Errorf("push %s, %s:%s: got %v, want %v", tc.push, tc.host, tc.port, got, tc.want)
 		}
 	}
 }

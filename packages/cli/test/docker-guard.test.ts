@@ -26,10 +26,11 @@ test("the policy judges each pod in an Instance's namespace by the checks of `re
   assert.deepEqual(policy!.spec.matchConstraints.namespaceSelector, {
     matchExpressions: [{ key: "jr2.dev/instance", operator: "Exists" }],
   });
-  // A pod at its create, and an ephemeral container that an UPDATE of pods/ephemeralcontainers adds: the only write
-  // after the create that can add a container or change a security context.
+  // A pod at its create and at each UPDATE, and an ephemeral container that an UPDATE of pods/ephemeralcontainers
+  // adds. Today an UPDATE of a pod changes no field that the checks read; the rule holds if a later Kubernetes makes
+  // one mutable.
   assert.deepEqual(policy!.spec.matchConstraints.resourceRules, [
-    { apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["pods"] },
+    { apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE", "UPDATE"], resources: ["pods"] },
     { apiGroups: [""], apiVersions: ["v1"], operations: ["UPDATE"], resources: ["pods/ephemeralcontainers"] },
   ]);
   // Each pod of the namespace, not a Sandbox's pod alone.

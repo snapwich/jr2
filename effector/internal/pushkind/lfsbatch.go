@@ -17,12 +17,13 @@ package pushkind
 // not speak it. Both go through the call's own ssh command.
 //
 // Each dial goes through the dial guard (dialguard.Guard.DialContext, ADR-0059). The LFS server's
-// host is named exactly only when it is the push url's own host. The host of an href is the
+// host is named exactly only when it is the push url's own host, and for an http(s) push url only
+// at the push url's own port. The host of an href is the
 // server's word: it is named exactly only when it is the push url's own host and port. An href
 // with an address that has a zone, or
 // at the Instance's Repo cache, is refused before any dial: the cache is never a target of an
-// upload. A redirect of an upload that carries a credential (its action's header, or the token)
-// goes to no other host. Each answer that the Effector reads is bounded (lfsAnswerMax,
+// upload. A redirect of an upload keeps its scheme, and one that carries a credential (its
+// action's header, or the token) goes to no other host. Each answer that the Effector reads is bounded (lfsAnswerMax,
 // lfsErrorMax), and so is each count (the objects of an answer, the objects of a push).
 
 import (
@@ -69,6 +70,27 @@ const lfsErrorMax = 64 << 10
 
 // lfsRedirectsMax bounds the redirects of one request to an href.
 const lfsRedirectsMax = 3
+
+// lfsActionHeadersMax bounds the headers of one action. A server gives an action one to a few
+// headers (an Authorization, a few signed `x-amz-*` headers); each value is a credential that the
+// scrubber holds in each of its forms.
+const lfsActionHeadersMax = 32
+
+// lfsHeaderNameMax bounds the bytes of the name of a header of an action: a name is a short token.
+const lfsHeaderNameMax = 256
+
+// lfsHeaderValueMax bounds the bytes of the value of a header of an action. Common servers refuse
+// a header line above 8 to 16 KiB, so a longer value cannot be a credential that the href takes.
+const lfsHeaderValueMax = 16 << 10
+
+// lfsBuiltFormsMax bounds the bytes that the scrubber holds for the action header values that one
+// push registers (scrubCost): each distinct value is held in each of its forms (scrub.Forms),
+// which take about 8 times the bytes of a token and up to about 150 times the bytes of a value
+// // that is not ASCII, and each form costs scrubFormCost more. 32 MiB holds a token for each batch
+// of lfsObjectsMax objects, or a `Bearer` token of about 80 bytes for each object. At the bound,
+// the scrubber of the push takes about 40 to 55 MiB of the Effector's memory after a collection.
+// A test changes it.
+var lfsBuiltFormsMax = 32 << 20
 
 // lfsAPI is the batch API of one LFS server: its url, and the headers that git-lfs-authenticate
 // gave for it.
@@ -355,13 +377,75 @@ func (c *call) pushDir(dir func(*secrets.GitAuth) string) string {
 // value, and the part after its scheme (`Basic x`, `RemoteAuth x`). A value shorter than
 // scrub.MinLength would match ordinary text, so it is not registered.
 func (c *call) addBuilt(value, name string) {
-	if len(value) >= scrub.MinLength {
-		c.built[value] = name
-	}
-	if _, rest, ok := strings.Cut(value, " "); ok && len(rest) >= scrub.MinLength {
-		c.built[rest] = name
+	for _, part := range builtParts(value) {
+		c.built[part] = name
 	}
 }
+
+// builtParts are the parts of a credential value that the scrubber holds: the whole value, and the
+// part after its scheme, each when it is at least scrub.MinLength bytes.
+func builtParts(value string) []string {
+	var parts []string
+	if len(value) >= scrub.MinLength {
+		parts = append(parts, value)
+	}
+	if _, rest, ok := strings.Cut(value, " "); ok && len(rest) >= scrub.MinLength {
+		parts = append(parts, rest)
+	}
+	return parts
+}
+
+// addActionHeaders registers the header values of an action with the scrubber, as addBuilt does,
+// after it checks them against the bounds: at most lfsActionHeadersMax headers, each name at most
+// lfsHeaderNameMax bytes and each value at most lfsHeaderValueMax bytes, and at most
+// lfsBuiltFormsMax bytes in the scrubber for the distinct values of the whole push. A header above a
+// bound is refused and not cut: a cut value is a credential that the scrubber does not hold. The
+// text of a refusal names no header, since a name or a value can carry the credential.
+func (c *call) addActionHeaders(header map[string]string) error {
+	if len(header) > lfsActionHeadersMax {
+		return fmt.Errorf("it gives %d headers, more than the %d that jr2 sends with one action",
+			len(header), lfsActionHeadersMax)
+	}
+	for k, v := range header {
+		switch {
+		case len(k) > lfsHeaderNameMax:
+			return fmt.Errorf("it gives a header name of more than %d bytes", lfsHeaderNameMax)
+		case len(v) > lfsHeaderValueMax:
+			return fmt.Errorf("it gives a header value of more than %d bytes", lfsHeaderValueMax)
+		}
+	}
+	for _, v := range header {
+		for _, part := range builtParts(v) {
+			if _, ok := c.built[part]; ok {
+				continue
+			}
+			c.builtForms += scrubCost(part)
+			if c.builtForms > lfsBuiltFormsMax {
+				return fmt.Errorf("the batch answers of this push give more header values than the scrubber "+
+					"holds for one push (%d bytes)", lfsBuiltFormsMax)
+			}
+			c.built[part] = "lfs:action-header"
+		}
+	}
+	return nil
+}
+
+// scrubCost is the bytes that the scrubber holds for value: the bytes of each of its forms and
+// scrubFormCost for each form.
+func scrubCost(value string) int {
+	n := 0
+	for _, f := range scrub.Forms(value) {
+		n += len(f) + scrubFormCost
+	}
+	return n
+}
+
+// scrubFormCost is the bytes that the scrubber holds for one form in addition to the form's own
+// bytes: its struct in the sorted slice (32 bytes) and the free half of that slice as it grows, the
+// entry of the map that With fills, and the share of the value's entry in the call's built map.
+// A short value has many short forms, so without this cost a push of short values held about 7
+// times the bound.
+const scrubFormCost = 128
 
 func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
@@ -464,8 +548,8 @@ func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, 
 	if err := c.hrefRefusal(u); err != nil {
 		return fmt.Errorf("an href of the server's batch answer is refused: %w", err)
 	}
-	for _, v := range a.Header {
-		c.addBuilt(v, "lfs:action-header")
+	if err := c.addActionHeaders(a.Header); err != nil {
+		return fmt.Errorf("an action of the server's batch answer is refused: %w", err)
 	}
 	target := withoutQueries(a.Href)
 	for attempt := 0; ; attempt++ {
@@ -559,9 +643,11 @@ func zoned(host string) bool {
 	return strings.Contains(host, "%") || (err == nil && a.Zone() != "")
 }
 
-// checkRedirect is the redirect rule of an upload: at most lfsRedirectsMax, the same method, an
-// href that hrefRefusal permits, and no other host and port when the first request carried a
-// credential (an action's header, or the token).
+// checkRedirect is the redirect rule of an upload: at most lfsRedirectsMax, the same method, the
+// same scheme, an href that hrefRefusal permits, and no other host and port when the first request
+// carried a credential (an action's header, or the token). A redirect from https to http on the
+// same host and port would send that credential in clear text, so a redirect to another scheme is
+// never followed.
 func (c *call) checkRedirect(req *http.Request, via []*http.Request) error {
 	first := via[0]
 	switch {
@@ -569,6 +655,9 @@ func (c *call) checkRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("the server redirected the upload more than %d times", lfsRedirectsMax)
 	case req.Method != first.Method:
 		return fmt.Errorf("the server redirected the %s to a %s", first.Method, req.Method)
+	case !strings.EqualFold(req.URL.Scheme, first.URL.Scheme):
+		return fmt.Errorf("the server redirected the upload from scheme %s to scheme %s: jr2 follows a redirect "+
+			"of an upload only on its own scheme", first.URL.Scheme, req.URL.Scheme)
 	}
 	if err := c.hrefRefusal(req.URL); err != nil {
 		return fmt.Errorf("a redirect of the upload is refused: %w", err)
@@ -653,10 +742,19 @@ func (c *call) lfsClient(exact func(host, port string) bool) *http.Client {
 	}}
 }
 
-// apiExact says whether the batch API's host is named exactly: the push url's own host. A host
-// that `.lfsconfig` or a git-lfs-authenticate answer names is the repository's word, so it
-// reaches no private address.
-func (c *call) apiExact(host, _ string) bool { return c.namedHost(host) }
+// apiExact says whether the batch API's host and port are named exactly. For an http(s) push url,
+// only the push url's own host and port: a batch API that `.lfsconfig` names at another port of
+// that host is the repository's word, and the dial guard judges its address. For an ssh push url,
+// the push url's own host at any port: the batch API that git-lfs derives from an ssh url, or that
+// git-lfs-authenticate names, is not on ssh's port. Any other host that `.lfsconfig` or a
+// git-lfs-authenticate answer names is the repository's word, so it reaches no private address.
+func (c *call) apiExact(host, port string) bool {
+	switch scheme, _, _ := lfsURLParts(strings.TrimSpace(c.spec.URL)); scheme {
+	case gitclean.SchemeHTTPS, gitclean.SchemeHTTP:
+		return c.hrefExact(host, port)
+	}
+	return c.namedHost(host)
+}
 
 // hrefExact says whether the host and the port of an href are named exactly: only the push url's
 // own host and port. Any other href, also one at the port of a batch API that `.lfsconfig` or a

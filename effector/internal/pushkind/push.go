@@ -148,6 +148,9 @@ type call struct {
 	repo  *gitclean.Repo
 	// built is what this call built from a secret, for the scrubber.
 	built map[string]string
+	// builtForms is the bytes of the forms of the LFS action header values in built
+	// (addActionHeaders).
+	builtForms int
 	// sshLog is where ssh's own stderr goes, beside git's (ADR-0068): the line ssh ends on — "No
 	// user exists for uid", a refused connection, a host key — is what a reason names.
 	sshLog string
@@ -453,27 +456,40 @@ func (c *call) configure(ctx context.Context) error {
 }
 
 // sshHost is the host of an ssh url as git reads it: git percent-decodes an `ssh://` url
-// (url_decode in its connect.c) and does not decode a scp-like `[user@]host:path`. ssh puts the
-// host into its ProxyCommand (%h), which a shell reads, so the host must be a plain name or an IP
-// address with no zone; any other host is refused before any ssh starts.
+// (url_decode in its connect.c) and then cuts it at its first `/`, and ssh takes the host after
+// the last `@`; git does not decode a scp-like `[user@]host:path`. An `ssh://` url whose authority
+// encodes a `/`, an `@`, a `:` or a bracket is refused, so that the authority is split at its raw
+// `@` and `:` before the decode, and the split is the one of git and ssh. A bracketed host is
+// followed by nothing or by a port: git drops the characters after `]`, and jr2 refuses them. ssh
+// puts the host into its ProxyCommand (%h), which a shell reads, so the host must be a plain name
+// or an IP address with no zone; any other host is refused before any ssh starts.
 func sshHost(raw string) (string, error) {
 	var host string
 	if _, rest, ok := strings.Cut(raw, "://"); ok {
 		authority, _, _ := strings.Cut(rest, "/")
-		decoded, err := url.PathUnescape(authority)
+		lower := strings.ToLower(authority)
+		for _, encoded := range []string{"%2f", "%40", "%3a", "%5b", "%5d"} {
+			if strings.Contains(lower, encoded) {
+				return "", errors.New("the ssh url's host is not a host name: its user or host encodes a `/`, " +
+					"an `@`, a `:` or a bracket, which moves where git and ssh split the url")
+			}
+		}
+		hostPort := authority[strings.LastIndex(authority, "@")+1:]
+		if strings.HasPrefix(hostPort, "[") {
+			end := strings.Index(hostPort, "]")
+			if end < 0 || (end+1 < len(hostPort) && hostPort[end+1] != ':') {
+				return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone",
+					hostPort)
+			}
+			host = hostPort[1:end]
+		} else {
+			host, _, _ = strings.Cut(hostPort, ":")
+		}
+		decoded, err := url.PathUnescape(host)
 		if err != nil {
 			return "", errors.New("the ssh url's host is not percent-encoded as a url's is")
 		}
-		host = decoded[strings.LastIndex(decoded, "@")+1:]
-		if strings.HasPrefix(host, "[") {
-			end := strings.Index(host, "]")
-			if end < 0 {
-				return "", fmt.Errorf("the ssh url's host %q is not a host name or an IP address with no zone", host)
-			}
-			host = host[1:end]
-		} else {
-			host, _, _ = strings.Cut(host, ":")
-		}
+		host = decoded
 	} else {
 		colon := strings.Index(raw, ":")
 		if strings.HasPrefix(raw, "[") || strings.Contains(raw, "@[") {

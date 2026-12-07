@@ -19,15 +19,21 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf16"
 )
 
 // MinLength is the shortest Effect secret `jr2 up` and the Effector accept: a shorter one
 // would match ordinary text, and every match of it would be scrubbed.
 const MinLength = 8
+
+// sorts counts the sorts of a form list; a test reads it. Effects build scrubbers at the same
+// time, so the count is atomic.
+var sorts atomic.Int64
 
 type form struct {
 	value string
@@ -42,35 +48,53 @@ type Scrubber struct {
 // New builds a scrubber for every secret the Effector holds, by name.
 func New(secrets map[string]string) *Scrubber {
 	s := &Scrubber{}
-	for name, value := range secrets {
-		s.add(name, value)
+	seen := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(secrets)) {
+		s.add(seen, name, secrets[name])
 	}
+	s.sort()
 	return s
 }
 
 // With returns a scrubber that also matches what one Effect built: `built` maps each built string
-// (an Authorization header value, base64(user:password), a url) to the secret it carries.
+// (an Authorization header value, base64(user:password), a url) to the secret it carries. It holds
+// each form one time and sorts one time, so its cost grows with the count of forms and not with
+// its square: a server's answer can give a push many built values.
 func (s *Scrubber) With(built map[string]string) *Scrubber {
 	out := &Scrubber{forms: slices.Clone(s.forms)}
-	for value, name := range built {
-		out.add(name, value)
+	seen := make(map[string]bool, len(out.forms))
+	for _, f := range out.forms {
+		seen[f.value] = true
 	}
+	for _, value := range slices.Sorted(maps.Keys(built)) {
+		out.add(seen, built[value], value)
+	}
+	out.sort()
 	return out
 }
 
-// add registers value and its encodings under name.
-func (s *Scrubber) add(name, value string) {
+// add registers value and its encodings under name. A form in seen is held already, under the
+// name that registered it first. The caller sorts after the last add.
+func (s *Scrubber) add(seen map[string]bool, name, value string) {
 	if value == "" {
 		return
 	}
 	for _, f := range Forms(value) {
-		if len(f) == 0 || slices.ContainsFunc(s.forms, func(x form) bool { return x.value == f }) {
+		if len(f) == 0 || seen[f] {
 			continue
 		}
+		seen[f] = true
 		s.forms = append(s.forms, form{value: f, name: name})
 	}
-	// Longest first, so a form that contains another is replaced whole.
-	slices.SortStableFunc(s.forms, func(a, b form) int { return cmp.Compare(len(b.value), len(a.value)) })
+}
+
+// sort puts the forms longest first, so a form that contains another is replaced whole. Forms of
+// one length are in the order of their bytes, so the order does not depend on a map's order.
+func (s *Scrubber) sort() {
+	sorts.Add(1)
+	slices.SortFunc(s.forms, func(a, b form) int {
+		return cmp.Or(cmp.Compare(len(b.value), len(a.value)), strings.Compare(a.value, b.value))
+	})
 }
 
 // Forms lists one value's forms: exact; base64 (standard and url-safe, padded and not, and the

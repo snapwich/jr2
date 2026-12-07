@@ -75,6 +75,10 @@ var dialGuard *dialguard.Guard
 // `[secret:effector-key]`.
 const placementKeyName = "effector-key"
 
+// cacheCapabilityName is the name the scrubber puts in place of the pair's capability at the
+// Instance's Repo cache: `[secret:cache-capability]`.
+const cacheCapabilityName = "cache-capability"
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "git-credential" {
 		os.Exit(pushkind.Helper(os.Args[2:], os.Stdin, os.Stdout))

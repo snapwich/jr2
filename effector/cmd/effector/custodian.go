@@ -128,18 +128,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		Address: net.JoinHostPort(env("POD_IP", "127.0.0.1"), strconv.Itoa(c.Ports.Orchestrator)),
 	}
 
-	// Every secret this Effector holds is scrubbed (ADR-0068), a push's key and token included, and
-	// its own private key, in each form that it has here, as `[secret:effector-key]`.
-	every := map[string]string{}
-	maps.Copy(every, held)
-	maps.Copy(every, gitHeld)
-	forms := custodian.PrivateForms(priv)
-	every[placementKeyName] = forms[0]
-	own := map[string]string{}
-	for _, f := range forms[1:] {
-		own[f] = placementKeyName
-	}
-	scrubber := scrub.New(every).With(own)
+	scrubber := scrubberOf(held, gitHeld, config, priv)
 
 	var guests *guestwire.Listener
 	guard := guardOf(config)
@@ -253,3 +242,23 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
+
+// scrubberOf is the scrubber of a Custodian's Effector. Every secret this Effector holds is
+// scrubbed (ADR-0068), a push's key and token included; the pair's capability at the Instance's
+// Repo cache, as `[secret:cache-capability]` (ADR-0051); and its own private key, in each form
+// that it has here, as `[secret:effector-key]`.
+func scrubberOf(held, gitHeld map[string]string, config *secrets.Config, priv ed25519.PrivateKey) *scrub.Scrubber {
+	every := map[string]string{}
+	maps.Copy(every, held)
+	maps.Copy(every, gitHeld)
+	if len(config.CacheCapability) >= scrub.MinLength {
+		every[cacheCapabilityName] = config.CacheCapability
+	}
+	forms := custodian.PrivateForms(priv)
+	every[placementKeyName] = forms[0]
+	own := map[string]string{}
+	for _, f := range forms[1:] {
+		own[f] = placementKeyName
+	}
+	return scrub.New(every).With(own)
+}

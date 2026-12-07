@@ -2816,6 +2816,24 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     assert.deepEqual(noneReads, [], `${what}: no Secret of jr2-system is read`);
     assert.equal(appliedObjects(none).get("ConfigMap/jr2-repo-cache"), undefined, what);
   }
+
+  // Not managed, and the cluster refuses the read of the ConfigMap: the refusal says that jr2 cannot read it and what
+  // the cluster's admin grants, and does not say that it is absent.
+  const refused = mkWorld(root);
+  refused.kube.objects.set(`jr2-system/configmap/${CAPABILITY_KEY_CONFIGMAP}`, configMap);
+  const list = refused.kube.listJson.bind(refused.kube);
+  refused.kube.listJson = (async (opts: Parameters<typeof list>[0]) => {
+    if (opts.kind === "configmap" && opts.fieldSelector === `metadata.name=${CAPABILITY_KEY_CONFIGMAP}`) {
+      throw new Error('Error from server (Forbidden): configmaps is forbidden: User "dev" cannot list resource');
+    }
+    return list(opts);
+  }) as typeof refused.kube.listJson;
+  assert.equal(await up(["--yes"], refused.io), 1);
+  const said = refused.err.join("\n");
+  assert.match(said, /refusing: jr2 cannot read the ConfigMap jr2-capability-key of jr2-system \(.*Forbidden/);
+  assert.match(said, /`list` on ConfigMaps in jr2-system/);
+  assert.doesNotMatch(said, /is absent/);
+  assert.equal(appliedObjects(refused).get("ConfigMap/jr2-repo-cache"), undefined);
 });
 
 test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMap that operator.manage: false needs (ADR-0051)", async () => {

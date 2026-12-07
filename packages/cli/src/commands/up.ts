@@ -1343,7 +1343,13 @@ export async function up(args: string[], io: Io): Promise<number> {
           : ""),
     );
     if (carried.composesSandbox) {
-      capabilityKey = await readCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
+      try {
+        capabilityKey = await readCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
+      } catch (err) {
+        // The cluster refused the read: the ConfigMap can exist, so the refusal names the right, not an absence.
+        activity(io, `refusing: ${err instanceof Error ? err.message : String(err)}`);
+        return 1;
+      }
       if (capabilityKey === undefined) {
         activity(
           io,
