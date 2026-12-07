@@ -139,12 +139,11 @@ func (s *secret) tokenScheme(scheme string) bool {
 //
 // A secret that states its `scheme` names the one form that its host takes, so the bare Stand-in
 // and the list's other schemes are no swap for it. Each other form is no swap (errNoSwap): another
-// scheme with the Stand-in, two spaces or a tab
-// after the scheme, a Stand-in in a longer word, a Basic pair of a secret that does not state
-// `basic`, and `Basic` and a bare Stand-in. The caller then removes the header or refuses the
-// request, so the upstream gets neither the Stand-in nor the value in a form that the config does
-// not state. need says whether the Stand-in was there in a form that is swapped, so a bad value
-// can be refused only for a request that needs it.
+// scheme with the Stand-in, two spaces or a tab after the scheme, a Stand-in in a longer word, a
+// Basic pair of a secret that does not state `basic`, and `Basic` and a bare Stand-in. The caller
+// then removes the header or refuses the request, so the upstream gets neither the Stand-in nor
+// the value in a form that the config does not state. need says whether the Stand-in was there in
+// a form that is swapped, so a bad value can be refused only for a request that needs it.
 func (s *secret) swap(v string) (out string, need bool, err error) {
 	if v == s.standIn && s.scheme == "" {
 		val, err := s.Value()
