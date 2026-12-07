@@ -332,9 +332,9 @@ export async function planKata(
   } else owner = "none";
 
   const record = await readRecord(kube, ctx);
-  const read: Record<string, NodeFacts> = {};
+  const read = byNode();
   for (const node of opts.nodes) {
-    const entry = record[node.metadata.name];
+    const entry = factsFor(record, node.metadata.name);
     if (entry !== undefined && entry.uid === uidOf(node)) read[node.metadata.name] = entry;
   }
   const unread: string[] = [];
@@ -482,6 +482,15 @@ export function nodeFactsOf(value: string): NodeFacts | undefined {
   return ok ? (e as unknown as NodeFacts) : undefined;
 }
 
+/** An empty map of node names to facts, with no prototype: a node name such as `constructor`, and a record key such as
+ * `__proto__`, are keys of their own, never a property that each object has (ADR-0085: jr2 never takes a node that it
+ * did not read for a node that it read). */
+const byNode = (): Record<string, NodeFacts> => Object.create(null) as Record<string, NodeFacts>;
+
+/** The facts of the node `node` in `facts`, only when `facts` has an entry of its own of that name. */
+const factsFor = (facts: Readonly<Record<string, NodeFacts>>, node: string): NodeFacts | undefined =>
+  Object.hasOwn(facts, node) ? facts[node] : undefined;
+
 const uidOf = (n: NodeObject): string | undefined => (n.metadata as { uid?: string }).uid;
 
 /** The facts of one node that a node read answered, for jr2's record. */
@@ -503,7 +512,7 @@ async function readRecord(kube: Pick<KubeAdmin, "listJson">, ctx: Ctx): Promise<
         `${OPERATOR_NAMESPACE} (a Role and a RoleBinding), then run the command again (ADR-0085).`,
     );
   }
-  const record: Record<string, NodeFacts> = {};
+  const record = byNode();
   if (got === "missing") return record;
   for (const [node, value] of Object.entries(got.data ?? {})) {
     // An entry of another form names no node: the node is not read.
@@ -873,7 +882,7 @@ export async function recordNodes(
     );
   }
   const at = new Date((opts.now ?? Date.now)()).toISOString();
-  const record: Record<string, NodeFacts> = {};
+  const record = byNode();
   for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
   for (const n of opts.nodes) {
     const facts = factsOf(n, reads.get(n.metadata.name)!, at);
@@ -1559,7 +1568,7 @@ export function notReadLine(nodes: readonly string[]): string {
  * case because it read nothing (ADR-0085). Undefined when at least one Sandbox node is read.
  */
 export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly string[]): Error | undefined {
-  if (nodes.length === 0 || nodes.some((n) => plan.read[n] !== undefined)) return undefined;
+  if (nodes.length === 0 || nodes.some((n) => factsFor(plan.read, n) !== undefined)) return undefined;
   return new Error(
     [
       `kata: jr2 has read no Sandbox node: its record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of ` +
@@ -1621,7 +1630,12 @@ export async function convergeKata(
   if (opts.fromRecord === true) {
     const refused = notReadRefusal(plan, names);
     if (refused) throw refused;
-    reads = new Map(names.flatMap((n) => (plan.read[n] ? [[n, plan.read[n]] as const] : [])));
+    reads = new Map(
+      names.flatMap((n) => {
+        const facts = factsFor(plan.read, n);
+        return facts ? [[n, facts] as const] : [];
+      }),
+    );
     const notRead = names.filter((n) => !reads.has(n));
     if (notRead.length > 0) opts.log(notReadLine(notRead));
   } else {

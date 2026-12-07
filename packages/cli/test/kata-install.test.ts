@@ -31,6 +31,7 @@ import {
   NODE_READ_APP,
   nodeFactsOf,
   nodeReadPod,
+  notReadRefusal,
   planKata,
   uninstallKata,
   vsockLines,
@@ -458,6 +459,37 @@ test("an entry of the record whose time of read is not an RFC 3339 time is not o
   for (const at of ["2026-12-01T10:00:00.000Z", "2026-12-01T10:00:00Z", "2026-12-01t10:00:00+01:00"]) {
     assert.equal(nodeFactsOf(factsEntry("u", "yes", { at }))?.at, at, at);
   }
+});
+
+test("a node whose name is also the name of a property of each object (constructor, toString) is read only when the record has an entry of its own (ADR-0085)", async () => {
+  const names = ["constructor", "toString", "valueOf"];
+  for (const name of names) {
+    // A node with no uid, so that an inherited value with no uid is not told apart by its uid.
+    const k = new FakeKata([{ metadata: { name } } as NodeObject]);
+    k.classes = [jr2Class()];
+    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+    assert.equal(Object.hasOwn(plan.read, name), false, name);
+    assert.equal(plan.read[name], undefined, name);
+    assert.ok(notReadRefusal(plan, [name]), `${name}: no Sandbox node is read`);
+    await assert.rejects(
+      convergeKata(asKube(k), plan, {
+        manifest: m,
+        nodes: k.nodes,
+        image: "op",
+        log: () => {},
+        ...quiet,
+        fromRecord: true,
+      }),
+      /jr2 has read no Sandbox node/,
+    );
+  }
+  // A record key `__proto__` (a ConfigMap key may have underscores) is an entry of no node, and changes no lookup:
+  // a node named `kvm` is not read from the fields of that entry.
+  const k = new FakeKata([{ metadata: { name: "kvm" } } as NodeObject]);
+  k.record = JSON.parse(`{"__proto__": ${JSON.stringify(factsEntry("x", "no"))}}`) as Record<string, string>;
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  assert.equal(plan.read.kvm, undefined);
+  assert.ok(notReadRefusal(plan, ["kvm"]));
 });
 
 test("a record that jr2 cannot read is a refusal that names the ConfigMap and the right that the cluster's admin grants", async () => {
