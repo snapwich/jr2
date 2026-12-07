@@ -868,10 +868,10 @@ async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string
 }
 
 /**
- * Read each node with the node read's pod in `jr2-system`, and write the facts of each node that answered in jr2's
- * record, with the time of the read; the entries of the other nodes stay. A node whose read did not answer is a
- * refusal, after the record of the others is written: jr2 never takes a node that it cannot read for a node with no
- * KVM (ADR-0085). The read changes no node, so `jr2 cluster init` makes it also when it has nothing to install.
+ * Read each node with the node read's pod in `jr2-system`, and write the facts of each node in jr2's record, with the
+ * time of the read; the entries of the nodes that are not in the list stay. A node whose read did not answer is a
+ * refusal, and the record is not written: jr2 never takes a node that it cannot read for a node with no KVM
+ * (ADR-0085). The read changes no node, so `jr2 cluster init` makes it also when it has nothing to install.
  */
 export async function recordNodes(
   kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
@@ -1596,7 +1596,8 @@ export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly str
 
 /**
  * The step of `jr2 up` and of `jr2 cluster init`, after the question and after the operator image is delivered: read
- * each Sandbox node, record the ones with no KVM, refuse a node with KVM whose /dev/shm cannot hold one VM, with
+ * each Sandbox node and record the facts of each in jr2's record ({@link recordNodes}), or with `fromRecord` take the
+ * facts from the record alone, with no read and no write; refuse a node with KVM whose /dev/shm cannot hold one VM, with
  * `install` install on the ones with KVM and no Kata (and again on a node of jr2's Kata whose containerd lists no
  * handler `kata-jr2`), try jr2's Kata on each node that has it, and find the case. Throws a refusal on an unknown KVM,
  * a failed install, or a node that jr2's Kata cannot serve.
