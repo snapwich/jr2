@@ -207,6 +207,13 @@ func TestAnSSHHostIsCheckedAfterItsPercentDecode(t *testing.T) {
 		{"git@[fe80::1%eth0]:app.git", notAHost},
 		{"ssh://git@evil%27%3Btouch%20pwned%3B%27.example/app.git", notAScheme},
 		{"ssh://git@%5Bfe80::1%25eth0%5D/app.git", notAScheme},
+		// git decodes the whole url and then cuts the host at the first `/`: ssh gets the host `a';x`.
+		{"ssh://a%27%3Bx%2F@lfs-host.test/app.git", notAHost},
+		// An encoded `@` or `:` in the user moves the split of git and ssh: it is refused.
+		{"ssh://git%40evil@lfs-host.test/app.git", notAHost},
+		{"ssh://git%3Aevil@lfs-host.test/app.git", notAHost},
+		// git drops the characters after `]`; Go's parser refuses them, and sshHost does too.
+		{"ssh://git@[::1]junk:22/app.git", notAScheme},
 		{"ssh://git@lfs-host.test/app.git", ""},
 		{"ssh://git@[2001:db8::1]:22/app.git", ""},
 		{"git@lfs-host.test:app.git", ""},
@@ -232,5 +239,32 @@ func TestAnSSHHostIsCheckedAfterItsPercentDecode(t *testing.T) {
 				t.Fatalf("%s: ssh started: %s", tc.url, raw)
 			}
 		})
+	}
+}
+
+// sshHost itself refuses characters after a bracketed host, and an authority that encodes a
+// character at which git or ssh splits the url; it answers the host that ssh gets.
+func TestSSHHostSplitsAsGitAndSSHDo(t *testing.T) {
+	for _, tc := range []struct{ url, host string }{
+		{"ssh://git@[::1]junk:22/app.git", ""},
+		{"ssh://git@[::1]junk/app.git", ""},
+		{"ssh://git@[::1/app.git", ""},
+		{"ssh://a%27%3Bx%2F@lfs-host.test/app.git", ""},
+		{"ssh://git%40evil@lfs-host.test/app.git", ""},
+		{"ssh://git@lfs-host.test%3A2222/app.git", ""},
+		{"ssh://git@%5B::1%5D/app.git", ""},
+		{"ssh://git@[::1]:22/app.git", "::1"},
+		{"ssh://git@[::1]/app.git", "::1"},
+		{"ssh://us%65r@lfs-host.test:22/app.git", "lfs-host.test"},
+		{"ssh://git@lfs-h%6Fst.test/app.git", "lfs-host.test"},
+		{"git@lfs-host.test:app.git", "lfs-host.test"},
+	} {
+		got, err := sshHost(tc.url)
+		if tc.host == "" && err == nil {
+			t.Errorf("%s: got %q, want a refusal", tc.url, got)
+		}
+		if tc.host != "" && (err != nil || got != tc.host) {
+			t.Errorf("%s: got %q %v, want %q", tc.url, got, err, tc.host)
+		}
 	}
 }
