@@ -2,8 +2,10 @@ package secrets
 
 import (
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -221,5 +223,31 @@ func TestTheOperatorsConfigReads(t *testing.T) {
 		if c.Placement == "" {
 			t.Fatalf("%s: no placement", id)
 		}
+	}
+}
+
+// The cluster's ranges, in the field and the shape of `proxy`'s config (`clusterCidrs`): the
+// Effector's dial guard refuses them (ADR-0059). A value that is not a CIDR stops the start.
+func TestConfigReadsTheClusterRanges(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "effector.json")
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],`+
+		`"clusterCidrs":["10.244.0.0/16","203.0.113.7/24","fd00:10:96::/112"]}`)
+	c, err := ReadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16"), netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("fd00:10:96::/112")}
+	if !slices.Equal(c.Cluster, want) {
+		t.Fatalf("got %v", c.Cluster)
+	}
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],"clusterCidrs":["10.244.0.0"]}`)
+	if _, err := ReadConfig(path); err == nil || !strings.Contains(err.Error(), "clusterCidrs[0]") {
+		t.Fatalf("got %v", err)
+	}
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[]}`)
+	if c, err := ReadConfig(path); err != nil || len(c.Cluster) != 0 {
+		t.Fatalf("absent: %v %v", c, err)
 	}
 }

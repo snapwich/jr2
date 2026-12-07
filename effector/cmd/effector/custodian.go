@@ -45,6 +45,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/commandkind"
 	"github.com/snapwich/jr2/effector/internal/custodian"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/dispatchkind"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/httpkind"
@@ -70,6 +71,16 @@ var repoCache = pushkind.DefaultRepoCache
 // commandPodRoot is a Command pod's work folder: "" is its default (package commandkind). Only this
 // binary's tests set it.
 var commandPodRoot string
+
+// guardOf is the dial guard of each kind of this Effector (ADR-0059, ADR-0068): the cluster's
+// ranges of its config, and the tests' exemption of loopback (dialGuard) when they set one.
+func guardOf(config *secrets.Config) *dialguard.Guard {
+	g := &dialguard.Guard{Cluster: config.Cluster}
+	if dialGuard != nil {
+		g.TestExempt = dialGuard.TestExempt
+	}
+	return g
+}
 
 // runCustodian serves the Effector of a Custodian until SIGTERM, then drains.
 func runCustodian(logger *log.Logger, c *custodian.Env) error {
@@ -126,14 +137,15 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 	scrubber := scrub.New(every).With(own)
 
 	var guests *guestwire.Listener
+	guard := guardOf(config)
 	runner := &kinds.Runner{HTTP: &httpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
-		Guard: dialGuard},
+		Guard: guard},
 		Reaper: reaper.New()}
 	if instance {
 		runner.Dispatch = &dispatchkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
-			Guard: dialGuard}
+			Guard: guard}
 		runner.Mcp = &mcpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
-			Guard: dialGuard}
+			Guard: guard}
 		runner.Mac = &mackind.Checker{Secrets: held}
 	} else {
 		guests = guestwire.NewListener(custodian.GuestTLS(cert), func(line string) { logger.Print(line) })
@@ -154,7 +166,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		}
 		runner.Lock = &kinds.Lock{}
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
-			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: dialGuard,
+			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
 			GitLFS: pushkind.DefaultGitLFS, Sandbox: sandbox,
 			SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,
