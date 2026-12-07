@@ -29,14 +29,38 @@ func TestMain(m *testing.M) {
 		syscall.Exit(Helper(os.Args[2:], os.Stdin, os.Stdout))
 	}
 	if len(os.Args) > 1 && os.Args[1] == SSHDialCommand {
-		// ssh's ProxyCommand is the Effector's binary, which here is this one.
-		syscall.Exit(SSHDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		// ssh's ProxyCommand is the Effector's binary, which here is this one. Run under the name
+		// that exemptHelper gives it, it exempts loopback, where the tests' servers listen.
+		var exempt []netip.Prefix
+		if strings.HasSuffix(os.Args[0], exemptSuffix) {
+			exempt = loopback
+		}
+		syscall.Exit(sshDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, dialguard.SystemLookup, exempt))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "lfs-transfer" {
 		// A test's ssh runs the test binary as a git-lfs-transfer server (lfsssh_test.go).
 		syscall.Exit(serveTransfer(os.Args[2:], os.Stdin, os.Stdout))
 	}
 	os.Exit(m.Run())
+}
+
+// loopback is the tests' exemption of the dial guard: their servers listen on loopback, which the
+// guard always refuses.
+var loopback = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}
+
+// exemptSuffix ends the name under which the test binary, as ssh's ProxyCommand, exempts
+// loopback: the product's ssh-dial has no option for an exemption.
+const exemptSuffix = ".exempt-loopback"
+
+// exemptHelper is a link to the test binary whose name ends in exemptSuffix: the fixture's
+// Helper, so that ssh-dial in a test reaches the test's servers as the fixture's guard does.
+func exemptHelper(t *testing.T, dir string) string {
+	t.Helper()
+	link := filepath.Join(dir, "effector"+exemptSuffix)
+	if err := os.Symlink(os.Args[0], link); err != nil {
+		t.Fatal(err)
+	}
+	return link
 }
 
 const (
@@ -114,10 +138,10 @@ func newFixtureFormat(t *testing.T, sign, format string) *fixture {
 		ReposRoot: filepath.Dir(p.Cache),
 		GitRoot:   gitRoot,
 		Scratch:   filepath.Join(p.Root, "scratch"),
-		Helper:    os.Args[0],
+		Helper:    exemptHelper(t, p.Root),
 		Scrubber:  scrub.New(nil),
 		// The tests' servers listen on loopback, which the guard always refuses.
-		Guard: &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}},
+		Guard: &dialguard.Guard{TestExempt: loopback},
 		// The tests' remotes are local paths.
 		AllowLocal: true,
 		Now:        func() time.Time { return time.Unix(1800000000, 0) },
