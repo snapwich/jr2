@@ -18,8 +18,8 @@ package pushkind
 //
 // Each dial goes through the dial guard (dialguard.Guard.DialContext, ADR-0059). The LFS server's
 // host is named exactly only when it is the push url's own host. The host of an href is the
-// server's word: it is named exactly only when it is the push url's own host and port, or the
-// host and port of a batch API that is named exactly. An href with an address that has a zone, or
+// server's word: it is named exactly only when it is the push url's own host and port. An href
+// with an address that has a zone, or
 // at the Instance's Repo cache, is refused before any dial: the cache is never a target of an
 // upload. A redirect of an upload that carries a credential (its action's header, or the token)
 // goes to no other host. Each answer that the Effector reads is bounded (lfsAnswerMax,

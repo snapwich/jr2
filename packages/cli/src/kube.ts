@@ -511,7 +511,7 @@ export function kubeFloorRefusal(gitVersion: string): string | undefined {
 /**
  * The floor of a Workspace and of the Instance Custodian: 1.33, where the ServiceCIDR object (networking.k8s.io/v1)
  * states the cluster's Service range. `jr2 up` reads the ranges of the cluster from it and from each node's pod range
- * (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them. Before 1.33 no object of
+ * (ADR-0084): each dial guard refuses them: `proxy`'s, the Effector's and the Repo cache's. Before 1.33 no object of
  * the API states the Service range (the API server's flag holds it), so jr2 cannot keep a Sandbox from it.
  */
 export const SERVICE_CIDR_FLOOR = { major: 1, minor: 33 } as const;
@@ -524,7 +524,7 @@ export function serviceCidrRefusal(gitVersion: string): string | undefined {
   const floor = `${SERVICE_CIDR_FLOOR.major}.${SERVICE_CIDR_FLOOR.minor}`;
   const why =
     `a Workspace or the Instance Custodian needs Kubernetes ${floor} or newer, where the ServiceCIDR object states ` +
-    "the cluster's Service range, which each Custodian's dial guard and the Repo cache's policy refuse (ADR-0084, " +
+    "the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, " +
     "ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the " +
     "Instance Custodian serves";
   const m = /^v?(\d+)\.(\d+)/.exec(gitVersion);
