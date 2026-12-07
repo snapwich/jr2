@@ -1059,24 +1059,31 @@ func TestAnEncodedSlashIsRefusedOnlyWhereJr2JudgesThePath(t *testing.T) {
 	}
 	// Hosts where jr2 judges the path.
 	n := len(r.up.got())
-	judged := []struct {
-		url string
-		hdr map[string]string
-	}{
-		{"https://paths.test/allowed/a%2fb", pathKey},
-		{"https://git.repo.test/acme%2fapp.git/info/refs?service=git-upload-pack", nil},
-		{"https://git.repo.test/acme/app.git/info%2frefs?service=git-upload-pack", nil},
-		{"https://git.run.test/acme/lib.git%2finfo/refs?service=git-upload-pack", nil},
+	judged := map[string]map[string]string{
+		"https://paths.test/allowed/a%2fb":                                       pathKey,
+		"https://git.repo.test/acme%2fapp.git/info/refs?service=git-upload-pack": nil,
+		"https://git.repo.test/acme/app.git/info%2frefs?service=git-upload-pack": nil,
+		"https://git.run.test/acme/lib.git%2finfo/refs?service=git-upload-pack":  nil,
 	}
 	for _, enc := range []string{"%252f", "%252e", "%255c", "%252F", "%255C"} {
-		judged = append(judged, struct {
-			url string
-			hdr map[string]string
-		}{"https://paths.test/allowed/a" + enc + "b", pathKey})
+		judged["https://paths.test/allowed/a"+enc+"b"] = pathKey
 	}
-	for _, k := range judged {
-		if code, body, _ := r.do(c, "GET", k.url, k.hdr); code != 400 || !strings.Contains(body, "encoded") {
-			t.Errorf("%s: %d %q, want 400", k.url, code, body)
+	for u, hdr := range judged {
+		if code, body, _ := r.do(c, "GET", u, hdr); code != 400 || !strings.Contains(body, "encoded") {
+			t.Errorf("%s: %d %q, want 400", u, code, body)
+		}
+	}
+	// A target of the config is a fixed route: an encoded `/` and a double-encoded one are refused.
+	for _, p := range []string{"/model/a%2fb", "/model/a%252fb", "/model/a%252e%252e/b"} {
+		req, _ := http.NewRequest("GET", "http://"+r.srv.Addr("harness")+p, nil)
+		req.Header.Set("x-api-key", "jr2-held-MODEL_KEY")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != 400 {
+			t.Errorf("the target's path %s: %d, want 400", p, res.StatusCode)
 		}
 	}
 	if got := r.up.got(); len(got) != n {

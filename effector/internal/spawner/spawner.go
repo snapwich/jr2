@@ -1442,6 +1442,9 @@ func (e *notRegularError) Error() string {
 		"writes only a regular file (ADR-0076)"
 }
 
+// opOpen names the open of a path in an error.
+const opOpen = "open"
+
 // openRegularPath opens path for `read` (flags O_RDONLY) or `write` (O_WRONLY|O_CREAT|O_TRUNC), and
 // only a regular file, so that no open waits on a FIFO or a device and holds a thread of the guest
 // agent for ever. It reads the kind first with an O_PATH open, which opens no device and no FIFO;
@@ -1454,14 +1457,14 @@ func openRegularPath(op, path string, flags int) (*os.File, error) {
 	pfd, err := syscall.Open(path, oPath|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if flags&syscall.O_CREAT == 0 || !errors.Is(err, syscall.ENOENT) {
-			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+			return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
 		}
 		existed = false
 	} else {
 		err = syscall.Fstat(pfd, &before)
 		_ = syscall.Close(pfd)
 		if err != nil {
-			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+			return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
 		}
 		switch before.Mode & syscall.S_IFMT {
 		case syscall.S_IFREG:
@@ -1473,12 +1476,12 @@ func openRegularPath(op, path string, flags int) (*os.File, error) {
 	}
 	fd, err := syscall.Open(path, flags|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0o666)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
 	}
 	var after syscall.Stat_t
 	if err := syscall.Fstat(fd, &after); err != nil {
 		_ = syscall.Close(fd)
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
 	}
 	if after.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		_ = syscall.Close(fd)

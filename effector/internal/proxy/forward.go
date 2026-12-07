@@ -243,7 +243,8 @@ func (s *Server) check(w http.ResponseWriter, r *http.Request, g gate, c *call) 
 
 // common checks each request toward an Intercepted host or a target of the Harness: the method,
 // a protocol upgrade, a header name with `_`, and the path. It gives the normal path and the query.
-func (s *Server) common(w http.ResponseWriter, r *http.Request, label, port string, judged bool) (string, string, bool) {
+func (s *Server) common(w http.ResponseWriter, r *http.Request, label, port string,
+	judged bool) (string, string, bool) {
 	if !slices.Contains(methods, r.Method) {
 		s.refuse(w, label, port, http.StatusMethodNotAllowed, "method",
 			label+" takes GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS here")
