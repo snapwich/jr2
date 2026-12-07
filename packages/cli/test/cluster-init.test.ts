@@ -250,7 +250,7 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
   };
   // The node has KVM now: the run reads it, records it, and asks to install there.
   {
-    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as NodeObject[], [], {
+    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
       record: { ...stale },
     });
     const lines: string[] = [];
@@ -275,7 +275,7 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
   }
   // The node still has no KVM: the refusal names the reason of this run's read, and the record is fresh.
   {
-    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as NodeObject[], [], {
+    const { kube, writes } = readingKube([{ metadata: { name: "a", uid: "ua" } }] as unknown as NodeObject[], [], {
       record: { ...stale },
       answer: { kvm: "no", kvmWhy: "the node has no /dev/kvm now", vsockOk: true },
     });
