@@ -13,9 +13,10 @@
 // is the value that this listener accepts, which says which pod the connection is from (ADR-0084).
 // Each listener has its own value, which the operator derives from the Workspace object's value:
 // the Harness's container holds only its own, and the Effector's container only its own, so
-// neither can give the hello that the other's listener accepts. Then it serves the spawner's frames until the connection ends, for any reason, and
-// dials again: after 100 ms, doubled to 5 s, and from 100 ms again after a connection that lived
-// 10 s. It never exits because the Harness is away. The processes that it started run on.
+// neither can give the hello that the other's listener accepts. Then it serves the spawner's
+// frames until the connection ends, for any reason, and dials again: after 100 ms, doubled to
+// 5 s, and from 100 ms again after a connection that lived 10 s. It never exits because the
+// Harness is away. The processes that it started run on.
 //
 // It also guards the memory of its container (package memguard, ADR-0061) from its start, and
 // sends each kill to the Harness as an event on the connection (Kills): while no connection is

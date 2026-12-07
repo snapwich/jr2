@@ -178,29 +178,9 @@ func (p *ProxyFacts) check() error {
 			return fmt.Errorf("egress[%d] has no host, or a port out of range", i)
 		}
 	}
-	held := map[string]bool{}
-	for i, h := range p.Held {
-		if !heldName.MatchString(h.Name) {
-			return fmt.Errorf("held[%d].name %q is not a Held secret's name", i, h.Name)
-		}
-		// A Held secret's name is the env name of its Stand-in (ADR-0059): it cannot
-		// be a variable that jr2 sets there.
-		if reservedEnv[h.Name] {
-			return fmt.Errorf("held[%d].name %s is jr2's own", i, h.Name)
-		}
-		if held[h.Name] {
-			return fmt.Errorf("held[%d].name %s is held two times", i, h.Name)
-		}
-		held[h.Name] = true
-		if errs := validation.IsDNS1123Subdomain(h.Secret); len(errs) > 0 {
-			return fmt.Errorf("held[%d].secret %q is not a Secret name", i, h.Secret)
-		}
-		if errs := validation.IsConfigMapKey(h.Key); len(errs) > 0 {
-			return fmt.Errorf("held[%d].key %q is not a key of a Secret", i, h.Key)
-		}
-		if h.Sandbox && len(h.Hosts) == 0 {
-			return fmt.Errorf("held[%d] (%s) is granted to the Sandbox and has no host", i, h.Name)
-		}
+	held, err := p.checkHeld()
+	if err != nil {
+		return err
 	}
 	ids := map[string]bool{}
 	for i, t := range p.Targets {
@@ -228,6 +208,35 @@ func (p *ProxyFacts) check() error {
 		}
 	}
 	return p.checkPorts()
+}
+
+// checkHeld checks each Held secret and gives the set of their names.
+func (p *ProxyFacts) checkHeld() (map[string]bool, error) {
+	held := map[string]bool{}
+	for i, h := range p.Held {
+		if !heldName.MatchString(h.Name) {
+			return nil, fmt.Errorf("held[%d].name %q is not a Held secret's name", i, h.Name)
+		}
+		// A Held secret's name is the env name of its Stand-in (ADR-0059): it cannot
+		// be a variable that jr2 sets there.
+		if reservedEnv[h.Name] {
+			return nil, fmt.Errorf("held[%d].name %s is jr2's own", i, h.Name)
+		}
+		if held[h.Name] {
+			return nil, fmt.Errorf("held[%d].name %s is held two times", i, h.Name)
+		}
+		held[h.Name] = true
+		if errs := validation.IsDNS1123Subdomain(h.Secret); len(errs) > 0 {
+			return nil, fmt.Errorf("held[%d].secret %q is not a Secret name", i, h.Secret)
+		}
+		if errs := validation.IsConfigMapKey(h.Key); len(errs) > 0 {
+			return nil, fmt.Errorf("held[%d].key %q is not a key of a Secret", i, h.Key)
+		}
+		if h.Sandbox && len(h.Hosts) == 0 {
+			return nil, fmt.Errorf("held[%d] (%s) is granted to the Sandbox and has no host", i, h.Name)
+		}
+	}
+	return held, nil
 }
 
 // checkPorts refuses each port that `proxy` could not serve (ADR-0084), with the name of its entry:

@@ -188,7 +188,7 @@ func TestEachTrustVariableIsJr2sOwn(t *testing.T) {
 // The preflight's trust part, run by a real shell on folders of the test: an image's own bundle
 // stays, with jr2's certificates after it; an image with no bundle gets jr2's; and the RHEL
 // family's name is written where the image has it.
-func TestThePreflightWritesTheStore(t *testing.T) {
+func TestThePreflightWritesTheStore(t *testing.T) { //nolint:gocyclo // one assertion for each layout of an image that ADR-0059 states
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
