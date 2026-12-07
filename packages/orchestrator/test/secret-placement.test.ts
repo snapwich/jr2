@@ -1040,7 +1040,7 @@ test("the Custodian holds a file-body http's bearer, Basic password and header s
       body: file("r"),
       auth: basic("deploy", secret("legacy")),
     }),
-    three: put(undefined, { "x-api-key": text`${secret("key-one")}`, "x-token": text`Token ${secret("key-two")}` }),
+    three: put(undefined, { "x-api-key": text`${secret("key-one")}`, "x-token": text`Bearer ${secret("key-two")}` }),
   });
   const config: JR2Config = {
     secrets: [
@@ -1126,6 +1126,14 @@ test("a header secret the Custodian cannot swap, or one the Sandbox Effector mus
       refuseEffectSecrets(config, effectorWorkspace({ up: put({ headers: { "x-k": text`a ${secret("aws")} b` } }) })),
     /its x-k header holds secret\("aws"\) in a form the Custodian cannot swap/,
   );
+  // The Custodian swaps `Bearer` and the Stand-in, and no other scheme: `Token <Stand-in>` and
+  // `Basic <Stand-in>` would reach the upstream with no value (ADR-0059).
+  for (const header of [text`Token ${secret("aws")}`, text`Basic ${secret("aws")}`, text`Bearerx ${secret("aws")}`]) {
+    assert.throws(
+      () => refuseEffectSecrets(config, effectorWorkspace({ up: put({ headers: { "x-k": header } }) })),
+      /its x-k header holds secret\("aws"\) in a form the Custodian cannot swap/,
+    );
+  }
   const deploy = {
     name: "deploy",
     path: [],

@@ -1299,6 +1299,11 @@ func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 			s.fail(id, codeTooLarge, err.Error())
 			return
 		}
+		var nr *notRegularError
+		if errors.As(err, &nr) {
+			s.fail(id, codeNotRegular, err.Error())
+			return
+		}
 		if err != nil {
 			s.fail(id, errnoName(err), err.Error())
 			return
@@ -1309,8 +1314,12 @@ func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 			s.fail(id, errnoName(err), err.Error())
 			return
 		}
-		if err := os.WriteFile(path, data, 0o666); err != nil {
-			s.fail(id, errnoName(err), err.Error())
+		if err := writeRegular(path, data); err != nil {
+			code := errnoName(err)
+			if nr := (*notRegularError)(nil); errors.As(err, &nr) {
+				code = codeNotRegular
+			}
+			s.fail(id, code, err.Error())
 			return
 		}
 		s.send(map[string]any{"id": id, "op": "ok"})
@@ -1396,14 +1405,18 @@ var errTooLarge = errors.New("the file is longer than the read's max")
 // is longer gives errTooLarge, and no more of it is read. The size from fstat is checked first; a
 // file that grows, or that fstat gives as 0 bytes (a file of /proc), is bounded by the read itself.
 func readBounded(path string, maxBytes int64) ([]byte, error) {
-	if maxBytes < 0 {
-		return os.ReadFile(path)
-	}
-	f, err := os.Open(path)
+	f, err := openRegularPath(opRead, path, syscall.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	if maxBytes < 0 {
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return nil, &os.PathError{Op: "read", Path: path, Err: unwrapErrno(err)}
+		}
+		return b, nil
+	}
 	tooLarge := func(size string) error {
 		return fmt.Errorf("read %s: %w: %s bytes, more than %d", path, errTooLarge, size, maxBytes)
 	}
@@ -1418,6 +1431,80 @@ func readBounded(path string, maxBytes int64) ([]byte, error) {
 		return nil, tooLarge("at least " + strconv.FormatInt(maxBytes+1, 10))
 	}
 	return b, nil
+}
+
+// notRegularError is a `read` or a `write` of a FIFO, a socket or a device: its code is
+// codeNotRegular.
+type notRegularError struct{ op, path, kind string }
+
+func (e *notRegularError) Error() string {
+	return e.op + " " + e.path + ": it is " + e.kind + ", not a regular file, and the guest agent reads and " +
+		"writes only a regular file (ADR-0076)"
+}
+
+// opOpen names the open of a path in an error.
+const opOpen = "open"
+
+// openRegularPath opens path for `read` (flags O_RDONLY) or `write` (O_WRONLY|O_CREAT|O_TRUNC), and
+// only a regular file, so that no open waits on a FIFO or a device and holds a thread of the guest
+// agent for ever. It reads the kind first with an O_PATH open, which opens no device and no FIFO;
+// a folder gives EISDIR. Then it opens the path non-blocking, and the second open must be the same
+// regular file (or, for a write, a regular file that the open made). A link is followed, as the
+// path's own op does.
+func openRegularPath(op, path string, flags int) (*os.File, error) {
+	var before syscall.Stat_t
+	existed := true
+	pfd, err := syscall.Open(path, oPath|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if flags&syscall.O_CREAT == 0 || !errors.Is(err, syscall.ENOENT) {
+			return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+		}
+		existed = false
+	} else {
+		err = syscall.Fstat(pfd, &before)
+		_ = syscall.Close(pfd)
+		if err != nil {
+			return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+		}
+		switch before.Mode & syscall.S_IFMT {
+		case syscall.S_IFREG:
+		case syscall.S_IFDIR:
+			return nil, &os.PathError{Op: op, Path: path, Err: syscall.EISDIR}
+		default:
+			return nil, &notRegularError{op: op, path: path, kind: kindWords(before.Mode)}
+		}
+	}
+	fd, err := syscall.Open(path, flags|syscall.O_NONBLOCK|syscall.O_NOCTTY|syscall.O_CLOEXEC, 0o666)
+	if err != nil {
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+	}
+	var after syscall.Stat_t
+	if err := syscall.Fstat(fd, &after); err != nil {
+		_ = syscall.Close(fd)
+		return nil, &os.PathError{Op: opOpen, Path: path, Err: err}
+	}
+	if after.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		_ = syscall.Close(fd)
+		return nil, &notRegularError{op: op, path: path, kind: kindWords(after.Mode)}
+	}
+	if existed && (after.Dev != before.Dev || after.Ino != before.Ino) {
+		_ = syscall.Close(fd)
+		return nil, &os.PathError{Op: op, Path: path, Err: syscall.EAGAIN}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// writeRegular writes data to the regular file at path, which it makes when it is not there.
+func writeRegular(path string, data []byte) error {
+	f, err := openRegularPath(opWrite, path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_TRUNC)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return &os.PathError{Op: "write", Path: path, Err: unwrapErrno(err)}
+	}
+	return f.Close()
 }
 
 // unwrapErrno is err's errno where it has one, so the error keeps Go's `<op> <path>: <text>` form.

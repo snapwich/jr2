@@ -1011,3 +1011,47 @@ func TestAProgramIsFoundOnPathNeverByARelativeEntry(t *testing.T) {
 		t.Fatalf("got %v", f)
 	}
 }
+
+// `read` and `write` never wait on a FIFO or a device: each answers ENOTREG at once, with a reason
+// that names the kind, and no thread of the guest agent stays in an open (ADR-0076). A write to a
+// regular file that does not exist yet still makes it.
+func TestReadAndWriteRefuseAFileThatIsNotRegular(t *testing.T) {
+	h := start(t, nil)
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	data := base64.StdEncoding.EncodeToString([]byte("x"))
+	began := time.Now()
+	for id, frame := range map[string]map[string]any{
+		"read-fifo":      {"op": "read", "path": fifo},
+		"read-fifo-max":  {"op": "read", "path": fifo, "max": 10},
+		"write-fifo":     {"op": "write", "path": fifo, "data": data},
+		"read-device":    {"op": "read", "path": "/dev/zero", "max": 10},
+		"write-device":   {"op": "write", "path": "/dev/null", "data": data},
+		"read-device-nm": {"op": "read", "path": "/dev/zero"},
+	} {
+		frame["id"] = id
+		h.send(frame)
+		f := h.next(id)
+		kind := "a FIFO"
+		if strings.Contains(id, "device") {
+			kind = "a character device"
+		}
+		if f["op"] != "error" || f["code"] != "ENOTREG" || !strings.Contains(fmt.Sprint(f["message"]), kind) {
+			t.Errorf("%s: %v", id, f)
+		}
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatalf("the refusals took %v", d)
+	}
+	// The FIFO is still a FIFO: the write made no file in its place.
+	if info, err := os.Lstat(fifo); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("the FIFO: %v %v", info, err)
+	}
+	h.send(map[string]any{"op": "write", "id": "new", "path": filepath.Join(dir, "new"), "data": data})
+	if f := h.next("new"); f["op"] != "ok" {
+		t.Fatalf("%v", f)
+	}
+}

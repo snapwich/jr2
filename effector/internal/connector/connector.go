@@ -29,6 +29,11 @@ import (
 // maxConns bounds the connections of one connector at once: one call of git opens a few.
 const maxConns = 16
 
+// maxHead bounds the bytes of a request's head (its request line and its headers) that the
+// connector reads. A head of git or git-lfs is far smaller; an http.extraHeader with a token
+// is some kilobytes.
+const maxHead = 64 << 10
+
 // headTimeout bounds the read of a request's head, and dialTimeout each dial.
 const (
 	headTimeout = 30 * time.Second
@@ -54,6 +59,9 @@ type Connector struct {
 	opts  Options
 	wg    sync.WaitGroup
 	slots chan struct{}
+	// ctx ends each dial in flight when Close cancels it.
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu      sync.Mutex
 	conns   map[net.Conn]struct{}
@@ -71,6 +79,7 @@ func Start(opts Options) (*Connector, error) {
 		opts.Guard = &dialguard.Guard{}
 	}
 	c := &Connector{ln: ln, opts: opts, slots: make(chan struct{}, maxConns), conns: map[net.Conn]struct{}{}}
+	c.ctx, c.cancel = context.WithCancel(context.Background())
 	c.wg.Go(c.accept)
 	return c, nil
 }
@@ -86,9 +95,10 @@ func (c *Connector) Refused() []string {
 	return append([]string(nil), c.refused...)
 }
 
-// Close stops the connector and ends each connection that it carries.
+// Close stops the connector, ends each dial in flight, and ends each connection that it carries.
 func (c *Connector) Close() {
 	_ = c.ln.Close()
+	c.cancel()
 	c.mu.Lock()
 	c.closed = true
 	for conn := range c.conns {
@@ -164,11 +174,18 @@ func answer(conn net.Conn, code int, words string) {
 // serve carries one connection of git or git-lfs.
 func (c *Connector) serve(conn net.Conn) {
 	_ = conn.SetReadDeadline(time.Now().Add(headTimeout))
-	br := bufio.NewReaderSize(conn, 4096)
+	head := &headReader{r: conn, left: maxHead}
+	br := bufio.NewReaderSize(head, 4096)
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		if head.left == 0 {
+			answer(conn, http.StatusRequestHeaderFieldsTooLarge,
+				fmt.Sprintf("the head of the request is larger than %d bytes", maxHead))
+		}
 		return
 	}
+	// The head is read: the bytes after it (a tunnel's, a body) are not bounded here.
+	head.left = -1
 	var host, port string
 	switch {
 	case req.Method == http.MethodConnect:
@@ -188,7 +205,7 @@ func (c *Connector) serve(conn net.Conn) {
 		return
 	}
 	exact := c.opts.Exact != nil && c.opts.Exact(host)
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	ctx, cancel := context.WithTimeout(c.ctx, dialTimeout)
 	up, err := c.opts.Guard.Dial(ctx, c.opts.Lookup, host, n, exact)
 	cancel()
 	if err != nil {
@@ -231,6 +248,26 @@ func (c *Connector) serve(conn net.Conn) {
 		return
 	}
 	_, _ = io.Copy(conn, up)
+}
+
+// headReader reads at most left bytes of r, then gives io.EOF; left -1 is no bound.
+type headReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (h *headReader) Read(p []byte) (int, error) {
+	if h.left == 0 {
+		return 0, io.EOF
+	}
+	if h.left > 0 && int64(len(p)) > h.left {
+		p = p[:h.left]
+	}
+	n, err := h.r.Read(p)
+	if h.left > 0 {
+		h.left -= int64(n)
+	}
+	return n, err
 }
 
 // pipe copies both ways until one side ends, then ends both.

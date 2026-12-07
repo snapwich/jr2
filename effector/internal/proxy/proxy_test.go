@@ -441,7 +441,6 @@ func TestInterceptRefusals(t *testing.T) {
 		{"PROPFIND", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 405, "takes GET"},
 		{"GET", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2", "x_api_key": "y"}, 400, "header name with _"},
 		{"GET", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2", "Host": "git.test"}, 421, "Host does not name api.test"},
-		{"GET", "https://api.test/a%2fb", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 400, "encoded"},
 		{"GET", "https://api.test/a%2E%2E/b", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 400, "encoded"},
 		{"GET", "https://api.test/a%5Cb", map[string]string{"x-api-key": "jr2-held-API_KEY2"}, 400, "encoded"},
 		{"GET", "https://api.test/", map[string]string{"x-api-key": "jr2-held-API_KEY2", "Upgrade": "websocket", "Connection": "upgrade"}, 501, "no protocol upgrade"},
@@ -499,16 +498,15 @@ func TestPathIsNormalAndAllowed(t *testing.T) {
 }
 
 // The upstream reads the path that `proxy` judged: `proxy` sends the normal path, decoded once, encoded again, so an
-// upstream that decodes it once reads what `paths` matched. A `%` that the client encoded stays a `%`, never a `.` or
-// a `/` (ADR-0059).
+// upstream that decodes it once reads what `paths` matched. A `%` that the client encoded stays a `%`; a double-encoded
+// `.`, `/` or `\` is refused where jr2 judges the path (ADR-0059).
 func TestTheUpstreamReadsThePathThatWasJudged(t *testing.T) {
 	r := newRig(t, nil)
 	c := r.client(false)
 	for raw, want := range map[string]string{
-		"/allowed/%252e%252e/secret": "/allowed/%2e%2e/secret",
-		"/allowed/%252f/x":           "/allowed/%2f/x",
-		"/allowed/a;b/c":             "/allowed/a;b/c",
-		"/allowed//../x":             "/allowed/x",
+		"/allowed/%2541": "/allowed/%41",
+		"/allowed/a;b/c": "/allowed/a;b/c",
+		"/allowed//../x": "/allowed/x",
 	} {
 		code, body, _ := r.do(c, "GET", "https://paths.test"+raw, map[string]string{"Authorization": "Bearer jr2-held-PATH_KEY"})
 		if code != 200 {
@@ -785,6 +783,9 @@ func TestAWildcardNeverReachesAPrivateAddressThatTheHarnessReached(t *testing.T)
 	r := newRig(t, func(cfg map[string]any, o *Options) {
 		cfg["targets"] = append(cfg["targets"].([]map[string]any), map[string]any{"id": "lan", "url": "http://priv.wild.test/"})
 		prevL, prevP := o.Lookup, o.UpstreamPort
+		// The upstream listens on an address of the test's host, which the guard reads as the pod's
+		// own address and always refuses: here it reads none.
+		o.GuardOwn = func() ([]netip.Addr, error) { return nil, nil }
 		o.Lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
 			if h == "priv.wild.test" {
 				return []netip.Addr{priv}, nil
@@ -1139,5 +1140,80 @@ func TestAClientThatDoesNotTrustTheCAFailsClosed(t *testing.T) {
 	}
 	if len(r.up.got()) != n {
 		t.Fatal("the upstream got a request")
+	}
+}
+
+// A target of the config whose name gives an address of the pod's own interfaces is refused by the
+// dial guard, also for the Harness's exact target: such a dial reaches each listener of the pod
+// (ADR-0059).
+func TestAnExactTargetNeverReachesThePodsOwnAddress(t *testing.T) {
+	own := netip.MustParseAddr("192.0.2.7")
+	r := newRig(t, func(cfg map[string]any, o *Options) {
+		cfg["targets"] = append(cfg["targets"].([]map[string]any), map[string]any{"id": "self", "url": "http://self.test/"})
+		prevL := o.Lookup
+		o.GuardOwn = func() ([]netip.Addr, error) { return []netip.Addr{own}, nil }
+		o.Lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
+			if h == "self.test" {
+				return []netip.Addr{own}, nil
+			}
+			return prevL(ctx, h)
+		}
+	})
+	res, err := http.Get("http://" + r.srv.Addr("harness") + "/self/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 403 || !strings.Contains(string(b), "dial guard") {
+		t.Fatalf("the Harness's exact target at the pod's own address: %d %q", res.StatusCode, b)
+	}
+}
+
+// The swap changes only the forms of ADR-0059: the Stand-in alone, `Bearer` and the Stand-in, and,
+// for a secret that states `basic`, a Basic pair whose password is the Stand-in. Another form is no
+// swap: toward a bound host the request gets 403 and never leaves `proxy`; toward a bound host that
+// an entry also names, the header is removed. So the upstream gets neither the Stand-in nor the
+// value in such a form.
+func TestSwapChangesOnlyTheFormsThatTheSecretStates(t *testing.T) {
+	r := newRig(t, nil)
+	c := r.client(false)
+	pair := func(u, p string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(u+":"+p)) }
+	n := len(r.up.got())
+	for _, hdr := range []map[string]string{
+		{"Authorization": "BogusScheme jr2-held-API_KEY"},
+		{"Authorization": "Token jr2-held-API_KEY"},
+		{"x-api-key": "Bearer2 jr2-held-API_KEY2"},
+		// API_KEY does not state basic.
+		{"Authorization": pair("u", "jr2-held-API_KEY")},
+		{"Authorization": "Basic jr2-held-API_KEY"},
+		// GIT_TOKEN states basic: the pair alone, not the scheme and a bare Stand-in.
+		{"Authorization": "Basic jr2-held-GIT_TOKEN"},
+	} {
+		url := "https://api.test/"
+		if strings.Contains(hdr["Authorization"], "GIT_TOKEN") {
+			url = "https://git.test/"
+		}
+		if code, body, _ := r.do(c, "GET", url, hdr); code != 403 || !strings.Contains(body, "needs the stand-in") {
+			t.Errorf("%v: %d %q, want 403", hdr, code, body)
+		}
+	}
+	if got := r.up.got(); len(got) != n {
+		t.Fatalf("a form that is not a swap reached the upstream: %+v", got[n:])
+	}
+	// Toward a bound host that an entry also names, the request goes on with the header removed.
+	for _, v := range []string{"BogusScheme jr2-held-BOUND_OPEN", pair("u", "jr2-held-BOUND_OPEN")} {
+		if code, _, _ := r.do(c, "GET", "https://bound-open.test/", map[string]string{"Authorization": v}); code != 200 {
+			t.Fatalf("%q: %d", v, code)
+		}
+		if got := r.up.last(t).Header.Get("Authorization"); got != "" {
+			t.Fatalf("%q: the upstream got %q", v, got)
+		}
+	}
+	// The forms that the secret states are swapped; the scheme's case is kept.
+	for v, want := range map[string]string{"bearer jr2-held-API_KEY": "bearer sk-real-1", "BEARER jr2-held-API_KEY": "BEARER sk-real-1"} {
+		if code, _, _ := r.do(c, "GET", "https://api.test/", map[string]string{"Authorization": v}); code != 200 || r.up.last(t).Header.Get("Authorization") != want {
+			t.Fatalf("%q: %d %q", v, code, r.up.last(t).Header.Get("Authorization"))
+		}
 	}
 }

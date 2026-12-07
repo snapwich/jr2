@@ -87,25 +87,33 @@ func readValue(name, file string) (string, error) {
 // errNoSwap: the header holds no form of this secret's Stand-in.
 var errNoSwap = errors.New("no swap")
 
-// swap is the swap of one header value (ADR-0059): the Stand-in alone, one auth scheme and the
-// Stand-in, or a Basic pair whose password is the Stand-in becomes the value. For a secret that
-// rides Basic, a pair whose password is already the value is carried unchanged: the bound host
-// handed it back (an LFS action). Nothing else is rewritten. need says whether the Stand-in was
-// there, so a bad value can be refused only for a request that needs it.
+// swap is the swap of one header value (ADR-0059). It changes only these forms:
+//
+//   - the Stand-in alone becomes the value;
+//   - `Bearer` and the Stand-in (the scheme in any case) becomes `Bearer` and the value;
+//   - for a secret that states `basic`, a Basic pair whose password is the Stand-in becomes the
+//     pair with the value as its password, and a pair whose password is already the value is
+//     carried unchanged: the bound host handed it back (an LFS action).
+//
+// Each other form is no swap (errNoSwap): another scheme with the Stand-in, a Basic pair of a
+// secret that does not state `basic`, `Basic` and a bare Stand-in. The caller then removes the
+// header or refuses the request, so the upstream gets neither the Stand-in nor the value in a form
+// that the config does not state. need says whether the Stand-in was there in a form that is
+// swapped, so a bad value can be refused only for a request that needs it.
 func (s *secret) swap(v string) (out string, need bool, err error) {
 	if v == s.standIn {
 		val, err := s.Value()
 		return val, true, err
 	}
 	scheme, rest, ok := strings.Cut(v, " ")
-	if !ok || !isScheme(scheme) {
+	if !ok {
 		return "", false, errNoSwap
 	}
-	if rest == s.standIn {
+	if strings.EqualFold(scheme, "bearer") && rest == s.standIn {
 		val, err := s.Value()
 		return scheme + " " + val, true, err
 	}
-	if !strings.EqualFold(scheme, "basic") || len(rest) > 4096 {
+	if !s.basic || !strings.EqualFold(scheme, "basic") || len(rest) > 4096 {
 		return "", false, errNoSwap
 	}
 	pair, err := base64.StdEncoding.Strict().DecodeString(rest)
@@ -123,28 +131,10 @@ func (s *secret) swap(v string) (out string, need bool, err error) {
 		}
 		return scheme + " " + base64.StdEncoding.EncodeToString([]byte(user+":"+val)), true, nil
 	}
-	if s.basic {
-		if val, err := s.Value(); err == nil && password == val {
-			return v, true, nil
-		}
+	if val, err := s.Value(); err == nil && password == val {
+		return v, true, nil
 	}
 	return "", false, errNoSwap
-}
-
-func isScheme(s string) bool {
-	if s == "" || len(s) > 32 {
-		return false
-	}
-	c := s[0]
-	if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') {
-		return false
-	}
-	for _, c := range []byte(s) {
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && !strings.ContainsRune("._~+/-", rune(c)) {
-			return false
-		}
-	}
-	return true
 }
 
 // pathAllowed says whether the secret may be sent to the path p (already normal).

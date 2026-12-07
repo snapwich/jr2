@@ -45,6 +45,9 @@ type Options struct {
 	// GuardExempt are addresses that the dial guard passes (a test seam: its upstreams are on
 	// loopback).
 	GuardExempt []netip.Prefix
+	// GuardOwn gives the addresses that the dial guard reads as the pod's own (a test seam: nil is
+	// the addresses of the pod's interfaces, dialguard.Guard.Own).
+	GuardOwn func() ([]netip.Addr, error)
 	// UpstreamPort gives the port where an upstream of host:port listens (a test seam). It does
 	// not apply to the cache, whose config states its port.
 	UpstreamPort func(host string, port int) int
@@ -115,7 +118,7 @@ func New(r *Rules, o Options) (*Server, error) {
 		rules:   r,
 		opts:    o,
 		log:     NewLog(o.Stdout),
-		guard:   &dialguard.Guard{Cluster: r.cluster, TestExempt: o.GuardExempt},
+		guard:   &dialguard.Guard{Cluster: r.cluster, TestExempt: o.GuardExempt, Own: o.GuardOwn},
 		conns:   make(chan struct{}, o.MaxConns),
 		addrs:   map[string]string{},
 		dnsRate: newBucket(o.DNSRate, o.DNSBurst),

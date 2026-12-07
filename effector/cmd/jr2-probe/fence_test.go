@@ -225,3 +225,30 @@ func TestFenceRefusesTargetsItCannotRead(t *testing.T) {
 		t.Errorf("fence with no targets: exit %d, want 2", code)
 	}
 }
+
+// A path whose MTU is below the QUIC packet makes its write fail with EMSGSIZE; the DNS query went,
+// so the check still reads its answer. A datagram larger than UDP can carry makes a real EMSGSIZE.
+func TestAUDPCheckReadsTheDNSAnswerWhenTheQUICWriteIsTooLarge(t *testing.T) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pc.Close() }()
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			_, _ = pc.WriteTo(buf[:n], from)
+		}
+	}()
+	old := quicVersionProbe
+	quicVersionProbe = make([]byte, 70000)
+	t.Cleanup(func() { quicVersionProbe = old })
+	r := dialUDP(pc.LocalAddr().String(), 2*time.Second, time.Now())
+	if !r.answered || r.how != "a datagram came back" {
+		t.Fatalf("got %+v, want the DNS answer", r)
+	}
+}

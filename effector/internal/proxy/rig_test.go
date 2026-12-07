@@ -54,6 +54,7 @@ type seen struct {
 	Method string
 	Host   string
 	Path   string
+	URI    string // the request target as the upstream got it, its encoding kept
 	Query  string
 	Header http.Header
 	Proto  string
@@ -91,7 +92,7 @@ func (u *upstream) last(t *testing.T) seen {
 
 func (u *upstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
-	u.reqs = append(u.reqs, seen{Method: r.Method, Host: r.Host, Path: r.URL.Path, Query: r.URL.RawQuery, Header: r.Header.Clone(), Proto: r.Proto, Remote: r.RemoteAddr})
+	u.reqs = append(u.reqs, seen{Method: r.Method, Host: r.Host, Path: r.URL.Path, URI: r.RequestURI, Query: r.URL.RawQuery, Header: r.Header.Clone(), Proto: r.Proto, Remote: r.RemoteAddr})
 	u.mu.Unlock()
 	switch r.URL.Path {
 	case "/sse":

@@ -164,3 +164,59 @@ func TestALookupThatFailsIsNamed(t *testing.T) {
 		t.Fatalf("got %q", line)
 	}
 }
+
+// Close ends a dial in flight at once: it does not wait for the dial's own bound of 30 seconds.
+func TestCloseEndsADialInFlight(t *testing.T) {
+	dialing := make(chan struct{})
+	c, err := Start(Options{Lookup: func(ctx context.Context, _ string) ([]netip.Addr, error) {
+		close(dialing)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", strings.TrimPrefix(c.URL(), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "CONNECT slow.example.com:443 HTTP/1.1\r\nHost: slow.example.com:443\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-dialing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the connector did not dial")
+	}
+	done := make(chan struct{})
+	go func() { c.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close waited for the dial in flight")
+	}
+}
+
+// The head of a request that the connector reads is bounded: a larger one gets 431, and the
+// connector reads no more of it.
+func TestTheHeadOfARequestIsBounded(t *testing.T) {
+	c := start(t, onlyGit)
+	head := "CONNECT git.example.com:443 HTTP/1.1\r\nHost: git.example.com:443\r\nX-Big: " +
+		strings.Repeat("a", maxHead) + "\r\n\r\n"
+	conn, err := net.Dial("tcp", strings.TrimPrefix(c.URL(), "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	go func() { _, _ = io.WriteString(conn, head) }()
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "HTTP/1.1 431 ") {
+		t.Fatalf("the answer: %q %v", line, err)
+	}
+	// A head under the bound passes.
+	if got := raw(t, c, "CONNECT nowhere.invalid:443 HTTP/1.1\r\nX-Big: "+strings.Repeat("a", maxHead/2)+"\r\n\r\n"); strings.Contains(got, "431") {
+		t.Fatalf("a head under the bound: %q", got)
+	}
+}

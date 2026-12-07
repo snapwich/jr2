@@ -5,6 +5,9 @@
 //
 // The check:
 //
+//   - It refuses each address that has a zone (fe80::1%eth0), before any other check.
+//   - It always refuses an address of the pod's own interfaces (net.InterfaceAddrs): such a dial
+//     reaches each listener of each container of the pod.
 //   - It reads an IPv4-mapped IPv6 address as the IPv4 address, and the IPv4 address inside a
 //     NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address as that IPv4 address.
 //   - It always refuses a loopback, link-local (the cloud metadata address 169.254.169.254 and
@@ -28,8 +31,10 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -58,6 +63,8 @@ const (
 	reasonMulticast   = "multicast"
 	reasonReserved    = "reserved"
 	reasonLocalNAT64  = "local-use NAT64"
+	reasonZone        = "zone"
+	reasonOwn         = "own address"
 )
 
 var (
@@ -104,10 +111,51 @@ type Guard struct {
 	TestExempt []netip.Prefix
 	// Timeout bounds each connect. Zero means 10 s.
 	Timeout time.Duration
+	// Own gives the addresses of the pod's own interfaces, which the guard always refuses. nil is
+	// the addresses that net.InterfaceAddrs gives, read once in the process. A test sets it.
+	Own func() ([]netip.Addr, error)
+}
+
+// systemOwn is the addresses of the pod's own interfaces, read once: a pod keeps its addresses.
+var systemOwn = sync.OnceValues(func() ([]netip.Addr, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, p.Addr().Unmap().WithZone(""))
+		}
+	}
+	return out, nil
+})
+
+// own says whether a is an address of the pod's own interfaces. When the guard cannot read them,
+// it refuses each address: a dial that it cannot judge is not made.
+func (g *Guard) own(a netip.Addr) error {
+	read := g.Own
+	if read == nil {
+		read = systemOwn
+	}
+	addrs, err := read()
+	if err != nil {
+		return &RefusedError{Addr: a, Reason: "the pod's own addresses cannot be read"}
+	}
+	if slices.Contains(addrs, a) {
+		return &RefusedError{Addr: a, Reason: reasonOwn}
+	}
+	return nil
 }
 
 // Check judges one address. exact says whether the config names the target exactly.
 func (g *Guard) Check(a netip.Addr, exact bool) error {
+	// netip.Prefix.Contains is false for an address with a zone, so no range below would match
+	// ::1%lo or fd00:ec2::254%eth0. A zone names an interface of the pod, and no target of the
+	// config needs one: the guard refuses each such address first, also for an exact name.
+	if a.Zone() != "" {
+		return &RefusedError{Addr: a, Reason: reasonZone}
+	}
 	a = a.Unmap()
 	for _, p := range g.TestExempt {
 		if p.Contains(a) {
@@ -128,6 +176,11 @@ func (g *Guard) Check(a netip.Addr, exact bool) error {
 	}
 	if a.Is4() && a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
 		return &RefusedError{Addr: a, Reason: "broadcast"}
+	}
+	// A dial to an address of the pod's own interfaces reaches each listener of each container of
+	// the pod, not only the one that the target names: never a target, also for an exact name.
+	if err := g.own(a); err != nil {
+		return err
 	}
 	if exact {
 		return nil
