@@ -248,7 +248,9 @@ function rawPublic(key: KeyObject): string {
   return der.subarray(der.length - 32).toString("base64");
 }
 
-/** The public half as the cache reads it: the base64 of exactly 32 bytes, in its one canonical form; else undefined. */
+/** The public half as the cache reads it: 43 characters of the standard base64 alphabet and one `=`, which decode to
+ * exactly 32 bytes, with the outer whitespace trimmed; else undefined. The bits of the last character that decode to
+ * no byte are not checked, as the cache's Go decoder does not check them. */
 function strictPublic(text: string | undefined): string | undefined {
   const pub = text?.trim();
   return pub !== undefined && /^[A-Za-z0-9+/]{43}=$/.test(pub) && Buffer.from(pub, "base64").length === 32
