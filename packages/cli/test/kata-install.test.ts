@@ -29,6 +29,7 @@ import {
   KIND_CONFIG_URL,
   SHORT_POD_LEFT_MS,
   NODE_READ_APP,
+  nodeFactsOf,
   nodeReadPod,
   planKata,
   uninstallKata,
@@ -448,6 +449,15 @@ test("the plan: a node that jr2 read with no KVM, by its uid, is not asked for a
   k.record.b = factsEntry("u2", "no", { kvmWhy: "y" });
   k.record.c = factsEntry("u3", "no", { kvmWhy: "y" });
   assert.equal((await planKata(asKube(k), { nodes: k.nodes, manifest: m, install: true })).asks, false);
+});
+
+test("an entry of the record whose time of read is not an RFC 3339 time is not of the record's form", () => {
+  for (const at of ["foo 1", "Tue 2026 junk 5", "2026-12-01", "2026-12-01 10:00:00Z", "2026-13-01T10:00:00Z"]) {
+    assert.equal(nodeFactsOf(factsEntry("u", "yes", { at })), undefined, at);
+  }
+  for (const at of ["2026-12-01T10:00:00.000Z", "2026-12-01T10:00:00Z", "2026-12-01t10:00:00+01:00"]) {
+    assert.equal(nodeFactsOf(factsEntry("u", "yes", { at }))?.at, at, at);
+  }
 });
 
 test("a record that jr2 cannot read is a refusal that names the ConfigMap and the right that the cluster's admin grants", async () => {

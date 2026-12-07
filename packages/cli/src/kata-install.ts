@@ -454,6 +454,10 @@ const isListener = (v: unknown): boolean => {
   );
 };
 
+/** An RFC 3339 time (`date-time`), as `Date.prototype.toISOString` writes it. `Date.parse` alone takes many other
+ * forms of text. */
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
 /** One entry of jr2's record, or undefined when it is not of the record's form. */
 export function nodeFactsOf(value: string): NodeFacts | undefined {
   let e: Record<string, unknown>;
@@ -467,6 +471,7 @@ export function nodeFactsOf(value: string): NodeFacts | undefined {
     (e.kvm === "yes" || e.kvm === "no") &&
     typeof e.vsockOk === "boolean" &&
     isString(e.at) &&
+    RFC3339.test(e.at) &&
     !Number.isNaN(Date.parse(e.at)) &&
     optional(e.uid, isString) &&
     optional(e.kvmWhy, isString) &&
