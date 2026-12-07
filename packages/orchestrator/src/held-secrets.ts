@@ -136,6 +136,11 @@ export function heldStandIn(key: Buffer, pod: string, name: string): string {
   }
 }
 
+/** An auth scheme: a token of RFC 7235, which `proxy` checks too (effector/internal/proxy). */
+const AUTH_SCHEME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+/** The longest auth scheme that a Held secret may state. */
+const AUTH_SCHEME_MAX = 64;
+
 /** The request headers a Stand-in is swapped in when a held secret names none — the four places a
  * model API carries its key: `Authorization: Bearer` (OpenAI-compatible, `ANTHROPIC_AUTH_TOKEN`),
  * `x-api-key` (Anthropic), `x-goog-api-key` (Gemini), `api-key` (Azure). */
@@ -204,6 +209,9 @@ export type HeldBinding = {
   hosts: HeldHost[];
   headers: string[];
   paths?: string[];
+  /** The one scheme that the Custodian swaps for it, in place of the token schemes and the bare
+   * Stand-in (ADR-0059). Absent: the token schemes and the bare Stand-in. */
+  scheme?: string;
   /** A secret of the pod's Sandbox Effector (ADR-0068), which the Custodian holds for it: its Stand-in
    * is a file of the Effector's container, never of the Harness's. Absent: a Held secret of the
    * Harness. Its name is {@link effectorBindingName} or {@link pushBindingName}. */
@@ -459,6 +467,7 @@ export function heldSecretsOf(
     hosts?: readonly string[];
     headers?: readonly string[];
     paths?: readonly string[];
+    scheme?: string;
   };
   const entries: Entry[] = (config.secrets ?? []).flatMap((s, i) =>
     claimed.has(s.name) ? [{ at: `secrets[${i}]`, ...s }] : [],
@@ -579,6 +588,24 @@ export function heldSecretsOf(
       );
     }
 
+    // R6 for a stated scheme: the one form that the Custodian swaps (ADR-0059), by the rule that
+    // `proxy` checks at its load.
+    if (e.scheme !== undefined) {
+      if (!AUTH_SCHEME.test(e.scheme) || e.scheme.length > AUTH_SCHEME_MAX) {
+        throw new Error(
+          `${e.at}.scheme ${JSON.stringify(e.scheme)} is not an auth scheme — a token of at most ${AUTH_SCHEME_MAX} ` +
+            "letters, digits and !#$%&'*+.^_`|~- (RFC 7235), which the Custodian swaps in place of the token schemes " +
+            "and the bare Stand-in (ADR-0059)",
+        );
+      }
+      if (e.scheme.toLowerCase() === "basic") {
+        throw new Error(
+          `${e.at}.scheme ${JSON.stringify(e.scheme)} is Basic, whose credential is a pair the Custodian does not ` +
+            "make from a Held secret — drop scheme, or name the scheme that the host takes (ADR-0059)",
+        );
+      }
+    }
+
     // R5 (+ the §3.4 default and R9)
     const hosts = hostsOf(e, catalogHosts, lookups.models ?? [], serverHosts.get(e.name) ?? []);
     secrets.push({
@@ -587,6 +614,7 @@ export function heldSecretsOf(
       hosts: hosts.map((t) => ({ ...t, leaf: leafStem(t.host, t.port) })),
       headers,
       ...(paths ? { paths } : {}),
+      ...(e.scheme !== undefined ? { scheme: e.scheme } : {}),
     });
   }
 

@@ -491,6 +491,29 @@ test("R12: a path prefix nothing can step around", () => {
   }
 });
 
+test("a stated scheme is an RFC 7235 token of at most 64 characters, not Basic, and it rides the binding (ADR-0059)", () => {
+  assert.equal(rules(held({ scheme: "Splunk" })).manifest.secrets[0]?.scheme, "Splunk");
+  assert.equal(rules(held({ scheme: "x!#$%&'*+.^_`|~-9" })).manifest.secrets[0]?.scheme, "x!#$%&'*+.^_`|~-9");
+  assert.equal(rules(held({ scheme: "a".repeat(64) })).manifest.secrets[0]?.scheme, "a".repeat(64));
+  assert.equal("scheme" in rules(held({})).manifest.secrets[0]!, false, "absent: the token schemes");
+  for (const scheme of ["", "Two words", "Bad:colon", "Tök", "a".repeat(65), "Bearer\t"]) {
+    assert.equal(
+      refusal(held({ scheme })),
+      `secrets[0].scheme ${JSON.stringify(scheme)} is not an auth scheme — a token of at most 64 letters, digits and ` +
+        "!#$%&'*+.^_`|~- (RFC 7235), which the Custodian swaps in place of the token schemes and the bare Stand-in " +
+        "(ADR-0059)",
+      JSON.stringify(scheme),
+    );
+  }
+  for (const scheme of ["Basic", "bAsIc"]) {
+    assert.equal(
+      refusal(held({ scheme })),
+      `secrets[0].scheme ${JSON.stringify(scheme)} is Basic, whose credential is a pair the Custodian does not ` +
+        "make from a Held secret — drop scheme, or name the scheme that the host takes (ADR-0059)",
+    );
+  }
+});
+
 test("a held secret's Stand-in is secret, its own pod's, a valid header value, and never holds sk-ant-oat (ADR-0059, ADR-0076)", () => {
   const key = Buffer.alloc(32, 3);
   const a = heldStandIn(key, "ws-a", "ANTHROPIC_API_KEY");

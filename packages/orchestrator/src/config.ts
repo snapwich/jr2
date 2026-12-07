@@ -373,6 +373,15 @@ export type SecretEntry = {
    * `/`. Default: every path. Narrow it for a gateway key that can reach admin routes, such as a
    * LiteLLM key that can make new keys. The Agent could take away a key made that way. */
   paths?: readonly string[];
+  // The swap's forms are ADR-0059's; `TokenSchemes` of effector/internal/proxy is the default list.
+  /** The one auth scheme in which the Custodian puts the value in place of the Stand-in, such as
+   * `Splunk` for `Authorization: Splunk <Stand-in>`. Default: none. With no `scheme`, the Custodian
+   * swaps the Stand-in alone and a scheme of `Bearer`, `Token`, `ApiKey`, `Bot` and `SSWS`, in any
+   * case, one space and the Stand-in. With a `scheme`, it swaps only that scheme, in any case, one
+   * space and the Stand-in: not the Stand-in alone, and not another scheme of the list. A scheme is
+   * an RFC 7235 token of at most 64 characters, and not `Basic`:
+   * `secrets[<i>].scheme "<scheme>" is not an auth scheme`. */
+  scheme?: string;
 };
 
 // One MCP server of the Instance (ADR-0079), by the author's name. A url and a secret are facts of
@@ -1296,6 +1305,7 @@ const SecretShape = z
     hosts: z.array(z.string()).optional(),
     headers: z.array(z.string()).optional(),
     paths: z.array(z.string()).optional(),
+    scheme: z.string().optional(),
   })
   .strict();
 const CatalogReachShape = z.object({ baseUrl: z.string() }).strict();
@@ -1334,7 +1344,7 @@ function checkHarness(harness: unknown, where: string): void {
 }
 
 const SECRET_HINT =
-  "an entry is { name, value? | valueFrom?: { secretKeyRef: { name, key } }, hosts?, headers?, paths? } (ADR-0059, ADR-0068)";
+  "an entry is { name, value? | valueFrom?: { secretKeyRef: { name, key } }, hosts?, headers?, paths?, scheme? } (ADR-0059, ADR-0068)";
 const CATALOG_HINT = "an entry is <provider id>: { baseUrl } (ADR-0059)";
 
 /** `sandbox.resources`' SHAPE (ADR-0060), checked at load by field — `requests`, or any key beside
