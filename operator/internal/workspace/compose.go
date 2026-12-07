@@ -826,6 +826,10 @@ const (
 	// volKitCerts holds `bundle.crt` under the names of a system store. jr2-install writes it; a
 	// container that does not run the Sandbox Image's preflight mounts it.
 	volKitCerts = "jr2-certs"
+	// kitCertsLimit holds two copies of jr2's bundle: jr2-install writes it (at most 4 MiB of
+	// roots and the CA) to a temporary file and renames it, so a restart of it holds both for a
+	// time. The Sandbox Image's store has the same limit.
+	kitCertsLimit = "16Mi"
 	// sandboxCertsDir and kitCertsDir are where the two init containers mount them.
 	sandboxCertsDir = "/run/jr2-ca"
 	kitCertsDir     = "/run/jr2-certs"
@@ -854,16 +858,17 @@ rg --version >/dev/null || { echo "jr2 preflight: jr2's rg in ` + OptJr2 + `/bin
 // that the image's owner put there stays trusted; an image with no bundle gets jr2's `bundle.crt`.
 // The bundle has the name `ca-certificates.crt`. Where the image's folder has the RHEL family's
 // name, `ca-bundle.crt`, that name becomes a link to the bundle: on such an image
-// /etc/ssl/certs is a link to /etc/pki/tls/certs, so the mount is on that folder. A copy of the
-// folder that fails in part is not an error; a bundle that cannot be written is, because the
-// mount hides the image's folder.
+// /etc/ssl/certs is a link to /etc/pki/tls/certs, so the mount is on that folder. The script
+// reads that name in the image's folder, not in the copy, so a copy that failed does not lose
+// the link. A copy of the folder that fails in part is not an error; a bundle that cannot be
+// written is, because the mount hides the image's folder.
 const preflightTrust = `ca=` + sandboxCertsDir + `
 if [ -d ` + SystemCerts + ` ]; then cp -a ` + SystemCerts + `/. "$ca"/ 2>/dev/null || true; fi
 own=
 for f in ` + SystemBundle + ` /etc/pki/tls/certs/ca-bundle.crt; do if [ -s "$f" ]; then own=$f; break; fi; done
 if [ -n "$own" ]; then { cat "$own" && echo && cat ` + ExtraCerts + `; } > "$ca/.jr2-merged"; else cat ` + BundleCerts + ` > "$ca/.jr2-merged"; fi || { echo "jr2 preflight: cannot write the Sandbox's CA bundle in $ca (ADR-0059)" >&2; exit 1; }
 rhel=
-if [ -e "$ca/ca-bundle.crt" ] || [ -L "$ca/ca-bundle.crt" ]; then rhel=1; fi
+if [ -e ` + SystemCerts + `/ca-bundle.crt ] || [ -L ` + SystemCerts + `/ca-bundle.crt ]; then rhel=1; fi
 rm -f "$ca/ca-certificates.crt" "$ca/ca-bundle.crt" && mv "$ca/.jr2-merged" "$ca/ca-certificates.crt" && chmod 644 "$ca/ca-certificates.crt" || { echo "jr2 preflight: cannot write $ca/ca-certificates.crt (ADR-0059)" >&2; exit 1; }
 if [ -n "$rhel" ]; then ln -s ca-certificates.crt "$ca/ca-bundle.crt" || { echo "jr2 preflight: cannot write $ca/ca-bundle.crt (ADR-0059)" >&2; exit 1; }; fi
 `
@@ -987,7 +992,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	install := guestInstall(in.C, k.CA, kitCerts)
 	volumes = append(volumes, guestTrustVolume(in.C))
 	if kitCerts {
-		volumes = append(volumes, memoryDir(volKitCerts, "4Mi"))
+		volumes = append(volumes, memoryDir(volKitCerts, kitCertsLimit))
 	}
 
 	containers := []corev1.Container{sandbox}

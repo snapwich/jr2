@@ -221,6 +221,8 @@ async function assertKitStore(world: E2EWorld, pod: string, container: string, e
     text.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [];
   const store = pem(await exec(["cat", "/etc/ssl/certs/ca-certificates.crt"]));
   assert.ok(store.length > 100, `${container}: the system store holds the roots: ${store.length} certificates`);
+  // An empty extra.crt would make the loop below prove nothing.
+  assert.ok(pem(extra).length >= 1, `${container}: extra.crt holds the Sandbox's CA`);
   for (const c of pem(extra)) assert.ok(store.includes(c), `${container}: the system store holds the Sandbox's CA`);
   assert.equal((await exec(["readlink", "/etc/ssl/certs/ca-bundle.crt"])).trim(), "ca-certificates.crt");
 }

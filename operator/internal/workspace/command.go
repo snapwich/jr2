@@ -63,7 +63,7 @@ func CommandPod(in Input, cmd *jr2v1alpha1.Command, cf *CommandFacts, k SandboxK
 	volumes := []corev1.Volume{
 		{Name: volWork, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		memoryDir(volOptJr2, "256Mi"),
-		memoryDir(volKitCerts, "4Mi"),
+		memoryDir(volKitCerts, kitCertsLimit),
 		guestTrustVolume(in.C),
 	}
 	sc := restricted(false)
