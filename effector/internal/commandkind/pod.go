@@ -18,10 +18,14 @@ package commandkind
 //     clone goes to the pair's `proxy`, which sends it to the cache with the pair's capability; the
 //     Effector holds no part of it. A clone that fails is a command that could not start, with
 //     git's words, the cache's reason among them. When the clone holds the pin, nothing is carried.
-//     Else the Effector asks the pod for its clone's tips (the newest remote branches, at most
-//     maxTips), asks the Sandbox which of them it holds, and carries a bundle of the pin with those
-//     tips as its prerequisites: an answer of either pod that names a commit the Effector did not
-//     ask about is refused. Nothing is written into the Sandbox: the Effector writes the bundle's
+//     Else the Effector finds the commits that both hold, in the two directions: it asks the pod for
+//     its clone's tips (the newest remote branches, at most maxTips) and the Sandbox which of them
+//     it holds, then the Sandbox for its own remote tips and the pod which of them its clone holds.
+//     The cache is often ahead of the Sandbox on each branch (a fetch of the clone makes the cache
+//     ask the remote, ADR-0053), and then only the Sandbox's own tips are common. It carries a
+//     bundle of the pin with the common tips as its prerequisites: an answer of either pod that
+//     names a commit the Effector did not ask about is refused. Nothing is written into the
+//     Sandbox: the Effector writes the bundle's
 //     header (the prerequisites, and one ref, `refs/heads/command`, at the pin) into the pod, then
 //     the pack that the Sandbox's git streams (`pack-objects --revs --stdout` of the pin, less the
 //     prerequisites) by the safe stream write, a part at a time: it reads the next part of the
@@ -476,11 +480,11 @@ func holds(run context.Context, conn *guestwire.Conn, who, gitDir string, ids []
 	return held, ""
 }
 
-// tips are the tips of the pod's clone: its newest remote branches, at most maxTips, each a commit
-// id of the pin's format. It is the pod's word: the Sandbox says which of them it holds, and git in
-// the pod refuses a bundle whose prerequisite the clone lacks.
-func tips(run context.Context, pod *guestwire.Conn, cloneGit, pin string) ([]string, string) {
-	out, why := gitOf(run, pod, whoPod, guestwire.Git{GitDir: cloneGit,
+// tips are the tips of who's repository at gitDir: its newest remote branches, at most maxTips,
+// each a commit id of the pin's format. It is that pod's word: the other pod says which of them it
+// holds, and git in the Command pod refuses a bundle whose prerequisite its clone lacks.
+func tips(run context.Context, conn *guestwire.Conn, who, gitDir, pin string) ([]string, string) {
+	out, why := gitOf(run, conn, who, guestwire.Git{GitDir: gitDir,
 		Args: []string{"for-each-ref", "--sort=-committerdate", "--count=" + strconv.Itoa(maxTips),
 			"--format=%(objectname)", "refs/remotes/origin/"}}, maxTips*(64+2))
 	if why != "" {
@@ -489,16 +493,52 @@ func tips(run context.Context, pod *guestwire.Conn, cloneGit, pin string) ([]str
 	var ids []string
 	for id := range strings.FieldsSeq(out) {
 		if !gitclean.IsSha(id) || len(id) != len(pin) {
-			return nil, "the Command pod's clone named a tip that is not a commit id: " + guestwire.Words(id, 80)
+			return nil, who + "'s repository named a tip that is not a commit id: " + guestwire.Words(id, 80)
 		}
 		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
 	if len(ids) > maxTips {
-		return nil, "the Command pod's clone named more than " + strconv.Itoa(maxTips) + " tips"
+		return nil, who + "'s repository named more than " + strconv.Itoa(maxTips) + " tips"
 	}
 	return ids, ""
+}
+
+// common is the commits that both the Sandbox's repository and the pod's clone hold, which are the
+// bundle's prerequisites: the clone's tips that the Sandbox holds, and the Sandbox's own remote tips
+// that the clone holds. Each list of tips is one pod's word, and the other pod says which of them
+// it holds, so a commit is common only by the word of both.
+func (r *PodRunner) common(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
+	cloneGit string) ([]string, string) {
+	sandboxGit := guestwire.In(r.SandboxRoot, spec.Repo.GitDir)
+	var both []string
+	for _, side := range []struct {
+		from, ask       *guestwire.Conn
+		fromWho, askWho string
+		fromGit, askGit string
+	}{
+		{pod, sandbox, whoPod, whoSandbox, cloneGit, sandboxGit},
+		{sandbox, pod, whoSandbox, whoPod, sandboxGit, cloneGit},
+	} {
+		have, why := tips(run, side.from, side.fromWho, side.fromGit, spec.Pin)
+		if why != "" {
+			return nil, why
+		}
+		if len(have) == 0 {
+			continue
+		}
+		held, why := holds(run, side.ask, side.askWho, side.askGit, have)
+		if why != "" {
+			return nil, why
+		}
+		for _, id := range held {
+			if !slices.Contains(both, id) {
+				both = append(both, id)
+			}
+		}
+	}
+	return both, ""
 }
 
 // carryMissing carries the commits of the pin that the pod's clone lacks from the Sandbox into the
@@ -506,16 +546,9 @@ func tips(run context.Context, pod *guestwire.Conn, cloneGit, pin string) ([]str
 func (r *PodRunner) carryMissing(run context.Context, sandbox, pod *guestwire.Conn, spec *wire.CommandSpec,
 	podRoot, clone string) string {
 	cloneGit := path.Join(clone, ".git")
-	have, why := tips(run, pod, cloneGit, spec.Pin)
+	prerequisites, why := r.common(run, sandbox, pod, spec, cloneGit)
 	if why != "" {
 		return why
-	}
-	var prerequisites []string
-	if len(have) > 0 {
-		if prerequisites, why = holds(run, sandbox, whoSandbox, guestwire.In(r.SandboxRoot, spec.Repo.GitDir),
-			have); why != "" {
-			return why
-		}
 	}
 	if why := r.carry(run, sandbox, pod, spec, podRoot, prerequisites); why != "" {
 		return why

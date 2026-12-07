@@ -633,6 +633,56 @@ func TestOnlyTheCommitsThatTheCacheDoesNotHoldCrossTheEffector(t *testing.T) {
 	}
 }
 
+// ownObjects makes the Sandbox's repository hold its objects itself, as a clone over the network
+// does: the fixture's clone reads the cache's objects through its alternates.
+func (r *podRig) ownObjects() {
+	r.t.Helper()
+	dflt := filepath.Join(r.pod.Work, r.pod.Slot, "default")
+	gittest.Git(r.t, dflt, "repack", "-q", "-a", "-d")
+	if err := os.Remove(filepath.Join(r.pod.GitDir, "objects", "info", "alternates")); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// upstream pushes one commit onto the cache's main from a clone of its own, as a commit of another
+// person comes into the cache when it asks the remote (ADR-0053). files go in the commit.
+func (r *podRig) upstream(files map[string]string) {
+	r.t.Helper()
+	up := filepath.Join(r.t.TempDir(), "upstream")
+	gittest.Git(r.t, r.pod.Root, "clone", "-q", "--", r.pod.Cache, up)
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(up, name), []byte(body), 0o644); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	gittest.Git(r.t, up, "add", "-A")
+	gittest.Git(r.t, up, "commit", "-qm", "upstream")
+	gittest.Git(r.t, up, "push", "-q", "origin", "HEAD:refs/heads/main")
+}
+
+// ADR-0068, ADR-0053: the cache has a commit on each branch that the Sandbox did not fetch, so no
+// tip of the pod's clone is in the Sandbox. The Sandbox's own remote tips are in the pod's clone,
+// and they are the bundle's prerequisites: what crosses the Effector is the Agent's one new commit,
+// not the history.
+func TestOnlyTheNewCommitsCrossTheEffectorWhenTheCacheIsAhead(t *testing.T) {
+	r := newPodRig(t, "")
+	for i := range 20 {
+		r.pod.Commit(fmt.Sprintf("history %d", i), map[string]string{fmt.Sprintf("h%d.txt", i): randomText(64 << 10)})
+	}
+	r.toCache()
+	gittest.Git(t, filepath.Join(r.pod.Work, r.pod.Slot, "default"), "fetch", "-q", "origin")
+	r.ownObjects()
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "committed\n"})
+	r.upstream(map[string]string{"up.txt": "upstream\n"})
+	r.runner.MaxBundle = 64 << 10
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != sha+"\ncommitted\n" {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+}
+
 // ADR-0068: a pin that the cache holds already is in the pod's clone, and nothing is carried: no
 // bundle of one byte fits, and the Sandbox's git packs nothing.
 func TestAPinThatTheCacheHoldsCarriesNothing(t *testing.T) {
