@@ -71,6 +71,26 @@ type Options struct {
 	Protocols string
 	// Env is added to every git call: a credential file's path, an ssh command's — never a value.
 	Env []string
+	// ObjectFormat is the repository's object format, git's `sha1` or `sha256`: the Repo's own,
+	// which the length of its commit ids gives (ObjectFormatOf). Default sha1.
+	ObjectFormat string
+}
+
+// ObjectFormatOf is the object format of a full commit id: `sha256` for 64 hex, else `sha1`.
+func ObjectFormatOf(id string) string {
+	if len(id) == 64 {
+		return "sha256"
+	}
+	return "sha1"
+}
+
+// GPGSigHeader is the header of a commit's signature in a repository of an object format: git
+// reads `gpgsig` in a SHA-1 repository and `gpgsig-sha256` in a SHA-256 one.
+func GPGSigHeader(format string) string {
+	if format == "sha256" {
+		return "gpgsig-sha256"
+	}
+	return "gpgsig"
 }
 
 // Repo is one clean bare repository, for one call.
@@ -78,7 +98,9 @@ type Repo struct {
 	// Work is the call's own directory: the repository, its home, and the files jr2 writes.
 	Work string
 	Dir  string
-	env  []string
+	// Format is the repository's object format: sha1 or sha256.
+	Format string
+	env    []string
 }
 
 // New makes a clean repository under opts.Scratch.
@@ -110,7 +132,16 @@ func New(ctx context.Context, opts Options) (*Repo, error) {
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_PROTOCOL_FROM_USER=0",
 		"GIT_ALLOW_PROTOCOL=" + protocols,
 	}, opts.Env...)
-	if _, err := r.run(ctx, nil, nil, "init", "-q", "--bare", r.Dir); err != nil {
+	format := opts.ObjectFormat
+	if format == "" {
+		format = "sha1"
+	}
+	if format != "sha1" && format != "sha256" {
+		r.Close()
+		return nil, fmt.Errorf("the object format %q is not sha1 or sha256", format)
+	}
+	r.Format = format
+	if _, err := r.run(ctx, nil, nil, "init", "-q", "--bare", "--object-format="+format, r.Dir); err != nil {
 		r.Close()
 		return nil, fmt.Errorf("git init: %w", err)
 	}

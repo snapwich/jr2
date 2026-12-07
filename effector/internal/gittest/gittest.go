@@ -88,6 +88,12 @@ func Git(t *testing.T, dir string, args ...string) string {
 // on branch, as the attach makes them.
 func NewPod(t *testing.T, branch string) *Pod {
 	t.Helper()
+	return NewPodFormat(t, branch, "sha1")
+}
+
+// NewPodFormat is NewPod with the repositories in an object format of git's: sha1 or sha256.
+func NewPodFormat(t *testing.T, branch, format string) *Pod {
+	t.Helper()
 	root := t.TempDir()
 	p := &Pod{T: t, Root: root, Slot: "app", Branch: branch, Marks: filepath.Join(root, "marks")}
 	p.Remote = filepath.Join(root, "remote.git")
@@ -97,7 +103,7 @@ func NewPod(t *testing.T, branch string) *Pod {
 	p.Tree = filepath.Join(p.Work, p.Slot, strings.ReplaceAll(branch, "/", "-"))
 	must(t, os.MkdirAll(p.Marks, 0o755))
 	seed := filepath.Join(root, "seed")
-	Git(t, root, "init", "-q", "-b", "main", seed)
+	Git(t, root, "init", "-q", "-b", "main", "--object-format="+format, seed)
 	must(t, os.WriteFile(filepath.Join(seed, "README.md"), []byte("# app\n"), 0o644))
 	Git(t, seed, "add", "-A")
 	Git(t, seed, "commit", "-qm", "init")

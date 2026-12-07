@@ -633,3 +633,45 @@ func TestAnLFSObjectThatOnlyTheRepoCacheHoldsIsUploaded(t *testing.T) {
 		})
 	}
 }
+
+// A SHA-256 Repo pushes as a SHA-1 one does (ADR-0080: a pin is a sha-1 or a sha-256 id): the
+// clean repository takes the pin's object format, and a signed copy carries its signature in the
+// header that git reads in that format, `gpgsig-sha256`, so that git verifies it.
+func TestASHA256RepoPushesPlainAndSigned(t *testing.T) {
+	for _, sign := range []bool{false, true} {
+		t.Run(fmt.Sprint("sign=", sign), func(t *testing.T) {
+			f := newFixtureFormat(t, "ssh", "sha256")
+			f.runner.SandboxRoot = f.pod.Work
+			f.runner.WorkRoot = filepath.Join(t.TempDir(), "no-such-mount")
+			f.runner.ReposRoot = filepath.Join(t.TempDir(), "no-such-mount")
+			f.runner.Sandbox = realSandbox(t)
+			sha := f.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+			if len(sha) != 64 {
+				t.Fatalf("the fixture's commit %q is not sha-256", sha)
+			}
+			out := f.runner.Run(t.Context(), f.sandboxRequest(t, func(spec *wire.PushSpec) { spec.Sign = sign }))
+			if out.Outcome != wire.OutcomePushed || out.Push.Source != sha || remoteRef(f) != out.Push.Published {
+				t.Fatalf("got %+v %+v", out, out.Push)
+			}
+			if !sign {
+				if out.Push.Published != sha {
+					t.Fatalf("published %q, not the Agent's %q", out.Push.Published, sha)
+				}
+				return
+			}
+			pub := remoteRef(f)
+			if raw := remoteGit(t, f, "cat-file", "commit", pub); !strings.Contains(raw, "\ngpgsig-sha256 ") {
+				t.Fatalf("the signed copy has no gpgsig-sha256 header:\n%s", raw)
+			}
+			verify(t, f, pub)
+			// The push again: the remote's tip is this push's own, so nothing new goes out.
+			again := f.runner.Run(t.Context(), f.sandboxRequest(t, func(spec *wire.PushSpec) {
+				spec.Sign = true
+				spec.Pairs = []wire.Pair{{Published: pub, Source: sha}}
+			}))
+			if again.Outcome != wire.OutcomePushed || remoteRef(f) != pub {
+				t.Fatalf("again: %+v %+v", again, again.Push)
+			}
+		})
+	}
+}

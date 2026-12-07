@@ -49,7 +49,13 @@ type fixture struct {
 
 func newFixture(t *testing.T, sign string) *fixture {
 	t.Helper()
-	p := gittest.NewPod(t, "jr2/work")
+	return newFixtureFormat(t, sign, "sha1")
+}
+
+// newFixtureFormat is newFixture with the repositories in an object format: sha1 or sha256.
+func newFixtureFormat(t *testing.T, sign, format string) *fixture {
+	t.Helper()
+	p := gittest.NewPodFormat(t, "jr2/work", format)
 	gitRoot := filepath.Join(p.Root, "git")
 	entry := secrets.GitEntry{Match: "*", Push: &secrets.GitAuth{Token: "push"}}
 	f := &fixture{t: t, pod: p}

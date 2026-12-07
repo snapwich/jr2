@@ -199,7 +199,7 @@ func (c *call) run(ctx context.Context) wire.Output {
 		return rejected("push", err.Error(), "")
 	}
 	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: caches,
-		Protocols: protocols, Env: env})
+		Protocols: protocols, Env: env, ObjectFormat: gitclean.ObjectFormatOf(sha)})
 	if err != nil {
 		return rejected("import", "a clean repository could not be made: "+err.Error(), "")
 	}
@@ -817,8 +817,9 @@ func (c *call) committer(signed bool) (string, string) {
 	return c.entry.Committer.Name, c.entry.Committer.Email
 }
 
-// signatureOf answers commit id's signed payload — the object with its gpgsig header taken out —
-// and that header's signature, or "" when it carries none.
+// signatureOf answers commit id's signed payload — the object with its signature header (gpgsig,
+// or gpgsig-sha256 in a SHA-256 repository) taken out — and that header's signature, or "" when it
+// carries none.
 func (c *call) signatureOf(ctx context.Context, id string) (string, string, error) {
 	raw, err := c.repo.Git(ctx, nil, "cat-file", "commit", id)
 	if err != nil {
@@ -828,7 +829,7 @@ func (c *call) signatureOf(ctx context.Context, id string) (string, string, erro
 	var kept, sig []string
 	inSig := false
 	for line := range strings.SplitSeq(head, "\n") {
-		if rest, ok := strings.CutPrefix(line, "gpgsig "); ok {
+		if rest, ok := strings.CutPrefix(line, gitclean.GPGSigHeader(c.repo.Format)+" "); ok {
 			inSig, sig = true, append(sig, rest)
 			continue
 		}
@@ -939,7 +940,7 @@ func (c *call) write(ctx context.Context, s *signerKey, tree string, parents []s
 		return "", err
 	}
 	sig = strings.TrimRight(sig, "\n")
-	signedObj := headers + "gpgsig " + strings.ReplaceAll(sig, "\n", "\n ") + "\n\n" + message
+	signedObj := headers + gitclean.GPGSigHeader(c.repo.Format) + " " + strings.ReplaceAll(sig, "\n", "\n ") + "\n\n" + message
 	id, err := c.repo.Git(ctx, strings.NewReader(signedObj), "hash-object", "-t", "commit", "-w", "--stdin")
 	if err != nil {
 		return "", errors.New("a signed commit could not be written")

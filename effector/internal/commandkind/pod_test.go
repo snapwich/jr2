@@ -62,6 +62,12 @@ const hostPath = "/usr/local/bin:/usr/bin:/bin"
 
 func newPodRig(t *testing.T, sandboxPath string) *podRig {
 	t.Helper()
+	return newPodRigFormat(t, sandboxPath, "sha1")
+}
+
+// newPodRigFormat is newPodRig with the Agent's repository in an object format: sha1 or sha256.
+func newPodRigFormat(t *testing.T, sandboxPath, format string) *podRig {
+	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +84,7 @@ func newPodRig(t *testing.T, sandboxPath string) *podRig {
 	}
 	go func() { _ = l.Serve(ln) }()
 	t.Cleanup(func() { _ = ln.Close(); l.Close() })
-	r := &podRig{t: t, l: l, addr: ln.Addr().String(), pub: pub, pod: gittest.NewPod(t, branch), logs: logs}
+	r := &podRig{t: t, l: l, addr: ln.Addr().String(), pub: pub, pod: gittest.NewPodFormat(t, branch, format), logs: logs}
 
 	// The Sandbox: its guest agent dials the Effector with the Sandbox's value. Its PATH is the
 	// Sandbox's word, which a hostile Sandbox chooses.
@@ -260,6 +266,23 @@ func TestACredentialedCommandRunsInItsCommandPodAgainstThePinnedCommit(t *testin
 
 // ADR-0068: a Command pod whose guest agent never connects runs nothing; the Effector waits for it
 // within the command's timeout, and the command could not start.
+// A SHA-256 Repo's commit reaches its Command pod as a SHA-1 one's does (ADR-0080: a pin is a
+// sha-1 or a sha-256 id): the bundle's header names the object format, and the pod's git folders
+// are made in it.
+func TestASHA256CommitRunsInItsCommandPod(t *testing.T) {
+	r := newPodRigFormat(t, "", "sha256")
+	sha := r.pod.Commit("work", map[string]string{"a.txt": "committed\n"})
+	if len(sha) != 64 {
+		t.Fatalf("the fixture's commit %q is not sha-256", sha)
+	}
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; cat a.txt"))
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || !strings.Contains(out.Command.Tail, sha+"\ncommitted\n") {
+		t.Fatalf("got %+v %+v", out, out.Command)
+	}
+}
+
 func TestACommandWhosePodNeverConnectsCouldNotStart(t *testing.T) {
 	r := newPodRig(t, "")
 	r.pod.Commit("work", map[string]string{"a.txt": "a\n"})
