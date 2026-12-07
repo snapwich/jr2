@@ -361,6 +361,21 @@ func TestRawPortCarriesItsOneHost(t *testing.T) {
 	if !strings.Contains(got, "SSH-2.0-raw") || !strings.Contains(got, "SSH-2.0-client") {
 		t.Fatalf("client speaks first: %q", got)
 	}
+	// A text protocol whose first word is uppercase and is followed by a space does not speak HTTP: a Redis inline
+	// command, IRC's first line. Its bytes reach the port's raw host (ADR-0084).
+	for _, first := range []string{"SET k v\r\n", "CAP LS 302\r\n", "OPTIONS rtsp://x/ RTSP/1.0\r\n"} {
+		if got := r.raw(addr, []byte(first), time.Second); !strings.Contains(got, "SSH-2.0-raw") || !strings.Contains(got, first) {
+			t.Fatalf("%q: %q, want the raw host", first, got)
+		}
+	}
+	// HTTP on that port is HTTP's: `proxy` answers it (Go's server answers `OPTIONS *`; it refuses the others, whose
+	// name has no entry on 2222).
+	for _, first := range []string{"GET / HTTP/1.1\r\nHost: tunnel.test:2222\r\n\r\n", "OPTIONS * HTTP/1.1\r\nHost: tunnel.test:2222\r\n\r\n",
+		"GET http://tunnel.test:2222/ HTTP/1.1\r\nHost: tunnel.test:2222\r\n\r\n"} {
+		if got := r.raw(addr, []byte(first), time.Second); !strings.HasPrefix(got, "HTTP/1.1 ") || strings.Contains(got, "SSH-2.0-raw") {
+			t.Fatalf("%q: %q, want an HTTP answer of `proxy`", first, got)
+		}
+	}
 	// TLS on that port goes by its name.
 	only := x509.NewCertPool()
 	only.AppendCertsFromPEM(r.ca.pem)

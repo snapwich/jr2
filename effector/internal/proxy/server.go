@@ -450,22 +450,64 @@ func carries(port int) string {
 	return "TLS and HTTP"
 }
 
-// looksHTTP says whether the first bytes are a method and a space.
+// looksHTTP says whether the first bytes are an HTTP request line's start: a method, a space, and
+// a request target that HTTP/1.1 permits (RFC 9112 §3.2): `/`, `*`, or an absolute `http://` or
+// `https://` URI. A method and a space alone are not enough: a text protocol that speaks neither
+// TLS nor HTTP can start the same way (a Redis inline command `SET k v`, IRC's `CAP LS`), and its
+// connection goes to the port's raw host (ADR-0084).
 func looksHTTP(br *bufio.Reader) bool {
-	for n := 1; n <= 8; n++ {
+	n := 1
+	for ; n <= 8; n++ {
 		b, err := br.Peek(n)
 		if err != nil {
 			return false
 		}
 		c := b[n-1]
 		if c == ' ' {
-			return n > 1
+			if n == 1 {
+				return false
+			}
+			break
 		}
 		if c < 'A' || c > 'Z' {
 			return false
 		}
 	}
-	return false
+	if n > 8 {
+		return false
+	}
+	b, err := br.Peek(n + 1)
+	if err != nil {
+		return false
+	}
+	if t := b[n]; t == '/' || t == '*' {
+		return true
+	}
+	// `http://` or `https://`, read one byte at a time, so a line that differs early is not held
+	// for bytes that never come.
+	at := n
+	if !peekFold(br, &at, "http") {
+		return false
+	}
+	if b, err := br.Peek(at + 1); err != nil {
+		return false
+	} else if b[at] == 's' || b[at] == 'S' {
+		at++
+	}
+	return peekFold(br, &at, "://")
+}
+
+// peekFold says whether the bytes from *at are want, in any case, and moves *at past them. It
+// peeks one byte at a time and stops at the first that differs.
+func peekFold(br *bufio.Reader, at *int, want string) bool {
+	for i := range len(want) {
+		b, err := br.Peek(*at + 1)
+		if err != nil || !strings.EqualFold(string(b[*at]), want[i:i+1]) {
+			return false
+		}
+		*at++
+	}
+	return true
 }
 
 func (s *Server) handleTLS(conn net.Conn, br *bufio.Reader, port int) {
