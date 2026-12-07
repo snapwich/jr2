@@ -2,6 +2,7 @@ package dialguard
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"strconv"
@@ -199,5 +200,57 @@ func TestDialRefusesAZonedAddressWithNoConnection(t *testing.T) {
 	case <-got:
 		t.Fatal("the loopback listener got a connection")
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// The guard refuses each address of the pod's own interfaces, also for a name that the config
+// names exactly: a dial to the pod's own address reaches each listener of each container of the
+// pod, the Harness's too (ADR-0059).
+func TestCheckRefusesThePodsOwnAddresses(t *testing.T) {
+	g := &Guard{Own: func() ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.7"), netip.MustParseAddr("10.1.2.3"),
+			netip.MustParseAddr("2001:db8::7")}, nil
+	}}
+	for _, s := range []string{"192.0.2.7", "10.1.2.3", "::ffff:10.1.2.3", "64:ff9b::c000:207", "2001:db8::7"} {
+		for _, exact := range []bool{false, true} {
+			err := g.Check(netip.MustParseAddr(s), exact)
+			if !IsRefused(err) || !strings.Contains(err.Error(), "own address") {
+				t.Errorf("%s (exact %v): %v, want a refusal for the pod's own address", s, exact, err)
+			}
+		}
+	}
+	if err := g.Check(netip.MustParseAddr("192.0.2.8"), true); err != nil {
+		t.Errorf("an address that is not the pod's own was refused: %v", err)
+	}
+	if _, err := g.DialContext(nil, Exact)(t.Context(), "tcp", "192.0.2.7:443"); !IsRefused(err) {
+		t.Errorf("a dial of the pod's own address: %v, want a refusal", err)
+	}
+	// When the guard cannot read the pod's addresses, it refuses each dial.
+	broken := &Guard{Own: func() ([]netip.Addr, error) { return nil, errors.New("no netlink") }}
+	if err := broken.Check(netip.MustParseAddr("8.8.8.8"), true); !IsRefused(err) {
+		t.Errorf("a guard with no own addresses passed a dial: %v", err)
+	}
+}
+
+// The zero Guard reads the addresses of the host's interfaces itself.
+func TestTheZeroGuardRefusesTheHostsOwnAddresses(t *testing.T) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Skip(err)
+	}
+	n := 0
+	for _, a := range addrs {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil || p.Addr().IsLoopback() || p.Addr().IsLinkLocalUnicast() {
+			continue
+		}
+		n++
+		err = (&Guard{}).Check(p.Addr(), true)
+		if !IsRefused(err) || !strings.Contains(err.Error(), "own address") {
+			t.Errorf("%s: %v, want a refusal for the pod's own address", p.Addr(), err)
+		}
+	}
+	if n == 0 {
+		t.Skip("the host has no address but loopback and link-local")
 	}
 }

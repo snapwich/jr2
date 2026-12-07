@@ -785,6 +785,9 @@ func TestAWildcardNeverReachesAPrivateAddressThatTheHarnessReached(t *testing.T)
 	r := newRig(t, func(cfg map[string]any, o *Options) {
 		cfg["targets"] = append(cfg["targets"].([]map[string]any), map[string]any{"id": "lan", "url": "http://priv.wild.test/"})
 		prevL, prevP := o.Lookup, o.UpstreamPort
+		// The upstream listens on an address of the test's host, which the guard reads as the pod's
+		// own address and always refuses: here it reads none.
+		o.GuardOwn = func() ([]netip.Addr, error) { return nil, nil }
 		o.Lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
 			if h == "priv.wild.test" {
 				return []netip.Addr{priv}, nil
@@ -1139,5 +1142,32 @@ func TestAClientThatDoesNotTrustTheCAFailsClosed(t *testing.T) {
 	}
 	if len(r.up.got()) != n {
 		t.Fatal("the upstream got a request")
+	}
+}
+
+// A target of the config whose name gives an address of the pod's own interfaces is refused by the
+// dial guard, also for the Harness's exact target: such a dial reaches each listener of the pod
+// (ADR-0059).
+func TestAnExactTargetNeverReachesThePodsOwnAddress(t *testing.T) {
+	own := netip.MustParseAddr("192.0.2.7")
+	r := newRig(t, func(cfg map[string]any, o *Options) {
+		cfg["targets"] = append(cfg["targets"].([]map[string]any), map[string]any{"id": "self", "url": "http://self.test/"})
+		prevL := o.Lookup
+		o.GuardOwn = func() ([]netip.Addr, error) { return []netip.Addr{own}, nil }
+		o.Lookup = func(ctx context.Context, h string) ([]netip.Addr, error) {
+			if h == "self.test" {
+				return []netip.Addr{own}, nil
+			}
+			return prevL(ctx, h)
+		}
+	})
+	res, err := http.Get("http://" + r.srv.Addr("harness") + "/self/a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != 403 || !strings.Contains(string(b), "dial guard") {
+		t.Fatalf("the Harness's exact target at the pod's own address: %d %q", res.StatusCode, b)
 	}
 }
