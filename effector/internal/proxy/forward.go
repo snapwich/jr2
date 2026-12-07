@@ -152,9 +152,28 @@ func cleanPath(path string, judged bool) (p, raw string, err error) {
 		}
 		out = append(out, seg)
 	}
-	raw = "/" + strings.Join(out, "/")
+	raw = encodeRest("/" + strings.Join(out, "/"))
 	p, _ = url.PathUnescape(raw)
 	return p, raw, nil
+}
+
+// encodeRest encodes each byte of a raw path that a URL's path must hold encoded (`{`, `"`, a byte
+// above 0x7f) and keeps each `%XX` as it is. Go's URL drops a RawPath that holds such a byte and
+// encodes the decoded path again, which makes an encoded `/` a real one; the result of encodeRest is
+// a RawPath that Go keeps, so an encoded `/` goes upstream as the client wrote it (ADR-0059).
+func encodeRest(raw string) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '%' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("-._~!$&'()*+,;=:@/[]", c) >= 0 {
+			b.WriteByte(c)
+			continue
+		}
+		const hex = "0123456789ABCDEF"
+		b.Write([]byte{'%', hex[c>>4], hex[c&15]})
+	}
+	return b.String()
 }
 
 // gate is the check of one request toward an Intercepted host or a target of the Harness, and the

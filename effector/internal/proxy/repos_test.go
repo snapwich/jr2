@@ -1112,3 +1112,34 @@ func TestAnEncodedSlashIsRefusedOnlyWhereJr2JudgesThePath(t *testing.T) {
 		t.Fatalf("a dot segment beside %%2f: %d %q", code, r.up.last(t).URI)
 	}
 }
+
+// On a host where jr2 does not judge the path, an encoded `/` stays encoded also when the path holds
+// a byte that a URL must encode (`{`, `"`, `|`, a byte above 0x7f): `proxy` encodes that byte alone,
+// so the upstream gets `%2f`, never a `/` (ADR-0059).
+func TestAnEncodedSlashStaysEncodedBesideAByteThatMustBeEncoded(t *testing.T) {
+	r := newRig(t, nil)
+	c := r.client(false)
+	for raw, want := range map[string]string{
+		"/@scope%2fpkg/{x}":      "/@scope%2fpkg/%7Bx%7D",
+		"/group%2frepo/a\"b":     "/group%2frepo/a%22b",
+		"/a%2fb/c|d^e`f":         "/a%2fb/c%7Cd%5Ee%60f",
+		"/a%2fb/\xc3\xa9":        "/a%2fb/%C3%A9",
+		"/@scope%2fpkg/%7Bx%7D":  "/@scope%2fpkg/%7Bx%7D",
+		"/a%2Fb/[x]:@!$&'()*+,;": "/a%2Fb/[x]:@!$&'()*+,;",
+	} {
+		req, _ := http.NewRequest("GET", "https://open.test/", nil)
+		req.URL.Opaque = raw
+		res, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("%q: %v", raw, err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != 200 {
+			t.Errorf("%q: %d, want 200", raw, res.StatusCode)
+			continue
+		}
+		if got := r.up.last(t).URI; got != want {
+			t.Errorf("%q: the upstream got %q, want %q", raw, got, want)
+		}
+	}
+}
