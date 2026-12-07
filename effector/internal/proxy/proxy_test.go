@@ -1171,3 +1171,51 @@ func TestAnExactTargetNeverReachesThePodsOwnAddress(t *testing.T) {
 		t.Fatalf("the Harness's exact target at the pod's own address: %d %q", res.StatusCode, b)
 	}
 }
+
+// The swap changes only the forms of ADR-0059: the Stand-in alone, `Bearer` and the Stand-in, and,
+// for a secret that states `basic`, a Basic pair whose password is the Stand-in. Another form is no
+// swap: toward a bound host the request gets 403 and never leaves `proxy`; toward a bound host that
+// an entry also names, the header is removed. So the upstream gets neither the Stand-in nor the
+// value in such a form.
+func TestSwapChangesOnlyTheFormsThatTheSecretStates(t *testing.T) {
+	r := newRig(t, nil)
+	c := r.client(false)
+	pair := func(u, p string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(u+":"+p)) }
+	n := len(r.up.got())
+	for _, hdr := range []map[string]string{
+		{"Authorization": "BogusScheme jr2-held-API_KEY"},
+		{"Authorization": "Token jr2-held-API_KEY"},
+		{"x-api-key": "Bearer2 jr2-held-API_KEY2"},
+		// API_KEY does not state basic.
+		{"Authorization": pair("u", "jr2-held-API_KEY")},
+		{"Authorization": "Basic jr2-held-API_KEY"},
+		// GIT_TOKEN states basic: the pair alone, not the scheme and a bare Stand-in.
+		{"Authorization": "Basic jr2-held-GIT_TOKEN"},
+	} {
+		url := "https://api.test/"
+		if strings.Contains(hdr["Authorization"], "GIT_TOKEN") {
+			url = "https://git.test/"
+		}
+		if code, body, _ := r.do(c, "GET", url, hdr); code != 403 || !strings.Contains(body, "needs the stand-in") {
+			t.Errorf("%v: %d %q, want 403", hdr, code, body)
+		}
+	}
+	if got := r.up.got(); len(got) != n {
+		t.Fatalf("a form that is not a swap reached the upstream: %+v", got[n:])
+	}
+	// Toward a bound host that an entry also names, the request goes on with the header removed.
+	for _, v := range []string{"BogusScheme jr2-held-BOUND_OPEN", pair("u", "jr2-held-BOUND_OPEN")} {
+		if code, _, _ := r.do(c, "GET", "https://bound-open.test/", map[string]string{"Authorization": v}); code != 200 {
+			t.Fatalf("%q: %d", v, code)
+		}
+		if got := r.up.last(t).Header.Get("Authorization"); got != "" {
+			t.Fatalf("%q: the upstream got %q", v, got)
+		}
+	}
+	// The forms that the secret states are swapped; the scheme's case is kept.
+	for v, want := range map[string]string{"bearer jr2-held-API_KEY": "bearer sk-real-1", "BEARER jr2-held-API_KEY": "BEARER sk-real-1"} {
+		if code, _, _ := r.do(c, "GET", "https://api.test/", map[string]string{"Authorization": v}); code != 200 || r.up.last(t).Header.Get("Authorization") != want {
+			t.Fatalf("%q: %d %q", v, code, r.up.last(t).Header.Get("Authorization"))
+		}
+	}
+}
