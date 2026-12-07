@@ -211,6 +211,21 @@ func (r *CommandReconciler) judge(cmd *jr2v1alpha1.Command, name string, pod *co
 	}
 }
 
+// valueRefusal gives the reason to refuse a Command object's value, or "" when the value is
+// not a value of its Workspace. The value names the pod to the Effector, so a Command pod that
+// gave the Sandbox's value could answer in the Sandbox's place: the Workspace object's value, and
+// each value that is derived from it for a listener of the Custodian (ws.GuestValues), because a
+// Command pod's guest agent gives its own value to the Effector (ADR-0068, ADR-0084).
+func valueRefusal(cmd *jr2v1alpha1.Command, obj *jr2v1alpha1.Workspace) string {
+	if cmd.Spec.Value == obj.Spec.Value {
+		return fmt.Sprintf("the value is the value of the Workspace object %s", obj.Name)
+	}
+	if harness, effector := ws.GuestValues(obj.Spec.Value); cmd.Spec.Value == harness || cmd.Spec.Value == effector {
+		return fmt.Sprintf("the value is a value of the Custodian of the Workspace object %s", obj.Name)
+	}
+	return ""
+}
+
 // make checks the Command object against its Workspace object and the converged ConfigMap, and
 // makes its pod. Each field of the object is the Orchestrator's, so each is checked here; what the
 // pod runs with comes from the converged ConfigMap and from the Custodian pod alone.
@@ -236,10 +251,8 @@ func (r *CommandReconciler) make(ctx context.Context, cmd *jr2v1alpha1.Command, 
 		cmdRefuse(cmd, "the Workspace object %s holds a pair id that is not its own", obj.Name)
 		return ctrl.Result{}, nil
 	}
-	if cmd.Spec.Value == obj.Spec.Value {
-		// The value names the pod to the Effector: a Command pod that gave the Sandbox's value
-		// could answer in the Sandbox's place (ADR-0068, ADR-0084).
-		cmdRefuse(cmd, "the value is the value of the Workspace object %s", obj.Name)
+	if msg := valueRefusal(cmd, &obj); msg != "" {
+		cmdRefuse(cmd, "%s", msg)
 		return ctrl.Result{}, nil
 	}
 

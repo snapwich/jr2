@@ -480,6 +480,16 @@ var _ = Describe("Command Controller", func() {
 				c.Spec.Value = wsValue
 				return c
 			}(), "is the value of the Workspace object"},
+			"cmd-effector-value": {func() *jr2v1alpha1.Command {
+				c := newCommand("cmd-effector-value", "ws-ref", "deploy")
+				_, c.Spec.Value = ws.GuestValues(wsValue)
+				return c
+			}(), "is a value of the Custodian of the Workspace object"},
+			"cmd-harness-value": {func() *jr2v1alpha1.Command {
+				c := newCommand("cmd-harness-value", "ws-ref", "deploy")
+				c.Spec.Value, _ = ws.GuestValues(wsValue)
+				return c
+			}(), "is a value of the Custodian of the Workspace object"},
 			"cmd-foreign-owner": {func() *jr2v1alpha1.Command {
 				c := newCommand("cmd-foreign-owner", "ws-ref", "deploy")
 				c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "u", Controller: ptr.To(true)}}
