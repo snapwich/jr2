@@ -63,6 +63,9 @@ type lfsServer struct {
 	// hrefWant is the Authorization that a PUT and a verify need; "" needs none.
 	hrefWant string
 	pending  map[string][]byte
+	// echoAuth answers each batch that carries the Authorization it wants 403, with a message that
+	// echoes that Authorization, as a server that dumps the request does.
+	echoAuth string
 }
 
 const hrefHeader = "X-Jr2-Href-Header"
@@ -91,6 +94,11 @@ func (s *lfsServer) batch(w http.ResponseWriter, r *http.Request, base string) {
 	if s.want != "" && r.Header.Get("Authorization") != s.want {
 		w.Header().Set("WWW-Authenticate", `Basic realm="lfs"`)
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if s.echoAuth != "" {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": r.Header.Get("Authorization") + " " + s.echoAuth})
 		return
 	}
 	var req struct {
@@ -836,7 +844,7 @@ func httpsLFS(t *testing.T, f *fixture, lfs *lfsServer) (*httptest.Server, strin
 		t.Fatal(err)
 	}
 	f.runner.CAFile = ca
-	f.runner.Scrubber = scrub.New(map[string]string{"git:push/token": token})
+	f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
 	return srv, want
 }
 
@@ -990,6 +998,28 @@ func TestAnLFSServerOnAnotherHostGetsNoToken(t *testing.T) {
 	}
 	if remoteRef(f) != before {
 		t.Fatal("the branch moved")
+	}
+}
+
+// The Basic pair that the batch built from the push token is scrubbed from the reason as the
+// token's own name, and text that is not a secret is left as it is (ADR-0068).
+func TestTheBasicPairOfTheBatchIsScrubbedFromTheReason(t *testing.T) {
+	f := lfsFixture(t, "")
+	lfs := newLFSServer(t, f)
+	srv, want := httpsLFS(t, f, lfs)
+	plain := "git:push/basic is plain text"
+	lfs.want, lfs.echoAuth = want, plain
+	largeFile(t, f, "big.bin", "echoed\n", true)
+	req := f.request(false, nil)
+	req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
+	out := f.runner.Run(t.Context(), req)
+	encoded := strings.TrimPrefix(want, "Basic ")
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if strings.Contains(out.Reason, encoded) || !strings.Contains(out.Reason, "Basic [secret:git:push/password]") ||
+		!strings.Contains(out.Reason, plain) {
+		t.Fatalf("the reason is %q", out.Reason)
 	}
 }
 

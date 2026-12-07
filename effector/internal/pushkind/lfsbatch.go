@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/gitclean"
+	"github.com/snapwich/jr2/effector/internal/secrets"
 )
 
 // lfsMediaType is the media type of the batch API.
@@ -339,8 +340,19 @@ func (c *call) lfsCredential(ctx context.Context, target string) string {
 	}
 	pair := attrs["username"] + ":" + attrs["password"]
 	encoded := base64.StdEncoding.EncodeToString([]byte(pair))
-	c.built["git:push/basic"] = encoded
+	// The scrubber reads built as what was built → the secret it carries, by the name that
+	// secrets.ReadGit gives the token's file.
+	c.built[encoded] = c.tokenName()
 	return "Basic " + encoded
+}
+
+// tokenName is the scrubber's name of the push token: `git:<entry's directory>/password`.
+func (c *call) tokenName() string {
+	dir := "push"
+	if c.entry != nil && c.entry.Push != nil && c.entry.Push.Token != "" {
+		dir = c.entry.Push.Token
+	}
+	return "git:" + dir + "/" + secrets.TokenFile
 }
 
 // lfsParse reads a download batch answer: per oid, held (a download action and no error), or not,
