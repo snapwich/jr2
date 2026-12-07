@@ -1,6 +1,7 @@
 // The cases of the rule of `jr2-sandbox-privileged` (ADR-0085): each pod, and what `restrictedViolations` refuses in
-// it. The CEL of the policy (RESTRICTED_CEL) holds the same checks; a reader can run these pods through it, and through
-// Pod Security `restricted` itself, with a CEL evaluator of the API server's library.
+// it. The CEL of the policy (RESTRICTED_CEL) holds the same checks: a test of docker-guard.test.ts writes the policy's CEL
+// and these cases to operator/testdata/restricted-cel.cases.json, and a Go test of the operator
+// (internal/workspace/restrictedcel_test.go) runs each case through that CEL with the API server's CEL library.
 
 import type { PodLike } from "../../src/pod-security.ts";
 
@@ -105,6 +106,47 @@ export const RESTRICTED_CASES: Array<{ name: string; pod: PodLike; violations: s
       ];
     }),
     violations: ["container dockerd: privileged", "container dockerd: runAsUser"],
+  },
+  {
+    // runAsNonRoot and the seccomp profile come from the pod's securityContext.
+    name: "an ephemeral container with no securityContext",
+    pod: onKata((p) => (p.spec.ephemeralContainers = [{ name: "debug" }])),
+    violations: ["container debug: allowPrivilegeEscalation", "container debug: capabilities"],
+  },
+  {
+    name: "a privileged init container of the daemon's pod",
+    pod: onKata((p) => (p.spec.initContainers![0]!.securityContext!.privileged = true)),
+    violations: ["container jr2-install: privileged"],
+  },
+  {
+    name: "a capability SYS_ADMIN",
+    pod: onKata((p) => (p.spec.containers[0]!.securityContext!.capabilities = { drop: ["ALL"], add: ["SYS_ADMIN"] })),
+    violations: ["container sandbox: capabilities"],
+  },
+  {
+    name: "procMount Unmasked",
+    pod: onKata((p) => (p.spec.containers[0]!.securityContext!.procMount = "Unmasked")),
+    violations: ["container sandbox: securityContext"],
+  },
+  {
+    name: "runAsNonRoot false on a container",
+    pod: onKata((p) => (p.spec.containers[0]!.securityContext!.runAsNonRoot = false)),
+    violations: ["container sandbox: runAsNonRoot"],
+  },
+  {
+    name: "seccomp Unconfined on a container",
+    pod: onKata((p) => (p.spec.containers[0]!.securityContext!.seccompProfile = { type: "Unconfined" })),
+    violations: ["container sandbox: seccompProfile"],
+  },
+  {
+    name: "the host of a startup probe of dockerd",
+    pod: onKata((p) => (dockerd(p).startupProbe = { tcpSocket: { host: "10.0.0.1" } })),
+    violations: ["container dockerd: hostPorts and hosts of probes"],
+  },
+  {
+    name: "an seLinuxOptions user on dockerd",
+    pod: onKata((p) => (dockerd(p).securityContext!.seLinuxOptions = { user: "system_u" })),
+    violations: ["container dockerd: seLinuxOptions and hostProcess"],
   },
   {
     name: "an ephemeral container with seLinuxOptions",
