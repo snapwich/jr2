@@ -61,6 +61,10 @@ func TestMain(m *testing.M) {
 		repoCache = ""
 		// And the work folder of a Command pod, whose guest agent runs on the host too.
 		commandPodRoot = os.Getenv("JR2_EFFECTOR_TEST_COMMAND_POD_ROOT")
+		// Its clone of the Repo comes from the fixture's cache, by its path.
+		if clone := os.Getenv("JR2_EFFECTOR_TEST_COMMAND_CLONE"); clone != "" {
+			commandCloneURL = func(string) (string, error) { return clone, nil }
+		}
 		logger := log.New(os.Stdout, "", 0)
 		if err := run(logger); err != nil {
 			logger.Printf("jr2.effector action=exit reason=%q", err.Error())

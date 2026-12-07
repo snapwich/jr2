@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -172,6 +173,23 @@ func parseRepo(raw string) (*repo, error) {
 		hostID = host + ":" + port
 	}
 	return &repo{url: raw, identity: hostID + "/" + joined, path: "/" + joined, hp: hostPort{host, httpsPort}}, nil
+}
+
+// RepoHTTPSURL is the Repo's own https url, which a clone through `proxy` asks for: `https://<host>`,
+// the port of an https url that names one, then the path of the Repo's identity and `.git`. It is
+// the url of the Harness's attach (httpsUrlOf, packages/harness/src/repo-network.ts), so a clone of
+// a Command pod lands on the path that `proxy` sends to the cache, as a Sandbox's does (ADR-0053,
+// ADR-0068). A url that the cache refuses has none.
+func RepoHTTPSURL(raw string) (string, error) {
+	rp, err := parseRepo(raw)
+	if err != nil {
+		return "", err
+	}
+	host := rp.hp.host
+	if rp.hp.port != 443 {
+		host = net.JoinHostPort(host, strconv.Itoa(rp.hp.port))
+	}
+	return "https://" + host + rp.path + ".git", nil
 }
 
 // addRepo makes a Repo's host an Intercepted host and keeps the Repo. The first Repo of an identity

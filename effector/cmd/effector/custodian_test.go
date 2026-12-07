@@ -70,6 +70,9 @@ func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 	// has on the host.
 	must(t, os.WriteFile(filepath.Join(dir, "secrets", "token"), []byte(commandToken+"\n"), 0o400))
 	must(t, os.MkdirAll(filepath.Join(p.Root, "command-pod"), 0o755))
+	// The fixture's cache serves a Command pod's filtered clone, as the Instance's cache does.
+	gittest.Git(t, p.Cache, "config", "uploadpack.allowFilter", "true")
+	gittest.Git(t, p.Cache, "config", "uploadpack.allowAnySHA1InWant", "true")
 	must(t, os.WriteFile(filepath.Join(own, "effector.json"), []byte(`{"version":1,"placement":"sandbox","targets":[]}`), 0o400))
 	orchPub, orchPriv, _ := ed25519.GenerateKey(rand.Reader)
 	e := &custodianEffector{out: &lockedBuffer{}, keys: freePort(t), health: freePort(t), orch: freePort(t),
@@ -79,6 +82,7 @@ func tryCustodianEffector(t *testing.T, p *gittest.Pod) *custodianEffector {
 		"JR2_EFFECTOR_TEST_MAIN=1",
 		"JR2_EFFECTOR_TEST_SANDBOX_ROOT="+p.Work,
 		"JR2_EFFECTOR_TEST_COMMAND_POD_ROOT="+filepath.Join(p.Root, "command-pod"),
+		"JR2_EFFECTOR_TEST_COMMAND_CLONE=file://"+p.Cache,
 		"JR2_PLACEMENT=ws-1",
 		"JR2_ORCHESTRATOR_KEY="+custodian.RawKey(orchPub),
 		"JR2_KEY_DIR="+keyDir,
@@ -244,6 +248,7 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 		spawner.Options{Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, SecretsDir: secrets}, io.Discard)
 
 	body := `{"kind":"command","command":{"repo":{"gitDir":"app/default/.git","worktree":"app/work","cache":"app-key"},` +
+		`"url":"https://github.com/ourorg/app.git",` +
 		`"branch":"work","argv":["sh","-c","echo \"$TOKEN\"; git rev-parse HEAD"],"env":{"TOKEN":{"secret":"token"}},` +
 		`"tail":4096,"value":"` + commandValue + `"},"timeoutMs":30000}`
 	orch := e.client(t, e.orchPriv)
