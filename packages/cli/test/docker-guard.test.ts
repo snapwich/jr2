@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
 import { KIT_VERSION } from "../src/deploy.ts";
 import {
   applyDockerGuard,
@@ -14,6 +15,7 @@ import {
 } from "../src/docker-guard.ts";
 import { restrictedViolations, RESTRICTED_CEL, type PodLike } from "../src/pod-security.ts";
 import { policyCluster } from "./support/policy-cluster.ts";
+import { daemonPod, RESTRICTED_CASES } from "./support/restricted-cases.ts";
 
 test("the policy judges each pod in an Instance's namespace by the checks of `restricted`, each with its message", () => {
   const { items } = dockerGuardObjects() as { items: Array<Record<string, any>> };
@@ -24,7 +26,12 @@ test("the policy judges each pod in an Instance's namespace by the checks of `re
   assert.deepEqual(policy!.spec.matchConstraints.namespaceSelector, {
     matchExpressions: [{ key: "jr2.dev/instance", operator: "Exists" }],
   });
-  assert.deepEqual(policy!.spec.matchConstraints.resourceRules[0].operations, ["CREATE"]);
+  // A pod at its create, and an ephemeral container that an UPDATE of pods/ephemeralcontainers adds: the only write
+  // after the create that can add a container or change a security context.
+  assert.deepEqual(policy!.spec.matchConstraints.resourceRules, [
+    { apiGroups: [""], apiVersions: ["v1"], operations: ["CREATE"], resources: ["pods"] },
+    { apiGroups: [""], apiVersions: ["v1"], operations: ["UPDATE"], resources: ["pods/ephemeralcontainers"] },
+  ]);
   // Each pod of the namespace, not a Sandbox's pod alone.
   assert.equal(policy!.spec.matchConditions, undefined);
   assert.deepEqual(policy!.spec.variables, RESTRICTED_CEL.variables);
@@ -44,37 +51,6 @@ test("the policy judges each pod in an Instance's namespace by the checks of `re
   }
   assert.deepEqual(binding!.spec, { policyName: "jr2-sandbox-privileged", validationActions: ["Deny"] });
 });
-
-/** A Sandbox's pod with the Docker daemon, as the operator composes it (operator/internal/workspace compose.go). */
-function daemonPod(runtimeClassName?: string, role = "sandbox"): PodLike {
-  const restricted = {
-    runAsNonRoot: true,
-    allowPrivilegeEscalation: false,
-    capabilities: { drop: ["ALL"] },
-    seccompProfile: { type: "RuntimeDefault" },
-  };
-  return {
-    metadata: { labels: { "jr2.dev/role": role, "jr2.dev/pair": "p" } },
-    spec: {
-      ...(runtimeClassName ? { runtimeClassName } : {}),
-      securityContext: { runAsNonRoot: true, fsGroup: 2000, seccompProfile: { type: "RuntimeDefault" } } as never,
-      volumes: [{ name: "work", emptyDir: {} }],
-      initContainers: [{ name: "jr2-install", securityContext: restricted }],
-      containers: [
-        { name: "sandbox", securityContext: restricted },
-        {
-          name: "dockerd",
-          securityContext: {
-            privileged: true,
-            runAsUser: 0,
-            runAsNonRoot: false,
-            seccompProfile: { type: "Unconfined" },
-          },
-        },
-      ],
-    },
-  };
-}
 
 test("the rule in TypeScript: only the container dockerd of a Sandbox's pod on kata-jr2 is exempt from `restricted`", () => {
   assert.deepEqual(restrictedViolations(daemonPod("kata-jr2")), []);
@@ -108,6 +84,87 @@ test("the rule in TypeScript: only the container dockerd of a Sandbox's pod on k
     "sysctl kernel.msgmax",
     "pod securityContext",
   ]);
+});
+
+test("the rule in TypeScript, case by case: an ephemeral container is judged, and never as the exempt daemon; what acts on the node is judged for dockerd too", () => {
+  for (const { name, pod, violations } of RESTRICTED_CASES)
+    assert.deepEqual(restrictedViolations(pod), violations, name);
+});
+
+/** The name of the CEL validation that holds the check of one line of `restrictedViolations`. */
+function validationOf(line: string): string {
+  if (line.startsWith("volume ")) return "volume types";
+  if (line.startsWith("sysctl ")) return "sysctls";
+  if (line.startsWith("annotation ")) return "AppArmor annotations";
+  const container = /^container [^:]+: (.+)$/.exec(line);
+  if (container) return container[1] === "securityContext" ? "container securityContext" : container[1]!;
+  return line;
+}
+
+const CEL_CASES = new URL("../../../operator/testdata/restricted-cel.cases.json", import.meta.url);
+
+test("the policy's CEL and the cases, each with the validations that the TypeScript refuses, are the golden file operator/testdata/restricted-cel.cases.json", async () => {
+  const { items } = dockerGuardObjects() as { items: Array<Record<string, any>> };
+  const names = new Set(RESTRICTED_CEL.validations.map((v) => v.name));
+  const cases = RESTRICTED_CASES.map(({ name, pod, violations }) => {
+    const refused = [...new Set(violations.map(validationOf))].sort();
+    for (const r of refused) assert.ok(names.has(r), `${name}: no validation ${r}`);
+    return { name, pod, refused };
+  });
+  const text = `${JSON.stringify(
+    {
+      variables: items[0]!.spec.variables,
+      validations: items[0]!.spec.validations.map((v: { expression: string }, i: number) => ({
+        name: RESTRICTED_CEL.validations[i]!.name,
+        expression: v.expression,
+      })),
+      cases,
+    },
+    null,
+    2,
+  )}\n`;
+  if (process.env.JR2_UPDATE_GOLDEN === "1") await writeFile(CEL_CASES, text);
+  let want: unknown;
+  try {
+    want = JSON.parse(await readFile(CEL_CASES, "utf8"));
+  } catch (err) {
+    assert.fail(`${(err as Error).message} — write it with JR2_UPDATE_GOLDEN=1`);
+  }
+  assert.deepEqual(
+    JSON.parse(text),
+    want,
+    "the policy's CEL or the cases differ from operator/testdata/restricted-cel.cases.json; if the change is meant, " +
+      "write it with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace -run TestTheRestrictedCEL` in operator/",
+  );
+});
+
+test("the CEL judges the ephemeral containers with the other containers, and never exempts one", () => {
+  const vars = Object.fromEntries(RESTRICTED_CEL.variables.map((v) => [v.name, v.expression]));
+  assert.equal(vars.ephemeralContainers, "object.spec.?ephemeralContainers.orValue([])");
+  assert.doesNotMatch(vars.ephemeralContainers!, /dockerd|daemonPod/);
+  // Each check of a container reads both lists: a list of Container and one of EphemeralContainer are two types, so
+  // they are not joined into one list.
+  for (const v of RESTRICTED_CEL.validations.filter((v) => v.expression.includes("variables.containers"))) {
+    assert.match(v.expression, /variables\.ephemeralContainers\.all\(c, /, v.name);
+  }
+});
+
+test("the CEL judges a hostPort, the host of a probe or a hook, seLinuxOptions and hostProcess for every container, dockerd too", () => {
+  const byName = Object.fromEntries(RESTRICTED_CEL.validations.map((v) => [v.name, v.expression]));
+  for (const name of ["hostPorts and hosts of probes", "seLinuxOptions and hostProcess"]) {
+    const e = byName[name];
+    assert.ok(e !== undefined, name);
+    assert.doesNotMatch(e, /variables\.containers/, name);
+    for (const list of [
+      "object.spec.containers",
+      "object.spec.?initContainers.orValue([])",
+      "variables.ephemeralContainers",
+    ]) {
+      assert.ok(e.includes(`${list}.all(c, `), `${name}: ${list}`);
+    }
+  }
+  // The exempt daemon is exempt only from what its VM holds: the other checks of a container.
+  assert.doesNotMatch(byName["container securityContext"]!, /seLinuxOptions|hostProcess/);
 });
 
 test("the dry runs' pods are a Sandbox's pod with the daemon, on kata-jr2 and on no RuntimeClass", () => {

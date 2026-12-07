@@ -236,6 +236,8 @@ test("down deletes the instance's namespace; --all takes the operator too, BEFOR
     "/validatingadmissionpolicybinding/jr2-sandbox-created-once",
     "/validatingadmissionpolicy/jr2-sandbox-created-once",
     "(operator manifest)",
+    "/validatingadmissionpolicybinding/jr2-operator-boundary",
+    "/validatingadmissionpolicy/jr2-operator-boundary",
   ]);
   assert.deepEqual(sweep.listed, ["host", "node test"], "the stores are read only once both roots are gone");
 });
@@ -258,7 +260,13 @@ test("--all removes jr2's agent-sandbox and keeps its CRD while the cluster has 
   const w = await mkWorld(alone, true);
   assert.equal(await down(["--all"], w.io), 0);
   const after = alone.deleted.slice(alone.deleted.indexOf("/validatingadmissionpolicy/jr2-sandbox-created-once") + 1);
-  assert.deepEqual(after, [...removed, "/customresourcedefinition/sandboxes.agents.x-k8s.io", "(operator manifest)"]);
+  assert.deepEqual(after, [
+    ...removed,
+    "/customresourcedefinition/sandboxes.agents.x-k8s.io",
+    "(operator manifest)",
+    "/validatingadmissionpolicybinding/jr2-operator-boundary",
+    "/validatingadmissionpolicy/jr2-operator-boundary",
+  ]);
 
   // A Sandbox in a namespace that is not an Instance's: the CRD and the controller stay, named with the Sandbox.
   const shared = mkKube(

@@ -14,6 +14,7 @@ import {
   awaitDefaultServiceAccount,
   ensureNamespace,
   kubeFloorRefusal,
+  serviceCidrRefusal,
   kubectlAdmin,
   kubectlKube,
   LAST_APPLIED,
@@ -449,6 +450,18 @@ test("below the floor, the refusal names the version found and the floor", () =>
   assert.match(said, /ValidatingAdmissionPolicy/, "why: the mechanism that needs it");
   assert.match(said, /ADR-0037/);
   assert.ok(kubeFloorRefusal("v1.9.11"), "numeric, not lexical: 9 < 30");
+});
+
+test("the floor of a Workspace and of the Instance Custodian: 1.33, where ServiceCIDR states the Service range", () => {
+  for (const v of ["v1.33.0", "v1.35.1-gke.1200", "v2.0.0"]) assert.equal(serviceCidrRefusal(v), undefined, v);
+  for (const v of ["v1.30.0", "v1.32.9+k3s1"]) {
+    const said = serviceCidrRefusal(v);
+    assert.ok(said, v);
+    assert.match(said, new RegExp(v.replace(/[.+]/g, "\\$&")), "the version the server reported");
+    assert.match(said, /1\.33/, "the floor");
+    assert.match(said, /ServiceCIDR/, "why: the object that states the Service range");
+    assert.match(said, /ADR-0084/);
+  }
 });
 
 test("a version the floor cannot read is refused by name, never passed", () => {

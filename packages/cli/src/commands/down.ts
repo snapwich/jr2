@@ -2,7 +2,8 @@
 // cluster — its namespace and everything `jr2 up` converged into it, its NetworkPolicies of the Fence
 // included (ADR-0084). Confirms unless `--yes` (deleting a namespace takes the runs, the store PVC, and
 // every Workspace object with its pair). `--all` also uninstalls the per-cluster operator with its two
-// CRDs (whose delete takes each Workspace and Command object of the cluster), the admission policy of
+// CRDs (whose delete takes each Workspace and Command object of the cluster) and the admission policy that
+// bounds its writes, `jr2-operator-boundary`, with its binding (ADR-0001), the admission policy of
 // Docker access, `jr2-sandbox-privileged`, with its binding (ADR-0085), and jr2's admission policies of
 // agent-sandbox, in each case, and the agent-sandbox that jr2 installed (ADR-0019): its CRD and its
 // controller only while no Sandbox of another owner exists, because a delete of the CRD deletes each
@@ -28,6 +29,7 @@ import { loadConfig, SANDBOX_PRIVILEGED_POLICY } from "@jr2/orchestrator/interna
 import { pnpmDockerBuild } from "../build.ts";
 import { uninstallAgentSandbox } from "../agent-sandbox-install.ts";
 import { removeDockerGuard } from "../docker-guard.ts";
+import { OPERATOR_BOUNDARY, removeOperatorBoundary } from "../operator-boundary.ts";
 import { KIT_VERSION, LABEL_INSTANCE, operatorManifest } from "../deploy.ts";
 import { resolveRoot } from "../instance.ts";
 import { kubectlAdmin } from "../kube.ts";
@@ -64,7 +66,8 @@ export async function down(args: string[], io: Io): Promise<number> {
       `policy of Docker access ${SANDBOX_PRIVILEGED_POLICY} with its binding; and the admission ` +
       "policy jr2-sandbox-created-once with its binding, and the agent-sandbox that jr2 " +
       "installed, with its CRD; while the cluster has a Sandbox of another owner, the CRD and the controller stay, " +
-      "with a warning. The Kata Containers that jr2 cluster init installed " +
+      `with a warning; and the admission policy of the operator ${OPERATOR_BOUNDARY} with its binding. The Kata ` +
+      "Containers that jr2 cluster init installed " +
       "stay: jr2 cluster remove removes them"
     : "";
   const ok =
@@ -92,6 +95,8 @@ export async function down(args: string[], io: Io): Promise<number> {
     activity(io, "uninstalling the operator (jr2-system)");
     // The image ref doesn't matter for a delete-by-manifest; the object names do.
     await kube.deleteManifest({ manifest: await operatorManifest(`jr2-operator:${KIT_VERSION}`), ...ctx });
+    // The policy that bounds the operator's writes (ADR-0001), after the operator: it bounds the operator to the end.
+    await removeOperatorBoundary(kube, { ...ctx, log: (line) => activity(io, line) });
   }
 
   // AFTER both deletes, which is the whole mechanism (see the module doc): `deleteObject` waits, so

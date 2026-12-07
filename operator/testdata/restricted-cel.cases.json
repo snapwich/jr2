@@ -1,0 +1,1623 @@
+{
+  "variables": [
+    {
+      "name": "daemonPod",
+      "expression": "object.metadata.?labels.orValue({})[?'jr2.dev/role'].orValue('') == 'sandbox' && object.spec.?runtimeClassName.orValue('') == 'kata-jr2'"
+    },
+    {
+      "name": "containers",
+      "expression": "object.spec.containers.filter(c, !(variables.daemonPod && c.name == 'dockerd')) + object.spec.?initContainers.orValue([])"
+    },
+    {
+      "name": "ephemeralContainers",
+      "expression": "object.spec.?ephemeralContainers.orValue([])"
+    },
+    {
+      "name": "podNonRoot",
+      "expression": "object.spec.?securityContext.?runAsNonRoot.orValue(false)"
+    },
+    {
+      "name": "podSeccomp",
+      "expression": "object.spec.?securityContext.?seccompProfile.?type.orValue('')"
+    }
+  ],
+  "validations": [
+    {
+      "name": "host namespaces",
+      "expression": "!object.spec.?hostNetwork.orValue(false) && !object.spec.?hostPID.orValue(false) && !object.spec.?hostIPC.orValue(false)"
+    },
+    {
+      "name": "volume types",
+      "expression": "object.spec.?volumes.orValue([]).all(v, has(v.configMap) || has(v.csi) || has(v.downwardAPI) || has(v.emptyDir) || has(v.ephemeral) || has(v.persistentVolumeClaim) || has(v.projected) || has(v.secret))"
+    },
+    {
+      "name": "sysctls",
+      "expression": "object.spec.?securityContext.?sysctls.orValue([]).all(s, s.name in ['kernel.shm_rmid_forced', 'net.ipv4.ip_local_port_range', 'net.ipv4.tcp_syncookies', 'net.ipv4.ping_group_range', 'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.ip_local_reserved_ports', 'net.ipv4.tcp_keepalive_time', 'net.ipv4.tcp_fin_timeout', 'net.ipv4.tcp_keepalive_intvl', 'net.ipv4.tcp_keepalive_probes', 'net.ipv4.tcp_rmem', 'net.ipv4.tcp_wmem'])"
+    },
+    {
+      "name": "pod securityContext",
+      "expression": "object.spec.?securityContext.?runAsUser.orValue(1) != 0 && variables.podSeccomp != 'Unconfined' && object.spec.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' && !object.spec.?securityContext.?windowsOptions.?hostProcess.orValue(false) && (!has(object.spec.securityContext) || (!has(object.spec.securityContext.seLinuxOptions) || (object.spec.securityContext.seLinuxOptions.?type.orValue('') in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'] && object.spec.securityContext.seLinuxOptions.?user.orValue('') == '' && object.spec.securityContext.seLinuxOptions.?role.orValue('') == '')))"
+    },
+    {
+      "name": "AppArmor annotations",
+      "expression": "object.metadata.?annotations.orValue({}).all(k, !k.startsWith('container.apparmor.security.beta.kubernetes.io/') || object.metadata.annotations[k] == 'runtime/default' || object.metadata.annotations[k].startsWith('localhost/'))"
+    },
+    {
+      "name": "privileged",
+      "expression": "variables.containers.all(c, !c.?securityContext.?privileged.orValue(false)) && variables.ephemeralContainers.all(c, !c.?securityContext.?privileged.orValue(false))"
+    },
+    {
+      "name": "allowPrivilegeEscalation",
+      "expression": "variables.containers.all(c, c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false) && variables.ephemeralContainers.all(c, c.?securityContext.?allowPrivilegeEscalation.orValue(true) == false)"
+    },
+    {
+      "name": "capabilities",
+      "expression": "variables.containers.all(c, c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') && c.?securityContext.?capabilities.?add.orValue([]).all(x, x == 'NET_BIND_SERVICE')) && variables.ephemeralContainers.all(c, c.?securityContext.?capabilities.?drop.orValue([]).exists(x, x == 'ALL') && c.?securityContext.?capabilities.?add.orValue([]).all(x, x == 'NET_BIND_SERVICE'))"
+    },
+    {
+      "name": "runAsNonRoot",
+      "expression": "variables.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(variables.podNonRoot)) && variables.ephemeralContainers.all(c, c.?securityContext.?runAsNonRoot.orValue(variables.podNonRoot))"
+    },
+    {
+      "name": "runAsUser",
+      "expression": "variables.containers.all(c, c.?securityContext.?runAsUser.orValue(1) != 0) && variables.ephemeralContainers.all(c, c.?securityContext.?runAsUser.orValue(1) != 0)"
+    },
+    {
+      "name": "seccompProfile",
+      "expression": "variables.containers.all(c, c.?securityContext.?seccompProfile.?type.orValue(variables.podSeccomp) in ['RuntimeDefault', 'Localhost']) && variables.ephemeralContainers.all(c, c.?securityContext.?seccompProfile.?type.orValue(variables.podSeccomp) in ['RuntimeDefault', 'Localhost'])"
+    },
+    {
+      "name": "container securityContext",
+      "expression": "variables.containers.all(c, c.?securityContext.?procMount.orValue('Default') == 'Default' && c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined') && variables.ephemeralContainers.all(c, c.?securityContext.?procMount.orValue('Default') == 'Default' && c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined')"
+    },
+    {
+      "name": "seLinuxOptions and hostProcess",
+      "expression": "object.spec.containers.all(c, !c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && (!has(c.securityContext) || (!has(c.securityContext.seLinuxOptions) || (c.securityContext.seLinuxOptions.?type.orValue('') in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'] && c.securityContext.seLinuxOptions.?user.orValue('') == '' && c.securityContext.seLinuxOptions.?role.orValue('') == '')))) && object.spec.?initContainers.orValue([]).all(c, !c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && (!has(c.securityContext) || (!has(c.securityContext.seLinuxOptions) || (c.securityContext.seLinuxOptions.?type.orValue('') in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'] && c.securityContext.seLinuxOptions.?user.orValue('') == '' && c.securityContext.seLinuxOptions.?role.orValue('') == '')))) && variables.ephemeralContainers.all(c, !c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && (!has(c.securityContext) || (!has(c.securityContext.seLinuxOptions) || (c.securityContext.seLinuxOptions.?type.orValue('') in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'] && c.securityContext.seLinuxOptions.?user.orValue('') == '' && c.securityContext.seLinuxOptions.?role.orValue('') == ''))))"
+    },
+    {
+      "name": "hostPorts and hosts of probes",
+      "expression": "object.spec.containers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && c.?livenessProbe.?httpGet.?host.orValue('') == '' && c.?livenessProbe.?tcpSocket.?host.orValue('') == '' && c.?readinessProbe.?httpGet.?host.orValue('') == '' && c.?readinessProbe.?tcpSocket.?host.orValue('') == '' && c.?startupProbe.?httpGet.?host.orValue('') == '' && c.?startupProbe.?tcpSocket.?host.orValue('') == '' && c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && c.?lifecycle.?preStop.?httpGet.?host.orValue('') == '' && c.?lifecycle.?postStart.?tcpSocket.?host.orValue('') == '' && c.?lifecycle.?preStop.?tcpSocket.?host.orValue('') == '') && object.spec.?initContainers.orValue([]).all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && c.?livenessProbe.?httpGet.?host.orValue('') == '' && c.?livenessProbe.?tcpSocket.?host.orValue('') == '' && c.?readinessProbe.?httpGet.?host.orValue('') == '' && c.?readinessProbe.?tcpSocket.?host.orValue('') == '' && c.?startupProbe.?httpGet.?host.orValue('') == '' && c.?startupProbe.?tcpSocket.?host.orValue('') == '' && c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && c.?lifecycle.?preStop.?httpGet.?host.orValue('') == '' && c.?lifecycle.?postStart.?tcpSocket.?host.orValue('') == '' && c.?lifecycle.?preStop.?tcpSocket.?host.orValue('') == '') && variables.ephemeralContainers.all(c, c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && c.?livenessProbe.?httpGet.?host.orValue('') == '' && c.?livenessProbe.?tcpSocket.?host.orValue('') == '' && c.?readinessProbe.?httpGet.?host.orValue('') == '' && c.?readinessProbe.?tcpSocket.?host.orValue('') == '' && c.?startupProbe.?httpGet.?host.orValue('') == '' && c.?startupProbe.?tcpSocket.?host.orValue('') == '' && c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && c.?lifecycle.?preStop.?httpGet.?host.orValue('') == '' && c.?lifecycle.?postStart.?tcpSocket.?host.orValue('') == '' && c.?lifecycle.?preStop.?tcpSocket.?host.orValue('') == '')"
+    }
+  ],
+  "cases": [
+    {
+      "name": "the daemon's pod on kata-jr2",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": []
+    },
+    {
+      "name": "a hostPort of dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              },
+              "ports": [
+                {
+                  "hostPort": 2375
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "refused": [
+        "hostPorts and hosts of probes"
+      ]
+    },
+    {
+      "name": "the host of a probe of dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              },
+              "livenessProbe": {
+                "httpGet": {
+                  "host": "10.0.0.1"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "hostPorts and hosts of probes"
+      ]
+    },
+    {
+      "name": "the host of a lifecycle hook of dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              },
+              "lifecycle": {
+                "preStop": {
+                  "tcpSocket": {
+                    "host": "10.0.0.1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "hostPorts and hosts of probes"
+      ]
+    },
+    {
+      "name": "seLinuxOptions of dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                },
+                "seLinuxOptions": {
+                  "type": "spc_t"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "seLinuxOptions and hostProcess"
+      ]
+    },
+    {
+      "name": "an seLinuxOptions type that restricted admits, on dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                },
+                "seLinuxOptions": {
+                  "type": "container_t"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": []
+    },
+    {
+      "name": "windowsOptions.hostProcess of dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                },
+                "windowsOptions": {
+                  "hostProcess": true
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "seLinuxOptions and hostProcess"
+      ]
+    },
+    {
+      "name": "a privileged ephemeral container",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ],
+          "ephemeralContainers": [
+            {
+              "name": "debug",
+              "securityContext": {
+                "privileged": true
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "allowPrivilegeEscalation",
+        "capabilities",
+        "privileged"
+      ]
+    },
+    {
+      "name": "an ephemeral container that meets restricted",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ],
+          "ephemeralContainers": [
+            {
+              "name": "debug",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": []
+    },
+    {
+      "name": "an ephemeral container named dockerd on kata-jr2",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "ephemeralContainers": [
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                },
+                "privileged": true,
+                "runAsUser": 0
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "privileged",
+        "runAsUser"
+      ]
+    },
+    {
+      "name": "an ephemeral container with no securityContext",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ],
+          "ephemeralContainers": [
+            {
+              "name": "debug"
+            }
+          ]
+        }
+      },
+      "refused": [
+        "allowPrivilegeEscalation",
+        "capabilities"
+      ]
+    },
+    {
+      "name": "a privileged init container of the daemon's pod",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                },
+                "privileged": true
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "privileged"
+      ]
+    },
+    {
+      "name": "a capability SYS_ADMIN",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ],
+                  "add": [
+                    "SYS_ADMIN"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "capabilities"
+      ]
+    },
+    {
+      "name": "procMount Unmasked",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                },
+                "procMount": "Unmasked"
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "container securityContext"
+      ]
+    },
+    {
+      "name": "runAsNonRoot false on a container",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": false,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "runAsNonRoot"
+      ]
+    },
+    {
+      "name": "seccomp Unconfined on a container",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "seccompProfile"
+      ]
+    },
+    {
+      "name": "the host of a startup probe of dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              },
+              "startupProbe": {
+                "tcpSocket": {
+                  "host": "10.0.0.1"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "hostPorts and hosts of probes"
+      ]
+    },
+    {
+      "name": "an seLinuxOptions user on dockerd",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                },
+                "seLinuxOptions": {
+                  "user": "system_u"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "seLinuxOptions and hostProcess"
+      ]
+    },
+    {
+      "name": "an ephemeral container with seLinuxOptions",
+      "pod": {
+        "metadata": {
+          "name": "p",
+          "labels": {
+            "jr2.dev/role": "sandbox",
+            "jr2.dev/pair": "p"
+          }
+        },
+        "spec": {
+          "runtimeClassName": "kata-jr2",
+          "securityContext": {
+            "runAsNonRoot": true,
+            "fsGroup": 2000,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "volumes": [
+            {
+              "name": "work",
+              "emptyDir": {}
+            }
+          ],
+          "initContainers": [
+            {
+              "name": "jr2-install",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            }
+          ],
+          "containers": [
+            {
+              "name": "sandbox",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              }
+            },
+            {
+              "name": "dockerd",
+              "securityContext": {
+                "privileged": true,
+                "runAsUser": 0,
+                "runAsNonRoot": false,
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
+              }
+            }
+          ],
+          "ephemeralContainers": [
+            {
+              "name": "debug",
+              "securityContext": {
+                "runAsNonRoot": true,
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                },
+                "seLinuxOptions": {
+                  "user": "root"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "refused": [
+        "seLinuxOptions and hostProcess"
+      ]
+    }
+  ]
+}

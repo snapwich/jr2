@@ -452,8 +452,13 @@ class FakeCluster implements KubeAdmin {
       return (this.checkLeftovers[opts.kind] ?? []) as T[];
     }
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
-    // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it.
-    if (opts.kind === "servicecidrs") return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
+    // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it; a server before 1.33 has no
+    // such resource type, and kubectl says so.
+    if (opts.kind === "servicecidrs") {
+      const minor = Number(/^v1\.(\d+)/.exec(this.version)?.[1] ?? 99);
+      if (minor < 33) throw new Error(`error: the server doesn't have a resource type "servicecidrs"`);
+      return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
+    }
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
@@ -1220,6 +1225,40 @@ test("up refuses a cluster below the Kubernetes floor, naming what it found (ADR
   assert.match(current.err.join("\n"), /kubernetes: v1\.35\.0/, "the layer narrates itself either way");
 });
 
+test("on Kubernetes 1.30 to 1.32 jr2 up refuses, before anything is applied, an Instance that needs the cluster's Service range, and names the floor of ServiceCIDR (ADR-0084, ADR-0037)", async () => {
+  // A Workspace: its Custodian's dial guard and the Repo cache's policy need the Service range, which only a
+  // ServiceCIDR object (Kubernetes 1.33) states.
+  const ws = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  ws.kube.version = "v1.32.5";
+  assert.equal(await up(["--yes"], ws.io), 1);
+  const said = ws.err.join("\n");
+  assert.match(
+    said,
+    /refusing: kind-test runs Kubernetes v1\.32\.5; a Workspace or the Instance Custodian needs Kubernetes 1\.33 or newer, where the ServiceCIDR object states the cluster's Service range/,
+  );
+  assert.doesNotMatch(said, /doesn't have a resource type/);
+  assert.deepEqual(ws.kube.applied, [], "not even the namespace");
+  assert.deepEqual(ws.confirms, []);
+  // The Instance Custodian of an Effect, known only after the Secrets are read: refused at the read of the ranges,
+  // with the same words, never with kubectl's raw error.
+  const effect = mkWorld(
+    await withHttpEffect(
+      await mkInstance(`export default { name: "myinst", secrets: [{ name: "jira", value: "jira-value-0123" }] };\n`),
+    ),
+  );
+  effect.kube.version = "v1.31.0";
+  assert.equal(await up(["--yes"], effect.io), 1);
+  assert.match(
+    effect.err.join("\n"),
+    /refusing: kind-test runs Kubernetes v1\.31\.0; a Workspace or the Instance Custodian needs Kubernetes 1\.33/,
+  );
+  assert.ok(!effect.kube.applied.some(isInstanceList), "no Instance object");
+  // An Instance with neither converges on 1.30.
+  const plain = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  plain.kube.version = "v1.30.0";
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
+});
+
 test("up refuses a namespace labeled for another instance", async () => {
   const root = await mkInstance(`export default { name: "myinst" };\n`);
   const w = mkWorld(root);
@@ -1256,7 +1295,7 @@ test("operator: never downgraded — a newer deployed operator is left, with a w
   assert.equal(await up(["--yes"], w.io), 0);
   assert.match(w.err.join("\n"), /never downgraded/);
   assert.ok(
-    !w.kube.applied.some((m) => m.includes("controller-manager")),
+    !w.kube.applied.some((m) => m.includes("name: jr2-controller-manager")),
     "the operator manifest must not be applied over a newer one",
   );
 });
@@ -1271,7 +1310,7 @@ test("operator: the applied version is waited for and verified, like every other
     w.kube.rollouts.includes("jr2-system/jr2-controller-manager"),
     `the operator rollout is waited for (got: ${w.kube.rollouts.join(", ")})`,
   );
-  const operatorApply = w.kube.applied.find((m) => m.includes("controller-manager"))!;
+  const operatorApply = w.kube.applied.find((m) => m.includes("name: jr2-controller-manager"))!;
   assert.match(operatorApply, new RegExp(`image: ghcr.io/snapwich/jr2-operator:`));
   assert.ok(!operatorApply.includes("controller:latest"), "the placeholder image ref was substituted");
 
@@ -1335,6 +1374,32 @@ test("operator: manage:false skips the layer — and the image build with it", a
   // …and it is not recorded either: a ref in the record with nothing built would make the NEXT
   // converge (with manage back on) skip a build the cluster needs.
   assert.equal(imagesOf(w1).operator, undefined);
+});
+
+test("jr2 up applies the policy that bounds the operator's writes before the operator, and none with operator.manage: false (ADR-0001)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const boundary = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-operator-boundary"'));
+  const operator = w.kube.applied.findIndex((m) => m.includes("name: jr2-controller-manager"));
+  assert.ok(boundary >= 0 && operator > boundary, "the policy, then the operator");
+  const { items } = JSON.parse(w.kube.applied[boundary]!) as { items: Array<Record<string, any>> };
+  assert.deepEqual(
+    items.map((o) => `${o.kind}/${o.metadata.name}`),
+    ["ValidatingAdmissionPolicy/jr2-operator-boundary", "ValidatingAdmissionPolicyBinding/jr2-operator-boundary"],
+  );
+  assert.match(w.err.join(""), /operator: applying the admission policy jr2-operator-boundary with its binding/);
+  // A policy that the cluster refuses stops the converge before the operator.
+  const refused = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  refused.kube.refuseApply = (m) => m.includes('"name":"jr2-operator-boundary"') && "forbidden: no";
+  await assert.rejects(
+    up(["--yes"], refused.io),
+    /operator: jr2 cannot apply its admission policy jr2-operator-boundary/,
+  );
+  assert.ok(!refused.kube.applied.some((m) => m.includes("name: jr2-controller-manager")));
+  // The controller loop is somebody else's: no policy of jr2's names its ServiceAccount.
+  const skip = mkWorld(await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`));
+  assert.equal(await up(["--yes"], skip.io), 0, skip.err.join(""));
+  assert.ok(!skip.kube.applied.some((m) => m.includes("jr2-operator-boundary")));
 });
 
 // --- kit images (ADR-0038): built from source in a checkout, published when installed -----------
@@ -6253,15 +6318,89 @@ test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `
   ] as const) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-    const ns = appliedItems(w).find(({ item }) => item.kind === "Namespace")!;
+    // The namespace is `restricted` first; with Docker access `privileged` later (the order: the test after this one).
+    const levels = appliedItems(w).filter(({ item }) => item.kind === "Namespace");
+    assert.equal(levels[0]!.item.metadata.labels["pod-security.kubernetes.io/enforce"], "restricted");
+    const ns = levels.at(-1)!;
     assert.deepEqual(ns.item.metadata.labels, {
       "jr2.dev/instance": "myinst",
       "pod-security.kubernetes.io/enforce": level,
     });
-    // Before the first pod of the Instance.
-    const firstPod = appliedItems(w).find(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
-    assert.ok(ns.at < firstPod!.at);
+    // The first level before any pod; the last one before the first pod in the Instance's namespace.
+    const pods = appliedItems(w).filter(({ item }) => item.spec?.template?.spec !== undefined || item.kind === "Pod");
+    assert.ok(levels[0]!.at < pods[0]!.at);
+    assert.ok(ns.at < pods.find(({ item }) => item.metadata?.namespace === "myinst")!.at);
   }
+});
+
+/** The order of what `jr2 up` does to an Instance's Pod Security: each level that it sets on the namespace, the policy
+ * of Docker access, the trial of jr2's Kata, the dry run of pod-level resources and each dry run of Docker access. */
+function podSecurityTrace(w: World): string[] {
+  const trace: string[] = [];
+  const apply = w.kube.apply.bind(w.kube);
+  w.kube.apply = async (opts: { manifest: string; serverSide?: boolean }) => {
+    const doc = opts.manifest.trimStart().startsWith("{") ? (JSON.parse(opts.manifest) as Record<string, any>) : {};
+    if (doc.kind === "Namespace") trace.push(`namespace ${doc.metadata.labels["pod-security.kubernetes.io/enforce"]}`);
+    if (opts.manifest.includes('"name":"jr2-sandbox-privileged"')) trace.push("policy");
+    if (opts.manifest.includes('"app":"jr2-kata-trial"')) trace.push("kata trial");
+    return apply(opts);
+  };
+  const dryRun = w.kube.dryRunCreate.bind(w.kube);
+  w.kube.dryRunCreate = async (opts: { manifest: string }) => {
+    const pod = JSON.parse(opts.manifest) as Record<string, any>;
+    trace.push(
+      pod.metadata?.name === "jr2-docker-check"
+        ? `docker dry run ${pod.spec.runtimeClassName ?? "with no RuntimeClass"}`
+        : "pod resources dry run",
+    );
+    return dryRun(opts);
+  };
+  return trace;
+}
+
+test("`jr2 up` keeps the namespace at `restricted` until the policy of Docker access is applied and the checks pass, sets `privileged` only for the dry runs of the policy, and sets `restricted` again when they fail (ADR-0085)", async () => {
+  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
+  const w = mkWorld(root);
+  const trace = podSecurityTrace(w);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  assert.deepEqual(trace, [
+    "namespace restricted",
+    "pod resources dry run",
+    "policy",
+    "kata trial",
+    "namespace privileged",
+    "docker dry run kata-jr2",
+    "docker dry run with no RuntimeClass",
+  ]);
+  // A namespace that refuses the daemon's privileged container: the check throws, and the level is `restricted` again.
+  const refused = mkWorld(root);
+  refused.kube.privilegedRefused = true;
+  const refusedTrace = podSecurityTrace(refused);
+  await assert.rejects(up(["--yes"], refused.io), /docker: the namespace myinst refuses the pod of a Sandbox/);
+  assert.deepEqual(refusedTrace.slice(-3), ["namespace privileged", "docker dry run kata-jr2", "namespace restricted"]);
+  // The node's kernel: Docker access is refused, and the namespace was never `privileged`.
+  const node = mkWorld(root);
+  node.kube.runtimeClasses = [];
+  node.kube.nodes[0]!.metadata.labels = {};
+  node.kube.kvm["kind-test-control-plane"] = "no";
+  const nodeTrace = podSecurityTrace(node);
+  assert.equal(await up(["--yes"], node.io), 1);
+  assert.ok(!nodeTrace.includes("namespace privileged"), nodeTrace.join(", "));
+  // No Sandbox node right now, and the Kata case of an earlier converge kept: a Sandbox with Docker access waits for a
+  // node, so its pod must be admitted; the dry runs prove the policy before the namespace stays at `privileged`.
+  const kept = mkWorld(
+    await withDocker(
+      await mkInstance(`export default { name: "myinst", sandbox: { nodeSelector: { pool: "agents" } } };\n`),
+    ),
+  );
+  orchestratorOfKata(kept);
+  const keptTrace = podSecurityTrace(kept);
+  assert.equal(await up(["--yes"], kept.io), 0, kept.err.join(""));
+  assert.deepEqual(keptTrace.slice(-3), [
+    "namespace privileged",
+    "docker dry run kata-jr2",
+    "docker dry run with no RuntimeClass",
+  ]);
 });
 
 test("the Orchestrator runs as uid 65532 with a read-only root and a /tmp of its own, and its state volume is its group's (ADR-0085, ADR-0005)", () => {
