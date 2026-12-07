@@ -5,7 +5,7 @@
 //
 //   jr2-operator-boundary   a CREATE, UPDATE or DELETE by the operator's ServiceAccount of a namespaced object of a kind
 //                           that its ClusterRole can write (or of a subresource of one) is refused, unless its
-//                           namespace has the label `jr2.dev/instance`.
+//                           namespace has the label `jr2.dev/instance` with a value that is not empty.
 //
 // A cluster-scoped request is not matched. The operator's leader election (Leases and Events in its own namespace,
 // which its Role there grants) is not matched either, so a policy that fails to load (`failurePolicy: Fail` refuses
@@ -66,11 +66,12 @@ export function operatorBoundaryObjects(): Json & { items: Json[] } {
       ],
       validations: [
         {
-          expression: `'${LABEL_INSTANCE}' in namespaceObject.metadata.?labels.orValue({})`,
+          // The label with a value: a label with an empty value names no Instance.
+          expression: `namespaceObject.metadata.?labels[?'${LABEL_INSTANCE}'].orValue('') != ''`,
           reason: "Forbidden",
           messageExpression:
-            `'jr2: the operator writes only in the namespace of a jr2 Instance (the label ${LABEL_INSTANCE}), and ' + ` +
-            "request.namespace + ' has no such label (ADR-0001)'",
+            `'jr2: the operator writes only in the namespace of a jr2 Instance (the label ${LABEL_INSTANCE} with a ` +
+            "value), and ' + request.namespace + ' has no such label (ADR-0001)'",
         },
       ],
     },

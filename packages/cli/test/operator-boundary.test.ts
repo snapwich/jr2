@@ -68,7 +68,8 @@ test("the policy matches the writes of the operator's ServiceAccount, as the pac
   assert.equal(policy!.spec.matchConstraints.namespaceSelector, undefined, "every namespace");
   assert.deepEqual(
     policy!.spec.validations.map((v: { expression: string }) => v.expression),
-    ["'jr2.dev/instance' in namespaceObject.metadata.?labels.orValue({})"],
+    // The label with a value: a label `jr2.dev/instance` with an empty value names no Instance.
+    ["namespaceObject.metadata.?labels[?'jr2.dev/instance'].orValue('') != ''"],
   );
   assert.deepEqual(binding!.kind, "ValidatingAdmissionPolicyBinding");
   assert.deepEqual(binding!.spec, { policyName: OPERATOR_BOUNDARY, validationActions: ["Deny"] });
