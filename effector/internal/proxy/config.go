@@ -518,8 +518,13 @@ func (r *Rules) addSecret(i int, s Secret) error {
 		if !ok || isAddressLike(n) || strings.HasPrefix(n, "*") || n != host {
 			return fmt.Errorf("%s (%s): host %q is not an exact lowercase name", where, s.Name, h)
 		}
-		if err := checkPort(where, port); err != nil {
-			return err
+		// A host that the Sandbox may not spend the secret at is reached from the Harness's
+		// loopback listener alone, so it is no port where proxy listens: it may be a port of the
+		// Custodian's own (ADR-0084).
+		if s.Sandbox {
+			if err := checkPort(where, port); err != nil {
+				return err
+			}
 		}
 		sec.hosts = append(sec.hosts, hostPort{n, port})
 		r.exact[n] = true

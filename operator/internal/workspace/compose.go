@@ -122,12 +122,11 @@ func SandboxPorts(f *WorkspaceFacts) []int32 {
 // heldHostPort is the port of a bound host of a Held secret, `host` or `host:port`: 443 when it
 // names none, as `proxy` reads it.
 func heldHostPort(hostPort string) int32 {
-	if _, p, err := net.SplitHostPort(hostPort); err == nil {
-		if n, err := strconv.ParseInt(p, 10, 32); err == nil {
-			return int32(n)
-		}
+	n, err := heldPort(hostPort)
+	if err != nil {
+		return PortTLS // The check of the facts has refused it (ProxyFacts.checkPorts).
 	}
-	return PortTLS
+	return int32(n)
 }
 
 // repoSandboxPort is the port where the Sandbox fetches a Repo through `proxy` (ADR-0053): the
