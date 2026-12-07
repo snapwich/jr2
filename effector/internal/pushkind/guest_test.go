@@ -600,7 +600,8 @@ func TestAPushGivesTheCacheItsCapabilityAndTheRemoteNone(t *testing.T) {
 	const capability = "eyJ2IjoxfQ.c2lnbmF0dXJl"
 	f, lfs := sandboxLFSFixture(t, "")
 	srv, _ := httpsLFS(t, f, lfs)
-	names(f, map[string]string{"git.example.com": "127.0.0.1"})
+	// The fake cache is on the name localhost (newFakeCache), which this lookup must give too.
+	names(f, map[string]string{"git.example.com": "127.0.0.1", "localhost": "127.0.0.1"})
 	var mu sync.Mutex
 	var remote []string
 	inner := srv.Config.Handler
