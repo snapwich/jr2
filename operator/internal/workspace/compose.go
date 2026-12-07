@@ -549,8 +549,13 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 			{Name: "effector-tmp", MountPath: "/tmp"},
 			{Name: volTrust, MountPath: TrustDir, ReadOnly: true},
 		},
-		// A push runs git on a bundle of up to 1 GiB in its scratch (ADR-0067, ADR-0080).
-		Resources:                kitResources("100m", "512Mi"),
+		// The second exception to request = limit (ADR-0060): a push imports its bundle with
+		// `git index-pack` in its scratch (ADR-0067, ADR-0080), and an OOM there costs the Effects in
+		// flight, which the ledger settles.
+		Resources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		},
 		SecurityContext:          restricted(true),
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
