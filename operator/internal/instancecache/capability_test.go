@@ -13,6 +13,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -139,6 +141,32 @@ func TestSignCapability(t *testing.T) {
 	}
 	if _, err := SignCapability(testCapabilityKey, "jr2-demo", "p1", nil); err == nil {
 		t.Fatal("a capability of no Repo is signed")
+	}
+}
+
+// The operator never signs a capability that the cache and the Custodian refuse to read: a text
+// longer than maxCapability, or more identities than maxCapabilityRepos, is an error that names
+// the bound, so the Workspace is refused at compose and its Custodian never fails late.
+func TestSignCapabilityRefusesWhatTheReadersRefuse(t *testing.T) {
+	long := make([]string, 0, 32)
+	for i := range 32 {
+		repo, err := ParseRepo(fmt.Sprintf("https://github.com/acme/%02d-%s", i, strings.Repeat("a", 300)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		long = append(long, repo.Identity)
+	}
+	if text, err := SignCapability(testCapabilityKey, "jr2-demo", "p1", long); err == nil {
+		t.Fatalf("a capability of %d bytes is signed, above the bound of %d", len(text), maxCapability)
+	} else if !errors.Is(err, ErrCapabilityTooLarge) {
+		t.Fatalf("the error is not ErrCapabilityTooLarge: %v", err)
+	}
+	many := make([]string, 0, maxCapabilityRepos+1)
+	for i := range maxCapabilityRepos + 1 {
+		many = append(many, fmt.Sprintf("g.io/a/%d", i))
+	}
+	if _, err := SignCapability(testCapabilityKey, "jr2-demo", "p1", many); !errors.Is(err, ErrCapabilityTooLarge) {
+		t.Fatalf("a capability of %d Repos: %v", len(many), err)
 	}
 }
 

@@ -326,13 +326,8 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	// waits for the cache's Service before it writes it.
 	pf := ws.PairFacts{Address: cs.Address, Repos: repos}
 	if ws.NeedsCache(&facts, repos) {
-		why, err := r.cacheFacts(ctx, in, &pf)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if why != "" {
-			pending(obj, "%s", why)
-			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		if res, stop, err := r.cacheStep(ctx, obj, in, &pf); stop || err != nil {
+			return res, err
 		}
 	}
 	cm, err := ws.ProxyConfig(in, pf)
@@ -380,14 +375,34 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	return r.sandbox(ctx, obj, in, save, pub)
 }
 
+// cacheStep sets the cache's part of the pair's facts with cacheFacts. With stop, compose stops
+// here: the Workspace waits (no cache Service yet, or no key) or is refused (its capability is
+// larger than the cache reads), and the status says why.
+func (r *WorkspaceReconciler) cacheStep(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, pf *ws.PairFacts) (ctrl.Result, bool, error) {
+	why, refused, err := r.cacheFacts(ctx, in, pf)
+	switch {
+	case err != nil:
+		return ctrl.Result{}, true, err
+	case refused:
+		refuse(obj, "%s", why)
+		return ctrl.Result{}, true, nil
+	case why != "":
+		pending(obj, "%s", why)
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, true, nil
+	}
+	return ctrl.Result{}, false, nil
+}
+
 // cacheFacts sets the cache's part of the pair's facts: the address of the Instance's Repo cache
 // and the pair's capability there, signed with the key that CapabilityKey reads. The ConfigMap is
 // immutable, so a pair with a Repo is never written with no capability (ADR-0051). why is the
-// reason to wait: no cache Service yet, or no key (it names the Secret).
-func (r *WorkspaceReconciler) cacheFacts(ctx context.Context, in ws.Input, pf *ws.PairFacts) (string, error) {
+// reason to wait: no cache Service yet, or no key (it names the Secret). With refused, why is the
+// reason to refuse the Workspace: its capability is larger than the cache and the Custodian read,
+// and no wait makes it smaller.
+func (r *WorkspaceReconciler) cacheFacts(ctx context.Context, in ws.Input, pf *ws.PairFacts) (why string, refused bool, err error) {
 	addr, why, err := r.cacheAddress(ctx, in.WS.Namespace)
 	if err != nil || why != "" {
-		return why, err
+		return why, false, err
 	}
 	pf.Cache = addr
 	var key ed25519.PrivateKey
@@ -396,12 +411,15 @@ func (r *WorkspaceReconciler) cacheFacts(ctx context.Context, in ws.Input, pf *w
 		key, keyErr = r.CapabilityKey()
 	}
 	if pf.Capability, err = ws.CacheCapability(in, *pf, key); err != nil {
-		if keyErr != nil {
-			return fmt.Sprintf("%v: %v", err, keyErr), nil
+		if errors.Is(err, instancecache.ErrCapabilityTooLarge) {
+			return fmt.Sprintf("the pair's capability at the Repo cache: %v (ADR-0051)", err), true, nil
 		}
-		return err.Error(), nil
+		if keyErr != nil {
+			return fmt.Sprintf("%v: %v", err, keyErr), false, nil
+		}
+		return err.Error(), false, nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 // runRepos are the per-run Repos of the Workspace object, each with its identity. why is the reason

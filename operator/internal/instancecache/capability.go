@@ -44,6 +44,11 @@ const maxCapability = 12 << 10
 // maxCapabilityRepos bounds the identities of one capability.
 const maxCapabilityRepos = 256
 
+// ErrCapabilityTooLarge is the error of SignCapability for a capability that the cache and the
+// Custodian refuse to read: more than maxCapabilityRepos identities, or a text longer than
+// maxCapability bytes.
+var ErrCapabilityTooLarge = errors.New("the capability is larger than the cache reads")
+
 // Capability is the payload of a capability, in the order of its JSON fields.
 type Capability struct {
 	V         int      `json:"v"`
@@ -53,7 +58,9 @@ type Capability struct {
 }
 
 // SignCapability is the text of a capability of the pair: base64url(payload) + "." +
-// base64url(signature), with no padding. The identities are sorted, each one time.
+// base64url(signature), with no padding. The identities are sorted, each one time. A capability
+// that the cache and the Custodian refuse to read is ErrCapabilityTooLarge, so the operator refuses
+// the Workspace at compose and never writes a pair whose Custodian fails when it starts.
 func SignCapability(key ed25519.PrivateKey, namespace, pair string, identities []string) (string, error) {
 	if len(key) != ed25519.PrivateKeySize {
 		return "", errors.New("the capability key is not an Ed25519 private key")
@@ -64,13 +71,20 @@ func SignCapability(key ed25519.PrivateKey, namespace, pair string, identities [
 	repos := slices.Clone(identities)
 	slices.Sort(repos)
 	repos = slices.Compact(repos)
+	if len(repos) > maxCapabilityRepos {
+		return "", fmt.Errorf("%w: it names %d Repos, and the bound is %d", ErrCapabilityTooLarge, len(repos), maxCapabilityRepos)
+	}
 	payload, err := json.Marshal(Capability{V: CapabilityVersion, Namespace: namespace, Pair: pair, Repos: repos})
 	if err != nil {
 		return "", err
 	}
 	sig := ed25519.Sign(key, append([]byte(capabilityContext), payload...))
 	enc := base64.RawURLEncoding
-	return enc.EncodeToString(payload) + "." + enc.EncodeToString(sig), nil
+	text := enc.EncodeToString(payload) + "." + enc.EncodeToString(sig)
+	if len(text) > maxCapability {
+		return "", fmt.Errorf("%w: its text is %d bytes, and the bound is %d", ErrCapabilityTooLarge, len(text), maxCapability)
+	}
+	return text, nil
 }
 
 // ParseCapabilityKey reads the config's `capabilityKey`: the standard base64 of the 32 bytes of an

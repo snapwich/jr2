@@ -279,6 +279,25 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(pod(custodianName(name))).To(BeNil())
 	})
 
+	It("refuses a Workspace whose capability is larger than the cache reads, and writes no pair config", func() {
+		const name = "ws-bigcap"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, func(w *jr2v1alpha1.Workspace) {
+			w.Spec.Repos = nil
+			for i := range 32 {
+				w.Spec.Repos = append(w.Spec.Repos, jr2v1alpha1.RepoSlot{
+					Slot: fmt.Sprintf("s%02d", i), URL: fmt.Sprintf("https://github.com/acme/%02d-%s", i, strings.Repeat("a", 300)),
+				})
+			}
+		}))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+		Expect(w.Status.Message).To(ContainSubstring("the capability is larger than the cache reads"))
+		var cm corev1.ConfigMap
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(w.Status.Pair)}, &cm)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no pair config whose Custodian refuses its capability")
+		Expect(pod(custodianName(name))).To(BeNil())
+	})
+
 	It("composes the pair in three steps, and writes no Sandbox CR before it has read the keys", func() {
 		const name = "ws-run-1-coder"
 		keys.err = errors.New("connection refused")
