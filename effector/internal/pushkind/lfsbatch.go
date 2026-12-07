@@ -17,7 +17,8 @@ package pushkind
 // not speak it. Both go through the call's own ssh command.
 //
 // Each dial goes through the dial guard (dialguard.Guard.DialContext, ADR-0059). The LFS server's
-// host is named exactly only when it is the push url's own host. The host of an href is the
+// host is named exactly only when it is the push url's own host, and for an http(s) push url only
+// at the push url's own port. The host of an href is the
 // server's word: it is named exactly only when it is the push url's own host and port. An href
 // with an address that has a zone, or
 // at the Instance's Repo cache, is refused before any dial: the cache is never a target of an
@@ -731,10 +732,19 @@ func (c *call) lfsClient(exact func(host, port string) bool) *http.Client {
 	}}
 }
 
-// apiExact says whether the batch API's host is named exactly: the push url's own host. A host
-// that `.lfsconfig` or a git-lfs-authenticate answer names is the repository's word, so it
-// reaches no private address.
-func (c *call) apiExact(host, _ string) bool { return c.namedHost(host) }
+// apiExact says whether the batch API's host and port are named exactly. For an http(s) push url,
+// only the push url's own host and port: a batch API that `.lfsconfig` names at another port of
+// that host is the repository's word, and the dial guard judges its address. For an ssh push url,
+// the push url's own host at any port: the batch API that git-lfs derives from an ssh url, or that
+// git-lfs-authenticate names, is not on ssh's port. Any other host that `.lfsconfig` or a
+// git-lfs-authenticate answer names is the repository's word, so it reaches no private address.
+func (c *call) apiExact(host, port string) bool {
+	switch scheme, _, _ := lfsURLParts(strings.TrimSpace(c.spec.URL)); scheme {
+	case gitclean.SchemeHTTPS, gitclean.SchemeHTTP:
+		return c.hrefExact(host, port)
+	}
+	return c.namedHost(host)
+}
 
 // hrefExact says whether the host and the port of an href are named exactly: only the push url's
 // own host and port. Any other href, also one at the port of a batch API that `.lfsconfig` or a

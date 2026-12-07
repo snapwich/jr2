@@ -1399,3 +1399,32 @@ func TestARedirectOfAnUploadKeepsItsScheme(t *testing.T) {
 		})
 	}
 }
+
+// The batch API of an https push url is named exactly only on the push url's own host and port:
+// a `.lfsconfig` that names another port of that host is the repository's word, so the dial guard
+// judges its address. The batch API of an ssh push url is on another port than ssh's by nature,
+// so its host alone is named exactly (ADR-0059).
+func TestTheBatchAPIOfAnHTTPSPushIsNamedExactlyOnlyOnItsHostAndPort(t *testing.T) {
+	for _, tc := range []struct {
+		push, host, port string
+		want             bool
+	}{
+		{"https://git.example.com/ourorg/app.git", "git.example.com", "443", true},
+		{"https://git.example.com/ourorg/app.git", "GIT.example.com", "443", true},
+		{"https://git.example.com/ourorg/app.git", "git.example.com", "6443", false},
+		{"https://git.example.com/ourorg/app.git", "git.example.com", "80", false},
+		{"https://git.example.com:8443/ourorg/app.git", "git.example.com", "8443", true},
+		{"https://git.example.com:8443/ourorg/app.git", "git.example.com", "443", false},
+		{"http://10.0.0.5:3000/ourorg/app.git", "10.0.0.5", "3000", true},
+		{"http://10.0.0.5:3000/ourorg/app.git", "10.0.0.5", "22", false},
+		{"https://git.example.com/ourorg/app.git", "lfs.example.com", "443", false},
+		{"git@git.example.com:ourorg/app.git", "git.example.com", "443", true},
+		{"ssh://git@git.example.com/ourorg/app.git", "git.example.com", "8443", true},
+		{"git@git.example.com:ourorg/app.git", "lfs.example.com", "443", false},
+	} {
+		c := &call{spec: &wire.PushSpec{URL: tc.push}}
+		if got := c.apiExact(tc.host, tc.port); got != tc.want {
+			t.Errorf("push %s, %s:%s: got %v, want %v", tc.push, tc.host, tc.port, got, tc.want)
+		}
+	}
+}
