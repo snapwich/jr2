@@ -9,12 +9,14 @@ package instancecache
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -55,7 +57,9 @@ func TestTheDialGuardJudgesEachAddress(t *testing.T) {
 		{"::a9fe:a9fe", "git.corp.example", named, true},
 		{"64:ff9b:1::a00:5", "evil.example", open, true},
 		{"64:ff9b:1:a00:5::", "evil.example", open, true},
-		{"::8c52:7003", "github.com", open, false},
+		// The IPv4-compatible form names no real host, also with a public
+		// IPv4 address in it.
+		{"::8c52:7003", "github.com", open, true},
 		// A private address of the host that the config names exactly.
 		{"10.0.0.5", "git.corp.example", named, false},
 		{"10.0.0.5", "other.corp.example", named, true},
@@ -276,5 +280,100 @@ func TestTheDialGuardRefusesEachAddressWithAZone(t *testing.T) {
 		if err := ctl("tcp6", netip.AddrPortFrom(ip, 443).String(), nil); err == nil {
 			t.Errorf("the dialer's Control passed %s", s)
 		}
+	}
+}
+
+// TestTheGuardIsTheSharedTable: operator/testdata/dial-guard.cases.json is
+// the one table of the dial guard's ranges, which effector/internal/dialguard
+// (the guard of `proxy` and of the Effector) reads too. The operator's module
+// cannot import that package, so the cache keeps its own guard, and the
+// table keeps the two the same: the cluster's CIDRs as a private range, and
+// the IPv4-translated form and the local-use NAT64 prefix refused also for a
+// host that the config names exactly (ADR-0059, ADR-0051).
+func TestTheGuardIsTheSharedTable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "dial-guard.cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Cluster []string `json:"cluster"`
+		Cases   []struct {
+			Addr    string `json:"addr"`
+			Refused string `json:"refused"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	cluster, err := parseCIDRs(table.Cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const host = "git.corp.example"
+	for _, c := range table.Cases {
+		want, ok := map[string][2]bool{"always": {true, true}, "unlessExact": {true, false}, "never": {false, false}}[c.Refused]
+		if !ok {
+			t.Fatalf("%s: %q is not always, unlessExact or never", c.Addr, c.Refused)
+		}
+		for i, named := range []string{"", host} {
+			p := dialPolicy{namedHost: named, cluster: cluster}
+			if got := p.refuse(netip.MustParseAddr(c.Addr), "443", host) != ""; got != want[i] {
+				t.Errorf("%s (named %v): refused %v, the table says %s", c.Addr, named != "", got, c.Refused)
+			}
+		}
+	}
+	if len(table.Cases) == 0 {
+		t.Fatal("the table has no case")
+	}
+}
+
+// TestTheCacheRefusesTheClustersCIDRs: `jr2 up` writes the cluster's pod and
+// Service CIDRs into the cache's config (`clusterCidrs`), and the cache's
+// guard refuses each of them as a private range: a per-run url whose name
+// resolves into one is refused before git runs, also when the range is of
+// public addresses. A config with no range, or with one that is not a CIDR,
+// is refused at load (ADR-0059, ADR-0051).
+func TestTheCacheRefusesTheClustersCIDRs(t *testing.T) {
+	old := lookupNetIP
+	lookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.9")}, nil
+	}
+	t.Cleanup(func() { lookupNetIP = old })
+	w := newWorld(t, func(o *Options) { o.Config.ClusterCIDRs = []string{"203.0.113.0/24"} })
+	before := w.remote.total()
+	code, body := w.direct("GET", "/org/app.git/info/refs?service=git-upload-pack",
+		map[string]string{HeaderRepo: "https://pods.example/org/app.git", "Git-Protocol": "version=2"}, nil)
+	if code != 502 || !strings.Contains(body, "dial guard") || !strings.Contains(body, "cluster") ||
+		w.remote.total() != before {
+		t.Fatalf("a per-run url in a cluster CIDR gave %d %s", code, body)
+	}
+
+	dir := t.TempDir()
+	for _, c := range []struct {
+		json string
+		ok   bool
+	}{
+		{`{"credentials":[],"clusterCidrs":["10.244.0.0/16","10.96.0.0/12"]}`, true},
+		{`{"credentials":[]}`, false},
+		{`{"credentials":[],"clusterCidrs":[]}`, false},
+		{`{"credentials":[],"clusterCidrs":["10.244.0.0"]}`, false},
+	} {
+		path := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(path, []byte(c.json), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.json, err)
+		}
+	}
+	// The config that `jr2 up` writes (packages/cli/src/repo-cache.ts, whose
+	// test compares its output to the same file).
+	golden, err := LoadConfig(filepath.Join("..", "..", "testdata", "repo-cache.config.json"))
+	if err != nil || len(golden.ClusterCIDRs) == 0 || len(golden.Credentials) == 0 {
+		t.Fatalf("operator/testdata/repo-cache.config.json: %+v %v", golden, err)
+	}
+	if _, err := NewServer(Options{CacheDir: t.TempDir(), ScratchDir: t.TempDir(),
+		Config: Config{ClusterCIDRs: []string{"x"}}}); err == nil {
+		t.Error("a Server with a range that is not a CIDR started")
 	}
 }

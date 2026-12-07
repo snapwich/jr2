@@ -169,6 +169,8 @@ type Server struct {
 	// own are the addresses of the pod's interfaces, read at the start: a
 	// connection from one of them is the pod's own.
 	own []netip.Addr
+	// cluster is the config's clusterCidrs, read.
+	cluster []netip.Prefix
 }
 
 // NewServer checks the options and makes the cache's folders.
@@ -179,8 +181,13 @@ func NewServer(o Options) (*Server, error) {
 	if o.Limits == (Limits{}) {
 		o.Limits = DefaultLimits()
 	}
+	cluster, err := parseCIDRs(o.Config.ClusterCIDRs)
+	if err != nil {
+		return nil, err
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Server{
+		cluster:    cluster,
 		opts:       o,
 		cfg:        o.Config,
 		ctx:        ctx,
@@ -381,7 +388,7 @@ func (s *Server) admitHost(r Repo) string {
 		return "the Repo's host is a number that names an address, not a DNS name"
 	}
 	if ip, err := netip.ParseAddr(host); err == nil {
-		p := dialPolicy{namedHost: host, loopback: s.opts.AllowLoopback}
+		p := dialPolicy{namedHost: host, loopback: s.opts.AllowLoopback, cluster: s.cluster}
 		if reason := p.refuse(ip, port, host); reason != "" {
 			return "the Repo's host is " + reason
 		}

@@ -22,7 +22,8 @@ test("the cache's objects for the golden Shape are operator/testdata/repo-cache.
   assert.deepEqual(JSON.parse(JSON.stringify(got)), want);
 });
 
-test("the cache's config names each entry's Secrets and holds no value; probe's argv and lines", () => {
+test("the cache's config names each entry's Secrets and holds no value; probe's argv and lines", async () => {
+  // The cache's LoadConfig reads the same file (operator/internal/instancecache), so the two cannot drift apart.
   const cm = repoCacheConfigMap({
     namespace: "ns",
     labels: {},
@@ -30,13 +31,12 @@ test("the cache's config names each entry's Secrets and holds no value; probe's 
       { match: "github.com/acme/", tokenSecret: "jr2-git-01234567" },
       { match: "*", sshSecret: "jr2-git-ssh" },
     ],
+    clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16"],
   }) as { data: Record<string, string> };
-  assert.deepEqual(JSON.parse(cm.data["config.json"]!), {
-    credentials: [
-      { match: "github.com/acme/", tokenSecret: "jr2-git-01234567" },
-      { match: "*", sshSecret: "jr2-git-ssh" },
-    ],
-  });
+  const want = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/repo-cache.config.json", import.meta.url), "utf8"),
+  ) as unknown;
+  assert.deepEqual(JSON.parse(cm.data["config.json"]!), want);
   assert.deepEqual(repoCacheProbeArgv(["https://github.com/acme/app.git"]), [
     "/manager",
     "instance-cache",

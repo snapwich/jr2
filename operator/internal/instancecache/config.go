@@ -25,6 +25,12 @@ type Config struct {
 	// the names of the Secrets that hold its clone credentials. The pod
 	// mounts each named Secret at `<SecretsDir>/<name>/`.
 	Credentials []CredentialEntry `json:"credentials"`
+	// ClusterCIDRs are the cluster's pod and Service CIDRs, which `jr2 up`
+	// reads from the cluster. The cache's NetworkPolicy admits ingress alone,
+	// so its dial guard is its only egress control: the guard refuses each
+	// range as a private range, unless the config names the host exactly, as
+	// the guard of each Custodian does (ADR-0059).
+	ClusterCIDRs []string `json:"clusterCidrs"`
 }
 
 // CredentialEntry is one entry of `git.credentials`, as the cache reads it.
@@ -40,6 +46,10 @@ type CredentialEntry struct {
 	SSHSecret string `json:"sshSecret,omitempty"`
 }
 
+// maxClusterCIDRs bounds `clusterCidrs`, as the operator's converged facts
+// bound them.
+const maxClusterCIDRs = 16
+
 // secretName is the shape of a Kubernetes object name, so that a name in the
 // config cannot be a path that leaves SecretsDir.
 var secretName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
@@ -54,6 +64,12 @@ func LoadConfig(path string) (Config, error) {
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
+		return Config{}, fmt.Errorf("%s: %v", path, err)
+	}
+	if n := len(c.ClusterCIDRs); n < 1 || n > maxClusterCIDRs {
+		return Config{}, fmt.Errorf("%s: clusterCidrs must hold 1 to %d ranges: the cache's dial guard refuses them (ADR-0059)", path, maxClusterCIDRs)
+	}
+	if _, err := parseCIDRs(c.ClusterCIDRs); err != nil {
 		return Config{}, fmt.Errorf("%s: %v", path, err)
 	}
 	for i, e := range c.Credentials {
@@ -223,7 +239,7 @@ func (s *Server) remoteEnv(ctx context.Context, r Repo) (env []string, done func
 // match that is part of a host, never reaches a private address, because the
 // owner of the name, not the person who wrote the list, chooses its address.
 func (s *Server) policyFor(r Repo) dialPolicy {
-	p := dialPolicy{loopback: s.opts.AllowLoopback}
+	p := dialPolicy{loopback: s.opts.AllowLoopback, cluster: s.cluster}
 	if s.named(r) {
 		p.namedHost, _ = hostPort(r)
 	}

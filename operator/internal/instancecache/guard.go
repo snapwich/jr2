@@ -46,67 +46,131 @@ type dialPolicy struct {
 	// loopback permits a loopback address on a port, for a test whose
 	// remotes are on 127.0.0.1. nil permits none.
 	loopback func(port string) bool
+	// cluster holds the cluster's pod and Service CIDRs (`clusterCidrs`).
+	cluster []netip.Prefix
 }
 
+// parseCIDRs reads the cluster's CIDRs of the config.
+func parseCIDRs(cidrs []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for i, c := range cidrs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, fmt.Errorf("clusterCidrs[%d] %q is not a CIDR", i, c)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
+// The ranges of the guard, as effector/internal/dialguard holds them for
+// `proxy` and the Effector. The operator's module cannot import that
+// package, so the cache keeps this copy, and one table of cases
+// (operator/testdata/dial-guard.cases.json) tests both (ADR-0059).
 var (
-	cgnat     = netip.MustParsePrefix("100.64.0.0/10")
-	thisNet   = netip.MustParsePrefix("0.0.0.0/8")
+	// always are refused also for the host that the config names exactly.
+	always = []struct {
+		p      netip.Prefix
+		reason string
+	}{
+		{netip.MustParsePrefix("0.0.0.0/8"), reasonNoRemote},
+		{netip.MustParsePrefix("127.0.0.0/8"), reasonLoopback},
+		{netip.MustParsePrefix("169.254.0.0/16"), reasonLinkLocal},
+		{netip.MustParsePrefix("224.0.0.0/4"), reasonNoRemote},
+		{netip.MustParsePrefix("240.0.0.0/4"), reasonNoRemote},
+		{netip.MustParsePrefix("::/128"), reasonNoRemote},
+		{netip.MustParsePrefix("::1/128"), reasonLoopback},
+		{netip.MustParsePrefix("fe80::/10"), reasonLinkLocal},
+		{netip.MustParsePrefix("ff00::/8"), reasonNoRemote},
+		{netip.MustParsePrefix("fd00:ec2::254/128"), reasonLinkLocal},
+		// The IPv4-compatible form (RFC 4291, deprecated) and the
+		// IPv4-translated form of SIIT (RFC 6145): no real host has such an
+		// address.
+		{netip.MustParsePrefix("::/96"), reasonNoRemote},
+		{netip.MustParsePrefix("::ffff:0:0:0/96"), reasonNoRemote},
+		// The local-use NAT64 prefix (RFC 8215): the network chooses where in
+		// it the IPv4 address is (RFC 6052), so the guard cannot read which
+		// IPv4 address a translator connects to.
+		{netip.MustParsePrefix("64:ff9b:1::/48"), "a local-use NAT64 address, whose IPv4 address the guard cannot read"},
+	}
+	// private are refused unless the config names the host exactly.
+	private = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("fec0::/10"),
+	}
 	broadcast = netip.MustParseAddr("255.255.255.255")
-	siteLocal = netip.MustParsePrefix("fec0::/10")
 	nat64     = netip.MustParsePrefix("64:ff9b::/96")
-	// v4Compat is the IPv4-compatible form (RFC 4291, deprecated), and
-	// localNAT64 the local-use NAT64 prefix (RFC 8215), whose IPv4 address
-	// the network's own translator chooses.
-	v4Compat   = netip.MustParsePrefix("::/96")
-	localNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
-	sixToFour  = netip.MustParsePrefix("2002::/16")
-	awsMetaV6  = netip.MustParseAddr("fd00:ec2::254")
-	reservedV4 = netip.MustParsePrefix("240.0.0.0/4")
+	sixToFour = netip.MustParsePrefix("2002::/16")
+)
+
+const (
+	reasonLoopback  = "a loopback address"
+	reasonLinkLocal = "a link-local address"
+	reasonNoRemote  = "an address that names no remote"
 )
 
 // refuse is "" when the policy permits a dial of the address for the host,
 // else the reason. It refuses an address with a zone first, also for the
 // host that the config names exactly: a prefix never contains such an
 // address, so no range check below can judge it. It reads an IPv4-mapped
-// address as the IPv4 address, and the IPv4 address that a NAT64,
-// IPv4-compatible or 6to4 address carries as that address. A local-use NAT64
-// address is a private address.
+// address as the IPv4 address, and the IPv4 address that a NAT64 or 6to4
+// address carries as that address. A private address, and an address of
+// the cluster's pod or Service CIDRs, pass only for the host that the config
+// names exactly: the cache's NetworkPolicy admits ingress alone, so this
+// guard is the only control of the cache's egress (ADR-0059, ADR-0051).
 func (p dialPolicy) refuse(ip netip.Addr, port, host string) string {
 	if ip.Zone() != "" {
 		return "an address with a zone"
 	}
 	ip = ip.Unmap()
-	if ip.Is6() && !ip.IsLoopback() && !ip.IsUnspecified() &&
-		(nat64.Contains(ip) || v4Compat.Contains(ip) || sixToFour.Contains(ip)) {
-		b := ip.As16()
-		var v4 [4]byte
-		if sixToFour.Contains(ip) {
-			copy(v4[:], b[2:6])
-		} else {
-			copy(v4[:], b[12:16])
-		}
-		if r := p.refuse(netip.AddrFrom4(v4), port, host); r != "" {
+	if ip.IsLoopback() && p.loopback != nil && p.loopback(port) {
+		return ""
+	}
+	if v4, ok := embedded(ip); ok {
+		if r := p.refuse(v4, port, host); r != "" {
 			return r + " (inside " + ip.String() + ")"
 		}
 	}
-	switch {
-	case ip.IsLoopback():
-		if p.loopback != nil && p.loopback(port) {
-			return ""
+	for _, r := range always {
+		if r.p.Contains(ip) {
+			return r.reason
 		}
-		return "a loopback address"
-	case ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip == awsMetaV6:
-		return "a link-local address"
-	case ip.IsUnspecified() || thisNet.Contains(ip) || ip.IsMulticast() || ip == broadcast ||
-		reservedV4.Contains(ip) || siteLocal.Contains(ip):
-		return "an address that names no remote"
-	case ip.IsPrivate() || cgnat.Contains(ip) || localNAT64.Contains(ip):
-		if p.namedHost != "" && strings.EqualFold(host, p.namedHost) {
-			return ""
+	}
+	if ip == broadcast {
+		return reasonNoRemote
+	}
+	if p.namedHost != "" && strings.EqualFold(host, p.namedHost) {
+		return ""
+	}
+	for _, r := range private {
+		if r.Contains(ip) {
+			return "a private address, and the config does not name this host exactly"
 		}
-		return "a private address, and the config does not name this host exactly"
+	}
+	for _, r := range p.cluster {
+		if r.Contains(ip) {
+			return "an address of the cluster's pods or Services, and the config does not name this host exactly"
+		}
 	}
 	return ""
+}
+
+// embedded is the IPv4 address that a NAT64 or 6to4 address carries.
+func embedded(ip netip.Addr) (netip.Addr, bool) {
+	b := ip.As16()
+	switch {
+	case !ip.Is6():
+		return netip.Addr{}, false
+	case nat64.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case sixToFour.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	return netip.Addr{}, false
 }
 
 // numericHost is a host that is not a DNS name but a number that the

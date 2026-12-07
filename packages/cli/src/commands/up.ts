@@ -1150,7 +1150,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // and the ConfigMap is computed again then with them; nothing else in it changes.
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
-  // The cluster's ranges (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them.
+  // The cluster's ranges (ADR-0084): the dial guard of each Custodian's `proxy` and of the Repo cache refuses them.
   // The Instance Custodian is needed for a Menu-only Agent's Harness, and for an Effect placed in the Instance Effector or
   // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031, ADR-0068).
   const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
@@ -1615,7 +1615,7 @@ export async function up(args: string[], io: Io): Promise<number> {
         apiVersion: "v1",
         kind: "List",
         items: [
-          repoCacheConfigMap({ namespace, labels: cacheLabels, credentials }),
+          repoCacheConfigMap({ namespace, labels: cacheLabels, credentials, clusterCidrs: convergedClusterCidrs }),
           ...repoCacheObjects({
             namespace,
             image: refs["repo-cache"],
@@ -1658,8 +1658,9 @@ export async function up(args: string[], io: Io): Promise<number> {
         }
       }
       // Each one fails: said loudly, because then no run of this Instance that clones can start. The cache's egress is
-      // open on the network, and its dial guard refuses a private address, such as one of the cluster's pod or Service
-      // ranges, for a host that the config does not name exactly, as each Custodian's does (ADR-0051, ADR-0059).
+      // open on the network, and its dial guard refuses a private address, and each of the cluster's pod or Service
+      // ranges of its config, for a host that the config does not name exactly, as each Custodian's does (ADR-0051,
+      // ADR-0059).
       if (unreached.length === bound.length) {
         activity(
           io,

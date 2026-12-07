@@ -1491,8 +1491,10 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
   assert.ok(sts, "the cache's StatefulSet");
   assert.ok(objects.get("NetworkPolicy/jr2-repo-cache") && objects.get("Service/jr2-repo-cache"));
   const config = JSON.parse((objects.get("ConfigMap/jr2-repo-cache")!.data as Record<string, string>)["config.json"]!);
+  // The cluster's pod and Service ranges of the fake cluster: the cache's dial guard refuses them (ADR-0059).
   assert.deepEqual(config, {
     credentials: [{ match: "e.test/", tokenSecret: gitTokenSecretName("e.test/"), sshSecret: "jr2-git-ssh" }],
+    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
   });
   assert.ok(!JSON.stringify(config).includes("e-token-value"), "names only");
   assert.deepEqual(

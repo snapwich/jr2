@@ -166,17 +166,22 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
   return [statefulSet, service, policy];
 }
 
-/** The cache's ConfigMap: `git.credentials`, names only (instancecache.Config). */
+/** The cache's ConfigMap (instancecache.Config): `git.credentials`, names only, and the cluster's pod and Service
+ * CIDRs, which the cache's dial guard refuses as a private range unless the config names the host exactly. The cache's
+ * NetworkPolicy admits ingress alone, so its guard is its only egress control (ADR-0051, ADR-0059). */
 export function repoCacheConfigMap(opts: {
   namespace: string;
   labels: Record<string, string>;
   credentials: readonly RepoCacheCredential[];
+  clusterCidrs: readonly string[];
 }): Record<string, unknown> {
   return {
     apiVersion: "v1",
     kind: "ConfigMap",
     metadata: { name: REPO_CACHE, namespace: opts.namespace, labels: { ...opts.labels, ...OWN } },
-    data: { "config.json": JSON.stringify({ credentials: opts.credentials }) },
+    data: {
+      "config.json": JSON.stringify({ credentials: opts.credentials, clusterCidrs: [...opts.clusterCidrs] }),
+    },
   };
 }
 
