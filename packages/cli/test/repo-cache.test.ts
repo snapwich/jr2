@@ -179,6 +179,13 @@ test("the public half of a Secret is the half of the private.pem that the operat
   // A private.pem that holds no Ed25519 key cannot sign, so a public beside it gives no key.
   assert.equal(capabilityKeyPublic({ "private.pem": b64("not a pem"), public: b64(b.publicKey) }), undefined);
 
+  // The PEM of another key's public half after the private key does not change the half: the public half is that of
+  // the private key that the operator reads, the first PEM block. When the first block is not a private key, the
+  // operator cannot sign, so there is no key.
+  const publicPemOf = (k: typeof a) => createPublicKey(pemOf(k)).export({ format: "pem", type: "spki" }).toString();
+  assert.equal(capabilityKeyPublic({ "private.pem": b64(pemOf(a) + publicPemOf(b)) }), a.publicKey);
+  assert.equal(capabilityKeyPublic({ "private.pem": b64(publicPemOf(b) + pemOf(a)) }), undefined);
+
   const mixed = fakeKube({ "jr2-system/secret/jr2-capability-key": { data } });
   assert.equal(await ensureCapabilityKey(mixed, { namespace: "jr2-system" }), a.publicKey);
   assert.deepEqual(mixed.applied, [capabilityKeyConfigMap("jr2-system", a.publicKey)]);

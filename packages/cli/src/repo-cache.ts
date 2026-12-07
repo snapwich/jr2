@@ -14,7 +14,7 @@
 // The cache has no Role, and the Orchestrator has no way to it (ADR-0051). `jr2 up` states each bound
 // Repo to it with `probe`, by `kubectl exec`, with the rights of the person who runs `jr2 up`.
 
-import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { readConfigMap, type KubeAdmin } from "./kube.ts";
 
 /** The name of the cache's StatefulSet, Service, NetworkPolicy and ConfigMap. */
@@ -260,17 +260,23 @@ function strictPublic(text: string | undefined): string | undefined {
 
 /** The public half of the capability key from the Secret's data (base64 values, as the API gives them): the half of
  * its `private.pem`, the PKCS #8 PEM of the Ed25519 key that the operator signs with; undefined when `private.pem` is
- * absent or holds no Ed25519 private key. The Secret's `public` is never read: a key that the operator cannot sign
+ * absent or its first PEM block is not an Ed25519 private key. The Secret's `public` is never read: a key that the operator cannot sign
  * with, a `public` alone or the PEM of a public key, would make the ConfigMap and the cache's config hold a key that
  * verifies no signature of the operator. */
 export function capabilityKeyPublic(data: Record<string, string> | undefined): string | undefined {
   const raw = data?.[CAPABILITY_KEY_PRIVATE];
   if (raw === undefined) return undefined;
   const pem = Buffer.from(raw, "base64").toString("utf8");
+  // The operator reads the first PEM block alone (Go's pem.Decode), and it must be a PKCS #8 private key.
+  if (/-----BEGIN [^-]*-----/.exec(pem)?.[0] !== "-----BEGIN PRIVATE KEY-----") return undefined;
   try {
-    // createPrivateKey refuses the PEM of a public key; the public half is then derived from the same private PEM.
+    // createPrivateKey refuses the PEM of a public key. The public half comes from the private key object (the `x` of
+    // its JWK), not from the text: a reader of a public key takes a `PUBLIC KEY` block of the text first, which can be
+    // another key's.
     const key = createPrivateKey({ key: pem, format: "pem" });
-    return key.asymmetricKeyType === "ed25519" ? rawPublic(createPublicKey({ key: pem, format: "pem" })) : undefined;
+    if (key.asymmetricKeyType !== "ed25519") return undefined;
+    const x = key.export({ format: "jwk" }).x;
+    return x === undefined ? undefined : Buffer.from(x, "base64url").toString("base64");
   } catch {
     return undefined;
   }
