@@ -6450,22 +6450,39 @@ test("`jr2 up` sets Pod Security `restricted` on the Instance's namespace, and `
   }
 });
 
-test("`jr2 up` waits for the ServiceAccount default of the Instance's namespace before the trial pod of jr2's Kata there, because the API refuses each pod of a namespace until it has one (ADR-0085)", async () => {
+test("`jr2 up` makes the trial pod of jr2's Kata again while the API refuses it because the Instance's namespace has no ServiceAccount default yet, and reads no ServiceAccount, so its user needs no right on ServiceAccounts (ADR-0085)", async () => {
   const w = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
   const trace: string[] = [];
   const get = w.kube.getJson.bind(w.kube);
   w.kube.getJson = (async (opts: { kind: string; name: string; namespace?: string }) => {
-    if (opts.kind === "serviceaccount") trace.push(`serviceaccount ${opts.namespace}/${opts.name}`);
+    // The user of `jr2 up` has no right to read a ServiceAccount: kubectl's get answers nothing.
+    if (opts.kind === "serviceaccount") {
+      trace.push(`serviceaccount ${opts.namespace}/${opts.name}`);
+      return undefined;
+    }
     return get(opts);
   }) as typeof w.kube.getJson;
   const apply = w.kube.apply.bind(w.kube);
+  let refusals = 2;
   w.kube.apply = async (opts: { manifest: string; serverSide?: boolean }) => {
-    if (opts.manifest.includes('"app":"jr2-kata-trial"')) trace.push("kata trial");
+    if (opts.manifest.includes('"app":"jr2-kata-trial"')) {
+      trace.push("kata trial");
+      if (refusals-- > 0) {
+        throw new Error(
+          'kubectl apply -f - exited (1): Error from server (Forbidden): error when creating "STDIN": pods ' +
+            '"jr2-kata-trial-x" is forbidden: error looking up service account myinst/default: serviceaccount ' +
+            '"default" not found',
+        );
+      }
+    }
     return apply(opts);
   };
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-  const sa = trace.indexOf("serviceaccount myinst/default");
-  assert.ok(sa >= 0 && sa < trace.indexOf("kata trial"), trace.join(", "));
+  assert.deepEqual(
+    trace.filter((t) => t.startsWith("serviceaccount ")),
+    [],
+  );
+  assert.equal(trace.filter((t) => t === "kata trial").length, 3, trace.join(", "));
 });
 
 /** The order of what `jr2 up` does to an Instance's Pod Security: each level that it sets on the namespace, the policy

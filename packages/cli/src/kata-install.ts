@@ -50,7 +50,7 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { KIT_POD_SIZES, OPERATOR_NAMESPACE } from "./deploy.ts";
-import { failedSandbox, readConfigMap, type KubeAdmin, type KubeObject } from "./kube.ts";
+import { failedSandbox, NAMESPACE_SA_WAIT_MS, readConfigMap, type KubeAdmin, type KubeObject } from "./kube.ts";
 import { KATA_NODE_LABEL, type NodeObject } from "./nodes.ts";
 
 /** The annotation of each object that jr2's Kata install applies: the version of the shipped manifest. On jr2's
@@ -98,6 +98,8 @@ const POD_WAIT_MS = 180_000;
 /** How long a pod may wait before the kubelet's reason for it counts. */
 const POD_GRACE_MS = 20_000;
 const POLL_MS = 2_000;
+/** The API's refusal of a pod in a namespace that has no ServiceAccount `default` yet. */
+const NO_SERVICE_ACCOUNT = /error looking up service account [^\s:]+\/default: serviceaccount "default" not found/;
 /** How many times the install reads the dispatcher again after another converge changed it. */
 const INSTALL_ROUNDS = 6;
 /** How long a deleted dispatcher may take to go. */
@@ -734,14 +736,24 @@ async function runShortPods(
   if (opts.nodes.length === 0) return out;
   // The wall clock: a pod's creationTimestamp is the API server's time, not the poll clock of this command.
   await deleteLeftPods(kube, { app: opts.prefix, namespace: opts.namespace, now: Date.now }, ctx);
-  await kube.apply({
-    manifest: JSON.stringify({
-      apiVersion: "v1",
-      kind: "List",
-      items: [...names].map(([node, name]) => opts.pod(name, node)),
-    }),
-    ...ctx,
+  const manifest = JSON.stringify({
+    apiVersion: "v1",
+    kind: "List",
+    items: [...names].map(([node, name]) => opts.pod(name, node)),
   });
+  // The API refuses each pod of a namespace until the cluster's controller manager makes its ServiceAccount
+  // `default`, and the first converge of an Instance makes its namespace only just before. The apply is made again
+  // while the API gives that refusal, so the command reads no ServiceAccount, and its user needs no right on them.
+  const applyEnd = now() + NAMESPACE_SA_WAIT_MS;
+  for (;;) {
+    try {
+      await kube.apply({ manifest, ...ctx });
+      break;
+    } catch (err) {
+      if (!NO_SERVICE_ACCOUNT.test(err instanceof Error ? err.message : String(err)) || now() >= applyEnd) throw err;
+      await sleep(opts.pollMs ?? POLL_MS);
+    }
+  }
   try {
     const started = now();
     while (out.size < names.size) {
