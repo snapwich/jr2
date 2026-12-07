@@ -2751,6 +2751,11 @@ test("operator.manage: false with a data plane still resolves the operator image
 
   assert.ok(!w.kube.applied.some((m) => m.includes("controller-manager")), "the operator layer is skipped");
   assert.match(w.err.join("\n"), /operator: skipped \(operator\.manage: false/);
+  assert.match(
+    w.err.join("\n"),
+    /still runs the trial pods of jr2's Kata, in this Instance's namespace, and the facts of each Sandbox node come from jr2's record jr2-system\/jr2-kata-nodes/,
+  );
+  assert.doesNotMatch(w.err.join("\n"), /reads the Sandbox nodes/);
   const built = w.built.find((b) => b.startsWith("build jr2-operator:"));
   assert.ok(built, `the operator image is built for the trial pod (got: ${w.built.join(", ")})`);
   const ref = built.slice("build ".length);
@@ -6708,4 +6713,81 @@ test("the trust ConfigMap holds ca.crt and roots.crt, the roots and the caBundle
   const host = JSON.parse(trustObject({ name: "i", namespace: "ns", caBundle: ca })!);
   assert.ok((host.data["roots.crt"].match(/BEGIN CERTIFICATE/g) ?? []).length > 50, "the roots of this Node");
   assert.equal(trustObject({ name: "i", namespace: "ns" }), undefined);
+});
+
+/** Each request of the converge to the cluster that names the namespace `jr2-system`, as `<method> <kind>/<name>`: a
+ * request whose `namespace` is it, and an apply, a create, a replace or a dry run of a manifest with an object there
+ * (or of the namespace itself). The fake's own calls between its methods are not requests. */
+function operatorNamespaceRequests(w: World): { requests: string[]; pods: string[] } {
+  const requests: string[] = [];
+  const pods: string[] = [];
+  const kube = w.kube as unknown as Record<string, unknown>;
+  const names = Object.getOwnPropertyNames(Object.getPrototypeOf(w.kube)).filter(
+    // The methods of the API (each one async); the fake's own helpers are not requests.
+    (n) =>
+      n !== "constructor" &&
+      typeof kube[n] === "function" &&
+      (kube[n] as Function).constructor.name === "AsyncFunction",
+  );
+  let depth = 0;
+  for (const name of names) {
+    const real = (kube[name] as (...a: unknown[]) => unknown).bind(w.kube);
+    kube[name] = async (...args: unknown[]) => {
+      if (depth === 0) {
+        const opts = (args[0] ?? {}) as {
+          kind?: string;
+          name?: string;
+          namespace?: string;
+          manifest?: string;
+          fieldSelector?: string;
+        };
+        const one = opts.name ?? /^metadata\.name=(.+)$/.exec(opts.fieldSelector ?? "")?.[1] ?? "(each)";
+        if (opts.namespace === "jr2-system") requests.push(`${name} ${opts.kind}/${one}`);
+        if (typeof opts.manifest === "string" && opts.manifest.trimStart().startsWith("{")) {
+          const doc = JSON.parse(opts.manifest) as { kind: string; items?: any[] };
+          for (const o of doc.kind === "List" ? doc.items! : [doc]) {
+            const ns = o.metadata?.namespace;
+            if (ns === "jr2-system" || (o.kind === "Namespace" && o.metadata?.name === "jr2-system")) {
+              requests.push(`${name} ${o.kind}/${o.metadata?.name}`);
+            }
+            if (o.kind === "Pod" && (name === "apply" || name === "create")) pods.push(`${ns}/${o.metadata?.name}`);
+          }
+        }
+      }
+      depth++;
+      try {
+        return await real(...args);
+      } finally {
+        depth--;
+      }
+    };
+  }
+  return { requests, pods };
+}
+
+test("with operator.manage: false, each request of `jr2 up` that names jr2-system is a read of the ConfigMap jr2-capability-key or jr2-kata-nodes, and each pod that it makes is in the Instance's namespace (ADR-0085, ADR-0051)", async () => {
+  for (const root of [
+    await withWorkspace(await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`)),
+    await withHttpEffect(
+      await withDocker(
+        await withWorkspace(
+          await mkInstance(
+            `export default { name: "myinst", operator: { manage: false }, secrets: [{ name: "jira", value: "jira-value-0123" }] };\n`,
+          ),
+        ),
+      ),
+    ),
+  ]) {
+    const w = mkWorld(root);
+    adminCapabilityKey(w);
+    recordedNodes(w);
+    const { requests, pods } = operatorNamespaceRequests(w);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+    assert.ok(requests.length > 0, "the converge reads the two ConfigMaps");
+    for (const r of requests) {
+      assert.match(r, /^(getJson|listJson) configmap\/(jr2-capability-key|jr2-kata-nodes)$/, r);
+    }
+    assert.ok(pods.length > 0, "the trial pod");
+    for (const p of pods) assert.match(p, /^myinst\//, p);
+  }
 });
