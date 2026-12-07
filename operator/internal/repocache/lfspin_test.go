@@ -46,15 +46,14 @@ func readGitLFSPin(t *testing.T, path string) gitLFSPin {
 }
 
 // TestEachKitImagePinsOneGitLFS: the Repo cache fetches the objects that the
-// git-lfs of each Sandbox reads, and the Effector pushes them (ADR-0053), so
-// each Kit image that carries git-lfs carries the same official release,
+// git-lfs of each Sandbox reads (ADR-0053), so each Kit image that carries
+// git-lfs carries the same official release,
 // checked against the same sha256 for each arch.
 func TestEachKitImagePinsOneGitLFS(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	paths := []string{
 		filepath.Join(root, "operator", "Dockerfile"),
 		filepath.Join(root, "deploy", "repo-cache", "Dockerfile"),
-		filepath.Join(root, "deploy", "effector", "Dockerfile"),
 		filepath.Join(root, "deploy", "guest", "Dockerfile"),
 	}
 	first := readGitLFSPin(t, paths[0])

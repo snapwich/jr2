@@ -329,7 +329,7 @@ export async function assertEmulation(port: BuildPort, platforms: readonly strin
  *   operator      the operator, which composes each pair from a Workspace object (ADR-0001)
  *   harness       the container `harness` of a Custodian: Node and the Harness (ADR-0005)
  *   proxy         the container `proxy` of a Custodian: `jr2-proxy` alone (ADR-0059, ADR-0084)
- *   effector      the container `effector` of a Custodian: the Effector, git, git-lfs, ssh, gpg
+ *   effector      the container `effector` of a Custodian: the Effector, git, ssh, gpg
  *                 (ADR-0068)
  *   guest         what a Sandbox's init container copies into `/opt/jr2`: the guest agent and its
  *                 files (ADR-0037)
