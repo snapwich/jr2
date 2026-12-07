@@ -131,9 +131,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 		return
 	}
+	// Before the body is read, so that a caller that proves no key (a peer on the loopback
+	// listener) holds no buffer of the Effector's; and before routing, so that it learns nothing
+	// about which Effects exist.
+	if !proved(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBody+1))
-	if err != nil || len(body) > maxRequestBody || !proved(r) {
-		// Before routing, so a refused caller learns nothing about which Effects exist.
+	if err != nil || len(body) > maxRequestBody {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}

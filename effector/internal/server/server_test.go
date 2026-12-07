@@ -376,3 +376,28 @@ func TestARunningDispatchNamesItsRunBeforeItSettles(t *testing.T) {
 		t.Fatalf("the running state does not name the run: %s", a.body)
 	}
 }
+
+// countingBody counts the bytes that the server reads of a request's body.
+type countingBody struct{ n atomic.Int64 }
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	c.n.Add(int64(len(p)))
+	return len(p), nil
+}
+
+// A request that proves no key is refused before its body is read: a peer on the pod's loopback
+// listener of /healthz holds no buffer of the Effector's, up to the 4 MiB bound, for each
+// connection it opens (ADR-0068).
+func TestARequestThatProvesNoKeyIsRefusedBeforeItsBodyIsRead(t *testing.T) {
+	s, _ := newServer(t, &fakeRunner{release: make(chan struct{})})
+	body := &countingBody{}
+	req := httptest.NewRequest(http.MethodPost, "/effects/e-1", body)
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || body.n.Load() != 0 {
+		t.Fatalf("got %d, and %d bytes of the body were read", rec.Code, body.n.Load())
+	}
+}

@@ -46,6 +46,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
 	"github.com/snapwich/jr2/effector/internal/scrub"
@@ -311,8 +312,10 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 		}
 	}
 	clone := path.Join(podRoot, "checkout")
+	// The pod's git folders are made in the pin's object format: a SHA-256 Repo pins a 64-hex id.
+	format := "--object-format=" + gitclean.ObjectFormatOf(spec.Pin)
 	if _, why := git(run, pod, guestwire.Git{Dir: podRoot,
-		Args: []string{"init", "-q", "--template=", clone}}); why != "" {
+		Args: []string{"init", "-q", "--template=", format, clone}}); why != "" {
 		return why
 	}
 
@@ -331,7 +334,7 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 	}
 	quarantine := path.Join(in, "git")
 	if _, why := git(run, pod, guestwire.Git{Dir: in,
-		Args: []string{"init", "-q", "--bare", "--template=", quarantine}}); why != "" {
+		Args: []string{"init", "-q", "--bare", "--template=", format, quarantine}}); why != "" {
 		return why
 	}
 	if err := pod.Mkdir(run, podRoot, "in/git/objects/info"); err != nil {
@@ -372,7 +375,7 @@ func (r *PodRunner) checkout(run context.Context, sandbox, pod *guestwire.Conn, 
 }
 
 // carry writes the bundle of the pin into the pod, as <podRoot>/in/commit.bundle, and writes
-// nothing into the Sandbox (ADR-0068). The bundle is git's v2 form: a header that the Effector
+// nothing into the Sandbox (ADR-0068). The bundle is git's v2 form (v3 for a SHA-256 pin): a header that the Effector
 // writes, with one ref, refs/heads/command, at the pin and no prerequisite, then the pack of the pin
 // and all that it reaches, which the Sandbox's git streams (`pack-objects --revs --stdout`, against
 // the Agent's own objects, under the clean config). `git bundle create` cannot serve: it writes a
@@ -391,7 +394,7 @@ func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spe
 	}
 	tooLarge := fmt.Sprintf("the bundle of commit %s is more than %d bytes, the bound of a Handoff (ADR-0080)",
 		spec.Pin, maxBundle)
-	header := "# v2 git bundle\n" + spec.Pin + " " + commandRef + "\n\n"
+	header := bundleHeader(spec.Pin)
 	if int64(len(header)) >= maxBundle {
 		return tooLarge
 	}
@@ -423,6 +426,16 @@ func (r *PodRunner) carry(run context.Context, sandbox, pod *guestwire.Conn, spe
 		return failure(run, "the Command pod's bundle could not be written", err)
 	}
 	return ""
+}
+
+// bundleHeader is the header of a bundle of one ref, commandRef, at pin, with no prerequisite: git's
+// v2 form for a SHA-1 id, and its v3 form, which names the object format, for a SHA-256 one (git
+// reads a v2 bundle as SHA-1 outside a repository).
+func bundleHeader(pin string) string {
+	if format := gitclean.ObjectFormatOf(pin); format != gitclean.FormatSHA1 {
+		return "# v3 git bundle\n@object-format=" + format + "\n" + pin + " " + commandRef + "\n\n"
+	}
+	return "# v2 git bundle\n" + pin + " " + commandRef + "\n\n"
 }
 
 // execute spawns the command in the pod's checkout and follows it to its outcome.

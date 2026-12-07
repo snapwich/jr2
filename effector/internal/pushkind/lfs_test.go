@@ -63,6 +63,9 @@ type lfsServer struct {
 	// hrefWant is the Authorization that a PUT and a verify need; "" needs none.
 	hrefWant string
 	pending  map[string][]byte
+	// echoAuth answers each batch that carries the Authorization it wants 403, with a message that
+	// echoes that Authorization, as a server that dumps the request does.
+	echoAuth string
 }
 
 const hrefHeader = "X-Jr2-Href-Header"
@@ -91,6 +94,11 @@ func (s *lfsServer) batch(w http.ResponseWriter, r *http.Request, base string) {
 	if s.want != "" && r.Header.Get("Authorization") != s.want {
 		w.Header().Set("WWW-Authenticate", `Basic realm="lfs"`)
 		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if s.echoAuth != "" {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": r.Header.Get("Authorization") + " " + s.echoAuth})
 		return
 	}
 	var req struct {
@@ -731,6 +739,27 @@ func TestTheBasesLFSPushURLIsTheUploadsServer(t *testing.T) {
 	}
 }
 
+// The batch that the Effector sends to the LFS server that `.lfsconfig` names passes the dial
+// guard (ADR-0059, ADR-0068): a server on loopback is refused, the push is `rejected` at the
+// upload, and the server sees nothing.
+func TestTheDialGuardRefusesAnLFSServerOnLoopback(t *testing.T) {
+	f := lfsFixture(t, "")
+	lfs := newLFSServer(t, f)
+	srv := httptest.NewServer(lfs)
+	t.Cleanup(srv.Close)
+	lfsConfigAtBase(t, f, srv.URL+"/lfs")
+	before := remoteRef(f)
+	largeFile(t, f, "big.bin", "to loopback\n", true)
+	f.runner.Guard = nil
+	out := f.runner.Run(t.Context(), f.lfsRequest(false))
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || !strings.Contains(out.Reason, "dial guard") {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if len(lfs.requests()) != 0 || remoteRef(f) != before {
+		t.Fatalf("the server saw %+v", lfs.requests())
+	}
+}
+
 func TestAnUploadThatOutlivesTheTimeoutIsRejectedAndTheBranchDoesNotMove(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
@@ -836,7 +865,7 @@ func httpsLFS(t *testing.T, f *fixture, lfs *lfsServer) (*httptest.Server, strin
 		t.Fatal(err)
 	}
 	f.runner.CAFile = ca
-	f.runner.Scrubber = scrub.New(map[string]string{"git:push/token": token})
+	f.runner.Scrubber = scrub.New(map[string]string{"git:push/" + secrets.TokenFile: token})
 	return srv, want
 }
 
@@ -990,6 +1019,28 @@ func TestAnLFSServerOnAnotherHostGetsNoToken(t *testing.T) {
 	}
 	if remoteRef(f) != before {
 		t.Fatal("the branch moved")
+	}
+}
+
+// The Basic pair that the batch built from the push token is scrubbed from the reason as the
+// token's own name, and text that is not a secret is left as it is (ADR-0068).
+func TestTheBasicPairOfTheBatchIsScrubbedFromTheReason(t *testing.T) {
+	f := lfsFixture(t, "")
+	lfs := newLFSServer(t, f)
+	srv, want := httpsLFS(t, f, lfs)
+	plain := "git:push/basic is plain text"
+	lfs.want, lfs.echoAuth = want, plain
+	largeFile(t, f, "big.bin", "echoed\n", true)
+	req := f.request(false, nil)
+	req.Push.URL = srv.URL + "/" + filepath.Base(f.pod.Remote)
+	out := f.runner.Run(t.Context(), req)
+	encoded := strings.TrimPrefix(want, "Basic ")
+	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if strings.Contains(out.Reason, encoded) || !strings.Contains(out.Reason, "Basic [secret:git:push/password]") ||
+		!strings.Contains(out.Reason, plain) {
+		t.Fatalf("the reason is %q", out.Reason)
 	}
 }
 
@@ -1207,5 +1258,25 @@ func TestAnSSHPushUploadsThroughTheCallsSSHCommand(t *testing.T) {
 	}
 	if !sawLFS {
 		t.Error("git-lfs never used ssh")
+	}
+}
+
+// Only the push url's own host is named exactly: an LFS server on another host, which the
+// repository's `.lfsconfig` names, reaches no private address (ADR-0059).
+func TestOnlyThePushURLsHostIsNamedExactly(t *testing.T) {
+	for _, c := range []struct {
+		push, host string
+		want       bool
+	}{
+		{"https://git.corp.example/org/app.git", "git.corp.example", true},
+		{"https://git.corp.example/org/app.git", "GIT.corp.example", true},
+		{"git@git.corp.example:org/app.git", "git.corp.example", true},
+		{"https://git.corp.example/org/app.git", "lfs.corp.example", false},
+		{"https://git.corp.example/org/app.git", "git.corp.example.attacker.tld", false},
+	} {
+		call := &call{spec: &wire.PushSpec{URL: c.push}}
+		if got := call.namedHost(c.host); got != c.want {
+			t.Errorf("push %q, host %q: %v, want %v", c.push, c.host, got, c.want)
+		}
 	}
 }

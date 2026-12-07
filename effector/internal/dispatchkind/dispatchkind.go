@@ -28,7 +28,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -38,6 +37,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -79,6 +79,9 @@ type Runner struct {
 	Scrubber *scrub.Scrubber
 	// Roots is the trust: the system roots plus the instance's caBundle (ADR-0020).
 	Roots *x509.CertPool
+	// Guard judges each address that a dispatch dials (ADR-0059). nil is the zero Guard; a test
+	// sets its loopback as exempt.
+	Guard *dialguard.Guard
 	// Poll is how often a wait reads the run; zero is DefaultPoll.
 	Poll time.Duration
 	// Retry is the first pause before a start whose answer was lost is sent again under its key;
@@ -551,8 +554,9 @@ func (r *Runner) client() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			// No proxy from the environment: the Effector calls the host the target fixed.
-			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+			Proxy: nil,
+			// The door is a target of the config (Config.Allows), so its host is exact (ADR-0059).
+			DialContext:         r.Guard.DialContext(nil, dialguard.Exact),
 			TLSClientConfig:     &tls.Config{RootCAs: r.Roots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 30 * time.Second,
 			DisableKeepAlives:   true,

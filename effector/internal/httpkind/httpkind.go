@@ -21,7 +21,6 @@ import (
 	"io"
 	"maps"
 	"mime"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -33,6 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/snapwich/jr2/effector/internal/beneath"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
@@ -46,6 +46,9 @@ type Runner struct {
 	Scrubber *scrub.Scrubber
 	// Roots is the trust: the system roots plus the instance's caBundle (ADR-0020).
 	Roots *x509.CertPool
+	// Guard judges each address that a call dials (ADR-0059). nil is the zero Guard; a test sets
+	// its loopback as exempt.
+	Guard *dialguard.Guard
 	// WorkRoot is the Agent's work volume, read-only (/work): a Sandbox Effector's. Empty in the
 	// Instance Effector, which has no Worktree.
 	WorkRoot string
@@ -388,17 +391,20 @@ func firstSecret(t wire.Text, fallback string) string {
 	return fallback
 }
 
-func (r *Runner) client() *http.Client { return NewClient(r.Roots) }
+func (r *Runner) client() *http.Client { return NewClient(r.Roots, r.Guard) }
 
 // NewClient is the client every Effect that calls a host uses (the http kind, and the mcp kind,
-// ADR-0079): the system roots plus the instance's caBundle, no proxy from the environment, a new
-// connection for each request, and no redirect followed.
-func NewClient(roots *x509.CertPool) *http.Client {
+// ADR-0079): the system roots plus the instance's caBundle, no proxy from the environment, each
+// dial through the dial guard, a new connection for each request, and no redirect followed. The
+// host is one that the config names exactly (Config.Allows, or an mcp server's url), so the guard
+// reads it as exact: a private address passes, and loopback, link-local and the other fixed ranges
+// do not (ADR-0059).
+func NewClient(roots *x509.CertPool, guard *dialguard.Guard) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			// No proxy from the environment: the Effector calls the host the definition fixed.
 			Proxy:               nil,
-			DialContext:         (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+			DialContext:         guard.DialContext(nil, dialguard.Exact),
 			TLSClientConfig:     &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 30 * time.Second,
 			DisableKeepAlives:   true,

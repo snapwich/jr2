@@ -218,3 +218,30 @@ func TestIsShaTakesASha1OrASha256ObjectID(t *testing.T) {
 		}
 	}
 }
+
+// What a git call answers is bounded: the objects of a push are the Sandbox's, and one commit or
+// blob can inflate far past its packed size. A call whose stdout passes MaxOutput fails, holds no
+// more than the bound, and its stderr keeps its last bytes.
+func TestAGitCallsOutputIsBounded(t *testing.T) {
+	ctx := context.Background()
+	r, err := New(ctx, Options{Scratch: t.TempDir(), MaxOutput: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	blob, err := r.Git(ctx, strings.NewReader(strings.Repeat("z", 4096)), "hash-object", "-w", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.Git(ctx, nil, "cat-file", "blob", strings.TrimSpace(string(blob)))
+	if !errors.Is(err, ErrTooLarge) || len(out) > 1024 {
+		t.Fatalf("got %d bytes, %v", len(out), err)
+	}
+	small, err := r.Git(ctx, strings.NewReader("small\n"), "hash-object", "-w", "--stdin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := r.Git(ctx, nil, "cat-file", "blob", strings.TrimSpace(string(small))); err != nil || string(out) != "small\n" {
+		t.Fatalf("got %q, %v", out, err)
+	}
+}

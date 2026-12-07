@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/beneath"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 	"github.com/snapwich/jr2/effector/internal/scrub"
@@ -73,6 +74,9 @@ type Runner struct {
 	// CAFile is the instance's caBundle (ADR-0020), when one is mounted.
 	CAFile   string
 	Scrubber *scrub.Scrubber
+	// Guard judges each address that the push's own HTTP clients dial: the LFS batch, and the
+	// Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
+	Guard *dialguard.Guard
 	// Now is the committer's clock. Default time.Now.
 	Now func() time.Time
 	// ImportDeadline bounds every read of the Agent's objects. Default 120 s.
@@ -195,7 +199,7 @@ func (c *call) run(ctx context.Context) wire.Output {
 		return rejected("push", err.Error(), "")
 	}
 	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: caches,
-		Protocols: protocols, Env: env})
+		Protocols: protocols, Env: env, ObjectFormat: gitclean.ObjectFormatOf(sha)})
 	if err != nil {
 		return rejected("import", "a clean repository could not be made: "+err.Error(), "")
 	}
@@ -813,8 +817,9 @@ func (c *call) committer(signed bool) (string, string) {
 	return c.entry.Committer.Name, c.entry.Committer.Email
 }
 
-// signatureOf answers commit id's signed payload — the object with its gpgsig header taken out —
-// and that header's signature, or "" when it carries none.
+// signatureOf answers commit id's signed payload — the object with its signature header (gpgsig,
+// or gpgsig-sha256 in a SHA-256 repository) taken out — and that header's signature, or "" when it
+// carries none.
 func (c *call) signatureOf(ctx context.Context, id string) (string, string, error) {
 	raw, err := c.repo.Git(ctx, nil, "cat-file", "commit", id)
 	if err != nil {
@@ -824,7 +829,7 @@ func (c *call) signatureOf(ctx context.Context, id string) (string, string, erro
 	var kept, sig []string
 	inSig := false
 	for line := range strings.SplitSeq(head, "\n") {
-		if rest, ok := strings.CutPrefix(line, "gpgsig "); ok {
+		if rest, ok := strings.CutPrefix(line, gitclean.GPGSigHeader(c.repo.Format)+" "); ok {
 			inSig, sig = true, append(sig, rest)
 			continue
 		}
@@ -935,7 +940,8 @@ func (c *call) write(ctx context.Context, s *signerKey, tree string, parents []s
 		return "", err
 	}
 	sig = strings.TrimRight(sig, "\n")
-	signedObj := headers + "gpgsig " + strings.ReplaceAll(sig, "\n", "\n ") + "\n\n" + message
+	header := gitclean.GPGSigHeader(c.repo.Format)
+	signedObj := headers + header + " " + strings.ReplaceAll(sig, "\n", "\n ") + "\n\n" + message
 	id, err := c.repo.Git(ctx, strings.NewReader(signedObj), "hash-object", "-t", "commit", "-w", "--stdin")
 	if err != nil {
 		return "", errors.New("a signed commit could not be written")

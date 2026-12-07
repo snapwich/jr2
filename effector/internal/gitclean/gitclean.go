@@ -71,6 +71,79 @@ type Options struct {
 	Protocols string
 	// Env is added to every git call: a credential file's path, an ssh command's — never a value.
 	Env []string
+	// MaxOutput bounds the bytes of the stdout of one call that are held: a call past it fails
+	// with ErrTooLarge. Default DefaultMaxOutput.
+	MaxOutput int64
+	// ObjectFormat is the repository's object format, git's `sha1` or `sha256`: the Repo's own,
+	// which the length of its commit ids gives (ObjectFormatOf). Default sha1.
+	ObjectFormat string
+}
+
+// DefaultMaxOutput is the bound on what one git call answers: the objects that a push reads are
+// the Sandbox's, and one commit or blob inflates far past its packed size, so an unbounded read of
+// one would hold it whole in the Effector.
+const DefaultMaxOutput = 64 << 20
+
+// maxStderr is how much of a call's stderr is kept: its last bytes, which hold git's last words.
+const maxStderr = 64 << 10
+
+// ErrTooLarge is a call whose stdout passed MaxOutput.
+var ErrTooLarge = errors.New("the output of git is past its bound")
+
+// boundedBuffer holds at most max bytes. Past it, it keeps reading and drops what it reads, so the
+// program is not blocked on a full pipe; over says it dropped some.
+type boundedBuffer struct {
+	buf  bytes.Buffer
+	max  int64
+	over bool
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if left := b.max - int64(b.buf.Len()); !b.over && int64(len(p)) <= left {
+		b.buf.Write(p)
+	} else {
+		b.over = true
+	}
+	return len(p), nil
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	buf []byte
+	max int
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.buf = append(b.buf, p...)
+	if over := len(b.buf) - b.max; over > 0 {
+		b.buf = append(b.buf[:0], b.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string { return string(b.buf) }
+
+// The object formats of git.
+const (
+	FormatSHA1   = "sha1"
+	FormatSHA256 = "sha256"
+)
+
+// ObjectFormatOf is the object format of a full commit id: `sha256` for 64 hex, else `sha1`.
+func ObjectFormatOf(id string) string {
+	if len(id) == 64 {
+		return FormatSHA256
+	}
+	return FormatSHA1
+}
+
+// GPGSigHeader is the header of a commit's signature in a repository of an object format: git
+// reads `gpgsig` in a SHA-1 repository and `gpgsig-sha256` in a SHA-256 one.
+func GPGSigHeader(format string) string {
+	if format == FormatSHA256 {
+		return "gpgsig-sha256"
+	}
+	return "gpgsig"
 }
 
 // Repo is one clean bare repository, for one call.
@@ -78,7 +151,11 @@ type Repo struct {
 	// Work is the call's own directory: the repository, its home, and the files jr2 writes.
 	Work string
 	Dir  string
-	env  []string
+	// Format is the repository's object format: sha1 or sha256.
+	Format string
+	env    []string
+	// maxOutput is Options.MaxOutput.
+	maxOutput int64
 }
 
 // New makes a clean repository under opts.Scratch.
@@ -90,7 +167,10 @@ func New(ctx context.Context, opts Options) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Repo{Work: work, Dir: filepath.Join(work, "repo.git")}
+	r := &Repo{Work: work, Dir: filepath.Join(work, "repo.git"), maxOutput: opts.MaxOutput}
+	if r.maxOutput <= 0 {
+		r.maxOutput = DefaultMaxOutput
+	}
 	home := filepath.Join(work, "home")
 	for _, d := range []string{home, filepath.Join(work, "nohooks")} {
 		if err := os.Mkdir(d, 0o700); err != nil {
@@ -110,7 +190,16 @@ func New(ctx context.Context, opts Options) (*Repo, error) {
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_PROTOCOL_FROM_USER=0",
 		"GIT_ALLOW_PROTOCOL=" + protocols,
 	}, opts.Env...)
-	if _, err := r.run(ctx, nil, nil, "init", "-q", "--bare", r.Dir); err != nil {
+	format := opts.ObjectFormat
+	if format == "" {
+		format = FormatSHA1
+	}
+	if format != FormatSHA1 && format != FormatSHA256 {
+		r.Close()
+		return nil, fmt.Errorf("the object format %q is not sha1 or sha256", format)
+	}
+	r.Format = format
+	if _, err := r.run(ctx, nil, nil, "init", "-q", "--bare", "--object-format="+format, r.Dir); err != nil {
 		r.Close()
 		return nil, fmt.Errorf("git init: %w", err)
 	}
@@ -198,8 +287,8 @@ func (r *Repo) GitTo(ctx context.Context, w io.Writer, stdin io.Reader, env []st
 	cmd.Dir = r.Work
 	cmd.Stdin = stdin
 	cmd.Stdout = w
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{max: maxStderr}
+	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second
 	if err := reaper.Run(ctx, cmd); err != nil {
 		return &Error{Args: args, Stderr: stderr.String(), Err: err}
@@ -208,37 +297,42 @@ func (r *Repo) GitTo(ctx context.Context, w io.Writer, stdin io.Reader, env []st
 }
 
 func (r *Repo) run(ctx context.Context, stdin io.Reader, env []string, args ...string) ([]byte, error) {
-	var out bytes.Buffer
 	cmd := command(ctx, "git", args...)
 	cmd.Env = append(r.Env(), env...)
 	cmd.Dir = r.Work
 	cmd.Stdin = stdin
-	cmd.Stdout = &out
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	cmd.WaitDelay = time.Second
-	if err := reaper.Run(ctx, cmd); err != nil {
-		return out.Bytes(), &Error{Args: args, Stderr: stderr.String(), Err: err}
+	return r.capture(ctx, cmd, args)
+}
+
+// capture runs cmd with its stdout held up to the bound and the tail of its stderr.
+func (r *Repo) capture(ctx context.Context, cmd *exec.Cmd, args []string) ([]byte, error) {
+	out := &boundedBuffer{max: r.maxOutput}
+	if out.max <= 0 {
+		out.max = DefaultMaxOutput
 	}
-	return out.Bytes(), nil
+	stderr := &tailBuffer{max: maxStderr}
+	cmd.Stdout, cmd.Stderr = out, stderr
+	cmd.WaitDelay = time.Second
+	err := reaper.Run(ctx, cmd)
+	if err == nil && out.over {
+		err = fmt.Errorf("%w: more than %d bytes", ErrTooLarge, out.max)
+	}
+	if err != nil {
+		return out.buf.Bytes(), &Error{Args: args, Stderr: stderr.String(), Err: err}
+	}
+	return out.buf.Bytes(), nil
 }
 
 // Exec runs one of jr2's own programs (ssh-keygen, gpg), found by Look, in this repository's call
 // directory, with its cleared environment, and answers its stdout.
 func Exec(ctx context.Context, r *Repo, stdin io.Reader, argv ...string) ([]byte, error) {
-	var out, stderr bytes.Buffer
 	cmd := command(ctx, argv[0], argv[1:]...)
 	cmd.Env = r.Env()
 	cmd.Dir = r.Work
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
-	cmd.Stdout, cmd.Stderr = &out, &stderr
-	cmd.WaitDelay = time.Second
-	if err := reaper.Run(ctx, cmd); err != nil {
-		return out.Bytes(), &Error{Args: argv, Stderr: stderr.String(), Err: err}
-	}
-	return out.Bytes(), nil
+	return r.capture(ctx, cmd, argv)
 }
 
 // Command is one of jr2's own programs, found by Look, set to run in this repository's call

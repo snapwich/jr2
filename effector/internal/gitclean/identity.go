@@ -114,11 +114,16 @@ func normalize(path string) string {
 }
 
 // Matches says whether a url falls under a `git.credentials` entry's match: `*`, or a prefix of
-// its identity.
+// its identity that ends where a path segment ends. So `github.com/org` covers
+// `github.com/org/repo` and not `github.com/org-evil/repo`, and `git.example.com` covers neither
+// `git.example.com.attacker.tld/x` nor `git.example.com:2222/x`, another origin.
 func Matches(rawURL, match string) bool {
 	if match == "*" {
 		return true
 	}
 	id, err := Identity(rawURL)
-	return err == nil && strings.HasPrefix(id, match)
+	if err != nil || match == "" || !strings.HasPrefix(id, match) {
+		return false
+	}
+	return len(id) == len(match) || strings.HasSuffix(match, "/") || id[len(match)] == '/'
 }

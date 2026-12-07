@@ -50,6 +50,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/guestwire"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -224,7 +225,9 @@ func (c *call) copyLFSFromCache(ctx context.Context, o lfsObject, dst string) er
 	if c.spec.Base != "" {
 		req.Header.Set(HeaderRepoBase, c.spec.Base)
 	}
-	client := &http.Client{Transport: &http.Transport{Proxy: nil},
+	// The cache is the Instance's own, at the address that the operator gave: named exactly.
+	client := &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DialContext: c.r.Guard.DialContext(nil, dialguard.Exact)},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
