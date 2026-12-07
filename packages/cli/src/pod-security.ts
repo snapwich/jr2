@@ -95,6 +95,11 @@ export const RESTRICTED_CEL = (() => {
   // A check of each judged container: the containers (but the exempt daemon), and the ephemeral containers.
   const each = (check: string) =>
     `variables.containers.all(c, ${check}) && variables.ephemeralContainers.all(c, ${check})`;
+  // A check of every container, the exempt daemon too: what acts on the node, outside the VM.
+  const every = (check: string) =>
+    ["object.spec.containers", "object.spec.?initContainers.orValue([])", "variables.ephemeralContainers"]
+      .map((l) => `${l}.all(c, ${check})`)
+      .join(" && ");
   const validations: Array<{ name: string; expression: string }> = [
     {
       name: "host namespaces",
@@ -151,14 +156,22 @@ export const RESTRICTED_CEL = (() => {
       name: "container securityContext",
       expression: each(
         "c.?securityContext.?procMount.orValue('Default') == 'Default' && " +
-          "c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined' && " +
-          "!c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && " +
+          "c.?securityContext.?appArmorProfile.?type.orValue('') != 'Unconfined'",
+      ),
+    },
+    // The daemon's container is privileged in the guest of the VM, and the VM holds it there. A port of the node, a
+    // probe or a hook that the kubelet sends to a host, an SELinux label and a Windows host process act on the node,
+    // outside the VM: so these are judged for every container, dockerd too.
+    {
+      name: "seLinuxOptions and hostProcess",
+      expression: every(
+        "!c.?securityContext.?windowsOptions.?hostProcess.orValue(false) && " +
           `(!has(c.securityContext) || ${seLinux("c.securityContext")})`,
       ),
     },
     {
       name: "hostPorts and hosts of probes",
-      expression: each(
+      expression: every(
         "c.?ports.orValue([]).all(p, p.?hostPort.orValue(0) == 0) && " +
           `${hostIn("livenessProbe")} && ${hostIn("readinessProbe")} && ${hostIn("startupProbe")} && ` +
           "c.?lifecycle.?postStart.?httpGet.?host.orValue('') == '' && " +
@@ -227,6 +240,8 @@ export function restrictedViolations(pod: PodLike): string[] {
     ...(spec.initContainers ?? []),
     ...(spec.ephemeralContainers ?? []),
   ];
+  // What acts on the node is judged for every container, the exempt daemon too.
+  const every = [...spec.containers, ...(spec.initContainers ?? []), ...(spec.ephemeralContainers ?? [])];
   const seLinuxOk = (o?: SecurityContext["seLinuxOptions"]) =>
     o === undefined || ((SELINUX_TYPES as readonly string[]).includes(o.type ?? "") && !o.user && !o.role);
   const out: string[] = [];
@@ -266,13 +281,12 @@ export function restrictedViolations(pod: PodLike): string[] {
     if (sc.runAsUser === 0) at("runAsUser");
     if (!(SECCOMP_TYPES as readonly string[]).includes(sc.seccompProfile?.type ?? psc.seccompProfile?.type ?? ""))
       at("seccompProfile");
-    if (
-      (sc.procMount ?? "Default") !== "Default" ||
-      sc.appArmorProfile?.type === "Unconfined" ||
-      sc.windowsOptions?.hostProcess === true ||
-      !seLinuxOk(sc.seLinuxOptions)
-    )
-      at("securityContext");
+    if ((sc.procMount ?? "Default") !== "Default" || sc.appArmorProfile?.type === "Unconfined") at("securityContext");
+  }
+  for (const c of every) {
+    const sc = c.securityContext ?? {};
+    const at = (check: string) => out.push(`container ${c.name}: ${check}`);
+    if (sc.windowsOptions?.hostProcess === true || !seLinuxOk(sc.seLinuxOptions)) at("seLinuxOptions and hostProcess");
     if (
       (c.ports ?? []).some((p) => (p.hostPort ?? 0) !== 0) ||
       [c.livenessProbe, c.readinessProbe, c.startupProbe, c.lifecycle?.postStart, c.lifecycle?.preStop].some(hosts)

@@ -85,7 +85,7 @@ test("the rule in TypeScript: only the container dockerd of a Sandbox's pod on k
   ]);
 });
 
-test("the rule in TypeScript, case by case: an ephemeral container is judged, and never as the exempt daemon", () => {
+test("the rule in TypeScript, case by case: an ephemeral container is judged, and never as the exempt daemon; what acts on the node is judged for dockerd too", () => {
   for (const { name, pod, violations } of RESTRICTED_CASES)
     assert.deepEqual(restrictedViolations(pod), violations, name);
 });
@@ -99,6 +99,24 @@ test("the CEL judges the ephemeral containers with the other containers, and nev
   for (const v of RESTRICTED_CEL.validations.filter((v) => v.expression.includes("variables.containers"))) {
     assert.match(v.expression, /variables\.ephemeralContainers\.all\(c, /, v.name);
   }
+});
+
+test("the CEL judges a hostPort, the host of a probe or a hook, seLinuxOptions and hostProcess for every container, dockerd too", () => {
+  const byName = Object.fromEntries(RESTRICTED_CEL.validations.map((v) => [v.name, v.expression]));
+  for (const name of ["hostPorts and hosts of probes", "seLinuxOptions and hostProcess"]) {
+    const e = byName[name];
+    assert.ok(e !== undefined, name);
+    assert.doesNotMatch(e, /variables\.containers/, name);
+    for (const list of [
+      "object.spec.containers",
+      "object.spec.?initContainers.orValue([])",
+      "variables.ephemeralContainers",
+    ]) {
+      assert.ok(e.includes(`${list}.all(c, `), `${name}: ${list}`);
+    }
+  }
+  // The exempt daemon is exempt only from what its VM holds: the other checks of a container.
+  assert.doesNotMatch(byName["container securityContext"]!, /seLinuxOptions|hostProcess/);
 });
 
 test("the dry runs' pods are a Sandbox's pod with the daemon, on kata-jr2 and on no RuntimeClass", () => {

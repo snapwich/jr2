@@ -45,10 +45,42 @@ function onKata(change: (pod: PodLike) => void): PodLike {
   change(pod);
   return pod;
 }
+const dockerd = (pod: PodLike) => pod.spec.containers.find((c) => c.name === "dockerd")!;
 
 /** Each case: a pod, and the lines of `restrictedViolations` for it. */
 export const RESTRICTED_CASES: Array<{ name: string; pod: PodLike; violations: string[] }> = [
   { name: "the daemon's pod on kata-jr2", pod: daemonPod("kata-jr2"), violations: [] },
+  // What acts on the node, outside the VM, is judged for the daemon's container too.
+  {
+    name: "a hostPort of dockerd",
+    pod: onKata((p) => (dockerd(p).ports = [{ hostPort: 2375 }])),
+    violations: ["container dockerd: hostPorts and hosts of probes"],
+  },
+  {
+    name: "the host of a probe of dockerd",
+    pod: onKata((p) => (dockerd(p).livenessProbe = { httpGet: { host: "10.0.0.1" } })),
+    violations: ["container dockerd: hostPorts and hosts of probes"],
+  },
+  {
+    name: "the host of a lifecycle hook of dockerd",
+    pod: onKata((p) => (dockerd(p).lifecycle = { preStop: { tcpSocket: { host: "10.0.0.1" } } })),
+    violations: ["container dockerd: hostPorts and hosts of probes"],
+  },
+  {
+    name: "seLinuxOptions of dockerd",
+    pod: onKata((p) => (dockerd(p).securityContext!.seLinuxOptions = { type: "spc_t" })),
+    violations: ["container dockerd: seLinuxOptions and hostProcess"],
+  },
+  {
+    name: "an seLinuxOptions type that restricted admits, on dockerd",
+    pod: onKata((p) => (dockerd(p).securityContext!.seLinuxOptions = { type: "container_t" })),
+    violations: [],
+  },
+  {
+    name: "windowsOptions.hostProcess of dockerd",
+    pod: onKata((p) => (dockerd(p).securityContext!.windowsOptions = { hostProcess: true })),
+    violations: ["container dockerd: seLinuxOptions and hostProcess"],
+  },
   // An ephemeral container is judged as each other container, and is never the exempt daemon.
   {
     name: "a privileged ephemeral container",
@@ -73,5 +105,15 @@ export const RESTRICTED_CASES: Array<{ name: string; pod: PodLike; violations: s
       ];
     }),
     violations: ["container dockerd: privileged", "container dockerd: runAsUser"],
+  },
+  {
+    name: "an ephemeral container with seLinuxOptions",
+    pod: onKata(
+      (p) =>
+        (p.spec.ephemeralContainers = [
+          { name: "debug", securityContext: { ...RESTRICTED_SC, seLinuxOptions: { user: "root" } } },
+        ]),
+    ),
+    violations: ["container debug: seLinuxOptions and hostProcess"],
   },
 ];
