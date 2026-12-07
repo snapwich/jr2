@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/beneath"
+	"github.com/snapwich/jr2/effector/internal/connector"
 	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/reaper"
@@ -77,6 +78,10 @@ type Runner struct {
 	// Guard judges each address that the push's own HTTP clients dial: the LFS batch, and the
 	// Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
 	Guard *dialguard.Guard
+	// Lookup gives the addresses of a name for each dial of a push: its own, and its connector's.
+	// nil looks each name up as it is written (dialguard.SystemLookup), and the Repo cache's name
+	// under the pod's search list (lookup). A test names its own hosts here.
+	Lookup dialguard.Lookup
 	// Now is the committer's clock. Default time.Now.
 	Now func() time.Time
 	// ImportDeadline bounds every read of the Agent's objects. Default 120 s.
@@ -148,6 +153,9 @@ type call struct {
 	// sshCommand is the call's ssh command, as core.sshCommand holds it: the LFS batch's
 	// git-lfs-authenticate runs it too.
 	sshCommand string
+	// conn is the call's connector (ADR-0068): the `http.proxy` of each git and git-lfs that the
+	// call starts, so that the dial guard judges their dials.
+	conn *connector.Connector
 	// agentGroup is the process group of the gpg-agent this call started: the call stops it and
 	// waits for it to end before the push settles and releases the Lock's `gpg` class (ADR-0068).
 	agentGroup int
@@ -164,11 +172,25 @@ func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	if c.repo != nil {
 		c.repo.Close()
 	}
+	if c.conn != nil {
+		c.conn.Close()
+		out = withRefusals(out, c.conn.Refused())
+	}
 	s := r.Scrubber.With(c.built)
 	out.Reason = s.String(out.Reason)
 	if out.Push != nil {
 		out.Push.Detail = s.String(out.Push.Detail)
 	}
+	return out
+}
+
+// withRefusals names, in the reason of an outcome that did not push, each dial of git or git-lfs
+// that the guard refused: git's own words for it name no cause.
+func withRefusals(out wire.Output, refused []string) wire.Output {
+	if len(refused) == 0 || out.Outcome == wire.OutcomePushed {
+		return out
+	}
+	out.Reason += "; the connector refused: " + strings.Join(refused, "; ")
 	return out
 }
 
@@ -197,6 +219,10 @@ func (c *call) run(ctx context.Context) wire.Output {
 	env, protocols, err := c.credential()
 	if err != nil {
 		return rejected("push", err.Error(), "")
+	}
+	// git and git-lfs dial through the call's connector alone (ADR-0068).
+	if c.conn, err = connector.Start(connector.Options{Guard: r.Guard, Lookup: c.lookup, Exact: c.exactHost}); err != nil {
+		return rejected("push", "the connector could not start: "+err.Error(), "")
 	}
 	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: caches,
 		Protocols: protocols, Env: env, ObjectFormat: gitclean.ObjectFormatOf(sha)})
@@ -364,6 +390,12 @@ func (c *call) credential() ([]string, string, error) {
 // is one ssh refuses).
 func (c *call) configure(ctx context.Context) error {
 	repo := c.repo
+	// Each connection of git and git-lfs goes through the call's connector, which judges its dial
+	// (ADR-0068). The environment holds no proxy (gitclean clears it), and git-lfs reads
+	// `http.proxy` as git does.
+	if _, err := repo.Git(ctx, nil, "config", "http.proxy", c.conn.URL()); err != nil {
+		return err
+	}
 	if c.r.CAFile != "" {
 		if _, err := os.Stat(c.r.CAFile); err == nil {
 			if _, err := repo.Git(ctx, nil, "config", "http.sslCAInfo", c.r.CAFile); err != nil {
@@ -394,9 +426,15 @@ func (c *call) configure(ctx context.Context) error {
 		// ssh's own stderr goes to a file of the call's, beside git's (ADR-0068): git's words for an ssh
 		// failure name no cause. git runs this through the shell, which takes the redirection.
 		c.sshLog = filepath.Join(repo.Work, "ssh.stderr")
+		// ssh does not dial for itself: its ProxyCommand is this binary, which dials through the dial
+		// guard (ADR-0068). ssh then looks up no name, and CheckHostIP has no address to check; the
+		// host key is checked against known_hosts by the host's name, as before.
+		if strings.ContainsAny(c.spec.URL, "'\"\\") {
+			return errors.New("the ssh url holds a quote, which jr2 does not give ssh")
+		}
 		cmd := fmt.Sprintf("'%s' -F /dev/null -i '%s' -o IdentitiesOnly=yes -o IdentityAgent=none "+
-			"-o UserKnownHostsFile='%s' -o StrictHostKeyChecking=yes -o BatchMode=yes 2>>'%s'", ssh, key, known,
-			c.sshLog)
+			"-o UserKnownHostsFile='%s' -o StrictHostKeyChecking=yes -o BatchMode=yes -o CheckHostIP=no "+
+			"-o \"ProxyCommand='%s' %s\" 2>>'%s'", ssh, key, known, c.r.Helper, c.sshDialArgs(), c.sshLog)
 		if _, err := repo.Git(ctx, nil, "config", "core.sshCommand", cmd); err != nil {
 			return err
 		}
@@ -497,8 +535,7 @@ func (c *call) failure(stderr string, ctx context.Context) (string, string) {
 	if ssh == "" {
 		return reason, tail(stderr)
 	}
-	lines := strings.Split(ssh, "\n")
-	return reason + ": ssh: " + strings.TrimSpace(lines[len(lines)-1]),
+	return reason + ": ssh: " + sshLine(ssh),
 		strings.TrimSpace(tail(stderr) + "\nssh:\n" + tail(ssh))
 }
 

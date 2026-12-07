@@ -66,8 +66,9 @@ import (
 // runs the remote repository's config and hooks — never runs in a pod.
 var allowLocalRemotes bool
 
-// dialGuard is the dial guard of the Effector's own calls (ADR-0059, ADR-0068): nil is the zero
-// Guard. Only this binary's own tests set it, to let their servers on loopback be reached.
+// dialGuard holds the tests' exemption of the dial guard (ADR-0059, ADR-0068), which guardOf adds
+// to the guard of the config. Only this binary's own tests set it, to let their servers on
+// loopback be reached; nil is none.
 var dialGuard *dialguard.Guard
 
 // placementKeyName is the name the scrubber puts in place of the Effector's own private key:
@@ -77,6 +78,10 @@ const placementKeyName = "effector-key"
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "git-credential" {
 		os.Exit(pushkind.Helper(os.Args[2:], os.Stdin, os.Stdout))
+	}
+	if len(os.Args) > 1 && os.Args[1] == pushkind.SSHDialCommand {
+		// ssh's ProxyCommand: ssh dials through the dial guard (ADR-0068).
+		os.Exit(pushkind.SSHDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "keep" {
 		os.Exit(reaper.Keep(os.Args[2:]))

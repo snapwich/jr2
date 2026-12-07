@@ -304,8 +304,20 @@ func (c *call) takeSSHLine() string {
 	}
 	raw, _ := os.ReadFile(c.sshLog)
 	_ = os.Remove(c.sshLog)
-	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	return oneLine(lines[len(lines)-1])
+	return oneLine(sshLine(string(raw)))
+}
+
+// sshLine is the line of ssh's stderr that a reason names: the line of its ProxyCommand when that
+// failed (ssh-dial: the guard's refusal, a refused connection), since ssh's own last line then
+// says only that the connection closed; else ssh's last line.
+func sshLine(stderr string) string {
+	lines := strings.Split(strings.TrimSpace(stderr), "\n")
+	for _, line := range slices.Backward(lines) {
+		if strings.HasPrefix(line, sshDialPrefix) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 // firstLine is " (<the first line>)" of a status's lines, or "".

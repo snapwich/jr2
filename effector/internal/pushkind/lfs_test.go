@@ -63,6 +63,8 @@ type lfsServer struct {
 	// hrefWant is the Authorization that a PUT and a verify need; "" needs none.
 	hrefWant string
 	pending  map[string][]byte
+	// putRedirect, when set, answers each PUT 307 to the same path on it.
+	putRedirect string
 	// echoAuth answers each batch that carries the Authorization it wants 403, with a message that
 	// echoes that Authorization, as a server that dumps the request does.
 	echoAuth string
@@ -168,6 +170,8 @@ func (s *lfsServer) href(w http.ResponseWriter, r *http.Request) {
 	}
 	oid := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	switch {
+	case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/up/") && s.putRedirect != "":
+		http.Redirect(w, r, s.putRedirect+r.URL.Path, http.StatusTemporaryRedirect)
 	case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/up/") && s.putStatus != 0:
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(s.putStatus)
@@ -1249,7 +1253,8 @@ func TestAnSSHPushUploadsThroughTheCallsSSHCommand(t *testing.T) {
 	sawLFS := false
 	for l := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
 		if !strings.Contains(l, "/push-key ") || !strings.Contains(l, filepath.Join(dir, secrets.KnownHostsFile)) || !strings.Contains(l, "StrictHostKeyChecking=yes") ||
-			!strings.Contains(l, "BatchMode=yes") || !strings.Contains(l, "git@lfs-host.test") {
+			!strings.Contains(l, "BatchMode=yes") || !strings.Contains(l, "git@lfs-host.test") ||
+			!strings.Contains(l, "ProxyCommand='"+f.runner.Helper+"' ssh-dial --exact lfs-host.test ") {
 			t.Errorf("an ssh call without the call's command: %s", l)
 		}
 		if strings.Contains(l, "git-lfs-") {

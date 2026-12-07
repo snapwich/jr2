@@ -7,6 +7,7 @@ package secrets
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -99,6 +100,12 @@ type Config struct {
 	// (ADR-0077). It stays in the format because `jr2 up` writes it and Decode refuses an unknown
 	// field.
 	Commands bool `json:"commands,omitempty"`
+	// ClusterCIDRs are the cluster's pod and Service ranges, as `proxy`'s config names them
+	// (`clusterCidrs`): the dial guard refuses each one as it refuses a private range, also when it
+	// is a public range (ADR-0059). Absent is none.
+	ClusterCIDRs []string `json:"clusterCidrs,omitempty"`
+	// Cluster is ClusterCIDRs, read.
+	Cluster []netip.Prefix `json:"-"`
 }
 
 // ReadConfig loads and checks the config file.
@@ -122,6 +129,13 @@ func ReadConfig(path string) (*Config, error) {
 		if (t.Scheme != "https" && t.Scheme != "http") || t.Host == "" || t.Port < 1 || t.Port > 65535 {
 			return nil, fmt.Errorf("%s: targets[%d] is not { scheme: http|https, host, port }", path, i)
 		}
+	}
+	for i, cidr := range c.ClusterCIDRs {
+		p, err := netip.ParsePrefix(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("%s: clusterCidrs[%d]: %q is not a CIDR", path, i, cidr)
+		}
+		c.Cluster = append(c.Cluster, p.Masked())
 	}
 	for name, server := range c.Mcp {
 		u, err := url.Parse(server.URL)
