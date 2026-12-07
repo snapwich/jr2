@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -77,6 +78,48 @@ func TestTheDialGuardJudgesEachAddress(t *testing.T) {
 	for _, h := range []string{"github.com", "127.0.0.1", "10.0.0.5", "a1.example", "1a"} {
 		if numericHost(h) {
 			t.Errorf("numericHost(%q) = true", h)
+		}
+	}
+}
+
+// TestTheDialGuardRefusesThePodsOwnAddresses: a dial to an address of one of
+// the pod's own interfaces reaches each listener of the pod, so the guard
+// refuses it, also for the host that the config names exactly, and in the
+// dial itself; when it cannot read the pod's addresses, it refuses each one,
+// as effector/internal/dialguard does (ADR-0059, ADR-0051).
+func TestTheDialGuardRefusesThePodsOwnAddresses(t *testing.T) {
+	ownIP := netip.MustParseAddr("10.244.1.17")
+	own := func() ([]netip.Addr, error) { return []netip.Addr{ownIP, netip.MustParseAddr("fd00:10:244::17")}, nil }
+	const host = "git.corp.example"
+	for _, ip := range []string{"10.244.1.17", "::ffff:10.244.1.17", "fd00:10:244::17", "64:ff9b::af4:111"} {
+		p := dialPolicy{namedHost: host, own: own}
+		if p.refuse(netip.MustParseAddr(ip), "443", host) == "" {
+			t.Errorf("the pod's own address %s is permitted for the host that the config names", ip)
+		}
+	}
+	p := dialPolicy{namedHost: host, own: own}
+	if r := p.refuse(netip.MustParseAddr("10.244.1.18"), "443", host); r != "" {
+		t.Errorf("another private address of the named host is refused: %s", r)
+	}
+	if err := p.dialer(host).Control("tcp", "10.244.1.17:443", nil); err == nil {
+		t.Error("the dial's Control permits the pod's own address")
+	}
+	broken := dialPolicy{own: func() ([]netip.Addr, error) { return nil, errors.New("no interfaces") }}
+	if broken.refuse(netip.MustParseAddr("140.82.112.3"), "443", "github.com") == "" {
+		t.Error("a guard that cannot read the pod's addresses permits a dial")
+	}
+	// The zero policy reads the addresses of this process's interfaces.
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		pfx, err := netip.ParsePrefix(a.String())
+		if err != nil || pfx.Addr().IsLoopback() || pfx.Addr().IsLinkLocalUnicast() {
+			continue
+		}
+		if (dialPolicy{namedHost: host}).refuse(pfx.Addr(), "443", host) == "" {
+			t.Errorf("the interface address %s is permitted", pfx.Addr())
 		}
 	}
 }

@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -29,6 +30,8 @@ import {
   runIn,
   useOutputDir,
   makeOutputDir,
+  PROXY_ENV,
+  RESERVED_ENV,
 } from "../src/children.ts";
 import { GUEST_MODE, deniedDir, testChildren, testConfiner } from "./support/children.ts";
 
@@ -391,4 +394,20 @@ test("the Harness's name for the Custodian is the one its resolver answers and i
   const control = await import("../src/control-fetch.ts");
   const names = await import("@jr2/orchestrator/internal");
   assert.equal(control.CUSTODIAN_URL, `https://${names.JR2_CUSTODIAN_NAME}`);
+});
+
+// operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
+// converge and `jr2 up` refuse a Held secret's name from it too, so the Harness cannot let a Stand-in
+// take a name that the domain's env, the trust or the proxy owns (ADR-0059, ADR-0084).
+test("RESERVED_ENV is each name of the table, and PROXY_ENV is its proxy names", async () => {
+  const table = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/reserved-env.json", import.meta.url), "utf8"),
+  ) as { names: Array<{ name: string; role: string }> };
+  const of = (...roles: string[]) =>
+    table.names
+      .filter((n) => roles.includes(n.role))
+      .map((n) => n.name)
+      .sort();
+  assert.deepEqual([...RESERVED_ENV].sort(), of("trust", "proxy", "loader", "container", "domain"));
+  assert.deepEqual([...PROXY_ENV].sort(), of("proxy"));
 });

@@ -8,7 +8,18 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { JR2Config } from "../src/config.ts";
-import { heldSecretsOf, heldStandIn, leafStem, parseTarget, standIn, type HeldLookups } from "../src/held-secrets.ts";
+import {
+  heldSecretsOf,
+  heldStandIn,
+  leafStem,
+  MECHANISM_ENV,
+  parseTarget,
+  PROVIDER_KEY_NAME,
+  PROXY_ENV,
+  RESERVED_HELD_ENV,
+  standIn,
+  type HeldLookups,
+} from "../src/held-secrets.ts";
 
 const SECRET = "sk-very-secret-value";
 
@@ -244,6 +255,60 @@ test("R2: the kit's names are not a held secret's to take", () => {
   assert.match(refusal(held({ name: "lower_case" })), /not an env var name/);
 });
 
+// The TSDoc of `SecretEntry.name` is the source of the Reference page (ADR-0072): the R2 refusal
+// that it quotes is the refusal that `jr2 up` gives.
+test("R2: the TSDoc of secrets[].name quotes the refusal that jr2 up gives", async () => {
+  const source = await readFile(new URL("../src/config.ts", import.meta.url), "utf8");
+  const quoted = /`(secrets\[<i>\]\.name <NAME> is the kit's[^`]*)`/.exec(source)?.[1];
+  assert.ok(quoted, "config.ts quotes the R2 refusal");
+  const message = refusal(held({ name: "HTTPS_PROXY" }));
+  assert.ok(
+    message.startsWith(quoted.replace("<i>", "0").replace("<NAME>", "HTTPS_PROXY")),
+    `the TSDoc quotes:\n  ${quoted}\njr2 up gives:\n  ${message}`,
+  );
+});
+
+// operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
+// converge and the Harness check their lists against it too, so a name that one refuses and
+// another lets through cannot come unseen (ADR-0059, ADR-0084).
+type ReservedEnvTable = { names: Array<{ name: string; role: string }>; kitHeld: string[] };
+async function reservedEnvTable(): Promise<ReservedEnvTable & { of: (...roles: string[]) => string[] }> {
+  const table = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/reserved-env.json", import.meta.url), "utf8"),
+  ) as ReservedEnvTable;
+  const of = (...roles: string[]) =>
+    table.names
+      .filter((n) => roles.includes(n.role))
+      .map((n) => n.name)
+      .sort();
+  return { ...table, of };
+}
+
+test("the lists of the kit's env names are the table's: R2 refuses each name, harness.env the trust and proxy names (ADR-0059)", async () => {
+  const table = await reservedEnvTable();
+  assert.deepEqual([...MECHANISM_ENV].sort(), table.of("trust"));
+  assert.deepEqual([...PROXY_ENV].sort(), table.of("proxy"));
+  assert.deepEqual([...RESERVED_HELD_ENV].sort(), table.of("trust", "proxy", "loader", "container", "domain"));
+  assert.deepEqual(table.kitHeld, [PROVIDER_KEY_NAME]);
+  for (const { name } of table.names) {
+    // A lower-case name is not a held secret's name at all ([A-Z_][A-Z0-9_]*).
+    const want = /[a-z]/.test(name) ? `"${name}" is not an env var name` : `${name} is the kit's`;
+    assert.match(refusal(held({ name })), new RegExp(`^secrets\\[0\\]\\.name ${want}`), name);
+  }
+  for (const name of table.of("trust", "proxy")) {
+    assert.match(
+      refusal({ harness: { env: [{ name, value: "/x" }] } }),
+      new RegExp(`^harness\\.env\\[0\\] sets ${name},`),
+      name,
+    );
+  }
+  // harness.env may set PATH and a loader variable: the Agent's programs get it, and the Harness
+  // process drops it (config.ts, harness.env).
+  for (const name of table.of("loader", "container", "domain").filter((n) => !n.startsWith("JR2_"))) {
+    rules({ harness: { env: [{ name, value: "/x" }] } });
+  }
+});
+
 test("R3: one name held twice, or held and set by harness.env", () => {
   assert.match(
     refusal({
@@ -472,7 +537,7 @@ test("R11: harness.env may not set a proxy or a trust variable, whether or not a
   }
   assert.throws(
     () => rules({ harness: { env: [{ name: "SSL_CERT_FILE", value: "/etc/ssl/mine.crt" }] } }),
-    /harness\.env\[0\] sets SSL_CERT_FILE, which jr2 sets on each Harness pod.*harness\.caBundle/,
+    /harness\.env\[0\] sets SSL_CERT_FILE, a trust variable, which is jr2's own.*harness\.caBundle/,
   );
 });
 

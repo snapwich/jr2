@@ -123,7 +123,7 @@ try {
 for (const [name, value] of standIns) {
   if (RESERVED_ENV.includes(name)) {
     refuse(
-      `the held secret ${name} names a variable of the Harness's own env (PATH, HOME, the proxy) — rename it (ADR-0059)`,
+      `the held secret ${name} names a variable that is jr2's own (the domain's env, the trust, the proxy, LD_PRELOAD) — rename it (ADR-0059)`,
     );
   }
   process.env[name] = value;

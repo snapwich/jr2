@@ -85,9 +85,11 @@ type HeldSecret struct {
 	// +optional
 	Basic bool `json:"basic,omitempty"`
 	// Scheme is the one auth scheme that `proxy` swaps for it, in place of its default token
-	// schemes and the bare Stand-in (ADR-0059).
+	// schemes and the bare Stand-in (ADR-0059). It is a pointer, as in `proxy`'s config, so that
+	// the converge refuses a stated empty scheme: an absent scheme and an empty one are not the
+	// same config.
 	// +optional
-	Scheme string `json:"scheme,omitempty"`
+	Scheme *string `json:"scheme,omitempty"`
 	// Sandbox is true when the `workspace()` grants it: the ports of the Sandbox swap its
 	// Stand-in.
 	// +optional
@@ -222,8 +224,8 @@ func (p *ProxyFacts) checkHeld() (map[string]bool, error) {
 			return nil, fmt.Errorf("held[%d].name %q is not a Held secret's name", i, h.Name)
 		}
 		// A Held secret's name is the env name of its Stand-in (ADR-0059): it cannot
-		// be a variable that jr2 sets there.
-		if reservedEnv[h.Name] {
+		// be a variable that jr2 sets there, or a `JR2_` name that jr2 does not hold itself.
+		if reservedHeld[h.Name] || (strings.HasPrefix(h.Name, "JR2_") && !kitHeld[h.Name]) {
 			return nil, fmt.Errorf("held[%d].name %s is jr2's own", i, h.Name)
 		}
 		if held[h.Name] {
@@ -239,8 +241,50 @@ func (p *ProxyFacts) checkHeld() (map[string]bool, error) {
 		if h.Sandbox && len(h.Hosts) == 0 {
 			return nil, fmt.Errorf("held[%d] (%s) is granted to the Sandbox and has no host", i, h.Name)
 		}
+		if err := checkScheme(h); err != nil {
+			return nil, fmt.Errorf("held[%d] (%s): %w", i, h.Name, err)
+		}
 	}
 	return held, nil
+}
+
+// maxScheme bounds a Held secret's `scheme`, as `proxy` does.
+const maxScheme = 64
+
+// schemeToken is a token of RFC 7235, the form of an auth scheme.
+var schemeToken = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+// checkScheme checks a Held secret's stated scheme by the rule of `proxy`'s config
+// (effector/internal/proxy, config.go), so that the converge refuses what `proxy` would refuse at
+// its start (ADR-0059): an RFC 7235 token of at most 64 characters, never Basic in any ASCII case
+// (Basic's credential is a pair: `basic` states it), and never with `basic`.
+func checkScheme(h HeldSecret) error {
+	if h.Scheme == nil {
+		return nil
+	}
+	s := *h.Scheme
+	if len(s) > maxScheme || !schemeToken.MatchString(s) {
+		return fmt.Errorf("scheme %q is not a token of at most %d characters (RFC 7235)", s, maxScheme)
+	}
+	if asciiLower(s) == "basic" {
+		return fmt.Errorf("scheme %q is Basic, whose credential is a pair: state basic, not scheme", s)
+	}
+	if h.Basic {
+		return errors.New("scheme and basic are two forms of the secret: state one")
+	}
+	return nil
+}
+
+// asciiLower changes only the ASCII capitals: the rule of a scheme is ASCII, and a Unicode fold
+// (strings.ToLower, strings.EqualFold) would match other letters too.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // checkPorts refuses each port that `proxy` could not serve (ADR-0084), with the name of its entry:

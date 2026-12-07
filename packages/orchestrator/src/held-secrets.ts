@@ -167,14 +167,24 @@ export const SANDBOX_TOKEN_NAME = "JR2_SANDBOX_TOKEN";
  * is secret: the Harness process alone holds it, as `/run/jr2/control/standin`. */
 export const CONTROL_TOKEN_NAME = "JR2_CONTROL_TOKEN";
 
-/** The env names the mechanism owns on a Harness container (ADR-0059, ADR-0084): the trust bundles
- * of the pod's CA (`fenceComposition`), and every `JR2_` name. Neither a held secret (R2) nor
- * `harness.env` (R11) may choose them. */
+/** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust. jr2 sets
+ * some of them on each Harness pod (the pod's CA, `fenceComposition`) and each one in a Sandbox's
+ * container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
+ * choose them. operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
+ * compares this list with its role `trust`. */
 export const MECHANISM_ENV: readonly string[] = [
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
   "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
   "GIT_SSL_CAINFO",
+  "GIT_SSL_CAPATH",
+  "CARGO_HTTP_CAINFO",
+  "PIP_CERT",
+  "DENO_CERT",
+  "AWS_CA_BUNDLE",
+  "UV_NATIVE_TLS",
 ];
 
 /** The proxy variables (ADR-0084): a Harness pod's only network is the Fence, and jr2 sets none of
@@ -191,6 +201,27 @@ export const PROXY_ENV: readonly string[] = [
   "ALL_PROXY",
   "all_proxy",
   "NODE_USE_ENV_PROXY",
+];
+
+/** The names that no held secret may take (R2): its Stand-in is an env value of that name in the
+ * Agent's domain (ADR-0059). They are the trust and the proxy variables, a variable that loads code
+ * (`LD_PRELOAD`), the ones jr2 sets in a Sandbox's container (`PATH`, `HOME`, the CPU hints), and
+ * the ones the Harness sets in the domain's env. A `JR2_` name is the kit's too. They are each name
+ * of operator/testdata/reserved-env.json, which the operator's converge and the Harness refuse as
+ * well; a test compares the two. `harness.env` may set the others on purpose (R11). */
+export const RESERVED_HELD_ENV: readonly string[] = [
+  ...MECHANISM_ENV,
+  ...PROXY_ENV,
+  "LD_PRELOAD",
+  "PATH",
+  "HOME",
+  "OMP_NUM_THREADS",
+  "PYTHON_CPU_COUNT",
+  "GOMAXPROCS",
+  "TMPDIR",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_NOSYSTEM",
+  "JR2_CUSTODIAN_URL",
 ];
 
 /** What `jr2 up` placed in one pod; what its composition reads (`held-<pod>.json` in the `jr2-held`
@@ -478,9 +509,10 @@ export function heldSecretsOf(
     if (!NAME.test(e.name)) {
       throw new Error(`${e.at}.name "${e.name}" is not an env var name ([A-Z_][A-Z0-9_]*) (ADR-0059)`);
     }
-    if (e.name.startsWith("JR2_") || MECHANISM_ENV.includes(e.name) || PROXY_ENV.includes(e.name)) {
+    if (e.name.startsWith("JR2_") || RESERVED_HELD_ENV.includes(e.name)) {
       throw new Error(
-        `${e.at}.name ${e.name} is the kit's — JR2_ names and the proxy and trust variables belong to the ` +
+        `${e.at}.name ${e.name} is the kit's — JR2_ names, the proxy and trust variables, LD_PRELOAD and the ` +
+          "names of the Agent's own env (PATH, HOME, TMPDIR, the CPU hints, git's system config) belong to the " +
           "mechanism (ADR-0059). Name the env var your client reads.",
       );
     }
@@ -510,7 +542,7 @@ export function heldSecretsOf(
   for (const [i, v] of env.entries()) {
     if (MECHANISM_ENV.includes(v.name)) {
       throw new Error(
-        `harness.env[${i}] sets ${v.name}, which jr2 sets on each Harness pod: the pod trusts the CA whose ` +
+        `harness.env[${i}] sets ${v.name}, a trust variable, which is jr2's own: the pod trusts the CA whose ` +
           "leaves the Custodian shows. Drop the entry; put a private CA in harness.caBundle (ADR-0059).",
       );
     }

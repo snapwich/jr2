@@ -323,19 +323,11 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 
 	// Step 2: `proxy`'s config, then the Custodian pod, one time. `proxy` gets the cache's address
 	// when the Workspace has a Repo (ADR-0053); the pair's ConfigMap is immutable, so the operator
-	// waits for the cache's Service before it writes it.
-	pf := ws.PairFacts{Address: cs.Address, Repos: repos}
-	if ws.NeedsCache(&facts, repos) {
-		if res, stop, err := r.cacheStep(ctx, obj, in, &pf); stop || err != nil {
-			return res, err
-		}
-	}
-	cm, err := ws.ProxyConfig(in, pf)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensure(ctx, obj, cm, &corev1.ConfigMap{}); err != nil {
-		return ctrl.Result{}, err
+	// waits for the cache's Service before it writes it. After the ConfigMap is written, no pass
+	// reads the cache again: the ConfigMap holds the cache's part, and a short failure of the
+	// cache's Service or of the key does not stop a live pair or the copy of its Lease.
+	if res, stop, err := r.pairConfig(ctx, obj, in, ws.PairFacts{Address: cs.Address, Repos: repos}); stop || err != nil {
+		return res, err
 	}
 	pod, res, err := r.custodian(ctx, obj, in, ws.PushSecrets(&facts, conv.GitCredentials, repos), save)
 	if pod == nil || err != nil || obj.Status.Phase == jr2v1alpha1.PhaseLost {
@@ -373,6 +365,45 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		pub = &got
 	}
 	return r.sandbox(ctx, obj, in, save, pub)
+}
+
+// pairConfig writes the pair's ConfigMap of `proxy` when it is not there: first the cache's part of
+// pf when the Workspace has a Repo (cacheStep). With stop, compose stops here, as with cacheStep.
+// After the ConfigMap is written, it reads neither the cache's Service nor the key again.
+func (r *WorkspaceReconciler) pairConfig(ctx context.Context, obj *jr2v1alpha1.Workspace, in ws.Input, pf ws.PairFacts) (ctrl.Result, bool, error) {
+	written, err := r.proxyConfigWritten(ctx, obj, in.Pair)
+	if err != nil || written {
+		return ctrl.Result{}, false, err
+	}
+	if ws.NeedsCache(in.F, pf.Repos) {
+		if res, stop, err := r.cacheStep(ctx, obj, in, &pf); stop || err != nil {
+			return res, true, err
+		}
+	}
+	cm, err := ws.ProxyConfig(in, pf)
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
+	return ctrl.Result{}, false, r.ensure(ctx, obj, cm, &corev1.ConfigMap{})
+}
+
+// proxyConfigWritten says whether the pair's ConfigMap of `proxy` is there. It reads past the
+// cache, as ensure does for a ConfigMap. A ConfigMap of that name that this Workspace object does
+// not own is an error, as in ensure.
+func (r *WorkspaceReconciler) proxyConfigWritten(ctx context.Context, obj *jr2v1alpha1.Workspace, pair string) (bool, error) {
+	var cm corev1.ConfigMap
+	name := ws.ProxyConfigName(pair)
+	err := r.APIReader.Get(ctx, types.NamespacedName{Namespace: obj.Namespace, Name: name}, &cm)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !metav1.IsControlledBy(&cm, obj) {
+		return false, fmt.Errorf("ConfigMap %s is there and not owned by this Workspace object", name)
+	}
+	return true, nil
 }
 
 // cacheStep sets the cache's part of the pair's facts with cacheFacts. With stop, compose stops
