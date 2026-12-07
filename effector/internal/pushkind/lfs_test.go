@@ -1325,3 +1325,25 @@ func TestOnlyThePushURLsHostIsNamedExactly(t *testing.T) {
 		}
 	}
 }
+
+// The host of an href is named exactly only when it is the push url's own host and port: an href
+// on the push url's host at the port of a batch API that `.lfsconfig` names is the server's word,
+// so the dial guard judges its address (ADR-0059).
+func TestAnHrefIsNamedExactlyOnlyOnThePushURLsHostAndPort(t *testing.T) {
+	c := &call{spec: &wire.PushSpec{URL: "https://git.example.com/ourorg/app.git"}}
+	exact := c.hrefExact
+	for _, tc := range []struct {
+		host, port string
+		want       bool
+	}{
+		{"git.example.com", "443", true},
+		{"GIT.example.com", "443", true},
+		{"git.example.com", "6443", false},
+		{"git.example.com", "80", false},
+		{"lfs.example.com", "443", false},
+	} {
+		if got := exact(tc.host, tc.port); got != tc.want {
+			t.Errorf("%s:%s: got %v, want %v", tc.host, tc.port, got, tc.want)
+		}
+	}
+}

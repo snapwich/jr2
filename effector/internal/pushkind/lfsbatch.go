@@ -392,7 +392,7 @@ func (c *call) lfsStates(ctx context.Context, api *lfsAPI, objects []lfsObject) 
 // the upload confirms it.
 func (c *call) lfsUploadHTTP(ctx context.Context, api *lfsAPI, objects []lfsObject) error {
 	batches := c.lfsClient(c.apiExact)
-	hrefs := c.lfsClient(c.hrefExact(api))
+	hrefs := c.lfsClient(c.hrefExact)
 	hrefs.CheckRedirect = c.checkRedirect
 	auth := ""
 	for chunk := range slices.Chunk(objects, lfsBatchSize) {
@@ -658,18 +658,13 @@ func (c *call) lfsClient(exact func(host, port string) bool) *http.Client {
 // reaches no private address.
 func (c *call) apiExact(host, _ string) bool { return c.namedHost(host) }
 
-// hrefExact says, for the hrefs of api's answers, whether a host and a port are named exactly: the
-// push url's own host and port, or the batch API's own host and port when the batch API is named
-// exactly. Any other href is the server's word.
-func (c *call) hrefExact(api *lfsAPI) func(host, port string) bool {
-	return func(host, port string) bool {
-		at := net.JoinHostPort(host, port)
-		if push := c.pushHostPort(); push != "" && strings.EqualFold(at, push) {
-			return true
-		}
-		u, err := url.Parse(api.href)
-		return err == nil && c.namedHost(u.Hostname()) && strings.EqualFold(at, hostPort(u))
-	}
+// hrefExact says whether the host and the port of an href are named exactly: only the push url's
+// own host and port. Any other href, also one at the port of a batch API that `.lfsconfig` or a
+// git-lfs-authenticate answer names on the push url's host, is the server's word, so the dial
+// guard judges its address (ADR-0059).
+func (c *call) hrefExact(host, port string) bool {
+	push := c.pushHostPort()
+	return push != "" && strings.EqualFold(net.JoinHostPort(host, port), push)
 }
 
 // pushHostPort is the push url's host and port, with the port of its scheme when it names none,
