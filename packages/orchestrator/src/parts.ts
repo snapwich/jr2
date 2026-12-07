@@ -1054,9 +1054,9 @@ export function placedEffectsOf(root: AnyStateMachine): CarriedEffect[] {
 
 /**
  * One secret in one header of an http Effect, and its form (ADR-0059's swap): `value` (the secret
- * alone), `scheme` (one auth scheme, a space, the secret), `basic` (the password of a `basic` auth
- * whose user is text), or `other` (any other mix of text and secrets, which the Custodian cannot
- * swap: a Sandbox Effector refuses it). `url`: the url's path of the same Effect also names the
+ * alone), `scheme` (`Bearer`, in any case, a space, the secret), `basic` (the password of a `basic`
+ * auth whose user is text), or `other` (any other mix of text and secrets, another scheme among
+ * them, which the Custodian does not swap: a Sandbox Effector refuses it). `url`: the url's path of the same Effect also names the
  * secret, so a Sandbox Effector must hold its value too, and refuses it (ADR-0068).
  */
 export type HeaderSecret = {
@@ -1077,7 +1077,7 @@ function headerForms(header: string, text: readonly TextPart[]): HeaderSecret[] 
       ? "other"
       : text.length === 1
         ? "value"
-        : lead !== undefined && last !== undefined && "secret" in last && /^[A-Za-z][A-Za-z0-9._~+/-]* $/.test(lead)
+        : lead !== undefined && last !== undefined && "secret" in last && /^bearer $/i.test(lead)
           ? "scheme"
           : "other";
   return secrets.map((secret) => ({ secret, header, form }));

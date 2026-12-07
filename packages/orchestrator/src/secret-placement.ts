@@ -476,7 +476,7 @@ type CustodianHeld = { hosts: Array<{ host: string; port: number }>; headers: st
 /**
  * The secrets that ride a header of the Workspace's file-body `http`s (ADR-0068), by name: the
  * targets and headers the Custodian binds each to, and whether it rides Basic. Throws, with the fix,
- * on a form the Custodian cannot swap (ADR-0059: the Stand-in alone, one scheme and the Stand-in, or
+ * on a form the Custodian cannot swap (ADR-0059: the Stand-in alone, `Bearer` and the Stand-in, or
  * a Basic pair whose password is the Stand-in), on a target whose scheme does not agree with its
  * port (the Custodian reads plain HTTP on port 80 alone, ADR-0084), on a secret that the Effector
  * must also hold as a value (in a url's path, or in a credentialed command's env: its file holds one
@@ -498,7 +498,7 @@ function custodianHeldOf(ws: PlacedWorkspace): Map<string, CustodianHeld> {
         throw new Error(
           `${at}, and its ${h.header} header holds secret("${h.secret}") in a form the Custodian cannot swap: ` +
             "the Custodian holds a Sandbox Effector's header secret, and swaps its Stand-in when the header is the " +
-            'secret alone, one scheme and the secret ("Token " + secret), or a Basic pair whose user is text and ' +
+            'secret alone, "Bearer " and the secret, or a Basic pair whose user is text and ' +
             "whose password is the secret (ADR-0068, ADR-0059)",
         );
       }
