@@ -256,15 +256,15 @@ function strictPublic(text: string | undefined): string | undefined {
     : undefined;
 }
 
-/** The public half of the capability key from the Secret's data (base64 values, as the API gives them): its `public`
- * key, else the half of its `private.pem`; undefined when neither reads as an Ed25519 key. A Secret that the cluster's
- * admin made can hold `private.pem` alone, so the half of it is read when `jr2 up` then manages the key. */
+/** The public half of the capability key from the Secret's data (base64 values, as the API gives them): the half of
+ * its `private.pem`, which the operator signs with, else its `public` key; undefined when the key that it holds is not
+ * an Ed25519 key. A `private.pem` wins over a `public` that names another key, so the ConfigMap and the cache's config
+ * hold the key that verifies the operator's signatures. A Secret that the cluster's admin made can hold `private.pem`
+ * alone, so the half of it is read when `jr2 up` then manages the key. */
 export function capabilityKeyPublic(data: Record<string, string> | undefined): string | undefined {
   const text = (k: string) => (data?.[k] !== undefined ? Buffer.from(data[k], "base64").toString("utf8") : undefined);
-  const pub = strictPublic(text(CAPABILITY_KEY_PUBLIC));
-  if (pub !== undefined) return pub;
   const pem = text(CAPABILITY_KEY_PRIVATE);
-  if (pem === undefined) return undefined;
+  if (pem === undefined) return strictPublic(text(CAPABILITY_KEY_PUBLIC));
   try {
     const key = createPublicKey({ key: pem, format: "pem" });
     return key.asymmetricKeyType === "ed25519" ? rawPublic(key) : undefined;

@@ -154,6 +154,21 @@ test("the ConfigMap of the capability key holds its public half alone, and each 
   assert.deepEqual(kept.applied, [capabilityKeyConfigMap("jr2-system", publicKey)]);
 });
 
+test("the public half of a Secret is the half of the private.pem that the operator signs with, also when its public names another key (ADR-0051)", async () => {
+  const a = newCapabilityKey("jr2-system");
+  const b = newCapabilityKey("jr2-system");
+  const b64 = (v: string) => Buffer.from(v).toString("base64");
+  const pemOf = (k: typeof a) => (k.manifest as { stringData: Record<string, string> }).stringData["private.pem"]!;
+  const data = { "private.pem": b64(pemOf(a)), public: b64(b.publicKey) };
+  assert.equal(capabilityKeyPublic(data), a.publicKey);
+  // A private.pem that holds no Ed25519 key cannot sign, so a public beside it gives no key.
+  assert.equal(capabilityKeyPublic({ "private.pem": b64("not a pem"), public: b64(b.publicKey) }), undefined);
+
+  const mixed = fakeKube({ "jr2-system/secret/jr2-capability-key": { data } });
+  assert.equal(await ensureCapabilityKey(mixed, { namespace: "jr2-system" }), a.publicKey);
+  assert.deepEqual(mixed.applied, [capabilityKeyConfigMap("jr2-system", a.publicKey)]);
+});
+
 test("with operator.manage: false the public half is read from the ConfigMap alone, by the strict check, and never from a Secret (ADR-0051)", async () => {
   const pub = Buffer.alloc(32, 7).toString("base64");
   const at = "jr2-system/configmap/jr2-capability-key";
