@@ -123,9 +123,9 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 		ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 			TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(Port)}}, PeriodSeconds: 5},
 		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("250m"),
-				corev1.ResourceMemory: resource.MustParse("512Mi")},
-			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"),
+				corev1.ResourceMemory: resource.MustParse("128Mi")},
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
 		},
 		VolumeMounts: mounts,
 		SecurityContext: &corev1.SecurityContext{

@@ -34,6 +34,8 @@ export type RepoCacheShape = {
   storageClass?: string;
   /** The clone Secrets of `git.credentials`, each mounted at `/var/run/jr2/git/<name>`. */
   credentialSecrets: readonly string[];
+  /** The Instance's control class (`priorityClasses.control`, ADR-0060). Default `jr2-control`. */
+  priorityClass?: string;
 };
 
 /** One entry of the cache's config (`config.json`): a match and the names of its clone Secrets. */
@@ -91,7 +93,9 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
               name: "cache",
               ports: [{ containerPort: REPO_CACHE_PORT, name: "http", protocol: "TCP" }],
               readinessProbe: { periodSeconds: 5, tcpSocket: { port: REPO_CACHE_PORT } },
-              resources: { limits: { memory: "2Gi" }, requests: { cpu: "250m", memory: "512Mi" } },
+              // ADR-0060: the limit is above the request, since `git index-pack` spikes and an OOM of
+              // the cache costs only a fetch again.
+              resources: { limits: { memory: "1Gi" }, requests: { cpu: "50m", memory: "128Mi" } },
               securityContext: {
                 allowPrivilegeEscalation: false,
                 capabilities: { drop: ["ALL"] },
@@ -106,6 +110,7 @@ export function repoCacheObjects(sh: RepoCacheShape): Array<Record<string, unkno
             },
           ],
           enableServiceLinks: false,
+          priorityClassName: sh.priorityClass ?? "jr2-control",
           securityContext: {
             fsGroup: RUN_AS,
             fsGroupChangePolicy: "OnRootMismatch",

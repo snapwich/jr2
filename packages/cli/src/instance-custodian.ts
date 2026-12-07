@@ -233,7 +233,9 @@ export function instanceCustodianObjects(input: InstanceCustodianInput): string 
       { name: "effector-tmp", mountPath: "/tmp" },
       ...(input.trust ? [{ name: "trust", mountPath: TRUST_DIR, readOnly: true }] : []),
     ],
-    resources: kitResources("100m", "512Mi"),
+    // ADR-0060: the limit is above the request, since the Effector imports a push's bundle with
+    // `git index-pack`, and its OOM costs the Effects in flight there, which the ledger settles.
+    resources: { requests: { cpu: "50m", memory: "128Mi" }, limits: { memory: "1Gi" } },
     securityContext: restricted,
     terminationMessagePolicy: "FallbackToLogsOnError",
     ...probes(input.probes.effector),

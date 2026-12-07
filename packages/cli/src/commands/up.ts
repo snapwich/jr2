@@ -1621,6 +1621,7 @@ export async function up(args: string[], io: Io): Promise<number> {
             image: refs["repo-cache"],
             labels: cacheLabels,
             credentialSecrets,
+            priorityClass: priorityClassNames(config.priorityClasses).control,
           }),
         ],
       }),
