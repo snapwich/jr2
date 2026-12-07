@@ -193,7 +193,7 @@ func ComposeProxyFile(in Input, pf PairFacts) ProxyFile {
 	}
 	for _, h := range f.Held {
 		out.Secrets = append(out.Secrets, ProxySecret{Name: h.Name, File: HeldSecretFile(h), Hosts: h.Hosts,
-			Headers: h.Headers, Paths: h.Paths, Basic: h.Basic, Scheme: h.Scheme, Sandbox: h.Sandbox})
+			Headers: h.Headers, Paths: h.Paths, Basic: h.Basic, Scheme: ptr.Deref(h.Scheme, ""), Sandbox: h.Sandbox})
 	}
 	return out
 }
