@@ -39,7 +39,7 @@ func TestConfigChecksTheSchemeOfASecret(t *testing.T) {
 		return `{"address":"10.0.0.1","secrets":[{"name":"K","file":"/x","hosts":["a.test"]` + extra + `}]}`
 	}
 	for extra, want := range map[string]string{
-		`,"scheme":""`:                                   "",
+		`,"scheme":""`:                                   `secrets[0] (K): scheme "" is not a token`,
 		`,"scheme":"Splunk"`:                             "",
 		`,"scheme":"x!#$%&'*+.^_` + "`" + `|~-9"`:        "",
 		`,"scheme":"` + strings.Repeat("a", 64) + `"`:    "",

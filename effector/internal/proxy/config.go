@@ -243,7 +243,8 @@ var schemeToken = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 
 // Secret is one Held secret: where its value is, and where `proxy` may put it. Scheme, when it is
 // set, is the one scheme that the swap changes for it, in place of TokenSchemes and the bare
-// Stand-in (ADR-0059).
+// Stand-in (ADR-0059). It is a pointer, so that the load can refuse a stated empty scheme: an
+// absent scheme and an empty one are not the same config.
 type Secret struct {
 	Name    string   `json:"name"`
 	File    string   `json:"file"`
@@ -251,7 +252,7 @@ type Secret struct {
 	Headers []string `json:"headers"`
 	Paths   []string `json:"paths"`
 	Basic   bool     `json:"basic"`
-	Scheme  string   `json:"scheme"`
+	Scheme  *string  `json:"scheme"`
 	Sandbox bool     `json:"sandbox"`
 }
 
@@ -527,20 +528,22 @@ func (r *Rules) addSecret(i int, s Secret) error {
 	if len(s.Hosts) == 0 && s.Sandbox {
 		return fmt.Errorf("%s (%s): hosts is empty, so the Sandbox could spend it nowhere", where, s.Name)
 	}
-	if s.Scheme != "" {
-		if len(s.Scheme) > maxScheme || !schemeToken.MatchString(s.Scheme) {
+	scheme := ""
+	if s.Scheme != nil {
+		scheme = *s.Scheme
+		if len(scheme) > maxScheme || !schemeToken.MatchString(scheme) {
 			return fmt.Errorf("%s (%s): scheme %q is not a token of at most %d characters (RFC 7235)",
-				where, s.Name, s.Scheme, maxScheme)
+				where, s.Name, scheme, maxScheme)
 		}
-		if asciiEqualFold(s.Scheme, "basic") {
+		if asciiEqualFold(scheme, "basic") {
 			return fmt.Errorf("%s (%s): scheme %q is Basic, whose credential is a pair: state basic, not scheme",
-				where, s.Name, s.Scheme)
+				where, s.Name, scheme)
 		}
 		if s.Basic {
 			return fmt.Errorf("%s (%s): scheme and basic are two forms of the secret: state one", where, s.Name)
 		}
 	}
-	sec := &secret{name: s.Name, standIn: "jr2-held-" + s.Name, file: s.File, basic: s.Basic, scheme: s.Scheme,
+	sec := &secret{name: s.Name, standIn: "jr2-held-" + s.Name, file: s.File, basic: s.Basic, scheme: scheme,
 		sandbox: s.Sandbox}
 	sec.headers = s.Headers
 	if len(sec.headers) == 0 {
