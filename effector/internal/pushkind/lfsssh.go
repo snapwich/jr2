@@ -312,9 +312,9 @@ func (c *call) takeSSHLine() string {
 // says only that the connection closed; else ssh's last line.
 func sshLine(stderr string) string {
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], sshDialPrefix) {
-			return strings.TrimSpace(lines[i])
+	for _, line := range slices.Backward(lines) {
+		if strings.HasPrefix(line, sshDialPrefix) {
+			return strings.TrimSpace(line)
 		}
 	}
 	return strings.TrimSpace(lines[len(lines)-1])
