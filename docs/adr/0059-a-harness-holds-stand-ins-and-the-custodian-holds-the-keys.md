@@ -118,17 +118,17 @@ Sandbox hold Stand-ins.
     that scheme and the Stand-in alone: neither the Stand-in alone nor a scheme of the list. A scheme is compared by its
     ASCII letters alone, one space is between the scheme and the Stand-in, and the scheme goes upstream in the case that
     the client wrote. `proxy` refuses at its load a `scheme` that `jr2 up` would refuse, an empty one among them, and a
-    `scheme` on a secret that rides a Basic pair. For a secret that rides a Basic pair, a Basic pair whose password is
-    the Stand-in gets the value as its password: `proxy` decodes the pair, puts the value in place of the password,
-    keeps the user, and encodes the pair again, as git sends a token. A Basic pair whose password is already the value
-    of such a secret is carried unchanged, toward that secret's own host alone: the host handed back the product of the
-    swap, as an LFS server puts the batch request's pair into its upload and verify actions. No other form is swapped: a
-    scheme that is neither in the list nor stated (`Negotiate <Stand-in>`), a Basic pair of a secret that does not ride
-    one, and `Basic` with a bare Stand-in. Such a header is not the product of a swap (below), so the upstream gets
-    neither the Stand-in nor the value in a form that the config does not state. Nothing else is rewritten. The Stand-in
-    chooses the secret: when several secrets are bound to one target and one header, the header gets the value of the
-    secret whose Stand-in it carries. So two MCP servers of one service, with two tokens, can be in one Custodian
-    (ADR-0079).
+    `scheme` on a secret that rides a Basic pair. The operator refuses each of these at converge too: a stated empty
+    `scheme` is a refusal, not an absent one. For a secret that rides a Basic pair, a Basic pair whose password is the
+    Stand-in gets the value as its password: `proxy` decodes the pair, puts the value in place of the password, keeps
+    the user, and encodes the pair again, as git sends a token. A Basic pair whose password is already the value of such
+    a secret is carried unchanged, toward that secret's own host alone: the host handed back the product of the swap, as
+    an LFS server puts the batch request's pair into its upload and verify actions. No other form is swapped: a scheme
+    that is neither in the list nor stated (`Negotiate <Stand-in>`), a Basic pair of a secret that does not ride one,
+    and `Basic` with a bare Stand-in. Such a header is not the product of a swap (below), so the upstream gets neither
+    the Stand-in nor the value in a form that the config does not state. Nothing else is rewritten. The Stand-in chooses
+    the secret: when several secrets are bound to one target and one header, the header gets the value of the secret
+    whose Stand-in it carries. So two MCP servers of one service, with two tokens, can be in one Custodian (ADR-0079).
   - Every credential header that is not the product of a swap is removed, also on a host that the Egress list marks
     `intercept: true` and that no secret is bound to. A request to a host that a Held secret is bound to gets 403 when
     it has no swap, and it never leaves `proxy`: `jr2 custodian: <target> needs the stand-in of <NAME> in <headers>`.
@@ -187,7 +187,7 @@ Sandbox hold Stand-ins.
     Custodian and of the Repo cache. A `*.` entry and `["*"]` never reach such an address, because the owner of the
     name, not the person who wrote the list, chooses its address.
 
-  `proxy` and the Effector use one guard. The Repo cache's guard has the same ranges, but for the pod's own addresses,
+  `proxy` and the Effector use one guard. The Repo cache's guard has the same rules, the pod's own addresses included,
   in a copy that one table of cases tests with this one
   ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). A refused dial is refused like a
   refused name, with a `reason=guard` line. The second barrier is the Custodian's own NetworkPolicy, which admits no
@@ -238,7 +238,7 @@ Sandbox hold Stand-ins.
   | #   | Refused                                                                                                                                                                                                                                                                                                                                                                 |
   | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | R1  | A known model key (`MODEL_KEYS`) in `harness.env`, or as a key of a Secret or ConfigMap `harness.envFrom` names.                                                                                                                                                                                                                                                        |
-  | R2  | A Held secret's name that is `JR2_*` or a proxy or trust variable.                                                                                                                                                                                                                                                                                                      |
+  | R2  | A Held secret's name that is `JR2_*`, or a name of any role of `operator/testdata/reserved-env.json` (below): a proxy or trust variable, `LD_PRELOAD`, or a name of the Agent's own env (`PATH`, `HOME`, `TMPDIR`, the CPU hints, git's system config).                                                                                                                 |
   | R3  | One name held twice, or held and set by `harness.env`.                                                                                                                                                                                                                                                                                                                  |
   | R4  | Not exactly one of `value`/`valueFrom`; an empty value; a byte outside `0x20`–`0x7E`; leading or trailing space.                                                                                                                                                                                                                                                        |
   | R5  | A claimed entry with no `hosts` where no default exists; a wildcard, userinfo, a non-`https` scheme, a bare-host path, a bad port, an address.                                                                                                                                                                                                                          |
@@ -247,7 +247,7 @@ Sandbox hold Stand-ins.
   | R8  | A catalog key that is not a known provider, or that is the custom provider's id.                                                                                                                                                                                                                                                                                        |
   | R9  | Explicit `hosts` on a known model key that leave out where a carried Agent's provider sends its calls, or on an MCP server's secret that leave out the host of the `url` of a server that names it.                                                                                                                                                                     |
   | R10 | A `secretKeyRef` whose Secret or key does not exist.                                                                                                                                                                                                                                                                                                                    |
-  | R11 | `harness.env` sets a proxy or trust variable.                                                                                                                                                                                                                                                                                                                           |
+  | R11 | `harness.env` sets a proxy or trust variable (the roles `proxy` and `trust` of `operator/testdata/reserved-env.json`).                                                                                                                                                                                                                                                  |
   | R12 | A `paths` entry that does not start with `/`, or holds `..`, `;`, `\`, `%2e`, `%2f` or `%5c`; explicit `paths` on an MCP server's secret that do not cover the path of the server's `url`.                                                                                                                                                                              |
   | R13 | A held value that also reaches the Harness: its Secret loaded by `harness.envFrom`, its key read by a `harness.env` `secretKeyRef`, or its literal set by `harness.env`. A kit Secret named by either: `jr2-instance`, and each Secret whose name starts with `jr2-held-`, `jr2-effector-`, `jr2-git-` or `jr2-custodian-`.                                             |
   | R14 | A Held secret's name that is also a key of a Secret that `harness.envFrom` names. The message names the Secret, the key and the Held secret.                                                                                                                                                                                                                            |
@@ -311,10 +311,19 @@ Sandbox hold Stand-ins.
     `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `PIP_CERT`,
     `DENO_CERT` and `AWS_CA_BUNDLE`, which name the bundle of the system store; and `UV_NATIVE_TLS=true`. Each program
     there has them, a person's shell too. The User Container gets no variable of jr2's (ADR-0005). These names are
-    jr2's: the operator refuses each of them, and each other name that jr2 sets in a Sandbox (`PATH`, `HOME`, the proxy
-    variables, the CPU hints, `LD_PRELOAD`), as a Held secret's name, which is the env name of its Stand-in, and in the
-    env of a Workspace and of a command, because a name that they set would replace the trust that jr2 gives. The
-    operator takes the trust variables from the list that sets them, so the two cannot differ.
+    jr2's. One table, `operator/testdata/reserved-env.json`, lists each env name that is jr2's own, with its role:
+    `trust` (these ten, `SSL_CERT_DIR` and `GIT_SSL_CAPATH`), `proxy` (the proxy variables and `NODE_USE_ENV_PROXY`),
+    `loader` (`LD_PRELOAD`), `container` (what jr2 sets in the container of the Sandbox Image: `PATH`, `HOME`, the CPU
+    hints) and `domain` (what the Harness sets in the env of the Agent's domain alone: `TMPDIR`, git's system config,
+    `JR2_CUSTODIAN_URL`). The operator, `jr2 up` and the Harness each keep their lists, and a test of each compares them
+    with the table. No Held secret takes a name of any role, because its Stand-in is an env value of that name in the
+    Agent's domain: `jr2 up` refuses it (R2), the operator at converge, and the Harness at its start. A `JR2_` name is
+    jr2's too: `jr2 up` refuses it as a Held secret's name, and the operator refuses each but `JR2_PROVIDER_API_KEY`,
+    the Held secret that jr2 makes itself. The env of a Workspace and of a command refuses each role but `domain`, and
+    each `JR2_` name, because a name that they set would replace the trust, the route or the code that jr2 gives; a
+    command's container is not the Agent's domain. `harness.env` refuses only `trust` and `proxy` (R11): it may set
+    `PATH` and `LD_PRELOAD` for the Agent's programs. The operator also takes the trust variables from the list that
+    sets them, so the two cannot differ.
 
   A copy of `bundle.crt` is in `/work`, for what has no env of jr2's: git in the User Container reads it through the
   checkout's own config (ADR-0005), and Workspace code mounts it into a container that Docker starts

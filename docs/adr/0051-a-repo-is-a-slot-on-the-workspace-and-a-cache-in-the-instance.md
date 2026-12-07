@@ -104,11 +104,12 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   network, as a Custodian's is and for the same reason: a policy cannot decide by name, so the cache's own dial guard
   decides each address that its git reaches, and a remote that the config names at a private address stays reachable on
   each CNI. The cache's NetworkPolicy admits ingress alone, so that guard is the only control of its egress. It has the
-  ranges of the Custodian's guard ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), in a
-  copy of its own, because the operator's Go module cannot import the Effector's package, and one table of cases tests
-  the two. It refuses each pod and Service range of the cluster, which `jr2 up` writes into the cache's config
-  (`clusterCidrs`), unless the config names the host exactly, and it refuses a config that names no such range. It
-  clones a Repo the first time that a Sandbox needs it, fetches it on demand
+  rules of the Custodian's guard, the refusal of the pod's own addresses included
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), in a copy of its own, because the
+  operator's Go module cannot import the Effector's package, and one table of cases tests the two. It refuses each pod
+  and Service range of the cluster, which `jr2 up` writes into the cache's config (`clusterCidrs`), unless the config
+  names the host exactly, and it refuses a config that names no such range. It clones a Repo the first time that a
+  Sandbox needs it, fetches it on demand
   ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), and consolidates its
   packs without deleting an object ([ADR-0004](0004-worktree-provisioning-model.md)): a clone can ask for an object of
   an old commit later (below). It works per Repo, four at once (a kit value), so one Repo's cold clone never holds
@@ -124,10 +125,14 @@ decision: **what a Machine says about a repository, and what the cluster does wi
     the operator keeps no right on Secrets (ADR-0001). `jr2 up` writes the public half and the Instance's namespace into
     the cache's config (`capabilityKey`, `namespace`), and at each converge it writes the public half into the ConfigMap
     `jr2-capability-key` of the operator's namespace (`public`). With `operator.manage: false`, `jr2 up` reads the
-    public half from that ConfigMap alone, and it refuses, naming the ConfigMap, when it cannot: `jr2 up` then makes no
-    request for a Secret of the operator's namespace, where the private key is. Where `jr2 up` manages the key, the
-    public half is that of `private.pem`, the key that the operator signs with, also when the Secret's `public` names
-    another key.
+    public half from that ConfigMap alone, and it refuses, naming the ConfigMap, when the ConfigMap is absent or its
+    `public` is not the base64 of 32 bytes: `jr2 up` then makes no request for a Secret of the operator's namespace,
+    where the private key is. A read of the ConfigMap that the cluster refuses (Forbidden) is a refusal that says so and
+    names the right that the cluster's admin grants (`list` on ConfigMaps of the operator's namespace), never an absent
+    ConfigMap. Where `jr2 up` manages the key, the public half comes from `private.pem` alone, the key that the operator
+    signs with: its first PEM block must be the PKCS #8 PEM of an Ed25519 private key, as the operator reads it.
+    `jr2 up` never reads the Secret's `public`, and a Secret with no valid `private.pem` is a refusal that names the
+    Secret.
   - **The capability.** When the operator composes a pair's config, it signs
     `{"v":1,"namespace":"<Instance namespace>","pair":"<pair name>","repos":[…]}`: the identities of the Workspace's
     bound and per-run Repos, sorted, each one time. The signature is Ed25519 over `jr2-cache-capability-v1\n` and the
@@ -135,13 +140,18 @@ decision: **what a Machine says about a repository, and what the cluster does wi
     with no Repo gets none. A capability has no expiry: the pair's ConfigMap is written one time, and the operator has
     no right to change a ConfigMap. The cache and the Custodian read at most 12 KiB of its text and 256 Repos, so the
     operator refuses a Workspace whose capability is larger, at compose. A Workspace with a Repo waits, with the
-    Secret's name in its status, while the operator holds no key, so a pair is never written with no capability.
+    Secret's name in its status, while the operator holds no key, so a pair is never written with no capability. It
+    waits only until the pair's ConfigMap is written: after that, the operator reads neither the cache's Service nor the
+    key again for the pair, so a short failure of either does not set a live pair to `Pending` or stop the copy of its
+    `shutdownTime` to the Sandbox CR (ADR-0001).
   - **Who holds it.** The pair's ConfigMap, in `proxy`'s file and in the Effector's file (`cacheCapability`). The
     `harness` container mounts neither. `proxy` sets it in `Jr2-Capability` on each request that it sends to the cache,
     and a Sandbox's own `Jr2-…` headers never reach the cache (ADR-0053). The Effector sends it on its fetch from the
     cache and on its read of one LFS object there, to git through git's config env and never on a command line, and no
     request to the remote carries it
-    ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)).
+    ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)). The Effector's
+    scrubber holds it, so a log line or an error text shows `[secret:cache-capability]` in its place
+    ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)).
   - **The cache's checks, in this order, before any work.** It refuses a caller on its own pod's addresses and applies
     its rate limit for each caller. Then: the cache holds a key, the header is there and reads as a capability, the
     signature verifies with the config's key, `v` is 1, the namespace is the cache's own, and the request's Repo is one
@@ -308,12 +318,18 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md) rejects for the wires of the Orchestrator, where a proof
   is needed in both directions and the Orchestrator would write a Secret: here the cache needs no proof of its answer,
   the operator signs the value with no Secret for each pair, and the value only narrows what the policy admits.
-- **`operator.manage: false` needs the Secret and the ConfigMap.** Who runs the operator makes both in the operator's
-  namespace, each named `jr2-capability-key`: the Secret with `private.pem` for the operator, and the ConfigMap with
-  `public` for `jr2 up`, before `jr2 up` converges an Instance whose Machines compose a Sandbox. Nothing checks that the
-  two agree: with a ConfigMap of another key, the cache refuses each capability. `jr2 up` still makes its node read and
-  its Kata trial ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)) as pods
-  of the operator's namespace, and who can make a pod in a namespace can mount its Secrets.
+- **`operator.manage: false` needs the Secret, the ConfigMap and jr2's record of the nodes.** Who runs the operator
+  makes both in the operator's namespace, each named `jr2-capability-key`: the Secret with `private.pem` for the
+  operator, and the ConfigMap with `public` for `jr2 up`, before `jr2 up` converges an Instance whose Machines compose a
+  Sandbox. Nothing checks that the two agree: with a ConfigMap of another key, the cache refuses each capability. The
+  cluster's admin also runs `jr2 cluster init` first, which reads each node and writes the record `jr2-kata-nodes` of
+  the operator's namespace
+  ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)). Then `jr2 up` makes
+  no pod and writes no object in the operator's namespace: there it reads only the ConfigMaps `jr2-capability-key` and
+  `jr2-kata-nodes`, so its user needs `list` on ConfigMaps there, and no right to make a pod there, which could mount
+  its Secrets. Its Kata trial runs in the Instance's namespace (ADR-0085). The image sweep after each converge lists the
+  pods of all namespaces, the operator's among them ([ADR-0039](0039-image-garbage-collects-by-reachability.md)); when
+  the cluster refuses that read, the sweep is skipped with a warning, and the converge stands.
 - The operator has no git: there is no `Repo` kind and no cache agent. A Sandbox pod carries no git semantics and mounts
   no Repo; the clone is the attach's step after the Sandbox is Ready, and a Worktree is a Machine's cut (ADR-0004).
 - `workspace()`'s `repos` names at least one slot, or is `open` whole — in which case the `customize` that names the map

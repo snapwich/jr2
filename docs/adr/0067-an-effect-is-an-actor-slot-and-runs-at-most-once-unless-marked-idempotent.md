@@ -269,17 +269,24 @@ through the run host and holds no secret.
   the two takes the push, and the scrubber gets each value that `git-lfs-authenticate` gives. The cache's own git-lfs
   sets the same `lfs.sshtransfer`.
   - **Each dial of the upload goes through the dial guard (ADR-0059).** The LFS server's host is named exactly only when
-    it is the push url's own host, and the host of an href only when it is the push url's own host and port. Each other
-    host is the repository's or the server's word, so the guard judges its address: an href cannot reach a private, a
-    loopback or a cluster address. An href with an address that has a zone, or on the host of the Instance's Repo cache,
-    is refused before any dial. A redirect of an upload keeps its method, goes at most 3 times, and goes to no other
-    host and port when the request carries a credential (an action's header or the token).
+    it is the push url's own host, and for an http(s) push url only at the push url's own port; for an ssh push url, the
+    host at any port, because the batch API of an ssh url is not on ssh's port. The host of an href is named exactly
+    only when it is the push url's own host and port. Each other host and port is the repository's or the server's word,
+    so the guard judges its address: an href cannot reach a private, a loopback or a cluster address. An href with an
+    address that has a zone, or on the host of the Instance's Repo cache, is refused before any dial. A redirect of an
+    upload keeps its method and its scheme, goes at most 3 times, and goes to no other host and port when the request
+    carries a credential (an action's header or the token). A redirect to another scheme is never followed: from https
+    to http on the same host and port, it would send the credential in clear text.
   - **Each answer that the upload reads is bounded.** A batch answer is at most 16 MiB, and a longer one is refused, not
     cut, because the bytes after the bound would change what it says. It names at most the objects that its request
     asked about. The answer of an href (a PUT, a verify) is read to 64 KiB, of which only the status and its message are
     used. The answer of `git-lfs-authenticate` is at most 64 KiB, and one message of `git-lfs-transfer` at most 4 096
     packets and 16 MiB. A push of more than 10 000 LFS objects is `rejected`, with the fix (push the commits in smaller
-    parts), so the batches of one push, 100 objects each, are bounded too.
+    parts), so the batches of one push, 100 objects each, are bounded too. The headers of an action are bounded, because
+    the scrubber holds each value in each of its forms: at most 32 headers, a name of at most 256 bytes and a value of
+    at most 16 KiB, and for the distinct values of one push at most 32 MiB in the scrubber (the bytes of each form, and
+    128 bytes more for each form). Above a bound the push is `rejected`, and a value is never cut: a cut value is a
+    credential that the scrubber does not hold.
 
   A pointer is each blob that git-lfs reads as one, so a pointer that is not in the canonical form also gets its object
   uploaded. An upload that fails is `rejected`, and nothing is pushed: the branch does not move, though an object that
