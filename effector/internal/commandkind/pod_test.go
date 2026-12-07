@@ -683,6 +683,52 @@ func TestOnlyTheNewCommitsCrossTheEffectorWhenTheCacheIsAhead(t *testing.T) {
 	}
 }
 
+// ADR-0068, ADR-0051: the Sandbox is a partial clone, and its history has a blob above the filter
+// that it does not hold. When no commit is common to the Sandbox and the pod's clone, the bundle is
+// the pin's whole history: the Sandbox's git packs no blob that it does not hold, and fetches none,
+// so nothing is written into the Sandbox; the pod's checkout gets the blob from the cache.
+func TestThePackOfAPartialSandboxFetchesNothingIntoTheSandbox(t *testing.T) {
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The Sandbox says that it holds no tip of the pod's clone, and that it has no remote tip.
+	script := "#!/bin/sh\n" +
+		"case \"$*\" in *--ignore-missing*) cat >/dev/null; exit 0;; *for-each-ref*refs/remotes/*) exit 0;; esac\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := newPodRig(t, bin+":"+hostPath)
+	r.ownObjects()
+	dflt := filepath.Join(r.pod.Work, r.pod.Slot, "default")
+	gittest.Git(t, dflt, "config", "remote.origin.promisor", "true")
+	gittest.Git(t, dflt, "config", "remote.origin.partialclonefilter", "blob:limit=1m")
+	big := make([]byte, 2<<20)
+	_, _ = rand.Read(big)
+	r.upstream(map[string]string{"big.bin": string(big)})
+	gittest.Git(t, dflt, "fetch", "-q", "origin")
+	// The Agent's commit on the new main, made with no checkout: a checkout would fetch the blob.
+	commit := gittest.Git(t, dflt, "commit-tree", "-p", "origin/main", "-m", "work", "origin/main^{tree}")
+	gittest.Git(t, dflt, "update-ref", "refs/heads/"+branch, commit)
+	before := snapshot(t, filepath.Join(r.pod.GitDir, "objects"))
+	r.runner.MaxBundle = 64 << 10
+	value := newValue()
+	r.startCommandPod(r.addr, value)
+	out := r.run(r.start(value, time.Minute, "sh", "-c", "git rev-parse HEAD; git hash-object big.bin"))
+	want := commit + "\n" + gittest.Git(t, r.pod.Cache, "rev-parse", "main:big.bin") + "\n"
+	if out.Outcome != wire.OutcomeExited || code(out) != 0 || out.Command.Tail != want {
+		t.Fatalf("got %+v %+v, want the tail %q", out, out.Command, want)
+	}
+	if after := snapshot(t, filepath.Join(r.pod.GitDir, "objects")); after != before {
+		t.Fatalf("the Sandbox's objects changed:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // ADR-0068: a pin that the cache holds already is in the pod's clone, and nothing is carried: no
 // bundle of one byte fits, and the Sandbox's git packs nothing.
 func TestAPinThatTheCacheHoldsCarriesNothing(t *testing.T) {
