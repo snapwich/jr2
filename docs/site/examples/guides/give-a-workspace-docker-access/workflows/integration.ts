@@ -7,8 +7,8 @@ type BodyInput = Workspaced<z.infer<typeof runInput>, "app">;
 // The Worktree that the tests run in.
 const testTree = (context: BodyInput) => `${context.workspace.repos.app}/test` as const;
 
-// compose.yaml in the Repo starts the database that the tests use. DOCKER_HOST is in the env of
-// the command, so docker finds the daemon of the Sandbox with no setting.
+// compose.yaml in the Repo starts the database that the tests use. The daemon of the Sandbox listens
+// on /var/run/docker.sock, where docker looks for it, so docker finds it with no setting.
 const script = `
 npm ci
 docker compose up --detach --wait
@@ -64,8 +64,8 @@ export const machine = workspace(body, {
   repos: { app: "https://github.com/you/app.git" },
   // The Sandbox Image in the folder beside this file. It has the docker CLI.
   image: import.meta.resolve("./docker-cli"),
-  // A rootless Docker daemon in the Sandbox.
-  docker: "rootless",
+  // A Docker daemon in the Sandbox, root in its kernel.
+  docker: true,
   // The daemon and its containers use the Size of the Sandbox.
   resources: { limits: { memory: "4Gi", cpu: "2" } },
   // Each name of each registry that a pull uses, and the npm registry for npm ci.

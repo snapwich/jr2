@@ -1,6 +1,6 @@
 // Docker access in a real Sandbox on Kata (ADR-0085): each Docker command is a `bash` call of the
-// scripted model, so it runs where Workspace code runs, in the Agent's own domain, with the env that
-// the Harness gives a confined program (`DOCKER_HOST` among it). Each step reads the tool result
+// scripted model, so it runs where Workspace code runs, in the Sandbox. The daemon is root in the
+// guest and listens on Docker's own socket, so the docker CLI finds it with no setting. Each step reads the tool result
 // that the model reads. The probes print one marker line of JSON each; the rest of each command's
 // output goes to a file, so that the line is in the part of the output that the model is shown.
 //
@@ -20,7 +20,6 @@ const PYTHON = "public.ecr.aws/docker/library/python:3.13-slim";
 /** An official image with git (Debian's), as no small official image has it. */
 const GIT = "public.ecr.aws/docker/library/buildpack-deps:bookworm-scm";
 /** The Docker daemon's uid in the guest (ADR-0085, `packages/orchestrator/src/docker.ts`). */
-const DOCKERD_UID = 2375;
 /** How long one Docker call of the Agent may take: a pull of a registry through the Fence. */
 const DOCKER_MS = 600_000;
 
@@ -60,31 +59,20 @@ const START = `log=$(mktemp); pull() { for i in 1 2 3; do docker pull "$1" && re
 const LOG_TAIL = `"$(tail -c 1500 "$log" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')"`;
 
 Then(
-  "the run's Sandbox has a Docker daemon that answered, and a Harness that does not run as the daemon's uid",
+  "the run's Sandbox has a Docker daemon that answered on Docker's socket",
   { timeout: 120_000 },
   async function (this: E2EWorld): Promise<void> {
     const name = (await waitForReadySandbox(this)).metadata.name;
     const pod = await sandboxPod(this, name);
     assert.equal(pod.spec.runtimeClassName, "kata-jr2", "a Sandbox with Docker access runs on jr2's RuntimeClass");
-    assert.ok(
-      pod.spec.containers.some((c) => c.name === "dockerd"),
-      "the pod has the container dockerd",
-    );
     const statuses = JSON.stringify(pod.status.containerStatuses);
-    const harness = containerStatus(pod, "harness")?.user?.linux?.uid;
-    assert.equal(typeof harness, "number", `the kubelet reports the Harness's uid: ${statuses}`);
-    assert.notEqual(harness, DOCKERD_UID, "the Harness does not run as the daemon's uid");
-    // The kubelet reports the uid of each container on jr2's RuntimeClass; the daemon's container starts as root.
-    assert.equal(
-      containerStatus(pod, "dockerd")?.user?.linux?.uid,
-      0,
-      `the kubelet reports the daemon container's uid: ${statuses}`,
-    );
+    // The daemon's container is root in the guest; the kubelet reports its uid on jr2's RuntimeClass.
+    assert.equal(containerStatus(pod, "dockerd")?.user?.linux?.uid, 0, `the daemon container's uid: ${statuses}`);
     assert.equal(containerStatus(pod, "dockerd")?.restartCount, 0, `the daemon did not restart: ${statuses}`);
     // The time from the daemon's container start to its first answer: the wait that Docker access
     // adds to a Sandbox's Ready (ADR-0085).
     const log = await kubectl(this, ["logs", `pod/${name}`, "-c", "dockerd"]);
-    const answered = /jr2-dockerd: the daemon answers on 127\.0\.0\.1:2375, (\d+) s after the start/.exec(log);
+    const answered = /jr2-dockerd: the daemon answers on \/var\/run\/docker\.sock, (\d+) s after the start/.exec(log);
     assert.ok(answered, `the daemon's container says when it first answered:\n${log.slice(-3000)}`);
     console.error(`${this.namespace}: docker: the daemon of ${name} answered ${answered[1]} s after its start`);
   },
@@ -94,9 +82,9 @@ When(
   "the Agent's bash runs a container that writes into its Worktree, and publishes a port",
   { timeout: DOCKER_MS + 60_000 },
   async function (this: E2EWorld): Promise<void> {
-    // The nested write lands as the daemon's uid; the Harness's uid then changes and removes it. The
-    // published port is reached from the domain at the loopback; the daemon's port is not open on
-    // the pod's own address.
+    // The nested write lands as root of the guest, with the work group; the Agent's uid then changes
+    // and removes it. The published port is reached at the loopback; the daemon has no TCP listener,
+    // on the loopback or on the pod's own address.
     const reach =
       `const net=require("net"),os=require("os");` +
       `const ip=Object.values(os.networkInterfaces()).flat().find(a=>a&&a.family==="IPv4"&&!a.internal)?.address;` +
@@ -140,7 +128,7 @@ type DockerRun = {
 };
 
 Then(
-  "the container ran as the daemon's uid on the guest's kernel, and the Agent changed and removed its file",
+  "the container ran as root on the guest's kernel, and the Agent changed and removed its file",
   { timeout: DOCKER_MS },
   async function (this: E2EWorld): Promise<void> {
     const r = probeJson<DockerRun>(await toolResultWith(this, "DOCKER-RUN ", DOCKER_MS), "DOCKER-RUN ");
@@ -148,18 +136,18 @@ Then(
     assert.equal(r.pull, 0, `docker pull through the Fence: ${seen}`);
     assert.equal(r.run, 0, `docker run: ${seen}`);
     const [map, kernel] = r.nested.trim().split("\n");
-    // Root in the container is the daemon's uid in the guest, one uid wide.
-    assert.match(map ?? "", new RegExp(`^ ?0 ${DOCKERD_UID} 1$`), `the container's uid_map: ${seen}`);
+    // Root in the container is root in the guest: the whole range of uids, from 0.
+    assert.match(map ?? "", /^ ?0 0 4294967295$/, `the container's uid_map: ${seen}`);
     assert.equal(kernel, r.kernel, `the container runs on the Sandbox's own (guest) kernel: ${seen}`);
-    // The file is the daemon's uid and the work group (2000), and the Harness's uid changes it.
-    assert.equal(r.owner, `${DOCKERD_UID}:2000`, `the container's file on /work: ${seen}`);
+    // The file is root's, with the work group (2000), and the Agent's uid changes it (ADR-0005).
+    assert.equal(r.owner, "0:2000", `the container's file on /work: ${seen}`);
     assert.equal(r.append, 0, `the Agent appended to the container's file: ${seen}`);
     assert.equal(r.remove, 0, `the Agent removed the container's file: ${seen}`);
   },
 );
 
 Then(
-  "the Agent reached the published port, and the daemon answers on the loopback alone",
+  "the Agent reached the published port, and the daemon has no TCP listener",
   { timeout: DOCKER_MS },
   async function (this: E2EWorld): Promise<void> {
     const r = probeJson<DockerRun>(await toolResultWith(this, "DOCKER-RUN ", DOCKER_MS), "DOCKER-RUN ");
@@ -167,7 +155,7 @@ Then(
     assert.equal(r.web, 0, `docker run -d -p: ${seen}`);
     assert.ok(r.reach, `the reach probe ran: ${seen}`);
     assert.equal(r.reach.web, "200:true", `the Agent reached the published port at 127.0.0.1: ${seen}`);
-    assert.equal(r.reach.loopback, "open", `the daemon answers on 127.0.0.1:2375: ${seen}`);
+    assert.equal(r.reach.loopback, "ECONNREFUSED", `the daemon does not answer on 127.0.0.1:2375: ${seen}`);
     assert.ok(r.reach.ip, `the pod has an address: ${seen}`);
     assert.equal(r.reach.podAddress, "ECONNREFUSED", `the daemon does not answer on the pod's address: ${seen}`);
   },
@@ -292,51 +280,6 @@ Then(
   },
 );
 
-Then(
-  "the converge warned that the token protection is off for workflow {string}, and not for {string}",
-  function (this: E2EWorld, rootful: string, rootless: string): void {
-    const out = `${this.last?.stdout ?? ""}\n${this.last?.stderr ?? ""}`;
-    const warned = (workflow: string) =>
-      out.includes(
-        `warning: docker: workflow "${workflow}" has a workspace() with rootful Docker access, so the token protection is off`,
-      );
-    assert.ok(warned(rootful), `the converge warned for "${rootful}":\n${out.slice(-6000)}`);
-    assert.ok(!warned(rootless), `the converge gave no such warning for "${rootless}"`);
-    const from = out.indexOf(`warning: docker: workflow "${rootful}"`);
-    console.error(`${this.namespace}: ${out.slice(from, out.indexOf("token protection.", from) + 17)}`);
-    assert.match(
-      out,
-      /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard, so that the Agent never gets them/,
-    );
-    assert.match(
-      out,
-      /change the Harness's record of the conversations of the Sandbox, and send entries to the record of each Agent's conversation that the Orchestrator keeps/,
-    );
-  },
-);
-
-Then(
-  "the run's Sandbox has a rootful Docker daemon that answered",
-  { timeout: 120_000 },
-  async function (this: E2EWorld): Promise<void> {
-    const name = (await waitForReadySandbox(this)).metadata.name;
-    const pod = await sandboxPod(this, name);
-    assert.equal(pod.spec.runtimeClassName, "kata-jr2", "a Sandbox with Docker access runs on jr2's RuntimeClass");
-    const dockerd = pod.spec.containers.find((c) => c.name === "dockerd");
-    assert.deepEqual(dockerd?.args, ["rootful"], `the daemon's container starts rootful: ${JSON.stringify(dockerd)}`);
-    assert.equal(
-      containerStatus(pod, "dockerd")?.restartCount,
-      0,
-      `the daemon did not restart: ${JSON.stringify(pod.status.containerStatuses)}`,
-    );
-    const log = await kubectl(this, ["logs", `pod/${name}`, "-c", "dockerd"]);
-    assert.match(log, /jr2-dockerd: start: rootful, as root/, `the start says rootful:\n${log.slice(-3000)}`);
-    const answered = /jr2-dockerd: the daemon answers on 127\.0\.0\.1:2375, (\d+) s after the start/.exec(log);
-    assert.ok(answered, `the daemon's container says when it first answered:\n${log.slice(-3000)}`);
-    console.error(`${this.namespace}: docker: the rootful daemon of ${name} answered ${answered[1]} s after its start`);
-  },
-);
-
 When(
   "the Agent's bash runs a container with a memory limit that writes into its Worktree",
   { timeout: DOCKER_MS + 60_000 },
@@ -352,7 +295,7 @@ When(
         `owner=$(stat -c '%u:%g %a' from-root.txt 2>>"$log")`,
         step("append", "echo harness >> from-root.txt"),
         step("remove", "rm -f from-root.txt"),
-        `printf 'DOCKER-ROOTFUL {"pull":%s,"run":%s,"security":%s,"nested":%s,"owner":"%s","append":%s,"remove":%s,"log":%s}\\n' ` +
+        `printf 'DOCKER-ROOT {"pull":%s,"run":%s,"security":%s,"nested":%s,"owner":"%s","append":%s,"remove":%s,"log":%s}\\n' ` +
           `"$pull" "$run" "\${security:-null}" "$(printf '%s' "$nested" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ` +
           `"$owner" "$append" "$remove" ${LOG_TAIL}`,
       ].join("\n"),
@@ -373,7 +316,7 @@ Then(
       append: number;
       remove: number;
       log: string;
-    }>(await toolResultWith(this, "DOCKER-ROOTFUL ", DOCKER_MS), "DOCKER-ROOTFUL ");
+    }>(await toolResultWith(this, "DOCKER-ROOT ", DOCKER_MS), "DOCKER-ROOT ");
     const seen = JSON.stringify(r);
     assert.equal(r.pull, 0, `docker pull through the Fence: ${seen}`);
     assert.equal(r.run, 0, `docker run: ${seen}`);
@@ -382,13 +325,13 @@ Then(
     const [map, max] = r.nested.trim().split("\n");
     // Root in the container is root in the guest: the whole range of uids, from 0.
     assert.match(map ?? "", /^ ?0 0 4294967295$/, `the container's uid_map: ${seen}`);
-    // A rootful daemon has a cgroup driver, so `--memory` holds (ADR-0085).
+    // The daemon is root in the guest, with a cgroup driver, so `--memory` holds (ADR-0085).
     assert.equal(max, String(64 * 1024 * 1024), `the container's memory.max is its --memory: ${seen}`);
     // Root's file, with the work group (2000) and group write from the Repo Slot folder's default ACL (ADR-0005).
     assert.match(r.owner, /^0:2000 6[67]\d$/, `the container's file in the Worktree: ${seen}`);
     assert.equal(r.append, 0, `the Agent appended to root's file: ${seen}`);
     assert.equal(r.remove, 0, `the Agent removed root's file: ${seen}`);
-    console.error(`${this.namespace}: docker: rootful: the container's file ${r.owner}, the Agent changed it`);
+    console.error(`${this.namespace}: docker: the container's file ${r.owner}, the Agent changed it`);
   },
 );
 
@@ -543,7 +486,7 @@ Then("the converge is refused for Docker access in the node's-kernel case", func
   assert.notEqual(r.code, 0, `jr2 up refuses a Machine with Docker access with no Kata:\n${out}`);
   assert.match(
     out,
-    /refusing: workflow "dockered" has a workspace\(\) with Docker access \("rootless"\), and this Instance's Isolation case is the node's kernel/,
+    /refusing: workflow "dockered" has a workspace\(\) with Docker access, and this Instance's Isolation case is the node's kernel/,
     `the refusal names the Workflow and the case:\n${out}`,
   );
 });

@@ -179,7 +179,6 @@ class FakeCluster implements KubeAdmin {
   kataTrial: Record<string, string> = {};
   /** The uid that the trial pod's status reports for its container (the kubelet's `user.linux.uid`); undefined for a
    * kubelet or container runtime that reports none. */
-  trialUid: number | undefined = 1000;
   kataReads: string[] = [];
   kataTrials: string[] = [];
   /** Each install of Kata, as its node list. */
@@ -266,7 +265,6 @@ class FakeCluster implements KubeAdmin {
           containerStatuses: [
             {
               state: { terminated: { message, exitCode: 0 } },
-              ...(check && this.trialUid !== undefined ? { user: { linux: { uid: this.trialUid } } } : {}),
             },
           ],
         },
@@ -992,7 +990,7 @@ async function mkKit(): Promise<string> {
     "packages/orchestrator/package.json": `{"name":"@jr2/orchestrator"}`,
     "packages/agent-protocol/package.json": `{"name":"@jr2/agent-protocol"}`,
     // The Docker daemon's Kit image (ADR-0085).
-    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind-rootless\n",
+    "deploy/dockerd/Dockerfile": "FROM docker:29.9.3-dind\n",
     "deploy/dockerd/jr2-dockerd": "#!/bin/sh\n",
     // The other Kit images of ADR-0038's set: each one's own folder, and the Go programs it builds.
     "deploy/proxy/Dockerfile": "FROM scratch\n",
@@ -5722,8 +5720,8 @@ test("in the Kata case the line `sandbox nodes:` names only the Sandbox nodes wi
 
 // --- Docker access (ADR-0085) --------------------------------------------------------------------
 
-/** A workflow whose `workspace()` has Docker access, rootless unless `docker` says otherwise. */
-async function withDocker(root: string, docker = '"rootless"', name = "dockered"): Promise<string> {
+/** A workflow whose `workspace()` has Docker access: `docker: true` unless `docker` says otherwise. */
+async function withDocker(root: string, docker = "true", name = "dockered"): Promise<string> {
   await writeFile(
     join(root, "workflows", `${name}.ts`),
     `import { jr2Setup, workspace } from ${JSON.stringify(KIT_SRC)};\n` +
@@ -5764,7 +5762,7 @@ test("Docker access at jr2 up: the admission policy is asked for and applied aft
 
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-  assert.match(w.err.join(""), /docker: workflow "dockered": rootless Docker access \(ADR-0085\)/);
+  assert.match(w.err.join(""), /docker: workflow "dockered": Docker access \(ADR-0085\)/);
   // The proof says one line when it passes, as each layer does (ADR-0019).
   assert.match(
     w.err.join(""),
@@ -5826,7 +5824,7 @@ test("in the node's-kernel case jr2 up refuses each Machine with Docker access, 
   assert.equal(await up(["--yes"], w.io), 1);
   assert.match(
     w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with Docker access \("rootless"\), and this Instance's Isolation case is the node's kernel: .*\(ADR-0085\)/,
+    /refusing: workflow "dockered" has a workspace\(\) with Docker access, and this Instance's Isolation case is the node's kernel: .*\(ADR-0085\)\. .*or set `docker: false` on that workspace\(\)/,
   );
   assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
 });
@@ -5841,139 +5839,40 @@ test("a namespace that refuses the daemon's privileged container stops a converg
   );
 });
 
-test("a built Sandbox Image whose USER is a uid of the Docker daemon is refused for a Workspace with Docker access (ADR-0085)", async () => {
-  const root = await withDocker(await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"));
-  const w = mkWorld(root, { imageUser: "2375:2000" });
-  assert.equal(await up(["--yes"], w.io), 1);
-  assert.match(
-    w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its Sandbox Image declares `USER 2375:2000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the Harness on a volume that they share\. Give the image a USER that is not one of these uids \(ADR-0085\)\./,
-  );
-  // A uid of the daemon's subordinate range is the daemon's too: root in its container holds each
-  // capability over a file of that uid.
-  for (const user of ["100000", "165535:2000"]) {
-    const ranged = mkWorld(root, { imageUser: user });
-    assert.equal(await up(["--yes"], ranged.io), 1, `USER ${user}`);
-    assert.match(
-      ranged.err.join(""),
-      new RegExp(`its Sandbox Image declares \`USER ${user}\`, a uid of the Docker daemon`),
-    );
-  }
-  // Another uid converges, and so does a USER by name, whose uid the provision reads off the pod.
-  for (const user of ["1000", "99999", "165536"]) {
-    const ok = mkWorld(root, { imageUser: user });
-    assert.equal(await up(["--yes"], ok.io), 0, ok.err.join(""));
-  }
-});
-
-test("a built User Container image or Sandbox Effector image whose USER is a uid of the Docker daemon is refused for a Workspace with rootless Docker access (ADR-0085)", async () => {
-  // The Sandbox Image is a registry ref, which the converge does not read: the refusal is the other image's.
-  const instance = async (seat: string) => {
-    const root = await mkInstance(`export default { name: "myinst" };\n`);
-    await mkdir(join(root, "workflows", "seat"), { recursive: true });
-    await writeFile(join(root, "workflows", "seat", "Dockerfile"), "FROM node:24-slim\n");
-    return withDocker(
-      root,
-      `"rootless", image: "registry.example.test/sandbox:1", ${seat}: import.meta.resolve("./seat")`,
-    );
-  };
-  const user = await instance("user");
-  const refused = mkWorld(user, { imageUser: "120000" });
-  assert.equal(await up(["--yes"], refused.io), 1);
-  assert.match(
-    refused.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and its User Container's image declares `USER 120000`, a uid of the Docker daemon \(2375 and 100000 to 165535\): root in a container of the daemon could then read and change the files of the User Container/,
-  );
-  const userOk = mkWorld(user, { imageUser: "1000" });
-  assert.equal(await up(["--yes"], userOk.io), 0, userOk.err.join(""));
-  const effector = await instance("effector");
-  await writeFile(
-    join(effector, "workflows", "dockered.ts"),
-    (await readFile(join(effector, "workflows", "dockered.ts"), "utf8")).replace(
-      'effector: import.meta.resolve("./seat")',
-      'effector: { image: import.meta.resolve("./seat") }',
-    ),
-  );
-  const effectorRefused = mkWorld(effector, { imageUser: "2375" });
-  assert.equal(await up(["--yes"], effectorRefused.io), 1);
-  assert.match(
-    effectorRefused.err.join(""),
-    /and its Sandbox Effector's image declares `USER 2375`, a uid of the Docker daemon .*the files of the Sandbox Effector/,
-  );
-});
-
-test("rootful Docker access converges with a warning of what its Workspace code can do, and the daemon's uid is no refusal there (ADR-0085)", async () => {
-  // A User Container beside it: the warning names it.
+test("Docker access with a User Container converges with one warning of the User Container, and an image's USER is no refusal (ADR-0085)", async () => {
   const root = await withDocker(
     await withImage(await mkInstance(`export default { name: "myinst" };\n`), "default"),
-    '"rootful", user: "registry.example.test/user:1"',
+    'true, user: "registry.example.test/user:1"',
   );
+  // The daemon is root in the guest: no uid of a seat is the daemon's.
   const w = mkWorld(root, { imageUser: "2375" });
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
   const err = w.err.join("");
-  assert.match(err, /docker: workflow "dockered": rootful Docker access \(ADR-0085\)/);
-  assert.match(
-    err,
-    /warning: docker: workflow "dockered" has a workspace\(\) with rootful Docker access, so the token protection is off in its Sandbox/,
-  );
-  assert.match(
-    err,
-    /act as each Agent of the Sandbox with the Stand-in of the control token: read each Agent's Menu, deliver its picks, and mark its notices heard/,
-  );
-  assert.match(err, /send entries to the record of each Agent's conversation that the Orchestrator keeps/);
-  // The converge's placements have a Held plan for each Workspace, also one that holds nothing.
-  assert.match(err, /spend the Stand-in of no Held secret: the Sandbox holds none/);
-  assert.match(err, /reach the files and processes of the User Container/);
+  assert.match(err, /docker: workflow "dockered": Docker access \(ADR-0085\)/);
+  const warnings = err.split("\n").filter((l) => l.startsWith("warning: docker:"));
+  assert.deepEqual(warnings, [
+    'warning: docker: workflow "dockered" has a workspace() with Docker access and a User Container: Workspace code ' +
+      "can be root in the Sandbox's kernel and reach the files and processes of the User Container, and so the " +
+      "credentials of a person's session there, such as a forwarded ssh agent, which jr2 does not see (ADR-0085, ADR-0005)",
+  ]);
   assert.ok(
     w.kube.applied.some((m) => m.includes('"name":"jr2-sandbox-privileged"')),
     "the policy is applied",
   );
-  assert.equal(typeof imagesOf(w).dockerd, "string", "one Kit image for both values");
+  assert.equal(typeof imagesOf(w).dockerd, "string");
 });
 
-test("rootless Docker access gives no warning of the token protection (ADR-0085)", async () => {
+test("Docker access with no User Container converges with no warning of Docker access (ADR-0085)", async () => {
   const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
-  assert.doesNotMatch(w.err.join(""), /token protection/);
-});
-
-test("a trial pod whose status reports no uid stops a converge with rootless Docker access, by name; rootful and no Docker converge (ADR-0085)", async () => {
-  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`));
-  const w = mkWorld(root);
-  w.kube.trialUid = undefined;
-  assert.equal(await up(["--yes"], w.io), 1);
-  assert.match(
-    w.err.join(""),
-    /refusing: workflow "dockered" has a workspace\(\) with rootless Docker access, and the trial pod on the RuntimeClass kata-jr2 on kind-test-control-plane reported no uid for its container .*\(ADR-0085\)/,
-  );
-  assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
-  // Rootful Docker access reads no uid at its provision, and an Instance with no Docker access reads none.
-  const rootful = mkWorld(await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"'));
-  rootful.kube.trialUid = undefined;
-  assert.equal(await up(["--yes"], rootful.io), 0, rootful.err.join(""));
-  const plain = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
-  plain.kube.trialUid = undefined;
-  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
-});
-
-test("in the node's-kernel case jr2 up refuses rootful Docker access with its value (ADR-0085)", async () => {
-  const root = await withDocker(await mkInstance(`export default { name: "myinst" };\n`), '"rootful"');
-  const w = mkWorld(root);
-  w.kube.runtimeClasses = [];
-  w.kube.nodes[0]!.metadata.labels = {};
-  w.kube.kvm["kind-test-control-plane"] = "no";
-  assert.equal(await up(["--yes"], w.io), 1);
-  assert.match(
-    w.err.join(""),
-    /workflow "dockered" has a workspace\(\) with Docker access \("rootful"\), and this Instance's Isolation case is the node's kernel/,
-  );
+  assert.doesNotMatch(w.err.join(""), /warning: docker:/);
 });
 
 test("a Docker daemon's share that leaves the Harness below its floor is refused at jr2 up, by name (ADR-0085, ADR-0060)", async () => {
   const root = await withDocker(
     await mkInstance(`export default { name: "myinst" };\n`),
-    '{ access: "rootless", resources: { limits: { memory: "1920Mi" } } }',
+    '{ enabled: true, resources: { limits: { memory: "1920Mi" } } }',
   );
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 1);

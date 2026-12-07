@@ -274,50 +274,42 @@ test("resources layer over the workspace()'s Size field by field; user replaces 
   );
 });
 
-test("docker replaces the workspace()'s Docker access whole: it lowers it, or raises none to rootless (ADR-0085)", () => {
-  const dockered = workspace(research(), { repos, docker: "rootless" });
+test("docker replaces the workspace()'s Docker access whole, its share included (ADR-0085)", () => {
+  const dockered = workspace(research(), { repos, docker: true });
   const plain = workspace(research(), { repos });
-  assert.equal(sandboxPartsOf(customize(dockered, { docker: "none" })).docker, "none");
-  assert.equal(sandboxPartsOf(customize(plain, { docker: "rootless" })).docker, "rootless");
-  assert.equal(sandboxPartsOf(dockered).docker, "rootless", "the original keeps its own");
+  assert.equal(sandboxPartsOf(customize(dockered, { docker: false })).docker, false);
+  assert.equal(sandboxPartsOf(customize(plain, { docker: true })).docker, true);
+  assert.equal(sandboxPartsOf(dockered).docker, true, "the original keeps its own");
   assert.equal(sandboxPartsOf(plain).docker, undefined);
-  // The walk reports what the provision will do: none asks for no daemon.
+  // The walk reports what the provision will do: false asks for no daemon.
   assert.deepEqual(
-    partsOf([customize(plain, { docker: "rootless" })]).sizes.map((s) => s.docker),
-    ["rootless"],
+    partsOf([customize(plain, { docker: true })]).sizes.map((s) => s.docker),
+    [true],
   );
   assert.deepEqual(
-    partsOf([customize(dockered, { docker: "none" })]).sizes.map((s) => s.docker),
+    partsOf([customize(dockered, { docker: false })]).sizes.map((s) => s.docker),
     [undefined],
   );
-  // A rootful Machine: a composer lowers it, to rootless with a share, or to none.
-  const rootful = workspace(research(), { repos, docker: "rootful" });
-  assert.equal(sandboxPartsOf(customize(rootful, { docker: "none" })).docker, "none");
-  const share = { access: "rootless" as const, resources: { limits: { memory: "1Gi" } } };
-  assert.deepEqual(sandboxPartsOf(customize(rootful, { docker: share })).docker, share);
+  // A share replaces the whole value, and a value with no share drops the author's share.
+  const share = { enabled: true as const, resources: { limits: { memory: "1Gi" } } };
+  assert.deepEqual(sandboxPartsOf(customize(dockered, { docker: share })).docker, share);
   assert.deepEqual(
-    partsOf([customize(rootful, { docker: share })]).sizes.map((s) => [s.docker, s.dockerResources]),
-    [["rootless", share.resources]],
+    partsOf([customize(dockered, { docker: share })]).sizes.map((s) => [s.docker, s.dockerResources]),
+    [[true, share.resources]],
   );
+  const shared = workspace(research(), { repos, docker: share });
   assert.deepEqual(
-    partsOf([rootful]).sizes.map((s) => s.docker),
-    ["rootful"],
+    partsOf([customize(shared, { docker: true })]).sizes.map((s) => [s.docker, s.dockerResources]),
+    [[true, undefined]],
   );
-  // Refused at run time, for a call that the types do not see: never rootful, in either shape.
-  for (const docker of ["rootful", { access: "rootful" }]) {
+  // Refused at run time, for a call that the types do not see.
+  for (const docker of ["rootful", "rootless", { access: "rootful" }]) {
     assert.throws(
       () => customize(plain, { docker } as never),
-      /customize\(\): `docker` cannot be "rootful": only the Machine's author gives Workspace code root in the guest/,
+      /customize\(\): (`docker` is true, false or \{ enabled: true, resources\? \}|docker\.access is not accepted)/,
     );
   }
-  assert.throws(
-    () => customize(plain, { docker: "yes" } as never),
-    /customize\(\): `docker` is "none", "rootless" or \{ access, resources\? \} \(got "yes"\)/,
-  );
-  assert.throws(
-    () => customize(research(), { docker: "rootless" } as never),
-    /customize\(\): `docker` say what a SANDBOX/,
-  );
+  assert.throws(() => customize(research(), { docker: true } as never), /customize\(\): `docker` say what a SANDBOX/);
 });
 
 test("image/user/repos on a Machine that composes no Sandbox fails, because there is nothing to name", () => {

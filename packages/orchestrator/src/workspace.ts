@@ -331,10 +331,9 @@ export type PlaceRequest = {
   effector?: string;
   /** How far up the Harness reads an Agent's context files (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
-  /** The Workspace's Docker access (ADR-0085), only when it has one: the pod gets the container
-   * `dockerd`, whose daemon runs rootless or as root in the guest. Absent → `"none"`: no Docker
-   * daemon. */
-  docker?: "rootless" | "rootful";
+  /** True when the Workspace has Docker access (ADR-0085): the pod gets the container `dockerd`,
+   * whose daemon runs as root in the guest. Absent: no Docker daemon. */
+  docker?: true;
   /** The Docker daemon's split of the Size (ADR-0085), as stated. Absent → no limit of its own. */
   dockerResources?: Size;
   /** The hash of the Assembly the run holds (ADR-0069). When it is not the current one, an image
@@ -820,38 +819,32 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // ADR-0085: a fact of the Machine, like its image, and never of a run. The daemon is a container
   // of the pod that is privileged in the guest, so only a Sandbox on a kernel of its own has it.
   /**
-   * Docker access: whether the Sandbox has a Docker daemon that its Agents' programs can use, and
-   * as whom the daemon runs.
-   * - `"none"` (default): no Docker daemon.
-   * - `"rootless"`: a rootless Docker daemon in a container of the Sandbox. Use this value when
-   *   your Agents need Docker. Code that runs in a container of the daemon cannot read what the
-   *   Harness holds, so it cannot act as an Agent.
-   * - `"rootful"`: the daemon runs as root in the Sandbox's kernel. Only this name gives it. A
-   *   container that the Agents' programs start can then be root in that kernel, read and change
-   *   each file of the Sandbox's other containers, act as each Agent of the Sandbox, spend each
-   *   Stand-in of the Sandbox at its host, use the secrets and the push and signing keys that its
-   *   Sandbox Effector holds, and reach a person's session in its User Container. `jr2 up` warns at
-   *   each converge. `docker run --memory` holds.
-   * - `{ access, resources }`: one of the two values above, and the daemon's part of the Size
-   *   (see {@link DockerDaemon}).
+   * Docker access: whether the Sandbox has a Docker daemon that its Agents' programs can use.
+   * - `false` (default): no Docker daemon.
+   * - `true`: a Docker daemon in a container of the Sandbox, as root in the Sandbox's kernel. A
+   *   container that the Agents' programs start can be root in that kernel and reach each file and
+   *   process of the Sandbox: `/work`, and the Stand-in of each secret that the `workspace()`
+   *   grants, which its code can read without Docker. No key of jr2's is in the Sandbox. With a
+   *   User Container, it can also reach a person's session there, so `jr2 up` warns at each
+   *   converge.
+   * - `{ enabled: true, resources }`: `true`, and the daemon's part of the Size (see
+   *   {@link DockerDaemon}).
    *
-   * The Agents' programs reach the daemon at `DOCKER_HOST=tcp://127.0.0.1:2375`, which is in their
-   * env. The Sandbox Image brings the `docker` CLI: jr2 adds none, and the Sandbox does not start
-   * without it. The daemon mounts `/work` and each `/repos/<key>` at the same paths, so
-   * `-v /work/...:/...` names the same files. A file that a container of the daemon writes under a
-   * Repo Slot's folder on `/work` belongs to the work group and is group-writable, so the Agent can
-   * change it; elsewhere it has the mode that the container gives it. A container that runs git on
-   * a Worktree also needs `-v /repos:/repos:ro`. An image pull goes through the Egress list: list
-   * each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io` and
-   * `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
+   * The daemon listens on Docker's own socket, `/var/run/docker.sock`, where each tool looks for it,
+   * with no setting. The Sandbox Image brings the `docker` CLI: jr2 adds none, and the Sandbox does
+   * not start without it. The daemon mounts `/work` at the same path, so `-v /work/...:/...` names
+   * the same files. A file that a container of the daemon writes under a Repo Slot's folder on
+   * `/work` is root's, with the work group, and group-writable, so the Agent can change it;
+   * elsewhere it has the mode that the container gives it. An image pull goes through the Egress
+   * list: list each name of the registry, for Docker Hub `registry-1.docker.io`, `auth.docker.io`
+   * and `production.cloudfront.docker.com`. A registry cannot be an Intercepted host.
    *
-   * Docker access needs a Sandbox on a kernel of its own: in the node's-kernel case, `jr2 up`
-   * refuses the Machine. Without a part of the Size, the daemon's containers use the Size of the
-   * Sandbox, and with `"rootless"`, `docker run --memory` does not limit them. The Instance that
-   * registers the Machine can lower the value, or raise `"none"` to `"rootless"`, with
-   * `customize(machine, { docker })`; it can never set `"rootful"`.
+   * Docker access needs a Sandbox on a kernel of its own: outside the VM case, `jr2 up` refuses the
+   * Machine. Without a part of the Size, the daemon's containers use the Size of the Sandbox;
+   * `docker run --memory` limits them. The Instance that registers the Machine can change the value
+   * with `customize(machine, { docker })`.
    */
-  docker?: "none" | "rootless" | "rootful" | DockerDaemon;
+  docker?: boolean | DockerDaemon;
 };
 
 // How a Workspace with a declared door is configured (ADR-0012, ADR-0033) — the wrapper's own
@@ -985,9 +978,9 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  *   `jr2 up` checks the list again against the Instance's `fence`.
  * - a `projectContext` that is not `"worktree"` or `"workspace"`: ``workspace(): `projectContext` is
  *   "worktree" or "workspace" (got <value>) (ADR-0062).``
- * - a `docker` that is not `"none"`, `"rootless"`, `"rootful"` or a {@link DockerDaemon}:
- *   ``workspace(): `docker` is "none", "rootless", "rootful" or { access, resources? } (got <value>)
- *   — …`` (ADR-0085), and the refusals of {@link DockerDaemon}
+ * - a `docker` that is not a boolean or a {@link DockerDaemon}: ``workspace(): `docker` is true,
+ *   false or { enabled: true, resources? } (got <value>) — …`` (ADR-0085), and the refusals of
+ *   {@link DockerDaemon}
  * - a bad `effector`: ``workspace(): `effector` is { image } — a `file:` URL to a docker context
  *   or a registry ref (got <value>) — effector: { image: import.meta.resolve("./effector") }
  *   (ADR-0068).``
@@ -1560,7 +1553,7 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         ...(parts.effector !== undefined ? { effector: parts.effector.image } : {}),
         ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
         // Re-read like the images (ADR-0049): a `customize()` that changed it reaches this provision.
-        ...(docker !== undefined ? { docker: docker.access } : {}),
+        ...(docker !== undefined ? { docker: true as const } : {}),
         ...(docker?.resources !== undefined ? { dockerResources: docker.resources } : {}),
         ...(binding.assembly !== undefined ? { assembly: binding.assembly } : {}),
       },

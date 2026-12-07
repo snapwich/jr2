@@ -78,9 +78,7 @@ import {
   doorCompat,
   matchCredential,
   packAssembly,
-  DOCKERD_UIDS_TEXT,
   SANDBOX_PRIVILEGED_POLICY,
-  isDockerdUser,
   LABEL_GIT_PUSH,
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
@@ -217,7 +215,7 @@ import {
   planAgentSandbox,
 } from "../agent-sandbox-install.ts";
 import { applySandboxPolicies } from "../sandbox-policies.ts";
-import { rootfulWarnings } from "../docker-access.ts";
+import { userContainerWarnings } from "../docker-access.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
 import {
@@ -822,31 +820,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     for (const d of docker) {
       activity(
         io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access ("${d.access}"), ` +
+        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with Docker access, ` +
           "and this Instance's Isolation case is the node's kernel: no Sandbox node has jr2's Kata, so its Docker " +
           "daemon's privileged container would be root on the node (ADR-0085). Run the Instance on nodes with KVM, " +
-          'or set `docker: "none"` on that workspace() (or with customize() where it is registered).',
-      );
-    }
-    return 1;
-  }
-  // The provision of a Workspace with rootless Docker access reads each container's uid from the pod's status,
-  // and fails a pod that reports none (ADR-0085). A trial pod on jr2's RuntimeClass that reports none shows a kubelet
-  // or container runtime that never reports it, so each such Machine is refused here, by name, and not at each
-  // provision of a run.
-  const noUid = isolation?.case === "kata" ? (isolation.noUid ?? []) : [];
-  const unreadable = docker.filter((d) => d.access === "rootless");
-  if (unreadable.length > 0 && noUid.length > 0) {
-    for (const d of unreadable) {
-      activity(
-        io,
-        `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and ` +
-          `the trial pod on the RuntimeClass ${KATA_RUNTIME_CLASS} on ${noUid.join(", ")} reported no uid for its ` +
-          "container (`status.containerStatuses[].user.linux.uid`): jr2 reads the uid of each container of a " +
-          "Sandbox pod with Docker access there, to see that none runs as a uid of the Docker daemon, and a uid that " +
-          "the kubelet does not report is never taken for another (ADR-0085). The kubelet and the container runtime " +
-          'of each Sandbox node must report it (a kubelet and a containerd that support it), or set `docker: "none"` ' +
-          "on that workspace() (or with customize() where it is registered).",
+          "or set `docker: false` on that workspace() (or with customize() where it is registered).",
       );
     }
     return 1;
@@ -1022,45 +999,6 @@ export async function up(args: string[], io: Io): Promise<number> {
       }
       converged.sandbox[key] = ref;
     }
-    // Rootless Docker access keeps ADR-0076's guarantee only when no container of the pod but the daemon's runs as
-    // a uid of the daemon: its own, or one of its subordinate range (ADR-0085). Each BUILT image of such a Workspace
-    // whose `USER` is such a uid is refused here, before the first provision: the Sandbox Image (the Harness, and the
-    // Sandbox Effector when it names no image of its own), the User Container's image and the Sandbox Effector's own
-    // image. A registry ref's `USER` is not read (ADR-0037), and nor is the uid of a `USER` given by name: the
-    // provision reads each such uid off the pod. A rootful daemon runs as root, so the other uids change nothing
-    // there.
-    const builtKey = (url: string): string | undefined => {
-      const dir = contexts.find((c: CarriedImage) => c.url === url)?.dir;
-      return dir && contextDigests.get(dir);
-    };
-    for (const d of docker) {
-      if (d.access !== "rootless") continue;
-      const seats: Array<{ key: string | undefined; image: string; seat: string }> = [
-        {
-          key: d.image === undefined ? (fallback ? "default" : undefined) : builtKey(d.image),
-          image: "Sandbox Image",
-          seat: "the Harness",
-        },
-        ...(d.userImage !== undefined
-          ? [{ key: builtKey(d.userImage), image: "User Container's image", seat: "the User Container" }]
-          : []),
-        ...(d.effectorImage !== undefined
-          ? [{ key: builtKey(d.effectorImage), image: "Sandbox Effector's image", seat: "the Sandbox Effector" }]
-          : []),
-      ];
-      for (const { key, image, seat } of seats) {
-        const user = key !== undefined ? converged.sandboxUser[key] : undefined;
-        if (user === undefined || !isDockerdUser(user)) continue;
-        activity(
-          io,
-          `refusing: workflow "${d.workflow}"${onMachine(d.path)} has a workspace() with rootless Docker access, and its ` +
-            `${image} declares \`USER ${user}\`, a uid of the Docker daemon (${DOCKERD_UIDS_TEXT}): root in a ` +
-            `container of the daemon could then read and change the files of ${seat} on a volume that they share. ` +
-            "Give the image a USER that is not one of these uids (ADR-0085).",
-        );
-        return 1;
-      }
-    }
   } else {
     activity(io, "sandbox images: skipped (no registered Machine composes a Sandbox)");
   }
@@ -1179,8 +1117,8 @@ export async function up(args: string[], io: Io): Promise<number> {
   const placements = secretPlacementsOf(config, placementWalk, { secretKeys, valueLength });
   for (const line of placements.report) activity(io, line);
   for (const warning of placements.warnings) activity(io, `warning: ${warning}`);
-  // Rootful Docker access (ADR-0085): what Workspace code can do in such a Sandbox, from the placements just read.
-  for (const line of rootfulWarnings(docker, placements)) activity(io, line);
+  // Docker access with a User Container (ADR-0085): Workspace code reaches a person's session there.
+  for (const line of userContainerWarnings(docker)) activity(io, line);
   // The `token` Hooks' digests (ADR-0078): the sha-256 of each value, which the Orchestrator mounts
   // in `jr2-hook-digests`. The value itself never leaves this host or the user's Secret.
   const hookDigests: Record<string, string> = {};

@@ -134,9 +134,7 @@ const openSecretOf = new WeakMap<object, object>();
 /**
  * Name an Effect secret: `secret("jira")`. The name is the `name` of an entry in the `secrets`
  * list of `jr2.config.ts`. The Effector reads the value and puts it into the call, or into the env
- * of a `command`. The Agent never reads it, and the Orchestrator never holds it. In a Sandbox with
- * rootful Docker access, Workspace code can read each value that its Sandbox Effector holds
- * (ADR-0085).
+ * of a `command`. The Agent never reads it, and the Orchestrator never holds it.
  *
  * Use it in `bearer`, `basic` or `text`, or in the `env` of a `command`. In an `env`,
  * `secret("x")` gives the value, and `secret("x").path` gives the path of a file that holds the
@@ -192,8 +190,7 @@ const openSecretOf = new WeakMap<object, object>();
  *   types: {} as { context: Input; input: Input },
  *   actors: {
  *     cut: worktree(),
- *     // The command reads the file at $KUBECONFIG. The Agent does not read the secret (except
- *     // with rootful Docker access, ADR-0085).
+ *     // The command reads the file at $KUBECONFIG. The Agent does not read the secret.
  *     deploy: command(["kubectl", "apply", "-f", "k8s/"], {
  *       env: { KUBECONFIG: secret("kube").path },
  *     }),
@@ -1464,8 +1461,7 @@ function parseDuration(d: Duration): number {
 /**
  * Make an `http` Effect: a call to a URL, with Effect secrets that the Agent does not read. Put it
  * in `actors`, and invoke it by its key: `actors: { comment: http({ ... }) }`, then `invoke: {
- * src: "comment" }`. In a Sandbox with rootful Docker access, Workspace code can read what the
- * Sandbox Effector holds for an `http` with a file body (ADR-0085).
+ * src: "comment" }`.
  *
  * It runs in the Instance Effector, which `jr2 up` deploys when a Machine has an `http` Effect.
  * With `body: file(...)`, it runs in the Sandbox Effector of the Workspace whose body invokes it,

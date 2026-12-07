@@ -417,9 +417,6 @@ export function mcpUrlRefusals(config: JR2Config | undefined): string[] {
  * sends a Worktree file names it — a file that the Agent wrote. */
 function spendersOf(pod: ReturnType<typeof workspacePodsOf>[number], secret: string): string | undefined {
   if (pod.secrets.includes(secret)) return "its workspace() lists it under secrets";
-  // Rootful Docker access (ADR-0085): a container that Workspace code starts reads each Stand-in of the pod.
-  if (pod.docker === "rootful")
-    return "its workspace() has rootful Docker access, so Workspace code can read each Stand-in of its Sandbox";
   for (const effect of pod.effects) {
     if (!(effect.secrets ?? []).includes(secret)) continue;
     if (effect.kind === "command") return `the command Effect "${effect.name}" names it`;
