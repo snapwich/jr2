@@ -68,6 +68,8 @@ type lfsServer struct {
 	// echoAuth answers each batch that carries the Authorization it wants 403, with a message that
 	// echoes that Authorization, as a server that dumps the request does.
 	echoAuth string
+	// actionHeader, when set, gives the headers of each action of an object.
+	actionHeader func(oid string) map[string]string
 }
 
 const hrefHeader = "X-Jr2-Href-Header"
@@ -142,6 +144,9 @@ func (s *lfsServer) batch(w http.ResponseWriter, r *http.Request, base string) {
 			continue
 		}
 		obj := object{Oid: o.Oid, Size: o.Size}
+		if s.actionHeader != nil {
+			header = s.actionHeader(o.Oid)
+		}
 		switch {
 		case req.Operation == "download" && s.held(o.Oid) != nil:
 			obj.Actions = map[string]action{"download": {Href: base + "/down/" + o.Oid, Header: header}}

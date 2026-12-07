@@ -70,6 +70,25 @@ const lfsErrorMax = 64 << 10
 // lfsRedirectsMax bounds the redirects of one request to an href.
 const lfsRedirectsMax = 3
 
+// lfsActionHeadersMax bounds the headers of one action. A server gives an action one to a few
+// headers (an Authorization, a few signed `x-amz-*` headers); each value is a credential that the
+// scrubber holds in each of its forms.
+const lfsActionHeadersMax = 32
+
+// lfsHeaderNameMax bounds the bytes of the name of a header of an action: a name is a short token.
+const lfsHeaderNameMax = 256
+
+// lfsHeaderValueMax bounds the bytes of the value of a header of an action. Common servers refuse
+// a header line above 8 to 16 KiB, so a longer value cannot be a credential that the href takes.
+const lfsHeaderValueMax = 16 << 10
+
+// lfsBuiltFormsMax bounds the bytes of the forms (scrub.Forms) of the action header values that
+// one push registers with the scrubber: each distinct value is held in each of its forms, which
+// take about 8 times the bytes of a token and up to about 150 times the bytes of a value that is
+// not ASCII. 32 MiB holds the distinct tokens of about 4 MiB of values, more than the batches of
+// lfsObjectsMax objects give with a token for each batch or for each object. A test changes it.
+var lfsBuiltFormsMax = 32 << 20
+
 // lfsAPI is the batch API of one LFS server: its url, and the headers that git-lfs-authenticate
 // gave for it.
 type lfsAPI struct {
@@ -355,12 +374,66 @@ func (c *call) pushDir(dir func(*secrets.GitAuth) string) string {
 // value, and the part after its scheme (`Basic x`, `RemoteAuth x`). A value shorter than
 // scrub.MinLength would match ordinary text, so it is not registered.
 func (c *call) addBuilt(value, name string) {
+	for _, part := range builtParts(value) {
+		c.built[part] = name
+	}
+}
+
+// builtParts are the parts of a credential value that the scrubber holds: the whole value, and the
+// part after its scheme, each when it is at least scrub.MinLength bytes.
+func builtParts(value string) []string {
+	var parts []string
 	if len(value) >= scrub.MinLength {
-		c.built[value] = name
+		parts = append(parts, value)
 	}
 	if _, rest, ok := strings.Cut(value, " "); ok && len(rest) >= scrub.MinLength {
-		c.built[rest] = name
+		parts = append(parts, rest)
 	}
+	return parts
+}
+
+// addActionHeaders registers the header values of an action with the scrubber, as addBuilt does,
+// after it checks them against the bounds: at most lfsActionHeadersMax headers, each name at most
+// lfsHeaderNameMax bytes and each value at most lfsHeaderValueMax bytes, and at most
+// lfsBuiltFormsMax bytes of forms for the distinct values of the whole push. A header above a
+// bound is refused and not cut: a cut value is a credential that the scrubber does not hold. The
+// text of a refusal names no header, since a name or a value can carry the credential.
+func (c *call) addActionHeaders(header map[string]string) error {
+	if len(header) > lfsActionHeadersMax {
+		return fmt.Errorf("it gives %d headers, more than the %d that jr2 sends with one action",
+			len(header), lfsActionHeadersMax)
+	}
+	for k, v := range header {
+		switch {
+		case len(k) > lfsHeaderNameMax:
+			return fmt.Errorf("it gives a header name of more than %d bytes", lfsHeaderNameMax)
+		case len(v) > lfsHeaderValueMax:
+			return fmt.Errorf("it gives a header value of more than %d bytes", lfsHeaderValueMax)
+		}
+	}
+	for _, v := range header {
+		for _, part := range builtParts(v) {
+			if _, ok := c.built[part]; ok {
+				continue
+			}
+			c.builtForms += formsSize(part)
+			if c.builtForms > lfsBuiltFormsMax {
+				return fmt.Errorf("the batch answers of this push give more header values than the scrubber "+
+					"holds for one push (%d bytes of their forms)", lfsBuiltFormsMax)
+			}
+			c.built[part] = "lfs:action-header"
+		}
+	}
+	return nil
+}
+
+// formsSize is the bytes of the forms of value that the scrubber holds.
+func formsSize(value string) int {
+	n := 0
+	for _, f := range scrub.Forms(value) {
+		n += len(f)
+	}
+	return n
 }
 
 func isDigits(s string) bool {
@@ -464,8 +537,8 @@ func (c *call) lfsSend(ctx context.Context, client *http.Client, method string, 
 	if err := c.hrefRefusal(u); err != nil {
 		return fmt.Errorf("an href of the server's batch answer is refused: %w", err)
 	}
-	for _, v := range a.Header {
-		c.addBuilt(v, "lfs:action-header")
+	if err := c.addActionHeaders(a.Header); err != nil {
+		return fmt.Errorf("an action of the server's batch answer is refused: %w", err)
 	}
 	target := withoutQueries(a.Href)
 	for attempt := 0; ; attempt++ {

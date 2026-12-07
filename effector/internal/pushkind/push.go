@@ -148,6 +148,9 @@ type call struct {
 	repo  *gitclean.Repo
 	// built is what this call built from a secret, for the scrubber.
 	built map[string]string
+	// builtForms is the bytes of the forms of the LFS action header values in built
+	// (addActionHeaders).
+	builtForms int
 	// sshLog is where ssh's own stderr goes, beside git's (ADR-0068): the line ssh ends on — "No
 	// user exists for uid", a refused connection, a host key — is what a reason names.
 	sshLog string

@@ -218,3 +218,67 @@ func TestTheHeaderOfGitLFSAuthenticateIsScrubbedFromTheReason(t *testing.T) {
 		t.Fatalf("the reason holds the header of git-lfs-authenticate: %q", out.Reason)
 	}
 }
+
+// The headers of an action are the server's word, and each value goes to the scrubber as a
+// credential: so their count, the size of each name and value, and the size of what one push
+// registers are bounded. Above a bound the push is `rejected` at the upload, no PUT is sent, and
+// the branch does not move. A value is never cut: a cut value is a credential that is not scrubbed.
+func TestTheHeadersOfAnActionAreBounded(t *testing.T) {
+	many := map[string]string{}
+	for i := range lfsActionHeadersMax + 1 {
+		many[fmt.Sprintf("X-Header-%d", i)] = "a-header-value"
+	}
+	for _, tc := range []struct {
+		name, reason string
+		header       func(oid string) map[string]string
+		formsMax     int
+	}{
+		{name: "too many headers", reason: fmt.Sprintf("more than the %d", lfsActionHeadersMax),
+			header: func(string) map[string]string { return many }},
+		{name: "a long name", reason: fmt.Sprintf("a header name of more than %d bytes", lfsHeaderNameMax),
+			header: func(string) map[string]string {
+				return map[string]string{"X-" + strings.Repeat("n", lfsHeaderNameMax): "a-header-value"}
+			}},
+		{name: "a long value", reason: fmt.Sprintf("a header value of more than %d bytes", lfsHeaderValueMax),
+			header: func(string) map[string]string {
+				return map[string]string{"Authorization": "Bearer " + strings.Repeat("v", lfsHeaderValueMax)}
+			}},
+		{name: "the total of one push", reason: "more header values than the scrubber holds for one push",
+			header: func(oid string) map[string]string {
+				return map[string]string{"Authorization": "RemoteAuth tok-" + oid}
+			},
+			// One object's value fits; the value of the second object does not.
+			formsMax: formsSize("tok-"+sum256("one\n")) + formsSize("RemoteAuth tok-"+sum256("one\n")) + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.formsMax != 0 {
+				old := lfsBuiltFormsMax
+				lfsBuiltFormsMax = tc.formsMax
+				t.Cleanup(func() { lfsBuiltFormsMax = old })
+			}
+			f := lfsFixture(t, "")
+			lfs := newLFSServer(t, f)
+			lfs.actionHeader = tc.header
+			srv := httptest.NewServer(lfs)
+			t.Cleanup(srv.Close)
+			lfsConfigAtBase(t, f, srv.URL+"/lfs")
+			before := remoteRef(f)
+			putObject(t, f.pod.GitDir, sum256("one\n"), []byte("one\n"))
+			putObject(t, f.pod.GitDir, sum256("two\n"), []byte("two\n"))
+			f.pod.Commit("two large files",
+				map[string]string{"one.bin": pointerOf("one\n"), "two.bin": pointerOf("two\n")})
+			out := f.runner.Run(t.Context(), f.lfsRequest(false))
+			if out.Outcome != wire.OutcomeRejected || out.Push.Stage != stageUpload ||
+				!strings.Contains(out.Reason, tc.reason) {
+				t.Fatalf("got %+v %+v", out, out.Push)
+			}
+			want := 0
+			if tc.formsMax != 0 {
+				want = 1 // the first object's PUT
+			}
+			if n := len(puts(lfs.requests())); n != want || remoteRef(f) != before {
+				t.Fatalf("%d PUTs, want %d; the branch moved: %v", n, want, remoteRef(f) != before)
+			}
+		})
+	}
+}
