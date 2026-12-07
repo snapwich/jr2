@@ -6,9 +6,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
 import {
+  capabilityKeyConfigMap,
   capabilityKeyPublic,
+  CAPABILITY_KEY_CONFIGMAP,
   CAPABILITY_KEY_SECRET,
+  ensureCapabilityKey,
   newCapabilityKey,
+  readCapabilityKey,
   probeLines,
   repoCacheConfigMap,
   repoCacheObjects,
@@ -86,4 +90,110 @@ test("the capability key: a PKCS #8 Ed25519 key in the operator's namespace, and
   assert.equal(capabilityKeyPublic({}), undefined);
   assert.equal(capabilityKeyPublic(undefined), undefined);
   assert.notEqual(newCapabilityKey("jr2-system").publicKey, publicKey, "each key is new");
+});
+
+/** A cluster that records each read and each write, with the objects of `have` by `<namespace>/<kind>/<name>`. */
+function fakeKube(have: Record<string, unknown> = {}) {
+  const reads: string[] = [];
+  const applied: Array<Record<string, any>> = [];
+  const objects = new Map(Object.entries(have));
+  return {
+    reads,
+    applied,
+    async getJson<T>(opts: { kind: string; name: string; namespace?: string }): Promise<T | undefined> {
+      const key = `${opts.namespace ?? ""}/${opts.kind.toLowerCase()}/${opts.name}`;
+      reads.push(key);
+      return objects.get(key) as T | undefined;
+    },
+    async create(opts: { manifest: string }): Promise<"created" | "exists"> {
+      const obj = JSON.parse(opts.manifest);
+      const key = `${obj.metadata.namespace}/${String(obj.kind).toLowerCase()}/${obj.metadata.name}`;
+      if (objects.has(key)) return "exists";
+      const data = Object.fromEntries(
+        Object.entries(obj.stringData as Record<string, string>).map(([k, v]) => [
+          k,
+          Buffer.from(v).toString("base64"),
+        ]),
+      );
+      objects.set(key, { ...obj, stringData: undefined, data });
+      return "created";
+    },
+    async apply(opts: { manifest: string }): Promise<void> {
+      applied.push(JSON.parse(opts.manifest));
+    },
+  };
+}
+
+test("the ConfigMap of the capability key holds its public half alone, and each converge that manages the key applies it from the Secret (ADR-0051)", async () => {
+  const pub = Buffer.alloc(32, 7).toString("base64");
+  assert.deepEqual(capabilityKeyConfigMap("jr2-system", pub), {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: {
+      name: CAPABILITY_KEY_CONFIGMAP,
+      namespace: "jr2-system",
+      labels: { "app.kubernetes.io/part-of": "jr2" },
+    },
+    data: { public: pub },
+  });
+  assert.equal(CAPABILITY_KEY_CONFIGMAP, "jr2-capability-key");
+
+  // A key that this converge makes: its public half goes into the ConfigMap.
+  const made = fakeKube();
+  const madeKey = await ensureCapabilityKey(made, { namespace: "jr2-system" });
+  assert.deepEqual(made.applied, [capabilityKeyConfigMap("jr2-system", madeKey)]);
+
+  // A key that exists: the ConfigMap agrees with the Secret that the operator mounts, at each converge.
+  const { manifest, publicKey } = newCapabilityKey("jr2-system");
+  const stringData = (manifest as { stringData: Record<string, string> }).stringData;
+  const secret = {
+    data: Object.fromEntries(Object.entries(stringData).map(([k, v]) => [k, Buffer.from(v).toString("base64")])),
+  };
+  const kept = fakeKube({ "jr2-system/secret/jr2-capability-key": secret });
+  assert.equal(await ensureCapabilityKey(kept, { namespace: "jr2-system" }), publicKey);
+  assert.deepEqual(kept.applied, [capabilityKeyConfigMap("jr2-system", publicKey)]);
+});
+
+test("the public half of a Secret is the half of the private.pem that the operator signs with, also when its public names another key (ADR-0051)", async () => {
+  const a = newCapabilityKey("jr2-system");
+  const b = newCapabilityKey("jr2-system");
+  const b64 = (v: string) => Buffer.from(v).toString("base64");
+  const pemOf = (k: typeof a) => (k.manifest as { stringData: Record<string, string> }).stringData["private.pem"]!;
+  const data = { "private.pem": b64(pemOf(a)), public: b64(b.publicKey) };
+  assert.equal(capabilityKeyPublic(data), a.publicKey);
+  // A private.pem that holds no Ed25519 key cannot sign, so a public beside it gives no key.
+  assert.equal(capabilityKeyPublic({ "private.pem": b64("not a pem"), public: b64(b.publicKey) }), undefined);
+
+  const mixed = fakeKube({ "jr2-system/secret/jr2-capability-key": { data } });
+  assert.equal(await ensureCapabilityKey(mixed, { namespace: "jr2-system" }), a.publicKey);
+  assert.deepEqual(mixed.applied, [capabilityKeyConfigMap("jr2-system", a.publicKey)]);
+});
+
+test("with operator.manage: false the public half is read from the ConfigMap alone, by the strict check, and never from a Secret (ADR-0051)", async () => {
+  const pub = Buffer.alloc(32, 7).toString("base64");
+  const at = "jr2-system/configmap/jr2-capability-key";
+  const read = async (have: Record<string, unknown>) => {
+    const kube = fakeKube(have);
+    const got = await readCapabilityKey(kube, { namespace: "jr2-system" });
+    assert.deepEqual(kube.reads, [at], "one read: the ConfigMap");
+    return got;
+  };
+  assert.equal(await read({ [at]: { data: { public: pub } } }), pub);
+  assert.equal(await read({ [at]: { data: { public: `${pub}\n` } } }), pub);
+  // A Secret that holds the key is not read: the user of `jr2 up` needs no right on the Secrets of jr2-system.
+  const secret = { data: { public: Buffer.from(pub).toString("base64") } };
+  assert.equal(await read({ "jr2-system/secret/jr2-capability-key": secret }), undefined);
+  assert.equal(await read({}), undefined);
+  for (const bad of [
+    "short",
+    Buffer.alloc(31, 7).toString("base64"),
+    Buffer.alloc(33, 7).toString("base64"),
+    Buffer.from(pub).toString("base64"),
+    pub.replace("=", ""),
+    `${pub.slice(0, 10)}-${pub.slice(11)}`,
+  ]) {
+    assert.equal(await read({ [at]: { data: { public: bad } } }), undefined, bad);
+  }
+  assert.equal(await read({ [at]: { data: {} } }), undefined);
+  assert.equal(await read({ [at]: {} }), undefined);
 });

@@ -886,12 +886,14 @@ export type JR2Config = {
     /** `false`: `jr2 up` does not converge the operator, and you run its controller yourself.
      *
      * When a Machine composes a Sandbox, your operator signs each pair's capability at the Repo
-     * cache with an Ed25519 key. Then you make the Secret `jr2-capability-key` in `jr2-system`
-     * yourself, with two keys: `private.pem`, the PKCS #8 PEM of the private key, which your
-     * operator mounts; and `public`, the base64 of the 32 bytes of the public key. `jr2 up` reads
-     * the public key (from `public`, or else from `private.pem`) and writes it into the Repo
-     * cache's config. When it cannot read it, it refuses and names the Secret. With `true`,
-     * `jr2 up` makes this Secret when it is absent.
+     * cache with an Ed25519 key. Then the cluster's admin makes two objects in `jr2-system`: the
+     * Secret `jr2-capability-key` with the key `private.pem`, the PKCS #8 PEM of the private key,
+     * which your operator mounts; and the ConfigMap `jr2-capability-key` with the key `public`,
+     * the base64 of the 32 bytes of the public key. `jr2 up` reads only the ConfigMap and writes
+     * the public key into the Repo cache's config, so it needs no right on the Secrets of
+     * `jr2-system`. When the ConfigMap is absent, or its `public` is not the base64 of 32 bytes,
+     * `jr2 up` refuses and names the ConfigMap. With `true`, `jr2 up` makes the Secret when it is
+     * absent, and at each converge it applies the ConfigMap from the Secret's public key.
      *
      * Default: `true`. */
     manage?: boolean;
