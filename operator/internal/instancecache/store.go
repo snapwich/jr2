@@ -95,9 +95,9 @@ func (s *Server) lockRepo(ctx context.Context, key string) (func(), error) {
 		return nil, err
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := flock(f, syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
-			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+			return func() { _ = flock(f, syscall.LOCK_UN); _ = f.Close() }, nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			_ = f.Close()
@@ -149,28 +149,61 @@ func (s *Server) writeState(st State) error {
 	return err
 }
 
-// updateState reads the state, applies change, and writes it, under the
-// state's own lock: an flock on a file of the volume, so the server and a
-// `probe` or a `gc` that `kubectl exec` starts in the same pod (another
-// process) never lose each other's update, as a Bound that `probe` writes
-// while the server writes LastServed. It is not the Repo's lock, which a
-// fetch holds for minutes.
-func (s *Server) updateState(r Repo, change func(*State)) {
+// lockState takes the state's own lock: an flock on a file of the volume,
+// so the server and a `probe` or a `gc` that `kubectl exec` starts in the
+// same pod (another process) never write one state at once. It is not the
+// Repo's lock, which a fetch holds for minutes.
+func (s *Server) lockState(key string) (func(), error) {
 	s.stateMu.Lock()
-	defer s.stateMu.Unlock()
-	f, err := os.OpenFile(filepath.Join(s.opts.CacheDir, locksDir, r.Key+".state"), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(s.opts.CacheDir, locksDir, key+".state"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		s.stateMu.Unlock()
+		return nil, err
+	}
+	if err := flock(f, syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		s.stateMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		_ = flock(f, syscall.LOCK_UN)
+		_ = f.Close()
+		s.stateMu.Unlock()
+	}, nil
+}
+
+// flock is syscall.Flock, tried again when a signal interrupts it (EINTR).
+func flock(f *os.File, how int) error {
+	for {
+		err := syscall.Flock(int(f.Fd()), how)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
+// updateState reads the state, applies change, and writes it, under the
+// state's lock (lockState), so the server and a `probe` or a `gc` never lose
+// each other's update, as a Bound that `probe` writes while the server
+// writes LastServed.
+func (s *Server) updateState(r Repo, change func(*State)) {
+	s.changeState(r, true, change)
+}
+
+// changeState is updateState; with create false, it changes only a state
+// that exists, and writes none for a Repo that the cache does not know.
+func (s *Server) changeState(r Repo, create bool, change func(*State)) {
+	unlock, err := s.lockState(r.Key)
 	if err != nil {
 		s.log("lock the state of %s: %v", r.Key, err)
 		return
 	}
-	defer func() { _ = f.Close() }()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		s.log("lock the state of %s: %v", r.Key, err)
-		return
-	}
-	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	defer unlock()
 	st, ok := s.readState(r.Key)
 	if !ok {
+		if !create {
+			return
+		}
 		// The first url that the cache admits is the one that it fetches
 		// from, until `jr2 up` states a bound one (Probe). A later caller's
 		// spelling never changes it (fixedURL).
@@ -180,6 +213,14 @@ func (s *Server) updateState(r Repo, change func(*State)) {
 	if err := s.writeState(st); err != nil {
 		s.log("write the state of %s: %v", r.Key, err)
 	}
+}
+
+// served writes when a Custodian last asked for the Repo's refs (LastServed),
+// in a state that exists: after `gc` removed the Repo, it writes no state
+// again for it (ADR-0051).
+func (s *Server) served(r Repo) {
+	now := s.now()
+	s.changeState(r, false, func(st *State) { st.LastServed = &now })
 }
 
 // fixedURL is the Repo as the cache fetches it: the url that `jr2 up` bound,

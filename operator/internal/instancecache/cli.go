@@ -207,20 +207,28 @@ func (s *Server) Status() []StatusLine {
 // GC removes each Repo whose identity is not held and that no Custodian
 // asked for within ttl (ADR-0051: reachability plus age). Eviction removes a
 // whole Repo, never an object inside one (ADR-0004). A Repo is removed under
-// its lock; a fetch that a Custodian makes later clones it again.
+// its lock and under the state's lock, and it is judged again there: a
+// Custodian's ask that `serve` answered after the first judgment keeps it.
+// A fetch that a Custodian makes later clones it again.
 func (s *Server) GC(hold []string, ttl time.Duration) ([]StatusLine, error) {
 	var removed []StatusLine
 	var errs []error
-	for _, line := range s.Status() {
-		if slices.Contains(hold, line.Identity) {
-			continue
+	evict := func(st State) bool {
+		if slices.Contains(hold, st.Identity) {
+			return false
 		}
-		last := line.LastServed
+		last := st.LastServed
 		if last == nil {
-			last = line.LastAttempt
+			last = st.LastAttempt
 		}
-		if last != nil && s.now().Sub(*last) < ttl {
+		return last == nil || s.now().Sub(*last) >= ttl
+	}
+	for _, line := range s.Status() {
+		if !evict(line.State) {
 			continue
+		}
+		if beforeEvict != nil {
+			beforeEvict(line.Key)
 		}
 		ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 		unlock, err := s.lockRepo(ctx, line.Key)
@@ -229,31 +237,48 @@ func (s *Server) GC(hold []string, ttl time.Duration) ([]StatusLine, error) {
 			errs = append(errs, fmt.Errorf("lock %s: %v", line.Key, err))
 			continue
 		}
-		err = s.remove(line.Key)
+		gone, err := s.remove(line.Key, func(st State, ok bool) bool { return ok && evict(st) })
 		unlock()
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		removed = append(removed, line)
+		if gone {
+			removed = append(removed, line)
+		}
 	}
 	return removed, errors.Join(errs...)
 }
 
-// remove deletes the Repo's folder, its state and its index. The folder is
-// renamed first, so a reader never sees half of it.
-func (s *Server) remove(key string) error {
+// beforeEvict is a seam for a test alone: it runs between gc's first
+// judgment of a Repo and its locks.
+var beforeEvict func(key string)
+
+// remove deletes the Repo's folder, its state and its index, when still
+// says yes to the Repo's state as it reads under the state's lock. It holds
+// the state's lock from that read to the end, so no update of the state
+// comes between the judgment and the removal. The folder is renamed first,
+// so a reader never sees half of it. The caller holds the Repo's lock.
+func (s *Server) remove(key string, still func(st State, ok bool) bool) (bool, error) {
+	unlock, err := s.lockState(key)
+	if err != nil {
+		return false, fmt.Errorf("lock the state of %s: %v", key, err)
+	}
+	defer unlock()
+	if !still(s.readState(key)) {
+		return false, nil
+	}
 	dir := s.repoDir(key)
 	trash := dir + ".removing"
 	if err := os.Rename(dir, trash); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	for _, p := range []string{trash, dir + cloningExt, s.stateFile(key), s.indexFile(key, ".lfs"),
 		s.indexFile(key, ".tips")} {
 		if err := os.RemoveAll(p); err != nil {
-			return err
+			return false, err
 		}
 	}
 	s.dropIndex(key)
-	return nil
+	return true, nil
 }
