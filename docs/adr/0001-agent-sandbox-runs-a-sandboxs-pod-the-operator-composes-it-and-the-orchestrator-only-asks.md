@@ -125,11 +125,11 @@ The one Secret that it holds is its own signing key of the Repo cache's capabili
 come and go, so the ClusterRole lets the operator write in each namespace. The ValidatingAdmissionPolicy
 `jr2-operator-boundary`, with its binding, `failurePolicy: Fail` and the action `Deny`, refuses a create, an update or a
 delete by the operator's ServiceAccount of a namespaced object of a kind that its ClusterRole can write, or of a
-subresource of one, in a namespace that does not have the label `jr2.dev/instance`. Its own namespace has no such label,
-so the operator writes no pod there either. A cluster-scoped request is not matched, and neither is its leader election
-(Leases and Events in its own namespace), so a policy that fails to load cannot stop the election. When `jr2 up`
-converges the operator, it applies the policy first, and it stops when the cluster refuses the policy; `jr2 down --all`
-removes it after the operator.
+subresource of one, in a namespace that does not have the label `jr2.dev/instance` with a value that is not empty: a
+label with an empty value names no Instance. Its own namespace has no such label, so the operator writes no pod there
+either. A cluster-scoped request is not matched, and neither is its leader election (Leases and Events in its own
+namespace), so a policy that fails to load cannot stop the election. When `jr2 up` converges the operator, it applies
+the policy first, and it stops when the cluster refuses the policy; `jr2 down --all` removes it after the operator.
 
 ## The Custodian's images are the kit's; the Sandbox's are the author's
 

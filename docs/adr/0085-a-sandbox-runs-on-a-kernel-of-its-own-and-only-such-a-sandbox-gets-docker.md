@@ -55,17 +55,23 @@ cluster that cannot give that boundary.
   configuration, and its drop-in sets `emptydir_mode = "block-plain"`, `disable_guest_seccomp = false`, a measured
   `overhead_memory` and a measured `reconnect_timeout_ms` (below). Its RuntimeClass `kata-jr2` has a measured
   `overhead.podFixed` and the scheduling `nodeSelector` above. Only Sandboxes, Command pods, the pod of the Fence's
-  check and `jr2 up`'s trial pod run on this RuntimeClass. A Custodian, the Instance Custodian and the kit's own pods
-  run no Workspace code ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), and they are regular
-  containers.
+  check and the trial pod of `jr2 up` and of `jr2 cluster init` run on this RuntimeClass. A Custodian, the Instance
+  Custodian and the kit's own pods run no Workspace code
+  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)), and they are regular containers.
 - **Kata with jr2's handler is the one VM runtime that jr2 has measured, and the one that `jr2 up` selects.** The VM
   runtime of a managed cluster (EKS and AKS each have one) is not tested: jr2's trial needs a block device for each
   emptyDir and seccomp in the guest (below), and no run has shown that such a runtime gives them.
 - **`jr2 up` judges the runtime by a trial pod, at each converge.** Before it applies the Instance's pods, it runs a
-  short pod with no privilege on the case's RuntimeClass, on each Sandbox node that serves it. In the VM case the pod
-  must start, run on a kernel other than the node's (a node that reports no kernel version fails it), have the seccomp
-  mode 2, and see its emptyDir as a block device of the guest. In the gVisor case it must start, run on a kernel other
-  than the node's, and see the memory files that the guest agent's guard reads
+  short pod with no privilege on the case's RuntimeClass, on each Sandbox node that serves it. The pod is a pod of the
+  Instance's namespace, and it meets Pod Security `restricted`, so the user of `jr2 up` needs no right in `jr2-system`
+  for it; `jr2 cluster init`, which has no Instance, runs its trial pods in `jr2-system`. The API refuses each pod of a
+  new namespace until the cluster makes its ServiceAccount `default`, so a command applies its short pods again while
+  the API gives that refusal, for at most 60 s; it reads no ServiceAccount. Before it applies them, a command deletes
+  each short pod of the same kind in that namespace that is older than 6 minutes, two times the 3 minutes that a command
+  waits for its own pod: an interrupted command left it. `jr2 down` removes the Instance's namespace with the rest. In
+  the VM case the pod must start, run on a kernel other than the node's (a node that reports no kernel version fails
+  it), have the seccomp mode 2, and see its emptyDir as a block device of the guest. In the gVisor case it must start,
+  run on a kernel other than the node's, and see the memory files that the guest agent's guard reads
   ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). A wrong section of a handler's
   configuration fails open, with no error, so the trial checks what the guest does, not the file. A node that fails the
   trial is a refusal, with the node and the fact. When the pod cannot start, the cause is the runtime's event for it,
@@ -109,13 +115,37 @@ cluster that cannot give that boundary.
   host's `/dev/shm` there, so on kind the host's `/dev/shm` holds the memory of each VM that runs at once. The check
   sees one VM, not the Sandboxes that run at once: a `/dev/shm` that holds one and not the next fails that Sandbox's
   start, and the install page tells how to see its size (`df -h /dev/shm`).
-- **`jr2 up` reads a node with a short pod that has no privilege.** In the VM case, at each converge, `jr2 up` runs one
-  pod on each Sandbox node, in `jr2-system`, on the node's network, with the node's `/dev` read-only. It reads the size
-  of the node's `/dev/shm`, and the vsock listeners of the node's network namespace from the kernel's socket
-  diagnostics, which need no capability. On a node whose kernel has vsock and not the kernel module `vsock_diag`, that
-  request makes the kernel load `vsock_diag`, as `ss -A vsock` does; it stays loaded until the node restarts, and the
-  first converge that makes the read says so under the first-contact confirmation. The pod ends after the read, and
-  `jr2 up` deletes it.
+- **jr2 reads a node with a short pod that has no privilege, and records what it reads.** The node read is one pod on
+  each node, in `jr2-system`, on the node's network, with the node's `/dev` read-only. It reads whether the node has
+  KVM, the size of the node's `/dev/shm`, and the vsock listeners of the node's network namespace from the kernel's
+  socket diagnostics, which need no capability. On a node whose kernel has vsock and not the kernel module `vsock_diag`,
+  that request makes the kernel load `vsock_diag`, as `ss -A vsock` does; it stays loaded until the node restarts, and
+  the first converge that makes the read says so under the first-contact confirmation. The pod ends after the read, and
+  jr2 deletes it. A read that cannot tell whether a node has KVM is a refusal, and jr2 records nothing: jr2 never takes
+  a node that it cannot read for a node with no KVM.
+  - **The record.** jr2 writes the facts of each node that a read answered into the ConfigMap `jr2-kata-nodes` of
+    `jr2-system`, one entry for each node, by its name: the node's uid, its KVM (`yes`, or `no` with the reason), its
+    vsock facts (whether the read of the listeners succeeded, the listeners, the reason when it did not), the size of
+    its `/dev/shm` or the reason that it is not known, and the time of the read (RFC 3339). A write keeps the entries of
+    the other nodes. An entry of another form names no node, and an entry whose uid is not the node's uid is of another
+    node: in both cases the node is not read. jr2 finds the entry of a node only under a key of the record that is the
+    node's name. The install does not ask again for a node that the record names with no KVM.
+  - **`jr2 cluster init` reads each node of its list at each run that does not refuse or abort**, also when it has
+    nothing to install. It asks nothing for the read: before a read that no question comes before, it prints one line
+    that says what the read does on a node, the load of `vsock_diag` included. When its record names a node with no KVM,
+    it reads each node first and plans from that read, so a refusal and a node that it leaves out come from a fresh
+    read: after a node gets KVM, the next run asks to install there.
+  - **`jr2 up` reads each Sandbox node at each converge, unless `operator.manage: false`.** With
+    `operator.manage: false`, `jr2 up` makes no pod and writes no object in `jr2-system`: the facts of each Sandbox node
+    come from the record alone ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). A
+    Sandbox node with no entry of its own is not read. One line names each such node and says that the cluster's admin
+    runs `jr2 cluster init`, which reads it. jr2 never takes such a node for a node with no KVM: with Kata, it gets the
+    trial pod, which is its proof, and its `/dev/shm` is not judged; with no Kata, it is left out of the case, and the
+    line that leaves it out says that it is not read. When no Sandbox node is read (no `jr2 cluster init` read them, the
+    record is absent, or each node has another uid), `jr2 up` refuses before it applies anything of the Instance, names
+    the nodes and `jr2 cluster init`, and never falls to the node's-kernel case. A read of the record that the cluster
+    refuses (Forbidden) is a refusal that names the ConfigMap and the right that the admin grants (`list` on ConfigMaps
+    in `jr2-system`).
 - **A Kata of another owner is used as it is and never changed.** `jr2 up` takes a RuntimeClass `kata-jr2` as it finds
   it, whoever installed it, and judges it by what the trial pod sees. When a cluster has a Kata with no such
   RuntimeClass, the Instance is not in the VM case, and the warning prints the kata-deploy `customRuntimes` values that
@@ -171,10 +201,11 @@ cluster that cannot give that boundary.
   socket diagnostics give only the sockets of the reader's network namespace, and a guest reaches a listener in any
   network namespace of its node's kernel. So the line also says that the listeners in the network namespace of each pod
   and container on the node are unknown, and it never says that a node has no listener. A read of a node's vsock
-  listeners that fails prints that node's listeners as unknown, with the cause. A kind node is a container on the host's
-  kernel, so on a kind node the line says that the listeners of the host and of each other container are unknown. The
-  seccomp profile that jr2's handler enforces in the guest (containerd's default) refuses `socket(AF_VSOCK)`, which
-  narrows the hole for Workspace code with no Docker; it does not close it (below).
+  listeners that fails prints that node's listeners as unknown, with the cause. With `operator.manage: false` the line
+  gives the facts of the record with the time of their read, and says that a node with no entry is not read. A kind node
+  is a container on the host's kernel, so on a kind node the line says that the listeners of the host and of each other
+  container are unknown. The seccomp profile that jr2's handler enforces in the guest (containerd's default) refuses
+  `socket(AF_VSOCK)`, which narrows the hole for Workspace code with no Docker; it does not close it (below).
 - **Docker access is a static option of `workspace()`: `docker?: boolean | { enabled: true, resources? }`.** With no
   value, or `false`, the Sandbox has no Docker daemon. Like the Sandbox Image and the Size, it is a fact of the Machine,
   never of a run, and `jr2 up` reads it on its walk
@@ -263,25 +294,27 @@ cluster that cannot give that boundary.
   binding, `failurePolicy: Fail` and the action `Deny`, holds the rest in that namespace: it refuses each pod that does
   not meet `restricted`, but for one container, the daemon's container of a Sandbox's pod that names the RuntimeClass
   `kata-jr2`. The operator never composes such a pod outside the VM case; the policy holds if a defect of jr2 ever does.
-  The policy judges a pod's create and each update of `pods/ephemeralcontainers`, the one way to add a container to a
-  pod after its create; an ephemeral container is never the exempt daemon. The exemption covers only what the VM holds:
-  a `hostPort`, the host of a probe or of a lifecycle hook, `seLinuxOptions` and `windowsOptions.hostProcess` act on the
-  node, outside the VM, so the policy judges them for each container, the daemon's too. `jr2 up` applies the policy at
-  each converge of such an Instance, right after the Instance's namespace and before the first pod of the Instance, so a
-  newer Kit applies its version. A converge whose apply the cluster refuses stops there. The first converge that applies
-  it lists the policy and its binding under the first-contact confirmation, as cluster-wide objects, with what they
-  refuse. Before it applies the Instance's pods, `jr2 up` makes two server-side dry runs in the Instance's namespace,
-  which make nothing. First, a pod with a privileged container on jr2's RuntimeClass, as a Sandbox's pod with the daemon
-  is, must be admitted; when the cluster refuses it, `jr2 up` refuses with the cluster's reason. Then a pod with the
-  label of a Sandbox's pod and a privileged container, which names no RuntimeClass, must be denied by
-  `jr2-sandbox-privileged`, and the denial must name it. A new policy can take some seconds to be in force, so an
-  admitted dry run of the policy is tried again for 30 s. Then a dry run of the policy that is admitted, or that
-  something else refuses, stops the converge. The namespace stays `restricted` until the policy is applied and the
-  checks before the proof pass. Then, in the Kata case (found at this converge, or kept from an earlier one while no
-  Sandbox node is there), `jr2 up` sets `privileged` just before the two dry runs, and sets `restricted` again when they
-  fail or throw. So no converge leaves the namespace at `privileged` without the policy in force. A pod made while the
-  policy was absent was not judged. A person who can create pods in the Instance's namespace is one whom jr2 trusts
-  (ADR-0084).
+  The policy judges a pod's create, each update of the pod, and each update of `pods/ephemeralcontainers`, the one way
+  to add a container to a pod after its create; an ephemeral container is never the exempt daemon. An update of a pod
+  changes no field that a check of `restricted` reads (it changes only its images, some tolerations and timeouts, its
+  labels, and its annotations other than AppArmor's, which are immutable); the policy judges it so that the rule holds
+  if a later Kubernetes makes such a field mutable. The exemption covers only what the VM holds: a `hostPort`, the host
+  of a probe or of a lifecycle hook, `seLinuxOptions` and `windowsOptions.hostProcess` act on the node, outside the VM,
+  so the policy judges them for each container, the daemon's too. `jr2 up` applies the policy at each converge of such
+  an Instance, right after the Instance's namespace and before the first pod of the Instance, so a newer Kit applies its
+  version. A converge whose apply the cluster refuses stops there. The first converge that applies it lists the policy
+  and its binding under the first-contact confirmation, as cluster-wide objects, with what they refuse. Before it
+  applies the Instance's pods, `jr2 up` makes two server-side dry runs in the Instance's namespace, which make nothing.
+  First, a pod with a privileged container on jr2's RuntimeClass, as a Sandbox's pod with the daemon is, must be
+  admitted; when the cluster refuses it, `jr2 up` refuses with the cluster's reason. Then a pod with the label of a
+  Sandbox's pod and a privileged container, which names no RuntimeClass, must be denied by `jr2-sandbox-privileged`, and
+  the denial must name it. A new policy can take some seconds to be in force, so an admitted dry run of the policy is
+  tried again for 30 s. Then a dry run of the policy that is admitted, or that something else refuses, stops the
+  converge. The namespace stays `restricted` until the policy is applied and the checks before the proof pass. Then, in
+  the Kata case (found at this converge, or kept from an earlier one while no Sandbox node is there), `jr2 up` sets
+  `privileged` just before the two dry runs, and sets `restricted` again when they fail or throw. So no converge leaves
+  the namespace at `privileged` without the policy in force. A pod made while the policy was absent was not judged. A
+  person who can create pods in the Instance's namespace is one whom jr2 trusts (ADR-0084).
 - **The Briefing does not tell an Agent its Docker access**
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an Agent finds Docker's socket, and
   `docker info` tells it the rest.
@@ -320,6 +353,11 @@ cluster that cannot give that boundary.
   it runs on a managed cluster, which refuses the install.
 - **A refusal for a node that has KVM and no Kata.** Rejected: the person who runs `jr2 up` may have no right to change
   the node, and could then run nothing. The lower case runs, and its warning names `jr2 cluster init`.
+- **The node read and the trial get a namespace of their own**, where the user of `jr2 up` with `operator.manage: false`
+  makes their pods. Rejected: a user who may make the node read's pod there, on the node's network with a hostPath of
+  `/dev`, may make any such pod there, so a user who is not the cluster's admin gets a pod at the node's level, unless
+  one more admission policy guards that namespace. The record of `jr2 cluster init` gives `jr2 up` the facts with no
+  pod, and the trial pod meets `restricted` in the Instance's namespace.
 - **A Kata of jr2's beside a Kata of another owner.** Rejected: kata-deploy can install a second Kata on a node, but it
   then adds a drop-in to the node's containerd and restarts it, for an owner who did not ask.
 - **The default handler of a Kata of another owner, with `/work` in guest memory.** Rejected: `/work` is then bound by
@@ -375,10 +413,10 @@ cluster that cannot give that boundary.
 - **kata-deploy restarts containerd on each node where `jr2 cluster init` installs or removes Kata.** The confirmation
   says it.
 - **A node that joins later has no Kata until the next `jr2 cluster init`.** The RuntimeClass keeps Sandboxes off it, so
-  they wait in Placing ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). A new run of the node's provisioning that
-  writes containerd's configuration again drops kata-deploy's `imports` line, and the node keeps kata-deploy's label; a
-  Kata pod there then fails, and the trial pod of the next `jr2 up` refuses the node, with the fix: `jr2 cluster init`
-  installs there again.
+  they wait in Placing ([ADR-0064](0064-a-workspace-waits-for-capacity.md)). With `operator.manage: false` it is also
+  not read until then, so `jr2 up` names it as not read. A new run of the node's provisioning that writes containerd's
+  configuration again drops kata-deploy's `imports` line, and the node keeps kata-deploy's label; a Kata pod there then
+  fails, and the trial pod of the next `jr2 up` refuses the node, with the fix: `jr2 cluster init` installs there again.
 - **Each block-plain emptyDir costs ext4 metadata on the node's disk** in proportion to the size of that disk: 834 MiB,
   0.081 % of the node's disk, for one almost empty volume in a measured run on kind. The guest writes it in the first 3
   to 12 minutes after the pod starts (measured twice), so each such volume also adds that much writing to the node's

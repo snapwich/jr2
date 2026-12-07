@@ -64,8 +64,12 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     remote (git's fetch and push, the LFS upload) gets no address for the cache's name. So a push url, an LFS href or a
     redirect on the cache's host does not reach the cache.
   - **The host of an ssh push url is checked before any ssh starts.** The Effector reads it as git reads it: after the
-    percent-decode of an `ssh://` url, and as written in a scp-like url. It must be a plain host name or an IP address
-    with no zone, else the push is `rejected`: ssh puts that host into its `ProxyCommand`, which a shell reads.
+    percent-decode of an `ssh://` url, and as written in a scp-like url. git decodes a whole `ssh://` url before it cuts
+    it at its first `/`, so an `ssh://` url whose user or host encodes a `/`, an `@`, a `:`, a `[` or a `]` is
+    `rejected`; the Effector then splits the authority at its raw `@` and `:` before the decode, and the split is the
+    one of git and ssh. A bracketed host is followed by nothing or by a port, else the push is `rejected`. The host must
+    be a plain host name or an IP address with no zone, else the push is `rejected`: ssh puts that host into its
+    `ProxyCommand`, which a shell reads.
 - **The Instance Effector serves the Hook door with two operations, and the Orchestrator never holds a Hook's secret.**
   A Hook with a `mac` verifier
   ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)) names its secret as an
@@ -228,23 +232,25 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
 - **Scrubbing, last, before the answer leaves.** Every string that leaves goes through it: an http body, its headers'
   values and names (a name reaches the Effector case-folded, so it is matched with case folded), a command's output,
   error text — and then the whole encoded answer. It matches every secret the Effector holds, not only the ones the
-  current Effect names — and its own private key, as `[secret:effector-key]` — in three kinds of form: the exact value;
-  its usual encodings (base64 in both alphabets, padded and not, alone or inside a longer encoded string — a server that
-  base64-encodes a dump of the request's headers puts the value at any byte offset, so the characters that hold only the
-  value's own bits are a form at each of the three offsets; percent-encoding; JSON-escaping); and what the Effector
-  built from it for this Effect (the `Authorization` value it sent, `base64(user:password)`, a definition header it
-  filled from the secret, the url with the secret in its path, and that url as the server sees it, its path and query),
-  each with the same encodings. An encoding has more than one spelling, and a server echoes in its own encoder's, so
-  each common spelling is a form: percent-encoding that leaves only the unreserved characters, or also `/` (Python's
-  `quote`), or `!'()*` (`encodeURIComponent`), or the reserved ones (`encodeURI`), or a path's characters, a form's `+`
-  for a space, Go's query and path escapes, each in upper and lower hex; JSON with or without `\/`, with or without `<`,
-  `>`, `&` as `<`, `>`, `&`, with or without every non-ASCII character as `\uXXXX`, `\b` and `\f` or their `\u` forms,
-  U+2028 and U+2029 as ` ` and ` ` or as they are, and `\u` hex in either case. A match becomes `[secret:<name>]`. A
-  body is scrubbed as it streams, across chunk borders, with a window one byte shorter than the longest form — and
-  before it is bounded: a secret that straddles the cut to the tail was replaced whole before the cut. The Effector
-  refuses to start with a secret shorter than 8 characters, and names it: a shorter one would match ordinary text.
-  `jr2 up` refuses a short one earlier, a literal and a value in the user's own Secret alike (see the secrets list
-  below); the Effector's refusal is for a Secret edited after the converge.
+  current Effect names — the pair's capability at the Instance's Repo cache, as `[secret:cache-capability]`
+  ([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)), and its own private key, as
+  `[secret:effector-key]` — in three kinds of form: the exact value; its usual encodings (base64 in both alphabets,
+  padded and not, alone or inside a longer encoded string — a server that base64-encodes a dump of the request's headers
+  puts the value at any byte offset, so the characters that hold only the value's own bits are a form at each of the
+  three offsets; percent-encoding; JSON-escaping); and what the Effector built from it for this Effect (the
+  `Authorization` value it sent, `base64(user:password)`, a definition header it filled from the secret, the url with
+  the secret in its path, and that url as the server sees it, its path and query), each with the same encodings. An
+  encoding has more than one spelling, and a server echoes in its own encoder's, so each common spelling is a form:
+  percent-encoding that leaves only the unreserved characters, or also `/` (Python's `quote`), or `!'()*`
+  (`encodeURIComponent`), or the reserved ones (`encodeURI`), or a path's characters, a form's `+` for a space, Go's
+  query and path escapes, each in upper and lower hex; JSON with or without `\/`, with or without `<`, `>`, `&` as `<`,
+  `>`, `&`, with or without every non-ASCII character as `\uXXXX`, `\b` and `\f` or their `\u` forms, U+2028 and U+2029
+  as ` ` and ` ` or as they are, and `\u` hex in either case. A match becomes `[secret:<name>]`. A body is scrubbed as
+  it streams, across chunk borders, with a window one byte shorter than the longest form — and before it is bounded: a
+  secret that straddles the cut to the tail was replaced whole before the cut. The Effector refuses to start with a
+  secret shorter than 8 characters, and names it: a shorter one would match ordinary text. `jr2 up` refuses a short one
+  earlier, a literal and a value in the user's own Secret alike (see the secrets list below); the Effector's refusal is
+  for a Secret edited after the converge.
 - **An Effector holds each Effect secret as its value, in a file of its own mount**, `/run/jr2/secrets/<name>` (the name
   a composer binds to an Open secret, too), read once at start. One trailing `\n` or `\r\n` is taken off, as `proxy`
   does. It holds no Stand-in: it is outside the Sandbox, no Workspace code runs in it, and it dials each host itself, so
