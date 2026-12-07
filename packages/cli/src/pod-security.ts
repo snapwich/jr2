@@ -11,8 +11,9 @@
 // container of a pod: its containers, its init containers and its ephemeral containers. An ephemeral container comes
 // by an UPDATE of the subresource pods/ephemeralcontainers, so the policy judges that write too; it is never the exempt
 // daemon. No other write after the create changes a container's security context: an UPDATE of a pod changes only its
-// images, its tolerations and some timeouts of a container (Pod Security re-judges only a change of image, and no check
-// of `restricted` reads an image).
+// images, its tolerations, some timeouts, its labels and its annotations other than AppArmor's, which are immutable
+// (Pod Security re-judges only a change of image, and no check of `restricted` reads an image). The policy judges each
+// UPDATE of a pod all the same, so that the rule holds if a later Kubernetes makes a field that a check reads mutable.
 
 import { DOCKERD_CONTAINER } from "@jr2/orchestrator/internal";
 import { LABEL_ROLE } from "./deploy.ts";
