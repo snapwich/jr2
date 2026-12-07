@@ -66,3 +66,17 @@ func TestThePodIsNotRootNotPrivilegedAndMountsNothingOfTheNode(t *testing.T) { /
 		t.Fatalf("the policy governs the cache's egress: %v %+v", np.Spec.PolicyTypes, np.Spec.Egress)
 	}
 }
+
+// TestThePodHasTheControlClass: the cache is needed by every run, so its pod
+// is in the Instance's control class, `jr2-control` unless the Instance names
+// its own (ADR-0060).
+func TestThePodHasTheControlClass(t *testing.T) {
+	sts, _, _ := Objects(Shape{Namespace: "jr2-x", Image: "img", ConfigMap: "jr2-repo-cache"})
+	if got := sts.Spec.Template.Spec.PriorityClassName; got != "jr2-control" {
+		t.Fatalf("the default class: %q", got)
+	}
+	sts, _, _ = Objects(Shape{Namespace: "jr2-x", Image: "img", ConfigMap: "jr2-repo-cache", PriorityClass: "corp-control"})
+	if got := sts.Spec.Template.Spec.PriorityClassName; got != "corp-control" {
+		t.Fatalf("the Instance's class: %q", got)
+	}
+}

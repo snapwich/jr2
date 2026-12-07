@@ -56,7 +56,14 @@ type Shape struct {
 	// Custodians of the Instance (ADR-0084). The operator sets the label on
 	// each Custodian pod that it makes.
 	Callers map[string]string
+	// PriorityClass is the Instance's control class (ADR-0060): the one that
+	// `priorityClasses.control` names, "" for ControlPriorityClass.
+	PriorityClass string
 }
+
+// ControlPriorityClass is jr2's own class of the pods that every run needs
+// (ADR-0060), the cache's among them.
+const ControlPriorityClass = "jr2-control"
 
 // CallerLabel is the label that selects the Custodians of an Instance, as
 // the cache's NetworkPolicy reads it, with the value CallerRole.
@@ -133,6 +140,10 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 		},
 	}
 	selector := &metav1.LabelSelector{MatchLabels: own}
+	priority := sh.PriorityClass
+	if priority == "" {
+		priority = ControlPriorityClass
+	}
 	sts := &appsv1.StatefulSet{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "apps/v1", Kind: "StatefulSet"},
 		ObjectMeta: meta,
@@ -147,6 +158,7 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 					// server (ADR-0051).
 					AutomountServiceAccountToken: ptr.To(false),
 					EnableServiceLinks:           ptr.To(false),
+					PriorityClassName:            priority,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot:        ptr.To(true),
 						RunAsUser:           ptr.To[int64](runAs),
