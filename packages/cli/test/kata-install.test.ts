@@ -898,6 +898,120 @@ test("a short pod that an interrupted command left is deleted by the next one; a
   assert.deepEqual(deletes, ["delete jr2-system/jr2-node-read-old", "delete myinst/jr2-kata-trial-old"]);
 });
 
+test("from the record alone (operator.manage: false): no Sandbox node read is a refusal that names the nodes and jr2 cluster init, with no pod and no node's-kernel case (ADR-0085)", async () => {
+  for (const record of [undefined, { a: factsEntry("old", "no", { kvmWhy: "no /dev/kvm" }) }]) {
+    const k = new FakeKata([
+      { metadata: { name: "a", uid: "ua" } } as NodeObject,
+      { metadata: { name: "b", uid: "ub", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
+    ]);
+    k.classes = [jr2Class()];
+    if (record) k.record = record;
+    const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+    await assert.rejects(
+      convergeKata(asKube(k), plan, {
+        manifest: m,
+        nodes: k.nodes,
+        image: "op",
+        log: () => {},
+        ...quiet,
+        fromRecord: true,
+      }),
+      (err: Error) => {
+        assert.match(
+          err.message,
+          /jr2 has read no Sandbox node: its record jr2-system\/jr2-kata-nodes has no entry of a, b/,
+        );
+        assert.match(err.message, /The cluster's admin runs `jr2 cluster init`/);
+        assert.match(err.message, /Nothing of the Instance was applied/);
+        return true;
+      },
+    );
+    assert.deepEqual(k.applied, [], "no pod, and no write of the record");
+  }
+});
+
+test("from the record alone (operator.manage: false): a Sandbox node that is not read is named, tried when it has Kata, left out when it has none, never taken for a node with no KVM, and its /dev/shm is not judged (ADR-0085)", async () => {
+  const k = new FakeKata([
+    { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
+    { metadata: { name: "b", uid: "ub", labels: { [KATA_NODE_LABEL]: "true" } } } as NodeObject,
+    { metadata: { name: "c", uid: "uc" } } as NodeObject,
+  ]);
+  k.classes = [jr2Class()];
+  k.record = {
+    a: factsEntry("ua", "yes", { vsock: [{ cid: 4294967295, port: 1024, type: "stream" }], shmBytes: 2 ** 42 }),
+    // Of another node of that name: not read.
+    c: factsEntry("old", "no", { kvmWhy: "no /dev/kvm" }),
+  };
+  const before = { ...k.record };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const lines: string[] = [];
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: (l) => lines.push(l),
+    ...quiet,
+    trialNamespace: "myinst",
+    // A Size that the /dev/shm of a, as the read measured it, holds; b's is not known, and not judged.
+    sandboxMemoryBytes: 2 ** 40,
+    fromRecord: true,
+  });
+  assert.deepEqual(found, {
+    case: "kata",
+    runtimeClass: KATA_RUNTIME_CLASS,
+    nodes: ["a", "b"],
+    left: [
+      {
+        node: "c",
+        why: "not read: jr2's record jr2-system/jr2-kata-nodes has no entry of the node; `jr2 cluster init` reads it",
+      },
+    ],
+  });
+  // No node read, no write of the record: no pod and no object in jr2-system.
+  assert.ok(!k.podRequests.some((r) => r.includes(NODE_READ_APP)), k.podRequests.join("\n"));
+  assert.ok(!k.podRequests.some((r) => r.includes(" jr2-system/")), k.podRequests.join("\n"));
+  assert.deepEqual(k.record, before);
+  // The trial tries the node of Kata that is not read, as each other.
+  assert.equal(k.podRequests.filter((r) => r === `apply myinst/${KATA_TRIAL_APP}`).length, 2);
+  const text = lines.join("\n");
+  assert.match(
+    text,
+    /^kata: not read — jr2's record jr2-system\/jr2-kata-nodes has no entry of the Sandbox nodes b, c\./m,
+  );
+  assert.match(text, /runs `jr2 cluster init`, which reads each node/);
+  assert.match(text, /^vsock: a \(read at 2026-12-01T10:00:00\.000Z\): in the node's network namespace: port 1024\./m);
+  assert.match(text, /^vsock: b: not read — jr2's record has no entry of the node/m);
+  assert.match(text, /^ {2}left out: c \(not read: /m);
+  assert.doesNotMatch(text, /no \/dev\/kvm/, "the entry of another uid is never used");
+
+  // With no node of Kata, a node that is not read is in the node's-kernel case's list as not read, never as no KVM.
+  const n = new FakeKata([
+    { metadata: { name: "a", uid: "ua" } } as NodeObject,
+    { metadata: { name: "c", uid: "uc" } } as NodeObject,
+  ]);
+  n.record = { a: factsEntry("ua", "no", { kvmWhy: "the node has no /dev/kvm" }) };
+  const nodePlan = await planKata(asKube(n), { nodes: n.nodes, manifest: m });
+  const nodeCase = await convergeKata(asKube(n), nodePlan, {
+    manifest: m,
+    nodes: n.nodes,
+    image: "op",
+    log: () => {},
+    ...quiet,
+    fromRecord: true,
+  });
+  assert.deepEqual(nodeCase, {
+    case: "node",
+    nodes: [
+      { node: "a", why: "the node has no /dev/kvm" },
+      {
+        node: "c",
+        why: "not read: jr2's record jr2-system/jr2-kata-nodes has no entry of the node; `jr2 cluster init` reads it",
+      },
+    ],
+  });
+  assert.deepEqual(n.applied, [], "no pod and no write");
+});
+
 test("a node that the record names, and that has KVM now, is not installed on without the question", async () => {
   const k = new FakeKata([{ metadata: { name: "a", uid: "u" } } as NodeObject]);
   k.record = { a: factsEntry("u", "no", { kvmWhy: "no /dev/kvm" }) };

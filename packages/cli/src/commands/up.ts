@@ -228,6 +228,7 @@ import {
   KATA_RUNTIME_CLASS,
   kataManifest,
   kataPodOverhead,
+  notReadRefusal,
   planKata,
   sandboxesOffKata,
   type IsolationCase,
@@ -471,6 +472,16 @@ export async function up(args: string[], io: Io): Promise<number> {
   const kata = carried.composesSandbox && sandboxNodeList.length > 0 ? await kataManifest() : undefined;
   const kataPlan =
     kata !== undefined ? await planKata(kube, { nodes: sandboxNodeList, manifest: kata, ...ctx }) : undefined;
+  // With operator.manage: false the facts of each Sandbox node come from jr2's record alone, which `jr2 cluster init`
+  // writes (ADR-0085): with no Sandbox node read, the Isolation case cannot be found, and nothing is applied.
+  const kataFromRecord = config.operator?.manage === false;
+  if (kataPlan !== undefined && kataFromRecord) {
+    const refused = notReadRefusal(
+      kataPlan,
+      sandboxNodeList.map((n) => n.metadata.name),
+    );
+    if (refused) throw refused;
+  }
   // The lifecycle controller (ADR-0001, ADR-0019), when a Machine has a Sandbox: what the cluster has of agent-sandbox
   // and of jr2's policies of it, read from the API only. An agent-sandbox of another owner that does not serve what
   // jr2 writes refuses here. Its install, and the policies, are parts of the same question.
@@ -785,6 +796,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       // The trial pods are pods of the Instance's namespace (Pod Security `restricted`, set above), so the user of
       // `jr2 up` needs no right to make a pod in jr2-system for them (ADR-0085, ADR-0051).
       trialNamespace: namespace,
+      ...(kataFromRecord ? { fromRecord: true } : {}),
       ...(sizes.length > 0 ? { sandboxMemoryBytes: Math.max(...sizes.map(({ size }) => size.memory.bytes)) } : {}),
       ...(config.kitRegistry ? { kitRegistry: config.kitRegistry } : {}),
       ...ctx,

@@ -1467,15 +1467,21 @@ const isKind = (n: NodeObject): boolean =>
  * only the sockets of the reader's network namespace, and a guest reaches a listener in any of them, so no line says
  * that a node has no listener.
  */
-export function vsockLines(nodes: readonly NodeObject[], reads: ReadonlyMap<string, NodeRead>): string[] {
+export function vsockLines(
+  nodes: readonly NodeObject[],
+  reads: ReadonlyMap<string, NodeRead & { at?: string }>,
+): string[] {
   const out: string[] = [];
   for (const n of nodes) {
     const name = n.metadata.name;
     const r = reads.get(name);
     const listed = (r?.vsock ?? []).map((l) => `${l.port}${l.cid === 0xffffffff ? "" : ` (cid ${l.cid})`}`);
-    const where = `vsock: ${name}:`;
+    // The facts of jr2's record carry the time of their read (`jr2 up` with operator.manage: false).
+    const where = `vsock: ${name}${r?.at !== undefined ? ` (read at ${r.at})` : ""}:`;
     const seen = listed.length > 0 ? `port ${listed.join(", ")}` : "none";
-    if (!r?.vsockOk) {
+    if (r === undefined) {
+      out.push(`${where} not read — jr2's record has no entry of the node; \`jr2 cluster init\` reads it`);
+    } else if (!r.vsockOk) {
       out.push(`${where} unknown — jr2 cannot read the node's vsock listeners (${r?.vsockWhy ?? "no read"})`);
     } else if (isKind(n)) {
       out.push(
@@ -1519,6 +1525,40 @@ export function caseLines(found: IsolationCase): string[] {
   ];
 }
 
+/** Why a Sandbox node that jr2's record has no entry of is left out: it is not read, never a node with no KVM. */
+const NOT_READ = `not read: jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of the node; \`jr2 cluster init\` reads it`;
+
+/** The line of `jr2 up` with `operator.manage: false` that names each Sandbox node that jr2's record has no entry of. */
+export function notReadLine(nodes: readonly string[]): string {
+  return (
+    `kata: not read — jr2's record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of the Sandbox ` +
+    `node${nodes.length === 1 ? "" : "s"} ${nodes.join(", ")}. With operator.manage: false, jr2 up reads the facts of ` +
+    "each Sandbox node from the record alone, and makes no pod in jr2-system. jr2 never takes a node that it did not " +
+    "read for a node with no KVM: with Kata, the trial pod tries it; with no Kata, it is left out. The cluster's admin " +
+    "runs `jr2 cluster init`, which reads each node and records it (ADR-0085)"
+  );
+}
+
+/**
+ * The refusal of `jr2 up` with `operator.manage: false` when jr2's record has no entry of any Sandbox node: no `jr2
+ * cluster init` read them, the record is absent, or each node has another uid now. jr2 never falls to the node's-kernel
+ * case because it read nothing (ADR-0085). Undefined when at least one Sandbox node is read.
+ */
+export function notReadRefusal(plan: Pick<KataPlan, "read">, nodes: readonly string[]): Error | undefined {
+  if (nodes.length === 0 || nodes.some((n) => plan.read[n] !== undefined)) return undefined;
+  return new Error(
+    [
+      `kata: jr2 has read no Sandbox node: its record ${OPERATOR_NAMESPACE}/${KATA_RECORD} has no entry of ` +
+        `${nodes.join(", ")} (no \`jr2 cluster init\` read ${nodes.length === 1 ? "it" : "them"}, or a node has ` +
+        "another uid now). With operator.manage: false, jr2 up reads the facts of each Sandbox node from the record " +
+        "alone, and makes no pod in jr2-system. jr2 never takes a node that it did not read for a node with no KVM, so " +
+        "it does not find the Isolation case (ADR-0085).",
+      "The cluster's admin runs `jr2 cluster init`, which reads each node and records it. Then run `jr2 up` again. " +
+        "Nothing of the Instance was applied.",
+    ].join("\n"),
+  );
+}
+
 /**
  * The step of `jr2 up` and of `jr2 cluster init`, after the question and after the operator image is delivered: read
  * each Sandbox node, record the ones with no KVM, refuse a node with KVM whose /dev/shm cannot hold one VM, with
@@ -1552,12 +1592,27 @@ export async function convergeKata(
      * plan. Unset (`jr2 up`), nothing is installed: such a node is left out of the case, and the line names
      * `jr2 cluster init` (ADR-0085: `jr2 up` changes no node). */
     install?: boolean;
+    /** `jr2 up` with `operator.manage: false`: the facts of each Sandbox node come from jr2's record alone
+     * (`plan.read`), and the converge makes no node read and writes no record, so it makes no pod and writes no object
+     * in `jr2-system`. A Sandbox node with no entry of its own is not read: it is named, with `jr2 cluster init`; it
+     * is never taken for a node with no KVM; with Kata it gets the trial, which is its proof, and with no Kata it is
+     * left out. With no Sandbox node read, the converge refuses ({@link notReadRefusal}). */
+    fromRecord?: boolean;
   },
 ): Promise<IsolationCase> {
   const ctx = ctxOf(opts.context);
   const names = opts.nodes.map((n) => n.metadata.name);
   const kindNodes = new Set(opts.nodes.filter(isKind).map((n) => n.metadata.name));
-  const reads = await recordNodes(kube, plan, { nodes: opts.nodes, image: opts.image, ...ctx, ...pollOpts(opts) });
+  let reads: Map<string, NodeRead & { at?: string }>;
+  if (opts.fromRecord === true) {
+    const refused = notReadRefusal(plan, names);
+    if (refused) throw refused;
+    reads = new Map(names.flatMap((n) => (plan.read[n] ? [[n, plan.read[n]] as const] : [])));
+    const notRead = names.filter((n) => !reads.has(n));
+    if (notRead.length > 0) opts.log(notReadLine(notRead));
+  } else {
+    reads = await recordNodes(kube, plan, { nodes: opts.nodes, image: opts.image, ...ctx, ...pollOpts(opts) });
+  }
 
   const withKvm = names.filter((n) => reads.get(n)?.kvm === "yes");
   // jr2's Kata keeps the memory of each VM in a file in the node's /dev/shm: the pod's memory limit and the guest's
@@ -1642,15 +1697,17 @@ export async function convergeKata(
   const left = opts.nodes
     .filter((n) => !kataNodes.some((k) => k.metadata.name === n.metadata.name))
     .map((n) => {
-      const r = reads.get(n.metadata.name)!;
+      const r = reads.get(n.metadata.name);
       return {
         node: n.metadata.name,
         why:
-          r.kvm === "no"
-            ? (r.kvmWhy ?? "no KVM")
-            : opts.install === true
-              ? "no Kata on the node"
-              : "KVM and no Kata with jr2's handler: `jr2 cluster init` installs it",
+          r === undefined
+            ? NOT_READ
+            : r.kvm === "no"
+              ? (r.kvmWhy ?? "no KVM")
+              : opts.install === true
+                ? "no Kata on the node"
+                : "KVM and no Kata with jr2's handler: `jr2 cluster init` installs it",
       };
     });
   // The node's-kernel case is only for a Sandbox node with no KVM (ADR-0085). A node with KVM and no Kata after the

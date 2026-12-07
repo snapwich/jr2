@@ -2713,31 +2713,72 @@ test("an Instance with no Workspace installs nothing of agent-sandbox and makes 
   assert.deepEqual(w.kube.statusDryRuns, []);
 });
 
-test("operator.manage: false with a data plane still resolves the operator image — the node read of the Isolation case runs it (ADR-0085)", async () => {
-  // The controller loop may be somebody else's (manage: false), but the pods that read each Sandbox node and try
-  // jr2's RuntimeClass there are THIS converge's, and they run the same image — so the image is built, delivered,
-  // recorded, and run, while the operator manifest itself stays untouched.
+/** jr2's record of the nodes (ADR-0085), as a `jr2 cluster init` of the cluster's admin wrote it: an entry of each node
+ * of the world, with KVM. */
+function recordedNodes(w: World): void {
+  const at = "2026-12-01T10:00:00.000Z";
+  w.kube.objects.set("jr2-system/configmap/jr2-kata-nodes", {
+    metadata: { name: "jr2-kata-nodes" },
+    data: Object.fromEntries(
+      w.kube.nodes.map((n) => [
+        n.metadata.name,
+        JSON.stringify({ kvm: "yes", vsockOk: true, vsock: [], shmBytes: 2 ** 34, at }),
+      ]),
+    ),
+  } as unknown as KubeObject);
+}
+
+/** The ConfigMap of the capability key's public half, as the cluster's admin made it beside the Secret (ADR-0051). */
+function adminCapabilityKey(w: World): void {
+  w.kube.objects.set("jr2-system/configmap/jr2-capability-key", {
+    metadata: { name: "jr2-capability-key" },
+    data: { public: Buffer.alloc(32, 1).toString("base64") },
+  } as unknown as KubeObject);
+}
+
+test("operator.manage: false with a data plane still resolves the operator image — the trial pod of the Isolation case runs it, in the Instance's namespace, and no node read runs (ADR-0085)", async () => {
+  // The controller loop may be somebody else's (manage: false), but the trial pods that try jr2's RuntimeClass on each
+  // Sandbox node are THIS converge's, and they run the same image — so the image is built, delivered, recorded, and
+  // run, while the operator manifest itself stays untouched. The facts of each node come from jr2's record.
   const kit = await mkKit();
   const root = await withWorkspace(
     await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
   );
   const w = mkWorld(root, { kitDir: kit });
-  // The user's operator mounts its capability key; `jr2 up` reads the public half for the cache from the ConfigMap
-  // that the cluster's admin made beside the Secret (ADR-0051).
-  w.kube.objects.set("jr2-system/configmap/jr2-capability-key", {
-    metadata: { name: "jr2-capability-key" },
-    data: { public: Buffer.alloc(32, 1).toString("base64") },
-  } as unknown as KubeObject);
-  assert.equal(await up(["--yes"], w.io), 0);
+  adminCapabilityKey(w);
+  recordedNodes(w);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
 
   assert.ok(!w.kube.applied.some((m) => m.includes("controller-manager")), "the operator layer is skipped");
   assert.match(w.err.join("\n"), /operator: skipped \(operator\.manage: false/);
   const built = w.built.find((b) => b.startsWith("build jr2-operator:"));
-  assert.ok(built, `the operator image is built for the node read (got: ${w.built.join(", ")})`);
+  assert.ok(built, `the operator image is built for the trial pod (got: ${w.built.join(", ")})`);
   const ref = built.slice("build ".length);
   assert.equal(imagesOf(w).operator, ref, "…and recorded, so the next converge can skip the build");
-  const read = w.kube.applied.find((m) => m.includes(`"app":"jr2-node-read"`))!;
-  assert.ok(read.includes(`"image":"${ref}"`), "the node read runs the operator image of this converge");
+  const trial = w.kube.applied.find((m) => m.includes(`"app":"jr2-kata-trial"`))!;
+  assert.ok(trial.includes(`"image":"${ref}"`), "the trial pod runs the operator image of this converge");
+  assert.ok(trial.includes(`"namespace":"myinst"`), "in the Instance's namespace");
+  assert.ok(!w.kube.applied.some((m) => m.includes(`"app":"jr2-node-read"`)), "no node read");
+  assert.match(w.err.join("\n"), /vsock: kind-test-control-plane \(read at 2026-12-01T10:00:00\.000Z\)/);
+});
+
+test("operator.manage: false with no Sandbox node in jr2's record refuses, names the node and jr2 cluster init, and applies nothing (ADR-0085)", async () => {
+  const root = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
+  );
+  const w = mkWorld(root);
+  adminCapabilityKey(w);
+  await assert.rejects(up(["--yes"], w.io), (err: Error) => {
+    assert.match(
+      err.message,
+      /jr2 has read no Sandbox node: its record jr2-system\/jr2-kata-nodes has no entry of kind-test-control-plane/,
+    );
+    assert.match(err.message, /`jr2 cluster init`/);
+    return true;
+  });
+  assert.deepEqual(w.kube.applied, [], "nothing applied");
+  assert.deepEqual(w.kube.created, [], "nothing created");
+  assert.ok(!w.err.join("\n").includes("isolation: the node's kernel"), "never the node's-kernel case");
 });
 
 test("`jr2 up` keeps the capability key that exists and applies its public half as a ConfigMap; with operator.manage: false it reads that ConfigMap alone, or fails with its name (ADR-0051)", async () => {
@@ -2782,6 +2823,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
   );
   const own = mkWorld(root);
+  recordedNodes(own);
   own.kube.objects.set("jr2-system/secret/jr2-capability-key", existing);
   own.kube.objects.set(`jr2-system/configmap/${CAPABILITY_KEY_CONFIGMAP}`, configMap);
   const ownReads = secretReads(own);
@@ -2801,6 +2843,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
     ["a ConfigMap whose public is not 32 bytes", { configMap: { data: { public: "c2hvcnQ=" } } }],
   ] as const) {
     const none = mkWorld(root);
+    recordedNodes(none);
     if ("secret" in have) none.kube.objects.set("jr2-system/secret/jr2-capability-key", have.secret);
     if ("configMap" in have) {
       none.kube.objects.set(
