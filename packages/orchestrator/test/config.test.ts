@@ -57,6 +57,29 @@ test("loadConfig hands the config back as written — nothing is resolved, and n
 // `git.credentials` (ADR-0051): matched by prefix on the Repo identity, the url's scheme picks the
 // field, and the list is the fence a per-run url must pass.
 
+test("matchCredential: a match is a prefix that ends where a path segment of the identity ends, so it covers no other org, Repo, host or port whose name starts with the same letters (ADR-0051)", () => {
+  const covers = (identity: string, match: string) => matchCredential(identity, [{ match, token: "T" }]) !== undefined;
+  for (const [identity, match, want] of [
+    ["github.com/org/repo", "github.com/org/", true],
+    ["github.com/org/repo", "github.com/org", true],
+    ["github.com/org/repo", "github.com/org/repo", true],
+    ["github.com/org/repo", "github.com", true],
+    ["github.com/org-evil/repo", "github.com/org", false],
+    ["github.com/org/repo-evil", "github.com/org/repo", false],
+    ["git.example.com.attacker.tld/x", "git.example.com", false],
+    ["git.example.com:2222/x", "git.example.com", false],
+    ["github.com/org/repo", "", false],
+  ] as const) {
+    assert.equal(covers(identity, match), want, `${match} covers ${identity}`);
+  }
+  // The longest match that covers wins, and a longer prefix that does not cover is not a match.
+  const list = [
+    { match: "github.com/org", token: "ORG" },
+    { match: "github.com/org-e", token: "EVIL" },
+  ];
+  assert.equal(matchCredential("github.com/org-evil/repo", list), undefined);
+});
+
 test("matchCredential: the longest matching prefix wins; `*` matches everything at length 0", () => {
   const list = [
     { match: "*", token: "ANY" },

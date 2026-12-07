@@ -117,8 +117,10 @@ export type GitCredential = {
 
 /** How the cluster authenticates to Repos. */
 export type GitConfig = {
-  /** The credential entries, matched by prefix on the Repo identity. The longest `match` wins; on a
-   * tie, the first entry in the list wins.
+  /** The credential entries, matched by prefix on the Repo identity. A prefix matches only where a
+   * path segment of the identity ends: `github.com/org` matches `github.com/org/repo`, and not
+   * `github.com/org-evil/repo` or `github.com:2222/org/repo`. The longest `match` wins; on a tie, the
+   * first entry in the list wins.
    *
    * The list is also a fence. A per-run url, which comes from the run input, must match an entry,
    * or the Sandbox refuses it when it attaches the Repo:
@@ -131,13 +133,22 @@ export type GitConfig = {
   credentials?: readonly GitCredential[];
 };
 
-/** The entry for an identity: `*` matches everything at length 0, else a prefix match; the
- * longest `match` wins, and a tie goes to the first in the list. `undefined` when none matches —
- * which the fence reads as "refuse a per-run url". */
+/** Does a `match` that is not `*` cover an identity? A prefix of it that ends where a path segment
+ * ends: `github.com/org` covers `github.com/org/repo` and not `github.com/org-evil/repo`, and
+ * `git.example.com` covers neither `git.example.com.attacker.tld/x` nor `git.example.com:2222/x`,
+ * another origin. The Effector and the Repo cache read a match in the same way (ADR-0051). */
+function covers(identity: string, match: string): boolean {
+  if (match === "" || !identity.startsWith(match)) return false;
+  return identity.length === match.length || match.endsWith("/") || identity[match.length] === "/";
+}
+
+/** The entry for an identity: `*` matches everything at length 0, else a match that covers it
+ * (`covers`); the longest `match` wins, and a tie goes to the first in the list. `undefined` when
+ * none matches — which the fence reads as "refuse a per-run url". */
 export function matchCredential(identity: string, list: readonly GitCredential[]): GitCredential | undefined {
   let best: { entry: GitCredential; length: number } | undefined;
   for (const entry of list) {
-    const length = entry.match === "*" ? 0 : identity.startsWith(entry.match) ? entry.match.length : -1;
+    const length = entry.match === "*" ? 0 : covers(identity, entry.match) ? entry.match.length : -1;
     if (length < 0) continue;
     if (best === undefined || length > best.length) best = { entry, length };
   }
