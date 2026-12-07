@@ -10,6 +10,7 @@ import {
   clusterInitPlan,
   clusterNodes,
   GVISOR_RUNTIME_CLASS,
+  NODE_READ_NOTICE,
   type ClusterInitFacts,
 } from "../src/cluster-init.ts";
 import {
@@ -239,8 +240,11 @@ test("jr2 cluster init on a cluster where it has nothing to install asks nothing
   assert.equal(entry.kvm, "yes");
   assert.equal(entry.shmBytes, 2 ** 30);
   assert.ok(!Number.isNaN(Date.parse(entry.at)), "the time of the read");
-  assert.match(lines[0]!, /^cluster init: nothing to change — jr2's Kata is on a/);
-  assert.match(lines[1]!, /^ {2}left out: cp \(cordoned/);
+  // No question comes before this read, so the first line says what the read does to a node.
+  assert.equal(lines[0], NODE_READ_NOTICE);
+  assert.match(lines[0]!, /loads the kernel module vsock_diag/);
+  assert.match(lines[1]!, /^cluster init: nothing to change — jr2's Kata is on a/);
+  assert.match(lines[2]!, /^ {2}left out: cp \(cordoned/);
 });
 
 test("jr2 cluster init reads again each node that its record names with no KVM before it refuses or leaves the node out, so a node that has KVM now is asked for, and a refusal comes from a fresh read (ADR-0085)", async () => {
@@ -271,7 +275,10 @@ test("jr2 cluster init reads again each node that its record names with no KVM b
     assert.equal(entry.kvm, "yes");
     assert.notEqual(entry.at, "2026-11-01T00:00:00Z");
     assert.equal(code, 1);
-    assert.deepEqual(lines, ["cluster init: aborted — no node was changed; the record of the nodes was written"]);
+    assert.deepEqual(lines, [
+      NODE_READ_NOTICE,
+      "cluster init: aborted — no node was changed; the record of the nodes was written",
+    ]);
   }
   // The node still has no KVM: the refusal names the reason of this run's read, and the record is fresh.
   {

@@ -34,6 +34,7 @@ import { OPERATOR_NAMESPACE } from "./deploy.ts";
 import {
   convergeKata,
   describeKataInstall,
+  KATA_RECORD,
   KATA_RUNTIME_CLASS,
   kataManifest,
   planKata,
@@ -166,6 +167,14 @@ export type ClusterInitOpts = {
   now?: () => number;
 };
 
+/** What a node read does, said before each read that no question came before: the read asks nothing, and the one thing
+ * that it leaves on a node is the kernel module `vsock_diag` (ADR-0085). */
+export const NODE_READ_NOTICE =
+  `cluster init: reads each node with a short pod in ${OPERATOR_NAMESPACE} (on the node's network, with the node's ` +
+  `/dev read-only), and records what it reads in ${OPERATOR_NAMESPACE}/${KATA_RECORD}. On a node whose kernel has ` +
+  "vsock, the read loads the kernel module vsock_diag where it is not loaded, as `ss -A vsock` does; the module " +
+  "stays until the node restarts. The read changes nothing else on a node (ADR-0085).";
+
 /** Run `jr2 cluster init`. Returns the exit code. */
 export async function clusterInit(
   kube: Pick<KubeAdmin, "apply" | "create" | "replace" | "getJson" | "listJson" | "deleteObject" | "deleteIf" | "logs">,
@@ -188,6 +197,7 @@ export async function clusterInit(
   // and plans from that read.
   let recorded = false;
   if (kata.owner !== "foreign" && kata.noKvm.length > 0) {
+    opts.log(NODE_READ_NOTICE);
     await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
     await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     recorded = true;
@@ -205,6 +215,7 @@ export async function clusterInit(
     // Nothing to install, and still a read of each node, which changes no node, so it asks nothing: the record of
     // each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone (ADR-0085).
     if (!recorded) {
+      opts.log(NODE_READ_NOTICE);
       await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
       await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     }
