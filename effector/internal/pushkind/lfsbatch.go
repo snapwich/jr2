@@ -694,13 +694,6 @@ func (c *call) pushHostPort() string {
 	return net.JoinHostPort(u.Hostname(), u.Port())
 }
 
-// exactHost says whether the config names host exactly, for a dial of the call's connector: the
-// push url's own host, or the Instance's Repo cache, whose address is jr2's own. A host that
-// `.lfsconfig`, a batch answer's href or a redirect names is not.
-func (c *call) exactHost(host string) bool {
-	return c.namedHost(host) || c.isCacheHost(host)
-}
-
 // isCacheHost says whether host is the Instance's Repo cache's.
 func (c *call) isCacheHost(host string) bool {
 	if c.r.RepoCache == "" {
@@ -710,11 +703,11 @@ func (c *call) isCacheHost(host string) bool {
 	return err == nil && strings.EqualFold(strings.TrimSuffix(strings.Trim(host, "[]"), "."), cache)
 }
 
-// lookup gives the addresses of a name for a dial of the call: the Runner's Lookup when a test
-// sets one; else the Repo cache's name under the pod's search list, since it is the name of jr2's
-// own Service in the pod's namespace (DefaultRepoCache), and every other name as it is written,
-// so that no Service of the cluster answers for a host of the config (dialguard.SystemLookup).
-func (c *call) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+// cacheLookup gives the addresses of a name for a dial of the fetch from the Repo cache: the
+// Runner's Lookup when a test sets one; else the Repo cache's name under the pod's search list,
+// since it is the name of jr2's own Service in the pod's namespace (DefaultRepoCache), and every
+// other name as it is written (dialguard.SystemLookup).
+func (c *call) cacheLookup(ctx context.Context, host string) ([]netip.Addr, error) {
 	if c.r.Lookup != nil {
 		return c.r.Lookup(ctx, host)
 	}

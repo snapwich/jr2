@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/snapwich/jr2/effector/internal/gitclean"
+	"github.com/snapwich/jr2/effector/internal/secrets"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
@@ -203,5 +204,32 @@ func TestEachGitOfACallHasTheConnectorAsItsProxyAndNoGitLFSRuns(t *testing.T) {
 	}
 	if !sawFetch || !sawPush {
 		t.Fatalf("not each call was seen (fetch %v, push %v):\n%s", sawFetch, sawPush, raw)
+	}
+}
+
+// The Instance's Repo cache is named exactly only for the fetch from the cache: a dial toward the
+// remote never reaches it. A push url on the cache's host is refused at the connector, and no
+// connection reaches the cache's listener.
+func TestADialTowardTheRemoteNeverReachesTheRepoCache(t *testing.T) {
+	f := newFixture(t, "")
+	if err := os.WriteFile(filepath.Join(f.runner.GitRoot, "push", secrets.TokenFile), []byte(token+"\n"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	tg := listenTarget(t, "127.0.0.1:0")
+	f.runner.RepoCache = "jr2-repo-cache.test:" + tg.port()
+	names(f, map[string]string{"jr2-repo-cache.test": "127.0.0.1"})
+	f.pod.Commit("work", map[string]string{"a.txt": "a\n"})
+	before := remoteRef(f)
+	req := f.request(false, nil)
+	req.Push.URL = "https://jr2-repo-cache.test:" + tg.port() + "/app.git"
+	out := f.runner.Run(t.Context(), req)
+	if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "Repo cache") {
+		t.Fatalf("got %+v %+v", out, out.Push)
+	}
+	if n := tg.connections(); n != 0 {
+		t.Fatalf("%d connections reached the Repo cache", n)
+	}
+	if remoteRef(f) != before {
+		t.Fatal("the branch moved")
 	}
 }

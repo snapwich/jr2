@@ -150,9 +150,12 @@ type call struct {
 	// sshCommand is the call's ssh command, as core.sshCommand holds it: the LFS batch's
 	// git-lfs-authenticate runs it too.
 	sshCommand string
-	// conn is the call's connector (ADR-0068): the `http.proxy` of each git that the call starts,
-	// so that the dial guard judges their dials.
+	// conn is the call's connector (ADR-0068): the `http.proxy` of each git that the call starts
+	// toward the remote, so that the dial guard judges their dials. It names only the push url's
+	// own host exactly, and never reaches the Instance's Repo cache.
 	conn *connector.Connector
+	// cacheRefused are the dials of the fetch from the Repo cache that its own connector refused.
+	cacheRefused []string
 	// agentGroup is the process group of the gpg-agent this call started: the call stops it and
 	// waits for it to end before the push settles and releases the Lock's `gpg` class (ADR-0068).
 	agentGroup int
@@ -171,7 +174,7 @@ func (r *Runner) Run(ctx context.Context, req *wire.StartRequest) wire.Output {
 	}
 	if c.conn != nil {
 		c.conn.Close()
-		out = withRefusals(out, c.conn.Refused())
+		out = withRefusals(out, append(c.cacheRefused, c.conn.Refused()...))
 	}
 	s := r.Scrubber.With(c.built)
 	out.Reason = s.String(out.Reason)
@@ -217,8 +220,11 @@ func (c *call) run(ctx context.Context) wire.Output {
 	if err != nil {
 		return rejected("push", err.Error(), "")
 	}
-	// git dials through the call's connector alone (ADR-0068).
-	if c.conn, err = connector.Start(connector.Options{Guard: r.Guard, Lookup: c.lookup, Exact: c.exactHost}); err != nil {
+	// git dials through the call's connector alone (ADR-0068). Toward the remote, only the push
+	// url's own host is named exactly, and the Repo cache's name has no address: the fetch from the
+	// cache has a connector of its own (fetchFromCache).
+	if c.conn, err = connector.Start(connector.Options{Guard: r.Guard, Lookup: c.remoteLookup,
+		Exact: c.namedHost}); err != nil {
 		return rejected("push", "the connector could not start: "+err.Error(), "")
 	}
 	repo, err := gitclean.New(ctx, gitclean.Options{Scratch: r.Scratch, Caches: caches,
