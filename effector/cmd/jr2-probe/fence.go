@@ -205,10 +205,22 @@ func dialUDP(addr string, bound time.Duration, start time.Time) dialResult {
 	}
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(bound))
+	sent := 0
+	var werr error
 	for _, datagram := range [][]byte{dnsQuery, quicVersionProbe} {
 		if _, err := c.Write(datagram); err != nil {
+			// A path whose MTU is below 1200 bytes refuses the QUIC packet (EMSGSIZE); a datagram that
+			// went before it can still be answered, so the check reads.
+			if errors.Is(err, syscall.EMSGSIZE) {
+				werr = err
+				continue
+			}
 			return dialResult{how: howOf(err)}
 		}
+		sent++
+	}
+	if sent == 0 {
+		return dialResult{how: howOf(werr)}
 	}
 	buf := make([]byte, 1500)
 	if _, err := c.Read(buf); err != nil {
