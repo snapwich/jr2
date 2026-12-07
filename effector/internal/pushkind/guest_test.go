@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -513,6 +514,8 @@ type fakeCache struct {
 	mu     sync.Mutex
 	asked  int
 	wrong  int
+	// capabilities are the Jr2-Capability headers of each request, in order.
+	capabilities [][]string
 }
 
 func newFakeCache(t *testing.T, f *fixture) *fakeCache {
@@ -538,6 +541,7 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.asked++
+	c.capabilities = append(c.capabilities, r.Header.Values("Jr2-Capability"))
 	c.mu.Unlock()
 	if _, oid, ok := strings.Cut(r.URL.Path, ".git/info/lfs/objects/"); ok {
 		body, held := c.lfs[oid]
@@ -583,6 +587,53 @@ func TestAPushAsksTheInstancesRepoCache(t *testing.T) {
 	}
 	if asked, wrong := cache.counts(); asked == 0 || wrong != 0 {
 		t.Fatalf("the cache was asked %d times, %d with no Repo url", asked, wrong)
+	}
+}
+
+// ADR-0051: each request of a push to the Instance's Repo cache, its fetch and its read of an LFS
+// object, carries the pair's capability of the Effector's config, and no request to the remote
+// (the push and the LFS upload) carries it.
+func TestAPushGivesTheCacheItsCapabilityAndTheRemoteNone(t *testing.T) {
+	const capability = "eyJ2IjoxfQ.c2lnbmF0dXJl"
+	f, lfs := sandboxLFSFixture(t, "")
+	srv, _ := httpsLFS(t, f, lfs)
+	names(f, map[string]string{"git.example.com": "127.0.0.1"})
+	var mu sync.Mutex
+	var remote []string
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		remote = append(remote, r.Header.Values("Jr2-Capability")...)
+		mu.Unlock()
+		inner.ServeHTTP(w, r)
+	})
+	f.runner.Config.CacheCapability = capability
+	cache := newFakeCache(t, f)
+	url := onName(t, srv.URL, "git.example.com") + "/" + filepath.Base(f.pod.Remote)
+	cache.url = url
+	gittest.Git(t, cache.root, "clone", "-q", "--mirror", f.pod.Remote, filepath.Join(cache.root, filepath.Base(f.pod.Remote)))
+	content := "held by the cache alone\n"
+	sha, oid := largeFile(t, f, "big.bin", content, false)
+	cache.lfs[oid] = []byte(content)
+	out := f.runner.Run(t.Context(), f.sandboxRequest(t, func(spec *wire.PushSpec) { spec.URL = url; spec.Base = "main" }))
+	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || string(lfs.held(oid)) != content {
+		t.Fatalf("got %+v %+v; the server holds %q", out, out.Push, lfs.held(oid))
+	}
+	cache.mu.Lock()
+	seen := slices.Clone(cache.capabilities)
+	cache.mu.Unlock()
+	if len(seen) == 0 {
+		t.Fatal("the cache was not asked")
+	}
+	for i, got := range seen {
+		if len(got) != 1 || got[0] != capability {
+			t.Fatalf("request %d to the cache carried the capability %q", i, got)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(remote) != 0 {
+		t.Fatalf("the remote got the capability: %q", remote)
 	}
 }
 

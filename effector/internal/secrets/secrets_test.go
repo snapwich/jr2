@@ -251,3 +251,21 @@ func TestConfigReadsTheClusterRanges(t *testing.T) {
 		t.Fatalf("absent: %v %v", c, err)
 	}
 }
+
+// The pair's capability at the Repo cache is read as two base64url parts with no padding: a value
+// with another character, a newline among them, would be another header of the fetch (ADR-0051).
+func TestConfigReadsTheCacheCapability(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "effector.json")
+	write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],"cacheCapability":"eyJ2IjoxfQ.c2ln-_"}`)
+	c, err := ReadConfig(path)
+	if err != nil || c.CacheCapability != "eyJ2IjoxfQ.c2ln-_" {
+		t.Fatalf("%+v %v", c, err)
+	}
+	for _, bad := range []string{`"a.b\r\nX: y"`, `"abc"`, `"a.b.c"`, `"a=.b"`, `"a b.c"`} {
+		write(t, dir, "effector.json", `{"version":1,"placement":"sandbox","targets":[],"cacheCapability":`+bad+`}`)
+		if _, err := ReadConfig(path); err == nil {
+			t.Errorf("%s is accepted", bad)
+		}
+	}
+}

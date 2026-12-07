@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -106,7 +107,18 @@ type Config struct {
 	ClusterCIDRs []string `json:"clusterCidrs,omitempty"`
 	// Cluster is ClusterCIDRs, read.
 	Cluster []netip.Prefix `json:"-"`
+	// CacheCapability is the pair's capability at the Instance's Repo cache, which the operator
+	// signed for the Repos of the Workspace: a push's fetch from the cache sends it, and nothing
+	// else does (ADR-0051). Absent is none.
+	CacheCapability string `json:"cacheCapability,omitempty"`
 }
+
+// capabilityText is the shape of the pair's capability: base64url of its payload, a dot, base64url
+// of its signature, with no padding (ADR-0051).
+var capabilityText = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// maxCapability bounds the capability's text: the cache reads at most this many bytes of it.
+const maxCapability = 12 << 10
 
 // ReadConfig loads and checks the config file.
 func ReadConfig(path string) (*Config, error) {
@@ -136,6 +148,9 @@ func ReadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("%s: clusterCidrs[%d]: %q is not a CIDR", path, i, cidr)
 		}
 		c.Cluster = append(c.Cluster, p.Masked())
+	}
+	if c.CacheCapability != "" && (len(c.CacheCapability) > maxCapability || !capabilityText.MatchString(c.CacheCapability)) {
+		return nil, fmt.Errorf("%s: cacheCapability is not two base64url parts with no padding", path)
 	}
 	for name, server := range c.Mcp {
 		u, err := url.Parse(server.URL)

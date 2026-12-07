@@ -23,7 +23,7 @@ package pushkind
 //
 // The Instance's Repo cache (ADR-0051, ADR-0053; RepoCache) is asked first, as a Custodian's
 // `proxy` asks it for its Sandbox: by plain HTTP in the cluster, git's protocol v2, with the
-// Repo's url in Jr2-Repo-Url and no token. Its branches come into refs/jr2/cache/heads/*, and the
+// Repo's url in Jr2-Repo-Url and the pair's capability in Jr2-Capability (ADR-0051). Its branches come into refs/jr2/cache/heads/*, and the
 // Binding's base into refs/jr2/base: what the cache's refs hold, the Sandbox need not send, and
 // newCommits does not count. An LFS object that the Sandbox does not hold is read from the cache
 // (its GET of one object), bounded to the pointer's size and checked against its oid. The cache's
@@ -116,11 +116,12 @@ const DefaultRepoCache = "jr2-repo-cache:8080"
 // CacheTimeout bounds each question of a push to the Instance's Repo cache.
 var CacheTimeout = 60 * time.Second
 
-// HeaderRepoURL and HeaderRepoBase are the cache's request headers (ADR-0053; the operator's
-// package instancecache states them).
+// HeaderRepoURL, HeaderRepoBase and HeaderCapability are the cache's request headers (ADR-0053,
+// ADR-0051; the operator's package instancecache states them).
 const (
-	HeaderRepoURL  = "Jr2-Repo-Url"
-	HeaderRepoBase = "Jr2-Repo-Base"
+	HeaderRepoURL    = "Jr2-Repo-Url"
+	HeaderRepoBase   = "Jr2-Repo-Base"
+	HeaderCapability = "Jr2-Capability"
 )
 
 // cacheSegment is what each segment of a path at the cache may hold: the cache's own rule.
@@ -164,6 +165,17 @@ func (c *call) cacheHeaders() []string {
 	return args
 }
 
+// capabilityEnv gives the git of the fetch from the cache the pair's capability as an
+// http.extraHeader through git's config env, never on its command line, where any process of the
+// pod could read it. Only this fetch gets it: the push to the remote never carries it (ADR-0051).
+func (c *call) capabilityEnv() []string {
+	if c.r.Config == nil || c.r.Config.CacheCapability == "" {
+		return nil
+	}
+	return []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=" + HeaderCapability + ": " + c.r.Config.CacheCapability}
+}
+
 // fetchFromCache fetches the branches of the Instance's Repo cache into refs/jr2/cache/heads/*,
 // and sets refs/jr2/base to the Binding's base there (the cache's HEAD when the push names none).
 // It gives the cache's tips, and false when the cache could not be asked: the push then asks the
@@ -184,7 +196,8 @@ func (c *call) fetchFromCache(ctx context.Context) ([]string, bool) {
 		specs = append(specs, "+HEAD:refs/jr2/cache/HEAD")
 	}
 	args := append(c.cacheHeaders(), "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", url)
-	if _, err := c.repo.GitEnv(ctx, nil, []string{"GIT_ALLOW_PROTOCOL=http"}, append(args, specs...)...); err != nil {
+	if _, err := c.repo.GitEnv(ctx, nil, append([]string{"GIT_ALLOW_PROTOCOL=http"}, c.capabilityEnv()...),
+		append(args, specs...)...); err != nil {
 		return nil, false
 	}
 	raw, err := c.repo.Git(ctx, nil, "for-each-ref", "--format=%(objectname)", "refs/jr2/cache/")
@@ -224,6 +237,9 @@ func (c *call) copyLFSFromCache(ctx context.Context, o lfsObject, dst string) er
 	req.Header.Set(HeaderRepoURL, c.spec.URL)
 	if c.spec.Base != "" {
 		req.Header.Set(HeaderRepoBase, c.spec.Base)
+	}
+	if c.r.Config != nil && c.r.Config.CacheCapability != "" {
+		req.Header.Set(HeaderCapability, c.r.Config.CacheCapability)
 	}
 	// The cache is the Instance's own, at the address that the operator gave: named exactly.
 	client := &http.Client{
