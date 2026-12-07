@@ -99,6 +99,9 @@
 //	                                                    // x-goog-api-key, api-key
 //	      "paths": ["/repos/acme/"],                    // optional
 //	      "basic": true,                                // the secret rides a Basic pair (git)
+//	                                                    // or, in place of basic, "scheme": "Splunk":
+//	                                                    // the one scheme that is swapped, in place of
+//	                                                    // TokenSchemes and the bare Stand-in
 //	      "sandbox": true                               // the workspace() grants it: the ports of the
 //	                                                    // Sandbox swap its Stand-in
 //	    }
@@ -140,6 +143,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -231,7 +235,15 @@ type Entry struct {
 	Raw       bool   `json:"raw"`
 }
 
-// Secret is one Held secret: where its value is, and where `proxy` may put it.
+// maxScheme bounds a secret's `scheme`.
+const maxScheme = 64
+
+// schemeToken is a token of RFC 7235, the form of an auth scheme.
+var schemeToken = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+
+// Secret is one Held secret: where its value is, and where `proxy` may put it. Scheme, when it is
+// set, is the one scheme that the swap changes for it, in place of TokenSchemes and the bare
+// Stand-in (ADR-0059).
 type Secret struct {
 	Name    string   `json:"name"`
 	File    string   `json:"file"`
@@ -239,6 +251,7 @@ type Secret struct {
 	Headers []string `json:"headers"`
 	Paths   []string `json:"paths"`
 	Basic   bool     `json:"basic"`
+	Scheme  string   `json:"scheme"`
 	Sandbox bool     `json:"sandbox"`
 }
 
@@ -514,7 +527,21 @@ func (r *Rules) addSecret(i int, s Secret) error {
 	if len(s.Hosts) == 0 && s.Sandbox {
 		return fmt.Errorf("%s (%s): hosts is empty, so the Sandbox could spend it nowhere", where, s.Name)
 	}
-	sec := &secret{name: s.Name, standIn: "jr2-held-" + s.Name, file: s.File, basic: s.Basic, sandbox: s.Sandbox}
+	if s.Scheme != "" {
+		if len(s.Scheme) > maxScheme || !schemeToken.MatchString(s.Scheme) {
+			return fmt.Errorf("%s (%s): scheme %q is not a token of at most %d characters (RFC 7235)",
+				where, s.Name, s.Scheme, maxScheme)
+		}
+		if asciiEqualFold(s.Scheme, "basic") {
+			return fmt.Errorf("%s (%s): scheme %q is Basic, whose credential is a pair: state basic, not scheme",
+				where, s.Name, s.Scheme)
+		}
+		if s.Basic {
+			return fmt.Errorf("%s (%s): scheme and basic are two forms of the secret: state one", where, s.Name)
+		}
+	}
+	sec := &secret{name: s.Name, standIn: "jr2-held-" + s.Name, file: s.File, basic: s.Basic, scheme: s.Scheme,
+		sandbox: s.Sandbox}
 	sec.headers = s.Headers
 	if len(sec.headers) == 0 {
 		sec.headers = DefaultHeaders
