@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/confine"
 	"github.com/snapwich/jr2/effector/internal/custodian"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 )
 
@@ -51,6 +53,8 @@ func TestMain(m *testing.M) {
 		os.Args = os.Args[:1]
 		// The tests' remotes are local paths.
 		allowLocalRemotes = true
+		// The tests' servers listen on loopback, which the dial guard always refuses.
+		dialGuard = &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
 		// The tests' guest agent runs on the host: the Sandbox's work root is the test's.
 		sandboxRoot = os.Getenv("JR2_EFFECTOR_TEST_SANDBOX_ROOT")
 		// No Instance's Repo cache serves the tests' remotes.

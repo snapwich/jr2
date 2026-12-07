@@ -126,11 +126,14 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 	scrubber := scrub.New(every).With(own)
 
 	var guests *guestwire.Listener
-	runner := &kinds.Runner{HTTP: &httpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots},
+	runner := &kinds.Runner{HTTP: &httpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
+		Guard: dialGuard},
 		Reaper: reaper.New()}
 	if instance {
-		runner.Dispatch = &dispatchkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots}
-		runner.Mcp = &mcpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots}
+		runner.Dispatch = &dispatchkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
+			Guard: dialGuard}
+		runner.Mcp = &mcpkind.Runner{Secrets: held, Config: config, Scrubber: scrubber, Roots: roots,
+			Guard: dialGuard}
 		runner.Mac = &mackind.Checker{Secrets: held}
 	} else {
 		guests = guestwire.NewListener(custodian.GuestTLS(cert), func(line string) { logger.Print(line) })
@@ -151,7 +154,7 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		}
 		runner.Lock = &kinds.Lock{}
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
-			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes,
+			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: dialGuard,
 			GitLFS: pushkind.DefaultGitLFS, Sandbox: sandbox,
 			SandboxRoot: sandboxRoot, RepoCache: repoCache}
 		runner.CommandPod = &commandkind.PodRunner{Guests: guests, Sandbox: sandbox, SandboxRoot: sandboxRoot,

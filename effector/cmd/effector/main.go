@@ -55,6 +55,7 @@ import (
 
 	"github.com/snapwich/jr2/effector/internal/confine"
 	"github.com/snapwich/jr2/effector/internal/custodian"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 	"github.com/snapwich/jr2/effector/internal/spawner"
@@ -64,6 +65,10 @@ import (
 // remote is the tests' remote): nothing in the built binary can, so git's local transport — which
 // runs the remote repository's config and hooks — never runs in a pod.
 var allowLocalRemotes bool
+
+// dialGuard is the dial guard of the Effector's own calls (ADR-0059, ADR-0068): nil is the zero
+// Guard. Only this binary's own tests set it, to let their servers on loopback be reached.
+var dialGuard *dialguard.Guard
 
 // placementKeyName is the name the scrubber puts in place of the Effector's own private key:
 // `[secret:effector-key]`.

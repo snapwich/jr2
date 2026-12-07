@@ -52,6 +52,7 @@ import (
 	"time"
 
 	"github.com/snapwich/jr2/effector/internal/beneath"
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 	"github.com/snapwich/jr2/effector/internal/scrub"
@@ -73,6 +74,9 @@ type Runner struct {
 	// CAFile is the instance's caBundle (ADR-0020), when one is mounted.
 	CAFile   string
 	Scrubber *scrub.Scrubber
+	// Guard judges each address that the push's own HTTP clients dial: the LFS batch, and the
+	// Repo cache (ADR-0059, ADR-0068). nil is the zero Guard; a test sets its loopback as exempt.
+	Guard *dialguard.Guard
 	// Now is the committer's clock. Default time.Now.
 	Now func() time.Time
 	// ImportDeadline bounds every read of the Agent's objects. Default 120 s.

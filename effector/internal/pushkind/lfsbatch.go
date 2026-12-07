@@ -29,7 +29,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -227,8 +226,10 @@ func (c *call) lfsStates(ctx context.Context, api *lfsAPI, objects []lfsObject) 
 }
 
 // lfsClient is the batch's HTTP client: the instance's CA beside the system's, as git-lfs adds
-// http.sslCAInfo, no proxy (git-lfs gets the call's cleared env), and no redirect, so that the
-// token never goes to another origin.
+// http.sslCAInfo, no proxy (git-lfs gets the call's cleared env), each dial through the dial
+// guard, and no redirect, so that the token never goes to another origin. Only the push url's own
+// host is named exactly (ADR-0059): a host that `.lfsconfig` or a git-lfs-authenticate answer
+// names is the repository's word, so it reaches no private address.
 func (c *call) lfsClient() *http.Client {
 	pool, err := x509.SystemCertPool()
 	if err != nil {
@@ -241,13 +242,20 @@ func (c *call) lfsClient() *http.Client {
 	}
 	transport := &http.Transport{
 		Proxy:               nil,
-		DialContext:         (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
+		DialContext:         c.r.Guard.DialContext(nil, c.namedHost),
 		TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout: 30 * time.Second,
 	}
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
+}
+
+// namedHost says whether host is the push url's own host, which the config names exactly
+// (ADR-0059): the Repo Slot's url, under the `git.credentials` entry that it matched.
+func (c *call) namedHost(host string) bool {
+	_, pushHost, ok := lfsURLParts(strings.TrimSpace(c.spec.URL))
+	return ok && strings.EqualFold(strings.Trim(host, "[]"), pushHost)
 }
 
 // lfsBatch sends one download batch request. A 401 asks the credential helper for the batch url,

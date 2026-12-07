@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -39,8 +41,14 @@ func runner(t *testing.T, srv *httptest.Server, names ...string) *Runner {
 		Config:   &secrets.Config{Version: 1, Placement: "instance", Targets: []secrets.Target{{Scheme: u.Scheme, Host: u.Hostname(), Port: port, Secrets: names}}},
 		Scrubber: scrub.New(held),
 		Roots:    roots,
+		Guard:    loopbackExempt,
 	}
 }
+
+// loopbackExempt is the guard of the tests: their servers listen on loopback, which the guard
+// always refuses.
+var loopbackExempt = &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("::1/128")}}
 
 func text(s string) wire.TextPart   { return wire.TextPart{Text: &s} }
 func secret(s string) wire.TextPart { return wire.TextPart{Secret: &s} }
@@ -390,5 +398,19 @@ func TestMissingNamesASecretTheEffectorDoesNotHold(t *testing.T) {
 	req.Auth = &wire.Auth{Bearer: &wire.SecretRef{Secret: "jira"}}
 	if got := r.Missing(req); got != "" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Each dial of the http kind passes the dial guard (ADR-0059, ADR-0068): a target on loopback is
+// refused also when the config names it exactly, and the Effect is `unreachable`, with nothing sent.
+func TestTheDialGuardRefusesALoopbackTarget(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	r := runner(t, srv)
+	r.Guard = nil
+	out := r.Run(t.Context(), request(srv.URL+"/x"))
+	if out.Outcome != wire.OutcomeUnreachable || !strings.Contains(out.Reason, "dial guard") || hits.Load() != 0 {
+		t.Fatalf("got %+v; the server saw %d requests", out, hits.Load())
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/scrub"
 	"github.com/snapwich/jr2/effector/internal/secrets"
 	"github.com/snapwich/jr2/effector/internal/wire"
@@ -39,9 +41,14 @@ func runner(t *testing.T, srv *httptest.Server, names ...string) *Runner {
 			Targets: []secrets.Target{{Scheme: u.Scheme, Host: u.Hostname(), Port: port, Secrets: names}}},
 		Scrubber: scrub.New(held),
 		Roots:    roots,
+		Guard:    loopbackExempt,
 		Poll:     10 * time.Millisecond,
 	}
 }
+
+// loopbackExempt is the guard of the tests: their doors listen on loopback, which the guard
+// always refuses.
+var loopbackExempt = &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}}
 
 func request(base, workflow string, wait bool) *wire.StartRequest {
 	return &wire.StartRequest{
@@ -655,5 +662,18 @@ func TestAKeyOnlyAskWithAnInputIsRefused(t *testing.T) {
 	req.KeyOnly = false
 	if err := req.Validate(); err == nil {
 		t.Fatal("a dispatch with neither an input nor keyOnly is accepted")
+	}
+}
+
+// Each dial of a dispatch passes the dial guard (ADR-0059, ADR-0068): a door on loopback is
+// refused also when the config names it, and the Effect is `unreachable`, with nothing started.
+func TestTheDialGuardRefusesALoopbackDoor(t *testing.T) {
+	o, srv := fake()
+	defer srv.Close()
+	r := runner(t, srv, "ops")
+	r.Guard = nil
+	out := r.Run(context.Background(), request(srv.URL, "review", false))
+	if out.Outcome != wire.OutcomeUnreachable || !strings.Contains(out.Reason, "dial guard") || len(o.starts) != 0 {
+		t.Fatalf("got %+v; the door saw %d starts", out, len(o.starts))
 	}
 }

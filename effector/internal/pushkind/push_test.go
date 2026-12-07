@@ -3,6 +3,7 @@ package pushkind
 import (
 	"context"
 	"encoding/base64"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/gittest"
 	"github.com/snapwich/jr2/effector/internal/scrub"
@@ -104,6 +106,8 @@ func newFixture(t *testing.T, sign string) *fixture {
 		Scratch:   filepath.Join(p.Root, "scratch"),
 		Helper:    os.Args[0],
 		Scrubber:  scrub.New(nil),
+		// The tests' servers listen on loopback, which the guard always refuses.
+		Guard: &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}},
 		// The tests' remotes are local paths.
 		AllowLocal: true,
 		Now:        func() time.Time { return time.Unix(1800000000, 0) },
