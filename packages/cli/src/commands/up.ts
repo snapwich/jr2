@@ -234,6 +234,7 @@ import { resolveRoot } from "../instance.ts";
 import { resolvePackage } from "../kit-version.ts";
 import {
   kubeFloorRefusal,
+  serviceCidrRefusal,
   podResourcesProbe,
   kubectlAdmin,
   kubectlKube,
@@ -369,6 +370,14 @@ export async function up(args: string[], io: Io): Promise<number> {
     return 1;
   }
   activity(io, `kubernetes: ${serverVersion} (floor ${KUBE_FLOOR.major}.${KUBE_FLOOR.minor}, ADR-0037)`);
+  // A Workspace and the Instance Custodian need the cluster's Service range, which a ServiceCIDR object states from
+  // 1.33 (ADR-0084). Refused here for each one that the Machines show; the Instance Custodian of an Effect is known
+  // only after the Secrets are read, and is refused at the read of the ranges, with the same words.
+  const belowServiceCidr = serviceCidrRefusal(serverVersion);
+  if (belowServiceCidr && (carried.composesSandbox || carried.instanceHarness !== undefined)) {
+    activity(io, `refusing: ${context} ${belowServiceCidr}. Nothing was applied.`);
+    return 1;
+  }
 
   // --- ownership: the cluster is the record (ADR-0019) -------------------------------------------
   const ns = await kube.getJson({ kind: "namespace", name: namespace, ...ctx });
@@ -1173,6 +1182,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031, ADR-0068).
   const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
   if (carried.composesSandbox || instanceCustodian) {
+    if (belowServiceCidr) {
+      activity(io, `refusing: ${context} ${belowServiceCidr}. No object of the Instance was applied.`);
+      return 1;
+    }
     try {
       const serviceCidrs = await kube.listJson<{ spec?: { cidrs?: unknown } }>({ kind: "servicecidrs", ...ctx });
       const nodes = allNodes.length > 0 ? allNodes : await kube.listJson<NodeObject>({ kind: "node", ...ctx });

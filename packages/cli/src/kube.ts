@@ -509,6 +509,34 @@ export function kubeFloorRefusal(gitVersion: string): string | undefined {
 }
 
 /**
+ * The floor of a Workspace and of the Instance Custodian: 1.33, where the ServiceCIDR object (networking.k8s.io/v1)
+ * states the cluster's Service range. `jr2 up` reads the ranges of the cluster from it and from each node's pod range
+ * (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them. Before 1.33 no object of
+ * the API states the Service range (the API server's flag holds it), so jr2 cannot keep a Sandbox from it.
+ */
+export const SERVICE_CIDR_FLOOR = { major: 1, minor: 33 } as const;
+
+/**
+ * Why this server version cannot host a Workspace or the Instance Custodian, or undefined when it can. Judged as
+ * {@link kubeFloorRefusal} judges: on the leading `v<major>.<minor>`, and a version with none is refused by name.
+ */
+export function serviceCidrRefusal(gitVersion: string): string | undefined {
+  const floor = `${SERVICE_CIDR_FLOOR.major}.${SERVICE_CIDR_FLOOR.minor}`;
+  const why =
+    `a Workspace or the Instance Custodian needs Kubernetes ${floor} or newer, where the ServiceCIDR object states ` +
+    "the cluster's Service range, which each Custodian's dial guard and the Repo cache's policy refuse (ADR-0084, " +
+    "ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the " +
+    "Instance Custodian serves";
+  const m = /^v?(\d+)\.(\d+)/.exec(gitVersion);
+  if (!m) return `reports version "${gitVersion}", which names no major.minor; ${why}`;
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  if (major > SERVICE_CIDR_FLOOR.major || (major === SERVICE_CIDR_FLOOR.major && minor >= SERVICE_CIDR_FLOOR.minor)) {
+    return undefined;
+  }
+  return `runs Kubernetes ${gitVersion}; ${why}`;
+}
+
+/**
  * Did this read fail because the cluster has no such RESOURCE TYPE (`kubectl get sandboxes… ` on a
  * cluster with no jr2 CRD)? kubectl exits 1 with `the server doesn't have a resource type "…"`, and
  * that single failure means something no other one does: the kind cannot exist, so neither can any

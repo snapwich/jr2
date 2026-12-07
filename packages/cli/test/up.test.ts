@@ -439,8 +439,13 @@ class FakeCluster implements KubeAdmin {
       return (this.checkLeftovers[opts.kind] ?? []) as T[];
     }
     if (opts.kind === "node") return this.nodes.map(asReported) as T[];
-    // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it.
-    if (opts.kind === "servicecidrs") return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
+    // The cluster's Service range (networking.k8s.io/v1 ServiceCIDR), as kind states it; a server before 1.33 has no
+    // such resource type, and kubectl says so.
+    if (opts.kind === "servicecidrs") {
+      const minor = Number(/^v1\.(\d+)/.exec(this.version)?.[1] ?? 99);
+      if (minor < 33) throw new Error(`error: the server doesn't have a resource type "servicecidrs"`);
+      return [{ spec: { cidrs: ["10.96.0.0/16"] } }] as T[];
+    }
     if (opts.kind === "runtimeclass") return this.runtimeClasses as T[];
     if (opts.kind === "pod" && opts.selector === "jr2.dev/role=sandbox,jr2.dev/pair") return this.sandboxPods as T[];
     if (opts.kind === "customresourcedefinition" && opts.fieldSelector === "metadata.name=sandboxes.agents.x-k8s.io") {
@@ -1205,6 +1210,40 @@ test("up refuses a cluster below the Kubernetes floor, naming what it found (ADR
   assert.equal(await up(["--yes"], current.io), 0);
   assert.equal(current.kube.versionReads, 1, "one read per converge");
   assert.match(current.err.join("\n"), /kubernetes: v1\.35\.0/, "the layer narrates itself either way");
+});
+
+test("on Kubernetes 1.30 to 1.32 jr2 up refuses, before anything is applied, an Instance that needs the cluster's Service range, and names the floor of ServiceCIDR (ADR-0084, ADR-0037)", async () => {
+  // A Workspace: its Custodian's dial guard and the Repo cache's policy need the Service range, which only a
+  // ServiceCIDR object (Kubernetes 1.33) states.
+  const ws = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  ws.kube.version = "v1.32.5";
+  assert.equal(await up(["--yes"], ws.io), 1);
+  const said = ws.err.join("\n");
+  assert.match(
+    said,
+    /refusing: kind-test runs Kubernetes v1\.32\.5; a Workspace or the Instance Custodian needs Kubernetes 1\.33 or newer, where the ServiceCIDR object states the cluster's Service range/,
+  );
+  assert.doesNotMatch(said, /doesn't have a resource type/);
+  assert.deepEqual(ws.kube.applied, [], "not even the namespace");
+  assert.deepEqual(ws.confirms, []);
+  // The Instance Custodian of an Effect, known only after the Secrets are read: refused at the read of the ranges,
+  // with the same words, never with kubectl's raw error.
+  const effect = mkWorld(
+    await withHttpEffect(
+      await mkInstance(`export default { name: "myinst", secrets: [{ name: "jira", value: "jira-value-0123" }] };\n`),
+    ),
+  );
+  effect.kube.version = "v1.31.0";
+  assert.equal(await up(["--yes"], effect.io), 1);
+  assert.match(
+    effect.err.join("\n"),
+    /refusing: kind-test runs Kubernetes v1\.31\.0; a Workspace or the Instance Custodian needs Kubernetes 1\.33/,
+  );
+  assert.ok(!effect.kube.applied.some(isInstanceList), "no Instance object");
+  // An Instance with neither converges on 1.30.
+  const plain = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  plain.kube.version = "v1.30.0";
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join(""));
 });
 
 test("up refuses a namespace labeled for another instance", async () => {
