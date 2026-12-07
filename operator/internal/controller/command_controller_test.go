@@ -72,8 +72,9 @@ var _ = Describe("Command Controller", func() {
 		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, Effector: effectorKey, CA: testCA}}
 		wr = &WorkspaceReconciler{
 			Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys,
-			Operator: ws.Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}},
-			Now:      func() time.Time { return clock },
+			Operator:      ws.Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}},
+			Now:           func() time.Time { return clock },
+			CapabilityKey: testCapabilityKey,
 		}
 		r = &CommandReconciler{Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys,
 			Now: func() time.Time { return clock }}

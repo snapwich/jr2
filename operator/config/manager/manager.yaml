@@ -51,6 +51,9 @@ spec:
       #             values:
       #               - linux
       securityContext:
+        # The group of the image's user (65532) reads the capability key's
+        # mount, and no other user does.
+        fsGroup: 65532
         # Projects are configured by default to adhere to the "restricted" Pod Security Standards.
         # This ensures that deployments meet the highest security requirements for Kubernetes.
         # For more details, see: https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted
@@ -102,8 +105,21 @@ spec:
           requests:
             cpu: 50m
             memory: 128Mi
-        volumeMounts: []
-      volumes: []
+        # The operator's Ed25519 key, which signs each pair's capability at the
+        # Repo cache (ADR-0051). `jr2 up` makes the Secret when it is absent.
+        # The kubelet mounts it: the operator has no right on Secrets.
+        volumeMounts:
+        - name: capability-key
+          mountPath: /var/run/jr2/capability-key
+          readOnly: true
+      volumes:
+      - name: capability-key
+        secret:
+          secretName: jr2-capability-key
+          defaultMode: 0440
+          items:
+          - key: private.pem
+            path: private.pem
       serviceAccountName: controller-manager
       # Small, fixed, and needed by every Sandbox (ADR-0060). `jr2 up` creates
       # the class beside the CRDs.

@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net"
@@ -62,6 +63,10 @@ type WorkspaceReconciler struct {
 	Operator ws.Peer
 	// Now is the clock. Nil: time.Now.
 	Now func() time.Time
+	// CapabilityKey reads the operator's signing key of the cache's capabilities: the Secret
+	// `jr2-capability-key` that the operator's Deployment mounts (ADR-0051). It is read at each
+	// pair that has a Repo, so a Secret that `jr2 up` writes after the start is used. Nil: none.
+	CapabilityKey func() (ed25519.PrivateKey, error)
 
 	converged convergedCache
 }
@@ -330,6 +335,20 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
 		pf.Cache = addr
+		// The pair's capability at the cache: the ConfigMap is immutable, so a pair is never
+		// written with no capability while it has a Repo (ADR-0051).
+		var key ed25519.PrivateKey
+		var keyErr error
+		if r.CapabilityKey != nil {
+			key, keyErr = r.CapabilityKey()
+		}
+		if pf.Capability, err = ws.CacheCapability(in, pf, key); err != nil {
+			if keyErr != nil {
+				err = fmt.Errorf("%w: %v", err, keyErr)
+			}
+			pending(obj, "%v", err)
+			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+		}
 	}
 	cm, err := ws.ProxyConfig(in, pf)
 	if err != nil {
