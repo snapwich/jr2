@@ -105,7 +105,9 @@ becomes the owner of every build) and promotes incidental image properties into 
   failure, and never as a converge refusal for a contract the image was not under. When the `workspace()` has Docker
   access ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), the probe also
   proves `docker` on the PATH: jr2 vendors no Docker client, so the Sandbox Image brings it, and the preflight fails the
-  pod with that fix.
+  pod with that fix. Because it runs in the image with the image's own files in view, the preflight also writes the
+  system store that the `sandbox` container mounts: the image's own store, with the Sandbox's CA and the `caBundle`
+  added to its bundle ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
 - **`workspace()` names the image as a STATIC OPTION, never from run input.** What the Sandbox is _made of_ is the
   wrapper's business in the same way its clones are, and it is a fact about the MACHINE, not about a run: `jr2 up` finds
   it by walking the registered Machines (ADR-0049), and no walk can evaluate a function of run input. The User Container

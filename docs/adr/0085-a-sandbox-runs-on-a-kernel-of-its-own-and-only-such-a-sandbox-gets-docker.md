@@ -133,7 +133,10 @@ cluster that cannot give that boundary.
   on virtio-fs, not a folder of the guest's block device: the container sees another folder, and nothing reports an
   error. Because each such volume costs ext4 metadata on the node's disk (below), a Sandbox has as few as it can:
   `/work`, and one more for each of the fallback seat's HOME and Docker's data. The folder that holds the guest agent is
-  an emptyDir in memory, so it is no block device. A Sandbox mounts no folder of its node.
+  an emptyDir in memory, so it is no block device, and so is each folder of a system store
+  ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): a file of the store cannot be a
+  `subPath` of such a volume, because the container then gets an empty folder at its path (measured). A Sandbox mounts
+  no folder of its node.
 - **The pod's seccomp profile holds in the guest.** jr2's pods state `RuntimeDefault`. Kata's default handler does not
   apply a pod's profile in the guest; jr2's handler does (`disable_guest_seccomp = false`), so the statement is true in
   each case, for each container but the Docker daemon's, which is privileged and gets no profile (below).
@@ -238,7 +241,8 @@ cluster that cannot give that boundary.
   DNS server, and each packet of it leaves through the pod's one interface, where the policy of the Fence judges it
   (ADR-0084); no run has measured a pull behind this Fence yet. Such a container does not trust the Sandbox's CA:
   Workspace code that needs an Intercepted host from it mounts the bundle, which is a file in `/work`, into the
-  container.
+  container. The daemon itself does: its container mounts jr2's bundle as its system store (ADR-0059), so it verifies a
+  registry whose certificate chains to the `caBundle`.
 - **`docker run -p` publishes a port on each address of the pod**, unless the author writes `127.0.0.1:` before the
   port. The Fence admits no connection to a Sandbox (ADR-0084), so nothing outside the pod reaches such a port.
   `--network=host` is the pod's network namespace.
