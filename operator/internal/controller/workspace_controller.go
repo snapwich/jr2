@@ -326,27 +326,12 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 	// waits for the cache's Service before it writes it.
 	pf := ws.PairFacts{Address: cs.Address, Repos: repos}
 	if ws.NeedsCache(&facts, repos) {
-		addr, why, err := r.cacheAddress(ctx, obj.Namespace)
+		why, err := r.cacheFacts(ctx, in, &pf)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if why != "" {
 			pending(obj, "%s", why)
-			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-		}
-		pf.Cache = addr
-		// The pair's capability at the cache: the ConfigMap is immutable, so a pair is never
-		// written with no capability while it has a Repo (ADR-0051).
-		var key ed25519.PrivateKey
-		var keyErr error
-		if r.CapabilityKey != nil {
-			key, keyErr = r.CapabilityKey()
-		}
-		if pf.Capability, err = ws.CacheCapability(in, pf, key); err != nil {
-			if keyErr != nil {
-				err = fmt.Errorf("%w: %v", err, keyErr)
-			}
-			pending(obj, "%v", err)
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
 	}
@@ -393,6 +378,30 @@ func (r *WorkspaceReconciler) compose(ctx context.Context, obj *jr2v1alpha1.Work
 		pub = &got
 	}
 	return r.sandbox(ctx, obj, in, save, pub)
+}
+
+// cacheFacts sets the cache's part of the pair's facts: the address of the Instance's Repo cache
+// and the pair's capability there, signed with the key that CapabilityKey reads. The ConfigMap is
+// immutable, so a pair with a Repo is never written with no capability (ADR-0051). why is the
+// reason to wait: no cache Service yet, or no key (it names the Secret).
+func (r *WorkspaceReconciler) cacheFacts(ctx context.Context, in ws.Input, pf *ws.PairFacts) (string, error) {
+	addr, why, err := r.cacheAddress(ctx, in.WS.Namespace)
+	if err != nil || why != "" {
+		return why, err
+	}
+	pf.Cache = addr
+	var key ed25519.PrivateKey
+	var keyErr error
+	if r.CapabilityKey != nil {
+		key, keyErr = r.CapabilityKey()
+	}
+	if pf.Capability, err = ws.CacheCapability(in, *pf, key); err != nil {
+		if keyErr != nil {
+			return fmt.Sprintf("%v: %v", err, keyErr), nil
+		}
+		return err.Error(), nil
+	}
+	return "", nil
 }
 
 // runRepos are the per-run Repos of the Workspace object, each with its identity. why is the reason

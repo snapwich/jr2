@@ -149,7 +149,7 @@ func ReadConfig(path string) (*Config, error) {
 		}
 		c.Cluster = append(c.Cluster, p.Masked())
 	}
-	if c.CacheCapability != "" && (len(c.CacheCapability) > maxCapability || !capabilityText.MatchString(c.CacheCapability)) {
+	if cc := c.CacheCapability; cc != "" && (len(cc) > maxCapability || !capabilityText.MatchString(cc)) {
 		return nil, fmt.Errorf("%s: cacheCapability is not two base64url parts with no padding", path)
 	}
 	for name, server := range c.Mcp {

@@ -23,9 +23,10 @@ package pushkind
 //
 // The Instance's Repo cache (ADR-0051, ADR-0053; RepoCache) is asked first, as a Custodian's
 // `proxy` asks it for its Sandbox: by plain HTTP in the cluster, git's protocol v2, with the
-// Repo's url in Jr2-Repo-Url and the pair's capability in Jr2-Capability (ADR-0051). Its branches come into refs/jr2/cache/heads/*, and the
-// Binding's base into refs/jr2/base: what the cache's refs hold, the Sandbox need not send, and
-// newCommits does not count. An LFS object that the Sandbox does not hold is read from the cache
+// Repo's url in Jr2-Repo-Url and the pair's capability in Jr2-Capability (ADR-0051). Its
+// branches come into refs/jr2/cache/heads/*, and the Binding's base into refs/jr2/base: what
+// the cache's refs hold, the Sandbox need not send, and newCommits does not count. An LFS
+// object that the Sandbox does not hold is read from the cache
 // (its GET of one object), bounded to the pointer's size and checked against its oid. The cache's
 // answer is data too: a commit that the push publishes is the Sandbox's or the remote's, by id,
 // and an object is checked by its hash. When the cache cannot be asked (no RepoCache, a url with

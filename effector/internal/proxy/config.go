@@ -188,6 +188,30 @@ type Config struct {
 	CacheCapability string `json:"cacheCapability"`
 }
 
+// addCache reads the config's `cache` and `cacheCapability`: the Instance's cache, which only a
+// Sandbox's Custodian asks, and the pair's capability there (ADR-0051).
+func (r *Rules) addCache(c *Config) error {
+	cache, err := cacheAddr(c.Cache)
+	if err != nil {
+		return fmt.Errorf("cache: %q: %v", c.Cache, err)
+	}
+	if cache.host != "" && !r.sandbox {
+		return errors.New("cache: the Instance Custodian has no Sandbox, so no fetch")
+	}
+	r.cache = cache
+	if c.CacheCapability == "" {
+		return nil
+	}
+	if cache.host == "" {
+		return errors.New("cacheCapability: the config names no cache")
+	}
+	if !capabilityText.MatchString(c.CacheCapability) || len(c.CacheCapability) > maxCapability {
+		return errors.New("cacheCapability: it is not two base64url parts with no padding")
+	}
+	r.capability = c.CacheCapability
+	return nil
+}
+
 // Listen holds each listen address.
 type Listen struct {
 	DNS     string            `json:"dns"`
@@ -393,22 +417,8 @@ func (c *Config) rules() (*Rules, error) {
 			return nil, err
 		}
 	}
-	cache, err := cacheAddr(c.Cache)
-	if err != nil {
-		return nil, fmt.Errorf("cache: %q: %v", c.Cache, err)
-	}
-	if cache.host != "" && !r.sandbox {
-		return nil, errors.New("cache: the Instance Custodian has no Sandbox, so no fetch")
-	}
-	r.cache = cache
-	if c.CacheCapability != "" {
-		if cache.host == "" {
-			return nil, errors.New("cacheCapability: the config names no cache")
-		}
-		if !capabilityText.MatchString(c.CacheCapability) || len(c.CacheCapability) > maxCapability {
-			return nil, errors.New("cacheCapability: it is not two base64url parts with no padding")
-		}
-		r.capability = c.CacheCapability
+	if err := r.addCache(c); err != nil {
+		return nil, err
 	}
 	if err := r.addBoundRepos(c.Repos); err != nil {
 		return nil, err
