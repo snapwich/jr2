@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -383,14 +384,17 @@ type ContainerSecrets struct {
 // envName is a C identifier, which a shell can read.
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
-// reservedEnv are the variables that jr2 sets in the `sandbox` container, or that would change
-// where its traffic goes or whom it trusts (ADR-0059). Each trust variable comes from trustEnv
-// itself, so a variable that jr2 adds there is reserved at once.
+// reservedEnv are the variables that a Workspace's or a Command's env cannot set: the ones that
+// jr2 sets in the `sandbox` container, and the ones that would change where its traffic goes,
+// whom it trusts or what code it loads (ADR-0059). testdata/reserved-env.json is the one table of
+// these names: the roles `trust`, `proxy`, `loader` and `container` (a test compares the two).
+// Each trust variable comes from trustEnv too, so a variable that jr2 adds there is reserved at
+// once.
 var reservedEnv = func() map[string]bool {
 	m := map[string]bool{
 		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true,
 		"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
-		"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
+		"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true, "NODE_USE_ENV_PROXY": true,
 		"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true, "LD_PRELOAD": true,
 	}
 	for _, e := range trustEnv() {
@@ -398,6 +402,22 @@ var reservedEnv = func() map[string]bool {
 	}
 	return m
 }()
+
+// reservedHeld are the names that no Held secret takes: its Stand-in is an env value of that name
+// in the Agent's domain (ADR-0059). They are reservedEnv and the names that the Harness sets in
+// the domain's env alone (the role `domain` of testdata/reserved-env.json).
+var reservedHeld = func() map[string]bool {
+	m := maps.Clone(reservedEnv)
+	for _, n := range []string{"TMPDIR", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "JR2_CUSTODIAN_URL"} {
+		m[n] = true
+	}
+	return m
+}()
+
+// kitHeld are the Held secrets that jr2 itself makes, whose names start with `JR2_`: the key of
+// the custom provider (packages/orchestrator, PROVIDER_KEY_NAME). Each other `JR2_` name is jr2's
+// own, and no Held secret takes it (ADR-0059).
+var kitHeld = map[string]bool{"JR2_PROVIDER_API_KEY": true}
 
 // ParseConverged reads the content of a converged ConfigMap. It refuses an unknown field, a
 // version other than ConvergedVersion, an Assembly other than assembly, and each value that it

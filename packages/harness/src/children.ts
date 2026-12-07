@@ -192,29 +192,37 @@ export const PROXY_ENV: readonly string[] = [
   "NODE_USE_ENV_PROXY",
 ];
 
-/** Names that no held secret may take: the domain's env is made of them (PATH, HOME, the proxy). */
+/** Names that no held secret may take: its Stand-in is an env value of that name in the domain
+ * (ADR-0059). The domain's env is made of some (PATH, HOME, TMPDIR, git's system config, the CPU
+ * hints, `JR2_CUSTODIAN_URL`); the rest change whom a program trusts (the trust variables), where
+ * it sends its traffic (the proxy variables) or what code it loads (`LD_PRELOAD`).
+ * operator/testdata/reserved-env.json is the one table of these names, which the operator's
+ * converge and `jr2 up` refuse as a held secret's name too; a test compares the two. */
 export const RESERVED_ENV: readonly string[] = [
   "PATH",
   "HOME",
   "TMPDIR",
-  "HTTPS_PROXY",
-  "https_proxy",
-  "HTTP_PROXY",
-  "http_proxy",
-  "NO_PROXY",
-  "no_proxy",
-  "NODE_USE_ENV_PROXY",
+  ...PROXY_ENV,
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
   "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
   "GIT_SSL_CAINFO",
+  "GIT_SSL_CAPATH",
+  "CARGO_HTTP_CAINFO",
+  "PIP_CERT",
+  "DENO_CERT",
+  "AWS_CA_BUNDLE",
+  "UV_NATIVE_TLS",
+  "LD_PRELOAD",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
   "JR2_CUSTODIAN_URL",
   "OMP_NUM_THREADS",
   "PYTHON_CPU_COUNT",
   "GOMAXPROCS",
-] as const;
+];
 
 /** How the Harness reaches the domain: the spawner, and the env that each process gets. */
 export type ChildPolicy = {
