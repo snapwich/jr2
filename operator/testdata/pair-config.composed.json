@@ -7,7 +7,8 @@
       "clusterCidrs": [
         "10.244.0.0/16",
         "10.96.0.0/16"
-      ]
+      ],
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJqZHlvYzVkY2IwbnUiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvbGliIl19.Y9IMFyuOwgpfdUH49i7Iwz1aK6H3TYSTPRmZXX51uNJK8RxYZYkAQPhueIhRr1fXjPhwAMiiGkggxH59hsALBQ"
     },
     "proxy.json": {
       "role": "sandbox",
@@ -44,6 +45,7 @@
         "10.96.0.0/16"
       ],
       "cache": "10.96.7.9:8080",
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJqZHlvYzVkY2IwbnUiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvbGliIl19.Y9IMFyuOwgpfdUH49i7Iwz1aK6H3TYSTPRmZXX51uNJK8RxYZYkAQPhueIhRr1fXjPhwAMiiGkggxH59hsALBQ",
       "repos": []
     },
     "repos.json": [
@@ -71,7 +73,8 @@
       "clusterCidrs": [
         "10.244.0.0/16",
         "10.96.0.0/16"
-      ]
+      ],
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJuOWpuNWh3NGo3aHQiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvYXBwIiwiZ2l0aHViLmNvbS9hY21lL2xpYiJdfQ.eFWhE37oojSR4NSPg93uYG70abhib3Aeuc96hjFKd6VBeGn6VP0p12U6CrAWkn0-xrkEEOR_l9k0ImSwQYhJAA"
     },
     "proxy.json": {
       "role": "sandbox",
@@ -149,6 +152,7 @@
         "10.96.0.0/16"
       ],
       "cache": "10.96.7.9:8080",
+      "cacheCapability": "eyJ2IjoxLCJuYW1lc3BhY2UiOiJqcjItZGVtbyIsInBhaXIiOiJuOWpuNWh3NGo3aHQiLCJyZXBvcyI6WyJnaXRodWIuY29tL2FjbWUvYXBwIiwiZ2l0aHViLmNvbS9hY21lL2xpYiJdfQ.eFWhE37oojSR4NSPg93uYG70abhib3Aeuc96hjFKd6VBeGn6VP0p12U6CrAWkn0-xrkEEOR_l9k0ImSwQYhJAA",
       "repos": [
         {
           "slot": "app",

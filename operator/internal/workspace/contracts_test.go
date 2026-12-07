@@ -119,7 +119,7 @@ func TestEachConvergedFileComposes(t *testing.T) {
 }
 
 // TestTheComposedFilesAreTheGoldenFile: for each Workspace of testdata/converged.json, with the
-// fixed facts of contractPair, the files that the operator writes into the pair's ConfigMap
+// fixed facts of contractPair and the capability that testCapabilityKey signs, the files that the operator writes into the pair's ConfigMap
 // (`proxy.json`, `repos.json`, `effector.json`) are testdata/pair-config.composed.json. A test of
 // the effector module reads each one with `proxy`'s and the Effector's own readers, which refuse
 // an unknown field, so the operator and the programs that read its files cannot drift apart
@@ -136,7 +136,12 @@ func TestTheComposedFilesAreTheGoldenFile(t *testing.T) {
 	slices.Sort(ids)
 	out := map[string]map[string]json.RawMessage{}
 	for _, id := range ids {
-		cm, err := ProxyConfig(inputOf(c, id), contractPair)
+		in := inputOf(c, id)
+		pf := contractPair
+		if pf.Capability, err = CacheCapability(in, pf, testCapabilityKey); err != nil {
+			t.Fatal(err)
+		}
+		cm, err := ProxyConfig(in, pf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -187,7 +192,7 @@ func TestTheComposedProxyFile(t *testing.T) {
 	if p := ComposeProxyFile(in, PairFacts{Address: "10.96.4.17"}); p.Roots != "" || p.Cache != "" {
 		t.Fatalf("no trust ConfigMap: the system's roots; no Repo: no cache: %+v", p)
 	}
-	e := ComposeEffectorFile(input(t))
+	e := ComposeEffectorFile(input(t), contractPair)
 	if e.Version != 1 || e.Placement != in.WS.Name || len(e.Targets) != 1 || e.Targets[0].Host != "hooks.slack.com" {
 		t.Fatalf("the Effector's file: %+v", e)
 	}

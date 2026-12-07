@@ -7,6 +7,7 @@ SPDX-License-Identifier: MIT
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -97,11 +98,14 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
-	var operatorNamespace, operatorLabels string
+	var operatorNamespace, operatorLabels, capabilityKey string
 	flag.StringVar(&operatorNamespace, "operator-namespace", envOr("POD_NAMESPACE", "jr2-system"),
 		"The namespace of the operator's own pods, which each Custodian's NetworkPolicy admits to its key ports (ADR-0084).")
 	flag.StringVar(&operatorLabels, "operator-pod-labels", "control-plane=controller-manager",
 		"The labels of the operator's own pods, as k=v,k=v (ADR-0084).")
+	flag.StringVar(&capabilityKey, "capability-key", "/var/run/jr2/capability-key/private.pem",
+		"The PEM file of the operator's Ed25519 key, which signs each pair's capability at the Repo cache: "+
+			"the Secret jr2-capability-key, mounted read-only (ADR-0051).")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -267,6 +271,9 @@ func main() {
 			Scheme:    mgr.GetScheme(),
 			Keys:      workspace.NewHTTPKeyReader(),
 			Operator:  workspace.Peer{Namespace: operatorNamespace, Labels: peerLabels},
+			CapabilityKey: func() (ed25519.PrivateKey, error) {
+				return instancecache.ReadCapabilityKey(capabilityKey)
+			},
 		}).SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "Failed to create controller", "controller", "workspace")
 			os.Exit(1)

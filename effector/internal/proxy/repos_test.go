@@ -605,6 +605,41 @@ func TestASandboxCannotNameAnotherRepo(t *testing.T) {
 	}
 }
 
+// ADR-0051: `proxy` gives the cache the pair's capability of its config on each request, and the
+// Sandbox's own Jr2-Capability header is removed: a Sandbox can never give its own capability.
+func TestTheCacheGetsThePairsCapabilityAndNeverTheSandboxs(t *testing.T) {
+	const pairs = "eyJ2IjoxfQ.c2lnbmF0dXJl"
+	r := newRepoRig(t, func(cfg map[string]any, _ *Options) { cfg["cacheCapability"] = pairs })
+	r.cache.bare(t, "/acme/app")
+	c := r.client(true)
+	code, _, _ := r.do(c, "GET", "https://git.repo.test/acme/app.git/info/refs?service=git-upload-pack", map[string]string{
+		"Git-Protocol": "version=2", HeaderCapability: "eyJ2Ijo5fQ.Zm9yZ2Vk",
+	})
+	if code != 200 {
+		t.Fatalf("info/refs: %d", code)
+	}
+	s := r.cache.got()[0]
+	if got := s.Header.Values(HeaderCapability); len(got) != 1 || got[0] != pairs {
+		t.Fatalf("the cache saw the capability %q", got)
+	}
+}
+
+// A capability that is not two base64url parts stops the start, and so does one with no cache.
+func TestTheCacheCapabilityIsChecked(t *testing.T) {
+	for _, bad := range []string{`"a b.c"`, `"abc"`, `"a.b\r\nX: y"`, `"a.b.c"`, `"a=.b"`} {
+		cfg := `{"address":"10.96.4.17","cache":"10.96.7.9:8080","cacheCapability":` + bad + `}`
+		if _, err := Parse([]byte(cfg)); err == nil {
+			t.Errorf("%s is accepted", bad)
+		}
+	}
+	if _, err := Parse([]byte(`{"address":"10.96.4.17","cacheCapability":"a.b"}`)); err == nil {
+		t.Error("a capability with no cache is accepted")
+	}
+	if _, err := Parse([]byte(`{"address":"10.96.4.17","cache":"10.96.7.9:8080","cacheCapability":"eyJ2IjoxfQ.c2ln-_"}`)); err != nil {
+		t.Error(err)
+	}
+}
+
 // A path of a Repo that is not the Workspace's does not reach the cache. The host is an
 // Intercepted host for its Repos alone, so the request is refused.
 func TestAnotherRepoOfTheHostDoesNotReachTheCache(t *testing.T) {

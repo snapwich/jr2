@@ -1549,12 +1549,23 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
-        volumeMounts: []
+        volumeMounts:
+        - mountPath: /var/run/jr2/capability-key
+          name: capability-key
+          readOnly: true
       priorityClassName: jr2-control
       securityContext:
+        fsGroup: 65532
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: jr2-controller-manager
       terminationGracePeriodSeconds: 10
-      volumes: []
+      volumes:
+      - name: capability-key
+        secret:
+          defaultMode: 288
+          items:
+          - key: private.pem
+            path: private.pem
+          secretName: jr2-capability-key

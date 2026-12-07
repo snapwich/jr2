@@ -54,6 +54,7 @@ const harnessLines = (await import(new URL("../../harness/src/preflight-line.ts"
 };
 const { preflightLine, PREFLIGHT_MODEL_BUDGET_SECONDS } = harnessLines;
 import type { KubeAdmin, KubeObject, PodEnd } from "../src/kube.ts";
+import { CAPABILITY_KEY_SECRET, newCapabilityKey } from "../src/repo-cache.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { Io } from "../src/output.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
@@ -304,10 +305,22 @@ class FakeCluster implements KubeAdmin {
       this.created.push(key);
       return "created";
     }
+    // The API server keeps a Secret's stringData as base64 data, as it gives it to a read.
+    const stringData = (obj as { stringData?: Record<string, string> }).stringData;
+    const data =
+      obj.kind === "Secret" && stringData
+        ? {
+            stringData: undefined,
+            data: Object.fromEntries(
+              Object.entries(stringData).map(([k, v]) => [k, Buffer.from(v).toString("base64")]),
+            ),
+          }
+        : {};
     this.objects.set(key, {
       ...obj,
+      ...data,
       metadata: { ...obj.metadata, resourceVersion: "1", uid: `uid-${obj.metadata.name}` },
-    } as KubeObject);
+    } as unknown as KubeObject);
     this.created.push(key);
     return "created";
   }
@@ -1491,9 +1504,19 @@ test("the Repo cache: its objects are applied for a Sandbox's Instance, and each
   assert.ok(sts, "the cache's StatefulSet");
   assert.ok(objects.get("NetworkPolicy/jr2-repo-cache") && objects.get("Service/jr2-repo-cache"));
   const config = JSON.parse((objects.get("ConfigMap/jr2-repo-cache")!.data as Record<string, string>)["config.json"]!);
+  // The cluster's pod and Service ranges of the fake cluster: the cache's dial guard refuses them (ADR-0059). The
+  // public half of the capability key that `jr2 up` made, and the Instance's namespace (ADR-0051).
+  const keySecret = w.kube.objects.get("jr2-system/secret/jr2-capability-key") as unknown as {
+    data: Record<string, string>;
+  };
+  assert.ok(w.kube.created.includes("jr2-system/secret/jr2-capability-key"), "the key is created, never applied");
   assert.deepEqual(config, {
     credentials: [{ match: "e.test/", tokenSecret: gitTokenSecretName("e.test/"), sshSecret: "jr2-git-ssh" }],
+    clusterCidrs: ["10.244.0.0/24", "10.96.0.0/16"],
+    capabilityKey: Buffer.from(keySecret.data.public!, "base64").toString(),
+    namespace: "myinst",
   });
+  assert.ok(!JSON.stringify(config).includes("PRIVATE KEY"), "the cache gets the public half alone");
   assert.ok(!JSON.stringify(config).includes("e-token-value"), "names only");
   assert.deepEqual(
     sts.spec.template.spec.volumes.flatMap((v) => (v.secret ? [v.secret.secretName] : [])),
@@ -2627,6 +2650,11 @@ test("operator.manage: false with a data plane still resolves the operator image
     await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
   );
   const w = mkWorld(root, { kitDir: kit });
+  // The user's operator mounts its capability key; `jr2 up` reads the public half for the cache (ADR-0051).
+  w.kube.objects.set("jr2-system/secret/jr2-capability-key", {
+    metadata: { name: "jr2-capability-key" },
+    data: { public: Buffer.from(Buffer.alloc(32, 1).toString("base64")).toString("base64") },
+  } as unknown as KubeObject);
   assert.equal(await up(["--yes"], w.io), 0);
 
   assert.ok(!w.kube.applied.some((m) => m.includes("controller-manager")), "the operator layer is skipped");
@@ -2637,6 +2665,56 @@ test("operator.manage: false with a data plane still resolves the operator image
   assert.equal(imagesOf(w).operator, ref, "…and recorded, so the next converge can skip the build");
   const read = w.kube.applied.find((m) => m.includes(`"app":"jr2-node-read"`))!;
   assert.ok(read.includes(`"image":"${ref}"`), "the node read runs the operator image of this converge");
+});
+
+test("`jr2 up` keeps the capability key that exists, and with operator.manage: false it reads its public half or fails with the Secret's name (ADR-0051)", async () => {
+  const { manifest, publicKey } = newCapabilityKey("jr2-system");
+  const data = Object.fromEntries(
+    Object.entries((manifest as { stringData: Record<string, string> }).stringData).map(([k, v]) => [
+      k,
+      Buffer.from(v).toString("base64"),
+    ]),
+  );
+  const existing = { ...manifest, stringData: undefined, data } as unknown as KubeObject;
+  const cacheKey = (w: World) =>
+    JSON.parse((appliedObjects(w).get("ConfigMap/jr2-repo-cache")!.data as Record<string, string>)["config.json"]!)
+      .capabilityKey;
+
+  // Managed: the Secret is there, so it is kept, and the cache gets its public half.
+  const managed = mkWorld(await withWorkspace(await mkInstance(`export default { name: "myinst" };\n`)));
+  managed.kube.objects.set("jr2-system/secret/jr2-capability-key", existing);
+  assert.equal(await up(["--yes"], managed.io), 0);
+  assert.equal(managed.kube.objects.get("jr2-system/secret/jr2-capability-key"), existing, "never replaced");
+  assert.ok(!managed.kube.applied.some((m) => m.includes('jr2-capability-key","namespace') && m.includes("Secret")));
+  assert.equal(cacheKey(managed), publicKey);
+
+  // Not managed: the public half of the Secret that the user's operator mounts.
+  const root = await withWorkspace(
+    await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`),
+  );
+  const own = mkWorld(root);
+  own.kube.objects.set("jr2-system/secret/jr2-capability-key", existing);
+  assert.equal(await up(["--yes"], own.io), 0);
+  assert.equal(cacheKey(own), publicKey);
+  assert.ok(
+    !own.kube.created.includes("jr2-system/secret/jr2-capability-key"),
+    "jr2 up makes no key it does not manage",
+  );
+
+  // Not managed, and no Secret: the converge fails before the cache, naming the Secret.
+  const none = mkWorld(root);
+  assert.equal(await up(["--yes"], none.io), 1);
+  assert.match(none.err.join("\n"), /jr2-capability-key/);
+  assert.equal(appliedObjects(none).get("ConfigMap/jr2-repo-cache"), undefined);
+});
+
+test("the TSDoc of operator.manage, the source of the config Reference, names the Secret that operator.manage: false needs (ADR-0051)", async () => {
+  const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config.ts"), "utf8");
+  const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*manage\?: boolean;/.exec(source)?.[1];
+  assert.ok(doc !== undefined, "no TSDoc on operator.manage");
+  for (const fact of [CAPABILITY_KEY_SECRET, "jr2-system", "`private.pem`", "`public`"]) {
+    assert.ok(doc.includes(fact), `the TSDoc of operator.manage does not name ${fact}`);
+  }
 });
 
 test("live workspaces on an older image are reported, and nothing re-images them", async () => {

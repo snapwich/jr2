@@ -325,9 +325,9 @@ func TestARequestThatNeverEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n"+
+	_, _ = fmt.Fprintf(conn, "POST /org/app.git/git-upload-pack HTTP/1.1\r\nHost: x\r\n%s: %s\r\n%s: %s\r\n"+
 		"Git-Protocol: version=2\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 100000\r\n\r\n0014",
-		HeaderRepo, w.remote.url("org/app"))
+		HeaderRepo, w.remote.url("org/app"), HeaderCapability, testCapability(w.repoOf("org/app").Identity))
 
 	// While it holds the caller's one place, the caller's next request waits and gets 429.
 	time.Sleep(100 * time.Millisecond)

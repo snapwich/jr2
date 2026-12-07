@@ -46,7 +46,7 @@ type Shape struct {
 	Storage      resource.Quantity
 	StorageClass string
 	// ConfigMap holds the cache's config.json (Config): git.credentials,
-	// names only.
+	// names only, and the cluster's CIDRs.
 	ConfigMap string
 	// CredentialSecrets are the clone Secrets of git.credentials, each
 	// mounted at /var/run/jr2/git/<name>. The cache reads only the one
@@ -207,9 +207,11 @@ func Objects(sh Shape) (*appsv1.StatefulSet, *corev1.Service, *networkingv1.Netw
 // decide by name, and a rule for an address range does not mean the same on
 // each CNI (on Cilium an ipBlock matches no node and no pod of the cluster),
 // so a remote at a private address would be reachable on one CNI and not on
-// another. The cache's dial guard decides each address (guard.go): a private
-// address only for a host that the config names exactly, as the Custodian's
-// guard does (ADR-0059).
+// another. The cache's dial guard decides each address (guard.go), and so it
+// is the only control of the cache's egress: a private address, and an
+// address of the cluster's pod and Service CIDRs of the config, only for a
+// host that the config names exactly, as the Custodian's guard does
+// (ADR-0059).
 func networkPolicy(sh Shape, meta metav1.ObjectMeta, selector *metav1.LabelSelector) *networkingv1.NetworkPolicy {
 	callers := sh.Callers
 	if len(callers) == 0 {

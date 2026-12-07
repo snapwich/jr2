@@ -41,5 +41,8 @@ func TestTheOperatorsFilesLoad(t *testing.T) {
 		if r.cache.host == "" || !r.sandbox || r.HealthAddr() != "127.0.0.1:9081" {
 			t.Fatalf("%s: the cache %+v, the role, or the health listener", id, r.cache)
 		}
+		if r.capability == "" {
+			t.Fatalf("%s: a pair with a cache has no capability (ADR-0051)", id)
+		}
 	}
 }

@@ -133,7 +133,10 @@ import {
   rawPublicKeyOf,
 } from "../instance-custodian.ts";
 import {
+  CAPABILITY_KEY_SECRET,
+  ensureCapabilityKey,
   probeLines,
+  readCapabilityKey,
   REPO_CACHE,
   repoCacheConfigMap,
   repoCacheObjects,
@@ -1150,7 +1153,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // and the ConfigMap is computed again then with them; nothing else in it changes.
   let convergedInputOf: ((pushSecrets: ReadonlyMap<string, string>) => ConvergedInput) | undefined;
   let convergedClusterCidrs: string[] = [];
-  // The cluster's ranges (ADR-0084): each Custodian's `proxy` refuses them, and the Repo cache's policy excludes them.
+  // The cluster's ranges (ADR-0084): the dial guard of each Custodian's `proxy` and of the Repo cache refuses them.
   // The Instance Custodian is needed for a Menu-only Agent's Harness, and for an Effect placed in the Instance Effector or
   // a Hook that needs it: the Instance Effector is a container of that pod, never a pod of its own (ADR-0031, ADR-0068).
   const instanceCustodian = carried.instanceHarness !== undefined || placements.instance !== undefined;
@@ -1295,6 +1298,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   }
 
   // --- operator (per-cluster, shared): after the provider preflight ------------------------------
+  // The public half of the operator's capability key, which the Repo cache's config holds (ADR-0051): the operator
+  // signs each pair's capability with the private half, which only its Deployment mounts.
+  let capabilityKey: string | undefined;
   if (config.operator?.manage === false) {
     activity(
       io,
@@ -1303,6 +1309,19 @@ export async function up(args: string[], io: Io): Promise<number> {
           ? `; its image ${operatorImage} still reads the Sandbox nodes and runs the trial pods (ADR-0085)`
           : ""),
     );
+    if (carried.composesSandbox) {
+      capabilityKey = await readCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
+      if (capabilityKey === undefined) {
+        activity(
+          io,
+          `refusing: the Secret ${CAPABILITY_KEY_SECRET} of ${OPERATOR_NAMESPACE} holds no Ed25519 key that jr2 up can ` +
+            "read. With operator.manage: false, your operator mounts it (`private.pem`, a PKCS #8 PEM) and the Repo " +
+            "cache needs its public half (`public`, the base64 of its 32 bytes); create it, or remove operator.manage, " +
+            "and jr2 up makes it (ADR-0051).",
+        );
+        return 1;
+      }
+    }
   } else {
     const image = operatorImage!;
     const existing = await kube.getJson({
@@ -1314,12 +1333,15 @@ export async function up(args: string[], io: Io): Promise<number> {
     const deployed = existing?.metadata.labels?.[LABEL_VERSION];
     if (deployed && compareVersions(deployed, KIT_VERSION) > 0) {
       activity(io, `operator: leaving v${deployed} (newer than this kit's v${KIT_VERSION} — never downgraded)`);
+      capabilityKey = await ensureCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
     } else {
       activity(io, `operator: applying v${KIT_VERSION} (${image})${deployed ? ` over v${deployed}` : ""}`);
       await kube.apply({
         manifest: await operatorManifest(image, priorityClassNames(config.priorityClasses).control),
         ...ctx,
       });
+      // The operator's pod mounts the key, so it is there before the rollout: made when absent, never replaced.
+      capabilityKey = await ensureCapabilityKey(kube, { namespace: OPERATOR_NAMESPACE, ...ctx });
       await kube.label({
         kind: "deployment",
         name: OPERATOR_DEPLOYMENT,
@@ -1615,7 +1637,14 @@ export async function up(args: string[], io: Io): Promise<number> {
         apiVersion: "v1",
         kind: "List",
         items: [
-          repoCacheConfigMap({ namespace, labels: cacheLabels, credentials }),
+          repoCacheConfigMap({
+            namespace,
+            labels: cacheLabels,
+            credentials,
+            clusterCidrs: convergedClusterCidrs,
+            // Set above: by the operator's converge, or read with operator.manage: false (ADR-0051).
+            capabilityKey: capabilityKey!,
+          }),
           ...repoCacheObjects({
             namespace,
             image: refs["repo-cache"],
@@ -1658,8 +1687,9 @@ export async function up(args: string[], io: Io): Promise<number> {
         }
       }
       // Each one fails: said loudly, because then no run of this Instance that clones can start. The cache's egress is
-      // open on the network, and its dial guard refuses a private address, such as one of the cluster's pod or Service
-      // ranges, for a host that the config does not name exactly, as each Custodian's does (ADR-0051, ADR-0059).
+      // open on the network, and its dial guard refuses a private address, and each of the cluster's pod or Service
+      // ranges of its config, for a host that the config does not name exactly, as each Custodian's does (ADR-0051,
+      // ADR-0059).
       if (unreached.length === bound.length) {
         activity(
           io,

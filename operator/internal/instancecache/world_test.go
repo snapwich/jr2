@@ -9,8 +9,10 @@ package instancecache
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -50,8 +52,40 @@ var testCaller = netip.MustParseAddr("127.0.0.2")
 // callerDialer connects from testCaller.
 var callerDialer = &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IP(testCaller.AsSlice())}, Timeout: 10 * time.Second}
 
-// callerClient is an http client that connects from testCaller.
-var callerClient = &http.Client{Transport: &http.Transport{DialContext: callerDialer.DialContext}}
+// rawCaller is an http transport that connects from testCaller.
+var rawCaller = &http.Transport{DialContext: callerDialer.DialContext}
+
+// callerClient is an http client that connects from testCaller and, as a
+// Custodian does, gives each request a capability of the Repo that its
+// Jr2-Repo-Url names, unless the request carries one (capability.go).
+var callerClient = &http.Client{Transport: capabilityTransport{rawCaller}}
+
+// testCapabilityKey signs the capabilities of the tests; the world's cache
+// has its public half, and testNamespace as its namespace.
+var testCapabilityKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+
+const testNamespace = "jr2-test"
+
+// testCapability is a capability of testNamespace for the identities.
+func testCapability(identities ...string) string {
+	c, err := SignCapability(testCapabilityKey, testNamespace, "pair-test", identities)
+	if err != nil {
+		panic(err)
+	}
+	return c
+}
+
+type capabilityTransport struct{ next http.RoundTripper }
+
+func (c capabilityTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header.Get(HeaderCapability) == "" {
+		if repo, err := ParseRepo(r.Header.Get(HeaderRepo)); err == nil {
+			r = r.Clone(r.Context())
+			r.Header.Set(HeaderCapability, testCapability(repo.Identity))
+		}
+	}
+	return c.next.RoundTrip(r)
+}
 
 type remote struct {
 	t     *testing.T
@@ -332,6 +366,11 @@ func newWorldOn(t *testing.T, rm *remote, change ...func(*Options)) *world {
 	}
 	for _, c := range change {
 		c(&o)
+	}
+	if o.Config.Namespace == "" {
+		// A test that states a namespace states the key too, or none.
+		o.Config.Namespace = testNamespace
+		o.Config.CapabilityKey = base64.StdEncoding.EncodeToString(testCapabilityKey.Public().(ed25519.PublicKey))
 	}
 	s, err := NewServer(o)
 	if err != nil {

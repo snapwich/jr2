@@ -135,8 +135,7 @@ func (s *Server) serveUploadPack(w http.ResponseWriter, r *http.Request, repo Re
 			http.Error(w, "jr2: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		now := s.now()
-		s.updateState(repo, func(st *State) { st.LastServed = &now })
+		s.served(repo)
 	case v2Fetch:
 		// A fetch after ls-refs reads the line of the ask that ls-refs made.
 		// A fetch of an object that the cache does not hold, as a lazy

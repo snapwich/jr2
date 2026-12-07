@@ -7,8 +7,10 @@ SPDX-License-Identifier: MIT
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -256,11 +258,44 @@ var _ = Describe("Workspace Controller", func() {
 		keys = &fakeKeys{pub: ws.CustodianPublished{Harness: harnessKey, Effector: effectorKey, CA: testCA}}
 		r = &WorkspaceReconciler{
 			Client: k8sClient, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys,
-			Operator: ws.Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}},
-			Now:      func() time.Time { return clock },
+			Operator:      ws.Peer{Namespace: "jr2-system", Labels: map[string]string{"control-plane": "controller-manager"}},
+			Now:           func() time.Time { return clock },
+			CapabilityKey: testCapabilityKey,
 		}
 		converged(nil)
 		cacheIP = makeCacheService(ns)
+	})
+
+	It("writes no pair config of a Workspace with a Repo while it holds no capability key, and names the Secret", func() {
+		const name = "ws-nokey"
+		r.CapabilityKey = func() (ed25519.PrivateKey, error) { return nil, os.ErrNotExist }
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhasePending))
+		Expect(w.Status.Message).To(ContainSubstring(ws.CapabilityKeySecret))
+		var cm corev1.ConfigMap
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(w.Status.Pair)}, &cm)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no pair config, so no Custodian pod with no capability")
+		Expect(pod(custodianName(name))).To(BeNil())
+	})
+
+	It("refuses a Workspace whose capability is larger than the cache reads, and writes no pair config", func() {
+		const name = "ws-bigcap"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, func(w *jr2v1alpha1.Workspace) {
+			w.Spec.Repos = nil
+			for i := range 32 {
+				w.Spec.Repos = append(w.Spec.Repos, jr2v1alpha1.RepoSlot{
+					Slot: fmt.Sprintf("s%02d", i), URL: fmt.Sprintf("https://github.com/acme/%02d-%s", i, strings.Repeat("a", 300)),
+				})
+			}
+		}))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+		Expect(w.Status.Message).To(ContainSubstring("the capability is larger than the cache reads"))
+		var cm corev1.ConfigMap
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: ws.ProxyConfigName(w.Status.Pair)}, &cm)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no pair config whose Custodian refuses its capability")
+		Expect(pod(custodianName(name))).To(BeNil())
 	})
 
 	It("composes the pair in three steps, and writes no Sandbox CR before it has read the keys", func() {
@@ -322,6 +357,10 @@ var _ = Describe("Workspace Controller", func() {
 		var ef ws.EffectorFile
 		Expect(json.Unmarshal([]byte(cm.Data[ws.EffectorConfigKey]), &ef)).To(Succeed())
 		Expect(ef.Placement).To(Equal(name))
+		Expect(capabilityPayload(pf.CacheCapability)).To(Equal(fmt.Sprintf(
+			`{"v":1,"namespace":%q,"pair":%q,"repos":["github.com/acme/app"]}`, ns, pair)),
+			"proxy's file holds the pair's capability of its Repos, signed with the operator's key")
+		Expect(ef.CacheCapability).To(Equal(pf.CacheCapability), "the Effector's file holds the same capability")
 
 		By("no Sandbox CR and no key read while the Custodian pod is not Ready")
 		Expect(sandboxCR(name)).To(BeNil())
@@ -715,7 +754,8 @@ var _ = Describe("Workspace Controller", func() {
 				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
 			},
 		})
-		return &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys, Operator: r.Operator, Now: r.Now}
+		return &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys, Operator: r.Operator, Now: r.Now,
+			CapabilityKey: r.CapabilityKey}
 	}
 	// passUntil reconciles with rr until there is the object; a pass may fail.
 	passUntil := func(rr *WorkspaceReconciler, name string, there func() bool) {
@@ -849,7 +889,7 @@ var _ = Describe("Workspace Controller", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 		live := &WorkspaceReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Keys: keys,
-			Operator: r.Operator}
+			Operator: r.Operator, CapabilityKey: r.CapabilityKey}
 		Expect(live.SetupWithManager(mgr)).To(Succeed())
 		mctx, stop := context.WithCancel(ctx)
 		defer stop()
@@ -979,3 +1019,21 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(err.Error()).NotTo(ContainSubstring(`"sandbox"`), "only dockerd fails the level")
 	})
 })
+
+// testCapabilityKey is the operator's signing key of the cache's capabilities, in the tests.
+func testCapabilityKey() (ed25519.PrivateKey, error) {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, ed25519.SeedSize)), nil
+}
+
+// capabilityPayload is the payload of a capability that testCapabilityKey signed, or "" when its
+// signature does not verify.
+func capabilityPayload(text string) string {
+	key, _ := testCapabilityKey()
+	p64, s64, _ := strings.Cut(text, ".")
+	payload, _ := base64.RawURLEncoding.DecodeString(p64)
+	sig, _ := base64.RawURLEncoding.DecodeString(s64)
+	if !ed25519.Verify(key.Public().(ed25519.PublicKey), append([]byte("jr2-cache-capability-v1\n"), payload...), sig) {
+		return ""
+	}
+	return string(payload)
+}

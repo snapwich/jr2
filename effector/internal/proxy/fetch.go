@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -17,12 +18,13 @@ import (
 // what `proxy` keeps of each answer's freshness, the fetch turn (ADR-0075) and the Harness's route
 // that reads the freshness.
 
-// The headers of the cache (operator/internal/instancecache, doc.go). `proxy` sets the first two on
-// each request to the cache, after it removed each header that the Sandbox sent; it reads the
+// The headers of the cache (operator/internal/instancecache, doc.go). `proxy` sets the first three
+// on each request to the cache, after it removed each header that the Sandbox sent; it reads the
 // other three on the answer and removes each `Jr2-` header before it answers the Sandbox.
 const (
 	HeaderRepoURL     = "Jr2-Repo-Url"
 	HeaderRepoBase    = "Jr2-Repo-Base"
+	HeaderCapability  = "Jr2-Capability"
 	HeaderFreshness   = "Jr2-Freshness"
 	HeaderLastFetched = "Jr2-Last-Fetched"
 	HeaderStaleReason = "Jr2-Stale-Reason"
@@ -30,6 +32,13 @@ const (
 
 // DefaultCachePort is the port of the cache's Service `jr2-repo-cache`.
 const DefaultCachePort = 8080
+
+// capabilityText is the shape of the pair's capability: base64url of its payload, a dot, base64url
+// of its signature, with no padding (ADR-0051).
+var capabilityText = regexp.MustCompile(`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// maxCapability bounds the capability's text: the cache reads at most this many bytes of it.
+const maxCapability = 12 << 10
 
 // FetchResults is how many results of a Repo's asks `proxy` keeps (ADR-0053: the last 16).
 const FetchResults = 16
@@ -195,6 +204,9 @@ func (s *Server) serveRepo(w http.ResponseWriter, r *http.Request, label, port s
 	hdr.Set(HeaderRepoURL, rp.url)
 	if rp.base != "" {
 		hdr.Set(HeaderRepoBase, rp.base)
+	}
+	if s.rules.capability != "" {
+		hdr.Set(HeaderCapability, s.rules.capability)
 	}
 	r.Header = hdr
 	if r.Body != nil {
