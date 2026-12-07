@@ -35,6 +35,9 @@ type custodianEffector struct {
 
 const guestValue = "pod-value-0123"
 
+// harnessGuestValue is the value that the Harness's listener of the same Custodian accepts.
+const harnessGuestValue = "pod-harness-value-0123"
+
 // commandToken is the value of the secret `token`, which a credentialed command names.
 const commandToken = "the-command-token-0042"
 
@@ -191,10 +194,11 @@ func TestTheEffectorOfACustodianPushesThroughTheSandboxsGuestAgent(t *testing.T)
 		t.Fatalf("a start on the health listener: %d", resp.StatusCode)
 	}
 
-	// The Sandbox's guest agent, which pins the Effector's key, and a second one with another value.
+	// The Sandbox's guest agent, which pins the Effector's key, and a second one that gives the
+	// value of the Harness's listener: each listener accepts only its own value (ADR-0084).
 	ctx := t.Context()
-	for _, value := range []string{"not-the-value", guestValue} {
-		go guest.RunEffector(ctx, guest.Config{Effector: "127.0.0.1:" + e.guest, EffectorKey: e.pub, Value: value},
+	for _, value := range []string{harnessGuestValue, guestValue} {
+		go guest.RunEffector(ctx, guest.Config{Effector: "127.0.0.1:" + e.guest, EffectorKey: e.pub, EffectorValue: value},
 			spawner.Options{}, io.Discard)
 	}
 	orch := e.client(t, e.orchPriv)
@@ -234,9 +238,9 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	const commandValue = "command-value-0123456789"
 	ctx := t.Context()
 	addr := "127.0.0.1:" + e.guest
-	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, Value: guestValue},
+	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, EffectorValue: guestValue},
 		spawner.Options{}, io.Discard)
-	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, Value: commandValue},
+	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, EffectorValue: commandValue},
 		spawner.Options{Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, SecretsDir: secrets}, io.Discard)
 
 	body := `{"kind":"command","command":{"repo":{"gitDir":"app/default/.git","worktree":"app/work","cache":"app-key"},` +

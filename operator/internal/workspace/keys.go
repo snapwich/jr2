@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -22,6 +24,21 @@ import (
 	"strconv"
 	"time"
 )
+
+// GuestValues are the two values that the guest agent of a Sandbox gives, one to each listener of
+// its Custodian (ADR-0084): HMAC-SHA256 with the Workspace object's value as the key, over
+// `jr2-guest/harness` and over `jr2-guest/effector`, base64url with no padding (43 characters of
+// the guest agent's alphabet). The `harness` container holds only the first and the `effector`
+// container only the second, so neither container can give the hello that the other's listener
+// accepts. No container of the Custodian holds the Workspace object's value itself.
+func GuestValues(value string) (harness, effector string) {
+	derive := func(message string) string {
+		m := hmac.New(sha256.New, []byte(value))
+		m.Write([]byte(message))
+		return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+	}
+	return derive("jr2-guest/harness"), derive("jr2-guest/effector")
+}
 
 // CustodianPublished is what a Custodian's containers publish to the operator (ADR-0058, ADR-0059).
 type CustodianPublished struct {

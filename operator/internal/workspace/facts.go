@@ -7,10 +7,13 @@ SPDX-License-Identifier: MIT
 package workspace
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -171,28 +174,13 @@ func (p *ProxyFacts) check() error {
 		return fmt.Errorf("its lists are above their bounds (egress %d, held %d, targets %d, repos %d)", maxEgress, maxHeld, maxTargets, maxRepos)
 	}
 	for i, e := range p.Egress {
-		if e.Host == "" || len(e.Host) > 253 || e.Port < 0 || e.Port > 65535 {
-			return fmt.Errorf("egress[%d] has no host, or a port out of range", i)
+		if e.Host == "" || len(e.Host) > 253 {
+			return fmt.Errorf("egress[%d] has no host, or a host longer than 253 bytes", i)
 		}
 	}
-	held := map[string]bool{}
-	for i, h := range p.Held {
-		if !heldName.MatchString(h.Name) {
-			return fmt.Errorf("held[%d].name %q is not a Held secret's name", i, h.Name)
-		}
-		if held[h.Name] {
-			return fmt.Errorf("held[%d].name %s is held two times", i, h.Name)
-		}
-		held[h.Name] = true
-		if errs := validation.IsDNS1123Subdomain(h.Secret); len(errs) > 0 {
-			return fmt.Errorf("held[%d].secret %q is not a Secret name", i, h.Secret)
-		}
-		if errs := validation.IsConfigMapKey(h.Key); len(errs) > 0 {
-			return fmt.Errorf("held[%d].key %q is not a key of a Secret", i, h.Key)
-		}
-		if h.Sandbox && len(h.Hosts) == 0 {
-			return fmt.Errorf("held[%d] (%s) is granted to the Sandbox and has no host", i, h.Name)
-		}
+	held, err := p.checkHeld()
+	if err != nil {
+		return err
 	}
 	ids := map[string]bool{}
 	for i, t := range p.Targets {
@@ -222,34 +210,144 @@ func (p *ProxyFacts) check() error {
 	return p.checkPorts()
 }
 
-// checkPorts refuses a port of an Egress entry, of a bound host of a Held secret or of a bound
-// Repo that is a port of the Custodian's own (CustodianPorts, ADR-0084): `proxy` could not listen
-// there for the Sandbox.
+// checkHeld checks each Held secret and gives the set of their names.
+func (p *ProxyFacts) checkHeld() (map[string]bool, error) {
+	held := map[string]bool{}
+	for i, h := range p.Held {
+		if !heldName.MatchString(h.Name) {
+			return nil, fmt.Errorf("held[%d].name %q is not a Held secret's name", i, h.Name)
+		}
+		// A Held secret's name is the env name of its Stand-in (ADR-0059): it cannot
+		// be a variable that jr2 sets there.
+		if reservedEnv[h.Name] {
+			return nil, fmt.Errorf("held[%d].name %s is jr2's own", i, h.Name)
+		}
+		if held[h.Name] {
+			return nil, fmt.Errorf("held[%d].name %s is held two times", i, h.Name)
+		}
+		held[h.Name] = true
+		if errs := validation.IsDNS1123Subdomain(h.Secret); len(errs) > 0 {
+			return nil, fmt.Errorf("held[%d].secret %q is not a Secret name", i, h.Secret)
+		}
+		if errs := validation.IsConfigMapKey(h.Key); len(errs) > 0 {
+			return nil, fmt.Errorf("held[%d].key %q is not a key of a Secret", i, h.Key)
+		}
+		if h.Sandbox && len(h.Hosts) == 0 {
+			return nil, fmt.Errorf("held[%d] (%s) is granted to the Sandbox and has no host", i, h.Name)
+		}
+	}
+	return held, nil
+}
+
+// checkPorts refuses each port that `proxy` could not serve (ADR-0084), with the name of its entry:
+// a port that is not 1 to 65535 (an Egress entry with no port has 443 and 80); on a port of the Sandbox (an Egress entry, a bound host of a
+// granted Held secret, a bound Repo), a port of the Custodian's own (CustodianPorts), because
+// `proxy` could not listen there for the Sandbox; and port 80 where `proxy` must read TLS (an
+// Intercepted host, a granted host, an https Repo) or must know the one host of the port (a raw
+// host). A raw host is never Intercepted, and a port has at most one raw host, because `proxy`
+// knows the host of a raw connection only from its port. A bound host of a Held secret that the `workspace()` does not grant (`sandbox: false`) is
+// reached by the Harness alone, through `proxy`'s loopback listener, so it is no port of the
+// Sandbox: it may be a port of the Custodian's own (effector/internal/proxy, config.go, refuses the
+// same).
 func (p *ProxyFacts) checkPorts() error {
-	refuse := func(where string, n int32) error {
-		if slices.Contains(CustodianPorts, int(n)) {
+	custodian := func(where string, n int) error {
+		if slices.Contains(CustodianPorts, n) {
 			return fmt.Errorf("%s: port %d is a port of the Custodian itself, so proxy cannot serve the Sandbox there (ADR-0084)", where, n)
 		}
 		return nil
 	}
+	raw := map[int]string{}
 	for i, e := range p.Egress {
-		if err := refuse(fmt.Sprintf("egress[%d]", i), int32(e.Port)); err != nil {
+		where := fmt.Sprintf("egress[%d] (%s)", i, e.Host)
+		if e.Port != 0 {
+			if _, err := validPort(strconv.Itoa(e.Port)); err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+		}
+		if err := custodian(where, e.Port); err != nil {
 			return err
 		}
+		if e.Intercept && e.Port == PortHTTP {
+			return fmt.Errorf("%s: port 80 carries plain HTTP, so proxy cannot intercept it (ADR-0084)", where)
+		}
+		if !e.Raw {
+			continue
+		}
+		if e.Port == 0 || e.Port == PortHTTP {
+			return fmt.Errorf("%s: a raw host states its port, and port 80 carries HTTP alone (ADR-0084)", where)
+		}
+		if e.Intercept {
+			return fmt.Errorf("%s: a raw host speaks no TLS, so proxy cannot intercept it (ADR-0084)", where)
+		}
+		if other, ok := raw[e.Port]; ok && other != e.Host {
+			return fmt.Errorf("%s: port %d has two hosts that speak neither TLS nor HTTP: %s and %s (ADR-0084)", where, e.Port, other, e.Host)
+		}
+		raw[e.Port] = e.Host
 	}
 	for i, h := range p.Held {
 		for _, host := range h.Hosts {
-			if err := refuse(fmt.Sprintf("held[%d] (%s) host %s", i, h.Name, host), heldHostPort(host)); err != nil {
+			where := fmt.Sprintf("held[%d] (%s) host %s", i, h.Name, host)
+			n, err := heldPort(host)
+			if err != nil {
+				return fmt.Errorf("%s: %w", where, err)
+			}
+			if !h.Sandbox {
+				continue
+			}
+			if err := custodian(where, n); err != nil {
 				return err
+			}
+			if n == PortHTTP {
+				return fmt.Errorf("%s: port 80 carries plain HTTP, so proxy cannot swap a Stand-in there (ADR-0059)", where)
 			}
 		}
 	}
 	for i, r := range p.Repos {
-		if err := refuse(fmt.Sprintf("repos[%d] (%s)", i, r.Slot), repoSandboxPort(r.URL)); err != nil {
+		where := fmt.Sprintf("repos[%d] (%s)", i, r.Slot)
+		if err := checkURLPort(r.URL); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
+		n := int(repoSandboxPort(r.URL))
+		if err := custodian(where, n); err != nil {
 			return err
+		}
+		if n == PortHTTP {
+			return fmt.Errorf("%s: port 80 carries plain HTTP, so proxy cannot intercept the Repo's host there (ADR-0053)", where)
 		}
 	}
 	return nil
+}
+
+// heldPort is the port of a bound host of a Held secret, `host` or `host:port`: 443 when it names
+// none, as `proxy` reads it. A port that it names is 1 to 65535.
+func heldPort(hostPort string) (int, error) {
+	if !strings.Contains(hostPort, ":") {
+		return PortTLS, nil
+	}
+	_, p, err := net.SplitHostPort(hostPort)
+	if err != nil {
+		return 0, errors.New("it is not host or host:port")
+	}
+	return validPort(p)
+}
+
+// checkURLPort refuses a url whose port is not 1 to 65535. A url that does not parse is
+// RepoIdentity's to refuse.
+func checkURLPort(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Port() == "" {
+		return nil
+	}
+	_, err = validPort(u.Port())
+	return err
+}
+
+func validPort(p string) (int, error) {
+	n, err := strconv.Atoi(p)
+	if err != nil || n < 1 || n > 65535 {
+		return 0, fmt.Errorf("the port %q is not 1 to 65535", p)
+	}
+	return n, nil
 }
 
 func (h *HarnessFacts) check(p *ProxyFacts) error {

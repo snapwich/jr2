@@ -10,10 +10,13 @@
 // any other key gets no byte of the guest agent's own: the handshake fails before the hello.
 //
 // After the handshake the guest agent writes one line, `{"op":"hello","value":VALUE}`, where VALUE
-// is the random value of its Workspace object, which says which pod the connection is from
-// (ADR-0084). Then it serves the spawner's frames until the connection ends, for any reason, and
-// dials again: after 100 ms, doubled to 5 s, and from 100 ms again after a connection that lived
-// 10 s. It never exits because the Harness is away. The processes that it started run on.
+// is the value that this listener accepts, which says which pod the connection is from (ADR-0084).
+// Each listener has its own value, which the operator derives from the Workspace object's value:
+// the Harness's container holds only its own, and the Effector's container only its own, so
+// neither can give the hello that the other's listener accepts. Then it serves the spawner's
+// frames until the connection ends, for any reason, and dials again: after 100 ms, doubled to
+// 5 s, and from 100 ms again after a connection that lived 10 s. It never exits because the
+// Harness is away. The processes that it started run on.
 //
 // It also guards the memory of its container (package memguard, ADR-0061) from its start, and
 // sends each kill to the Harness as an event on the connection (Kills): while no connection is
@@ -21,8 +24,8 @@
 //
 // The guest agent of a Sandbox has a SECOND connection, independent of the first: to the Effector of
 // its Custodian (ADR-0068), which reads the Sandbox only as data on it (a ref, the objects of a push,
-// the bytes of a file body). It is the same wire, with its own dial loop, its own pinned key and the
-// same value; no event goes on it. The guest agent of a Command pod has only this connection, with
+// the bytes of a file body). It is the same wire, with its own dial loop, its own pinned key and its
+// own value; no event goes on it. The guest agent of a Command pod has only this connection, with
 // the value of its Command object, and it alone reads the pod's secret files (SecretsDir) for a
 // spawn's `secretEnv`: the Effector sends the names of a command's secrets, never a value
 // (ADR-0068). When that connection ends, each command that the Effector started there ends too
@@ -30,13 +33,14 @@
 //
 // Config is by env:
 //
-//	JR2_GUEST_HARNESS       host:port of the Harness's listener for the guest agent
-//	JR2_GUEST_HARNESS_KEY   base64 of the Harness's raw 32-byte Ed25519 public key
-//	JR2_GUEST_EFFECTOR      host:port of the Effector's listener for guest agents (port 7444)
-//	JR2_GUEST_EFFECTOR_KEY  base64 of the Effector's raw 32-byte Ed25519 public key
-//	JR2_GUEST_VALUE         the random value that names this pod
+//	JR2_GUEST_HARNESS         host:port of the Harness's listener for the guest agent
+//	JR2_GUEST_HARNESS_KEY     base64 of the Harness's raw 32-byte Ed25519 public key
+//	JR2_GUEST_HARNESS_VALUE   the value that the Harness's listener accepts
+//	JR2_GUEST_EFFECTOR        host:port of the Effector's listener for guest agents (port 7444)
+//	JR2_GUEST_EFFECTOR_KEY    base64 of the Effector's raw 32-byte Ed25519 public key
+//	JR2_GUEST_EFFECTOR_VALUE  the value that the Effector's listener accepts
 //
-// Each pair is set whole or not at all, and at least one pair is set.
+// Each group is set whole or not at all, at least one group is set, and the two values differ.
 package guest
 
 import (
@@ -66,7 +70,9 @@ const (
 	EnvKey         = "JR2_GUEST_HARNESS_KEY"
 	EnvEffector    = "JR2_GUEST_EFFECTOR"
 	EnvEffectorKey = "JR2_GUEST_EFFECTOR_KEY"
-	EnvValue       = "JR2_GUEST_VALUE"
+	// The value that each listener accepts (ADR-0084).
+	EnvHarnessValue  = "JR2_GUEST_HARNESS_VALUE"
+	EnvEffectorValue = "JR2_GUEST_EFFECTOR_VALUE"
 )
 
 // SecretsDir is where the operator mounts the secrets of a Command pod's command, one file each
@@ -87,15 +93,16 @@ var (
 // reads at most 256 bytes of that line.
 var valuePattern = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{1,200}$`)
 
-// Config is where the guest agent dials, the key that it accepts there, and the value it gives.
-// Harness and Key are empty when the pod has no Harness (a Command pod); Effector and EffectorKey
-// are empty when it has no Effector to dial.
+// Config is where the guest agent dials, the key that it accepts there, and the value it gives
+// there. Harness, Key and HarnessValue are empty when the pod has no Harness (a Command pod);
+// Effector, EffectorKey and EffectorValue are empty when it has no Effector to dial.
 type Config struct {
-	Harness     string
-	Key         ed25519.PublicKey
-	Effector    string
-	EffectorKey ed25519.PublicKey
-	Value       string
+	Harness       string
+	Key           ed25519.PublicKey
+	HarnessValue  string
+	Effector      string
+	EffectorKey   ed25519.PublicKey
+	EffectorValue string
 }
 
 // ConfigFromEnv reads the config by getenv. An error says in one line which value is wrong.
@@ -112,11 +119,30 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return c, fmt.Errorf("%s is not set: the guest agent dials the Harness at host:port (ADR-0084), "+
 			"or the Effector alone with %s (ADR-0068)", EnvHarness, EnvEffector)
 	}
-	c.Value = getenv(EnvValue)
-	if !valuePattern.MatchString(c.Value) {
-		return c, fmt.Errorf("%s is not set, or is not 1 to 200 characters of [A-Za-z0-9._~+/=-]", EnvValue)
+	if c.Harness != "" {
+		if c.HarnessValue, err = valueOf(getenv, EnvHarnessValue); err != nil {
+			return c, err
+		}
+	}
+	if c.Effector != "" {
+		if c.EffectorValue, err = valueOf(getenv, EnvEffectorValue); err != nil {
+			return c, err
+		}
+	}
+	if c.HarnessValue != "" && c.HarnessValue == c.EffectorValue {
+		return c, fmt.Errorf("%s and %s are the same: each listener has its own value (ADR-0084)",
+			EnvHarnessValue, EnvEffectorValue)
 	}
 	return c, nil
+}
+
+// valueOf reads the value of one listener.
+func valueOf(getenv func(string) string, name string) (string, error) {
+	v := getenv(name)
+	if !valuePattern.MatchString(v) {
+		return "", fmt.Errorf("%s is not set, or is not 1 to 200 characters of [A-Za-z0-9._~+/=-]", name)
+	}
+	return v, nil
 }
 
 // pair reads one address and its key: both, or neither.
@@ -190,8 +216,8 @@ func Run(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer
 // Harness: its own loop, its own backoff, its own key (ADR-0068). opts should carry no Attach: the
 // memory kills go to the Harness alone.
 func RunEffector(ctx context.Context, cfg Config, opts spawner.Options, stderr io.Writer, live ...*atomic.Bool) {
-	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, Value: cfg.Value}, "the Effector's", opts, stderr,
-		first(live))
+	loop(ctx, Config{Harness: cfg.Effector, Key: cfg.EffectorKey, HarnessValue: cfg.EffectorValue}, "the Effector's",
+		opts, stderr, first(live))
 }
 
 func first(live []*atomic.Bool) *atomic.Bool {
@@ -229,6 +255,8 @@ func (h *Held) State() string {
 	return "waiting: " + strings.Join(waiting, " and ")
 }
 
+// loop dials the peer that cfg's Harness, Key and HarnessValue name: RunEffector puts the
+// Effector's group there.
 func loop(ctx context.Context, cfg Config, who string, opts spawner.Options, stderr io.Writer, live *atomic.Bool) {
 	backoff := MinBackoff
 	for ctx.Err() == nil {
@@ -274,7 +302,7 @@ func once(ctx context.Context, cfg Config, who string, opts spawner.Options, std
 	stopped := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopped()
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.Write(Hello(cfg.Value)); err != nil {
+	if _, err := conn.Write(Hello(cfg.HarnessValue)); err != nil {
 		return time.Since(born), fmt.Errorf("the hello: %w", err)
 	}
 	if live != nil {

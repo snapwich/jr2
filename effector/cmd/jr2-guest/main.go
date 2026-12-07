@@ -8,10 +8,11 @@
 // ADR-0063), and decides the seat of each program that it starts: /opt/jr2/bin last on PATH, and
 // git's system level at jr2's default identity where ADR-0037 says so (guest.SeatOf).
 //
-// Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY, JR2_GUEST_EFFECTOR,
-// JR2_GUEST_EFFECTOR_KEY, JR2_GUEST_VALUE. It dials the Harness and the Effector of its Custodian,
-// each in a loop of its own (ADR-0068); with only the Effector pair set (a Command pod), the
-// Effector alone. A config that is missing or wrong ends it at once with exit 1 and one line on
+// Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY,
+// JR2_GUEST_HARNESS_VALUE, JR2_GUEST_EFFECTOR, JR2_GUEST_EFFECTOR_KEY, JR2_GUEST_EFFECTOR_VALUE.
+// It dials the Harness and the Effector of its Custodian, each in a loop of its own and with the
+// value of that listener (ADR-0068, ADR-0084); with only the Effector's group set (a Command pod),
+// the Effector alone. A config that is missing or wrong ends it at once with exit 1 and one line on
 // stderr. Else it runs until a signal ends it: it never exits because a peer is away.
 package main
 
@@ -37,7 +38,8 @@ func main() {
 func run() int {
 	if len(os.Args) != 1 {
 		_, _ = fmt.Fprintln(os.Stderr, "jr2-guest: no arguments; the config is the env JR2_GUEST_HARNESS, "+
-			"JR2_GUEST_HARNESS_KEY, JR2_GUEST_EFFECTOR, JR2_GUEST_EFFECTOR_KEY and JR2_GUEST_VALUE")
+			"JR2_GUEST_HARNESS_KEY, JR2_GUEST_HARNESS_VALUE, JR2_GUEST_EFFECTOR, JR2_GUEST_EFFECTOR_KEY and "+
+			"JR2_GUEST_EFFECTOR_VALUE")
 		return 1
 	}
 	cfg, err := guest.ConfigFromEnv(os.Getenv)

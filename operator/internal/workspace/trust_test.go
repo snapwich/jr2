@@ -43,6 +43,19 @@ func memoryVolume(t *testing.T, spec corev1.PodSpec, name string) {
 	t.Errorf("no volume %s", name)
 }
 
+// kitCertsHoldsTwoBundles: jr2-install writes jr2's bundle (at most 4 MiB of roots and the CA) to a
+// temporary file and renames it, so a restart of it holds two copies for a time: the volume of
+// jr2's bundle is 16Mi, as the Sandbox Image's store is (ADR-0059).
+func kitCertsHoldsTwoBundles(t *testing.T, spec corev1.PodSpec) {
+	t.Helper()
+	for _, v := range spec.Volumes {
+		if v.Name == volKitCerts && v.EmptyDir != nil && v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.String() == "16Mi" {
+			return
+		}
+	}
+	t.Errorf("the volume %s is not 16Mi", volKitCerts)
+}
+
 // Each container of a Sandbox pod has the Sandbox's CA in its system store, with no variable
 // (ADR-0059): the `sandbox` container mounts the folder that the preflight wrote from the image's
 // own store, and the `user` and `dockerd` containers mount jr2's bundle, which jr2-install wrote.
@@ -58,6 +71,7 @@ func TestEachContainerOfASandboxHasTheSystemStore(t *testing.T) {
 	noSubPath(t, s)
 	memoryVolume(t, s, volSandboxCerts)
 	memoryVolume(t, s, volKitCerts)
+	kitCertsHoldsTwoBundles(t, s)
 	by := map[string]corev1.Container{}
 	for _, c := range append(append([]corev1.Container{}, s.InitContainers...), s.Containers...) {
 		by[c.Name] = c
@@ -113,6 +127,7 @@ func TestACommandPodHasTheSystemStore(t *testing.T) {
 	}
 	noSubPath(t, pod.Spec)
 	memoryVolume(t, pod.Spec, volKitCerts)
+	kitCertsHoldsTwoBundles(t, pod.Spec)
 	if m := mountsOf(pod.Spec.Containers[0])[volKitCerts]; m.MountPath != SystemCerts || !m.ReadOnly {
 		t.Errorf("the command container mounts jr2's bundle as the system store: %+v", m)
 	}
@@ -143,10 +158,37 @@ func TestTheTrustVariables(t *testing.T) {
 	}
 }
 
+// ADR-0059: each trust variable is jr2's own, so a Workspace's env, a Command's env and the name of
+// a Held secret (its Stand-in's env name) cannot take one, and the set of reserved names holds
+// each name that trustEnv sets.
+func TestEachTrustVariableIsJr2sOwn(t *testing.T) {
+	for _, v := range trustEnv() {
+		cases := map[string]func(m map[string]any){
+			"a Workspace's env": func(m map[string]any) {
+				coder(m)["env"] = []any{map[string]any{"name": v.Name, "value": "x"}}
+			},
+			"a Command's env": func(m map[string]any) {
+				coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] =
+					[]any{map[string]any{"name": v.Name, "value": "x"}}
+			},
+			"a Held secret's name": func(m map[string]any) {
+				p := coder(m)["proxy"].(map[string]any)
+				p["held"] = append(p["held"].([]any), map[string]any{"name": v.Name, "secret": "s", "key": "k"})
+			},
+		}
+		for where, f := range cases {
+			_, err := ParseConverged(edit(t, f), "0123456789ab")
+			if err == nil || !strings.Contains(err.Error(), "jr2's own") || !strings.Contains(err.Error(), v.Name) {
+				t.Errorf("%s in %s: %v", v.Name, where, err)
+			}
+		}
+	}
+}
+
 // The preflight's trust part, run by a real shell on folders of the test: an image's own bundle
 // stays, with jr2's certificates after it; an image with no bundle gets jr2's; and the RHEL
 // family's name is written where the image has it.
-func TestThePreflightWritesTheStore(t *testing.T) {
+func TestThePreflightWritesTheStore(t *testing.T) { //nolint:gocyclo // one assertion for each layout of an image that ADR-0059 states
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}
@@ -254,5 +296,35 @@ func TestThePreflightWritesTheStore(t *testing.T) {
 	}
 	if got := read(filepath.Join(root, "pki", "extracted.pem")); got != "RHEL-ROOTS\n" {
 		t.Errorf("the image's own file is not written through the link: %q", got)
+	}
+
+	// The RHEL family, where the copy of the image's folder fails (the script hides its errors):
+	// the link is made from the image's own path, not from what the copy wrote. A `cp` first on
+	// the PATH fails and copies nothing.
+	root, script, store = world()
+	write(filepath.Join(root, "pki", "extracted.pem"), "RHEL-ROOTS\n")
+	if err := os.MkdirAll(filepath.Join(root, "certs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "pki", "extracted.pem"), filepath.Join(root, "pki", "ca-bundle.crt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "pki", "extracted.pem"), filepath.Join(root, "certs", "ca-bundle.crt")); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(root, "bin")
+	if err := os.MkdirAll(stub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stub, "cp"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stub+string(os.PathListSeparator)+os.Getenv("PATH"))
+	run(script)
+	if to, err := os.Readlink(filepath.Join(store, "ca-bundle.crt")); err != nil || to != "ca-certificates.crt" {
+		t.Fatalf("after a copy that failed, ca-bundle.crt is a link to the bundle in the store: %q %v", to, err)
+	}
+	if got := read(filepath.Join(store, "ca-bundle.crt")); got != "RHEL-ROOTS\n\nEXTRA\n" {
+		t.Errorf("after a copy that failed: %q", got)
 	}
 }

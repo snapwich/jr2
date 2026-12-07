@@ -42,7 +42,7 @@ func TestTheGuestAgentIsNotDumpable(t *testing.T) {
 	// The Effector pair alone, at an address where nothing listens: the guest agent dials in a loop
 	// and never exits because its peer is away.
 	cmd.Env = []string{
-		guest.EnvEffector + "=127.0.0.1:1", guest.EnvEffectorKey + "=" + key, guest.EnvValue + "=" + value,
+		guest.EnvEffector + "=127.0.0.1:1", guest.EnvEffectorKey + "=" + key, guest.EnvEffectorValue + "=" + value,
 	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

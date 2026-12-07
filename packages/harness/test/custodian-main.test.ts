@@ -244,7 +244,7 @@ test("a Sandbox's Harness: its key and /keys first, then the guest agent, then 8
       ...guestProbeEnv(),
       JR2_GUEST_HARNESS: `127.0.0.1:${guestPort}`,
       JR2_GUEST_HARNESS_KEY: key,
-      JR2_GUEST_VALUE: value,
+      JR2_GUEST_HARNESS_VALUE: value,
     },
     stdio: ["ignore", "ignore", "ignore"],
   });

@@ -297,7 +297,8 @@ var _ = Describe("Command Controller", func() {
 		e := envOf(cc)
 		Expect(e[ws.EnvGuestEffector]).To(Equal(w.Status.Custodian.Address + ":7444"))
 		Expect(e[ws.EnvGuestEffectorKey]).To(Equal(effectorKey))
-		Expect(e[ws.EnvGuestValue]).To(Equal("value-cmd-0123456789abcdef"))
+		Expect(e[ws.EnvGuestEffectorValue]).To(Equal("value-cmd-0123456789abcdef"))
+		Expect(e).NotTo(HaveKey(ws.EnvGuestValue))
 		Expect(e).NotTo(HaveKey(ws.EnvGuestHarness))
 		Expect(e).NotTo(HaveKey(ws.EnvGuestHarnessKey))
 		Expect(e["AWS_REGION"]).To(Equal("eu-west-1"))
@@ -479,6 +480,16 @@ var _ = Describe("Command Controller", func() {
 				c.Spec.Value = wsValue
 				return c
 			}(), "is the value of the Workspace object"},
+			"cmd-effector-value": {func() *jr2v1alpha1.Command {
+				c := newCommand("cmd-effector-value", "ws-ref", "deploy")
+				_, c.Spec.Value = ws.GuestValues(wsValue)
+				return c
+			}(), "is a value of the Custodian of the Workspace object"},
+			"cmd-harness-value": {func() *jr2v1alpha1.Command {
+				c := newCommand("cmd-harness-value", "ws-ref", "deploy")
+				c.Spec.Value, _ = ws.GuestValues(wsValue)
+				return c
+			}(), "is a value of the Custodian of the Workspace object"},
 			"cmd-foreign-owner": {func() *jr2v1alpha1.Command {
 				c := newCommand("cmd-foreign-owner", "ws-ref", "deploy")
 				c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "u", Controller: ptr.To(true)}}

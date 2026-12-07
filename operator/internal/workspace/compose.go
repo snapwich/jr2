@@ -122,12 +122,11 @@ func SandboxPorts(f *WorkspaceFacts) []int32 {
 // heldHostPort is the port of a bound host of a Held secret, `host` or `host:port`: 443 when it
 // names none, as `proxy` reads it.
 func heldHostPort(hostPort string) int32 {
-	if _, p, err := net.SplitHostPort(hostPort); err == nil {
-		if n, err := strconv.ParseInt(p, 10, 32); err == nil {
-			return int32(n)
-		}
+	n, err := heldPort(hostPort)
+	if err != nil {
+		return PortTLS // The check of the facts has refused it (ProxyFacts.checkPorts).
 	}
-	return PortTLS
+	return int32(n)
 }
 
 // repoSandboxPort is the port where the Sandbox fetches a Repo through `proxy` (ADR-0053): the
@@ -336,6 +335,34 @@ func memoryDir(name string, limit string) corev1.Volume {
 	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: &q}}}
 }
 
+// diskDir is an emptyDir on the node's disk with a sizeLimit: past it the kubelet evicts the pod,
+// so the limit holds what the volume is for and bounds what a fault can take of the node's disk.
+func diskDir(name string, limit string) corev1.Volume {
+	q := resource.MustParse(limit)
+	return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &q}}}
+}
+
+// The sizeLimits of the Custodian's volumes on disk (ADR-0060, ADR-0068).
+const (
+	// conversationsLimit holds the conversations of the Workspace's Agents: text, far below 1Gi.
+	conversationsLimit = "1Gi"
+	// tmpLimit is the /tmp of `harness` and of `effector`: temporary files of their programs.
+	tmpLimit = "1Gi"
+	// effectorScratchLimit holds a push's new bare repository: the commits that it fetches from
+	// the cache (one Repo of the cache is at most 5 GiB, instancecache MaxRepoBytes), the
+	// Sandbox's bundle (at most 1 GiB, pushkind DefaultMaxPack) and its index, with room for a
+	// second push. The LFS objects that a push stages there have no bound of their own today: the
+	// limit keeps them from the node's disk, and a push whose objects fill it evicts the pod, which
+	// ends the Workspace (ADR-0021), in place of a refusal of the push.
+	effectorScratchLimit = "10Gi"
+)
+
+// emptyTrust is the trust folder when the Instance has no trust ConfigMap: an empty folder that
+// nothing writes.
+func emptyTrust() corev1.Volume {
+	return memoryDir(volTrust, "1Mi")
+}
+
 func trustVolume(name string) corev1.Volume {
 	return corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 		LocalObjectReference: corev1.LocalObjectReference{Name: name}, Optional: ptr.To(true),
@@ -380,7 +407,10 @@ const (
 	EnvGuestHarnessKey  = "JR2_GUEST_HARNESS_KEY"
 	EnvGuestEffector    = "JR2_GUEST_EFFECTOR"
 	EnvGuestEffectorKey = "JR2_GUEST_EFFECTOR_KEY"
-	EnvSandboxCA        = "JR2_SANDBOX_CA"
+	// The guest agent's value for each listener (GuestValues, ADR-0084).
+	EnvGuestHarnessValue  = "JR2_GUEST_HARNESS_VALUE"
+	EnvGuestEffectorValue = "JR2_GUEST_EFFECTOR_VALUE"
+	EnvSandboxCA          = "JR2_SANDBOX_CA"
 	// The env of the `effector` container that names where its own mounts hold things (ADR-0068).
 	EnvEffectorConfig  = "JR2_EFFECTOR_CONFIG"
 	EnvEffectorSecrets = "JR2_EFFECTOR_SECRETS"
@@ -478,13 +508,13 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 	volumes := []corev1.Volume{
 		memoryDir("harness-keys", "1Mi"),
 		memoryDir("proxy-keys", "16Mi"),
-		{Name: "conversations", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		{Name: "harness-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		diskDir("conversations", conversationsLimit),
+		diskDir("harness-tmp", tmpLimit),
 		configItems("proxy-config", ProxyConfigName(in.Pair), ProxyConfigKey, ReposKey),
 		trustVolume(in.C.Trust),
 	}
 	if in.C.Trust == "" {
-		volumes[len(volumes)-1] = corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+		volumes[len(volumes)-1] = emptyTrust()
 	}
 	// Each Held secret's Secret, in `proxy` alone (ADR-0005, ADR-0059).
 	for i, s := range ProxySecrets(in.F) {
@@ -525,13 +555,15 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 // ADR-0068): its key in a memory volume of its own, the Effect secrets of the Workspace as files,
 // each push Secret in a folder of its own, its config, and a scratch folder.
 func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []corev1.Volume) {
+	_, effectorValue := GuestValues(in.WS.Spec.Value)
 	c := corev1.Container{
 		Name:  "effector",
 		Image: in.C.Kit.Effector.Image,
 		Env: []corev1.EnvVar{
 			{Name: EnvPlacement, Value: in.WS.Name},
 			{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
-			{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+			// The Effector's own value, never the Harness's (GuestValues, ADR-0084).
+			{Name: EnvGuestValue, Value: effectorValue},
 			{Name: EnvKeyDir, Value: KeyDir},
 			{Name: EnvEffectorConfig, Value: EffectorConfigDir + "/" + EffectorConfigKey},
 			{Name: EnvEffectorSecrets, Value: EffectSecretsDir},
@@ -566,8 +598,8 @@ func effectorContainer(in Input, pushSecrets []string) (corev1.Container, []core
 	volumes := []corev1.Volume{
 		memoryDir("effector-keys", "1Mi"),
 		configItems("effector-config", ProxyConfigName(in.Pair), EffectorConfigKey, ReposKey),
-		{Name: "effector-scratch", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		{Name: "effector-tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		diskDir("effector-scratch", effectorScratchLimit),
+		diskDir("effector-tmp", tmpLimit),
 	}
 	if len(in.F.Secrets.Effector) > 0 {
 		volumes = append(volumes, secretFiles("effect-secrets", in.F.Secrets.Effector))
@@ -608,18 +640,20 @@ func PushSecrets(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []
 }
 
 // harnessEnv is the env of the `harness` container (ADR-0058, ADR-0059, ADR-0062): its placement,
-// the Orchestrator's key and address, the guest agent's value, its key folder, the Sandbox's CPUs
+// the Orchestrator's key and address, the value that its listener for the guest agent accepts, its key folder, the Sandbox's CPUs
 // and memory, the harness config, the names of the Held secrets whose Stand-ins it holds, those
 // that the `workspace()` grants, the project context, and `proxy`'s loopback listener.
 func harnessEnv(in Input, shareCPU, shareMem resource.Quantity) []corev1.EnvVar {
 	// The Harness tells each Agent the Sandbox's CPUs and memory (ADR-0062). Its own cgroup is the
 	// Custodian's, so it reads them from here: the `sandbox` container's share, the CPUs rounded
 	// up as the Downward API rounds `JR2_CPUS`, the memory in bytes.
+	harnessValue, _ := GuestValues(in.WS.Spec.Value)
 	env := []corev1.EnvVar{
 		{Name: EnvPlacement, Value: in.WS.Name},
 		{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
 		{Name: EnvOrchestratorAddr, Value: in.C.Orchestrator.Address},
-		{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+		// The Harness's own value, never the Effector's (GuestValues, ADR-0084).
+		{Name: EnvGuestValue, Value: harnessValue},
 		{Name: EnvKeyDir, Value: KeyDir},
 		{Name: EnvSandboxCPUs, Value: strconv.FormatInt(shareCPU.MilliValue()/1000+boolInt(shareCPU.MilliValue()%1000 != 0), 10)},
 		{Name: EnvSandboxMemory, Value: strconv.FormatInt(shareMem.Value(), 10)},
@@ -794,6 +828,10 @@ const (
 	// volKitCerts holds `bundle.crt` under the names of a system store. jr2-install writes it; a
 	// container that does not run the Sandbox Image's preflight mounts it.
 	volKitCerts = "jr2-certs"
+	// kitCertsLimit holds two copies of jr2's bundle: jr2-install writes it (at most 4 MiB of
+	// roots and the CA) to a temporary file and renames it, so a restart of it holds both for a
+	// time. The Sandbox Image's store has the same limit.
+	kitCertsLimit = "16Mi"
 	// sandboxCertsDir and kitCertsDir are where the two init containers mount them.
 	sandboxCertsDir = "/run/jr2-ca"
 	kitCertsDir     = "/run/jr2-certs"
@@ -822,16 +860,17 @@ rg --version >/dev/null || { echo "jr2 preflight: jr2's rg in ` + OptJr2 + `/bin
 // that the image's owner put there stays trusted; an image with no bundle gets jr2's `bundle.crt`.
 // The bundle has the name `ca-certificates.crt`. Where the image's folder has the RHEL family's
 // name, `ca-bundle.crt`, that name becomes a link to the bundle: on such an image
-// /etc/ssl/certs is a link to /etc/pki/tls/certs, so the mount is on that folder. A copy of the
-// folder that fails in part is not an error; a bundle that cannot be written is, because the
-// mount hides the image's folder.
+// /etc/ssl/certs is a link to /etc/pki/tls/certs, so the mount is on that folder. The script
+// reads that name in the image's folder, not in the copy, so a copy that failed does not lose
+// the link. A copy of the folder that fails in part is not an error; a bundle that cannot be
+// written is, because the mount hides the image's folder.
 const preflightTrust = `ca=` + sandboxCertsDir + `
 if [ -d ` + SystemCerts + ` ]; then cp -a ` + SystemCerts + `/. "$ca"/ 2>/dev/null || true; fi
 own=
 for f in ` + SystemBundle + ` /etc/pki/tls/certs/ca-bundle.crt; do if [ -s "$f" ]; then own=$f; break; fi; done
 if [ -n "$own" ]; then { cat "$own" && echo && cat ` + ExtraCerts + `; } > "$ca/.jr2-merged"; else cat ` + BundleCerts + ` > "$ca/.jr2-merged"; fi || { echo "jr2 preflight: cannot write the Sandbox's CA bundle in $ca (ADR-0059)" >&2; exit 1; }
 rhel=
-if [ -e "$ca/ca-bundle.crt" ] || [ -L "$ca/ca-bundle.crt" ]; then rhel=1; fi
+if [ -e ` + SystemCerts + `/ca-bundle.crt ] || [ -L ` + SystemCerts + `/ca-bundle.crt ]; then rhel=1; fi
 rm -f "$ca/ca-certificates.crt" "$ca/ca-bundle.crt" && mv "$ca/.jr2-merged" "$ca/ca-certificates.crt" && chmod 644 "$ca/ca-certificates.crt" || { echo "jr2 preflight: cannot write $ca/ca-certificates.crt (ADR-0059)" >&2; exit 1; }
 if [ -n "$rhel" ]; then ln -s ca-certificates.crt "$ca/ca-bundle.crt" || { echo "jr2 preflight: cannot write $ca/ca-bundle.crt (ADR-0059)" >&2; exit 1; }; fi
 `
@@ -896,6 +935,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	if err != nil {
 		return nil, err
 	}
+	harnessValue, effectorValue := GuestValues(in.WS.Spec.Value)
 	shm := shareMem.DeepCopy()
 	shm.Set(shareMem.Value() / 4)
 	if floor := resource.MustParse("64Mi"); shm.Cmp(floor) < 0 {
@@ -906,7 +946,8 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		{Name: EnvGuestHarnessKey, Value: k.Harness},
 		{Name: EnvGuestEffector, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestEffector))},
 		{Name: EnvGuestEffectorKey, Value: k.Effector},
-		{Name: EnvGuestValue, Value: in.WS.Spec.Value},
+		{Name: EnvGuestHarnessValue, Value: harnessValue},
+		{Name: EnvGuestEffectorValue, Value: effectorValue},
 	}
 	env = append(append(env, trustEnv()...), cpuHints("sandbox")...)
 	mounts := []corev1.VolumeMount{
@@ -953,7 +994,7 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	install := guestInstall(in.C, k.CA, kitCerts)
 	volumes = append(volumes, guestTrustVolume(in.C))
 	if kitCerts {
-		volumes = append(volumes, memoryDir(volKitCerts, "4Mi"))
+		volumes = append(volumes, memoryDir(volKitCerts, kitCertsLimit))
 	}
 
 	containers := []corev1.Container{sandbox}
@@ -1153,7 +1194,7 @@ func guestTrustVolume(c *Converged) corev1.Volume {
 	if c.Trust != "" {
 		return trustVolume(c.Trust)
 	}
-	return corev1.Volume{Name: volTrust, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}
+	return emptyTrust()
 }
 
 // SandboxCR is agent-sandbox's Sandbox CR of the pair (ADR-0001). It writes `service: false`,

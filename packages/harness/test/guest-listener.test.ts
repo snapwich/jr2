@@ -281,7 +281,7 @@ test("the real guest agent with another pinned key never connects, and says why"
       ...guestProbeEnv(),
       JR2_GUEST_HARNESS: `127.0.0.1:${port}`,
       JR2_GUEST_HARNESS_KEY: other.publicKey,
-      JR2_GUEST_VALUE: VALUE,
+      JR2_GUEST_HARNESS_VALUE: VALUE,
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -294,13 +294,41 @@ test("the real guest agent with another pinned key never connects, and says why"
   l.close();
 });
 
+test("the real guest agent gives the Harness the value of the Harness's listener, never the Effector's (ADR-0084)", async () => {
+  const kc = makeKeyCert();
+  const l = new GuestListener({ keyPem: kc.keyPem, certPem: kc.certPem, value: VALUE, log: () => {} });
+  const got: GuestConnection[] = [];
+  l.onGuest((c) => got.push(c));
+  const { port } = await l.listening;
+  const guest = spawn(testGuestBinary(), [], {
+    env: {
+      ...guestProbeEnv(),
+      JR2_GUEST_HARNESS: `127.0.0.1:${port}`,
+      JR2_GUEST_HARNESS_KEY: kc.publicKey,
+      JR2_GUEST_HARNESS_VALUE: VALUE,
+      // The Effector's group: an address where nothing listens, and a value of its own.
+      JR2_GUEST_EFFECTOR: "127.0.0.1:1",
+      JR2_GUEST_EFFECTOR_KEY: makeKeyCert().publicKey,
+      JR2_GUEST_EFFECTOR_VALUE: "the-value-of-the-effector",
+    },
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  try {
+    for (let i = 0; i < 500 && got.length === 0; i++) await sleep(10);
+    assert.equal(got.length, 1, "the Harness's listener accepted the guest agent's hello");
+  } finally {
+    guest.kill("SIGKILL");
+    l.close();
+  }
+});
+
 test("the real guest agent with a config that is wrong exits 1 with one line", async () => {
   const guest = spawn(testGuestBinary(), [], {
     env: {
       ...guestProbeEnv(),
       JR2_GUEST_HARNESS: "127.0.0.1:1",
       JR2_GUEST_HARNESS_KEY: "short",
-      JR2_GUEST_VALUE: VALUE,
+      JR2_GUEST_HARNESS_VALUE: VALUE,
     },
     stdio: ["ignore", "ignore", "pipe"],
   });

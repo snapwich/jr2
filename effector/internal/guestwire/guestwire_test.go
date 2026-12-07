@@ -68,7 +68,7 @@ func (r *rig) startGuest(t *testing.T, key ed25519.PublicKey, value string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		guest.RunEffector(ctx, guest.Config{Effector: r.addr, EffectorKey: key, Value: value}, spawner.Options{},
+		guest.RunEffector(ctx, guest.Config{Effector: r.addr, EffectorKey: key, EffectorValue: value}, spawner.Options{},
 			io.Discard)
 		close(done)
 	}()

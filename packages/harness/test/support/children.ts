@@ -124,7 +124,7 @@ function startGuest(
         ...env,
         JR2_GUEST_HARNESS: `127.0.0.1:${port}`,
         JR2_GUEST_HARNESS_KEY: keyCert.publicKey,
-        JR2_GUEST_VALUE: value,
+        JR2_GUEST_HARNESS_VALUE: value,
         ...guestProbeEnv(),
       },
       stdio: ["ignore", "ignore", "pipe"],

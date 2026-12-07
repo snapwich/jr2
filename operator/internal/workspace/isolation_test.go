@@ -292,7 +292,7 @@ func TestTheDockerDaemon(t *testing.T) { //nolint:gocyclo // one assertion for e
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env(cp.Spec.Containers[0])[EnvGuestValue] != "value-cmd-fedcba9876543210" {
+	if env(cp.Spec.Containers[0])[EnvGuestEffectorValue] != "value-cmd-fedcba9876543210" {
 		t.Fatal("the guest agent of a Command pod has the Command's value")
 	}
 	if len(cp.Spec.Containers) != 1 || len(cp.Spec.InitContainers) != 1 {

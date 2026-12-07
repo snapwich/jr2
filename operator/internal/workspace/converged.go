@@ -384,14 +384,20 @@ type ContainerSecrets struct {
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
 // reservedEnv are the variables that jr2 sets in the `sandbox` container, or that would change
-// where its traffic goes or whom it trusts (ADR-0059, R2).
-var reservedEnv = map[string]bool{
-	envHome: true, "PATH": true, "NODE_EXTRA_CA_CERTS": true, "SSL_CERT_FILE": true, "SSL_CERT_DIR": true,
-	"REQUESTS_CA_BUNDLE": true, "CURL_CA_BUNDLE": true, "GIT_SSL_CAINFO": true, "GIT_SSL_CAPATH": true,
-	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
-	"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
-	"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true, "LD_PRELOAD": true,
-}
+// where its traffic goes or whom it trusts (ADR-0059). Each trust variable comes from trustEnv
+// itself, so a variable that jr2 adds there is reserved at once.
+var reservedEnv = func() map[string]bool {
+	m := map[string]bool{
+		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true,
+		"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
+		"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true,
+		"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true, "LD_PRELOAD": true,
+	}
+	for _, e := range trustEnv() {
+		m[e.Name] = true
+	}
+	return m
+}()
 
 // ParseConverged reads the content of a converged ConfigMap. It refuses an unknown field, a
 // version other than ConvergedVersion, an Assembly other than assembly, and each value that it
