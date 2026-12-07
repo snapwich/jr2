@@ -1243,7 +1243,7 @@ test("operator: never downgraded — a newer deployed operator is left, with a w
   assert.equal(await up(["--yes"], w.io), 0);
   assert.match(w.err.join("\n"), /never downgraded/);
   assert.ok(
-    !w.kube.applied.some((m) => m.includes("controller-manager")),
+    !w.kube.applied.some((m) => m.includes("name: jr2-controller-manager")),
     "the operator manifest must not be applied over a newer one",
   );
 });
@@ -1258,7 +1258,7 @@ test("operator: the applied version is waited for and verified, like every other
     w.kube.rollouts.includes("jr2-system/jr2-controller-manager"),
     `the operator rollout is waited for (got: ${w.kube.rollouts.join(", ")})`,
   );
-  const operatorApply = w.kube.applied.find((m) => m.includes("controller-manager"))!;
+  const operatorApply = w.kube.applied.find((m) => m.includes("name: jr2-controller-manager"))!;
   assert.match(operatorApply, new RegExp(`image: ghcr.io/snapwich/jr2-operator:`));
   assert.ok(!operatorApply.includes("controller:latest"), "the placeholder image ref was substituted");
 
@@ -1322,6 +1322,32 @@ test("operator: manage:false skips the layer — and the image build with it", a
   // …and it is not recorded either: a ref in the record with nothing built would make the NEXT
   // converge (with manage back on) skip a build the cluster needs.
   assert.equal(imagesOf(w1).operator, undefined);
+});
+
+test("jr2 up applies the policy that bounds the operator's writes before the operator, and none with operator.manage: false (ADR-0001)", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+  const boundary = w.kube.applied.findIndex((m) => m.includes('"name":"jr2-operator-boundary"'));
+  const operator = w.kube.applied.findIndex((m) => m.includes("name: jr2-controller-manager"));
+  assert.ok(boundary >= 0 && operator > boundary, "the policy, then the operator");
+  const { items } = JSON.parse(w.kube.applied[boundary]!) as { items: Array<Record<string, any>> };
+  assert.deepEqual(
+    items.map((o) => `${o.kind}/${o.metadata.name}`),
+    ["ValidatingAdmissionPolicy/jr2-operator-boundary", "ValidatingAdmissionPolicyBinding/jr2-operator-boundary"],
+  );
+  assert.match(w.err.join(""), /operator: applying the admission policy jr2-operator-boundary with its binding/);
+  // A policy that the cluster refuses stops the converge before the operator.
+  const refused = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  refused.kube.refuseApply = (m) => m.includes('"name":"jr2-operator-boundary"') && "forbidden: no";
+  await assert.rejects(
+    up(["--yes"], refused.io),
+    /operator: jr2 cannot apply its admission policy jr2-operator-boundary/,
+  );
+  assert.ok(!refused.kube.applied.some((m) => m.includes("name: jr2-controller-manager")));
+  // The controller loop is somebody else's: no policy of jr2's names its ServiceAccount.
+  const skip = mkWorld(await mkInstance(`export default { name: "myinst", operator: { manage: false } };\n`));
+  assert.equal(await up(["--yes"], skip.io), 0, skip.err.join(""));
+  assert.ok(!skip.kube.applied.some((m) => m.includes("jr2-operator-boundary")));
 });
 
 // --- kit images (ADR-0038): built from source in a checkout, published when installed -----------

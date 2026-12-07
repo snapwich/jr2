@@ -218,6 +218,7 @@ import { applySandboxPolicies } from "../sandbox-policies.ts";
 import { userContainerWarnings } from "../docker-access.ts";
 import { applyDockerGuard, checkDockerGuard, describeDockerGuard, planDockerGuard } from "../docker-guard.ts";
 import { POD_SECURITY_ENFORCE, podSecurityLevel } from "../pod-security.ts";
+import { applyOperatorBoundary } from "../operator-boundary.ts";
 import {
   convergeKata,
   KATA_RUNTIME_CLASS,
@@ -1321,6 +1322,9 @@ export async function up(args: string[], io: Io): Promise<number> {
           : ""),
     );
   } else {
+    // The policy that holds the operator's writes to the namespaces of the Instances (ADR-0001), before the operator:
+    // so no operator of this converge runs without it. One that the cluster refuses stops here.
+    await applyOperatorBoundary(kube, { ...ctx, log: (line) => activity(io, line) });
     const image = operatorImage!;
     const existing = await kube.getJson({
       kind: "deployment",
