@@ -832,6 +832,43 @@ async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string
   });
 }
 
+/**
+ * Read each node with the node read's pod in `jr2-system`, and write the facts of each node that answered in jr2's
+ * record, with the time of the read; the entries of the other nodes stay. A node whose read did not answer is a
+ * refusal, after the record of the others is written: jr2 never takes a node that it cannot read for a node with no
+ * KVM (ADR-0085). The read changes no node, so `jr2 cluster init` makes it also when it has nothing to install.
+ */
+export async function recordNodes(
+  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
+  plan: Pick<KataPlan, "record">,
+  opts: { nodes: readonly NodeObject[]; image: string; context?: string; pollMs?: number; now?: () => number },
+): Promise<Map<string, NodeRead>> {
+  const ctx = ctxOf(opts.context);
+  const names = opts.nodes.map((n) => n.metadata.name);
+  const reads = await readNodes(kube, { ...opts, nodes: names });
+  const unknown = names.filter((n) => reads.get(n)?.kvm === "unknown");
+  if (unknown.length > 0) {
+    throw new Error(
+      [
+        `kata: jr2 cannot read whether ${unknown.length === 1 ? "a Sandbox node has" : `${unknown.length} Sandbox nodes have`} ` +
+          "KVM, and it never takes a node that it cannot read for a node with no KVM (ADR-0085):",
+        ...unknown.map((n) => `  ${n}: ${reads.get(n)?.kvmWhy ?? "no read"}`),
+        `The read is a short pod in ${OPERATOR_NAMESPACE} on the node's network, with the node's /dev read-only. A ` +
+          `policy of the cluster that refuses such a pod in ${OPERATOR_NAMESPACE} stops it. Then run the command again.`,
+      ].join("\n"),
+    );
+  }
+  const at = new Date((opts.now ?? Date.now)()).toISOString();
+  const record: Record<string, NodeFacts> = {};
+  for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
+  for (const n of opts.nodes) {
+    const facts = factsOf(n, reads.get(n.metadata.name)!, at);
+    if (facts !== undefined) record[n.metadata.name] = facts;
+  }
+  await writeRecord(kube, record, ctx);
+  return reads;
+}
+
 // ---- the install -------------------------------------------------------------------------------------
 
 type JobObject = KubeObject & {
@@ -1515,39 +1552,12 @@ export async function convergeKata(
      * plan. Unset (`jr2 up`), nothing is installed: such a node is left out of the case, and the line names
      * `jr2 cluster init` (ADR-0085: `jr2 up` changes no node). */
     install?: boolean;
-    /** The node reads, when the caller read the nodes already. */
-    reads?: ReadonlyMap<string, NodeRead>;
   },
 ): Promise<IsolationCase> {
   const ctx = ctxOf(opts.context);
   const names = opts.nodes.map((n) => n.metadata.name);
   const kindNodes = new Set(opts.nodes.filter(isKind).map((n) => n.metadata.name));
-  const reads =
-    opts.reads !== undefined && names.every((n) => opts.reads!.has(n))
-      ? new Map(opts.reads)
-      : await readNodes(kube, { nodes: names, image: opts.image, ...ctx, ...pollOpts(opts) });
-  const unknown = names.filter((n) => reads.get(n)?.kvm === "unknown");
-  if (unknown.length > 0) {
-    throw new Error(
-      [
-        `kata: jr2 cannot read whether ${unknown.length === 1 ? "a Sandbox node has" : `${unknown.length} Sandbox nodes have`} ` +
-          "KVM, and it never takes a node that it cannot read for a node with no KVM (ADR-0085):",
-        ...unknown.map((n) => `  ${n}: ${reads.get(n)?.kvmWhy ?? "no read"}`),
-        `The read is a short pod in ${OPERATOR_NAMESPACE} on the node's network, with the node's /dev read-only. A ` +
-          `policy of the cluster that refuses such a pod in ${OPERATOR_NAMESPACE} stops it. Then run the command again.`,
-      ].join("\n"),
-    );
-  }
-  // The record: the facts of each Sandbox node that this read answered, by its uid, with the time of the read. A later
-  // converge does not ask for a node with no KVM again (ADR-0085). The entries of the other nodes stay.
-  const at = new Date((opts.now ?? Date.now)()).toISOString();
-  const record: Record<string, NodeFacts> = {};
-  for (const [node, entry] of Object.entries(plan.record)) if (!names.includes(node)) record[node] = entry;
-  for (const n of opts.nodes) {
-    const facts = factsOf(n, reads.get(n.metadata.name)!, at);
-    if (facts !== undefined) record[n.metadata.name] = facts;
-  }
-  await writeRecord(kube, record, ctx);
+  const reads = await recordNodes(kube, plan, { nodes: opts.nodes, image: opts.image, ...ctx, ...pollOpts(opts) });
 
   const withKvm = names.filter((n) => reads.get(n)?.kvm === "yes");
   // jr2's Kata keeps the memory of each VM in a file in the node's /dev/shm: the pod's memory limit and the guest's

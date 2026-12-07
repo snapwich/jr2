@@ -131,11 +131,65 @@ function fakeKube(nodes: NodeObject[], classes: Array<Record<string, any>>) {
   return { kube, writes };
 }
 
-test("jr2 cluster init on a cluster where it has nothing to change asks nothing and writes nothing", async () => {
+/** A cluster whose node read answers: each node read's pod ends at once with the node's facts, and each write is
+ * recorded, as `<kind> <namespace>/<name or app>`. */
+function readingKube(nodes: NodeObject[], classes: Array<Record<string, any>>) {
+  const writes: string[] = [];
+  const pods = new Map<string, unknown>();
+  const kube = {
+    context: async () => "kind-test",
+    listJson: async (opts: { kind: string }) =>
+      (opts.kind === "node" ? nodes : opts.kind === "runtimeclass" ? classes : []) as any,
+    getJson: async (opts: { kind: string; name: string }) =>
+      opts.kind === "pod"
+        ? pods.get(opts.name)
+        : opts.kind === "namespace" || opts.kind === "serviceaccount"
+          ? {}
+          : undefined,
+    apply: async (opts: { manifest: string }) => {
+      const doc = JSON.parse(opts.manifest) as { kind: string; items?: any[] };
+      for (const o of doc.kind === "List" ? doc.items! : [doc]) {
+        writes.push(`${o.kind} ${o.metadata.namespace}/${o.metadata.labels?.app ?? o.metadata.name}`);
+        if (o.kind === "Pod") {
+          pods.set(o.metadata.name, {
+            status: {
+              phase: "Succeeded",
+              containerStatuses: [
+                {
+                  state: {
+                    terminated: {
+                      message: `jr2.node-read ${JSON.stringify({ kvm: "yes", vsockOk: true, shmBytes: 2 ** 30 })}`,
+                    },
+                  },
+                },
+              ],
+            },
+          });
+        }
+        if (o.kind === "ConfigMap") writes.push(`data ${JSON.stringify(o.data)}`);
+      }
+    },
+    create: async (opts: { manifest: string }) => {
+      writes.push(`create ${opts.manifest}`);
+      return "created";
+    },
+    replace: async () => {
+      throw new Error("a replace");
+    },
+    deleteObject: async () => {},
+    deleteIf: async () => {
+      throw new Error("a delete");
+    },
+    logs: async () => "",
+  } as unknown as KubeAdmin;
+  return { kube, writes };
+}
+
+test("jr2 cluster init on a cluster where it has nothing to install asks nothing, changes no node, and reads each node into the record (ADR-0085)", async () => {
   const m = await kataManifest();
-  const { kube, writes } = fakeKube(
+  const { kube, writes } = readingKube(
     [
-      { metadata: { name: "a", labels: { [KATA_NODE_LABEL]: "true" } } },
+      { metadata: { name: "a", uid: "ua", labels: { [KATA_NODE_LABEL]: "true" } } },
       { metadata: { name: "cp" }, spec: { unschedulable: true } },
     ] as NodeObject[],
     [{ metadata: { name: KATA_RUNTIME_CLASS, annotations: { [KATA_ANNOTATION]: m.version } }, handler: "kata-jr2" }],
@@ -149,10 +203,20 @@ test("jr2 cluster init on a cluster where it has nothing to change asks nothing 
       return true;
     },
     log: (l) => lines.push(l),
+    pollMs: 0,
   });
   assert.equal(code, 0);
   assert.deepEqual(asked, []);
-  assert.deepEqual(writes, []);
+  // The node read's pod on each node of the list, in jr2-system, and the record of what it read; no other write.
+  assert.deepEqual(writes.slice(0, 2), ["Pod jr2-system/jr2-node-read", "ConfigMap jr2-system/jr2-kata-nodes"]);
+  assert.equal(writes.length, 3, writes.join("\n"));
+  const data = JSON.parse(writes[2]!.slice("data ".length)) as Record<string, string>;
+  assert.deepEqual(Object.keys(data), ["a"]);
+  const entry = JSON.parse(data.a!);
+  assert.equal(entry.uid, "ua");
+  assert.equal(entry.kvm, "yes");
+  assert.equal(entry.shmBytes, 2 ** 30);
+  assert.ok(!Number.isNaN(Date.parse(entry.at)), "the time of the read");
   assert.match(lines[0]!, /^cluster init: nothing to change — jr2's Kata is on a/);
   assert.match(lines[1]!, /^ {2}left out: cp \(cordoned/);
 });

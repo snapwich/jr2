@@ -1,7 +1,10 @@
 // `jr2 cluster init` (ADR-0085, ADR-0019): the one command of jr2 that changes a node. It installs Kata Containers with
 // jr2's handler on each node that has KVM and no Kata of jr2's, after it asks, and it creates jr2's RuntimeClass
-// `kata-jr2` with it. `jr2 up` changes no node: it uses what the cluster has, and finds the Isolation case at each
-// converge. `jr2 cluster remove` removes what this command installed.
+// `kata-jr2` with it. Each run that does not refuse or abort reads each node of its list with a short pod in
+// `jr2-system`, which changes no node, and records the facts of each node (KVM, vsock, the size of /dev/shm) in the
+// ConfigMap `jr2-system/jr2-kata-nodes`: `jr2 up` with `operator.manage: false` reads them from there alone. `jr2 up`
+// changes no node: it uses what the cluster has, and finds the Isolation case at each converge. `jr2 cluster remove`
+// removes what this command installed.
 //
 // The command has no Instance: it reads no `jr2.config.ts`, so it cannot know which nodes an Instance's
 // `sandbox.tolerations` let in (ADR-0052). Its nodes are each node that is not cordoned, with or without a taint, so
@@ -9,8 +12,8 @@
 // tolerate each taint. A cordoned node is named and left out. The cases, by the facts of the nodes:
 //
 //   the VM case     a node has KVM: Kata goes on each node with KVM and no Kata of jr2's, and a trial pod on
-//                   `kata-jr2` checks each node that has it. A second run with nothing to change says so in one line
-//                   and changes nothing.
+//                   `kata-jr2` checks each node that has it. A second run with nothing to install asks nothing,
+//                   reads each node again into the record, says so in one line, and changes no node.
 //   no KVM          no node has KVM: a refusal that names each node and why. jr2 installs no gVisor (ADR-0010,
 //                   ADR-0085). The refusal says whether the cluster serves a RuntimeClass `gvisor`, and says only
 //                   what `jr2 up` does now: it finds no gVisor case yet, so a Sandbox there shares the node's
@@ -32,6 +35,7 @@ import {
   KATA_RUNTIME_CLASS,
   kataManifest,
   planKata,
+  recordNodes,
   type IsolationCase,
   type KataManifest,
   type KataPlan,
@@ -44,7 +48,7 @@ export const GVISOR_RUNTIME_CLASS = "gvisor";
 
 /** What the command does before it reads a node, from the API's facts alone. */
 export type ClusterInitPlan =
-  /** Nothing to change: one line, exit 0. */
+  /** Nothing to install: the read of each node into the record, then one line, exit 0. */
   | { kind: "done"; lines: string[] }
   /** A refusal: its lines, exit 1, and nothing applied. */
   | { kind: "refuse"; lines: string[] }
@@ -175,9 +179,21 @@ export async function clusterInit(
   const gvisor = classes.some((c) => c.metadata.name === GVISOR_RUNTIME_CLASS);
   const install = describeKataInstall(kata, manifest);
   const plan = clusterInitPlan({ kata, excluded, gvisor, ...(install ? { install } : {}) });
-  if (plan.kind !== "ask") {
+  if (plan.kind === "refuse") {
     for (const line of plan.lines) opts.log(line);
-    return plan.kind === "done" ? 0 : 1;
+    return 1;
+  }
+  const poll = {
+    ...(opts.pollMs !== undefined ? { pollMs: opts.pollMs } : {}),
+    ...(opts.now !== undefined ? { now: opts.now } : {}),
+  };
+  if (plan.kind === "done") {
+    // Nothing to install, and still a read of each node, which changes no node, so it asks nothing: the record of
+    // each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone (ADR-0085).
+    await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
+    await recordNodes(kube, kata, { nodes, image: publishedKitRefs(opts.kitRegistry).operator, ...ctx, ...poll });
+    for (const line of plan.lines) opts.log(line);
+    return 0;
   }
   const question =
     `install Kata Containers ${manifest.version} with jr2's handler on each node with KVM in the list above, ` +
@@ -187,11 +203,7 @@ export async function clusterInit(
     return 1;
   }
   // The node read and the trial pod are short pods in jr2's namespace.
-  await ensureNamespace(kube, OPERATOR_NAMESPACE, {
-    ...ctx,
-    ...(opts.pollMs !== undefined ? { pollMs: opts.pollMs } : {}),
-    ...(opts.now !== undefined ? { now: opts.now } : {}),
-  });
+  await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
   const found = await convergeKata(kube, kata, {
     manifest,
     nodes,
