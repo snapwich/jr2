@@ -59,8 +59,9 @@ each connection: the other side can verify the proof and cannot make it.
   Custodian's side proves one of those two keys, and the guest agent refuses each other peer. This wire carries streams
   too: the output of a program, a file, a git bundle. The guest agent serves the Effector's key only the calls that a
   push, a file body and a credentialed command need, and the Harness's key each call. The guest agent proves no key: it
-  gives the random value of its Workspace object or of its Command object, which says which pod the connection is from
-  (ADR-0084). A Sandbox has no key that jr2 trusts: all that it answers is data.
+  gives a value that says which pod the connection is from. A Sandbox's guest agent gives each listener a value of its
+  own, which the operator derives from the random value of its Workspace object; a Command pod's guest agent gives the
+  random value of its Command object (ADR-0084). A Sandbox has no key that jr2 trusts: all that it answers is data.
 - **Every route is gated, and the gate runs first.** The Harness's listener for the Orchestrator ends a handshake that
   does not prove the Orchestrator's key, before it reads a request. So a refused caller gets no answer, and it does not
   learn which conversations exist. A refused caller creates no conversation. The Harness requires the Orchestrator's

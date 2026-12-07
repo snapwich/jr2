@@ -99,26 +99,64 @@ decision: **what a Machine says about a repository, and what the cluster does wi
 - **The Instance keeps one bare cache of each Repo, in a pod of its own.** The cache is `jr2-repo-cache`: one pod with a
   volume, which `jr2 up` deploys only when a registered Machine composes a Sandbox with a Repo Slot. It runs jr2's code
   and git, with no privilege, and no Sandbox mounts it. Its NetworkPolicy admits the Custodians of its Instance and
-  nothing else ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and that policy is the gate: the
-  cache takes no token from a caller. Its egress is open on the network, as a Custodian's is and for the same reason: a
-  policy cannot decide by name, so the cache's own dial guard decides each address that its git reaches, and a remote
-  that the config names at a private address stays reachable on each CNI. It clones a Repo the first time that a Sandbox
-  needs it, fetches it on demand
+  nothing else ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and each request carries the
+  capability of its Custodian, which names the Repos that the Custodian may ask for (below). Its egress is open on the
+  network, as a Custodian's is and for the same reason: a policy cannot decide by name, so the cache's own dial guard
+  decides each address that its git reaches, and a remote that the config names at a private address stays reachable on
+  each CNI. The cache's NetworkPolicy admits ingress alone, so that guard is the only control of its egress. It has the
+  ranges of the Custodian's guard ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), in a
+  copy of its own, because the operator's Go module cannot import the Effector's package, and one table of cases tests
+  the two. It refuses each pod and Service range of the cluster, which `jr2 up` writes into the cache's config
+  (`clusterCidrs`), unless the config names the host exactly, and it refuses a config that names no such range. It
+  clones a Repo the first time that a Sandbox needs it, fetches it on demand
   ([ADR-0053](0053-a-fetch-inside-the-sandbox-asks-the-cache-and-the-cache-asks-the-remote.md)), and consolidates its
   packs without deleting an object ([ADR-0004](0004-worktree-provisioning-model.md)): a clone can ask for an object of
   an old commit later (below). It works per Repo, four at once (a kit value), so one Repo's cold clone never holds
   another's fetch, and every cache speaks git protocol v2, so a fetch advertises only the refs it asks for.
+- **A Custodian gives the cache a capability that the operator signed, and the cache serves only the Repos that it
+  names.** The NetworkPolicy admits each Custodian of the Instance, so the policy alone would let a Custodian ask for
+  the Repo of another Workspace. The capability holds each Custodian to the Repos of its own Workspace, also when its
+  `proxy` or its Effector is not what jr2 wrote.
+  - **The key.** One Ed25519 key for the cluster's operator, in the Secret `jr2-capability-key` of the operator's
+    namespace: `private.pem` (PKCS #8) and `public` (the base64 of its 32 bytes). `jr2 up` makes it when it is absent
+    and never replaces it, because a new key would refuse each capability of the live pairs. The operator's Deployment
+    mounts `private.pem` read-only, with mode 0440 for the group of the image's user: the kubelet reads the Secret, and
+    the operator keeps no right on Secrets (ADR-0001). `jr2 up` writes the public half and the Instance's namespace into
+    the cache's config (`capabilityKey`, `namespace`). With `operator.manage: false`, `jr2 up` reads the public half
+    (from `public`, else from `private.pem`), and it refuses, naming the Secret, when it cannot.
+  - **The capability.** When the operator composes a pair's config, it signs
+    `{"v":1,"namespace":"<Instance namespace>","pair":"<pair name>","repos":[…]}`: the identities of the Workspace's
+    bound and per-run Repos, sorted, each one time. The signature is Ed25519 over `jr2-cache-capability-v1\n` and the
+    exact bytes of the payload, and the text is `base64url(payload).base64url(signature)`, with no padding. A Workspace
+    with no Repo gets none. A capability has no expiry: the pair's ConfigMap is written one time, and the operator has
+    no right to change a ConfigMap. The cache and the Custodian read at most 12 KiB of its text and 256 Repos, so the
+    operator refuses a Workspace whose capability is larger, at compose. A Workspace with a Repo waits, with the
+    Secret's name in its status, while the operator holds no key, so a pair is never written with no capability.
+  - **Who holds it.** The pair's ConfigMap, in `proxy`'s file and in the Effector's file (`cacheCapability`). The
+    `harness` container mounts neither. `proxy` sets it in `Jr2-Capability` on each request that it sends to the cache,
+    and a Sandbox's own `Jr2-…` headers never reach the cache (ADR-0053). The Effector sends it on its fetch from the
+    cache and on its read of one LFS object there, to git through git's config env and never on a command line, and no
+    request to the remote carries it
+    ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)).
+  - **The cache's checks, in this order, before any work.** It refuses a caller on its own pod's addresses and applies
+    its rate limit for each caller. Then: the cache holds a key, the header is there and reads as a capability, the
+    signature verifies with the config's key, `v` is 1, the namespace is the cache's own, and the request's Repo is one
+    of `repos`. A failure is 403 with a reason that names the step, never the text. A cache whose config has no
+    `capabilityKey` serves no request: it fails closed. The cache's own CLI (`probe`, `gc`, `status`), which `jr2 up`
+    and a person run through `kubectl exec`, is no network caller and needs none.
 - **A Sandbox clones over the network, and takes no blob above 1 MiB that it does not check out.** The attach is the
   Harness's step, through the guest agent: `git clone` of the Repo's own https url into `/work/<slot>/default`, which
   the Sandbox's `proxy` sends to the cache (ADR-0053). The clone filters blobs (`--filter=blob:limit=1m`): it holds the
   whole history of commits, trees and each blob up to 1 MiB, and of a larger blob only the versions that a checkout
   needs. Git fetches another large blob from the cache when a command first reads it. So `git log -p` and `git blame` of
   source files need no fetch, and a Repo with large files in its history does not fill `/work`. A slot can state
-  `clone: "full"`. Measured on one host (2026-12-05), with a bare repository of 331.5 MiB that holds 160 versions of a 2
-  MiB file and 2,000 source files: the filtered clone took 1.66 s and its `.git` held 0.6 MiB, and a `git blame` of a
-  file with 160 versions took 0.03 s; a clone with no blob (`--filter=blob:none`) took 1.97 s and that `git blame` 22 s,
-  because it fetched 160 times; a full clone took 12.89 s and held 320.7 MiB; and a `git clone --shared` from a local
-  cache took 1.15 s.
+  `clone: "full"`. A Command pod clones in the same way, through the `proxy` of its Sandbox's Custodian, and always with
+  the filter, because it checks out one commit
+  ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)). Measured on one host
+  (2026-12-05), with a bare repository of 331.5 MiB that holds 160 versions of a 2 MiB file and 2,000 source files: the
+  filtered clone took 1.66 s and its `.git` held 0.6 MiB, and a `git blame` of a file with 160 versions took 0.03 s; a
+  clone with no blob (`--filter=blob:none`) took 1.97 s and that `git blame` 22 s, because it fetched 160 times; a full
+  clone took 12.89 s and held 320.7 MiB; and a `git clone --shared` from a local cache took 1.15 s.
 - **No object names a Repo, and `jr2 up` probes the bound ones.** The cache learns of a Repo from the first fetch that a
   Custodian sends for it. So that a statically known repository is KNOWN before a run can ask, `jr2 up` tells the cache
   each bound identity of the registered Machines, after it applies the cache, and the cache probes each one
@@ -159,11 +197,11 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   slot. Who can push to that base writes its `.lfsconfig`, so the cache accepts only an http(s) server, or an ssh server
   on the host of an ssh Repo's url: never a path of its own disk, and the Repo's ssh key never goes to another host. The
   credential helper still answers only for the Repo's own origin (scheme, host and port), so an LFS server on another
-  origin gets no token, also after a redirect: a public one works, and a private one fails with git-lfs's error. An href
-  in the server's batch answer on the Repo's own origin can get the token, as git-lfs gives it after a 401. An href on
-  any other origin, as GitHub's object store is, gets only the headers of the batch answer. The server cannot change
-  what a file holds, because the cache checks each object against its oid. An evicted cache takes its LFS objects with
-  it.
+  origin gets no token, also after a redirect: a public one works, and a private one fails, at the cache with git-lfs's
+  error and at a push with the Effector's reason, which names this rule (ADR-0067). An href in the server's batch answer
+  on the Repo's own origin can get the token, as git-lfs gives it after a 401. An href on any other origin, as GitHub's
+  object store is, gets only the headers of the batch answer. The server cannot change what a file holds, because the
+  cache checks each object against its oid. An evicted cache takes its LFS objects with it.
 - **An entry may carry a push credential and a signing key** (ADR-0067), checked by shape when the config loads:
   `push?: { sshKey } | { token }`, the credential a `push()` to a Binding under the entry spends — absent, the clone
   credential pushes, and an entry with no credential admits a clone, never a push; a token goes Basic over https through
@@ -222,11 +260,12 @@ decision: **what a Machine says about a repository, and what the cluster does wi
 
 ## Considered options
 
-- **A token that each Custodian sends to the cache**, beside the NetworkPolicy. Rejected: it is one secret in every
-  Custodian of the Instance, the same bytes on each call and in clear text on the pod network, which is the bearer that
-  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md) rejects, and a `proxy` holds only the Held secrets of its
-  own Workspace (ADR-0005). It adds nothing where the policy holds, and `jr2 up` refuses a cluster whose CNI enforces no
-  NetworkPolicy (ADR-0084): where the policy fails, the Fence has failed too.
+- **The NetworkPolicy alone as the gate, with no token.** Rejected: the policy admits each Custodian of the Instance, so
+  each Custodian could fetch each Repo of the Instance, the per-run Repo of another run included.
+- **One token for the Instance, which each Custodian sends to the cache.** Rejected: it is one secret in every
+  Custodian, the same bytes for each, so it holds no Custodian to its own Repos, and a `proxy` holds only the Held
+  secrets of its own Workspace (ADR-0005). The capability is a value of one pair, which the operator makes with no
+  Secret of its own for each pair.
 - **A bundle that the cache keeps ready, for a clone to start from** (git's `bundle-uri`). Rejected: measured on a
   repository of 331.5 MiB, a clone with `--filter=blob:limit=1m` and no bundle took 1.66 s, and a clone with no blobs
   that started from a bundle took 1.97 s. The bundle's url would also need a path of jr2's own on the Repo's host, for
@@ -257,6 +296,17 @@ decision: **what a Machine says about a repository, and what the cluster does wi
 
 ## Consequences
 
+- **A capability stays good for its Repos after its Workspace ends.** It has no expiry, and the key is not replaced. A
+  Custodian that the cache's policy admits can spend a capability that it holds, also one of an ended pair, for the
+  Repos that it names, and for no other.
+- **A capability is a bearer value in clear text on the pod network.** It rides beside the git data that it guards, on
+  the same plain HTTP, so who reads that wire reads the data too. It is the kind of bearer that
+  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md) rejects for the wires of the Orchestrator, where a proof
+  is needed in both directions and the Orchestrator would write a Secret: here the cache needs no proof of its answer,
+  the operator signs the value with no Secret for each pair, and the value only narrows what the policy admits.
+- **`operator.manage: false` needs the Secret.** Who runs the operator makes `jr2-capability-key` in the operator's
+  namespace, with `private.pem` for the operator and `public` for `jr2 up`, before `jr2 up` converges an Instance whose
+  Machines compose a Sandbox.
 - The operator has no git: there is no `Repo` kind and no cache agent. A Sandbox pod carries no git semantics and mounts
   no Repo; the clone is the attach's step after the Sandbox is Ready, and a Worktree is a Machine's cut (ADR-0004).
 - `workspace()`'s `repos` names at least one slot, or is `open` whole — in which case the `customize` that names the map

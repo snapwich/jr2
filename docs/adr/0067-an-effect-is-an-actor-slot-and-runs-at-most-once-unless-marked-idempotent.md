@@ -248,11 +248,14 @@ through the run host and holds no secret.
   gives no upload action for an object it holds is only a recommendation, and a server that gives one anyway must not
   make a good push `rejected`. An object that the answer leaves out is `rejected` at once. The Effector asks the
   Sandbox's guest agent for each object that the server lacks, from the clone's `.git/lfs/objects`, else the Instance's
-  cache, checks it against its oid, and runs its own git-lfs in its own scratch repository. An object that the server
-  lacks and that neither store holds is `rejected`, naming its file and the cause: no file, bytes that do not match the
-  oid, a file the guest agent refuses, or a read error. After git-lfs exits 0, the Effector asks the same download batch
-  again, and the server must hold each object that went up: git-lfs's exit code does not say so, because a PUT or a
-  verify that answers 422 makes it exit 0. The server is the first of `lfs.pushurl`, `lfs.url`,
+  cache, checks it against its oid, and copies it into its own scratch repository. An object that the server lacks and
+  that neither store holds is `rejected`, naming its file and the cause: no file, bytes that do not match the oid, a
+  file the guest agent refuses, or a read error. Then the Effector uploads with its own client of the batch API, and no
+  `git-lfs` runs ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)): an upload
+  batch, and for each object that the answer gives an `upload` action, a PUT of its bytes to that href and a POST to its
+  `verify` href (the `basic` transfer). An object with no upload action is one that the server holds. After the upload,
+  the Effector asks the same download batch again, and the server must hold each object that went up: a PUT and a verify
+  that succeed do not prove that the server stored the object. The server is the first of `lfs.pushurl`, `lfs.url`,
   `remote.origin.lfspushurl` and `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base, as git-lfs chooses for an
   upload, else the one that git-lfs derives from the push url. A push url is honored because a repository that names one
   can read from a server that takes no upload, a mirror; the same scheme and host rule applies to it. The upload spends
@@ -260,13 +263,29 @@ through the run host and holds no secret.
   401, only to the push url's own origin (scheme, host and port), the batch API and an upload href there included; and
   an href on any other origin gets only the headers of the batch answer. When a url on another origin asks for a
   credential, the refusal says that jr2 sends the token only to the push url's origin. An ssh server is asked as git-lfs
-  asks it with `lfs.sshtransfer=negotiate`, git-lfs's default, which the Effector and the cache set: over the pure SSH
-  protocol (`git-lfs-transfer`) when the server speaks it, else through `git-lfs-authenticate`. The Effector's own batch
-  questions go in the same order, through the push's ssh command, so a server that speaks only one of the two takes the
-  push. A pointer is each blob that git-lfs reads as one, so a pointer that is not in the canonical form also gets its
-  object uploaded. An upload that fails is `rejected`, and nothing is pushed: the branch does not move, though an object
-  that went up stays on the server. Its output shows no query of a url, because an upload href can carry its credential
+  asks it with `lfs.sshtransfer=negotiate`, git-lfs's default: over the pure SSH protocol (`git-lfs-transfer`, with
+  `put-object` and `verify-object`) when the server speaks it, else over https, at the href and with the headers that
+  `git-lfs-authenticate` gives. Each question goes through the push's ssh command, so a server that speaks only one of
+  the two takes the push, and the scrubber gets each value that `git-lfs-authenticate` gives. The cache's own git-lfs
+  sets the same `lfs.sshtransfer`.
+  - **Each dial of the upload goes through the dial guard (ADR-0059).** The LFS server's host is named exactly only when
+    it is the push url's own host, and the host of an href only when it is the push url's own host and port. Each other
+    host is the repository's or the server's word, so the guard judges its address: an href cannot reach a private, a
+    loopback or a cluster address. An href with an address that has a zone, or on the host of the Instance's Repo cache,
+    is refused before any dial. A redirect of an upload keeps its method, goes at most 3 times, and goes to no other
+    host and port when the request carries a credential (an action's header or the token).
+  - **Each answer that the upload reads is bounded.** A batch answer is at most 16 MiB, and a longer one is refused, not
+    cut, because the bytes after the bound would change what it says. It names at most the objects that its request
+    asked about. The answer of an href (a PUT, a verify) is read to 64 KiB, of which only the status and its message are
+    used. The answer of `git-lfs-authenticate` is at most 64 KiB, and one message of `git-lfs-transfer` at most 4 096
+    packets and 16 MiB. A push of more than 10 000 LFS objects is `rejected`, with the fix (push the commits in smaller
+    parts), so the batches of one push, 100 objects each, are bounded too.
+
+  A pointer is each blob that git-lfs reads as one, so a pointer that is not in the canonical form also gets its object
+  uploaded. An upload that fails is `rejected`, and nothing is pushed: the branch does not move, though an object that
+  went up stays on the server. Its output shows no query of a url, because an upload href can carry its credential
   there. A signed or squashed copy keeps the pointers, so it uploads the same objects.
+
 - **`sign`: nothing unsigned leaves.** The Effector re-creates the Agent's commits, each signed with the entry's `sign`
   key — ssh (`ssh-keygen -Y sign`) by default, GPG allowed; a GPG key with a passphrase is refused, by name. The author
   line, its date included, stays the Agent's; the committer is the entry's name and email at the Effector's clock. The
@@ -304,30 +323,32 @@ through the run host and holds no secret.
   that push's own `squashed`, which its pair carries), and — whenever the published commit is not the Agent's own — the
   published commits as a bundle for the sync step (`git bundle create` of the published tip, with the Agent's tip as its
   prerequisite: the new commits, and the trees and blobs git adds beside them, which the Agent's store may already
-  hold). A push that publishes nothing new carries one too: when `pair` or `cherry` maps the published tip itself (a
-  restore that sends a pinned push again, a push after a sync that did not finish), or the published tip is this
-  squash's own (a restore that sends a squash push again), the Agent's branch still holds its own commits. The bundle
-  never reaches the Machine. A push sends every pair the ledger holds for its Workspace and its (slot, branch) — one
-  branch on one remote — oldest push first (`pairs`, omitted when there is none): each push that published, with its
-  published commit, its source and its `squashed`; the Effector stays stateless. The pair stands for the published tip
-  only while the remote still holds that push: a remote that moved past it (another writer) is paired by `cherry` or is
-  `diverged`, never grafted onto. The Agent is never told to rebase: a rebase repair loses a reworded message and
-  duplicates empty commits and merges. A published commit is never signed twice, for every signer and key type: a side
-  branch the Agent made before the push and merges later carries the unsigned original of a commit the remote holds
-  signed, which ancestry calls new, and the map replaces it by its twin — a merge the Agent made before the first push
-  included, and, through the ledger's pairs, a side branch made before a squash and merged by any later push, whose
-  commits the squashed commit stands for: the squash's pair maps its source to the squashed commit however many pushes
-  came after it, so a side branch merged by one push and a branch made on it merged by the next publish only what is
-  new. The pair maps a squash's SOURCE only, and that is a named limit: a side branch made at an earlier commit of the
-  squashed range publishes the commits it descends from as signed copies beside the squashed commit. Those commits were
-  never published, none is signed twice, and the trees are the Agent's; such a commit has no faithful twin, and mapped
-  to the squashed commit the push would publish a false diff. The committer date stays the Effector's clock; a
-  deterministic re-sign (the Agent's committer date) was rejected, since it rests on one key type's property, not GPG's
-  or ECDSA's. A key alone does not pair: a commit the Agent reverts and applies again with cherry-pick has the key of
-  the first one, and the first one's published copy has older parents, so paired with it the push would offer that older
-  copy as the new tip — `rejected` as non-fast-forward without `force`, a rewind of the remote with it. The faithful
-  image is the rule; the cherry fallback keeps its own, that the last paired commit holds the published tip's tree. The
-  map's cost is bounded by the push's size.
+  hold). The bundle is at most 32 MiB: it rides the push's answer as base64, about 43 MiB, and the Orchestrator reads at
+  most 64 MiB of an Effector's answer. A larger one is `rejected` at stage `sign`, before anything is pushed, with a
+  reason that tells the Agent to push fewer commits at a time. A push that publishes nothing new carries one too: when
+  `pair` or `cherry` maps the published tip itself (a restore that sends a pinned push again, a push after a sync that
+  did not finish), or the published tip is this squash's own (a restore that sends a squash push again), the Agent's
+  branch still holds its own commits. The bundle never reaches the Machine. A push sends every pair the ledger holds for
+  its Workspace and its (slot, branch) — one branch on one remote — oldest push first (`pairs`, omitted when there is
+  none): each push that published, with its published commit, its source and its `squashed`; the Effector stays
+  stateless. The pair stands for the published tip only while the remote still holds that push: a remote that moved past
+  it (another writer) is paired by `cherry` or is `diverged`, never grafted onto. The Agent is never told to rebase: a
+  rebase repair loses a reworded message and duplicates empty commits and merges. A published commit is never signed
+  twice, for every signer and key type: a side branch the Agent made before the push and merges later carries the
+  unsigned original of a commit the remote holds signed, which ancestry calls new, and the map replaces it by its twin —
+  a merge the Agent made before the first push included, and, through the ledger's pairs, a side branch made before a
+  squash and merged by any later push, whose commits the squashed commit stands for: the squash's pair maps its source
+  to the squashed commit however many pushes came after it, so a side branch merged by one push and a branch made on it
+  merged by the next publish only what is new. The pair maps a squash's SOURCE only, and that is a named limit: a side
+  branch made at an earlier commit of the squashed range publishes the commits it descends from as signed copies beside
+  the squashed commit. Those commits were never published, none is signed twice, and the trees are the Agent's; such a
+  commit has no faithful twin, and mapped to the squashed commit the push would publish a false diff. The committer date
+  stays the Effector's clock; a deterministic re-sign (the Agent's committer date) was rejected, since it rests on one
+  key type's property, not GPG's or ECDSA's. A key alone does not pair: a commit the Agent reverts and applies again
+  with cherry-pick has the key of the first one, and the first one's published copy has older parents, so paired with it
+  the push would offer that older copy as the new tip — `rejected` as non-fast-forward without `force`, a rewind of the
+  remote with it. The faithful image is the rule; the cherry fallback keeps its own, that the last paired commit holds
+  the published tip's tree. The map's cost is bounded by the push's size.
 - **The sync: after every push whose published commit is not the Agent's own, the Agent's branch moves to it** — signed
   copies, or one squashed commit, signed or not; the decision keys on `published` ≠ `source`, never on `sign` — in the
   Sandbox, at the Harness's call (`POST /sync`, on the Harness's signed wire, ADR-0058), from the bundle the Effector

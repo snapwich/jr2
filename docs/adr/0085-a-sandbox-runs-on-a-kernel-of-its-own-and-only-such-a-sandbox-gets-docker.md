@@ -257,24 +257,31 @@ cluster that cannot give that boundary.
   Image ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)) also proves that
   `docker` is on the PATH, and fails the pod with the fix when it is not.
 - **An Instance's namespace enforces Pod Security `restricted`, but for the Docker daemon.** `jr2 up` sets the level
-  `restricted` on the namespace of an Instance that has no Workspace with Docker access: each pod of jr2's there meets
-  it. Pod Security permits a privileged container only at the level `privileged`, and it cannot judge one container. So
-  for an Instance with Docker access, `jr2 up` sets the level that admits the daemon, and jr2's
-  ValidatingAdmissionPolicy `jr2-sandbox-privileged`, with its binding, `failurePolicy: Fail` and the action `Deny`,
-  holds the rest in that namespace: it refuses each pod that does not meet `restricted`, but for one container, the
-  daemon's container of a Sandbox's pod that names the RuntimeClass `kata-jr2`. The operator never composes such a pod
-  outside the VM case; the policy holds if a defect of jr2 ever does. `jr2 up` applies the policy at each converge of
-  such an Instance, right after the Instance's namespace and before the first pod of the Instance, so a newer Kit
-  applies its version. A converge whose apply the cluster refuses stops there. The first converge that applies it lists
-  the policy and its binding under the first-contact confirmation, as cluster-wide objects, with what they refuse.
-  Before it applies the Instance's pods, `jr2 up` makes two server-side dry runs in the Instance's namespace, which make
-  nothing. First, a pod with a privileged container on jr2's RuntimeClass, as a Sandbox's pod with the daemon is, must
-  be admitted; when the cluster refuses it, `jr2 up` refuses with the cluster's reason. Then a pod with the label of a
-  Sandbox's pod and a privileged container, which names no RuntimeClass, must be denied by `jr2-sandbox-privileged`, and
-  the denial must name it. A new policy can take some seconds to be in force, so an admitted dry run of the policy is
-  tried again for 30 s. Then a dry run of the policy that is admitted, or that something else refuses, stops the
-  converge. The policy judges a CREATE, so a pod made while it was absent was not judged. A person who can create pods
-  in the Instance's namespace is one whom jr2 trusts (ADR-0084).
+  `restricted` on the namespace of each Instance: each pod of jr2's there meets it. Pod Security permits a privileged
+  container only at the level `privileged`, and it cannot judge one container. So for an Instance with Docker access,
+  `jr2 up` sets the level that admits the daemon, and jr2's ValidatingAdmissionPolicy `jr2-sandbox-privileged`, with its
+  binding, `failurePolicy: Fail` and the action `Deny`, holds the rest in that namespace: it refuses each pod that does
+  not meet `restricted`, but for one container, the daemon's container of a Sandbox's pod that names the RuntimeClass
+  `kata-jr2`. The operator never composes such a pod outside the VM case; the policy holds if a defect of jr2 ever does.
+  The policy judges a pod's create and each update of `pods/ephemeralcontainers`, the one way to add a container to a
+  pod after its create; an ephemeral container is never the exempt daemon. The exemption covers only what the VM holds:
+  a `hostPort`, the host of a probe or of a lifecycle hook, `seLinuxOptions` and `windowsOptions.hostProcess` act on the
+  node, outside the VM, so the policy judges them for each container, the daemon's too. `jr2 up` applies the policy at
+  each converge of such an Instance, right after the Instance's namespace and before the first pod of the Instance, so a
+  newer Kit applies its version. A converge whose apply the cluster refuses stops there. The first converge that applies
+  it lists the policy and its binding under the first-contact confirmation, as cluster-wide objects, with what they
+  refuse. Before it applies the Instance's pods, `jr2 up` makes two server-side dry runs in the Instance's namespace,
+  which make nothing. First, a pod with a privileged container on jr2's RuntimeClass, as a Sandbox's pod with the daemon
+  is, must be admitted; when the cluster refuses it, `jr2 up` refuses with the cluster's reason. Then a pod with the
+  label of a Sandbox's pod and a privileged container, which names no RuntimeClass, must be denied by
+  `jr2-sandbox-privileged`, and the denial must name it. A new policy can take some seconds to be in force, so an
+  admitted dry run of the policy is tried again for 30 s. Then a dry run of the policy that is admitted, or that
+  something else refuses, stops the converge. The namespace stays `restricted` until the policy is applied and the
+  checks before the proof pass. Then, in the Kata case (found at this converge, or kept from an earlier one while no
+  Sandbox node is there), `jr2 up` sets `privileged` just before the two dry runs, and sets `restricted` again when they
+  fail or throw. So no converge leaves the namespace at `privileged` without the policy in force. A pod made while the
+  policy was absent was not judged. A person who can create pods in the Instance's namespace is one whom jr2 trusts
+  (ADR-0084).
 - **The Briefing does not tell an Agent its Docker access**
   ([ADR-0062](0062-jr2-briefs-the-agent-on-its-seat-never-on-its-task.md)): an Agent finds Docker's socket, and
   `docker info` tells it the rest.

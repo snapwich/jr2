@@ -15,10 +15,11 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
   Intercepted host of its Sandbox ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
   `proxy` knows the Repos of its Workspace. A request for git's fetch service on the path of one of them
   (`…/info/refs?service=git-upload-pack` and `…/git-upload-pack`) does not go to the host: `proxy` sends it to the
-  Instance's cache, with the Repo's url, and it removes each header of jr2's name (`Jr2-…`) that the Sandbox sent. So
-  `git fetch`, `git pull`, `git ls-remote origin` and `git fetch --dry-run` all pass through it, and every fetch inside
-  a Sandbox is a fetch of the remote's now. Nothing else in git talks to a remote, so `status`, `log` and `rebase` stay
-  local. No program of jr2's is on this path in the Sandbox.
+  Instance's cache, with the Repo's url and the pair's capability (ADR-0051), and it removes each header of jr2's name
+  (`Jr2-…`) that the Sandbox sent, so a Sandbox never gives a capability of its own. So `git fetch`, `git pull`,
+  `git ls-remote origin` and `git fetch --dry-run` all pass through it, and every fetch inside a Sandbox is a fetch of
+  the remote's now. Nothing else in git talks to a remote, so `status`, `log` and `rebase` stay local. No program of
+  jr2's is on this path in the Sandbox.
 - **The fetch is the ask.** When the cache gets a fetch for a Repo, it fetches that Repo from its remote first, then
   answers from the bare cache. The ask is a coalescer: however many fetches are in flight before one lands, the remote
   is fetched once, and a remote fetch that started before an ask does not satisfy it. What the caller sees is a fetch on
@@ -26,9 +27,10 @@ a freshness model. **How a fetch inside a Sandbox reaches the remote, and who ma
 - **The scope is the Workspace's Repos, and no seat gains a credential.** `proxy` sends to the cache only a fetch on the
   path of a Repo of its own Workspace: the bound Repos of its facts, and the per-run urls of its Workspace object
   ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)). The
-  cache admits Custodians alone, and it reaches the remote with the clone credential of the Repo's entry (ADR-0051). The
-  Sandbox holds none before and none after. The Menu is untouched: a fetch is not something the Agent _says_, it is
-  something it _does_. No Machine declares anything: the ability is ambient in every Sandbox, the way Working tools are.
+  cache admits Custodians alone, each for the Repos that its capability names, and it reaches the remote with the clone
+  credential of the Repo's entry (ADR-0051). The Sandbox holds none before and none after. The Menu is untouched: a
+  fetch is not something the Agent _says_, it is something it _does_. No Machine declares anything: the ability is
+  ambient in every Sandbox, the way Working tools are.
 - **A push from the Sandbox is refused, with the reason.** A request for git's push service (`git-receive-pack`) on the
   path of a Repo gets 403 from `proxy`, and the text says that a Machine's `push` publishes a branch
   ([ADR-0067](0067-an-effect-is-an-actor-slot-and-runs-at-most-once-unless-marked-idempotent.md)).

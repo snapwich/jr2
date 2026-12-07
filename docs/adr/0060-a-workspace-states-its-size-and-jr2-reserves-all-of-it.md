@@ -90,6 +90,17 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
 - **`/work` disk is a kit-fixed ephemeral-storage request of 10Gi on the `sandbox` container, with no cap.** The request
   places the pod and ranks it last under node disk pressure; no `sizeLimit` and no limit, because passing one evicts the
   pod and loses `/work` (T12). Disk is not part of the Size: Substrate's template size is cpu and memory only.
+- **Each emptyDir of a Custodian pod has a `sizeLimit`**, which holds what the volume is for, so that no volume of a
+  Custodian can fill the node's disk. Past it the kubelet evicts the pod, which ends its Workspace
+  ([ADR-0021](0021-workspace-continuity-is-a-lease-that-answers-back.md)). On disk: the Effector's scratch 10Gi, which
+  holds a push's new bare repository, the commits that it fetches from the cache (one Repo of the cache is at most 5
+  GiB), the Sandbox's bundle (at most 1 GiB) with its index, and the LFS objects that the push uploads (at most 1 GiB),
+  with room for a second push ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md));
+  the conversations 1Gi, which are text; and the `/tmp` of `harness` and of `effector` 1Gi each. In memory: the key
+  volumes of `harness` and of the Effector 1Mi each, `proxy`'s volume of its keys and leaves 16Mi, and the empty trust
+  folder of an Instance with no trust ConfigMap 1Mi. No run has measured these values, and no container of a Custodian
+  requests ephemeral storage, so the node reserves none of it. `/work` of a Sandbox and of a Command pod keeps no
+  `sizeLimit` (above).
 - **Priority.** `jr2 up` creates two cluster-scoped PriorityClasses beside the CRDs: `jr2-control` (100000,
   PreemptLowerPriority) for the Orchestrator, the operator, the Instance's cache, the Instance Custodian and the check
   pod of a converge, which are small, fixed and needed by every run; `jr2-sandbox` (1000, preemptionPolicy `Never`) for

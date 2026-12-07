@@ -79,16 +79,18 @@ is an `http` Effect that the author writes; jr2 has no forge client.
 
 Its three containers are Kit images, the same for each Workspace (ADR-0001), and each holds only what it needs:
 
-| Container  | Runs                                                                                                                                                              | Mounts of secrets and keys                                                                                                                                                                                    |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `proxy`    | one static Go program: the resolver, each listener that the Sandbox reaches, the swap of a Stand-in (ADR-0059, ADR-0084)                                          | the Held secrets of this Workspace, and the leaves of the Sandbox's CA, in a memory volume of its own. No key of a wire, no Effect secret.                                                                    |
-| `effector` | one static Go program, and `git`, `git-lfs`, `ssh` and `gpg` for a push ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)) | the Effect secrets of this Workspace's Effects, the push Secret of each `git.credentials` entry that a Repo of the Workspace matches, and its own private key, in a memory volume of its own. No Held secret. |
-| `harness`  | the Harness: Node, the engine, and each Turn of the Workspace's Agents (ADR-0076)                                                                                 | its own private key, in a memory volume of its own, and no secret: it holds Stand-ins, which `proxy` swaps on the pod's loopback (ADR-0059).                                                                  |
+| Container  | Runs                                                                                                                                                                                                | Mounts of secrets and keys                                                                                                                                                                                    |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `proxy`    | one static Go program: the resolver, each listener that the Sandbox reaches, the swap of a Stand-in (ADR-0059, ADR-0084)                                                                            | the Held secrets of this Workspace, and the leaves of the Sandbox's CA, in a memory volume of its own. No key of a wire, no Effect secret.                                                                    |
+| `effector` | one static Go program, and `git`, `ssh` and `gpg` for a push (the program uploads its LFS objects itself) ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)) | the Effect secrets of this Workspace's Effects, the push Secret of each `git.credentials` entry that a Repo of the Workspace matches, and its own private key, in a memory volume of its own. No Held secret. |
+| `harness`  | the Harness: Node, the engine, and each Turn of the Workspace's Agents (ADR-0076)                                                                                                                   | its own private key, in a memory volume of its own, and no secret: it holds Stand-ins, which `proxy` swaps on the pod's loopback (ADR-0059).                                                                  |
 
 Each also reads its part of the converged ConfigMap of its Assembly, which holds names and no value, and the trust file
-of `jr2-ca` ([ADR-0020](0020-private-ca-trust-is-a-named-concept.md)). The Harness keeps its conversations in an
-emptyDir of its own. No container of the Custodian mounts `/work` or a volume of the Sandbox pod: the Harness and the
-Effector reach the Sandbox through the guest agent, which dials them
+of `jr2-ca` ([ADR-0020](0020-private-ca-trust-is-a-named-concept.md)). The files of `proxy` and of the Effector also
+hold the Repo cache's capability of the Workspace, and the file of `harness` does not
+([ADR-0051](0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md)). The Harness keeps its conversations
+in an emptyDir of its own. No container of the Custodian mounts `/work` or a volume of the Sandbox pod: the Harness and
+the Effector reach the Sandbox through the guest agent, which dials them
 ([ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)).
 
 Why three containers and not one:
