@@ -2868,7 +2868,7 @@ test("`jr2 up` keeps the capability key that exists and applies its public half 
   }
 });
 
-test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMap that operator.manage: false needs (ADR-0051)", async () => {
+test("the TSDoc of operator.manage, the source of the config Reference, names the Secret and the ConfigMaps that operator.manage: false needs, and where the Isolation case reads and tries the nodes (ADR-0051, ADR-0085)", async () => {
   const source = await readFile(join(REPO_ROOT, "packages", "orchestrator", "src", "config.ts"), "utf8");
   const doc = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\s*manage\?: boolean;/.exec(source)?.[1];
   assert.ok(doc !== undefined, "no TSDoc on operator.manage");
@@ -2879,6 +2879,12 @@ test("the TSDoc of operator.manage, the source of the config Reference, names th
     "`private.pem`",
     "`public`",
     "no right on the Secrets",
+    // The Isolation case with operator.manage: false (ADR-0085): no pod and no write in jr2-system, the record that
+    // `jr2 cluster init` writes, and the trial pod in the Instance's namespace.
+    "makes no pod and writes no object in `jr2-system`",
+    "ConfigMap `jr2-kata-nodes`",
+    "`jr2 cluster init`",
+    "in the Instance's namespace",
   ]) {
     assert.ok(doc.includes(fact), `the TSDoc of operator.manage does not name ${fact}`);
   }

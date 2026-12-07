@@ -15,19 +15,28 @@
 //                 and `kitRegistry` re-homes it (ADR-0044).
 //   the read      before the question, from the API only: jr2's RuntimeClass, each RuntimeClass of Kata, the
 //                 label that kata-deploy puts on each node where it installs (`katacontainers.io/kata-runtime`),
-//                 the runtime handlers that each node's status lists, and jr2's record of the nodes that it read
-//                 with no KVM. A Kata of another owner with no RuntimeClass `kata-jr2` is refused here, before
-//                 anything is applied.
-//   the node read after the question, a short pod on each Sandbox node (`/manager node-read` of the operator image),
-//                 on the node's network with the node's /dev read-only and no privilege: whether the node has
-//                 KVM, the vsock listeners of the node's network namespace, and the size of its /dev/shm. It ends
-//                 after the read, and jr2 deletes it.
+//                 the runtime handlers that each node's status lists, and jr2's record of the nodes
+//                 (`jr2-system/jr2-kata-nodes`: the facts of each node that a node read answered, by its uid, with
+//                 the time of the read). A Kata of another owner with no RuntimeClass `kata-jr2` is refused here,
+//                 before anything is applied.
+//   the node read after the question, a short pod in `jr2-system` on each Sandbox node (`/manager node-read` of the
+//                 operator image), on the node's network with the node's /dev read-only and no privilege: whether
+//                 the node has KVM, the vsock listeners of the node's network namespace, and the size of its
+//                 /dev/shm. It ends after the read, and jr2 deletes it; jr2 writes the facts of each node in its
+//                 record. `jr2 cluster init` makes it at each run that does not refuse or abort, also with nothing
+//                 to install; `jr2 up` at each converge, unless `operator.manage: false`. Then `jr2 up` makes no pod
+//                 and writes no object in `jr2-system`: the facts of each Sandbox node come from the record alone,
+//                 a Sandbox node with no entry of its own is not read (named, with `jr2 cluster init`, and never
+//                 taken for a node with no KVM), and with no Sandbox node read `jr2 up` refuses.
 //   the install   on each Sandbox node with KVM and no Kata, and on each node of jr2's Kata whose containerd lists no
 //                 handler `kata-jr2` (a run of the node's provisioning wrote containerd's configuration again): the
 //                 manifest, with the node list of this command. Only `jr2 cluster init` installs. A node with KVM
 //                 that has no label of jr2's Kata after its install is a refusal; in `jr2 up` such a node is left out
 //                 of the case, and the line names `jr2 cluster init`.
-//   the trial     a short pod on jr2's RuntimeClass on each node where jr2's Kata is (`/manager guest-read`): it must
+//   the trial     a short pod on jr2's RuntimeClass on each node where jr2's Kata is (`/manager guest-read`), in the
+//                 Instance's namespace in `jr2 up` (it meets Pod Security `restricted`) and in `jr2-system` in
+//                 `jr2 cluster init`, which has no Instance. The next command deletes a trial pod that an interrupted
+//                 one left there (`SHORT_POD_LEFT_MS`), and `jr2 down` removes the Instance's namespace. It must
 //                 start, run on a kernel other than the node's, have the seccomp mode 2, and see its emptyDir as a
 //                 block device of the guest. It checks no Landlock: no code of jr2's confines with it in a Sandbox
 //                 (ADR-0076). A node where it cannot start is a node with KVM where Kata cannot run: a refusal, with
