@@ -40,6 +40,7 @@ import {
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
 import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
 import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
+import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
 // Loaded at run time: it is another package's source, outside this one's compiled tree.
 type PreflightVerdict = { kind: "ok" } | { kind: "fault" | "busy" | "warn"; reason: string };
@@ -2356,7 +2357,7 @@ test("a bound Repo is narrated as the boot's to create; each token git.credentia
   // policies), and the Harnesses dial the Orchestrator's own listener (ADR-0058).
   assert.deepEqual(
     podSpec.volumes.map((v: { name: string }) => v.name),
-    ["state", "images", "held", "callers", "hooks"],
+    ["state", "tmp", "images", "held", "callers", "hooks"],
   );
   assert.deepEqual(
     podSpec.containers[0].env.map((e: { name: string }) => e.name),
@@ -6234,6 +6235,54 @@ test("no object that `jr2 up` applies is privileged, uses a host namespace or a 
       assert.equal(read.spec.securityContext.runAsNonRoot, true);
     }
   }
+});
+
+test("each pod that `jr2 up` applies or dry-runs in the Instance's namespace meets Pod Security `restricted` (ADR-0085, ADR-0005)", async () => {
+  for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
+    const w = mkWorld(root);
+    assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
+    const pods = [
+      ...appliedItems(w).map(({ item }) => item),
+      ...w.kube.dryRuns.map((m) => JSON.parse(m) as Record<string, any>),
+    ].flatMap((i): Array<[string, PodLike]> => {
+      if ((i.metadata?.namespace ?? "myinst") !== "myinst" || i.metadata?.name === "jr2-docker-check") return [];
+      if (i.kind === "Pod") return [[`Pod/${i.metadata.name}`, i as PodLike]];
+      if (i.spec?.template?.spec !== undefined) return [[`${i.kind}/${i.metadata.name}`, i.spec.template as PodLike]];
+      return [];
+    });
+    assert.ok(
+      pods.some(([n]) => n === "Deployment/jr2-orchestrator"),
+      "the Orchestrator is among them",
+    );
+    for (const [name, pod] of pods) assert.deepEqual(restrictedViolations(pod), [], name);
+  }
+});
+
+test("the Orchestrator runs as uid 65532 with a read-only root and a /tmp of its own, and its state volume is its group's (ADR-0085, ADR-0005)", () => {
+  const list = JSON.parse(
+    instanceObjects({
+      name: "myinst",
+      namespace: "myinst",
+      image: "jr2-orchestrator:o",
+      secretData: {},
+      harnessEnvData: {},
+      held: { pods: [], leaves: {} },
+      imageRefs: {},
+    }),
+  ) as { items: Array<Record<string, any>> };
+  const spec = list.items.find((i) => i.kind === "Deployment" && i.metadata.name === "jr2-orchestrator")!.spec.template
+    .spec;
+  assert.deepEqual(spec.securityContext, {
+    runAsNonRoot: true,
+    runAsUser: 65532,
+    runAsGroup: 65532,
+    fsGroup: 65532,
+    fsGroupChangePolicy: "OnRootMismatch",
+    seccompProfile: { type: "RuntimeDefault" },
+  });
+  const container = spec.containers[0];
+  assert.equal(container.securityContext.readOnlyRootFilesystem, true);
+  assert.ok(container.volumeMounts.some((m: { mountPath: string }) => m.mountPath === "/tmp"));
 });
 
 test("every env name that jr2 up sets on the Orchestrator's container has a reader in the Orchestrator's source (ADR-0058)", async () => {

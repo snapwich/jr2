@@ -81,6 +81,8 @@ export const LABEL_VERSION = "jr2.dev/version";
 export const ANNOTATION_IMAGES = "jr2.dev/images";
 
 export const ORCHESTRATOR_SA = "jr2-orchestrator";
+/** The Orchestrator's uid and group: 65532, as each Kit container of jr2's (ADR-0005). The image's `USER` is the same. */
+export const ORCHESTRATOR_UID = 65532;
 
 /**
  * The rules of the Orchestrator's Role in its namespace, whole (ADR-0001): the Orchestrator only asks. It creates a
@@ -756,11 +758,26 @@ export function instanceObjects(opts: {
             // Control tier (ADR-0060): small, fixed, needed by every Sandbox. No disruption opt-out:
             // a restarted Orchestrator re-attaches (ADR-0007).
             priorityClassName: priority.control,
+            // Pod Security `restricted` (ADR-0085, ADR-0005): the uid of jr2's other Kit containers, which is not root.
+            // The process writes its state volume, which `fsGroup` gives to its group, and `/tmp` (tsx's cache).
+            securityContext: {
+              runAsNonRoot: true,
+              runAsUser: ORCHESTRATOR_UID,
+              runAsGroup: ORCHESTRATOR_UID,
+              fsGroup: ORCHESTRATOR_UID,
+              fsGroupChangePolicy: "OnRootMismatch",
+              seccompProfile: { type: "RuntimeDefault" },
+            },
             containers: [
               {
                 name: "orchestrator",
                 image: opts.image,
                 imagePullPolicy: "IfNotPresent",
+                securityContext: {
+                  allowPrivilegeEscalation: false,
+                  capabilities: { drop: ["ALL"] },
+                  readOnlyRootFilesystem: true,
+                },
                 ports: [
                   { name: "api", containerPort: ORCHESTRATOR_PORT },
                   { name: "harnesses", containerPort: HARNESS_LISTENER_PORT },
@@ -802,6 +819,7 @@ export function instanceObjects(opts: {
                 // git token is in this container's env: state, the image map and the manifests.
                 volumeMounts: [
                   { name: "state", mountPath: "/instance/.jr2" },
+                  { name: "tmp", mountPath: "/tmp" },
                   // The image map, read per provision (ADR-0038). A mount, so `jr2 up` rewriting
                   // it costs one kubelet propagation window instead of a rollout.
                   { name: "images", mountPath: IMAGES_MOUNT, readOnly: true },
@@ -851,6 +869,7 @@ export function instanceObjects(opts: {
             ],
             volumes: [
               { name: "state", persistentVolumeClaim: { claimName: STATE_PVC } },
+              { name: "tmp", emptyDir: { sizeLimit: "256Mi" } },
               { name: "images", configMap: { name: IMAGES_CONFIGMAP } },
               { name: "held", configMap: { name: HELD_CONFIGMAP } },
               { name: "callers", secret: { secretName: CALLER_DIGESTS_SECRET } },
