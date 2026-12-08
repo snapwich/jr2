@@ -37,9 +37,7 @@ import {
   pinnedFetch,
   placementKey,
   repoIdentity,
-  repoKey,
   workspaceView,
-  type RepoStatus,
   type WorkspaceView,
 } from "@jr2/orchestrator/internal";
 import { kubectlKube } from "@jr2/cli";
@@ -1788,6 +1786,7 @@ type CacheRepoReport = {
   identity: string;
   url: string;
   key?: string;
+  bound?: boolean;
   present: boolean;
   lastFetched?: string;
   lastServed?: string;
@@ -2877,96 +2876,64 @@ Then(
 
 // --- the Repo sweep (ADR-0051) ---------------------------------------------------------------------
 //
-// `jr2 gc --repo-ttl` deletes the RESOURCE; the bytes on each node are the cache agent's to
-// reclaim, once nothing there mounts them. Both halves are asserted, and the second on the node
-// itself: a sweep whose narration says "swept 1" but whose bare clone stays on disk is the
-// defect this scenario exists to see. The TTL is one minute rather than `0`, and the sweep is
-// repeated until the Repo is that old: the sweep is cluster-wide and the tier runs `--parallel`,
-// so a zero TTL would take another scenario's per-run Repo out from under its live Sandbox.
+// Eviction is reachability plus age: `jr2 gc --repo-ttl` tells the Instance's Repo cache to remove
+// each Repo that no held Assembly binds and that no Custodian asked for within the TTL. The cache is
+// one StatefulSet of the Instance, with the bare repositories on its volume, and `jr2 status`
+// reports each Repo that it holds. A sweep whose narration says "removed 1" while the cache still
+// reports the Repo present is the defect this scenario exists to see. The TTL is one minute rather
+// than `0`, and the sweep is repeated until the Repo is that old: the sweep is cluster-wide and the
+// tier runs `--parallel`, so a zero TTL would take another scenario's per-run Repo out from under its
+// live Sandbox.
 
-/** One Repo's bare clone on a node (ADR-0051): `<hostPath>/<namespace>/repos/<key>`, read on the
- * kind node itself — the layout `jr2 status`'s runbook names for a human with node access. */
-const cacheDirOn = (namespace: string, key: string): string => `/var/lib/jr2/${namespace}/repos/${key}`;
-
-/** Every node of the cluster that still holds this Repo's cache directory. */
-async function nodesHoldingCache(world: E2EWorld, key: string): Promise<string[]> {
-  assert.ok(world.namespace, "a @kind scenario has its namespace set");
-  const dir = cacheDirOn(world.namespace, key);
-  const holding: string[] = [];
-  for (const node of await kindNodes()) {
-    const { stdout } = await exec("docker", ["exec", node, "sh", "-c", `[ -d '${dir}' ] && echo yes || echo no`]);
-    if (stdout.trim() === "yes") holding.push(node);
-  }
-  return holding;
+/** The Repo of the Instance's Repo cache with this url, or undefined when the cache holds none. */
+async function cacheRepoOf(world: E2EWorld, url: string): Promise<CacheRepoReport | undefined> {
+  const { identity } = repoIdentity(url);
+  return (await cacheRepos(world)).find((r) => r.identity === identity || r.url === url);
 }
 
-Then("a node still holds the cache of repo {string}", async function (this: E2EWorld, url: string): Promise<void> {
-  const key = repoKey(url);
-  const holding = await nodesHoldingCache(this, key);
-  assert.ok(
-    holding.length > 0,
-    `no node holds ${cacheDirOn(this.namespace!, key)} — the run's clone should outlive the run`,
-  );
-});
+Then(
+  "the Instance's Repo cache still holds repo {string}",
+  async function (this: E2EWorld, url: string): Promise<void> {
+    const repo = await cacheRepoOf(this, url);
+    assert.equal(repo?.present, true, `the run's Repo outlives the run in the cache (got: ${JSON.stringify(repo)})`);
+  },
+);
 
 When(
   "I sweep Repos no run attached within {string}, once repo {string} is that old",
   { timeout: 300_000 },
   async function (this: E2EWorld, ttl: string, url: string): Promise<void> {
-    const key = repoKey(url);
     for (let i = 0; i < 24; i++) {
       // No `-n`: `jr2 gc` reads every instance namespace on the cluster (ADR-0039/0051).
       const r = await this.runCli(["gc", "--repo-ttl", ttl], { namespaced: false });
       assert.equal(r.code, 0, `jr2 gc failed: ${r.stderr}`);
-      const left = await kubectl(this, ["get", "repos.core.jr2.dev", key, "--ignore-not-found", "-o", "name"]);
-      if (!left.trim()) {
-        assert.match(r.stderr, /repos: swept \d+ Repo resource\(s\)/, "the sweep narrates what it took");
+      if ((await cacheRepoOf(this, url)) === undefined) {
+        assert.match(
+          r.stderr,
+          new RegExp(`${this.namespace}: removed [^\\n]*\\d+ cached Repo\\(s\\)`),
+          `the sweep narrates what it took: ${r.stderr}`,
+        );
         return;
       }
       await sleep(10_000);
     }
-    throw new Error(`Repo ${key} was never swept under --repo-ttl ${ttl} (last gc said: ${this.last?.stderr})`);
+    throw new Error(`Repo ${url} was never swept under --repo-ttl ${ttl} (last gc said: ${this.last?.stderr})`);
   },
 );
 
 Then("jr2 status no longer lists repo {string}", async function (this: E2EWorld, url: string): Promise<void> {
-  const key = repoKey(url);
-  const r = await this.runCli(["status", "--json"]);
-  assert.equal(r.code, 0, `jr2 status failed: ${r.stderr}`);
-  const { repos } = this.resultJson<{ repos: RepoStatus[] }>();
-  assert.ok(!repos.some((repo) => repo.key === key), `Repo ${key} is still listed after the sweep`);
+  const repo = await cacheRepoOf(this, url);
+  assert.equal(repo, undefined, `the cache still reports the Repo after the sweep: ${JSON.stringify(repo)}`);
 });
 
 Then("jr2 status still lists repo {string} as bound", async function (this: E2EWorld, url: string): Promise<void> {
-  const key = repoKey(url);
-  const r = await this.runCli(["status", "--json"]);
-  assert.equal(r.code, 0, `jr2 status failed: ${r.stderr}`);
-  const { repos } = this.resultJson<{ repos: RepoStatus[] }>();
-  const bound = repos.find((repo) => repo.key === key);
+  const repo = await cacheRepoOf(this, url);
   assert.equal(
-    bound?.bound,
+    repo?.bound,
     true,
-    `the Repo a Machine binds is never on the sweep's clock (got: ${JSON.stringify(bound)})`,
+    `the Repo a Machine binds is never on the sweep's clock (got: ${JSON.stringify(repo)})`,
   );
 });
-
-Then(
-  "no node holds the cache of repo {string} any more",
-  { timeout: 180_000 },
-  async function (this: E2EWorld, url: string): Promise<void> {
-    const key = repoKey(url);
-    let holding: string[] = [];
-    for (let i = 0; i < 150; i++) {
-      holding = await nodesHoldingCache(this, key);
-      if (holding.length === 0) return;
-      await sleep(1000);
-    }
-    throw new Error(
-      `${holding.join(", ")} still hold ${cacheDirOn(this.namespace!, key)} — the resource is gone and no pod ` +
-        `mounts the cache, so the cache agent owes its removal (ADR-0051)`,
-    );
-  },
-);
 
 // --- a shipped Machine, registered the way a consumer registers it (ADR-0054) ----------------------
 //

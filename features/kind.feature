@@ -1247,27 +1247,26 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "unsynced" workflow detached
       Then the run faults naming repo "http://seed.jr2-e2e-seed.svc.cluster.local/missing.git" and git's error
 
-  Rule: the Repo sweep takes a Repo nothing binds and no run attached lately, resource and node copy both
-    ADR-0051. Eviction is reachability plus age: `jr2 gc --repo-ttl` deletes a `Repo` resource no
-    registered Machine binds and no run has attached within the TTL, and that deletion is what
-    lets each node's cache agent remove its bare clone once nothing there mounts it. A per-run
-    Repo is the one on that clock — a bound one (`app.git`, in every namespace) never is. The
-    other seed repository is named so the per-run identity is one no Machine binds; the same
-    url spelled differently would be the bound Repo.
+  Rule: the Repo sweep takes a Repo nothing binds and no Custodian asked for lately
+    ADR-0051. Eviction is reachability plus age: `jr2 gc --repo-ttl` tells the Instance's Repo
+    cache to remove each Repo that no held Assembly binds and that no Custodian asked for within the
+    TTL, and the cache removes its bare repository from its volume. A per-run Repo is the one on
+    that clock — a bound one (`app.git`, in every namespace) never is. The other seed repository is
+    named so the per-run identity is one no Machine binds; the same url spelled differently would be
+    the bound Repo.
 
-    Scenario: a per-run Repo outlives its run until the sweep, and the sweep clears it off the node
+    Scenario: a per-run Repo outlives its run until the sweep, and the sweep clears it from the cache
       Given the kind instance is serving
       When I start the "perrun" workflow with repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" detached
       Then the run's Sandbox becomes Ready
-      And jr2 status reports repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" present on the node
+      And jr2 status reports repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" in the Instance's Repo cache, fetched and served
       When the Agent in the Sandbox calls "finish" with summary "done"
       Then the run's body settled as "finished"
       And the run's Sandbox is destroyed
-      And a node still holds the cache of repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
+      And the Instance's Repo cache still holds repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
       When I sweep Repos no run attached within "1m", once repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" is that old
       Then jr2 status no longer lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
       And jr2 status still lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" as bound
-      And no node holds the cache of repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" any more
 
   Rule: a shipped Machine runs as a consumer registers it
     ADR-0054. `@jr2/machines` ships Machines for END USERS, and an example nobody can import is not
