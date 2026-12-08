@@ -192,7 +192,7 @@ Then(
 /** The `harness` container of the Workspace's Custodian: the Harness's tier in its env, and no value
  * of the Sandbox's tier anywhere (ADR-0059, ADR-0076). */
 Then(
-  "the Workspace's Harness container has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier",
+  "the harness container of the Workspace's Custodian has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier",
   { timeout: 300_000 },
   async function (this: E2EWorld) {
     const marks = marksOf(this);
@@ -206,7 +206,7 @@ Then(
 );
 
 Then(
-  "the Instance Harness's Harness container has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier",
+  "the harness container of the Instance Custodian has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier",
   { timeout: 300_000 },
   async function (this: E2EWorld) {
     const marks = marksOf(this);

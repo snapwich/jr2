@@ -35,13 +35,14 @@ func TestADispatchWhereNoneRunsNamesThePlacement(t *testing.T) {
 	if got := instance.Missing(dispatchStart()); got != "" {
 		t.Fatalf("got %q", got)
 	}
-	// It holds no Lock class and pins no commit.
-	if instance.Class(dispatchStart()) != "" || instance.Pin(dispatchStart()) != "" {
-		t.Fatal("a dispatch holds a class or a pin")
+	// It pins no commit.
+	if instance.Pin(dispatchStart()) != "" {
+		t.Fatal("a dispatch holds a pin")
 	}
 }
 
-// An mcp request runs in the Instance Effector alone (ADR-0079): a Sandbox Effector names that, a
+// An mcp request runs in the Instance Effector alone (ADR-0079): the Effector of a Sandbox's
+// Custodian names that, a
 // defect the server refuses. In the Instance Effector a server or a secret its config does not hold
 // is no defect: the run settles `refused`, with nothing sent.
 func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
@@ -55,15 +56,14 @@ func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
 	if got := instance.Missing(start); got != "" {
 		t.Fatalf("got %q", got)
 	}
-	if instance.Class(start) != "" || instance.Pin(start) != "" {
-		t.Fatal("an mcp request holds a class or a pin")
+	if instance.Pin(start) != "" {
+		t.Fatal("an mcp request holds a pin")
 	}
 }
 
 // A credentialed command of a Custodian's Effector runs in a Command pod (ADR-0068): a start with no
-// Command object's value, or that names a secret the Effector does not hold, is a defect; it holds
-// no Lock class, since nothing of it runs beside this Effector's keys.
-func TestACommandPodStartNamesItsValueAndHoldsNoLock(t *testing.T) {
+// Command object's value, or that names a secret the Effector does not hold, is a defect.
+func TestACommandPodStartNamesItsValue(t *testing.T) {
 	r := &Runner{HTTP: &httpkind.Runner{}, CommandPod: &commandkind.PodRunner{Secrets: map[string]string{"aws": "v"}}}
 	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: 1000, Command: &wire.CommandSpec{
 		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w", Cache: "app-key"},
@@ -83,9 +83,6 @@ func TestACommandPodStartNamesItsValueAndHoldsNoLock(t *testing.T) {
 	req.Command.Env["KUBE"] = wire.EnvRef{Secret: "kube"}
 	if got := r.Missing(req); got != "kube" {
 		t.Fatalf("got %q", got)
-	}
-	if r.Class(req) != "" {
-		t.Fatal("a Command pod's command holds a Lock class")
 	}
 	// A short value is malformed on the wire.
 	req.Command.Value = "short"

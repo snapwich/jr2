@@ -56,10 +56,6 @@ When("the run's attached Sandbox pod is deleted", { timeout: 180_000 }, async fu
   await deletePod(this);
 });
 
-When("the run's Sandbox pod is deleted", { timeout: 120_000 }, async function (this: E2EWorld): Promise<void> {
-  await deletePod(this);
-});
-
 // A delete with no grace period removes the pod at once: the operator's watch never sees it with a deletionTimestamp
 // (the verdict `PodTerminating`), only gone (`PodDeleted`), as a pod that a node took with it (ADR-0021).
 When("the run's Sandbox pod is deleted at once", { timeout: 120_000 }, async function (this: E2EWorld): Promise<void> {

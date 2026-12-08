@@ -7,7 +7,7 @@
 // cluster's network is the third vantage: it reaches no port of a Custodian pod, the Instance
 // Custodian's or a Workspace Custodian's (ADR-0058, ADR-0084).
 //
-// Nothing here forges an identity: no spoofed address, no VLAN of its own, no PROXY preamble and no
+// Nothing here forges an identity: no spoofed address, no PROXY preamble and no
 // header of jr2's. Those claims are not tested here.
 
 import { Then, When } from "@cucumber/cucumber";

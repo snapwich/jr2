@@ -3,7 +3,7 @@
 //
 // A trial's evidence is read from places that do not outlive it: a Workspace's Custodian pod is
 // reaped when its run settles (ADR-0012), and the scenario's namespace is deleted at teardown. So the
-// tier keeps, for every trial, pass or not, the Harness container's printed conversation (ADR-0023),
+// tier keeps, for every trial, pass or not, the `harness` container's printed conversation (ADR-0023),
 // the Effector container's log, the Harness history view (ADR-0027), the Machine's final record, and
 // for a push claim the push remote's log, under one folder per trial. Every probe only reads.
 

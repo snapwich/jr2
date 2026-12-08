@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url";
 import { type CutAnswer, type CutRequest } from "../src/cut.ts";
 import { cut } from "./support/steps.ts";
 
-const LOCK = ["flock", "-x", "0"];
 const here = fileURLToPath(new URL(".", import.meta.url));
 const operator = resolve(here, "../../../operator");
 
@@ -91,7 +90,6 @@ async function world(t: TestContext) {
   writeFileSync(noLfs, `#!/bin/sh\necho '{"pointers":0,"asked":0,"missing":[]}'\n`, { mode: 0o755 });
   const paths = {
     workRoot,
-    lock: LOCK,
     gitLfs: "/nonexistent/git-lfs",
     jr2Lfs: noLfs,
     env: { PATH: process.env.PATH },

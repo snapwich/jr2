@@ -1,15 +1,27 @@
 // The form of a `PUT /handoffs/<id>` body (ADR-0080), as the child checks it while it lands the
 // files: `HandoffLandFrame`s (wire.ts), each part's bytes in `data` frames, then `{ end: true }`.
-// One parser for both lands: the land process of the confined child (`handoff-land-main.ts`) and the
-// Harness's own land through the guest agent (`handoff-guest.ts`). It holds no part: it gives each
-// part's bytes to its sink as they come.
+// The parser of the Harness's land through the guest agent (`handoff-guest.ts`). It holds no part:
+// it gives each part's bytes to its sink as they come.
 //
 // The checks: a header is one JSON line of a bounded length; the bundle comes first and once; each
 // Git LFS object by its oid comes once and has at least one byte; the data of a part sums to its
 // size; the byte bound and the object bound of the Handoff hold. A body out of the form throws
 // `LandFault`, and the land keeps nothing.
 
+import { join } from "node:path";
 import { HANDOFF_MAX_BYTES, HANDOFF_MAX_OBJECTS } from "./wire.ts";
+
+/** The folder of the landed Handoffs in a Sandbox: in `/work/.jr2/`, jr2's own folder of `/work`
+ * (ADR-0075), beside the Repo Slots, because a cut's Effect id names no slot. */
+export const HANDOFF_LAND_DIR = ".jr2/handoffs";
+
+/** An Effect id that names a folder: what the Orchestrator gives (a UUID), and nothing that is a
+ * path. */
+export const LAND_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** The folder of the landed files of the cut whose Effect id is `id`. It holds `bundle`, and
+ * `lfs/<oid>` for each Git LFS object that came with it. */
+export const landedFolder = (workRoot: string, id: string): string => join(workRoot, HANDOFF_LAND_DIR, id);
 
 /** A body out of its form, or one that ended before its end frame. */
 export class LandFault extends Error {}

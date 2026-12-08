@@ -1,6 +1,6 @@
 // The child's cut takes a Handoff's files (ADR-0080): the bundle and the Git LFS objects that the
-// Orchestrator carried from the parent Sandbox and the land process wrote to the folder of this cut
-// (`handoff-land-main.ts`). Each of them is the parent Agents' data, so the cut takes from them only
+// Orchestrator carried from the parent Sandbox and the land wrote to the folder of this cut
+// (`handoff-guest.ts`). Each of them is the parent Agents' data, so the cut takes from them only
 // what these steps let through:
 //
 //   1. The bundle has exactly one ref, and it is at `head`.

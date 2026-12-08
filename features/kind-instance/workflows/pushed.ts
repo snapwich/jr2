@@ -72,7 +72,7 @@ const body = jr2Setup({
     look: command(["sh", "-c", LOOK]),
     // In the Sandbox: the pushed commit rewritten.
     amend: command(["sh", "-c", `git ${AUTHOR} commit -q --amend -m 'the work, reworded'`]),
-    // In the Sandbox Effector.
+    // In the Workspace's Effector.
     publish: push({ sign: true }),
   },
 }).createMachine({

@@ -1,15 +1,15 @@
 Feature: Kept conversations
   ADR-0023, ADR-0065. The Harness writes each entry of a conversation locally first, and sends
-  batches to the Orchestrator during the Turn, through its Custodian, with its pod's control token
-  and the slot. The Orchestrator keeps them in `conversations.db` for as long as it keeps the run,
+  batches to the Orchestrator during the Turn, on the listener for Harnesses, with its pod's
+  control token and the slot. The Orchestrator keeps them in `conversations.db` for as long as it keeps the run,
   and each entry once. `GET /runs/:runId/conversations` lists a run's conversations; `jr2 logs`
   prints them as the Harness prints them, every Agent interleaved by time, or one Agent, and `-f`
   follows them.
 
   There is no pod here. The `review` fixture places its Turn in a pod by name, so the run's
   admission ledger names that pod and the slot, and the steps play that pod's Harness: they send
-  each batch with the control token that the pod's Custodian puts in place of its Stand-in. A real
-  Harness sends its conversation in the `@kind` tier.
+  each batch with the control token that the listener for Harnesses gives that pod's Harness. A
+  real Harness sends its conversation in the `@kind` tier.
 
   Background:
     Given a fresh instance

@@ -32,18 +32,19 @@ In this repository:
 
 ## Packages
 
-| Path                       | Lang | What it is                                                                                                             |
-| -------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------- |
-| `packages/cli/`            | TS   | The `jr2` binary: `init`, `check`, `up`, `down`, `gc`, `kit push`, `run`, `send`, `status`, `runs`, `logs` (ADR-0009). |
-| `packages/orchestrator/`   | TS   | The Orchestrator: xstate runtime, HTTP API + Console, Actors, and the Authoring surface.                               |
-| `packages/harness/`        | TS   | jr2's own Harness (ADR-0027): hosts the Agents inside a Sandbox and on the Instance Harness.                           |
-| `packages/agent-protocol/` | TS   | The Orchestrator↔Agent wire: `defineEvent` and nothing else — a pure leaf.                                             |
-| `operator/`                | Go   | Kubernetes operator: the `Repo` CRD, its controller, and the per-node cache agent (ADR-0051).                          |
+| Path                       | Lang | What it is                                                                                                                |
+| -------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------- |
+| `packages/cli/`            | TS   | The `jr2` binary: `init`, `check`, `up`, `down`, `gc`, `kit push`, `run`, `send`, `status`, `runs`, `logs` (ADR-0009).    |
+| `packages/orchestrator/`   | TS   | The Orchestrator: xstate runtime, HTTP API + Console, Actors, and the Authoring surface.                                  |
+| `packages/harness/`        | TS   | jr2's own Harness (ADR-0027): hosts the Agents in the `harness` container of each Custodian, outside every Sandbox.       |
+| `packages/agent-protocol/` | TS   | The Orchestrator↔Agent wire: `defineEvent` and nothing else — a pure leaf.                                                |
+| `operator/`                | Go   | Kubernetes operator: composes each Sandbox and its Custodian, and each Command pod (ADR-0001); the Repo cache (ADR-0051). |
 
-`packages/*` are pnpm workspace packages; `operator/` is a standalone Go module. `harness`, `operator`, `orchestrator`
-and `dockerd` ship as the Kit images (ADR-0038). Each Instance also runs one Custodian, outside every Sandbox (ADR-0059,
-ADR-0084): upstream Envoy, a Pinned image, which jr2 configures and never builds. The other Pinned images are
-agent-sandbox's controller (ADR-0001) and the three images of kata-deploy (ADR-0085).
+`packages/*` are pnpm workspace packages; `operator/` and `effector/` are standalone Go modules. `orchestrator`,
+`operator`, `harness`, `proxy`, `effector`, `guest`, `sandbox`, `repo-cache` and `dockerd` ship as the Kit images
+(ADR-0038). Each Workspace has a Custodian, outside its Sandbox, with the containers `harness`, `proxy` and `effector`
+(ADR-0059, ADR-0084). The Pinned images are agent-sandbox's controller (ADR-0001) and the three images of kata-deploy
+(ADR-0085).
 
 ## Status
 

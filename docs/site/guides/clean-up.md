@@ -1,10 +1,10 @@
 ---
 title: Clean up
-description: Remove old images and unused Repo resources with jr2 gc, and remove an Instance with jr2 down.
+description: Remove old images and the objects that nothing holds with jr2 gc, and remove an Instance with jr2 down.
 ---
 
-Remove the images and the [Repo](../reference/glossary.md#repo) resources that nothing uses, or remove an
-[Instance](../reference/glossary.md#instance) from its cluster.
+Remove the images and the objects that nothing holds, or remove an [Instance](../reference/glossary.md#instance) from
+its cluster.
 
 The examples on this page use the [Get started](../get-started/install.md) names: the Instance `my-instance` and the
 kubectl context `kind-jr2`. Your output shows your names, sizes and counts.
@@ -22,18 +22,20 @@ registry. [Converge](../concepts/converge.md#clean-up) explains the live roots.
 
 ## See what jr2 gc removes
 
-Run `jr2 gc` with `--dry-run` first. It removes nothing, and it lists each image and each Repo resource that it would
-remove:
+Run `jr2 gc` with `--dry-run` first. It removes nothing. It gives one line for each Instance on the cluster, with each
+object that it would remove, and then each image that it would remove:
 
 ```sh
 jr2 gc --dry-run
 ```
 
+<!-- output: not run -->
+
 ```text
-jr2 gc — images on kind-jr2 that no live root names (dry run: nothing is removed)
+jr2 gc — on kind-jr2, what no live thing holds (dry run: nothing is removed)
+my-instance: would remove nothing
 would sweep 1 image(s) (336.5 MB)
   jr2-sandbox-my-instance-default:6389bdf72d50-amd64
-repos: would sweep nothing — every Repo resource is bound by a Machine or was attached within 7d
 ```
 
 Here, the image is an old [Sandbox Image](../reference/glossary.md#sandbox-image) that the last `jr2 up` kept on the
@@ -43,29 +45,37 @@ kind node.
 any folder. It reads each Instance on the cluster, so it has no `-n` option. To use a different cluster, add
 `--context <context>`.
 
-## Remove the images and the Repo resources
+## Remove the objects and the images
 
 ```sh
 jr2 gc
 ```
 
+<!-- output: not run -->
+
 ```text
-jr2 gc — images on kind-jr2 that no live root names
+jr2 gc — on kind-jr2, what no live thing holds
+my-instance: removed nothing
 swept 1 image(s) (336.5 MB)
-repos: swept nothing — every Repo resource is bound by a Machine or was attached within 7d
 ```
 
-In this output, `jr2 gc` removed no Repo resource. `jr2 gc` does not ask you to confirm. It removes a Repo resource when
-these two conditions are true:
+`jr2 gc` does not ask you to confirm. In the namespace of each Instance, it removes these objects:
 
-- No registered [Machine](../reference/glossary.md#machine) binds the Repo.
-- No run attached the Repo, and nothing made it, in the last 7 days.
+- Each Workspace object whose shutdown time is in the past.
+- Each Command object whose Workspace object is gone, released or past its shutdown time.
+- The converged facts (a ConfigMap) of each [Assembly](../reference/glossary.md#assembly) that nothing holds: not the
+  current Assembly, not one that a live run holds, and not one that a Workspace object that stays names. When the
+  [Orchestrator](../reference/glossary.md#orchestrator) does not answer, `jr2 gc` keeps each of them, and says why.
+- Each [Repo](../reference/glossary.md#repo) of the Repo cache that no held Assembly binds and that no
+  [Custodian](../reference/glossary.md#custodian) asked for in the last 7 days.
 
-After jr2 removes a Repo resource, the Repo cache of the Instance can remove its copy of the Repo. `--repo-ttl` changes
-the time limit of the second condition. For example, `--repo-ttl 12h` removes a Repo resource that no Machine binds and
-that no run attached in the last 12 hours. `--repo-ttl 0` removes each Repo resource that no Machine binds. The last
-line then gives the count and the time limit:
-`repos: swept 1 Repo resource(s) no Machine binds and no run attached within 0`.
+The line of an Instance gives the count of each kind of object. A dry run also gives each object on a line of its own:
+`workspace <name>`, `command <name>`, `configmap <name>` or `repo <identity> (<url>)`.
+
+`--repo-ttl` changes the time limit of the Repo cache. For example, `--repo-ttl 12h` removes a Repo that no held
+Assembly binds and that no Custodian asked for in the last 12 hours. `--repo-ttl 0` removes each Repo that no held
+Assembly binds. The line of the Instance then says, for example:
+`my-instance: removed 1 cached Repo(s) that nothing holds and no Custodian asked for within 0`.
 
 ## Remove an Instance from the cluster
 
@@ -182,9 +192,9 @@ does the same when it cannot list the Sandboxes. An agent-sandbox that jr2 did n
 
 ::: danger
 
-Use `--all` only when no other Instance is on the cluster. `--all` deletes the Repo, Workspace and Command resource
-types, and the Sandbox resource type of the agent-sandbox that jr2 installed. Thus the Sandboxes, the Workspaces and the
-Repo resources of each Instance on the cluster go with them. `jr2 down --all` does not look for another Instance.
+Use `--all` only when no other Instance is on the cluster. `--all` deletes the Workspace and Command resource types, and
+the Sandbox resource type of the agent-sandbox that jr2 installed. Thus the Sandboxes, the Workspace objects and the
+Command objects of each Instance on the cluster go with them. `jr2 down --all` does not look for another Instance.
 
 :::
 
@@ -245,8 +255,10 @@ build cache of docker.
   `error: the roots could not be read (<error>)`, then
   `  nothing was swept — a keep set missing one root would delete images the cluster still needs`. The error in the
   parentheses can come from kubectl, from docker or from a kind node. Fix that cause, then run `jr2 gc` again.
-- When `jr2 gc` cannot read the Repo resources, it exits with the code 1:
-  `error: the Repo resources could not be read (<error>)`
+- When `jr2 gc` cannot list the Instances, it removes no object, and exits with the code 1:
+  `error: the Instances could not be read (<error>)`. It still removes the images that no live root names.
+- When `jr2 gc` cannot sweep one Instance, it goes on to the next one, and exits with the code 1:
+  `error: <namespace>: not swept (<error>)`
 - On a kind node, jr2 removes a whole image. Thus it keeps a tag whose image also has a tag that a live root names. It
   prints: `kept <count> tag(s) — their image id also carries a tag a live root names: <tags>`. On your computer, jr2
   removes each tag that no live root names.
@@ -263,8 +275,8 @@ build cache of docker.
 - [Converge](../concepts/converge.md)
 - [ADR-0039](../reference/decisions/0039-image-garbage-collects-by-reachability.md): why jr2 removes an image when no
   live root names it.
-- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): why `jr2 gc`
-  removes a Repo resource when no Machine binds it and no run attached it in the last 7 days.
+- [ADR-0051](../reference/decisions/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md): why the Repo
+  cache keeps a Repo that a held Assembly binds or that a Custodian asked for in the last 7 days.
 - [ADR-0019](../reference/decisions/0019-one-converging-command-against-the-current-context.md): why `jr2 down` asks you
   to confirm.
 - [ADR-0001](../reference/decisions/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md):

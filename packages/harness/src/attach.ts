@@ -1,28 +1,26 @@
 // The attach (ADR-0063): the post-Ready step that puts a Workspace's Repos into `/work`
-// (ADR-0004, ADR-0051), run HERE, in the Harness container, on `POST /attach`. It was a shell
-// script the Orchestrator ran over `kubectl exec`. Per Repo Slot, in declaration order:
+// (ADR-0004, ADR-0051). The Harness runs it on `POST /attach`, and each of its steps runs in the
+// Sandbox, through the guest agent.
 //
-//   1. `mkdir <work>/<slot>` and stamp ADR-0005's default ACL on it (`work-acl`), BEFORE the clone
-//      fills it: a default ACL is inherited at creation, never retrofitted.
-//   2. `git clone --shared --no-checkout /repos/<key> <slot>/default` — pod-local, borrowing objects
-//      from the node's read-only cache. Nothing is checked out yet.
-//   3. origin's fetch url → the node cache program (ADR-0053), its push url → the real remote
-//      (ADR-0005), `protocol.ext.allow user`, and `gc.auto=0` with `maintenance.auto=false`.
-//   4. Git LFS (ADR-0053): git-lfs's filter and jr2's transfer agent in the clone's config, by
-//      absolute path on the runtime volume, and git-lfs's four hooks where the clone has none.
-//   5. Ask the node cache for the large files of the Binding's base (`jr2-lfs fetch`), and then
-//      place `default/` on the base, one time. A Machine cuts every other Worktree with
-//      `worktree()` (cut.ts).
+// The Harness of a Custodian runs `attachNetwork` (`CUSTODIAN_ATTACH_PATHS`): each Repo is cloned
+// over the Sandbox's network from its own https url, which `proxy` sends to the Instance's cache.
+// Its steps are in its TSDoc below.
+//
+// `attach` (`POD_PATHS`) is the attach off a node cache that is mounted at `/repos`: a
+// `git clone --shared` from `/repos/<key>`, an `ext::` fetch url to `jr2-upload-pack`, jr2's LFS
+// transfer agent `jr2-lfs`, and `jr2-lfs fetch` for the base's large files. No pod mounts such a
+// cache, and no pod has these programs. Only the tests of the attach and of the cut off a node
+// cache (`POD_CUT_PATHS` in `cut.ts`) run it.
 //
 // Every step is guarded or naturally idempotent, so a second attach (a restarted Orchestrator,
-// ADR-0012) finds everything present and answers the same paths. As a child of the Harness it
-// inherits the process's `umask 002` (startup.ts), which the exec'd script had to set itself.
+// ADR-0012) finds everything present and answers the same paths. Each of its processes gets the
+// `umask 002` that the guest agent sets for each program that it starts (ADR-0037).
 // Each step runs its program directly, so a hostile ref or url is an argument, never syntax (the
-// one shell, which writes a hook, gets the path and the text as arguments),
-// and a failure names its slot, its step, and git's own stderr. Each step runs in the domain, with
-// its env (`children.ts`, ADR-0076): a second attach runs git in a clone whose `.git/config` an
-// Agent can write, and a filter or a hook there runs in git's process. The slot's folder is made in
-// the domain too: the Harness process makes nothing under `/work`.
+// one shell, which writes a hook, gets the path and the text as arguments), and a failure names its
+// slot, its step, and git's own stderr. Each step runs with the domain's env (`children.ts`): a
+// second attach runs git in a clone whose `.git/config` an Agent can write, and a filter or a hook
+// there runs in git's process. The slot's folder is made in the Sandbox too: the Harness process
+// makes nothing under `/work`.
 
 import { runIn, type ChildPolicy, type RunResult } from "./children.ts";
 import { describeMissing, largeFilesMissing } from "./cut.ts";
@@ -49,7 +47,7 @@ import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
  * are the two LFS programs (ADR-0053); each is under `<runtime>/bin` when it is not given. */
 export type AttachPaths = { workRoot: string; reposMount: string; runtime: string; gitLfs?: string; jr2Lfs?: string };
 
-/** The pod's paths. Seams for the tests only; the Orchestrator's pod template mounts exactly these. */
+/** The paths of the attach off a node cache. No pod mounts them: only the tests use them. */
 export const POD_PATHS: AttachPaths = { workRoot: "/work", reposMount: "/repos", runtime: "/opt/jr2" };
 
 /**

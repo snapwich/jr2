@@ -201,8 +201,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Authorization header carried the value.
       Given the kind instance is serving
       When I start the "opensecret" workflow in mode "bearer" detached
-      Then the echo token is nowhere in the Workspace's Harness container or its Sandbox
-      And the echo token is nowhere in the Instance Harness's Harness container
+      Then the echo token is nowhere in the harness container of the Workspace's Custodian or in its Sandbox
+      And the echo token is nowhere in the harness container of the Instance Custodian
       When the held Effect is released
       Then the http Effect's answer is a response from the echo
       And the echo received the bound secret as the Bearer in its Authorization header
@@ -262,7 +262,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "tooled" workflow in mode "agent" detached
       Then the run's Sandbox becomes Ready
       And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
-      And the keys of "MCP_A_KEY" and "MCP_B_KEY" are nowhere in the Workspace's Harness container or its Sandbox
+      And the keys of "MCP_A_KEY" and "MCP_B_KEY" are nowhere in the harness container of the Workspace's Custodian or in its Sandbox
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-a" with query "alpha"
       Then the model was shown the tool result "lookup-ok:alpha"
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-b" with query "beta"
@@ -453,7 +453,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     command with no Effect secret writes data.txt in `/work`, which the start names, never the
     Sandbox Image's WORKDIR. The writer's Turn frames no `cwd`, so its `write` lands notes.md in
     `/work`; the editor, a second Agent, joins both into report.txt; and a file-body `http` sends
-    report.txt from the Sandbox Effector, its path relative to `/work`. Only one folder that every
+    report.txt from the Workspace's Effector, its path relative to `/work`. Only one folder that every
     step shares makes the upload hold both lines.
 
     Scenario: a command, two Agents and a file-body http share /work, and no Repo is attached
@@ -524,13 +524,12 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "pushed" workflow in mode "diverged" detached
       Then the push after the rewrite is diverged, and the remote still holds the first push
 
-  Rule: a GPG-signed push and a credentialed command share one Sandbox Effector, and are never live together
+  Rule: a GPG-signed push and a credentialed command of one Workspace started together both complete
     ADR-0068. The `gpgsigned` workflow starts a credentialed command and a GPG-signed push at
-    once, in parallel regions of one Workspace. The Effector's one lock over its two classes runs one
-    after the other — a command's child is never alive beside the push's gpg-agent — and both
-    complete. The push's `git.credentials` entry signs with a GPG key the scenario makes on the host
-    and writes into its namespace before `jr2 up`; the Effector runs in the tier's effector image,
-    which carries gnupg.
+    once, in parallel regions of one Workspace. The command runs in a Command pod and the push in
+    the Workspace's Effector, so no child of the command is alive beside the push's gpg-agent, and
+    both complete. The push's `git.credentials` entry signs with a GPG key the scenario makes on the host
+    and writes into its namespace before `jr2 up`; the Effector's Kit image carries gnupg.
 
     Scenario: a credentialed command and a GPG-signed push started together both complete
       Given the seed's GPG push remote trusts this scenario's keys
@@ -752,12 +751,12 @@ Feature: a workspace() run drives a real Sandbox on kind
     each value a mark of the scenario's, so a scan finds a mark wherever it is. The containers are
     scanned before the Agent's bash prints its env, because the Harness keeps each tool result.
 
-    Scenario: harness.env reaches each Harness container alone, and sandbox.env the Sandbox container alone
+    Scenario: harness.env reaches each harness container alone, and sandbox.env the sandbox container alone
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      And the Workspace's Harness container has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier
-      And the Instance Harness's Harness container has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier
+      And the harness container of the Workspace's Custodian has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier
+      And the harness container of the Instance Custodian has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier
       And the Sandbox container has the values of sandbox.env and sandbox.envFrom and no value of the Harness's tier, and no other container of the pair holds a value of either tier
       When the Agent's bash prints the env of both tiers
       Then the Agent's bash had the values of sandbox.env and sandbox.envFrom, and no value of the Harness's tier
@@ -780,8 +779,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       And the model provider received the provider key on every turn request
       And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
-      And the provider key is nowhere in the Workspace's Harness container or its Sandbox
-      And the provider key is nowhere in the Instance Harness's Harness container
+      And the provider key is nowhere in the harness container of the Workspace's Custodian or in its Sandbox
+      And the provider key is nowhere in the harness container of the Instance Custodian
       And the Custodian's log names "JR2_PROVIDER_API_KEY" and never the key
 
     Scenario: a stand-in sent to a host the secret is not bound to arrives as it left

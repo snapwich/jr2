@@ -67,29 +67,13 @@ export * from "./held-secrets.ts";
 export * from "./secret-placement.ts";
 export * from "./git-push.ts";
 export * from "./git-clone.ts";
-export * from "./custodian.ts";
-export * from "./custodian-rules.ts";
-export * from "./custodian-slot.ts";
-export * from "./custodian-control.ts";
-export * from "./custodian-resolver.ts";
 export * from "./pki.ts";
-export * from "./placeholders.ts";
 export * from "./harness-env.ts";
 export * from "./workspace-kube.ts";
 export * from "./workspace-object.ts";
 export * from "./command-object.ts";
 export * from "./command-kube.ts";
 export * from "./workspace-watch.ts";
-export * from "./sandbox-fence.ts";
-export * from "./fence-slots.ts";
-export {
-  effectorManifestKey,
-  LABEL_EFFECTOR_POD,
-  readSandboxEffectorManifest,
-  sandboxEffectorObjectsOf,
-  type ProjectedSecret,
-  type SandboxEffectorManifest,
-} from "./sandbox-effector.ts";
 export * from "./repos.ts";
 // Type-only: what a workflow event delivery looks like (the registration TABLE stays internal
 // even here — ADR-0011).

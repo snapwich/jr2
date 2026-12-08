@@ -18,17 +18,17 @@ const BANDS: { band: HttpBand; title: string; text: string }[] = [
   {
     band: "authenticated",
     title: "Authenticated",
-    text: "Any token jr2 minted: the Instance token, or a Sandbox token. A Sandbox token reaches only what its own Sandbox owns.",
+    text: "Any token jr2 minted: the Instance token, or the control token that the listener for Harnesses gives a Harness. A control token reaches only the agent surface of its own pod.",
   },
   {
     band: "guarded",
     title: "A Caller with a scope",
-    text: "A Caller: the Instance token, a named Caller token, or a JWT. Each route needs one scope, for the Workflow of the run or the door that it addresses, and a 403 names the scope and the Workflow. The Instance token has every scope. A Sandbox token is not a Caller, and is refused. A Caller can state the party it acts for in the header `jr2-on-behalf-of`; jr2 records the claim and does not check it.",
+    text: "A Caller: the Instance token, a named Caller token, or a JWT. Each route needs one scope, for the Workflow of the run or the door that it addresses, and a 403 names the scope and the Workflow. The Instance token has every scope. A control token is not a Caller, and is refused. A Caller can state the party it acts for in the header `jr2-on-behalf-of`; jr2 records the claim and does not check it.",
   },
   {
     band: "instanceOnly",
     title: "Instance token only",
-    text: "The Instance token alone: the routes that no scope opens. A named Caller token is refused, whatever its scopes, and so is a Sandbox token.",
+    text: "The Instance token alone: the routes that no scope opens. A named Caller token is refused, whatever its scopes, and so is a control token.",
   },
   {
     band: "publishOnly",

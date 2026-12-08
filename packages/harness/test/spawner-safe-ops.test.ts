@@ -1,7 +1,6 @@
 // The safe file ops of the spawner's contract (ADR-0076): a stream read and a stream write of one
 // file, mkdir, rename and remove, each beneath a root that the call names. The first tests run the
-// real serving side (`testChildren`: the confined spawner, or the guest agent with
-// `JR2_TEST_GUEST=1`) on real files, hostile ones among them. The last tests drive the client with
+// real serving side (`testChildren`: a real guest agent) on real files, hostile ones among them. The last tests drive the client with
 // a transport whose frames the test writes: each frame is data of the Sandbox, and a frame that
 // breaks the contract (bytes past the credit, past the max, a wrong count) ends the channel.
 
@@ -175,9 +174,6 @@ function wire(opts: { fileOpMs?: number } = {}) {
   let sink: ChannelSink | undefined;
   let killed = 0;
   const transport: SpawnerTransport = {
-    backoff: false,
-    localPids: false,
-    ownFiles: false,
     ...(opts.fileOpMs !== undefined ? { fileOpMs: opts.fileOpMs } : {}),
     restartWords: () => "a new channel is waited for",
     open(s) {
@@ -189,7 +185,6 @@ function wire(opts: { fileOpMs?: number } = {}) {
         queueMicrotask(() => s.ended(why));
       };
       return {
-        pid: undefined,
         write: (text) => {
           if (ended) return false;
           sent.push(JSON.parse(text) as Sent);

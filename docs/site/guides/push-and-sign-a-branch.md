@@ -122,10 +122,10 @@ jr2 up
 ```text
 …
 effects: workflow "publish" — what it runs outside itself (ADR-0067)
-  cut: worktree — 600s, in the Harness
-  publish: push (sign) — 300s, in the Sandbox Effector
+  cut: worktree — 600s, in the Sandbox
+  publish: push (sign) — 300s, in the Workspace's Effector
 …
-Workspace of workflow "publish": Sandbox Effector (image the Sandbox Image) holds no Effect secret; pushes Repo Slot "app" with git.credentials "github.com/<you>/"
+Workspace of workflow "publish": the Workspace's Effector holds no Effect secret; pushes Repo Slot "app" with git.credentials "github.com/<you>/"
 …
 git.credentials "github.com/<you>/": push Secret jr2-git-push-<hash> — pushes over https; signs with ssh
 warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)
@@ -133,11 +133,11 @@ git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
 …
 ```
 
-In these lines, `Sandbox Effector` is the [Effector](../reference/glossary.md#effector) of the Custodian of the
-Workspace, and `image the Sandbox Image` does not apply to a push: the push runs in the `jr2-effector` image. `<hash>`
-comes from the `match` of the entry. The entry `*` names the Secret `jr2-git-ssh` for a push over ssh. When that Secret
-does not exist, `jr2 up` gives the warning, and jr2 refuses a push over ssh under `*`. A push to your Repos uses the
-entry `github.com/<you>/`, so the warning does not stop it.
+In these lines, `the Workspace's Effector` is the [Effector](../reference/glossary.md#effector) of the Custodian of the
+Workspace. The push runs there, in the `jr2-effector` image. `<hash>` comes from the `match` of the entry. The entry `*`
+names the Secret `jr2-git-ssh` for a push over ssh. When that Secret does not exist, `jr2 up` gives the warning, and jr2
+refuses a push over ssh under `*`. A push to your Repos uses the entry `github.com/<you>/`, so the warning does not stop
+it.
 
 ## Run the Workflow
 

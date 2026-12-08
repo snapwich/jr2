@@ -10,21 +10,17 @@
 //     "a Custodian holds what its pod's Agents name";
 //   - an Effector: what its Effects name with `secret("name")` — the Instance Effector what its
 //     `http` Effects name and the token of each `dispatch` with a target (ADR-0071; a dispatch with
-//     no target runs in the Orchestrator's own process and names nothing); a Workspace's Sandbox Effector what its file-body `http`s and
-//     credentialed `command`s name. Of these, the Custodian holds each bearer, Basic or header secret
-//     of a file-body `http` for it: the secret is a binding of the Workspace's held manifest, toward
-//     the Effect's target, and the Effector's file holds its Stand-in. The push credential its
-//     `push`es spend is not placed here: the provision names the entry the slot's url matches on the
-//     Sandbox, by reference, and binds its token in the Custodian (git-push.ts, ADR-0051);
+//     no target runs in the Orchestrator's own process and names nothing); the Effector of a Workspace's
+//     Custodian what its file-body `http`s and credentialed `command`s name. The push credential its
+//     `push`es spend is not placed here: the converged facts name the push Secret of the entry that
+//     each Repo's url matches, by reference (git-push.ts, ADR-0051);
 //   - the Instance Effector also holds the secret of each Hook with a `mac` verifier, and its fence
 //     takes each host that a Hook's kind declares in `posts`, with no secret (ADR-0068, ADR-0078);
 //   - the Orchestrator gets only the sha-256 digest of the secret of each Hook with a `token`
 //     verifier, in `jr2-hook-digests`, and never the value (ADR-0078).
 //
-// Each Harness pod's Egress list is read here too (ADR-0084), from the same walk: its own or the
-// Instance's `egress`, the hosts its Sandbox Effector sends a secret to, and its SSH Repos. A host
-// that jr2 reaches from the pod with no secret and that the list does not permit is refused here,
-// with the entry to add. The hosts of its Held secrets join the list in `egressRulesOf`.
+// Each Workspace's Egress list is parsed here too (ADR-0084), from the same walk: its own or the
+// Instance's `egress`. A bad entry is refused here, and each `"*"` and `*.` entry gets a warning.
 //
 // `hosts`, `headers` and `paths` are an entry's BINDING — where a Custodian may put the value — and
 // never its placement. Both is both, and `jr2 up` reports it per pod; an entry nothing names goes
@@ -36,8 +32,6 @@
 
 import { createHash } from "node:crypto";
 import {
-  effectorBindingName,
-  leafStem,
   providerClaims,
   sourceOf,
   workspaceHeldPod,
@@ -50,16 +44,8 @@ import { hookParts } from "./hook-kinds/door.ts";
 import { needsASlot } from "./effect.ts";
 import { declaredPushKinds, pushRefusal } from "./git-push.ts";
 import { INSTANCE_HARNESS_HELD_POD } from "./names.ts";
-import {
-  egressWarnings,
-  fenceRangesOf,
-  httpHostOf,
-  parseEgressList,
-  sshHostOf,
-  type EgressItem,
-  type HostPort,
-} from "./egress.ts";
-import { routeText, TOKEN_SCHEMES, type CarriedEffect, type WorkspacePod } from "./parts.ts";
+import { egressWarnings, httpHostOf, parseEgressList, sshHostOf, type EgressItem, type HostPort } from "./egress.ts";
+import { routeText, type CarriedEffect, type WorkspacePod } from "./parts.ts";
 
 /** The shortest Effect secret jr2 accepts (ADR-0068) — the Effector refuses a shorter file at start. */
 export const EFFECT_SECRET_MIN_LENGTH = 8;
@@ -114,7 +100,7 @@ export type PlacementWalk = {
   instanceHarness?: { models: readonly string[]; servers?: readonly string[] };
 };
 
-/** One Harness pod's Held secrets: what its Custodian holds. */
+/** One Custodian's Held secrets: what its `proxy` holds. */
 export type HeldPodPlan = {
   /** The pod key its held objects are keyed by (`INSTANCE_HARNESS_HELD_POD`, `workspaceHeldPod`). */
   pod: string;
@@ -127,36 +113,32 @@ export type HeldPodPlan = {
   /** Of `names`, the secrets of the MCP servers its Agents name (ADR-0079), each with those
    * servers. Absent when there is none. */
   byServer?: Record<string, string[]>;
-  /** What its Egress list is made of (ADR-0084), beside the hosts its Held secrets are bound to,
-   * which `heldSecretsOf` resolves: `egressRulesOf` joins the two. */
+  /** Its Egress list, parsed (ADR-0084): the warnings of its `"*"` and `*.` entries read it. */
   egress: PodEgress;
-  /** The secrets the Custodian holds for its Sandbox Effector (ADR-0068), as bindings of its held
-   * manifest, and the literal values among them by binding name. Absent when there is none. */
-  effector?: { bindings: HeldBinding[]; values: Record<string, string> };
 };
 
 /**
- * One Harness pod's Egress list before its Held secrets are resolved (ADR-0084):
+ * One Workspace's Egress list, parsed, and the hosts that need no entry (ADR-0084):
  *
  * - `list`: the entries it may reach. A Workspace's own `egress`, else the Instance's. The Instance
- *   Harness has no entry of the author's: it gets the Instance's entries for the hosts that `jr2 up`
- *   requires, narrowed to each one.
- * - `effector`: the hosts to which its Sandbox Effector sends a secret: each `http` Effect's target
+ *   Custodian has no Sandbox, so its list is empty ({@link NO_EGRESS}).
+ * - `effector`: the hosts to which the Workspace's Effector sends a secret: each `http` Effect's target
  *   that names one, and the host of each HTTPS push. Each is an Intercepted host and needs no entry.
  * - `repos`: the host and port of each SSH Repo that its Workspace binds, a Tunneled host.
  */
 export type PodEgress = { list: EgressItem[]; effector: HostPort[]; repos: HostPort[] };
 
-/** The Egress parts of a pod in the door's walk, which does not derive them (`refuseEffectSecrets`). */
+/** The Egress parts of the Instance Custodian, which has no Sandbox, and of each pod in
+ * `refuseEffectSecrets`, which does not derive them. */
 const NO_EGRESS: PodEgress = { list: [], effector: [], repos: [] };
 /** The config path of the Instance's Egress list, as a refusal and a warning name it. */
 const INSTANCE_EGRESS_AT = "jr2.config.ts at egress";
 
 /** One push of a Workspace (ADR-0067, ADR-0051): its Repo Slot, whether it signs, and — for a slot the
  * Machine binds to a url — that url and the `git.credentials` entry it matches. A slot the run or a
- * `customize()` binds has no url here: the provision matches it. `signingKey` is true when its
- * Sandbox Effector can hold a signing key for it, signed or not: the provision projects the whole
- * push Secret of the entry, its signing key with it. That is so when the entry it matches carries a
+ * `customize()` binds has no url here: the provision matches it. `signingKey` is true when the
+ * Workspace's Effector can hold a signing key for it, signed or not: it gets the whole push Secret
+ * of the entry, its signing key with it. That is so when the entry it matches carries a
  * `sign` field, or, for a slot that the provision matches, when an entry of the list carries one. */
 export type SandboxPush = {
   slot: string;
@@ -167,49 +149,40 @@ export type SandboxPush = {
   signingKey?: true;
 };
 
-/** A Workspace's Sandbox Effector (ADR-0068): what `jr2 up` writes for it. */
+/** The Effector of a Workspace's Custodian (ADR-0068): what `jr2 up` writes for it. */
 export type SandboxEffectorPlan = {
   placement: "sandbox";
   /** The pod key its objects are keyed by (`workspaceHeldPod`). */
   pod: string;
   label: string;
-  /** The `workspace()`'s `effector: { image }`, as written; absent → the Sandbox Image. */
+  /** The `workspace()`'s `effector: { image }`, as written: the image of each Command pod of a
+   * credentialed command. Absent → the Sandbox Image. */
   image?: string;
-  /** The `workspace()`'s Sandbox Image, as written; absent → `images/default`, then the stock
-   * Harness. What the Effector runs in when it names no image of its own. */
-  sandboxImage?: string;
-  /** Every Effect secret its Effects name that it holds as a value, in list order: a credentialed
-   * command's, and one in a url's path. */
+  /** Every Effect secret its Effects name, in list order: a credentialed command's, and one in the url
+   * or a header of a file-body `http`. The Effector calls the Effect's target itself, so it holds each
+   * value (ADR-0068). */
   secrets: EffectSecret[];
   /** The literal values of `secrets`, by name — host-side only. */
   values: Record<string, string>;
-  /** Every Effect secret that rides a header of its file-body `http`s (a bearer, a Basic password, a
-   * header secret), in list order: the Custodian holds its value toward the Effect's target, and its
-   * file holds its Stand-in (ADR-0068). `binding` is its name in the held manifest. */
-  custodian: Array<{ name: string; binding: HeldBinding }>;
-  /** The literal values of `custodian`, by binding name — host-side only, for the pod's
-   * `jr2-held-secrets-<pod>`. */
-  custodianValues: Record<string, string>;
   /** The targets its file-body `http`s name, with their secrets. */
   targets: EffectorTargetConfig[];
-  /** Its pushes, by Repo Slot: what the provision resolves to an entry's push Secret. */
+  /** Its pushes, by Repo Slot: each one spends the push Secret of the entry that its url matches. */
   pushes: SandboxPush[];
-  /** Whether it holds a credentialed `command`: a node whose kernel cannot confine the child
-   * (Landlock) stops the Effector's start, and the provision fails (ADR-0068). */
+  /** Whether it holds a credentialed `command`, which runs in a Command pod (ADR-0068). */
   commands: boolean;
   /** Its Effects, as `<workflow>/<slot>`. */
   effects: string[];
 };
 
 export type SecretPlacements = {
-  /** Every Harness pod the walk found — each Workspace, then the Instance Harness — with what its
-   * Custodian holds. A pod that holds nothing is here too: its Custodian still runs. */
+  /** Every Custodian the walk found — each Workspace's, then the Instance Custodian — with what it
+   * holds. A pod that holds nothing is here too: its Custodian still runs. */
   held: HeldPodPlan[];
   /** Every name some pod holds — what `heldSecretsOf` normalizes. */
   claimed: Set<string>;
   /** The Instance Effector, when an Effect is placed there or a Hook needs it; absent otherwise. */
   instance?: EffectorPlan;
-  /** Each Workspace whose body places an Effect in its Sandbox Effector. */
+  /** Each Workspace whose body places an Effect in the Effector of its Custodian. */
   sandbox: SandboxEffectorPlan[];
   /** The secrets of the `token` Hooks, in list order: only their digests reach the Orchestrator. */
   hookTokens: HookTokenSecret[];
@@ -220,19 +193,17 @@ export type SecretPlacements = {
 
 /**
  * The refusals that need only the config and the walk, never the cluster: a name listed twice, a
- * name an Effect or a `workspace()` names that the list does not hold, a literal Effect secret
- * shorter than 8 characters, and a host that a pod reaches with no secret and that its Egress list
- * does not permit (ADR-0084). `jr2 up` and `jr2 check` run it right after the walk, before anything
- * is built or applied.
+ * name an Effect or a `workspace()` names that the list does not hold, and a literal Effect secret
+ * shorter than 8 characters. `jr2 up`, `jr2 check` and the Orchestrator's door run it right after
+ * the walk, before anything is built or applied.
  *
- * The Orchestrator's door runs it with `egress: false`. The door loads `jr2.config.ts` with no
- * `.env`, so a key that the host reads from `.env` (a provider's `apiKey`) is absent there, and the
- * provider's host would read as one with no secret. The Egress refusals are the host's alone, as
- * the urls of the `mcp` block are.
+ * It reads no Egress list: the door loads `jr2.config.ts` with no `.env`, so an entry that reads
+ * `.env` is empty there. `jr2 up` and `jr2 check` refuse a bad entry in `convergedConfigRefusals`
+ * (`egressFactsOf`), host-side. `_opts` is read by nothing.
  */
-export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, opts: { egress?: boolean } = {}): void {
+export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, _opts: { egress?: boolean } = {}): void {
   const { entries, namedBy } = namesOf(config, walk);
-  heldPodsOf(config, walk, new Set(entries.map((e) => e.name)), opts.egress ?? true);
+  heldPodsOf(config, walk, new Set(entries.map((e) => e.name)), false);
   for (const e of entries) {
     // An empty value is refused later with the list's own rule (`sourceOf`): it is an unset variable.
     if (namedBy.has(e.name) && e.value) shortRefusal(e, e.value.length);
@@ -240,12 +211,11 @@ export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, opts
   for (const ws of walk.workspaces) {
     refuseWithNoSlot(ws);
     pushesOf(config, ws);
-    custodianHeldOf(ws);
   }
 }
 
 /**
- * A Workspace with no Repo Slot (ADR-0051) has no branch and no commit, so the two Sandbox Effector kinds that
+ * A Workspace with no Repo Slot (ADR-0051) has no branch and no commit, so the two kinds of the Workspace's Effector that
  * run on a commit of a slot's branch have none: a `push`, and a `command` with an Effect secret
  * (ADR-0067). A `worktree()` has no clone to cut from (ADR-0075). Refused here, before anything is
  * built, as the invoke would refuse them mid-run. A file-body `http` reads `/work` and stays.
@@ -253,7 +223,7 @@ export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, opts
 function refuseWithNoSlot(ws: PlacedWorkspace): void {
   if (!ws.pod.noSlot) return;
   for (const effect of ws.pod.effects) {
-    // Every `command` placed in a Sandbox Effector names a secret: the others run beside the Agent.
+    // Every `command` placed in the Workspace's Effector names a secret: the others run in the Sandbox.
     const why = needsASlot(effect.kind);
     if (why === undefined) continue;
     throw new Error(
@@ -379,13 +349,7 @@ export function secretPlacementsOf(
     // Two plans of one pod key would give a Workspace's Effector another's secrets (ADR-0059).
     if (sandbox.some((p) => p.pod === plan.pod)) throw sharedPodKey(plan.pod, plan.label);
     sandbox.push(plan);
-    // The Custodian of the Workspace's pod holds the Effector's header secrets (ADR-0068).
-    const held = pods.find((p) => p.pod === plan.pod);
-    if (held !== undefined && plan.custodian.length > 0) {
-      held.effector = { bindings: plan.custodian.map((c) => c.binding), values: plan.custodianValues };
-    }
     const holds = plan.secrets.map((s) => s.name);
-    const forIt = plan.custodian.map((c) => c.name);
     // Exact for a slot the Machine binds; for one the run or a customize() binds, the entry is
     // the one its url matches at provision (ADR-0051).
     const pushes = plan.pushes.map(
@@ -396,16 +360,16 @@ export function secretPlacementsOf(
           : "the git.credentials entry its url matches at provision"),
     );
     report.push(
-      `${plan.label}: Sandbox Effector (image ${plan.image ?? "the Sandbox Image"}) holds ` +
+      `${plan.label}: the Workspace's Effector holds ` +
         `${holds.length ? holds.join(", ") : "no Effect secret"}` +
-        `${forIt.length ? `; the Custodian holds ${forIt.join(", ")} for it` : ""}` +
+        `${plan.commands ? `; a Command pod runs each credentialed command, on ${plan.image ?? "the Sandbox Image"}` : ""}` +
         `${pushes.length ? `; pushes ${pushes.join(", ")}` : ""}`,
     );
   }
   return { held: pods, claimed, ...(instance ? { instance } : {}), sandbox, hookTokens, report, warnings };
 }
 
-/** A Workspace's Sandbox Effector: the secrets its Effects name, the targets its file-body https call, its
+/** The Effector of a Workspace's Custodian: the secrets its Effects name, the targets its file-body https call, its
  * pushes by Repo Slot, and whether it holds a credentialed command. */
 function sandboxPlanOf(
   config: JR2Config,
@@ -414,24 +378,7 @@ function sandboxPlanOf(
   values: Record<string, string>,
 ): SandboxEffectorPlan {
   const named = new Set(ws.pod.effects.flatMap((e) => e.secrets ?? []));
-  const custodian = custodianHeldOf(ws);
-  const own = secrets.filter((s) => named.has(s.name) && !custodian.has(s.name));
-  const bindings: Array<{ name: string; binding: HeldBinding }> = [];
-  const custodianValues: Record<string, string> = {};
-  for (const s of secrets) {
-    const held = custodian.get(s.name);
-    if (held === undefined) continue;
-    const binding: HeldBinding = {
-      name: effectorBindingName(s.name),
-      source: s.source,
-      hosts: held.hosts.map((h) => ({ ...h, leaf: leafStem(h.host, h.port) })),
-      headers: held.headers,
-      holder: "effector",
-      ...(held.basic ? { basic: true as const } : {}),
-    };
-    bindings.push({ name: s.name, binding });
-    if (s.source.kind === "literal" && values[s.name] !== undefined) custodianValues[binding.name] = values[s.name]!;
-  }
+  const own = secrets.filter((s) => named.has(s.name));
   const targets: EffectorTargetConfig[] = [];
   for (const effect of ws.pod.effects) {
     if (effect.kind !== "http") continue;
@@ -450,88 +397,13 @@ function sandboxPlanOf(
     pod: workspaceHeldPod({ workflow: ws.workflow, route: ws.pod.route }),
     label: workspaceLabel(ws),
     ...(ws.pod.effector ? { image: ws.pod.effector.image } : {}),
-    ...(ws.pod.image !== undefined ? { sandboxImage: ws.pod.image } : {}),
     secrets: own,
     values: Object.fromEntries(Object.entries(values).filter(([name]) => own.some((s) => s.name === name))),
-    custodian: bindings,
-    custodianValues,
     targets,
     pushes,
     commands,
     effects: ws.pod.effects.map((e) => `${ws.workflow}/${e.name}`),
   };
-}
-
-/** The token schemes as a refusal names them: `"Bearer", "Token", … or "SSWS"`. */
-const schemeList = `${TOKEN_SCHEMES.slice(0, -1)
-  .map((t) => `"${t}"`)
-  .join(", ")} or "${TOKEN_SCHEMES.at(-1)}"`;
-
-/** The longest binding name the Custodian's control process takes (an env name, ADR-0059). */
-const BINDING_NAME_MAX = 128;
-
-type CustodianHeld = { hosts: Array<{ host: string; port: number }>; headers: string[]; basic: boolean };
-
-/**
- * The secrets that ride a header of the Workspace's file-body `http`s (ADR-0068), by name: the
- * targets and headers the Custodian binds each to, and whether it rides Basic. Throws, with the fix,
- * on a form the Custodian cannot swap (ADR-0059: the Stand-in alone, a scheme of `TOKEN_SCHEMES` and the Stand-in, or
- * a Basic pair whose password is the Stand-in), on a target whose scheme does not agree with its
- * port (the Custodian reads plain HTTP on port 80 alone, ADR-0084), on a secret that the Effector
- * must also hold as a value (in a url's path, or in a credentialed command's env: its file holds one
- * of the two), and on a name too long for a binding.
- */
-function custodianHeldOf(ws: PlacedWorkspace): Map<string, CustodianHeld> {
-  const out = new Map<string, CustodianHeld>();
-  const asValue = new Map<string, string>();
-  for (const effect of ws.pod.effects) {
-    if (effect.kind === "command") for (const s of effect.secrets ?? []) asValue.set(s, `the command "${effect.name}"`);
-    if (effect.kind === "http") for (const s of effect.urlSecrets ?? []) asValue.set(s, `the url of "${effect.name}"`);
-  }
-  for (const effect of ws.pod.effects) {
-    if (effect.kind !== "http" || effect.target === undefined) continue;
-    const t = effect.target;
-    for (const h of effect.headerSecrets ?? []) {
-      const at = `workflow "${ws.workflow}": the http Effect "${effect.name}" runs in ${workspaceLabel(ws)}`;
-      if (h.form === "other") {
-        throw new Error(
-          `${at}, and its ${h.header} header holds secret("${h.secret}") in a form the Custodian cannot swap: ` +
-            "the Custodian holds a Sandbox Effector's header secret, and swaps its Stand-in when the header is the " +
-            `secret alone, a scheme, one space and the secret, where the scheme is ${schemeList} in any case, or a ` +
-            "Basic pair whose user is text and whose password is the secret (ADR-0068, ADR-0059)",
-        );
-      }
-      if ((t.scheme === "http") !== (t.port === 80)) {
-        throw new Error(
-          `${at}, and its ${h.header} header holds secret("${h.secret}"), which the Custodian holds, toward ` +
-            `${t.scheme}://${t.host}:${t.port}: the Custodian reads plain HTTP on port 80 alone and ends TLS on each ` +
-            "other port of a host it holds a secret for, so this call cannot work. Use https on a port other than 80, " +
-            "or http on port 80 (ADR-0068, ADR-0084)",
-        );
-      }
-      const also = h.url ? `the url of "${effect.name}"` : asValue.get(h.secret);
-      if (also !== undefined) {
-        throw new Error(
-          `${at}, and secret("${h.secret}") rides its ${h.header} header, where the Custodian holds it, and ${also}, ` +
-            "where the Sandbox Effector holds its value: one file cannot hold both. Name two secrets (ADR-0068)",
-        );
-      }
-      if (effectorBindingName(h.secret).length > BINDING_NAME_MAX) {
-        throw new Error(
-          `${at}, and the name of secret("${h.secret}") is too long for the Custodian, which holds it: the binding ` +
-            `name "effector_" + the name, where each character other than a letter or a digit takes three, may have ` +
-            `at most ${BINDING_NAME_MAX} characters. Use a shorter name (ADR-0068)`,
-        );
-      }
-      const known = out.get(h.secret) ?? { hosts: [], headers: [], basic: false };
-      if (!known.hosts.some((x) => x.host === t.host && x.port === t.port))
-        known.hosts.push({ host: t.host, port: t.port });
-      if (!known.headers.includes(h.header)) known.headers.push(h.header);
-      known.basic ||= h.form === "basic";
-      out.set(h.secret, known);
-    }
-  }
-  return out;
 }
 
 /**
@@ -724,11 +596,11 @@ function sharedPodKey(pod: string, label: string): Error {
 }
 
 /**
- * Each Harness pod and the Held secrets it gets: a Workspace's `secrets` plus its Agents' providers'
+ * Each Custodian and the Held secrets it gets: a Workspace's `secrets` plus its Agents' providers'
  * claims, the Instance Harness's `"none"` Agents' claims. A `workspace()` that lists a name the list
  * does not hold is refused with the line to add. Two pods of one key are refused
- * ({@link sharedPodKey}). With `egress` false, each pod's Egress list is empty and its refusals do
- * not run: the door's walk, which has no `.env` (`refuseEffectSecrets`).
+ * ({@link sharedPodKey}). With `egress` false, each pod's Egress list is empty and is not parsed
+ * (`refuseEffectSecrets`).
  */
 function heldPodsOf(
   config: JR2Config,
@@ -743,10 +615,9 @@ function heldPodsOf(
   };
   const pods: HeldPodPlan[] = [];
   const redundant: Array<{ label: string; name: string }> = [];
-  const ranges = fenceRangesOf(config.fence);
   // Parsed here, host-side, and not at the config load: in-cluster an entry that reads `.env` is
-  // empty (ADR-0084). The door (`egress` false) does not parse it.
-  const instanceList = egress ? parseEgressList(INSTANCE_EGRESS_AT, config.egress ?? [], ranges) : [];
+  // empty (ADR-0084). `refuseEffectSecrets` (`egress` false) does not parse it.
+  const instanceList = egress ? parseEgressList(INSTANCE_EGRESS_AT, config.egress ?? []) : [];
   // The secret of each remote MCP server that the pod's Agents name (ADR-0079), with the servers:
   // the Agent claims it by naming the server, as it claims a model key by naming a model. A name
   // the `mcp` block does not declare is refused by the walk's own check (`mcpRefusals`), not here.
@@ -779,7 +650,7 @@ function heldPodsOf(
       names,
       byProvider: ordered(byProvider),
       ...(Object.keys(byServer).length ? { byServer } : {}),
-      egress: egress ? workspaceEgressOf(ws, instanceList, ranges) : NO_EGRESS,
+      egress: egress ? workspaceEgressOf(ws, instanceList) : NO_EGRESS,
     };
     if (pods.some((p) => p.pod === plan.pod)) throw sharedPodKey(plan.pod, label);
     pods.push(plan);
@@ -804,21 +675,14 @@ function heldPodsOf(
 }
 
 /**
- * A Workspace's Egress list before its Held secrets are resolved (ADR-0084). Its own `egress`
- * replaces the Instance's whole; it is checked here against the Instance's `fence`. The list
+ * A Workspace's Egress list, parsed (ADR-0084). Its own `egress` replaces the Instance's whole. The list
  * governs Workspace code alone: the host of a call that jr2 itself makes (a model endpoint, an MCP
  * server, an Effect's target) needs no entry, with a secret or with none.
  */
-function workspaceEgressOf(
-  ws: PlacedWorkspace,
-  instanceList: readonly EgressItem[],
-  ranges: ReturnType<typeof fenceRangesOf>,
-): PodEgress {
+function workspaceEgressOf(ws: PlacedWorkspace, instanceList: readonly EgressItem[]): PodEgress {
   const own = ws.pod.egress;
   const list =
-    own === undefined
-      ? [...instanceList]
-      : parseEgressList(`workflow "${ws.workflow}": workspace() egress`, own, ranges);
+    own === undefined ? [...instanceList] : parseEgressList(`workflow "${ws.workflow}": workspace() egress`, own);
   const effector: HostPort[] = [];
   const add = (into: HostPort[], h: HostPort) => {
     if (!into.some((x) => x.host === h.host && x.port === h.port)) into.push(h);
@@ -841,7 +705,7 @@ function workspaceEgressOf(
     }
   }
   // Each SSH Repo it binds, on the port of its url (22 by default), with no entry: the push of its
-  // Sandbox Effector over SSH is a Tunneled host, and the push key stays in the Effector (ADR-0068,
+  // Workspace's Effector over SSH is a Tunneled host, and the push key stays in the Effector (ADR-0068,
   // ADR-0084). A slot the run or a `customize()` binds has no url here.
   const repos: HostPort[] = [];
   for (const url of Object.values(ws.pod.bindings)) {
@@ -854,7 +718,7 @@ function workspaceEgressOf(
 /** The warnings of each `"*"` and `*.` entry (ADR-0084): the Instance's list, then each
  * `workspace()`'s own. */
 function egressWarningsOf(pods: readonly HeldPodPlan[], config: JR2Config): string[] {
-  const out = egressWarnings(parseEgressList(INSTANCE_EGRESS_AT, config.egress ?? [], fenceRangesOf(config.fence)));
+  const out = egressWarnings(parseEgressList(INSTANCE_EGRESS_AT, config.egress ?? []));
   for (const p of pods) {
     const own = p.egress.list.filter((i) => !i.at.startsWith(`${INSTANCE_EGRESS_AT}[`));
     for (const w of egressWarnings(own)) if (!out.includes(w)) out.push(w);
@@ -875,7 +739,7 @@ function namesOf(config: JR2Config, walk: PlacementWalk) {
   }
   // Every Effect that names a secret names it, whatever its kind: an `http` one and a `dispatch`'s
   // token in the Instance Effector, a file-body `http` and a credentialed `command` in their
-  // Workspace's Sandbox Effector. A dispatch with no target is placed "orchestrator" and names none
+  // Workspace's Effector. A dispatch with no target is placed "orchestrator" and names none
   // (ADR-0071).
   const namedBy = new Map<string, Array<{ label: string; where: string }>>();
   const instancePlaced = walk.effects.filter(
@@ -889,8 +753,7 @@ function namesOf(config: JR2Config, walk: PlacementWalk) {
   const keyOf = (workflow: string, effect: CarriedEffect) => JSON.stringify([workflow, effect.route, effect.name]);
   const sandboxOf = new Map<string, string>();
   for (const ws of walk.workspaces) {
-    for (const e of ws.pod.effects)
-      sandboxOf.set(keyOf(ws.workflow, e), `the Sandbox Effector of ${workspaceLabel(ws)}`);
+    for (const e of ws.pod.effects) sandboxOf.set(keyOf(ws.workflow, e), `the Effector of ${workspaceLabel(ws)}`);
   }
   // A Worktree file body needs a Worktree (ADR-0068): one no workspace() invokes has none to read.
   for (const { workflow, effect } of walk.effects) {
@@ -930,7 +793,7 @@ function namesOf(config: JR2Config, walk: PlacementWalk) {
     const where =
       effect.placement === "instance"
         ? "the Instance Effector"
-        : (sandboxOf.get(keyOf(workflow, effect)) ?? "the Sandbox Effector of the Workspace that invokes it");
+        : (sandboxOf.get(keyOf(workflow, effect)) ?? "the Effector of the Workspace that invokes it");
     for (const name of effectSecretsOf(config, effect)) {
       if (!byName.has(name)) {
         // An mcp Effect never writes secret(): the server it calls, in the `mcp` block, names it.

@@ -8,14 +8,4 @@ layout:
 - go.kubebuilder.io/v4
 projectName: operator
 repo: github.com/snapwich/jr2/operator
-resources:
-- api:
-    crdVersion: v1
-    namespaced: true
-  controller: true
-  domain: jr2.dev
-  group: core
-  kind: Repo
-  path: github.com/snapwich/jr2/operator/api/v1alpha1
-  version: v1alpha1
 version: "3"

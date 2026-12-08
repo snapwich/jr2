@@ -96,7 +96,7 @@ fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-den
 …
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
-instance effector: none (no Effect is placed there, and no Hook needs it)
+Instance Effector: none (no Effect is placed there, and no Hook needs it)
 assembly: publishing 50e6f81e3bfb (no current Assembly)
 assembly: 50e6f81e3bfb is current — workflows: ping
 swept nothing — every labeled image is named by a live root

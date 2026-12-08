@@ -1,7 +1,7 @@
 // The cut against real git: a real remote, a real `git clone --shared` as the attach makes it, real
 // Worktrees.
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -16,12 +16,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { BRANCH_NAME, cutEnv, pathFault, type CutAnswer, type CutRequest } from "../src/cut.ts";
-import { cut } from "./support/steps.ts";
+import {
+  BRANCH_NAME,
+  cut as cutWith,
+  cutEnv,
+  pathFault,
+  type CutAnswer,
+  type CutPaths,
+  type CutRequest,
+} from "../src/cut.ts";
+import { guestStepIO, type StepIO } from "../src/step-io.ts";
+import { cut, stepChildren } from "./support/steps.ts";
 
-const LOCK = ["flock", "-x", "0"];
 const run = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
     cwd,
@@ -54,7 +61,7 @@ function world(t: TestContext) {
   mkdirSync(join(workRoot, "app"), { recursive: true });
   execFileSync("git", ["clone", "-q", "--shared", remote, clone]);
   const lfs = lfsStub(dir);
-  const paths = { workRoot, lock: LOCK, gitLfs: lfs.gitLfs, jr2Lfs: lfs.jr2Lfs };
+  const paths = { workRoot, gitLfs: lfs.gitLfs, jr2Lfs: lfs.jr2Lfs };
   const path = (name: string) => join(workRoot, "app", name);
   let ids = 0;
   const go = (req: Omit<CutRequest, "id"> & { id?: string }) => cut({ id: `e${++ids}`, base: "main", ...req }, paths);
@@ -83,8 +90,28 @@ function lfsStub(dir: string) {
     gitLfs,
     calls: (): string[] => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []),
     answer: (text: string) => writeFileSync(answerFile, text),
-    env: { JR2_CUT_JR2_LFS: jr2Lfs, JR2_CUT_GIT_LFS: gitLfs },
   };
+}
+
+/**
+ * A cut that stops at its `ops`th operation of the Sandbox, as a restart of the Harness stops it:
+ * that operation and each one after it throw, and the cut runs nothing more. The operation before
+ * it ended, so no program of the cut runs on after it.
+ */
+async function stoppedCut(req: CutRequest, paths: CutPaths, ops: number): Promise<void> {
+  const io = guestStepIO(stepChildren());
+  let left = ops;
+  const stopping = new Proxy(io, {
+    get(target, name, receiver) {
+      const value = Reflect.get(target, name, receiver) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        if (left-- <= 0) throw new Error("the Harness stopped");
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  }) as StepIO;
+  await cutWith(req, paths, stopping).catch(() => undefined);
 }
 
 const ready = (a: CutAnswer) => {
@@ -391,21 +418,12 @@ test("a kill during `worktree add`: the locked entry, the folder and the branch 
   assert.ok(existsSync(join(a.path, "a.txt")));
 });
 
-test("real kills, at random steps: the retry is always `none`, and the Worktree is whole", async (t) => {
+test("a cut stopped at each step: the retry is always `none` or `held`, and the Worktree is whole", async (t) => {
   const w = world(t);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
   for (let i = 0; i < 12; i++) {
-    const req = JSON.stringify({ id: `k${i}`, path: w.path(`k${i}`), branch: `k${i}`, base: "main" });
-    const p = spawn(process.execPath, [cutProgram, req], {
-      env: { ...process.env, JR2_CUT_WORK: w.workRoot, JR2_CUT_LOCK: JSON.stringify(LOCK), ...w.lfs.env },
-      stdio: "ignore",
-    });
-    const closed = new Promise((r) => p.on("close", r));
-    await new Promise((r) => setTimeout(r, 60 + i * 12));
-    p.kill("SIGKILL");
-    await closed;
+    await stoppedCut({ id: `k${i}`, path: w.path(`k${i}`), branch: `k${i}`, base: "main" }, w.paths, 1 + i * 5);
     const a = ready(await w.go({ path: w.path(`k${i}`), branch: `k${i}` }));
-    // A kill that came after the record says done is a first cut that finished: `held` is true then.
+    // A stop that came after the record says done is a first cut that finished: `held` is true then.
     assert.ok(a.found === "none" || a.found === "held", a.found);
     assert.ok(existsSync(join(a.path, "a.txt")), `try ${i}`);
   }
@@ -755,66 +773,42 @@ test("a kill during the add of a removed branch Worktree: the next cut adds it a
   assert.equal(JSON.parse(readFileSync(file, "utf8")).adding, undefined);
 });
 
-test("real kills during the add of a removed Worktree: each next cut gives a whole Worktree", async (t) => {
+test("a cut of a removed Worktree stopped at each step: each next cut gives a whole Worktree", async (t) => {
   const w = world(t);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
   for (let i = 0; i < 10; i++) {
     const req = { path: w.path(`r${i}`), ...(i % 2 === 0 ? { branch: `r${i}` } : { detach: "main" }) };
     ready(await w.go(req));
     rmSync(req.path, { recursive: true });
-    const p = spawn(process.execPath, [cutProgram, JSON.stringify({ id: `k${i}`, base: "main", ...req })], {
-      env: { ...process.env, JR2_CUT_WORK: w.workRoot, JR2_CUT_LOCK: JSON.stringify(LOCK), ...w.lfs.env },
-      stdio: "ignore",
-    });
-    const closed = new Promise((r) => p.on("close", r));
-    await new Promise((r) => setTimeout(r, 60 + i * 15));
-    p.kill("SIGKILL");
-    await closed;
+    await stoppedCut({ id: `k${i}`, base: "main", ...req }, w.paths, 1 + i * 5);
     const a = ready(await w.go(req));
     assert.ok(existsSync(join(a.path, "a.txt")), `try ${i}`);
     assert.equal(run(a.path, "status", "--porcelain"), "", `try ${i}`);
   }
 });
 
-test("a killed cut's folder in TMPDIR goes at the next cut of its clone, and a folder of another clone's cut stays", async (t) => {
+test("a stopped cut's folder in TMPDIR goes at the next cut of its clone, and a folder of another clone's cut stays", async (t) => {
   const w = world(t);
   const tmp = join(w.dir, "tmp");
   mkdirSync(tmp);
   const lib = join(w.workRoot, "lib", "default");
   execFileSync("git", ["clone", "-q", "--shared", w.remote, lib]);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
-  /** Kill a cut of `path` when its own git folder is in TMPDIR. */
+  /** Stop a cut of `path` when its own git folder is in TMPDIR. */
   const killed = async (path: string): Promise<void> => {
     const before = new Set(readdirSync(tmp));
-    for (let i = 0; i < 40; i++) {
-      const p = spawn(process.execPath, [cutProgram, JSON.stringify({ id: `k${i}`, path, detach: "main" })], {
-        env: {
-          ...process.env,
-          TMPDIR: tmp,
-          JR2_CUT_WORK: w.workRoot,
-          JR2_CUT_LOCK: JSON.stringify(LOCK),
-          ...w.lfs.env,
-        },
-        stdio: "ignore",
-      });
-      const closed = new Promise((r) => p.on("close", r));
-      let seen = false;
-      const filling = (d: string): boolean => {
-        try {
-          return readdirSync(join(tmp, d)).some((f) => f.startsWith("fill-"));
-        } catch {
-          return false;
-        }
-      };
-      while (!seen && p.exitCode === null) {
-        seen = readdirSync(tmp).some((d) => !before.has(d) && filling(d));
-        if (!seen) await new Promise((r) => setTimeout(r, 2));
+    const filling = (d: string): boolean => {
+      try {
+        return readdirSync(join(tmp, d)).some((f) => f.startsWith("fill-"));
+      } catch {
+        return false;
       }
-      p.kill("SIGKILL");
-      await closed;
-      if (seen) return;
+    };
+    for (let ops = 1; ops < 200; ops++) {
+      await stoppedCut({ id: `k${ops}`, path, detach: "main" }, { ...w.paths, tmp }, ops);
+      if (readdirSync(tmp).some((d) => !before.has(d) && filling(d))) return;
+      // A stop before the folder or after its sweep leaves nothing: the next stop is one step later.
+      for (const d of readdirSync(tmp)) if (!before.has(d)) rmSync(join(tmp, d), { recursive: true });
     }
-    assert.fail("no cut was killed with its folder in TMPDIR");
+    assert.fail("no cut stopped with its folder in TMPDIR");
   };
   await killed(join(w.workRoot, "lib", "k"));
   const libLeft = readdirSync(tmp);
@@ -1104,23 +1098,13 @@ test("a lock race is not a dead remote: a cut retries beside an Agent's fetches,
   assert.equal(failed, 0);
 });
 
-// --- Serialized, across real processes ---------------------------------------------------------------
+// --- Serialized ---------------------------------------------------------------
 
-test("eight cuts at once, as eight processes: serialized, and all whole", async (t) => {
+test("eight cuts at once: serialized, and all whole", async (t) => {
   const w = world(t);
-  const cutProgram = fileURLToPath(new URL("../src/cut.ts", import.meta.url));
-  const one = (i: number) =>
-    new Promise<CutAnswer>((resolve) => {
-      const req = JSON.stringify({ id: `p${i}`, path: w.path(`p${i}`), branch: `crew/${i}`, base: "main" });
-      const p = spawn(process.execPath, [cutProgram, req], {
-        env: { ...process.env, JR2_CUT_WORK: w.workRoot, JR2_CUT_LOCK: JSON.stringify(LOCK), ...w.lfs.env },
-        stdio: ["ignore", "pipe", "inherit"],
-      });
-      let out = "";
-      p.stdout.on("data", (d) => (out += String(d)));
-      p.on("close", () => resolve(JSON.parse(out.trim()) as CutAnswer));
-    });
-  const answers = await Promise.all(Array.from({ length: 8 }, (_, i) => one(i)));
+  const answers = await Promise.all(
+    Array.from({ length: 8 }, (_, i) => w.go({ id: `p${i}`, path: w.path(`p${i}`), branch: `crew/${i}` })),
+  );
   for (const a of answers) assert.ok(existsSync(join(ready(a).path, "a.txt")));
 });
 
@@ -1147,15 +1131,6 @@ test("commits in two Worktrees at once: each lands, and a merge needs no fetch",
   run(c.path, "merge", "--no-edit", "crew/a");
   run(c.path, "merge", "--no-edit", "crew/b");
   assert.ok(existsSync(join(c.path, "a2.txt")) && existsSync(join(c.path, "b2.txt")));
-});
-
-test("the lock program's flock frees when the cut dies", () => {
-  const dir = mkdtempSync(join(tmpdir(), "lock-"));
-  const file = join(dir, "l");
-  writeFileSync(file, "");
-  const r = spawnSync("sh", ["-c", `flock -x 0 < ${file}; flock -n -x 0 < ${file}; echo $?`], { encoding: "utf8" });
-  assert.equal(r.stdout.trim(), "0");
-  rmSync(dir, { recursive: true, force: true });
 });
 
 // --- Git LFS (ADR-0075) --------------------------------------------------------------------------------
@@ -1399,7 +1374,7 @@ test("a cut at a Handoff refuses an Agent's own folder, a held branch, and a mal
 });
 
 test("the cut's env keeps SSL_CERT_FILE beside an HTTPS JR2_CUSTODIAN_URL, so jr2-lfs and jr2-upload-pack trust the pod's CA (ADR-0084)", () => {
-  const paths = { workRoot: "/work", lock: [], gitLfs: "git-lfs", jr2Lfs: "jr2-lfs" };
+  const paths = { workRoot: "/work", gitLfs: "git-lfs", jr2Lfs: "jr2-lfs" };
   const https = cutEnv(paths, "/h", {
     JR2_CUSTODIAN_URL: "https://custodian.jr2.internal",
     SSL_CERT_FILE: "/etc/jr2/ca/bundle.crt",

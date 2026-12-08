@@ -26,29 +26,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snapwich/jr2/effector/internal/confine"
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/dialguard"
-	"github.com/snapwich/jr2/effector/internal/reaper"
 )
 
 // The test binary doubles as the effector: re-executed with JR2_EFFECTOR_TEST_MAIN set, it runs
 // main() — so these tests drive the real process, its env, its mount layout and its SIGTERM.
 func TestMain(m *testing.M) {
-	// A credentialed command's confiner: the Effector execs its own binary, which here is this one.
-	if len(os.Args) > 1 && os.Args[1] == "keep" {
-		// syscall.Exit, not os.Exit: under -coverprofile the test binary's exit hook writes
-		// "GOCOVERDIR not set" to stderr, into the output the test reads. The Effector's binary has no such hook.
-		syscall.Exit(reaper.Keep(os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "confine" {
-		// syscall.Exit, not os.Exit: under -coverprofile the test binary's exit hook writes
-		// "GOCOVERDIR not set" to stderr, into the output the test reads. The Effector's binary has no such hook.
-		syscall.Exit(confine.Main(os.Args[2:]))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "nocore" {
-		syscall.Exit(noCore(os.Args[2:]))
-	}
 	if os.Getenv("JR2_EFFECTOR_TEST_MAIN") == "1" {
 		os.Args = os.Args[:1]
 		// The tests' remotes are local paths.

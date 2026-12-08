@@ -293,7 +293,7 @@ export type SandboxLoss = { reason: string; message: string };
  */
 export type PlacingWait = { on: "node" | "quota"; message: string };
 
-/** The Harness container's restarts on the Sandbox's one pod, and how it last ended — off the pod
+/** The restarts of the `harness` container of the Workspace's Custodian pod, and how it last ended
  * (ADR-0021, ADR-0063). The signal that ends the Turns a restart took. */
 export type HarnessRestarts = {
   restartCount: number;
@@ -315,7 +315,7 @@ export type PlaceRequest = {
    * The port writes it on the CR, where the `jr2 workspace` verbs read it (ADR-0009). */
   path: string;
   /** The placement route from the registered Machine to this `workspace()` (`actorRoute`). With
-   * `workflow`, it names the pod whose Held secrets and Sandbox Effector `jr2 up` placed (ADR-0059). */
+   * `workflow`, it names the Custodian whose Held secrets and Effector `jr2 up` placed (ADR-0059). */
   route: PlacementRoute;
   image?: string;
   user?: string;
@@ -326,9 +326,6 @@ export type PlaceRequest = {
   repos: ProvisionedRepo[];
   resources?: Size;
   userResources?: Size;
-  /** The Sandbox Effector's image as the `workspace()` names it (ADR-0068): the port resolves it,
-   * and adds the container only when `jr2 up` placed an Effect there. Absent → the Sandbox Image. */
-  effector?: string;
   /** How far up the Harness reads an Agent's context files (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
   /** True when the Workspace has Docker access (ADR-0085): the pod gets the container `dockerd`,
@@ -422,7 +419,7 @@ export interface SandboxPort {
    */
   continuity(name: string, listener: (seen: Continuity) => void): () => void;
   /**
-   * Hear the Harness container's restarts on this Sandbox's pod (ADR-0021): once the watch has
+   * Hear the restarts of the `harness` container of this Workspace's Custodian (ADR-0021): once the watch has
    * listed, then on every change. A Turn records the count at its admission, and a count above it
    * means the conversation it waits on is gone. Silent for a name the watch does not hold — the
    * Instance Harness is a StatefulSet, not a Sandbox. Returns the unsubscribe.
@@ -783,30 +780,24 @@ export type SandboxOptions<TSlots extends string, TInput = unknown> = {
   // ADR-0084: the Workspace's own list replaces the Instance's, whole. Not a seat of `customize()`:
   // what a Workspace's code may reach is the Machine author's fact, as its `secrets` are.
   /**
-   * The Egress list of this Sandbox: the names, and the exact addresses, that its code may reach.
-   * It replaces the Instance's `egress` for this Workspace, whole: an empty list permits no entry.
-   * Default: the Instance's `egress`. The entries have the forms of the Instance's list
-   * ({@link EgressEntry}): `"host"`, `"host:port"`, `"*.example.com"`, `"*"`, `"10.0.0.5:8000"`, and
-   * `{ host, port?, intercept: true }`. A host that a Held secret of this pod is bound to needs no
-   * entry, and each SSH Repo that the Workspace binds is permitted with no entry, on the port of its
-   * url, 22 by default. A host
-   * that jr2 uses from this pod with no secret needs an entry here, because this list replaces the
-   * Instance's: `jr2 up` refuses to converge without it, and prints the entry to add. The list is
-   * checked when the module loads, in-cluster also, where `.env` is absent: write each entry as a
-   * literal.
+   * The Egress list of this Sandbox: the names that its code may reach. An address is never an
+   * entry. It replaces the Instance's `egress` for this Workspace, whole: an empty list permits no
+   * entry. Default: the Instance's `egress`. The entries have the forms of the Instance's list
+   * ({@link EgressEntry}): `"host"`, `"host:port"`, `"*.example.com"`, `"*"`, and
+   * `{ host, port?, intercept: true }`. A host that a Held secret that this `workspace()` grants is
+   * bound to needs no entry, and neither does a host that jr2 itself calls (a model endpoint, an MCP
+   * server, an Effect's target). The list is checked when the module loads, in-cluster also, where
+   * `.env` is absent: write each entry as a literal.
    */
   egress?: readonly EgressEntry[];
-  // The container exists only when an Effect below this `workspace()` is placed there (ADR-0068,
-  // ADR-0005). It runs as its own `USER`.
+  // The Command pod's image (ADR-0068). The Effector of the Workspace's Custodian makes a Command pod
+  // for each run of a credentialed command.
   /**
-   * The image of the Sandbox Effector. This container runs three kinds of Effect for this
-   * Workspace: a `push`, an `http` Effect with a Worktree file as its body, and a `command` with an
-   * Effect secret in its `env`. It gets the Effect secrets that those Effects name. Give an image
-   * when those Effects need tools or credentials that you keep out of the Sandbox Image, such as
-   * `terraform`. A `file:` URL or a registry ref, as for `image`. Default: the Sandbox Image,
-   * which already holds `git`.
+   * The image of the Command pod, where each `command` with an Effect secret in its `env` runs for
+   * this Workspace. The pod gets the Effect secrets that the command names, and the Sandbox does
+   * not. Give an image when such a command needs tools that you keep out of the Sandbox Image, such
+   * as `terraform`. A `file:` URL or a registry ref, as for `image`. Default: the Sandbox Image.
    */
-  // The default is the Sandbox Image, whose floor already holds `git` (ADR-0037).
   effector?: { image: string };
   // ADR-0062: the bound of the project context's walk. The Harness enforces it on what the child
   // that loads the files gives back; nothing above `/work` is read with either value.
@@ -980,11 +971,9 @@ export type PermissiveNoSlotWorkspaceOptions = Omit<SandboxOptions<never>, "repo
  * - a bad `secrets` list: ``workspace(): `secrets` must be a list of distinct names from
  *   jr2.config.ts's `secrets` list (got <value>) — secrets: ["JIRA_TOKEN"] (ADR-0059).``
  * - a bad `egress` entry: ``workspace(): egress[<i>] "<entry>" <problem> — an entry is "host",
- *   "host:port", "*.domain", "*", "a.b.c.d:port", or { host, port?, intercept: true } (ADR-0084)``.
- *   The problem is one of: an IPv6 address, a range, an address with no port, an address that the
- *   Custodian never dials, an address in 198.18.0.0/15, a multicast or reserved address, a URL, a name whose last label is a
- *   number, a loopback name, a name in `jr2.internal`, or a wildcard with `intercept: true`.
- *   `jr2 up` checks the list again against the Instance's `fence`.
+ *   "host:port", "*.domain", "*", or { host, port?, intercept: true } (ADR-0084)``.
+ *   The problem is one of: an address (IPv4 or IPv6) or a range, a URL, a name whose last label is
+ *   a number, a loopback name, a name in `jr2.internal`, or a wildcard with `intercept: true`.
  * - a `projectContext` that is not `"worktree"` or `"workspace"`: ``workspace(): `projectContext` is
  *   "worktree" or "workspace" (got <value>) (ADR-0062).``
  * - a `docker` that is not a boolean or a {@link DockerDaemon}: ``workspace(): `docker` is true,
@@ -1268,8 +1257,7 @@ export function workspace(
       );
     }
   }
-  // The Egress list it states (ADR-0084), checked NOW against the Fence's default ranges; `jr2 up`
-  // checks it again against the Instance's own `fence`.
+  // The Egress list it states (ADR-0084), checked NOW: an entry here is a literal.
   const egress = options.egress;
   if (egress !== undefined) parseEgressList("workspace(): egress", egress);
   const effector = options.effector;
@@ -1559,7 +1547,6 @@ function buildWorkspaceMachine(body: AnyStateMachine): AnyStateMachine {
         // that retuned it reaches the next provision, and no snapshot holds it.
         ...(parts.resources !== undefined ? { resources: parts.resources } : {}),
         ...(user.resources !== undefined ? { userResources: user.resources } : {}),
-        ...(parts.effector !== undefined ? { effector: parts.effector.image } : {}),
         ...(parts.projectContext !== undefined ? { projectContext: parts.projectContext } : {}),
         // Re-read like the images (ADR-0049): a `customize()` that changed it reaches this provision.
         ...(docker !== undefined ? { docker: true as const } : {}),

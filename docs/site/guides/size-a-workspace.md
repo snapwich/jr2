@@ -200,13 +200,13 @@ exits with the code 137, and `docker inspect` gives `OOMKilled=true`.
 - `jr2 up` refuses a Size that leaves the `sandbox` container less than `256Mi` of memory. The text names each number
   and where it came from. The part `− the User Container's <memory> (its user.resources.limits.memory)` is there only
   when `user.resources` gives a memory:
-  `refusing: workflow "<workflow>": the Size leaves the Harness container <memory> memory, below its 256Mi floor: memory <size> (<source>) − the User Container's <memory> (its user.resources.limits.memory) — raise the Size's limits.memory, or shrink the User Container's split (ADR-0060)`.
+  `refusing: workflow "<workflow>": the Size leaves the sandbox container <memory> memory, below its 256Mi floor: memory <size> (<source>) − the User Container's <memory> (its user.resources.limits.memory) — raise the Size's limits.memory, or shrink the User Container's split (ADR-0060)`.
   When `docker.resources` gives a memory, the text has
   `− the Docker daemon's <memory> (its docker.resources.limits.memory)` after it, and it ends
   `or shrink the Docker daemon's split`. When both give a memory, it ends
   `or shrink the split of the User Container or the Docker daemon (ADR-0060)`. The text can also name the Machine that
   states the Size, and it can end with the `customize()` line that changes the Size. For cpu, the text holds
-  `the Size leaves the Harness container no cpu:`.
+  `the Size leaves the sandbox container no cpu:`.
 - `jr2 up` refuses a cluster that drops pod-level resources:
   `refusing: <context> (Kubernetes <version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
 

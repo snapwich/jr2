@@ -60,7 +60,7 @@ before(async () => {
     `#!/bin/sh\necho '${JSON.stringify({ pointers: 0, asked: 0, missing: [] })}'\n`,
   );
   await sh(`chmod 755 ${a.root}/bin/jr2-lfs`);
-  paths = { workRoot: a.work, lock: [], gitLfs: "/nonexistent/git-lfs", jr2Lfs: join(a.root, "bin", "jr2-lfs") };
+  paths = { workRoot: a.work, gitLfs: "/nonexistent/git-lfs", jr2Lfs: join(a.root, "bin", "jr2-lfs") };
   execs = landingExecs(children, a.work, paths);
 });
 after(() => a?.close());

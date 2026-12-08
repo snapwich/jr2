@@ -16,7 +16,7 @@
 // under test would not be tested.
 
 import { After, AfterAll, Given, Then, When, type ITestCaseHookParameter } from "@cucumber/cucumber";
-import { SANDBOX_KIND, attachmentOf, repoKeysOf, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
+import { SANDBOX_KIND, repoKeysOf, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -331,7 +331,7 @@ async function waitSettled(world: E2EWorld, ms = 360_000): Promise<WsStatus> {
 // the shard.
 Given("the kind instance is serving", { timeout: 1_200_000 }, async function (this: E2EWorld): Promise<void> {
   // The Repo the workflows bind must be reachable from the cluster before the Orchestrator boots
-  // and the cache agent clones it (ADR-0051) — served in-cluster, once per suite (seed.ts).
+  // and the Repo cache clones it (ADR-0051) — served in-cluster, once per suite (seed.ts).
   await ensureSeed();
   // The scripted model's name (ADR-0084): the converge's check pod calls the model by it.
   await this.modelService();
@@ -392,8 +392,8 @@ When(
  * submission was admitted by the Machine's own Agent slot, the pod's Harness has been parked on a
  * provider request ever since (which is exactly what "still thinking" looks like from the
  * Machine's side), and this releases it. Everything downstream is real and in-cluster: pi executes
- * `mcp__jr2__<tool>` as a delivery through the Custodian, outside the pod, which puts the Sandbox token
- * on it, and the Machine moves. Nothing on this side speaks the Menu routes or the Harness wire.
+ * `mcp__jr2__<tool>` as a delivery from the Harness in the Custodian to the Orchestrator's listener for
+ * Harnesses, and the Machine moves. Nothing on this side speaks the Menu routes or the Harness wire.
  *
  * The request is matched by the tool it was OFFERED, never by arrival order — see fake-provider.ts:
  * a request an earlier turn left parked can sit beside the next state's fresh one.
@@ -1200,8 +1200,6 @@ Then(
 // runs in the Sandbox's `sandbox` container, so each probe of Workspace code runs there, with the
 // Sandbox Image's own node (ADR-0037).
 
-/** The runtime's node of the retired layout, where a Harness container had it at this path. */
-const RUNTIME_NODE = "/opt/jr2/bin/node";
 /** The node of the tier's Sandbox Image, on its PATH: jr2 brings no node into a Sandbox, whose
  * `/opt/jr2` holds the guest agent, git-lfs, ripgrep, the git config and the CA files (ADR-0037). */
 const SANDBOX_NODE = "node";
@@ -1294,7 +1292,7 @@ Then(
 );
 
 Then(
-  "the provider key is nowhere in the Workspace's Harness container or its Sandbox",
+  "the provider key is nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
@@ -1303,7 +1301,7 @@ Then(
 );
 
 Then(
-  "the keys of {string} and {string} are nowhere in the Workspace's Harness container or its Sandbox",
+  "the keys of {string} and {string} are nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld, a: string, b: string): Promise<void> {
     for (const name of [a, b]) {
@@ -1315,7 +1313,7 @@ Then(
 );
 
 Then(
-  "the provider key is nowhere in the Instance Harness's Harness container",
+  "the provider key is nowhere in the harness container of the Instance Custodian",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
@@ -1949,135 +1947,6 @@ Then(
   },
 );
 
-// --- the Fence (ADR-0084) -------------------------------------------------------------------------
-//
-// A Sandbox's only network is the Fence: one interface, on a VLAN of the Instance's range, whose
-// one peer is the Custodian pod of its node. Each fact here is read from outside the pod, the way a
-// human reads it: the pod's network status, the Custodian's own log lines.
-
-/** The names that send a program's requests to a proxy. On the Fence no container has one. */
-const PROXY_NAMES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"];
-
-/** jr2's own name: the resolver of each Harness pod answers it with the control routes (ADR-0084). */
-const CUSTODIAN_NAME = "custodian.jr2.internal";
-
-export type FencePod = {
-  metadata: { name: string; annotations?: Record<string, string> };
-  spec: {
-    nodeName?: string;
-    initContainers?: Array<{ name: string }>;
-    containers: Array<{ name: string; env?: Array<{ name: string; value?: string }> }>;
-  };
-  status: { podIP?: string };
-};
-
-/** The run's Sandbox on the Fence: its pod, its node, its slot (from its CR's attachment) and its address. */
-export async function fenceOf(
-  world: E2EWorld,
-): Promise<{ pod: FencePod; node: string; slot: number; attachment: string }> {
-  const name = (await waitForReadySandbox(world)).metadata.name;
-  const cr = JSON.parse(await kubectl(world, ["get", SANDBOX_KIND, name, "-o", "json"])) as SandboxCR;
-  const attachment = attachmentOf(cr);
-  const slot = Number(/^jr2-fence-(\d+)$/.exec(attachment)?.[1] ?? NaN);
-  assert.ok(Number.isInteger(slot), `the Sandbox's template names a slot's attachment (got ${attachment})`);
-  const pod = JSON.parse(await kubectl(world, ["get", "pod", name, "-o", "json"])) as FencePod;
-  assert.ok(pod.spec.nodeName, `the Sandbox pod ${name} is on a node`);
-  return { pod, node: pod.spec.nodeName, slot, attachment };
-}
-
-/** Each Custodian pod of the namespace, its node, and the log of one of its containers. */
-async function custodianLogs(
-  world: E2EWorld,
-  container: "envoy" | "control",
-): Promise<Array<{ pod: string; node: string; log: string }>> {
-  const rows = (
-    await kubectl(world, [
-      "get",
-      "pods",
-      "-l",
-      "app=jr2-custodian",
-      "-o",
-      `jsonpath={range .items[*]}{.metadata.name} {.spec.nodeName}{"\\n"}{end}`,
-    ])
-  )
-    .split("\n")
-    .map((l) => l.trim().split(" "))
-    .filter((r) => r.length === 2 && r[0] !== "");
-  assert.ok(rows.length > 0, "the namespace has a Custodian pod");
-  return Promise.all(
-    rows.map(async ([pod, node]) => ({
-      pod: pod!,
-      node: node!,
-      log: await kubectl(world, ["logs", `pod/${pod}`, "-c", container]).catch(() => ""),
-    })),
-  );
-}
-
-/** Wait until a line of the Custodian pods' `container` logs matches `pattern`; return that line. */
-async function custodianLine(
-  world: E2EWorld,
-  container: "envoy" | "control",
-  pattern: RegExp,
-  ms = 30_000,
-): Promise<string> {
-  let seen = "";
-  // The access log flushes twice a second, so a line is waited for.
-  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(500)) {
-    for (const { log } of await custodianLogs(world, container)) {
-      const line = log.split("\n").find((l) => pattern.test(l));
-      if (line) return line;
-      seen = log;
-    }
-  }
-  throw new Error(`no Custodian ${container} line matches ${pattern} (a log ends: ${seen.slice(-2000)})`);
-}
-
-/**
- * A Harness pod on the Fence (ADR-0084): its Harness and no Custodian container; one network, the
- * slot's attachment, as its default; its address the slot's, on the segment; the Custodian by jr2's
- * own name and no proxy setting; and the Custodian pod of its node says that the slot's rules are
- * live for it (`owner`: `sandbox=<name>` or `pod=<name>`).
- */
-async function assertOnFence(
-  world: E2EWorld,
-  fence: { pod: FencePod; node: string; slot: number; attachment: string },
-  owner: string,
-): Promise<void> {
-  const { pod, node, slot, attachment } = fence;
-  const names = pod.spec.containers.map((c) => c.name);
-  assert.deepEqual(names, ["harness"], `the pod runs the Harness and no Custodian container (got: ${names})`);
-  const inits = (pod.spec.initContainers ?? []).map((c) => c.name);
-  assert.ok(!inits.includes("custodian"), `no Custodian as a sidecar either (init containers: ${inits})`);
-  // The one network Multus reports is the slot's attachment, and it is the pod's default network.
-  const status = JSON.parse(pod.metadata.annotations?.["k8s.v1.cni.cncf.io/network-status"] ?? "[]") as Array<{
-    name: string;
-    default?: boolean;
-    ips?: string[];
-  }>;
-  assert.equal(status.length, 1, `the pod has one network (got: ${JSON.stringify(status)})`);
-  assert.equal(status[0]!.name, `${world.namespace}/${attachment}`, "the network is the slot's attachment");
-  assert.equal(status[0]!.default, true, "the slot's attachment is the pod's default network");
-  const ip = pod.status.podIP ?? "";
-  assert.deepEqual(status[0]!.ips, [ip], "the pod's address is the slot's");
-  // The instance's `fence` keeps the default segment, 198.19.0.0/20.
-  const [a, b, c] = ip.split(".").map(Number);
-  assert.ok(a === 198 && b === 19 && c! < 16, `the address ${ip} is on the Fence's segment`);
-  // The Harness names the Custodian by jr2's own name, and no proxy setting reaches it.
-  const env = pod.spec.containers[0]!.env ?? [];
-  assert.equal(env.find((e) => e.name === "JR2_CUSTODIAN_URL")?.value, `https://${CUSTODIAN_NAME}`);
-  const proxies = env.filter((e) => PROXY_NAMES.includes(e.name.toUpperCase())).map((e) => e.name);
-  assert.deepEqual(proxies, [], "no proxy setting is in the Harness container's env");
-  // The Custodian pod of the pod's node made the slot's rules live, for this pod.
-  const live = new RegExp(`^jr2\\.custodian ready slot=${slot} ${owner} `);
-  const logs = await custodianLogs(world, "control");
-  const onNode = logs.find((l) => l.node === node);
-  assert.ok(onNode, `a Custodian pod is on the pod's node ${node} (got: ${logs.map((l) => l.node)})`);
-  assert.ok(
-    onNode.log.split("\n").some((l) => live.test(l)),
-    `the Custodian pod ${onNode.pod} says that slot ${slot}'s rules are live for ${owner}`,
-  );
-}
-
 /** A NetworkPolicy as these steps read it. */
 type PolicyView = {
   spec: {
@@ -2619,9 +2488,7 @@ Then("no node holds the unreachable image any more", async function (this: E2EWo
 });
 
 // Each node keeps each image of the map that it held before the sweep. Not each image on each node:
-// a node holds only what `kind load` put there or what a pod of it pulled, and the Custodian's
-// pinned Envoy is pulled only on a Sandbox node (ADR-0084), so on a cluster with workers the
-// control-plane node never had it.
+// a node holds only what `kind load` put there or what a pod of it pulled.
 Then("every node still holds the images this instance's map names", async function (this: E2EWorld): Promise<void> {
   const refs = await imageMapRefs(this);
   const before = this.mapRefsBefore;
@@ -3333,7 +3200,7 @@ Then("the turn behind it is over at the Harness", { timeout: 180_000 }, async fu
 });
 
 /** The human's half of the loop, through the surface a human has (ADR-0011/0013): `jr2 send` into
- * the Gate the run listed. An Agent cannot reach this route at all — a Sandbox token is refused
+ * the Gate the run listed. An Agent cannot reach this route at all — a control token is refused
  * here unconditionally, which is the line between reporting an outcome and approving one's own
  * work. */
 When("I send {string} to the Gate with notes {string}", async function (this: E2EWorld, event: string, notes: string) {
@@ -3598,7 +3465,7 @@ function parseRoutability(text: string, scenario: string): RoutabilityRetry[] {
 /** Read this scenario's retries out of the cluster, before the namespace goes. */
 async function collectRoutability(world: E2EWorld, scenario: string): Promise<void> {
   // ONE source, not two: `allPodLogs` already enumerates every pod in the namespace — the
-  // Orchestrator's, which owns the admission seat, and the Sandbox's, whose Harness container owns
+  // Orchestrator's, which owns the admission seat, and the Custodian's, whose `harness` container owns
   // the surface seat. Adding `deployment/jr2-orchestrator` beside it would count admissions twice.
   routabilityObserved.push(...parseRoutability(await probe(() => allPodLogs(world)), scenario));
 }
@@ -3643,10 +3510,6 @@ async function dumpKindDiagnostics(world: E2EWorld, scenarioName: string): Promi
     ],
     ["pods.txt", probe(() => kubectl(world, ["get", "pods", "-o", "wide"]))],
     ["sandboxes.yaml", probe(() => kubectl(world, ["get", SANDBOX_KIND, "-o", "yaml"]))],
-    // The other side of an ask (ADR-0051/0053): the cache agent writes its per-node verdict here —
-    // when it last fetched, when it last attempted, and git's own words when that failed. A
-    // Sandbox entry that never answered an ask is explained on this resource and nowhere else.
-    ["repos.yaml", probe(() => kubectl(world, ["get", "repo", "-o", "yaml"]))],
     ["events.txt", probe(() => kubectl(world, ["get", "events", "--sort-by=.metadata.creationTimestamp"]))],
     // The Service the Orchestrator dials the Harness through: `phase: Ready` is computed from the
     // POD's readiness, and the EndpointSlice behind the ClusterIP is programmed after that — so
@@ -3949,7 +3812,7 @@ Then(
  * `sandbox` container of the run's Sandbox, where Workspace code runs, and the `harness` container
  * of its Workspace's Custodian (ADR-0054, ADR-0076). */
 Then(
-  "the echo token is nowhere in the Workspace's Harness container or its Sandbox",
+  "the echo token is nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");
@@ -3961,7 +3824,7 @@ Then(
  * the `effector` container of the same pod, holds the token; the two share no volume and no process
  * namespace (ADR-0005, ADR-0068). */
 Then(
-  "the echo token is nowhere in the Instance Harness's Harness container",
+  "the echo token is nowhere in the harness container of the Instance Custodian",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");
@@ -5103,7 +4966,7 @@ async function killedCut(w: E2EWorld, m: string, what: "cut" | "harness"): Promi
       assert.equal(health, "fsck-ok", `the ${where} holds no lock file of git and passes git fsck`);
     }
   } else {
-    assert.ok((await restartsOf(w)) > 0, "the Harness container restarted");
+    assert.ok((await restartsOf(w)) > 0, "the harness container restarted");
   }
   await sendGate(w, "look");
   await openGate(w);

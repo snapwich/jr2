@@ -7,7 +7,7 @@
 //   writing    the writer's Turn frames no `cwd`, so its `write` Working tool lands notes.md in
 //              `/work` (the scenario releases the scripted model's call)
 //   editing    the editor, a second Agent, joins data.txt and notes.md into report.txt with `bash`
-//   uploading  a file-body `http` sends report.txt from the Sandbox Effector, its path relative to
+//   uploading  a file-body `http` sends report.txt from the Workspace's Effector, its path relative to
 //              `/work` — the job's way out, since `/work` goes with the Sandbox
 //
 // The body's output carries the command's and the upload's answers, and the wrapper forwards it.

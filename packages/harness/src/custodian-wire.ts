@@ -13,8 +13,7 @@
 //   - `/healthz` on loopback alone (`serveHealth`): it says that the wire serves, and nothing else.
 //   - The Harness's calls to the Orchestrator for an Agent (`orchestratorReach`): to
 //     `JR2_ORCHESTRATOR_ADDR`, TLS 1.3, the placement as the server name, this key as the client
-//     certificate, and the Orchestrator's key pinned. No control Stand-in on this path: the key is
-//     the credential.
+//     certificate, and the Orchestrator's key pinned. The key is the credential.
 
 import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { closeSync, constants, fsyncSync, openSync, readSync, renameSync, writeSync } from "node:fs";

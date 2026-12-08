@@ -1,7 +1,6 @@
 // An Agent's project context, read by the Harness ITSELF through the guest agent (ADR-0062,
-// ADR-0076, ADR-0084). With a guest agent, no program of jr2's but the guest agent is in the
-// Sandbox, so no child there runs pi's loader (`project-context-main.ts` is the confined child's
-// path). The Harness does pi's walk here, as data: for each folder from the working directory up to
+// ADR-0076, ADR-0084). No program of jr2's but the guest agent is in the Sandbox, so no child there
+// runs pi's loader. The Harness does pi's walk here, as data: for each folder from the working directory up to
 // the bound it asks the guest agent for the names that pi's loaders read there, and asks git, in the
 // Sandbox, about each file that it finds. It runs nothing from what it reads: the text only goes in
 // jr2's copy of pi's frame (`projectContextText`).
@@ -14,9 +13,9 @@
 // this module or make it hold more than its bounds.
 //
 // The same files in the same order as pi's `loadProjectContextFiles` and `loadSkills` at the pin,
-// and the same rules of git as `project-context-main.ts` (ADR-0062). Where this differs:
+// and git's rules for each file (ADR-0062). Where this differs:
 // - The walk asks for no folder above the bound (ADR-0062: "asks for no folder above the bound");
-//   pi's walk reads them, and the confined path drops their files after.
+//   pi's walk reads them.
 // - The image user's folder (`~/.pi/agent` in the Sandbox's HOME) is read with no link at any part:
 //   each read there is a safe read beneath that folder (ADR-0076), so a link there loads nothing, and
 //   no name but those of pi's loaders is asked for (not `auth.json`, `settings.json`, `models.json`).
@@ -67,7 +66,7 @@ export type GuestLoad = {
 /** Why the load stops: a bound, a timeout, or the spawner's end. */
 class Stop extends Error {}
 
-/** The repo that judges the files of a real folder (`project-context-main.ts`). */
+/** The repo that judges the files of a real folder. */
 type Repo = { top: string } | "none" | "unknown";
 
 const within = (path: string, folder: string): boolean =>
@@ -228,7 +227,7 @@ class Loader {
     return { code: r.error === undefined ? 0 : typeof r.code === "number" ? r.code : null, out: r.stdout };
   }
 
-  // ─── the repo, as project-context-main.ts judges it ───────────────────────
+  // ─── the repo that judges each file ──────────────────────────────────────
 
   async #hasGit(folder: string): Promise<boolean> {
     for (let at = folder; ; at = dirname(at)) {
@@ -276,8 +275,8 @@ class Loader {
     return stripBom(r.out);
   }
 
-  /** What loads for the file at `path` (`judge` of project-context-main.ts): the index's text for a
-   * tracked file, `work()` for a file that git neither tracks nor ignores, else undefined. */
+  /** What loads for the file at `path`: the index's text for a tracked file, `work()` for a file
+   * that git neither tracks nor ignores, else undefined. */
   async #judge(path: string, work: () => Promise<string | undefined>, follow = true): Promise<string | undefined> {
     if (this.#cwdRepo === "none") return work();
     const dirReal = (await this.#stat(dirname(path)))?.realpath;
@@ -340,7 +339,7 @@ class Loader {
   }
 
   /** The context file of `path`'s folder as git shows it: `path`, or the next name after it in
-   * pi's order (`shown` of project-context-main.ts). */
+   * pi's order. */
   async #shown(path: string): Promise<ContextFile | undefined> {
     for (let at: string | undefined = path; at !== undefined; ) {
       const file: string = at;
@@ -539,7 +538,7 @@ class Loader {
     return this.#skillsIn(dir, true, user, ignore(), dir, 0);
   }
 
-  /** `skill` as git shows it (`shownSkill` of project-context-main.ts). */
+  /** `skill` as git shows it. */
   async #shownSkill(skill: Skill, user: boolean): Promise<Skill | undefined> {
     if (user) return skill;
     const text = await this.#judge(skill.filePath, () => this.#readReal(skill.filePath));

@@ -19,7 +19,8 @@
 //   read), and then a Handoff with the branch `main`. Each nested cut is `refused`, and the nested
 //   body routes it to its output.
 //
-// The Effectors run in this tier's own image (`images/effector`): the Sandbox Image has no ssh.
+// Each push runs in the `effector` container of its Workspace's Custodian pod, whose Kit image holds
+// git and ssh (ADR-0068).
 import { z } from "zod";
 import { assign } from "xstate";
 import {

@@ -1,8 +1,7 @@
-// The steps of a Handoff in the Harness, with a guest agent (ADR-0076, ADR-0080): the bundle step of
-// the source Harness and the land of the child's Harness. No Node of jr2's is in a Sandbox, so the
-// code of each step runs here, and only its git commands and file ops run in the Sandbox, through
-// the guest agent (`guestStepIO`). With the confined child the same steps are programs in the
-// Sandbox (`handoff-bundle-main.ts`, `handoff-land-main.ts`).
+// The steps of a Handoff in the Harness (ADR-0080, ADR-0084): the bundle step of the source Harness
+// and the land of the child's Harness. No Node of jr2's is in a Sandbox, so the code of each step
+// runs here, and only its git commands and file ops run in the Sandbox, through the guest agent
+// (`guestStepIO`).
 //
 // The bundle step (`bundleGuest`):
 //
@@ -32,8 +31,7 @@ import { join } from "node:path";
 import type { ChildPolicy } from "./children.ts";
 import { CLEAN, stepProbe } from "./cut.ts";
 import { findImageGit, type ImageGit } from "./repo-network.ts";
-import { LandFault, LandParser } from "./handoff-form.ts";
-import { HANDOFF_LAND_DIR, landedFolder } from "./handoff-land-main.ts";
+import { HANDOFF_LAND_DIR, LandFault, LandParser, landedFolder } from "./handoff-form.ts";
 import { pointersOfRange, rangeOf, type GitBytes } from "./lfs-pointer.ts";
 import { FileOpError, SpawnerGoneError, TOO_LARGE, type Spawner } from "./spawner.ts";
 import { guestStepIO, StepStopped, type StepIO, type StepRead, type StepWrite } from "./step-io.ts";

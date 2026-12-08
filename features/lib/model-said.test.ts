@@ -228,7 +228,7 @@ test("after a Harness restart: what the model said after the re-admission prompt
   assert.equal(saidAfterPrompt("[advisor] [prompt] [t0-a] x", "advisor", "Your previous turn was cut"), undefined);
 });
 
-// The Harness container of a Workspace's Custodian pod, restarted in place, keeps its pod, and the
+// The `harness` container of a Workspace's Custodian pod, restarted in place, keeps its pod, and the
 // reap when the run settles takes the pod and every log it held: the restarted container's log is
 // followed while it lives.
 const custodianPod = (restartCount: number, state: Record<string, unknown>) => ({

@@ -139,8 +139,8 @@ test("proxy's record of the fetches is checked for its shape and bounded", () =>
 
 test("the Sandbox's processes get the Stand-in of each granted secret, which JR2_HELD_SECRETS does not name (ADR-0059)", () => {
   // The operator gives a granted secret in JR2_GRANTED_SECRETS alone, because the Harness's loopback swaps only the
-  // model keys and the MCP servers' secrets; the Harness of a Workspace stopped with "the workspace() grants
-  // PROBE_KEY, and the pod holds no Stand-in for it".
+  // model keys and the MCP servers' secrets. Without these Stand-ins, the Harness of a Workspace stops with "the
+  // workspace() grants PROBE_KEY, and the Harness holds no Stand-in for it".
   const env = { JR2_HELD_SECRETS: "JR2_PROVIDER_API_KEY", JR2_GRANTED_SECRETS: " PROBE_KEY ,," };
   assert.deepEqual(
     [...sandboxStandIns(env)],

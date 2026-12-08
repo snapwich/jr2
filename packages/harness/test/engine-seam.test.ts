@@ -40,7 +40,7 @@ const models = modelsFor(
   {},
 );
 
-/** The Custodian's surface read, answered in process: a Menu with nothing in it. */
+/** The Orchestrator's surface read, answered in process: a Menu with nothing in it. */
 const fetchSurface: typeof fetch = async () =>
   new Response(JSON.stringify({ instanceId: "i", runId: "r", menu: [], allowed: [] }), {
     headers: { "content-type": "application/json" },
@@ -98,7 +98,7 @@ test("a Turn runs on any EngineAdapter: the part it opens, the run it gives, the
   const printed: string[] = [];
   const turn = runSubmissionFor({
     models,
-    menu: { url: "http://custodian.invalid", token: "t", fetch: fetchSurface },
+    menu: { url: "https://orchestrator.test:9443", fetch: fetchSurface },
     children,
     agentName: "coder",
     instanceId: "i",
@@ -220,7 +220,7 @@ test("the Turn blocks a second pick of one model answer: the first is the first 
   };
   const turn = runSubmissionFor({
     models,
-    menu: { url: "http://custodian.invalid", token: "t", fetch: fetchSurface },
+    menu: { url: "https://orchestrator.test:9443", fetch: fetchSurface },
     children,
     agentName: "coder",
     instanceId: "i",
@@ -241,8 +241,8 @@ test("the Turn blocks a second pick of one model answer: the first is the first 
   ]);
 });
 
-// ADR-0076: every Agent of a Sandbox shares one Landlock domain, so an engine that runs its loop in
-// a process of the domain could be driven by another Agent's code (its stdin, its environ). jr2
+// ADR-0076: every Agent of a Sandbox shares one domain, so an engine that runs its loop in a
+// process of the domain could be driven by another Agent's code (its stdin, its environ). jr2
 // refuses such an adapter; pi runs its loop in the Harness process.
 test("an adapter whose engine runs in the domain is refused; pi's runs in the Harness process", () => {
   assert.equal(ENGINE_ADAPTER.loop, "harness");

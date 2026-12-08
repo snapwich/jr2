@@ -27,11 +27,11 @@
 // fact: the Agent owns the repository and can move the branch at any time, so the next push trusts
 // none of it and derives everything again from the remote and the Agent's objects.
 //
-// The repository is the Agent's, so every git call also runs in the domain (`children.ts`,
-// ADR-0076): a filter or a textconv that the shared `.git/config` names runs in git's process, and
-// that process never reaches the control Stand-in. The bundle is written and removed, and the
-// repository's git dirs are listed and their state files read, by the spawner too, so the kernel
-// applies the domain's rules to each path. The Harness process touches no path of the Agent's.
+// The repository is the Agent's, so every git call also runs in the Sandbox, through the guest agent
+// (`children.ts`, ADR-0084): a filter or a textconv that the shared `.git/config` names runs in
+// git's process there, and never in the Harness's pod. The bundle is written and removed, and the
+// repository's git dirs are listed and their state files read, through the guest agent too. The
+// Harness process touches no path of the Agent's.
 
 import { randomUUID } from "node:crypto";
 import { runIn, type ChildPolicy } from "./children.ts";

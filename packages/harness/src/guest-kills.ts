@@ -16,8 +16,8 @@
 //     counted, and said once in each window. The pod's list keeps `KEPT_KILLS` kills, so a flood
 //     could only push real kills out of it;
 //   - nothing here keeps more than a few numbers, and nothing throws out of `receive`.
-// The kills then go on the same path as a kill of the Harness's own guard (`KillBoard`): the
-// running `bash` calls, the streams, and the pod's list (`pod-kills.ts`).
+// The kills then go on the board (`KillBoard`): to the running `bash` calls, the streams, and the
+// pod's list (`pod-kills.ts`).
 
 import { formatBytes, KillBoard, type AnnouncedKill } from "./kill-board.ts";
 import { KILL_CAUSES, MAX_KILLED_PROCESSES, type KillCause } from "./wire.ts";
@@ -81,7 +81,7 @@ export function parseKillEvent(f: Record<string, unknown>):
 /**
  * The kills of one Sandbox's guest agent: `receive` takes each event that the spawner client read
  * (`SpawnerOptions.onEvent`), and the board's `watch`, `onKill` and `onTold` are what a turn and the
- * Harness's routes use, as with the Harness's own guard.
+ * Harness's routes use.
  */
 export class GuestKills {
   readonly #board = new KillBoard();

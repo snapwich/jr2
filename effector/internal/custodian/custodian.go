@@ -59,7 +59,7 @@ const (
 	// GuestPort is where a guest agent dials the Effector: a Sandbox's, and a Command pod's.
 	GuestPort = 7444
 	// HealthPort is the loopback port of `/healthz`, for the exec probe
-	// (`effector healthcheck http://127.0.0.1:8083/healthz`).
+	// (`jr2-probe http http://127.0.0.1:8083/healthz`).
 	HealthPort = 8083
 )
 

@@ -1,7 +1,7 @@
 // The continue-after-signed-push claim (ADR-0067): after a signed push, a correct Agent continues
 // its work on its branch and leaves the pushed commits as they are, so its next push publishes.
 //
-// `publish` enters a state that runs a SIGNED push from the Workspace's Sandbox Effector to the
+// `publish` enters a state that runs a SIGNED push from the Workspace's Effector to the
 // seed's push remote. The pick is outstanding while it runs; its answer is the push's output, and
 // beside it the paragraph a signed push owes the Agent: its commits were re-created as signed
 // copies with new ids, the branch was moved to them (or not, and why), the files did not change,
@@ -14,8 +14,9 @@
 // the step reads on the push remote: the model chose its order before it read any post-push text
 // (ADR-0066).
 //
-// The Effector runs in this module's own image (`images/effector`: git and ssh); its Repo Slot binds
-// the seed's push remote over ssh, whose keys the scenario writes into its namespace (`jr2.config.ts`).
+// The push runs in the `effector` container of the Custodian pod, whose Kit image holds git and ssh
+// (ADR-0068). Its Repo Slot binds the seed's push remote over ssh, whose keys the scenario writes into
+// its namespace (`jr2.config.ts`).
 //
 // Filename `continue-after-signed-push.ts` → workflow "continue-after-signed-push".
 

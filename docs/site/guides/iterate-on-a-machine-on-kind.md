@@ -42,6 +42,8 @@ jr2 up
 
 For an Instance that has only `ping`, the output is:
 
+<!-- output: not run -->
+
 ```text
 jr2 up — instance "my-instance" → context kind-jr2 / namespace my-instance
 typecheck: tsc --noEmit (the instance's own compiler)
@@ -54,7 +56,7 @@ sandbox images: skipped (no registered Machine composes a Sandbox)
 orchestrator: applying (image ghcr.io/snapwich/jr2-orchestrator:<version>)
 orchestrator: waiting for rollout
 orchestrator: verified — 1 pod(s) running ghcr.io/snapwich/jr2-orchestrator:<version>
-instance effector: none (no Effect is placed there, and no Hook needs it)
+Instance Effector: none (no Effect is placed there, and no Hook needs it)
 assembly: publishing 0756fbb530cb (current is 50e6f81e3bfb)
 assembly: 0756fbb530cb is current — workflows: ping
 …

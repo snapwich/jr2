@@ -56,7 +56,7 @@ type MacChecker interface {
 // Options configure a Server.
 type Options struct {
 	Runner Runner
-	// Mac serves `POST /mac`; nil, the route is not served (a Sandbox Effector serves no Hook).
+	// Mac serves `POST /mac`; nil, the route is not served (the Effector of a Sandbox's Custodian serves no Hook).
 	Mac MacChecker
 	// Scrubber is the last pass over every answer's bytes before they leave.
 	Scrubber *scrub.Scrubber

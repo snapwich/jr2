@@ -106,13 +106,15 @@ Each run of "generate" makes a new key, so your key and its fingerprint are diff
 
 Add the public key to the repository as a deploy key. Then push Enter. At the end, `jr2 up` shows the key again:
 
+<!-- output: not run -->
+
 ```text
 …
 converged — `jr2 run <workflow>` when ready
 git ssh: a deploy key was generated into "github-deploy-key" this converge and nothing has registered it yet:
   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGeFTbAhIVF4+h0L0T+jix9DjRb6fZJuTO+YB/TLHYyk jr2-git-ssh
   until it is registered, git@github.com:<you>/app.git will not sync (the Orchestrator serves anyway)
-  the cache agent retries on its own — `jr2 status` reports each Repo's last error per node
+  the Repo cache tries again at its next fetch — `jr2 status` prints each Repo's last fetch or git's error
 ```
 
 `jr2 up` asks once for each Secret that does not exist. When the Secret exists, it does not ask again.
@@ -143,7 +145,7 @@ kubectl -n <namespace> create secret generic <name> --from-file=identity=<privat
 ```
 
 With `known_hosts`, the Repo cache accepts only the host keys in that file. With no `known_hosts`, it accepts the host
-key on the first connection, and keeps it while the Repo cache agent runs.
+key on the first connection, and keeps it while the Repo cache runs.
 
 ## Narrow the match
 

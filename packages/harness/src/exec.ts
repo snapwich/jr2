@@ -1,11 +1,10 @@
-// The exec (ADR-0067): where a Machine's `command` Effect runs — the Harness container of its
-// Workspace's Sandbox, started by the spawner in the domain, as the Agent's `bash` runs, with the
-// same env — the Stand-ins the `workspace()` grants, and no credential of its own (`children.ts`,
-// ADR-0076). It is the Agent's user and sees the Sandbox Image's tools. Its program and input come
-// from `/work`, so it is Workspace code: it never reaches the control Stand-in. The cut (`cut.ts`)
-// is an exec too, marked `step: "cut"` by the Orchestrator: with the confined child it is a program
-// in the domain; with a guest agent it is a step of this process (`ExecStep`, ADR-0076), whose git
-// runs in the Sandbox through the guest agent.
+// The exec (ADR-0067): where a Machine's `command` Effect runs — its Workspace's Sandbox, started
+// through the guest agent, as the Agent's `bash` runs, with the same env — the Stand-ins the
+// `workspace()` grants, and no credential of its own (`children.ts`, ADR-0084). It is the Agent's
+// user and sees the Sandbox Image's tools. Its program and input come from `/work`, so it is
+// Workspace code. The cut (`cut.ts`) is an exec too, marked `step: "cut"` by the Orchestrator: it is
+// a step of this process (`ExecStep`, ADR-0076), whose git runs in the Sandbox through the guest
+// agent.
 //
 // Five claims, each a test in exec.test.ts:
 //
@@ -64,8 +63,7 @@ export type ExecStep = (req: ExecRequest, signal: AbortSignal) => Promise<string
 
 export type ExecsOptions = {
   /** The steps that this Harness runs itself, by the name that `ExecRequest.step` gives. An exec
-   * that names a step that is not here runs its argv, as each exec does (the confined child runs
-   * the step's program). */
+   * that names a step that is not here runs its argv, as each exec does. */
   steps?: Partial<Record<NonNullable<ExecRequest["step"]>, ExecStep>>;
   /** How each exec starts: in the domain, with its env (ADR-0076). */
   children: ChildPolicy;

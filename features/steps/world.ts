@@ -185,7 +185,7 @@ export class E2EWorld {
   endpointBefore?: string;
   /** @kind: stdout of the last command run INSIDE a Sandbox container (ADR-0013 boundary probes). */
   podSays?: string;
-  /** A held secret's Stand-in, as the Harness container's file holds it (ADR-0076). */
+  /** A held secret's Stand-in, as the `harness` container of the Custodian holds it (ADR-0059). */
   standIn?: string;
   /** @kind: the branch head sha captured when the review worktree was attached — the ref the
    * ADR-0028 review Worktree scenario asserts unmoved after the stray commit. */
@@ -210,8 +210,7 @@ export class E2EWorld {
    * take all of them, so the assertion (and the teardown) works from this set, not from the tag. */
   plantedRefs?: Record<string, string[]>;
   /** The refs of the instance's image map that each node held before the sweep. A node holds only
-   * the images that it ran or that `kind load` put there: the Custodian's pinned Envoy is pulled only
-   * on a Sandbox node, so a control-plane node of a cluster with workers has none. */
+   * the images that it ran or that `kind load` put there. */
   mapRefsBefore?: Record<string, string[]>;
   /** @kind: the kind nodes whose loopback the metadata scenario gave the metadata address
    * (ADR-0076), for the After hook to take it away. */
@@ -240,7 +239,7 @@ export class E2EWorld {
    * Harness, so this is the only fake left in the tier — see `fake-provider.ts`. */
   provider?: FakeProvider;
   /** The key the scripted model wants (ADR-0059) — this scenario's `harness.provider.apiKey`, which
-   * the Custodian holds and the Harness container must not. */
+   * `proxy` holds and the `harness` container must not. */
   providerKey?: string;
   /** @kind: the value of `PROBE_KEY`, the held secret the `sibling` workflow grants its Agents'
    * programs (ADR-0076). The Custodian alone holds it. */
@@ -249,7 +248,7 @@ export class E2EWorld {
    * Instance Effector holds. The steps look for every form of it in what came back. */
   echoToken?: string;
   /** This scenario's `echo-bearer` (ADR-0068): the bearer of the `effected` workflow's file-body
-   * http, which the Custodian holds for that Sandbox Effector; the Effector holds its Stand-in. */
+   * http, which that Workspace's Effector holds (ADR-0068). */
   echoBearer?: string;
   /** @kind and @model: the fake remote MCP server this scenario's pods reach (ADR-0079), on the
    * host. See `fake-mcp.ts`. */
@@ -273,7 +272,7 @@ export class E2EWorld {
   /** @kind: the `self-token` the `dispatched` workflow's target names (ADR-0071), per scenario. The
    * dispatch scenario writes it as this Instance's token before `jr2 up`. */
   selfToken?: string;
-  /** @kvm: the Harness container's memory.events counts before and after a kernel kill (ADR-0061). */
+  /** @kvm: the `sandbox` container's memory.events counts before and after a kernel kill (ADR-0061). */
   oomBefore?: { oom: number; oomKill: number };
   oomAfter?: { oom: number; oomKill: number };
   /** @kvm: the User Container's memory.events counts before its hog, and what the hog's exec said (ADR-0061). */
@@ -328,7 +327,7 @@ export class E2EWorld {
   /**
    * Adopt the shared kind instance (@kind scenarios) under a FRESH namespace. The Repo its
    * workflows bind is not on disk at all: it is served in-cluster by url (`steps/seed.ts`), and
-   * the cache agent clones it onto whichever node a Sandbox lands on (ADR-0051).
+   * the Repo cache clones it the first time that a Sandbox needs it (ADR-0051).
    *
    * Also starts this scenario's scripted MODEL (ADR-0038) and publishes its address to the `jr2`
    * binary. HOST-SIDE, on an ephemeral port, so `--parallel` stays safe and the tier needs neither
@@ -613,7 +612,7 @@ export class E2EWorld {
    * @kind: keep the run's feed (`GET /runs/:runId/events`, the Instance band) in `feed` until
    * `cleanup`, for the failure dump. Its Effect lines carry each Effect's output (ADR-0067): a
    * push's outcome, its reason and its stage. The feed replays none of them on attach, and the
-   * Sandbox Effector that made them is reaped with the Workspace, so no later read finds them. A
+   * Workspace's Effector that made them is reaped with the Workspace, so no later read finds them. A
    * read that fails writes its reason into `feed`, and the scenario goes on.
    */
   recordFeed(runId: string): void {
@@ -908,8 +907,7 @@ export class E2EWorld {
     });
     this.serverProc = proc;
     proc.stderr?.on("data", () => {}); // drain so the pipe never blocks
-    // The entrypoint announces one JSON object per line; the `{ url }` line is the address (an
-    // instance with a data plane announces its Repo resources on later lines — ADR-0051).
+    // The entrypoint announces one JSON object per line; the `{ url }` line is the address.
     const announced = await new Promise<Announcement>((resolve, reject) => {
       let buf = "";
       proc.stdout!.on("data", (d: Buffer) => {

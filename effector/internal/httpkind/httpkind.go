@@ -49,7 +49,7 @@ type Runner struct {
 	// Guard judges each address that a call dials (ADR-0059). nil is the zero Guard; a test sets
 	// its loopback as exempt.
 	Guard *dialguard.Guard
-	// WorkRoot is the Agent's work volume, read-only (/work): a Sandbox Effector's. Empty in the
+	// WorkRoot is the Agent's work volume, read-only (/work), when it is mounted. Empty in the
 	// Instance Effector, which has no Worktree.
 	WorkRoot string
 	// Sandbox, when set, is the Sandbox's guest agent (the Effector of a Sandbox's Custodian,

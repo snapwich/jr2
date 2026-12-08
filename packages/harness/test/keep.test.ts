@@ -133,17 +133,16 @@ test("written locally first: a restart sends what the Orchestrator did not take,
   }
 });
 
-test("the send to the Custodian states the Stand-in and the slot, and reads the answer", async () => {
+test("the send to the Orchestrator states the slot and no bearer, and reads the answer", async () => {
   const seen: Array<{ url: string; init: RequestInit }> = [];
   const answers = [
     new Response("{}", { status: 200 }),
     new Response("{}", { status: 409 }),
-    new Response("{}", { status: 200, headers: { "x-jr2-custodian": "unreachable" } }),
+    new Response("{}", { status: 502 }),
     new Response("{}", { status: 403 }),
   ];
   const send = keepSendOver({
-    url: "https://custodian.jr2.internal/",
-    token: "stand-in",
+    url: "https://orchestrator.test:9443/",
     fetch: (async (url: string, init: RequestInit) => {
       seen.push({ url, init });
       return answers.shift()!;
@@ -155,14 +154,13 @@ test("the send to the Custodian states the Stand-in and the slot, and reads the 
   assert.equal(await send("r/root/coder", "root/coder", entries, signal), "again");
   assert.equal(await send("r/root/coder", "root/coder", entries, signal), "again");
   assert.equal(await send("r/root/coder", "root/coder", entries, signal), "refused");
-  assert.equal(seen[0]!.url, "https://custodian.jr2.internal/agents/r%2Froot%2Fcoder/conversation");
+  assert.equal(seen[0]!.url, "https://orchestrator.test:9443/agents/r%2Froot%2Fcoder/conversation");
   const headers = seen[0]!.init.headers as Record<string, string>;
-  assert.equal(headers.authorization, "Bearer stand-in");
+  assert.equal(headers.authorization, undefined);
   assert.equal(headers["x-jr2-slot"], "root/coder");
   assert.deepEqual(JSON.parse(String(seen[0]!.init.body)), { entries });
   const failing = keepSendOver({
-    url: "http://jr2-custodian",
-    token: "t",
+    url: "https://orchestrator.test:9443",
     fetch: (async () => {
       throw new TypeError("fetch failed");
     }) as typeof fetch,
@@ -228,8 +226,7 @@ test("a Turn never waits on the sender: a send that never answers, and the Turn 
       {},
     ),
     menu: {
-      url: "http://custodian.invalid",
-      token: "t",
+      url: "https://orchestrator.test:9443",
       fetch: (async () =>
         new Response(JSON.stringify({ instanceId: "i", runId: "r", menu: [], allowed: [] }), {
           headers: { "content-type": "application/json" },

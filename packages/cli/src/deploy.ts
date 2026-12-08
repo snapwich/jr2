@@ -14,14 +14,12 @@ import {
   callerTokenDigest,
   callerTokenSecret,
   CA_CONFIGMAP,
-  CONVERSATIONS_VOLUME,
   HOOK_DIGESTS_KEY,
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
   GIT_SSH_SECRET,
   HELD_CONFIGMAP,
   HELD_MOUNT,
-  heldManifestKey,
   heldSecretsSecret,
   containerEnvLiterals,
   HARNESS_ENV_SECRET,
@@ -29,8 +27,6 @@ import {
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
   IMAGES_MOUNT,
-  HARNESS_CONFIGMAP,
-  HARNESS_CONFIG_KEY,
   INSTANCE_HARNESS_PODS_SERVICE,
   INSTANCE_HARNESS_SERVICE,
   HARNESS_LISTENER_PORT,
@@ -46,17 +42,15 @@ import {
   STATE_VOLUME_DEFAULT,
   memoryBytes,
   type EffectorPlan,
-  GIT_PUSH_MANIFEST_KEY,
   LABEL_GIT_PUSH,
   GIT_CLONE_MANIFEST_KEY,
   LABEL_GIT_CLONE,
   type GitCloneSecret,
-  type GitPushManifest,
   type HarnessConfig,
   type JR2Config,
   isStdioServer,
   mcpTimeoutMs,
-  type HeldManifest,
+  type HeldBinding,
   type PriorityClasses,
   type SandboxConfig,
 } from "@jr2/orchestrator/internal";
@@ -64,7 +58,6 @@ import {
 export {
   INSTANCE_HARNESS_PODS_SERVICE,
   GIT_SSH_SECRET,
-  HARNESS_CONFIGMAP,
   HARNESS_ENV_SECRET,
   INSTANCE_HARNESS_SERVICE,
   KIT_VERSION,
@@ -259,24 +252,6 @@ export function hookDigestsObject(
   };
 }
 
-/** The digest of the Instance Harness's trust files, on its pod template (ADR-0020, ADR-0084). */
-export const ANNOTATION_HELD_DIGEST = "jr2.dev/held-digest";
-
-/** The digest of the `jr2-harness` ConfigMap's text (`harnessConfigJson`), on the Instance
- * Harness's pod template: the Harness reads the text once, at start, so an edit to the custom
- * provider, a gateway or an MCP server (ADR-0079) rolls the pod. The text holds no value, so the
- * digest is not keyed. */
-export const ANNOTATION_HARNESS_CONFIG_DIGEST = "jr2.dev/harness-config-digest";
-
-/** How long the Instance Harness pod is given to stop (ADR-0031's drain): on SIGTERM it stops
- * admitting and finishes the Turns it holds, so the grace is a Turn's worst case. `jr2 up` waits
- * out a rollout that long, and no longer. */
-export const INSTANCE_HARNESS_DRAIN_SECONDS = 600;
-
-/** The Instance Harness's conversations volume (ADR-0031): the StatefulSet's one claim, and the
- * PVC ordinal 0 gets from it — `<claim>-<statefulset>-<ordinal>`. */
-export const INSTANCE_HARNESS_PVC = `${CONVERSATIONS_VOLUME}-${INSTANCE_HARNESS_SERVICE}-0`;
-
 /** The operator's install location — per-cluster, shared by every instance (ADR-0019). */
 export const OPERATOR_NAMESPACE = "jr2-system";
 export const OPERATOR_DEPLOYMENT = "jr2-controller-manager";
@@ -402,7 +377,7 @@ export function priorityClassNames(classes: PriorityClasses | undefined): { cont
 /**
  * The PriorityClasses `jr2 up` creates, cluster-scoped, beside the CRDs (ADR-0060) — one manifest
  * each, and none for a key `priorityClasses` names, since the cluster then has its own scheme.
- * `jr2-control` preempts lower priorities: the Orchestrator, the operator, the Repo cache agent and the
+ * `jr2-control` preempts lower priorities: the Orchestrator, the operator, the Repo cache and the
  * Instance Effector are small and fixed, and the first three are needed by every Sandbox.
  * `jr2-sandbox` never preempts: a waiting Sandbox evicts nobody, and an ordinary pod (priority 0)
  * cannot preempt a live one. Both stay far below the
@@ -428,7 +403,7 @@ export function priorityClassObjects(classes: PriorityClasses | undefined): stri
             PRIORITY_CLASS_CONTROL,
             100000,
             "PreemptLowerPriority",
-            "jr2 control: the Orchestrator, the operator and the Repo cache agent (ADR-0060)",
+            "jr2 control: the Orchestrator, the operator and the Repo cache (ADR-0060)",
           ),
         ]
       : []),
@@ -446,30 +421,27 @@ export function priorityClassObjects(classes: PriorityClasses | undefined): stri
 }
 
 /**
- * One Harness pod's held objects (ADR-0059): what `jr2 up` placed in it, ready to become objects.
- * A Workspace's, or the Instance Harness's.
+ * One Custodian's held objects (ADR-0059): what `jr2 up` placed in it, ready to become objects.
+ * A Workspace's, or the Instance Custodian's.
  */
 export type HeldPodObjects = {
   /** The pod key (`INSTANCE_HARNESS_HELD_POD`, `workspaceHeldPod`). */
   pod: string;
-  manifest: HeldManifest;
-  /** Its literal values, by name — for its `jr2-held-secrets-<pod>` Secret; never in the manifest,
-   * never in a ConfigMap. */
+  /** The bindings of the names it holds: names, hosts and headers, never a value. */
+  secrets: HeldBinding[];
+  /** Its literal values, by name — for its `jr2-held-secrets-<pod>` Secret; never in a ConfigMap. */
   values: Record<string, string>;
 };
 
 /**
- * What `jr2 up` resolved about held secrets (ADR-0059), ready to become objects. Values appear in
- * two places only: each pod's `values` (the literals, for its own `jr2-held-secrets-<pod>` Secret)
- * and the CA's and the leaves' keys — each lands in a Secret no Harness container mounts.
+ * What `jr2 up` resolved about held secrets (ADR-0059), ready to become objects. A value is in one
+ * place only: a pod's `values` (the literals, for its own `jr2-held-secrets-<pod>` Secret), which
+ * the `proxy` container of its Custodian mounts and no `harness` container mounts.
  */
 export type HeldObjects = {
-  /** Every Harness pod the walk found, each with what its Custodian holds. */
+  /** Every Custodian the walk found, each with what it holds. */
   pods: HeldPodObjects[];
 };
-
-/** Does any pod hold a secret? */
-export const holdsAny = (held: HeldObjects): boolean => held.pods.some((p) => p.manifest.secrets.length > 0);
 
 /** What `jr2 up` does with the state volume claim (ADR-0065): the size to apply and the one line
  * that says what changed, or the refusal's text. */
@@ -538,10 +510,8 @@ export function instanceObjects(opts: {
   harness?: HarnessConfig;
   /** The config's `sandbox` block: the literals of `sandbox.env` go into `jr2-sandbox-env`. */
   sandbox?: SandboxConfig;
-  /** The config's `mcp` block (ADR-0079), for the `jr2-harness` ConfigMap. */
-  mcp?: JR2Config["mcp"];
-  /** Held secrets (ADR-0059): the Custodian's objects. The `jr2-held` ConfigMap is applied always —
-   * every Harness pod runs a Custodian — and the rest only while a secret is held. */
+  /** Held secrets (ADR-0059): the Custodians' objects. The `jr2-held` ConfigMap is applied always, and the rest only
+   * while a secret is held. */
   held: HeldObjects;
   /** The Instance Custodian's Harness (instance-custodian.ts, ADR-0031, ADR-0058): its address, `host:8443`, and its
    * public key, raw 32 bytes in base64, which the Orchestrator pins. Absent: no Menu-only Agent, no Harness. */
@@ -561,10 +531,10 @@ export function instanceObjects(opts: {
   imageRefs: Record<string, unknown>;
   /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
   priorityClasses?: PriorityClasses;
-  /** Each `git.credentials` entry's push Secret and the manifest the provision reads (ADR-0051). */
-  gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }>; manifest: GitPushManifest };
-  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the cache agent spends. The
-   * Orchestrator names it from `git-clone.json` and never holds it. */
+  /** Each `git.credentials` entry's push Secret (ADR-0051). */
+  gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }> };
+  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the Repo cache spends. The
+   * Orchestrator never holds it. */
   gitClone?: readonly GitCloneSecret[];
   /** The Isolation case of the Instance (ADR-0085): the case that this converge found, or else the case that the
    * Orchestrator has from an earlier converge (`deployedIsolation`). In the Kata case, the name of jr2's RuntimeClass,
@@ -615,18 +585,6 @@ export function instanceObjects(opts: {
       subjects: [{ kind: "ServiceAccount", name: ORCHESTRATOR_SA, namespace: opts.namespace }],
     },
     {
-      // What this instance can REACH (ADR-0018), consumed by every Harness container at pod boot.
-      // Deployment fact, so it is config (ADR-0050) — and it carries NO Agents: a Machine carries
-      // its own and the definition rides each admission (ADR-0049), so a provider edit is the only
-      // thing this ConfigMap + a pod restart still delivers.
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: meta(HARNESS_CONFIGMAP),
-      data: {
-        [HARNESS_CONFIG_KEY]: harnessConfigJson(opts.harness, opts.mcp),
-      },
-    },
-    {
       // The resolved image map (ADR-0037/0038): what a Sandbox is made of, read PER PROVISION
       // from the mount below. A ConfigMap and not Deployment env, because env is a pod-template
       // change: adding a CLI to a Sandbox Dockerfile would roll the Orchestrator and put every
@@ -637,24 +595,13 @@ export function instanceObjects(opts: {
       metadata: meta(IMAGES_CONFIGMAP),
       data: { [IMAGES_KEY]: imagesJson },
     },
-    // Held secrets (ADR-0059): what `jr2 up` DECLARES. A pod's `held-<pod>.json` is what its
-    // composition reads — the Orchestrator per provision from the mount below, `jr2 up` for the
-    // Instance Harness — and the Custodian's program is here once. Envoy's per-pod files are
-    // rendered by whoever makes the pod, never collected here: a shared object stops at 1 MiB.
-    // Names, hosts, headers: never a value.
+    // Names only: never a value.
     {
       apiVersion: "v1",
       kind: "ConfigMap",
       metadata: meta(HELD_CONFIGMAP),
       data: {
-        ...Object.fromEntries(opts.held.pods.map((p) => [heldManifestKey(p.pod), JSON.stringify(p.manifest, null, 2)])),
-        // The push manifest (ADR-0051): which entries have a push Secret, and what each can spend.
-        // Names only; the provision names the matched entry's Secret on the Sandbox CR.
-        ...(opts.gitPush?.manifest.entries.length
-          ? { [GIT_PUSH_MANIFEST_KEY]: JSON.stringify(opts.gitPush.manifest, null, 2) }
-          : {}),
-        // The clone manifest (ADR-0068): which entries' clone Secrets exist, by name. The Orchestrator
-        // names one as a Repo's `secretRef` only when it is listed here.
+        // The clone manifest (ADR-0068): which entries' clone Secrets exist, by name.
         ...(opts.gitClone?.length
           ? {
               [GIT_CLONE_MANIFEST_KEY]: JSON.stringify(
@@ -666,8 +613,8 @@ export function instanceObjects(opts: {
           : {}),
       },
     },
-    // Each entry's clone Secret (ADR-0068), in Flux's key names: the operator's cache agent reads the
-    // one a Repo's `secretRef` names. The Orchestrator neither writes nor reads it.
+    // Each entry's clone Secret (ADR-0068), in Flux's key names: the Repo cache reads the one that its config names
+    // for the entry. The Orchestrator neither writes nor reads it.
     ...(opts.gitClone ?? []).map(
       (s): KubeManifest => ({
         apiVersion: "v1",
@@ -678,9 +625,8 @@ export function instanceObjects(opts: {
       }),
     ),
     // Each entry's push Secret (ADR-0051): what it pushes and signs with, in Flux's key names where
-    // Flux has them. The Orchestrator's pod template projects one into the Sandbox Effector of a Sandbox whose push
-    // the entry's match covers; nothing else mounts it. And each entry's token Secret, which holds
-    // the push token alone: only the Custodian reads it (ADR-0068).
+    // Flux has them. The operator mounts it in the Effector of each Workspace's Custodian whose Repo's url the entry's
+    // match covers; nothing else mounts it (ADR-0068).
     ...(opts.gitPush?.secrets ?? []).map(
       (s): KubeManifest => ({
         apiVersion: "v1",
@@ -825,9 +771,9 @@ export function instanceObjects(opts: {
                   // admits the Custodians is visibly one number.
                   { name: "JR2_HARNESS_LISTENER_PORT", value: String(HARNESS_LISTENER_PORT) },
                 ],
-                // The Orchestrator creates Repo resources and never clones (ADR-0051) — the cache
-                // agent on each node does, reading the credential Secret a Repo's `secretRef`
-                // names, which `jr2 up` wrote (ADR-0068) — so nothing of git's is mounted here and no
+                // The Orchestrator writes no Repo resource and never clones (ADR-0051) — the Repo cache
+                // does, reading the credential Secret that its config names, which `jr2 up` wrote
+                // (ADR-0068) — so nothing of git's is mounted here and no
                 // git token is in this container's env: state, the image map and the manifests.
                 volumeMounts: [
                   { name: "state", mountPath: "/instance/.jr2" },
@@ -835,9 +781,7 @@ export function instanceObjects(opts: {
                   // The image map, read per provision (ADR-0038). A mount, so `jr2 up` rewriting
                   // it costs one kubelet propagation window instead of a rollout.
                   { name: "images", mountPath: IMAGES_MOUNT, readOnly: true },
-                  // What each Workspace's Custodian holds, read per provision the same way
-                  // (ADR-0059): names and hosts, which this process could not derive — its `.env`
-                  // values are absent.
+                  // The `jr2-held` ConfigMap (ADR-0059): names, never a value.
                   { name: "held", mountPath: HELD_MOUNT, readOnly: true },
                   // The digests of the named Caller tokens (ADR-0078), read again when they
                   // change: a new token or a rotation costs one kubelet propagation window, about
@@ -966,10 +910,10 @@ export function trustObject(opts: {
   });
 }
 
-/** What the Instance can REACH (ADR-0018), as the `jr2-harness` ConfigMap carries it to every
- * Harness container: the custom provider without its key, the catalog gateways, and the MCP servers
- * (ADR-0079) — a remote one's url and the NAME of its secret, never a value. The check pod carries
- * the same text in its own ConfigMap (ADR-0019). */
+/** What the Instance can REACH (ADR-0018), as the `harness` container of each Custodian reads it: the custom provider
+ * without its key, the catalog gateways, and the MCP servers (ADR-0079) — a remote one's url and the NAME of its
+ * secret, never a value. The converged facts carry it to a Workspace's Custodian, the Instance Custodian's `harness`
+ * container gets it as the value of `JR2_HARNESS_JSON`, and the check pod reads it from its own ConfigMap (ADR-0019). */
 export function harnessConfigJson(harness: HarnessConfig | undefined, mcp?: JR2Config["mcp"]): string {
   return JSON.stringify(
     {
@@ -1033,10 +977,6 @@ export function instanceSecretDigest(secretData: Record<string, string>): string
   }
   return mac.digest("base64url");
 }
-
-/** The Instance Custodian's pod template digest of its Effector (ADR-0068): an HMAC over every secret input of the
- * Effector, so an edit to one rolls the pod. */
-export const ANNOTATION_EFFECTOR_DIGEST = "jr2.dev/effector-digest";
 
 /** How much more than the longest Effect timeout a stopping replica is given: room for the
  * Orchestrator's next poll to read the outcome it finished. */

@@ -6,12 +6,10 @@
 //   - the file ops, each on an absolute path in the Sandbox.
 //   - `lock`: the cut's lock of one clone.
 //
-// Two implementations. `guestStepIO` (this module) is the Harness's: each process is a spawn of the
-// guest agent, and each file op is one of the guest agent's safe ops, beneath a root with no link
+// `guestStepIO` is the Harness's: each process is a spawn of the guest agent, and each file op is one of the guest agent's safe ops, beneath a root with no link
 // in any part (`openat2`, the spawner's contract). The lock is in the Harness's memory, one for each
 // clone. No `node:fs` and no `node:child_process` here: the Harness touches no path of the Sandbox
-// itself. `localStepIO` (`step-io-local.ts`) is the confined child's: the step runs as a program
-// in the Sandbox (`node cut.ts <json>`), with node's own fs and a flock.
+// itself.
 //
 // Everything that comes back is the Sandbox's data: a program's output is bounded (`maxOut`, and a
 // bound on stderr), a file read has a `max`, a folder list has a `max`. A step that is stopped (its
@@ -56,8 +54,6 @@ export interface StepIO {
   readonly tmp: string;
   /** The Sandbox's env that a step reads: PATH, and the Custodian's URL and trust (`cutEnv`). */
   readonly env: Readonly<Record<string, string | undefined>>;
-  /** True when the step runs in the Harness, through the guest agent. */
-  readonly guest: boolean;
   run(r: StepRun): Promise<StepResult>;
   /** Whether `path` is there: a `stat`, which follows links. */
   exists(path: string): Promise<boolean>;
@@ -186,7 +182,6 @@ export function guestStepIO(children: ChildPolicy, opts: { signal?: AbortSignal 
   return {
     tmp: children.env.TMPDIR ?? "/tmp",
     env: children.env,
-    guest: true,
     run: (r) => runGuest(spawner, r, signal),
     exists: async (path) => {
       live();

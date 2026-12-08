@@ -152,14 +152,14 @@ the Pod Security level of the namespace, and for the admission policy `jr2-sandb
   - When the Machine is invoked inline, no `customize()` line can reach it:
     `refusing: workflow "<workflow>" leaves <part> open on a Machine invoked inline — no customize() reaches an actor without a slot key; declare that Machine under setup({ actors }) and bind it there  (ADR-0049, <ADR>)`
 - The [Size](../reference/glossary.md#size) of each [Workspace](../reference/glossary.md#workspace) must leave the
-  `sandbox` container enough memory and cpu: `256Mi` of memory at least. The refusal names that container "the Harness
-  container". It starts with `refusing: workflow "<workflow>": the Size leaves the Harness container`. It gives the
-  numbers that it subtracts and where each one comes from, and the field to make larger. See
-  [Size a Workspace](size-a-workspace.md). It ends with this text:
+  `sandbox` container enough memory and cpu: `256Mi` of memory at least. It starts with
+  `refusing: workflow "<workflow>": the Size leaves the sandbox container`. It gives the numbers that it subtracts and
+  where each one comes from, and the field to make larger. See [Size a Workspace](size-a-workspace.md). It ends with
+  this text:
   `; a composer retunes it where the Machine is registered: export const machine = customize(<import>, { resources: { limits: { memory: "<memory>" } } })`
   When the Machine is invoked inline, the refusal has no `customize()` line.
   - When the Size is on a Machine that a different Machine invokes, the refusal starts with
-    `refusing: workflow "<workflow>" (on the Machine composed as "<slot>"): the Size leaves the Harness container`. Its
+    `refusing: workflow "<workflow>" (on the Machine composed as "<slot>"): the Size leaves the sandbox container`. Its
     `customize()` line sets the memory of the Size through `actors`:
     `customize(<import>, { actors: { <slot>: { resources: { limits: { memory: "<memory>" } } } } })`. At each deeper
     level, the parenthetical adds ` → "<slot>"`, and the `customize()` line adds one more `actors`.

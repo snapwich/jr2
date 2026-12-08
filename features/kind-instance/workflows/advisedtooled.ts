@@ -1,7 +1,7 @@
 // The kind tier's Menu-only Agent with an MCP tool (ADR-0079, ADR-0031): `advised`, but its
 // advisor names `lookup-b` with the one tool `lookup` allowlisted. The Turn runs on the Instance
 // Harness, which all Menu-only Agents share. So the Instance Harness's Custodian holds the value of
-// `MCP_B_KEY`, the Harness container holds only its Stand-in, and the Custodian puts the value on
+// `MCP_B_KEY`, the `harness` container holds only its Stand-in, and the Custodian puts the value on
 // the call (ADR-0059). The scripted model calls the tool, reads the result, and then picks
 // `advise`: an MCP call is no pick.
 

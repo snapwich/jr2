@@ -1,6 +1,7 @@
 // Conformance (ADR-0027): the claims the socket-free tiers cannot see, driven through the REAL
-// turn loop — pi at the exact pin, the Menu over a real socket to the Custodian's address, a scripted
-// OpenAI-compatible provider choosing each turn's shape. The flue-contract tier's role, re-owned:
+// turn loop — pi at the exact pin, the Menu over mutual TLS from a fake Orchestrator's listener for
+// Harnesses, a scripted OpenAI-compatible provider choosing each turn's shape. The flue-contract
+// tier's role, re-owned:
 // its claims are jr2 requirements now, with the pinned-defect assertion INVERTED — an abort
 // mid-stream must NOT erase the assistant message (the only witness is the message array the
 // provider receives on the next turn). This suite runs in the default `test` gate (the opt-in
@@ -30,19 +31,18 @@ import { menuToolName } from "../src/menu-tools.ts";
 import { admissionFault, modelsFor } from "../src/provider.ts";
 import type { AgentDefinition, HarnessSpec } from "../src/spec.ts";
 import { runSubmissionFor } from "../src/turn.ts";
-import { MemoryGuard } from "../src/memory-guard.ts";
+import { formatBytes, KillBoard } from "../src/kill-board.ts";
 import type { HistoryView, MemoryKillsResponse, Notice, Settlement, StreamEvent } from "../src/wire.ts";
 import { startAnthropicGateway, type AnthropicGateway } from "./support/anthropic-gateway.ts";
-import { GUEST_MODE, apartChildren, deniedDir, testChildren, type Apart } from "./support/children.ts";
+import { apartChildren, testChildren, type Apart } from "./support/children.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import {
-  CONTROL_STAND_IN,
   severKeepAliveSockets,
-  startFakeCustodian,
+  startFakeOrchestrator,
   startFakeProvider,
   until,
   type FakeProvider,
-  type FakeSandbox,
+  type FakeOrchestrator,
 } from "./support/rig.ts";
 
 const AGENT = "reviewer";
@@ -101,7 +101,7 @@ const definitions: Record<string, AgentDefinition> = {
 const frameCwd: Record<string, string | undefined> = { [AGENT]: tmpdir() };
 
 let provider: FakeProvider;
-let sandbox: FakeSandbox;
+let sandbox: FakeOrchestrator;
 let app: Hono;
 /** The same composition under a toy step budget (ADR-0035) — proving `exceeded 256 steps` at the
  * shipped bound would run 256 provider rounds. The knob is a test seam, never an author surface. */
@@ -124,30 +124,23 @@ let retryApp: Hono;
 /** The same composition waiting the shipped bound for the Orchestrator's sweep (ADR-0024), so a test
  * can send the sweep after the Harness ended the run itself. */
 let sweptApp: Hono;
-/** The same composition with a memory guard that fires as a `bash` call starts (ADR-0061): a
- * scripted cgroup and recorded effects, so nothing is really killed. */
+/** The same composition with a board of memory kills on which a kill of the guard lands as a `bash`
+ * call starts (ADR-0061): what the guest agent's guard sends, so nothing is really killed. */
 let guardedApp: Hono;
 /** The same composition with a work root of its own (ADR-0075), so a Frame's cwd in
- * `<contextWork>/<slot>/<folder>` is a Repo Slot's Worktree and gets its project context (ADR-0062).
- * Its domain is also denied `contextHeld`, which stands for a file under `/run/jr2`. */
+ * `<contextWork>/<slot>/<folder>` is a Repo Slot's Worktree and gets its project context (ADR-0062). */
 let contextApp: Hono;
-/** The same, with a child entry that does not exist: each project context load fails. */
+/** The same, with a bound of 4 bytes: each project context load fails. */
 let failingContextApp: Hono;
 let contextWork: string;
-let contextHeld: string;
 const contextLog: string[] = [];
-const firing = { on: false };
-const firingGuard = new MemoryGuard(
-  { limit: () => 2 * 1024 ** 3, usage: () => (firing.on ? 1.95 * 1024 ** 3 : 100 * 1024 ** 2) },
-  { killAgentProcesses: () => 1, clearShm: () => {}, log: () => {} },
-);
+const firingGuard = new KillBoard();
 {
+  // As the guest agent's guard does when a Sandbox passes its limit: one kill with its peak.
   const watch = firingGuard.watch.bind(firingGuard);
   firingGuard.watch = (owner) => {
     const watched = watch(owner);
-    firing.on = true;
-    firingGuard.check();
-    firing.on = false;
+    firingGuard.announce({ peak: formatBytes(1.95 * 1024 ** 3), limit: formatBytes(2 * 1024 ** 3) }, () => {});
     return watched;
   };
 }
@@ -173,7 +166,7 @@ const onRejection = (reason: unknown) => rejections.push(reason);
 
 before(async () => {
   provider = await startFakeProvider();
-  sandbox = await startFakeCustodian(surfaceWith("review_verdict"));
+  sandbox = await startFakeOrchestrator(surfaceWith("review_verdict"));
   const harness: HarnessSpec = {
     provider: {
       id: "fake",
@@ -199,10 +192,10 @@ before(async () => {
     identicalCallLimit?: number;
     keepRecentTokens?: number;
     retries?: "harness";
-    guard?: MemoryGuard;
+    guard?: KillBoard;
     sweepWaitMs?: number;
     children?: ChildPolicy;
-    projectContext?: { workRoot?: string; entry?: string; log?: (line: string) => void };
+    projectContext?: { workRoot?: string; maxBytes?: number; log?: (line: string) => void };
   };
   const serverWith = (seams?: Seams, conversationsDir?: string, registry = models): HarnessServer =>
     harnessServer({
@@ -226,18 +219,17 @@ before(async () => {
         const { retries, guard, sweepWaitMs: _sweepWaitMs, ...turnSeams } = seams ?? {};
         return runSubmissionFor({
           models: registry,
-          // Over HTTPS at jr2's own name, under the pod's CA, as on the Fence (ADR-0059, ADR-0084).
+          // The Orchestrator's listener for Harnesses, over mutual TLS with pinned keys (ADR-0058).
           menu: {
-            url: sandbox.https.url,
-            token: CONTROL_STAND_IN,
-            fetch: sandbox.https.fetch,
-            // Each read is a new HTTPS connection (control-fetch.ts), and a loaded host can take longer
+            url: sandbox.reach.url,
+            fetch: sandbox.reach.fetch,
+            // Each read is a new TLS connection (`pinnedFetch`), and a loaded host can take longer
             // than a short window to make one: the retries of a stopping Orchestrator's 503 then run out
             // before its answer. The window bounds time only; the count of reads stays exact.
             retryWindowMs: 5_000,
             retryInitialMs: 1,
           },
-          // Each Working tool's child is confined by the real confiner (ADR-0076); the run's tmpdir,
+          // Each Working tool's child runs through a real guest agent (ADR-0084); the run's tmpdir,
           // where every Frame's cwd here is, is the children's TMPDIR.
           children,
           // No provider-stream retries: a scripted failure must settle on the first attempt. The
@@ -263,8 +255,7 @@ before(async () => {
   sweptApp = appWith({ sweepWaitMs: 10_000 });
   guardedApp = appWith({ guard: firingGuard });
   contextWork = await mkdtemp(join(tmpdir(), "conf-work-"));
-  contextHeld = deniedDir("held-");
-  const contextChildren = testChildren({ tmp: tmpdir(), work: contextWork, deny: [contextHeld] });
+  const contextChildren = testChildren({ tmp: tmpdir(), work: contextWork });
   const contextSeams = { log: (line: string) => void contextLog.push(line) };
   contextApp = appWith({
     children: contextChildren,
@@ -272,13 +263,8 @@ before(async () => {
   });
   failingContextApp = appWith({
     children: contextChildren,
-    // A load that fails: the child's entry is not there; with a guest agent, which has no child
-    // (ADR-0062), a bound on bytes that the AGENTS.md passes.
-    projectContext: {
-      workRoot: contextWork,
-      log: contextSeams.log,
-      ...(GUEST_MODE ? { maxBytes: 4 } : { entry: join(contextWork, "no-such-entry.mjs") }),
-    },
+    // A load that fails: a bound on bytes that the AGENTS.md passes (ADR-0062).
+    projectContext: { workRoot: contextWork, log: contextSeams.log, maxBytes: 4 },
   });
   const openRouter = modelsFor(
     { provider: { ...harness.provider!, baseUrl: `${provider.url.replace(/\/v1$/, "")}/openrouter.ai/v1` } },
@@ -310,7 +296,7 @@ after(async () => {
   // Client sockets first: the fake's close would otherwise wait out a keep-alive on sockets
   // nothing will reuse.
   await severKeepAliveSockets();
-  await (sandbox as FakeSandbox | undefined)?.close();
+  await (sandbox as FakeOrchestrator | undefined)?.close();
   await (provider as FakeProvider | undefined)?.close();
   await (anthropicGateway as AnthropicGateway | undefined)?.close();
 });
@@ -534,32 +520,7 @@ test("the project context: a Worktree's AGENTS.md and .pi/skills are in the syst
   assert.doesNotMatch(systemText(provider.calls[2]), /project_context|<skills>|node --test/);
 });
 
-test(
-  "the project context: an AGENTS.md that links to a file under /run/jr2 fails in the domain, and its content is nowhere in what the provider gets (ADR-0062, ADR-0076)",
-  {
-    skip:
-      GUEST_MODE &&
-      "guest mode: no Landlock domain, so a denied path is not denied (ADR-0084: the Sandbox is the boundary)",
-  },
-  async () => {
-    const secret = "held-stand-in-5d2e81";
-    await writeFile(join(contextHeld, "standin"), `${secret}\n`);
-    const dir = join(contextWork, "app", "leak");
-    await mkdir(dir, { recursive: true });
-    await symlink(join(contextHeld, "standin"), join(dir, "AGENTS.md"));
-    provider.reset([{ text: "Looked." }]);
-    sandbox.reset(surfaceWith("review_verdict"));
-    const iid = "conf/project-context-link";
-
-    const admission = await admit(iid, "Look around.", undefined, AGENT, contextApp, { cwd: dir });
-    assert.equal((await settled(iid, admission, AGENT, contextApp)).outcome, "completed");
-    assert.equal(provider.calls.length, 1);
-    assert.doesNotMatch(systemText(provider.calls[0]), /project_context/);
-    assert.ok(!JSON.stringify(provider.calls).includes(secret), "the held file's content is in no request");
-  },
-);
-
-test("the project context: a child that fails gives none, the pod log says so once, and the Turn runs (ADR-0062)", async () => {
+test("the project context: a read through the guest agent that fails gives none, the pod log says so once, and the Turn runs (ADR-0062)", async () => {
   const dir = join(contextWork, "app", "failing");
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "AGENTS.md"), "Rules that do not load.\n");
@@ -578,11 +539,9 @@ test("the project context: a child that fails gives none, the pod log says so on
   assert.equal(lines.length, 1, lines.join("\n"));
   assert.match(
     lines[0]!,
-    GUEST_MODE
-      ? new RegExp(
-          `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
-        )
-      : new RegExp(`^jr2 harness: no project context from ${dir}: the child that loads it failed: it exited 1`),
+    new RegExp(
+      `^jr2 harness: no project context from ${dir}: its read through the guest agent failed: it read more than 4 bytes`,
+    ),
   );
 });
 
@@ -681,8 +640,8 @@ test('workspace "none" is the Menu-only shape: no Working tools offered, settled
   assert.doesNotMatch(lastUserText(provider.calls[0]), /Working directory/);
   // …and the pick alone is what settled the turn: it reached the Orchestrator as a delivery.
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
 });
 
 test("the Frame's cwd is re-read per Submission: two turns of one conversation work in different directories (ADR-0057)", async () => {
@@ -1482,8 +1441,8 @@ test("a Menu pick reaches the Orchestrator and its receipt reaches the model; th
   assert.equal((await settled(iid, admission)).outcome, "aborted");
 
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
   // The receipt ended the Turn, so the run asked nothing more: the log holds what the model read.
   assert.equal(provider.calls.length, 1);
   const [receipt] = pickAnswers(iid);
@@ -2141,8 +2100,8 @@ test("a turn compacts MID-flight: the cut lands between two requests of ONE Subm
   assert.ok(carriesSummary(provider.calls[5]), "the NEXT request kept the cut context too");
   // The turn went on to its pick: a compacted turn still concludes (ADR-0006).
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
   // One Submission, one settlement — the cut settles nothing, and it leaves no history entry: jr2
   // records what was SAID, and Compaction changes only what the model sees (ADR-0036).
   const view = await history(iid, compactApp);
@@ -2428,8 +2387,8 @@ test("a healthy turn is untouched: varied calls, a sub-K repeat, then the pick (
   // The pick ended the Turn (ADR-0024): no Runaway. No Orchestrator swept here, so the wait ran out.
   assert.deepEqual(settlement.error, { type: "submission_aborted", message: NO_SWEEP_MESSAGE });
   assert.deepEqual(sandbox.delivered, [{ type: "review_verdict", verdict: "approved" }]);
-  // Both the read and the pick carried the Stand-in: the token itself is the Custodian's (ADR-0059).
-  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === `Bearer ${CONTROL_STAND_IN}`));
+  // Neither the read nor the pick carried a bearer: the key of the connection is the credential (ADR-0058).
+  assert.ok(sandbox.bearers.length >= 2 && sandbox.bearers.every((b) => b === ""));
 });
 
 // ─── the outstanding pick (ADR-0024, ADR-0013) ─────────────────────────────────────────────────────

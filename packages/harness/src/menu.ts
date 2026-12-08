@@ -5,15 +5,12 @@
 // Allowed-picks text, each receipt, each refusal — so a presenter only maps items to its tool API
 // and places the text it is handed, and a second presenter reuses it (ADR-0029).
 //
-// The Harness reads the surface from the Orchestrator itself, through the Custodian: over HTTPS at
-// jr2's own name, which only the Custodian holds a leaf for (`control-fetch.ts`, ADR-0059,
-// ADR-0084). It sends `Authorization: Bearer <control Stand-in>`:
-// the Harness PROCESS alone holds that Stand-in, read once from its file (`children.ts`), and no
-// process it confines can read it (ADR-0076). The Custodian — a container the Agent executes
-// nothing in — puts the control token in its place on the agent routes and on no other. So no
-// Workspace code holds anything the Orchestrator would accept, and everything a pick is judged by
-// is judged there: the token's scope, the live registration, the event's name and payload
-// (ADR-0013).
+// The Harness reads the surface from the Orchestrator itself, on the Orchestrator's listener for
+// Harnesses: mutual TLS with the Harness's own key, the Orchestrator's key pinned, and no token
+// (`orchestratorReach`, ADR-0058). The key of the connection is the credential, and the Harness is
+// in its Custodian, outside the Sandbox, so no Workspace code holds anything the Orchestrator would
+// accept. Everything a pick is judged by is judged there: the placement's scope, the live
+// registration, the event's name and payload (ADR-0013).
 //
 // Each request also states its slot (`X-Jr2-Slot: <actor path>/<agent name>`), from the Harness's
 // own record of the conversation, never from the URL. The Orchestrator checks it against the
@@ -154,17 +151,13 @@ export type DeliveryReceipt = {
   stopped?: boolean;
 };
 
-/** Where the Menu is — the same for each conversation of this Harness. On the old path: the
- * Custodian's control listener and the control Stand-in. In a Custodian: the Orchestrator's listener
+/** Where the Menu is — the same for each conversation of this Harness: the Orchestrator's listener
  * for Harnesses, over mutual TLS with the Harness's own key, and no token (ADR-0058). */
 export type MenuReach = {
   /** The base of each control request's URL. */
   url: string;
-  /** The control Stand-in, which the Harness process alone holds (ADR-0076): read from its file.
-   * Absent in a Custodian, where the key of the connection is the credential. */
-  token?: string;
-  /** How a request reaches the Custodian (`controlFetch`). Tests inject one. Default: global
-   * `fetch`. */
+  /** How a request reaches the Orchestrator (`orchestratorReach`'s pinned `fetch`). Tests inject
+   * one. Default: global `fetch`. */
   fetch?: typeof globalThis.fetch;
 };
 
@@ -220,16 +213,6 @@ const UNAVAILABLE = 503;
 /** An answer that is not about the Turn — a stopping Orchestrator's 503 — carried to the ladder as
  * the transport failure it stands for. */
 class UnavailableError extends Error {}
-
-/** The Custodian's own word that the Orchestrator never answered (custodian.ts) — a transport
- * failure one hop further out, told apart from an answer by the header it carries. */
-class UnreachableError extends Error {
-  readonly code: string;
-  constructor(message: string, code: string) {
-    super(message);
-    this.code = code;
-  }
-}
 
 /** flue's sanitization, reproduced: the model-facing name admits `[A-Za-z0-9_-]` only. */
 export function sanitizeToolNamePart(name: string): string {
@@ -659,10 +642,9 @@ export function receiptProse(receipt: DeliveryReceipt, toolName?: (name: string)
  *
  * The Menu is read before the model is asked anything, so a transport failure on this hop settles
  * the Submission `failed` with the model never dialed — a terminal `agent.fault`. The hop is not as
- * safe as it looks: the Custodian dials the Orchestrator's SERVICE, which is between EndpointSlices
+ * safe as it looks: the Harness dials the Orchestrator's SERVICE, which is between EndpointSlices
  * every time the Orchestrator restarts and for a moment after a fresh namespace converges. So a
- * read that never got an answer — this process's own transport failure, or the Custodian's word
- * that the Orchestrator never answered it — is asked again, on a jittered ladder, and what that
+ * read that never got an answer — this process's own transport failure — is asked again, on a jittered ladder, and what that
  * cost is logged once. So is a 503: a stopping Orchestrator's answer about ITSELF, not the Turn —
  * the restarted one restores its runs before it listens, so the ladder, which outlasts a rollout,
  * finds the live surface (ADR-0026). Every other ANSWER is final: a 404 is ADR-0026's turn-is-over,
@@ -690,10 +672,9 @@ async function readSurface(opts: MenuOptions, instanceId: string, signal?: Abort
     const attempt = AbortSignal.timeout(attemptMs);
     try {
       const res = await fetchImpl(url, {
-        headers: authorization(opts),
+        headers: slotHeader(opts),
         signal: signal ? AbortSignal.any([signal, attempt]) : attempt,
       });
-      await unreachable(res);
       if (res.status === UNAVAILABLE) throw new UnavailableError(await errorOf(res));
       // Before the status is read: the measurement is about CONNECTING, and a 404 that took four
       // attempts to reach is the same routability cost as a 200 that did.
@@ -708,22 +689,14 @@ async function readSurface(opts: MenuOptions, instanceId: string, signal?: Abort
       if (signal?.aborted) throw err;
       const timedOut = attempt.aborted;
       const unavailable = err instanceof UnavailableError;
-      if (!timedOut && !unavailable && !(err instanceof UnreachableError) && !isTransportFailure(err)) throw err;
-      lastCode = timedOut
-        ? "timeout"
-        : unavailable
-          ? String(UNAVAILABLE)
-          : err instanceof UnreachableError
-            ? err.code
-            : transportCode(err);
+      if (!timedOut && !unavailable && !isTransportFailure(err)) throw err;
+      lastCode = timedOut ? "timeout" : unavailable ? String(UNAVAILABLE) : transportCode(err);
       if (performance.now() >= deadline) {
         const detail = timedOut
           ? `no answer within ${attemptMs} ms`
           : unavailable
             ? `HTTP ${UNAVAILABLE} (${err.message})`
-            : err instanceof UnreachableError
-              ? err.message
-              : transportDetail(err);
+            : transportDetail(err);
         throw new Error(`the Orchestrator never answered ${url}: ${detail}`, { cause: err });
       }
       await sleep((backoffMs * (1 + Math.random())) / 2, signal);
@@ -746,7 +719,7 @@ async function deliver(
   try {
     res = await (opts.fetch ?? globalThis.fetch)(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...authorization(opts) },
+      headers: { "content-type": "application/json", ...slotHeader(opts) },
       body: JSON.stringify(event),
       ...(signal ? { signal } : {}),
     });
@@ -762,22 +735,6 @@ async function deliver(
     }
     const tool = named(String(event.type), opts.toolName);
     throw new PickNotice(unknownPickResult(tool, transportDetail(err), signal?.aborted === true));
-  }
-  try {
-    await unreachable(res);
-  } catch (err) {
-    if (!(err instanceof UnreachableError)) throw err;
-    // The Custodian's hop (ADR-0059): the flags of the Envoy response say whether it forwarded the
-    // request. Only a request it never forwarded never reached the Orchestrator (ADR-0002).
-    const flags = err.code
-      .replace(/^custodian:/, "")
-      .split(",")
-      .filter((flag) => flag !== "");
-    if (!signal?.aborted && flags.length > 0 && flags.every((flag) => NEVER_FORWARDED.has(flag))) {
-      throw new Error(`the pick never reached the Orchestrator (${err.message}) — try it again`, { cause: err });
-    }
-    const tool = named(String(event.type), opts.toolName);
-    throw new PickNotice(unknownPickResult(tool, err.message, signal?.aborted === true));
   }
   if (res.status === 404) {
     opts.onTurnOver?.();
@@ -819,8 +776,7 @@ async function deliver(
  * Long-poll an outstanding pick's answer (ADR-0013, ADR-0024), inside the pick's one tool call. Each
  * request waits up to the Orchestrator's ~25 s and answers `outstanding` (ask again) or the answer.
  * A GET is safe to repeat, so every failure that is not an answer about the delivery — this
- * process's transport failure, a request past its own bound, the Custodian's "never answered", a
- * stopping Orchestrator's 503 — is asked again on the surface read's ladder, with no window: a park
+ * process's transport failure, a request past its own bound, a stopping Orchestrator's 503 — is asked again on the surface read's ladder, with no window: a park
  * or an Orchestrator restart is a longer wait in the same Turn, and only the Submission's `signal`
  * ends it. A 404 is the one answer that ends it: no such delivery — the run ended, or the Turn did.
  */
@@ -838,10 +794,9 @@ async function awaitAnswer(
     const attempt = AbortSignal.timeout(opts.pollTimeoutMs ?? 60_000);
     try {
       const res = await fetchImpl(url, {
-        headers: authorization(opts),
+        headers: slotHeader(opts),
         signal: signal ? AbortSignal.any([signal, attempt]) : attempt,
       });
-      await unreachable(res);
       if (res.status === UNAVAILABLE) throw new UnavailableError(await errorOf(res));
       if (res.status === 404) {
         await res.body?.cancel();
@@ -856,11 +811,7 @@ async function awaitAnswer(
       return receipt;
     } catch (err) {
       if (signal?.aborted) throw err;
-      const retried =
-        attempt.aborted ||
-        err instanceof UnavailableError ||
-        err instanceof UnreachableError ||
-        isTransportFailure(err);
+      const retried = attempt.aborted || err instanceof UnavailableError || isTransportFailure(err);
       if (!retried) throw err;
       await sleep((backoffMs * (1 + Math.random())) / 2, signal);
       backoffMs = Math.min(backoffMs * 2, retryMaxMs);
@@ -876,7 +827,7 @@ export type StepRead = { allowed: string[]; notices: HeldNotice[]; steering: Hel
  * The Allowed picks NOW and the pending notices, read at a step boundary of a running Turn
  * (`between-steps.ts`). ONE attempt, bounded, and every failure is `undefined`: unlike
  * `readSurface`, this read is not the Turn's footing. A 404 (the Turn is over), a stopping
- * Orchestrator's 503, the Custodian's unreachable, a blip — each means "say nothing at this
+ * Orchestrator's 503, a blip — each means "say nothing at this
  * boundary", and the next boundary asks again. It never stalls or fails a Turn.
  */
 export async function readStep(
@@ -889,10 +840,10 @@ export async function readStep(
   const bound = AbortSignal.timeout(timeoutMs);
   try {
     const res = await (opts.fetch ?? globalThis.fetch)(url, {
-      headers: authorization(opts),
+      headers: slotHeader(opts),
       signal: signal ? AbortSignal.any([signal, bound]) : bound,
     });
-    if (!res.ok || res.headers.get("x-jr2-custodian") === "unreachable") {
+    if (!res.ok) {
       await res.body?.cancel();
       return undefined;
     }
@@ -924,12 +875,12 @@ export async function ackNotices(
   try {
     const res = await (opts.fetch ?? globalThis.fetch)(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...authorization(opts) },
+      headers: { "content-type": "application/json", ...slotHeader(opts) },
       body: JSON.stringify({ heard }),
       signal: signal ? AbortSignal.any([signal, bound]) : bound,
     });
     await res.body?.cancel();
-    return res.ok && res.headers.get("x-jr2-custodian") !== "unreachable";
+    return res.ok;
   } catch {
     return false;
   }
@@ -939,23 +890,12 @@ function base(opts: MenuOptions): string {
   return opts.url.replace(/\/+$/, "");
 }
 
-/** The header that states the slot (ADR-0076). The Custodian passes it on the agent routes alone. */
+/** The header that states the slot (ADR-0076). */
 export const SLOT_HEADER = "x-jr2-slot";
 
-/** The credential and the stated slot, on every control request (ADR-0076). */
-function authorization(opts: MenuOptions): Record<string, string> {
-  if (opts.token === undefined) return { [SLOT_HEADER]: opts.slot };
-  return { authorization: `Bearer ${opts.token}`, [SLOT_HEADER]: opts.slot };
-}
-
-/** Throw the Custodian's "never answered", so it reads as the transport failure it is. */
-async function unreachable(res: Response): Promise<void> {
-  if (res.headers.get("x-jr2-custodian") !== "unreachable") return;
-  const body = (await res.json().catch(() => ({}))) as { detail?: string; flags?: string };
-  throw new UnreachableError(
-    `the Custodian could not reach it (${body.detail ?? "no detail"})`,
-    `custodian:${body.flags ?? "?"}`,
-  );
+/** The stated slot, on every control request (ADR-0076). */
+function slotHeader(opts: MenuOptions): Record<string, string> {
+  return { [SLOT_HEADER]: opts.slot };
 }
 
 /** A non-2xx `{ error }` becomes a throw — including 401/403, which must be LOUD: a silently
@@ -1038,18 +978,8 @@ function neverLeft(err: unknown, depth = 0): boolean {
   return neverLeft(nested, depth + 1);
 }
 
-/** The Custodian's Envoy response flags that say it never forwarded the request upstream
- * (ADR-0059): an upstream connection failure (`UF`), no healthy upstream (`UH`), a DNS failure
- * (`DF`), and the upstream retry limit (`URX`). `URX` is here only because the `events` route
- * retries on `reset-before-request,connect-failure` alone (`custodian.ts`, pinned in its test): its
- * last attempt failed before the request was sent. Every other flag can come after the Orchestrator
- * read the request: an upstream connection that closed (`UC`), a stream reset (`UMSDR`), an upstream
- * protocol error (`UPE`), a remote or a local reset (`UR`, `LR`), and a downstream protocol error
- * (`DPE`), which can come in the body after the headers went upstream. */
-const NEVER_FORWARDED = new Set(["UF", "UH", "DF", "URX"]);
-
 /** The most specific thing a transport rejection says about itself: `fetch failed` diagnoses
- * nothing, the errno one level down (`connect ECONNREFUSED custodian.jr2.internal:443`) is the answer. */
+ * nothing, the errno one level down (`connect ECONNREFUSED 10.96.0.10:9443`) is the answer. */
 function transportDetail(err: unknown, depth = 0): string {
   if (depth > 4 || typeof err !== "object" || err === null) return String(err);
   const { message, cause, errors } = err as { message?: unknown; cause?: unknown; errors?: unknown };

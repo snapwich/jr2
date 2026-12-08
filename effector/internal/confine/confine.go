@@ -1,20 +1,17 @@
-// Package confine keeps a credentialed command's child from the Sandbox Effector's mount with
-// Landlock (ADR-0068). The child runs as the Effector's uid in the Effector's container, where
-// the placement key, every placed secret and the push and signing keys are files that uid can
-// read; its program is often the Agent's code. So the Effector does not exec argv itself: it execs
-// its own binary as the confiner (`effector confine <rules> -- <path> <argv...>`), which sets
-// PR_SET_NO_NEW_PRIVS, makes a Landlock ruleset, adds one rule per allowed path, restricts itself
-// and only then calls execve(argv). Landlock is an allow-list the kernel enforces and every
-// descendant inherits, and a confined process cannot ptrace a process outside its domain, so
-// `/proc/<effector>/mem` is closed too. What a rule does not name is denied: the key, every secret
-// the command does not name, the push credentials, the Worktree.
+// Package confine is the Landlock confiner of `effector confine <rules> -- <path> <argv...>`: it
+// sets PR_SET_NO_NEW_PRIVS, makes a Landlock ruleset, adds one rule per allowed path, restricts
+// itself and only then calls execve(argv). Landlock is an allow-list the kernel enforces and every
+// descendant inherits, and a confined process cannot ptrace a process outside its domain. What a
+// rule does not name is denied.
 //
-// The Harness of a Sandbox confines its spawner the same way (ADR-0076), and so each process that
-// the spawner starts. Its rules are ForHarness's: every right on every path, except the paths it
-// denies (`/run/jr2`), where the domain can list names and do nothing else.
+// The Harness's children.ts starts `effector spawner` in this domain, with the rules that
+// `effector harness-rules` writes (ForHarness): every right on every path, except the paths it
+// denies (`/run/jr2`), where the domain can list names and do nothing else. ForCommand is the
+// rules of a credentialed command's child that runs in the Effector's container. No kind of the
+// Effector calls it: a credentialed command runs in a Command pod (ADR-0068).
 //
 // Three raw syscalls (444, 445, 446: the same numbers on amd64 and arm64) and prctl; the standard
-// library only (ADR-0068). The minimum is ABI 3 (ADR-0077): below ABI 2, no confined process can
+// library only (ADR-0068). The minimum is ABI 3: below ABI 2, no confined process can
 // move a file into another folder, and below ABI 3 the domain can truncate a file that it cannot
 // write, such as a conversation under /run/jr2. The confiner sets the scopes of abstract Unix
 // sockets and of signals (ABI 6) when the kernel offers them.
@@ -89,7 +86,7 @@ var probe = func() (int, error) {
 	return int(abi), nil
 }
 
-// MinABI is the lowest Landlock ABI jr2 confines with (ADR-0077). ABI 1 has no REFER right, so
+// MinABI is the lowest Landlock ABI jr2 confines with. ABI 1 has no REFER right, so
 // under it a confined process can never rename or link a file into another folder, and `mv`, git
 // and the package managers do that. ABI 2 does not handle TRUNCATE, so under it a confined process
 // can truncate(2) a file that the rules let it do nothing else to: a conversation under /run/jr2
@@ -490,7 +487,7 @@ func ForHarness(root string, deny, read []string) (Rules, error) {
 }
 
 // ProbeMain is `effector probe`, the probe of a process that confines and runs no Go of its own
-// (the Harness, ADR-0077): `landlock abi=<n>` and 0, or why there is none and 1.
+// (the Harness): `landlock abi=<n>` and 0, or why there is none and 1.
 func ProbeMain(stdout, stderr io.Writer) int {
 	abi, err := Probe()
 	if err != nil {

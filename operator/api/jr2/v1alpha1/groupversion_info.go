@@ -5,9 +5,8 @@ SPDX-License-Identifier: MIT
 */
 
 // Package v1alpha1 holds the kinds of the API group `jr2.dev` (ADR-0001): the Workspace object,
-// which the Orchestrator writes and the operator composes a Sandbox and its Custodian from. The
-// group is not `core.jr2.dev`, the group of the Repo kind of the old design: ADR-0001 names the
-// Orchestrator's two kinds `workspaces` and `commands` of `jr2.dev`.
+// which the Orchestrator writes and the operator composes a Sandbox and its Custodian from.
+// ADR-0001 names the Orchestrator's two kinds `workspaces` and `commands` of `jr2.dev`.
 // +kubebuilder:object:generate=true
 // +groupName=jr2.dev
 package v1alpha1

@@ -3,11 +3,12 @@
 // wire shape and the in-process API stay one behavior.
 //
 // TWO dialects, one primitive (ADR-0013). The Orchestrator does not speak MCP — nothing does: the
-// Harness presents the Menu to its model itself, and reaches these routes through the Custodian in
-// its pod, which holds the Sandbox token. What is left here are two thin adapters over the same
-// registration table: the Gate resource of ADR-0011, for a human, a webhook or CI
-// (`GET /runs/:id`, `POST /runs/:id/gates/:gate/events`), and the Agent's surface, for the Agent's
-// Harness through its Custodian and nothing else (`/agents/:iid/*`).
+// Harness presents the Menu to its model itself, and reaches the agent routes through the listener
+// for Harnesses (`harness-listener.ts`, ADR-0058), which proves its key and gives this app its
+// control principal. What is left here are two thin adapters over the same registration table: the
+// Gate resource of ADR-0011, for a human, a webhook or CI (`GET /runs/:id`,
+// `POST /runs/:id/gates/:gate/events`), and the Agent's surface, for the Agent's Harness and
+// nothing else (`/agents/:iid/*`).
 //
 // Every route, with its band, is a row of `HTTP_ROUTES` below. That table is data: the HTTP API
 // Reference is generated from it (ADR-0072), and http-routes.test.ts holds it to the routes
@@ -24,10 +25,9 @@
 //   PUT  /assembly                     publish the next Assembly                 [publish token]
 //   GET  /assembly                     the current Assembly and the held ones    [open]
 //
-// The token is not decoration: an Agent has code execution in its Sandbox, and its `curl` reaches
-// the Custodian, which carries these routes, by the same path as the Harness (ADR-0013). A Sandbox token may deliver ONLY to an
-// agent surface recorded against its own Sandbox — never to a Gate. That is what stops an Agent
-// from approving its own review.
+// The token is not decoration: an Agent has code execution in its Sandbox, and its Harness speaks
+// for it (ADR-0013). A control token may deliver ONLY to an agent surface recorded against its own
+// pod — never to a Gate. That is what stops an Agent from approving its own review.
 //
 // The bands of access (ADR-0014, ADR-0078) — the middleware is what says which:
 //
@@ -38,7 +38,7 @@
 //                 further per-registration by `mayDeliverToAgent`.
 //   guarded       a CALLER (ADR-0078) with the route's one scope, for the Workflow of the run or
 //                 the door it addresses: run state, run control, starting a run and Gates. A
-//                 Sandbox token authenticates but is refused, because it is never a Caller:
+//                 control token authenticates but is refused, because it is never a Caller:
 //                 starting work, reading another feature's context, or cancelling a run is not on
 //                 the Agent's surface any more than a Gate is.
 //   instanceOnly  the Instance token's Caller ALONE: the routes no scope names (the runtime Chart
@@ -544,7 +544,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     path: "/agents/:instanceId/surface",
     band: "authenticated",
     summary:
-      "An Agent's Menu, this Turn's Allowed picks, the conversation's pending notices and its slot's Steering messages. A control token reads only its own pod's, for the slot it states.",
+      "An Agent's Menu, this Turn's Allowed picks, the conversation's pending notices and its slot's Steering messages. The Harness of a placement reads only its own pod's, for the slot it states.",
     response: "AgentSurfaceView & { notices: Array<{ id, notice }>, steering?: Array<{ id, message }> }",
     stream: false,
     adrs: ["0013", "0029"],
@@ -584,7 +584,7 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     path: "/agents/:instanceId/conversation",
     band: "authenticated",
     summary:
-      "Keep a batch of a conversation's entries. Only the control token of the pod that the run's admission ledger names, for the ledger's slot; never the Instance token. An entry kept already adds nothing.",
+      "Keep a batch of a conversation's entries. Only the Harness of the pod that the run's admission ledger names, for the ledger's slot; never the Instance token. An entry kept already adds nothing.",
     body: "{ entries: Array<{ id, seq, at, kind, text }> }, at most 4 MiB",
     response:
       "{ kept, cut }; 409 while the run's ledger does not name the conversation yet (send again); 404 for a run that is not known",
@@ -680,7 +680,7 @@ const PUBLISHER_ONLY = "the publish token publishes an Assembly (PUT /assembly) 
 
 /** Why a principal that is not a Caller is refused on a Caller's route (ADR-0014, ADR-0078). */
 const NOT_A_CALLER =
-  "this route needs a Caller, and a Sandbox token is not one: no Agent reaches run state, run control or a Gate";
+  "this route needs a Caller, and a Harness's control token is not one: no Agent reaches run state, run control or a Gate";
 
 /** A Caller as a 403 names it: `token/ci`. */
 function callerLabel(caller: Caller): string {
@@ -1072,8 +1072,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
 
   /**
    * Authenticate a CALLER, and require one of `scopes` for at least one Workflow (ADR-0014,
-   * ADR-0078). A Sandbox token is a token we minted, but it is never a Caller: on the run surface it
-   * would let a Custodian's credential read every run's context (other features' branches, tickets,
+   * ADR-0078). A control token is a token we minted, but it is never a Caller: on the run surface it
+   * would let a Harness's credential read every run's context (other features' branches, tickets,
    * verdicts) and CANCEL any run, and neither is on the Agent's surface (ADR-0013). The Workflow of
    * the run or the door is the handler's to check, with `mayFor`, because only the handler knows it.
    * `any` takes every Caller. The Caller's `jr2-on-behalf-of` claim is read here, once.
@@ -1496,8 +1496,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // A body failing the machine's declared input schema (ADR-0033) → 400 naming the accepted
   // shape — the same error class, and the same wire mapping, as a gate delivery failing its
   // schema (`POST /runs/:id/gates/:gate/events` below). Instance-band (ADR-0058): starting work is
-  // run control, and a Sandbox token's scope is its own agent surface — the Custodian's route
-  // allowlist not forwarding this route is a second layer, not the control (ADR-0059).
+  // run control, and a control token's scope is its own agent surface — the listener for Harnesses
+  // serving the agent routes alone is a second layer, not the control (ADR-0058).
   // A Chart wrapper's one-shot door (ADR-0070): a Chart field in the body is admitted before the
   // run starts, and a refusal is 422 with the report. A named Chart rides the path encoded.
   app.post("/workflows/:name/runs", guarded("start"), (c) => startRun(c, c.req.param("name")));
@@ -1777,7 +1777,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
   // doesn't accept, or a payload failing its schema → 400 naming what IS accepted.
   //
   // A Gate is a HUMAN's decision (or a Hook's, or CI's): a Caller with `answer` on the run's
-  // Workflow. Every Agent principal — a control token or a fetch token — is refused by the band,
+  // Workflow. The Agent's principal — a control token — is refused by the band,
   // because it is never a Caller: this is the exact line between "the Agent reports an outcome" and
   // "the Agent approves its own PR" (ADR-0013, ADR-0076). A run that is not live has no open Gate,
   // and the delivery below answers it 404.
@@ -2151,9 +2151,9 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     // token learns nothing from it that it did not already know.
     if (!surface) return { error: c.json({ error: `no live agent surface for instance "${instanceId}"` }, 404) };
     if (!mayDeliverToAgent(principalOf(c), surface)) {
-      // A control token for a DIFFERENT pod (or for a workspace-less run, which no pod owns), a
-      // stated slot that is not this registration's (ADR-0076), or a fetch token. The first is the
-      // check that keeps one feature's coder out of another's reviewer.
+      // A control token for a DIFFERENT pod (or for a workspace-less run, which no pod owns), or a
+      // stated slot that is not this registration's (ADR-0076). The first is the check that keeps
+      // one feature's coder out of another's reviewer.
       return { error: c.json({ error: `this token cannot speak for instance "${instanceId}"` }, 403) };
     }
     return { surface };
@@ -2191,8 +2191,8 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
     return c.json({ heard: host.noticesHeard(c.req.param("instanceId"), heard as string[]) });
   });
 
-  // A batch of a conversation's entries (ADR-0023), from the Harness that runs it, through its
-  // Custodian. Only the control token of the pod that the run's admission ledger names, for the
+  // A batch of a conversation's entries (ADR-0023), from the Harness that runs it, through the
+  // listener for Harnesses. Only the control token of the pod that the run's admission ledger names, for the
   // ledger's slot: the ledger and not the live registration, because the ledger outlives the Turn
   // and the run, and the last batch of a Turn often comes after its sweep. The Instance token does
   // not open it: a holder of it can speak as an Agent, but it cannot write an Agent's kept

@@ -1,8 +1,9 @@
 // The Harness wire, served (ADR-0027): the five conversation endpoints, shaped byte-for-byte on
 // the stub Harness (`packages/orchestrator/src/stub-harness.ts`, the normative model) with two
-// documented divergences. First, every route is AUTHENTICATED (ADR-0058): the bearer the
-// Orchestrator derives for this placement, checked before anything else, so a refusal says nothing
-// about which conversations exist — the stub is a host-side test fixture and checks nothing.
+// documented divergences. First, a request comes to this app only on the Orchestrator's listener
+// for Harnesses, over mutual TLS (ADR-0058, `custodian-wire.ts`): a connection that does not prove
+// the Orchestrator's key ends before any route is read. The stub is a host-side test fixture and
+// checks nothing.
 // Second, a GET (either view) on an unknown conversation is 404. POST creates
 // (that is admission) — except an admission for a kept conversation (`kept`, ADR-0062), which is
 // 404 on an unknown one and creates nothing — and abort answers `{ aborted: false }`: the stub is inert by design, but a
@@ -12,8 +13,8 @@
 // (`POST /attach`): the Workspace's Repos into `/work`, run here instead of over `kubectl exec`.
 // Plus ADR-0031's lifetime: each conversation persisted to a directory and rebuilt from it on boot,
 // the Orchestrator's live set (`PUT /agents`) freeing the rest, and a drain that stops admitting.
-// Plus ADR-0067's exec (`/exec/:id`): a Machine's `command` Effect, run as a child of this process.
-// Plus ADR-0062's `GET /memory-kills`: the pod's guard kills.
+// Plus ADR-0067's exec (`/exec/:id`): a Machine's `command` Effect, run in the Sandbox through the
+// guest agent. Plus ADR-0062's `GET /memory-kills`: the kills of the guest agent's guard.
 // Turn execution and the attach are injected, so this module owns routing alone — wire tests drive it socket-free via `app.request()` and never touch
 // pi.
 
@@ -131,20 +132,19 @@ export type HarnessAppDeps = {
   sweepWaitMs?: number;
   /**
    * Deployed as the Instance Harness (`JR2_MENU_ONLY` — deploy.ts), this process admits Menu-only
-   * Agents ALONE. The admission carries its own definition (ADR-0049), so without this gate a
-   * caller holding this placement's bearer could POST a `workspace: "write"` definition here and be
-   * handed Working tools — code execution in the one pod ADR-0031 claims has none. The bearer
-   * (ADR-0058) narrows who can try; this gate still decides what the definition may be. Placement is definition-wins; a Turn this Harness refuses runs
-   * on its Workspace's Harness or nowhere. Omitted (a Sandbox's Harness), every definition admits.
+   * Agents ALONE. The admission carries its own definition (ADR-0049), so without this gate the
+   * Orchestrator could POST a `workspace: "write"` definition here and be handed Working tools —
+   * code execution in the one pod ADR-0031 claims has none. The mutual TLS (ADR-0058) decides who
+   * can try; this gate decides what the definition may be. Placement is definition-wins; a Turn this Harness refuses runs
+   * on its Workspace's Harness or nowhere. Omitted (the Harness of a Custodian), every definition admits.
    */
   menuOnly?: boolean;
   /**
-   * Verify a request's bearer (ADR-0058) — every route but the unknown-route answers is gated on
-   * it: admit, stream, history, abort, the echo, and the attach. The bearer is the one the Orchestrator derives
-   * for THIS placement, and it must never rest in this process — the Agent has code execution in
-   * the Harness container — so the check is injected: `main.ts` compares sha256(bearer) against
-   * `JR2_HARNESS_TOKEN_SHA256` from the env, a digest that verifies and mints nothing. Required: a
-   * Harness with no way to check a bearer is not a Harness that admits on faith.
+   * Verify a request's bearer. Every route but `/healthz` and the unknown-route answers goes
+   * through it. The Harness of a Custodian (`custodian-main.ts`) gives `() => true`: its gate is the
+   * mutual TLS of the Orchestrator's listener for Harnesses (ADR-0058), so a request comes here only
+   * on a connection that proved the Orchestrator's key, and no bearer goes on that wire. Only a test
+   * gives another check.
    */
   checkBearer: (bearer: string | undefined) => boolean;
   /** Where echo lines land — the pod log (`process.stdout`) unless a test collects them. */
@@ -164,9 +164,8 @@ export type HarnessAppDeps = {
   /** The execs a `command` Effect runs as (ADR-0067) — one `Execs` per process in production.
    * Omitted, `/exec/*` answers 501: this Harness runs no command. */
   execs?: Execs;
-  /** Hear the memory guard's kills (ADR-0061, layer 4) — `MemoryGuard.onKill` in production, or
-   * with a guest agent `GuestKills.onKill` (ADR-0084): its own, with a `peak`, and the kernel's that
-   * it counted, with `processes`; `at` when the kill is older than its report. Each
+  /** Hear the memory guard's kills (ADR-0061, layer 4) — the guest agent's, `GuestKills.onKill` in
+   * production (ADR-0084): its own, with a `peak`, and the kernel's that it counted, with `processes`; `at` when the kill is older than its report. Each
    * lands on the stream of every conversation whose Submission is running, where the Orchestrator
    * reads it and keeps a workspace notice (ADR-0062). Every kill is also kept for
    * `GET /memory-kills`, under the same id. Omitted, no kill is reported. */
@@ -180,12 +179,12 @@ export type HarnessAppDeps = {
       at?: Date;
     }) => void,
   ) => () => void;
-  /** Hear when a `bash` call returned a kill's verdict to its model — `MemoryGuard.onTold` in
+  /** Hear when a `bash` call returned a kill's verdict to its model — `GuestKills.onTold` in
    * production: the conversation goes into that kill's `told` (ADR-0062). */
   memoryTold?: (teller: (seq: number, owner: LiveConversation) => void) => () => void;
   /**
    * The directory every conversation is persisted under (ADR-0031) — `JR2_CONVERSATIONS_DIR`: the
-   * Instance Harness's own PersistentVolumeClaim, a Sandbox Harness's emptyDir. Read once, when the
+   * Instance Harness's own PersistentVolumeClaim, the Custodian pod's emptyDir. Read once, when the
    * app is built, to rebuild each conversation a previous process left; written as each one goes.
    * Omitted, conversations live in memory alone and a restart loses them.
    */
@@ -346,9 +345,9 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
 
   const app = new Hono();
 
-  // The gate (ADR-0058), ahead of every route that names a conversation or prints: a caller without
-  // this placement's bearer learns nothing — not whether a conversation exists (401 before 404),
-  // and a refused admission creates none.
+  // The bearer check, ahead of every route that names a conversation or prints: a refused caller
+  // learns nothing — not whether a conversation exists (401 before 404), and a refused admission
+  // creates none. In a Custodian the check passes each request (`checkBearer`).
   const gate: MiddlewareHandler = async (c, next) => {
     if (!deps.checkBearer(bearerOf(c))) return c.json({ error: "unauthorized" }, 401);
     return next();
@@ -378,7 +377,7 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   // namespace, so another container that takes the Harness's port answers a socket probe and
   // the pod goes Ready with no Harness in it (the scaling review's R16: an nginx on :8080 turned
   // the attach into its 404 page). Ungated and content-free — it says only "the Harness is
-  // serving", which a bearer-less caller may know — and a draining Harness still answers it, so
+  // serving", which each caller may know — and a draining Harness still answers it, so
   // the pod stays Ready while it finishes its Turns (ADR-0031).
   app.get("/healthz", (c) => c.body(null, 204));
 
@@ -551,7 +550,7 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   // rendering is this side's craft (printer.ts), so the wire never carries preformatted strings.
   // Rendering is total: an event the renderer does not recognize prints nothing and fails
   // nothing, because the log is a courtesy view and the feed remains the record. Gated like the
-  // conversation routes, on the same bearer (ADR-0058) — the Instance token no longer travels here.
+  // conversation routes (`checkBearer`).
   app.post("/echo", async (c) => {
     const body = (await c.req.json().catch(() => undefined)) as { events?: unknown } | undefined;
     if (!body || !Array.isArray(body.events)) {
@@ -687,8 +686,8 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     return c.json({ error: landed.fault }, 500);
   });
 
-  // The exec (ADR-0067): a Machine's `command` Effect, run here as a child of this process — the
-  // Agent's user and its Stand-ins, never a shell. Named by the Effect's id, so a second start of a
+  // The exec (ADR-0067): a Machine's `command` Effect, run in the Sandbox through the guest agent —
+  // the Agent's user and its Stand-ins, never a shell. Named by the Effect's id, so a second start of a
   // known id runs nothing; read by offset, long-polled like a stream; killed with its process group
   // when its state exits. The Instance Harness holds no Workspace, so it runs none (ADR-0031).
   app.post("/exec/:id", async (c) => {
@@ -757,10 +756,9 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
     // only on its pick's answer, which it cuts at once (`Conversation.drain`).
     await Promise.all([...conversations.values()].map((conversation) => conversation.drain()));
     // Then the last entries go: each Turn that the drain finished ended with a kick, which only
-    // starts a send, and a batch in backoff waits for its timer. In a Sandbox the record goes with
-    // the pod, so this is the last chance; there the Custodian can exit first (ADR-0001), and then
-    // the entries since the last send are lost (ADR-0023). No Turn runs now, so a bounded wait blocks
-    // none; the pod's termination grace ends it in any case.
+    // starts a send, and a batch in backoff waits for its timer. The record goes with the Custodian
+    // pod, so this is the last chance to send the entries since the last send (ADR-0023). No Turn
+    // runs now, so a bounded wait blocks none; the pod's termination grace ends it in any case.
     await sendLastBatches([...keepers.values(), ...freedKeepers], deps.keepDrainMs ?? KEEP_DRAIN_MS);
   };
 

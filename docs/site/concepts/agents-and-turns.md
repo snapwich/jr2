@@ -279,16 +279,11 @@ jr2 reads the files with the rights of the Agent's own processes. A link from `A
 cannot read gives no text. In `~/.pi/agent`, jr2 reads only the context file and `skills/`, and not a file such as
 `auth.json`.
 
-Each Agent of the Workspace runs as the user of the image, and that user can write in its home. Thus jr2 does not read
-`~/.pi/agent` as it is in the home: an Agent could write text there for the system prompt of each later Agent. `jr2 up`
-records the directory when the image has it, and the Sandbox pod mounts that directory of the image again, read-only, at
-the same path and at `/run/jr2/user-context`. The Agents read the image's files and cannot change them. jr2 reads the
-user context in `/run/jr2/user-context` alone, which no Agent can move. The prompt names each file there, so the model
-reads a skill's file in `/run/jr2/user-context` too. A `~/.pi/agent` that an Agent makes gets no read. The directory
-must be a real directory in the image, and each directory above it too, not a link. Its path must have no empty, `.` or
-`..` part: a `HOME` such as `/home//u` gives no user context. `jr2 up` prints `user context:` for each Sandbox Image
-that it builds, with the directory or why there is none. For example, when `~/.pi` is a link, the line is
-`user context: none (/home/node/.pi is a link, and the mount needs a real folder)`, and no Agent reads the user context.
+Each Agent of the Workspace runs as the user of the image, and that user can write in its home. jr2 reads the user
+context in `~/.pi/agent` of that home, in the Sandbox, as the Workspace code left it. Thus an Agent can write text there
+for the system prompt of each later Agent of the Sandbox. jr2 accepts this, because each Agent of a Sandbox can change
+all its files. In that directory, jr2 reads no link. The prompt names each file there with its path in the Sandbox, so
+the model reads a skill's file there too.
 
 When jr2 cannot read the project context, the Turn runs without it, and the Harness's log tells why.
 

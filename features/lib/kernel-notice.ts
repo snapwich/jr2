@@ -8,7 +8,7 @@
 export type KernelKillCause = "limit" | "sandbox";
 
 /** The notice of `processes` processes that the kernel killed, during `agent`'s Turn when it is
- * given, with the Harness container's `limit`. */
+ * given, with the `sandbox` container's `limit`. */
 export function kernelKillNotice(
   processes: number,
   cause: KernelKillCause | undefined,

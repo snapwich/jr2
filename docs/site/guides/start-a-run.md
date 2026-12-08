@@ -180,8 +180,9 @@ JR2_URL=http://localhost:4000 JR2_TOKEN=$TOKEN jr2 run ping --input '{"message":
 - `jr2 run` starts no run when `--input` is not valid JSON. It prints `error: <message>`, where `<message>` is the
   message of the JSON parser, and exits with `1`.
 - The Orchestrator refuses a start with no valid credential, with the status code `401`: `unauthorized`.
-- The Orchestrator refuses a start with the token of a [Sandbox](../reference/glossary.md#sandbox), with the status code
-  `403`: `this route needs a Caller, and a Sandbox token is not one: no Agent reaches run state, run control or a Gate`.
+- The Orchestrator refuses a start with the control token of a [Harness](../reference/glossary.md#harness), with the
+  status code `403`:
+  `this route needs a Caller, and a Harness's control token is not one: no Agent reaches run state, run control or a Gate`.
   Thus an [Agent](../reference/glossary.md#agent) cannot start a run.
 - The Orchestrator refuses a start from a Caller that does not have the `start` scope for the Workflow, with the status
   code `403`: `the Caller <via>/<name> needs the "start" scope for Workflow "<workflow>" (ADR-0078)`

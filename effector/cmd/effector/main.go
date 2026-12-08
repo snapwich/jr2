@@ -17,29 +17,15 @@
 // JR2_GUEST_VALUE.
 //
 // `effector git-credential get` is git's credential helper for a token push (package pushkind).
-// `effector keep -- <path> <argv...>` is one credentialed command's own subreaper, between the
-// Effector and the confiner (package reaper, ADR-0068 rule 1).
-// `effector confine <rules> -- <path> <argv...>` is a confiner: it restricts itself with Landlock
-// and execs argv (package confine) — a credentialed command's child (ADR-0068), and each process
-// the Harness of a Sandbox starts in /work (ADR-0076).
-// `effector probe` is the Landlock probe of a process that confines (ADR-0077): it says the ABI and
-// exits 0, or says why the kernel offers none and exits 1. The Harness of a Sandbox runs it at start.
-// `effector nocore -- <path> <argv...>` starts the Harness with no core file (ADR-0076): a signal
-// from a confined child must not dump the Harness's Stand-ins where the child can read them.
-// `effector harness-rules --deny <path> [--deny <path>]...` writes the rules of the Harness's domain
-// (confine.ForHarness, ADR-0076): every right on every path but the denied ones, each argument ended
-// by NUL, in confine's format.
-// `effector healthcheck <url>` is the exec readiness probe of a container on the Fence (ADR-0084):
-// one GET with a 1 s timeout, exit 0 on a 2xx status. The kubelet's HTTP and TCP probes reach no
-// pod there.
-// `effector relay <host:port>` is the pod's half of `jr2 workspace forward` (ADR-0009): it joins its
-// stdin and stdout to one TCP connection to <host:port>. The CLI runs it by `kubectl exec -i` in the
-// Harness container, once for each connection, so the forward reaches a listener in the pod in each
-// Isolation case (ADR-0085).
-// `effector spawner` is the one process of that domain that the Harness talks to (package spawner,
-// ADR-0076): it starts each process that a model drives and does each file tool's I/O, over frames
-// on its stdin and stdout, which must be sockets. The Harness starts it confined:
-// `effector confine <harness-rules> -- effector spawner`.
+// `effector ssh-dial` is ssh's ProxyCommand for an ssh push: ssh dials through the dial guard
+// (package pushkind, ADR-0068).
+// `effector confine <rules> -- <path> <argv...>` restricts itself with Landlock and execs argv
+// (package confine). `effector harness-rules --deny <path> [--deny <path>]...` writes the rules of
+// the Harness's domain (confine.ForHarness), each argument ended by NUL. `effector probe` says the
+// Landlock ABI and exits 0, or says why the kernel offers none and exits 1. `effector spawner`
+// serves the spawner's frames on its stdin and stdout, which must be sockets (package spawner).
+// The Harness's children.ts starts `effector confine <harness-rules> -- effector spawner`
+// (ADR-0076).
 //
 // The Effector is the child subreaper of its container (PR_SET_CHILD_SUBREAPER): every process an
 // Effect starts is ended before the Effect settles, a `setsid` escapee included (package reaper,
@@ -87,26 +73,14 @@ func main() {
 		// ssh's ProxyCommand: ssh dials through the dial guard (ADR-0068).
 		os.Exit(pushkind.SSHDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
-	if len(os.Args) > 1 && os.Args[1] == "keep" {
-		os.Exit(reaper.Keep(os.Args[2:]))
-	}
 	if len(os.Args) > 1 && os.Args[1] == "confine" {
 		os.Exit(confine.Main(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "probe" {
 		os.Exit(confine.ProbeMain(os.Stdout, os.Stderr))
 	}
-	if len(os.Args) > 1 && os.Args[1] == "nocore" {
-		os.Exit(noCore(os.Args[2:]))
-	}
 	if len(os.Args) > 1 && os.Args[1] == "harness-rules" {
 		os.Exit(confine.HarnessRulesMain(os.Args[2:], os.Stdout, os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck(os.Args[2:], os.Stderr))
-	}
-	if len(os.Args) > 1 && os.Args[1] == "relay" {
-		os.Exit(relay(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "spawner" {
 		os.Exit(spawner.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))

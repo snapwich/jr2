@@ -94,7 +94,7 @@ func TestAMacCheckOfASecretNotHeldIsADefectThatNamesIt(t *testing.T) {
 	}
 }
 
-// A Sandbox Effector serves no Hook (ADR-0068): with no checker, the route is not served.
+// The Effector of a Sandbox's Custodian serves no Hook (ADR-0068): with no checker, the route is not served.
 func TestAnEffectorWithNoMacCheckerServesNoMacRoute(t *testing.T) {
 	srv := newMacServer(t, nil)
 	a := call(t, srv.URL, "POST", wire.MacPath, macBody("GH_HOOK", hmacOf(hookSecret)), key)

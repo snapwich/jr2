@@ -17,9 +17,6 @@ function wire(opts: { fileOpMs?: number } = {}) {
   let sink: ChannelSink | undefined;
   let killed = 0;
   const transport: SpawnerTransport = {
-    backoff: false,
-    localPids: false,
-    ownFiles: false,
     ...(opts.fileOpMs !== undefined ? { fileOpMs: opts.fileOpMs } : {}),
     restartWords: () => "a new channel is waited for",
     open(s) {
@@ -31,7 +28,6 @@ function wire(opts: { fileOpMs?: number } = {}) {
         queueMicrotask(() => s.ended(why));
       };
       return {
-        pid: undefined,
         write: (text) => {
           if (ended) return false;
           sent.push(JSON.parse(text) as Sent);
@@ -48,7 +44,7 @@ function wire(opts: { fileOpMs?: number } = {}) {
   };
   const spawner = new Spawner({ transport, log: () => {} });
   const push = (frame: unknown) => sink!.data(Buffer.from(`${JSON.stringify(frame)}\n`));
-  const children = { env: { TMPDIR: "/tmp" }, spawner, confiner: "" } as ChildPolicy;
+  const children = { env: { TMPDIR: "/tmp" }, spawner } as ChildPolicy;
   return { spawner, children, sent, push, killed: () => killed };
 }
 

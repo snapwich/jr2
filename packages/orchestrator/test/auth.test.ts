@@ -1,43 +1,38 @@
-// The authorization boundary (ADR-0013). This is the file that says what the Custodian holds FOR.
-//
-// The setting: an Agent has code execution in its Sandbox (that is what `local()` tools are), and
-// its `curl` reaches the Custodian by the same path as the Harness, so no network control can tell
-// the two apart. The ONLY thing standing between it and the delivery API is the token, which is why
-// the Custodian alone holds the token — the Harness holds its Stand-in (ADR-0059) — and why these
+// The authorization boundary (ADR-0013). An Agent has code execution in its Sandbox (that is what
+// `local()` tools are), and its Harness speaks for it on the agent routes. The ONLY thing between
+// an Agent and the delivery API is the token, which is why the Harness holds no token: the listener
+// for Harnesses proves its key and gives this app its control token (ADR-0058) — and why these
 // tests exist:
 //
 //   - a caller with no token drives nothing;
 //   - a control token, with the slot the Harness states, may deliver to ITS OWN pod's agent
 //     surface for that slot, and to no other (ADR-0076);
-//   - a fetch token opens no route (ADR-0053: a fetch goes through `proxy` to the cache);
-//   - neither may deliver to a gate — an Agent cannot approve its own review;
+//   - it may not deliver to a gate — an Agent cannot approve its own review;
 //   - the Instance token (the human's, on the host) may do both.
 //
-// The last two are the ADR's whole point: with the credential in the Harness container, an Agent
-// that can reach the delivery API can APPROVE ITS OWN PR. The tool menu is advisory once you hold
-// the key to the API.
+// The last two are the ADR's whole point: an Agent that can reach the delivery API with a Caller's
+// credential can APPROVE ITS OWN PR. The tool menu is advisory once you hold the key to the API.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RunHost } from "../src/run-host.ts";
 import { createApp } from "../src/http.ts";
 import {
-  controlStandIn,
   controlToken,
   createAuthenticator,
+  effectorKey,
   harnessToken,
   instanceCaller,
   mayDeliverToAgent,
   mintInstanceToken,
-  sandboxToken,
+  sign,
 } from "../src/tokens.ts";
-import { standIn } from "../src/held-secrets.ts";
 import { admittedIid, codingDef, gatedDef, mkStore, MockFlueClient } from "./_fixtures.ts";
 
 const KEY = Buffer.alloc(32, 7);
 const INSTANCE_TOKEN = mintInstanceToken();
 
-/** An authenticated app: one instance token, and Sandbox tokens signed by this key. */
+/** An authenticated app: one instance token, and control tokens signed by this key. */
 async function mkApp() {
   const host = new RunHost({ store: await mkStore() });
   const clients = new Map<string, MockFlueClient>();
@@ -64,6 +59,9 @@ const post = (body: unknown, token?: string, slot?: string): RequestInit => ({
   body: JSON.stringify(body),
 });
 const get = (token?: string, slot?: string): RequestInit => (token ? { headers: headers(token, slot) } : {});
+/** An Agent's control token, for a pod that is not the run's, and the slot it states. */
+const AGENT = controlToken(KEY, "ws-mine");
+const AGENT_SLOT = "root/coder";
 
 test("no token, or a forged one, drives nothing", async () => {
   const { host, app, agentPath } = await mkApp();
@@ -74,11 +72,11 @@ test("no token, or a forged one, drives nothing", async () => {
   assert.equal((await app.request(surface)).status, 401);
   assert.equal((await app.request(await agentPath(run, "events"), post({ type: "done" }))).status, 401);
 
-  // The Sandbox token is a SIGNED NAME: knowing the name is not holding the token. An Agent knows
+  // The control token is a SIGNED NAME: knowing the name is not holding the token. An Agent knows
   // its own Sandbox name (it is in its pod's env) — that is deliberately not enough.
-  const forged = `ws-1.${"A".repeat(43)}`;
-  assert.equal((await app.request(surface, get(forged))).status, 401);
-  assert.equal((await app.request(surface, get("ws-1"))).status, 401);
+  const forged = `agent:ws-1.${"A".repeat(43)}`;
+  assert.equal((await app.request(surface, get(forged, "root/coder"))).status, 401);
+  assert.equal((await app.request(surface, get("agent:ws-1", "root/coder"))).status, 401);
 });
 
 test("a control token, with the slot the Harness states, drives its own agent surface", async () => {
@@ -102,19 +100,13 @@ test("a control token, with the slot the Harness states, drives its own agent su
   assert.equal(host.status(runId)?.status, "active", "and the run did not stop");
 });
 
-test("each token opens its own routes alone (ADR-0076)", async () => {
-  const { host, app, agentPath, slotOf } = await mkApp();
+test("a control token that states no slot is no principal at all (ADR-0076)", async () => {
+  const { host, app, agentPath } = await mkApp();
   const run = await host.start("coding", { sandbox: "ws-1" });
-  const slot = await slotOf(run);
   const control = controlToken(KEY, "ws-1");
-  const fetch = sandboxToken(KEY, "ws-1");
 
-  // The fetch token on an agent route: a known token, refused there.
-  assert.equal((await app.request(await agentPath(run, "surface"), get(fetch, slot))).status, 403);
-  assert.equal((await app.request(await agentPath(run, "events"), post({ type: "done" }, fetch, slot))).status, 403);
-  assert.equal((await app.request(await agentPath(run, "notices"), post({ heard: [] }, fetch, slot))).status, 403);
-  // A control token that states no slot is no principal at all.
   assert.equal((await app.request(await agentPath(run, "surface"), get(control))).status, 401);
+  assert.equal((await app.request(await agentPath(run, "events"), post({ type: "done" }, control))).status, 401);
   assert.equal(host.status(run.runId)?.status, "active", "nothing moved");
 });
 
@@ -140,31 +132,30 @@ test("each verifier accepts its own domain alone: a key's other signed names are
     sandbox: "ws-1",
     slot: "root/coder",
   });
-  assert.deepEqual(await auth(sandboxToken(KEY, "ws-1")), { kind: "sandbox", sandbox: "ws-1" });
-  // A control token never reads as a fetch token, with or without a slot.
+  // A control token with no slot is no principal.
   assert.equal(await auth(controlToken(KEY, "ws-1")), undefined);
-  // The bare form signed over another domain's name: the HMACs exist, and still open nothing.
-  assert.equal(await auth(`harness:ws-1.${harnessToken(KEY, "ws-1")}`), undefined);
-  assert.equal(await auth(`control-standin:ws-1.${controlStandIn(KEY, "ws-1")}`), undefined);
-  // The secret control Stand-in, sent straight here, is no token either.
-  assert.equal(await auth(controlStandIn(KEY, "ws-1"), "root/coder"), undefined);
+  // A pod's name signed bare, or another domain's name: the HMACs exist, and still open nothing.
+  assert.equal(await auth(`ws-1.${sign(KEY, "ws-1")}`, "root/coder"), undefined);
+  assert.equal(await auth(`harness:ws-1.${harnessToken(KEY, "ws-1")}`, "root/coder"), undefined);
+  assert.equal(await auth(`effector:ws-1.${effectorKey(KEY, "ws-1")}`, "root/coder"), undefined);
+  // A Harness bearer, sent straight here, is no token either.
+  assert.equal(await auth(harnessToken(KEY, "ws-1"), "root/coder"), undefined);
 });
 
-test("a Sandbox token cannot read run state, or cancel a run", async () => {
+test("a control token cannot read run state, or cancel a run", async () => {
   const { host, app } = await mkApp();
   const mine = await host.start("coding", { sandbox: "ws-mine" });
   const theirs = await host.start("coding", { sandbox: "ws-theirs" });
-  const token = sandboxToken(KEY, "ws-mine");
 
   // `/runs` hands back every live run's CONTEXT (branches, tickets, verdicts — `RunStatus.context`),
-  // and `/runs/:id` adds its open GATES. A Sandbox token authenticates (we minted it), so without a
+  // and `/runs/:id` adds its open GATES. A control token authenticates (we minted it), so without a
   // principal check it would read all of that — including other features' runs — and then cancel
   // them. Neither is on the Agent's surface, no more than a gate is.
-  assert.equal((await app.request("/runs", get(token))).status, 403);
-  assert.equal((await app.request(`/runs/${theirs.runId}`, get(token))).status, 403);
-  assert.equal((await app.request(`/runs/${theirs.runId}/events`, get(token))).status, 403);
+  assert.equal((await app.request("/runs", get(AGENT, AGENT_SLOT))).status, 403);
+  assert.equal((await app.request(`/runs/${theirs.runId}`, get(AGENT, AGENT_SLOT))).status, 403);
+  assert.equal((await app.request(`/runs/${theirs.runId}/events`, get(AGENT, AGENT_SLOT))).status, 403);
 
-  const kill = await app.request(`/runs/${theirs.runId}/events`, post({ type: "CANCEL" }, token));
+  const kill = await app.request(`/runs/${theirs.runId}/events`, post({ type: "CANCEL" }, AGENT, AGENT_SLOT));
   assert.equal(kill.status, 403);
   assert.equal(host.status(theirs.runId)?.status, "active", "the other run is still running");
   assert.equal(host.status(mine.runId)?.status, "active", "and so is its own");
@@ -217,10 +208,10 @@ test("no Agent token delivers to a gate — an Agent does not approve its own re
   const { host, app } = await mkApp();
   const { runId } = await host.start("gated");
 
-  // The fetch token, and the control token with any slot it states (ADR-0076).
+  // The control token, with any slot it states (ADR-0076).
   for (const [token, slot] of [
-    [sandboxToken(KEY, "ws-1"), undefined],
     [controlToken(KEY, "ws-1"), "root/reviewer"],
+    [controlToken(KEY, "ws-1"), "root/coder"],
   ] as const) {
     const attack = await app.request(`/runs/${runId}/gates/F-1/events`, post({ type: "approve" }, token, slot));
     assert.equal(attack.status, 403, "THE claim of ADR-0013: gates are not on the Agent's surface");
@@ -269,7 +260,7 @@ test("a control token cannot claim a workspace-less agent (no pod owns it)", asy
 test("the Instance Harness's token speaks for the Turns placed there, and for no Workspace's (ADR-0031)", async () => {
   const { host, app, agentPath } = await mkApp();
   // A Menu-only registration records the placement's name as its scope (actor.ts); the Instance
-  // Harness's Custodian holds a token signed for exactly that name (up.ts/deploy.ts) — the same
+  // Harness's requests carry a control token signed for exactly that name (harness-listener.ts) — the same
   // signed-name doctrine that keeps one feature's coder out of another's reviewer, extended to
   // the second placement. It is NOT the Instance token: an in-cluster caller that suborned a
   // Menu-only Turn must not reach a Workspace run's live surface.
@@ -297,10 +288,10 @@ test("/runs/resolve is Instance-only — a prefix search is a run-id enumeration
   const prefix = runId.slice(0, 8);
 
   // Probing prefixes recovers run ids, and a run id is the address of everything else here. Left
-  // open (or reachable with a Sandbox token) this route would hand an Agent the ids of every OTHER
+  // open (or reachable with a control token) this route would hand an Agent the ids of every OTHER
   // run on the orchestrator — the enumeration `GET /runs`'s 403 above exists to prevent.
   assert.equal((await app.request(`/runs/resolve?prefix=${prefix}`)).status, 401);
-  assert.equal((await app.request(`/runs/resolve?prefix=${prefix}`, get(sandboxToken(KEY, "ws-mine")))).status, 403);
+  assert.equal((await app.request(`/runs/resolve?prefix=${prefix}`, get(AGENT, AGENT_SLOT))).status, 403);
   assert.equal((await app.request(`/runs/resolve?prefix=${prefix}`, get(INSTANCE_TOKEN))).status, 200);
 });
 
@@ -310,32 +301,28 @@ test("the Repo report is Instance-band: a Repo's url plus git's error is state, 
   // the same class of thing the open observation projections strip out of a RunStatus.
   const { app } = await mkApp();
   assert.equal((await app.request("/repos")).status, 401);
-  assert.equal((await app.request("/repos", get(sandboxToken(KEY, "ws-mine")))).status, 403);
+  assert.equal((await app.request("/repos", get(AGENT, AGENT_SLOT))).status, 403);
   assert.equal((await app.request("/repos", get(INSTANCE_TOKEN))).status, 200);
 });
 
-test("starting a run is Instance-band: a Sandbox token starts nothing", async () => {
-  // A Sandbox token's whole scope is delivering to its OWN agent surface (ADR-0013). Starting a
+test("starting a run is Instance-band: a control token starts nothing", async () => {
+  // A control token's whole scope is delivering to its OWN agent surface (ADR-0013). Starting a
   // run is not on that surface: an Agent that could start `deploy` — or itself, in a loop — would
-  // spend Sandboxes and model calls nobody asked for. The Custodian's route allowlist does not
-  // forward this route, and that is not what refuses it: the principal is.
+  // spend Sandboxes and model calls nobody asked for. The listener for Harnesses does not serve
+  // this route, and that is not what refuses it: the principal is.
   const { app } = await mkApp();
   assert.equal((await app.request("/workflows/coding/runs", post({ sandbox: "ws-x" }))).status, 401);
-  assert.equal(
-    (await app.request("/workflows/coding/runs", post({ sandbox: "ws-x" }, sandboxToken(KEY, "ws-mine")))).status,
-    403,
-  );
+  assert.equal((await app.request("/workflows/coding/runs", post({ sandbox: "ws-x" }, AGENT, AGENT_SLOT))).status, 403);
   assert.equal((await app.request("/workflows/coding/runs", post({ sandbox: "ws-x" }, INSTANCE_TOKEN))).status, 201);
 });
 
-test("the Stand-in the Harness holds opens nothing: every route refuses it, and nothing moves (ADR-0059)", async () => {
-  // What the Agent gains by skipping the Custodian and calling the Orchestrator itself, with the
-  // public fetch Stand-in: nothing. The Custodian swaps it on the fetch route toward this Service;
-  // sent straight here, it is a string no key signed.
+test("a value that no key signed opens nothing: every route refuses it, and nothing moves (ADR-0013)", async () => {
+  // What the Agent gains with a value of its own, such as a Stand-in in its env: nothing. Sent
+  // here, it is a string no key signed.
   const { host, app, agentPath } = await mkApp();
   const run = await host.start("coding", { sandbox: "ws-1" });
   const gated = await host.start("gated");
-  const held = standIn("JR2_SANDBOX_TOKEN");
+  const held = "jr2-held-ANTHROPIC_API_KEY";
   const refused = [
     await app.request(await agentPath(run, "surface"), get(held)),
     await app.request(await agentPath(run, "events"), post({ type: "request_review", summary: "self" }, held)),
@@ -377,16 +364,16 @@ test("the publish token resolves to the publisher, which delivers to nothing (AD
 test("a start with jr2-dispatched-by is guarded like any start: the key opens nothing (ADR-0071)", async () => {
   const { host, app } = await mkApp();
   const header = JSON.stringify({ run: "c", slot: "s", effect: "k-auth", depth: 1, instance: "ops" });
-  const start = (token?: string): RequestInit => {
-    const init = post({}, token);
+  const start = (token?: string, slot?: string): RequestInit => {
+    const init = post({}, token, slot);
     return { ...init, headers: { ...(init.headers as Record<string, string>), "jr2-dispatched-by": header } };
   };
   assert.equal((await app.request("/workflows/gated/runs", start())).status, 401);
-  assert.equal((await app.request("/workflows/gated/runs", start(sandboxToken(KEY, "ws-mine")))).status, 403);
+  assert.equal((await app.request("/workflows/gated/runs", start(AGENT, AGENT_SLOT))).status, 403);
   const first = await app.request("/workflows/gated/runs", start(INSTANCE_TOKEN));
   assert.equal(first.status, 201);
   // A repeat answers the run only to the Instance token, too: the key is no credential.
-  assert.equal((await app.request("/workflows/gated/runs", start(sandboxToken(KEY, "ws-mine")))).status, 403);
+  assert.equal((await app.request("/workflows/gated/runs", start(AGENT, AGENT_SLOT))).status, 403);
   assert.equal((await app.request("/workflows/gated/runs", start(INSTANCE_TOKEN))).status, 200);
   assert.equal(host.list().filter((s) => s.workflow === "gated").length, 1);
 });

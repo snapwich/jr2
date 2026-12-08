@@ -463,8 +463,7 @@ export type ExecRequest = {
   timeoutMs: number;
   tail: number;
   /** One of jr2's own steps (ADR-0075, ADR-0076): set by the Orchestrator for a `worktree()` alone,
-   * never from an Effect's input. A Harness with a guest agent runs the step itself, and a Harness
-   * with the confined child runs `argv`, the step's program. */
+   * never from an Effect's input. The Harness runs the step itself. */
   step?: "cut";
 };
 

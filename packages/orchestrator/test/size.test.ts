@@ -93,11 +93,11 @@ test("a stated User Container split comes out of the Harness share; requests = l
   assert.equal(split.harness.limits!.cpu, "2", "no cpu split → the User Container shares the Harness cpu");
 });
 
-test("a split that leaves the Harness below 256Mi is refused, naming each number and its source", () => {
+test("a split that leaves the sandbox container below 256Mi is refused, naming each number and its source", () => {
   assert.throws(
     () => splitSize(resolveSize({ limits: { memory: "1Gi" } }, undefined), { limits: { memory: "800Mi" } }),
     (err: Error) =>
-      /leaves the Harness container 224Mi memory, below its 256Mi floor/.test(err.message) &&
+      /leaves the sandbox container 224Mi memory, below its 256Mi floor/.test(err.message) &&
       /memory 1Gi \(the Machine's Size/.test(err.message) &&
       /the User Container's 800Mi \(its user\.resources\.limits\.memory\)/.test(err.message),
   );
@@ -107,7 +107,7 @@ test("a split that leaves the Harness below 256Mi is refused, naming each number
   );
   assert.throws(
     () => splitSize(resolveSize({ limits: { cpu: "500m" } }, undefined), { limits: { cpu: "500m" } }),
-    /leaves the Harness container no cpu/,
+    /leaves the sandbox container no cpu/,
   );
 });
 
@@ -132,7 +132,7 @@ test("the Docker daemon's stated split comes out of the Harness share beside the
         { limits: { memory: "900Mi" } },
       ),
     (err: Error) =>
-      /leaves the Harness container 124Mi memory, below its 256Mi floor/.test(err.message) &&
+      /leaves the sandbox container 124Mi memory, below its 256Mi floor/.test(err.message) &&
       /the User Container's 1Gi \(its user\.resources\.limits\.memory\) − the Docker daemon's 900Mi \(its docker\.resources\.limits\.memory\)/.test(
         err.message,
       ) &&

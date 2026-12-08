@@ -1,7 +1,7 @@
 // The child's half of a Handoff's transport (ADR-0080): `PUT /handoffs/<id>` lands the files that
-// the Orchestrator carries in the folder of the cut's Effect id, through the land process in a real
-// Landlock domain (the real spawner, `support/children.ts`). And the whole path on real git: the
-// parent's bundle step, the land, and the child's cut.
+// the Orchestrator carries in the folder of the cut's Effect id, through a real guest agent
+// (`support/children.ts`). And the whole path on real git: the parent's bundle step, the land, and
+// the child's cut.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,11 +13,11 @@ import { harnessApp } from "../src/app.ts";
 import { cut } from "./support/steps.ts";
 import { bundleHandoff } from "../src/handoff-bundle.ts";
 import { HANDOFF_LAND_MS, landHandoff, landingExecs, landingOf, type LandOptions } from "../src/handoff-land.ts";
-import { landedFolder } from "../src/handoff-land-main.ts";
+import { landedFolder } from "../src/handoff-form.ts";
 import { HANDOFF_CARRY_MS, HANDOFF_CONTENT_TYPE } from "../src/wire.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import type { SpawnHandlers, SpawnRequest, Spawned, Spawner } from "../src/spawner.ts";
-import { GUEST_MODE, testChildren } from "./support/children.ts";
+import { testChildren } from "./support/children.ts";
 
 const ID = "0b7c5e1a-4d2f-4c55-9a51-6f1d2e3c4b5a";
 const OID_A = "a".repeat(64);
@@ -212,16 +212,12 @@ test("the Harness sends only a window ahead of what the land process took, and a
   );
   assert.deepEqual(readFileSync(join(w.folder, "bundle")), big);
 
-  // A land process that takes nothing: the Harness reads no more of the body than the window. With a
-  // guest agent there is no land process: a guest agent that never says it wrote a byte.
-  const stall = join(w.dir, "stall.mjs");
-  writeFileSync(stall, "setInterval(() => {}, 1000);\n");
-  const stalled = GUEST_MODE
-    ? withWrites(w.children, () => {
-        const body = new Writable({ highWaterMark: 64 << 10, write: () => {} });
-        return { body, done: new Promise<number>(() => {}) };
-      })
-    : undefined;
+  // A guest agent that never says it wrote a byte: the Harness reads no more of the body than the
+  // window.
+  const stalled = withWrites(w.children, () => {
+    const body = new Writable({ highWaterMark: 64 << 10, write: () => {} });
+    return { body, done: new Promise<number>(() => {}) };
+  });
   let pulled = 0;
   let fail!: (e: Error) => void;
   const endless = new ReadableStream<Uint8Array>({
@@ -231,13 +227,11 @@ test("the Harness sends only a window ahead of what the land process took, and a
     },
     start(c) {
       fail = (e) => c.error(e);
-      // The Harness reads the body itself with a guest agent: the body has its form, and then no end.
-      if (GUEST_MODE) c.enqueue(new Uint8Array(body({ bundle: 1 << 29 }, `${JSON.stringify({ data: 1 << 29 })}\n`)));
+      // The Harness reads the body itself: the body has its form, and then no end.
+      c.enqueue(new Uint8Array(body({ bundle: 1 << 29 }, `${JSON.stringify({ data: 1 << 29 })}\n`)));
     },
   });
-  const landing = stalled
-    ? landHandoff(stalled, ID, endless, { workRoot: w.work, window: 64 << 10 })
-    : w.land(endless, { window: 64 << 10, entry: stall });
+  const landing = landHandoff(stalled, ID, endless, { workRoot: w.work, window: 64 << 10 });
   await new Promise((r) => setTimeout(r, 1500));
   assert.ok(pulled <= (64 << 10) + 3 * (16 << 10), `the Harness read ${pulled} bytes of the body`);
   fail(new Error("the Orchestrator ended the carry"));
@@ -362,33 +356,16 @@ test(
   },
 );
 
-test("a land process that does not run, or says something out of its form, is a fault", async (t) => {
+test("a guest agent whose count of bytes written is not the part's is a fault", async (t) => {
   const w = world(t);
-  if (GUEST_MODE) {
-    // With a guest agent there is no land process: a guest agent whose count of bytes written is not
-    // the part's is the fault.
-    const liar = withWrites(w.children, () => {
-      const body = new Writable({ write: (_c, _e, cb) => cb() });
-      return { body, done: Promise.resolve(0) };
-    });
-    const said = await landHandoff(liar, ID, streamOf(body({ bundle: 1 }, Buffer.from("x"), { end: true })), {
-      workRoot: w.work,
-    });
-    assert.ok("fault" in said && /the guest agent wrote 0 bytes of a part of 1/.test(said.fault), JSON.stringify(said));
-    assert.deepEqual(await w.land(body({ end: true }), {}, "../escape"), { fault: '"../escape" is no Effect id' });
-    return;
-  }
-  const liar = join(w.dir, "liar.mjs");
-  writeFileSync(
-    liar,
-    'process.stdin.resume(); process.stdin.on("end", () => console.log(JSON.stringify({ landed: true, extra: 1 })));\n',
-  );
-  const said = await w.land(body({ bundle: 1 }, Buffer.from("x"), { end: true }), { entry: liar });
-  assert.ok("fault" in said && /out of its form/.test(said.fault), JSON.stringify(said));
-  const quiet = join(w.dir, "quiet.mjs");
-  writeFileSync(quiet, "process.stdin.resume();\n");
-  const none = await w.land(body({ bundle: 1 }, Buffer.from("x"), { end: true }), { entry: quiet });
-  assert.ok("fault" in none && /the land process ended with exit 0/.test(none.fault), JSON.stringify(none));
+  const liar = withWrites(w.children, () => {
+    const body = new Writable({ write: (_c, _e, cb) => cb() });
+    return { body, done: Promise.resolve(0) };
+  });
+  const said = await landHandoff(liar, ID, streamOf(body({ bundle: 1 }, Buffer.from("x"), { end: true })), {
+    workRoot: w.work,
+  });
+  assert.ok("fault" in said && /the guest agent wrote 0 bytes of a part of 1/.test(said.fault), JSON.stringify(said));
   assert.deepEqual(await w.land(body({ end: true }), {}, "../escape"), { fault: '"../escape" is no Effect id' });
 });
 
@@ -471,7 +448,7 @@ test("the whole path on real git: the parent's bundle step, the land in the chil
   writeFileSync(jr2Lfs, `#!/bin/sh\necho '{"pointers":0,"asked":0,"missing":[]}'\n`, { mode: 0o755 });
   const answer = await cut(
     { id: ID, path: join(childWork, "app", "final"), branch: "fix/one", handoff: head },
-    { workRoot: childWork, lock: ["flock", "-x", "0"], gitLfs: "/nonexistent", jr2Lfs },
+    { workRoot: childWork, gitLfs: "/nonexistent", jr2Lfs },
   );
   assert.equal(answer.outcome, "ready", JSON.stringify(answer));
   const final = join(childWork, "app", "final");
