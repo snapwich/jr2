@@ -121,8 +121,9 @@ spec:
                     format: date-time
                     type: string
                   message:
-                    description: Message is the pod's own message, or the operator's
-                      words.
+                    description: |-
+                      Message holds the words that go with Reason: the pod's own status.message, the message of the
+                      kubelet's Evicted Event of the pod, or the operator's words.
                     type: string
                   name:
                     description: Name is the pod's name.
@@ -134,9 +135,11 @@ spec:
                   reason:
                     description: |-
                       Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
-                      status.reason, such as the kubelet's `Evicted` or `Terminated`, or `PodFailed` or
-                      `PodSucceeded` when the pod has no reason of its own. Else it is one of `PodDeleted`,
-                      `PodReplaced`, `PodTerminating`, `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+                      status.reason, such as the kubelet's `Evicted` or `Terminated`. When the pod has no reason of
+                      its own, it is the reason of the kubelet's Evicted Event of the pod (found by the pod's UID),
+                      or `PodFailed` or `PodSucceeded` when no such Event came in 10 seconds after the pod's last
+                      container ended. Else it is one of `PodDeleted`, `PodReplaced`, `PodTerminating`,
+                      `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
                     type: string
                   uid:
                     description: UID is the pod's recorded UID.
@@ -936,8 +939,9 @@ spec:
                     format: date-time
                     type: string
                   message:
-                    description: Message is the pod's own message, or the operator's
-                      words.
+                    description: |-
+                      Message holds the words that go with Reason: the pod's own status.message, the message of the
+                      kubelet's Evicted Event of the pod, or the operator's words.
                     type: string
                   name:
                     description: Name is the pod's name.
@@ -949,9 +953,11 @@ spec:
                   reason:
                     description: |-
                       Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
-                      status.reason, such as the kubelet's `Evicted` or `Terminated`, or `PodFailed` or
-                      `PodSucceeded` when the pod has no reason of its own. Else it is one of `PodDeleted`,
-                      `PodReplaced`, `PodTerminating`, `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+                      status.reason, such as the kubelet's `Evicted` or `Terminated`. When the pod has no reason of
+                      its own, it is the reason of the kubelet's Evicted Event of the pod (found by the pod's UID),
+                      or `PodFailed` or `PodSucceeded` when no such Event came in 10 seconds after the pod's last
+                      container ended. Else it is one of `PodDeleted`, `PodReplaced`, `PodTerminating`,
+                      `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
                     type: string
                   uid:
                     description: UID is the pod's recorded UID.

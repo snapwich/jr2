@@ -147,7 +147,9 @@ func Judge(role, name, uid string, pod *corev1.Pod, last *jr2v1alpha1.PodState, 
 	case pod.Status.Phase == corev1.PodFailed, pod.Status.Phase == corev1.PodSucceeded:
 		// A pod that ended in place is Lost with its own reason and message (ADR-0021): the kubelet's
 		// `Evicted` and its words for a node-pressure eviction or an emptyDir past its sizeLimit, its
-		// `Terminated` for a node shutdown. A pod with no reason of its own gets its phase's.
+		// `Terminated` for a node shutdown. A pod with no reason of its own gets its phase's here, and
+		// the controller replaces it with the reason and words of the kubelet's Evicted Event of the
+		// pod, when one comes (evictedWords in internal/controller).
 		lost.Reason = "Pod" + string(pod.Status.Phase)
 		if pod.Status.Reason != "" {
 			lost.Reason = pod.Status.Reason
