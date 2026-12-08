@@ -122,6 +122,10 @@ Then("the shell's command exits 0 and prints {string}", function (this: E2EWorld
   assert.equal(this.last?.stdout.trim(), text);
 });
 
+/** The env that `jr2 workspace shell` printed, kept for the compare with the Agent's bash: a later
+ * step runs other jr2 commands, and each one replaces `World.last`. */
+const shellEnvs = new WeakMap<E2EWorld, string>();
+
 /**
  * ADR-0076: the shell's env is the env of an Agent's program: the container's own env, with
  * /opt/jr2/bin last on PATH (ADR-0037) and git's `safe.bareRepository=explicit` (ADR-0080), and with
@@ -134,6 +138,7 @@ Then(
   async function (this: E2EWorld): Promise<void> {
     assert.equal(this.last?.code, 0, this.last?.stderr ?? "");
     const env = this.last?.stdout ?? "";
+    shellEnvs.set(this, env);
     const lines = env.split("\n");
     const path = lines.find((l) => l.startsWith("PATH="));
     assert.ok(path, `the shell printed its env: ${env}`);
@@ -173,10 +178,11 @@ Then(
 const SHELL_OWN = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
 
 /** Each `NAME=value` line of `env`'s output, with no name that a shell sets itself, sorted. A line
- * with no `=` continues the value of the line before it. */
+ * with no `=` continues the value of the line before it. The newline that ends the output ends the
+ * last line: it is no part of a value (the tool result that the model reads has none). */
 function envLines(text: string): string[] {
   const out: string[] = [];
-  for (const line of text.split("\n")) {
+  for (const line of text.replace(/\n$/, "").split("\n")) {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(line)) out.push(line);
     else if (out.length > 0) out[out.length - 1] += `\n${line}`;
   }
@@ -185,14 +191,16 @@ function envLines(text: string): string[] {
 
 /**
  * ADR-0076: the guest agent's own program "sets the env as it does for an Agent's program". The
- * shell's `env` (the step before last) and the `env` of the Agent's bash Working tool, which the
+ * shell's `env` (kept by the step that printed it) and the `env` of the Agent's bash Working tool, which the
  * Harness starts through the guest agent, are the same names with the same values, but for the
  * names that each shell sets itself.
  */
 Then(
   "the shell's env is the env of the Agent's bash, but for the names that a shell sets itself",
   async function (this: E2EWorld): Promise<void> {
-    const shell = envLines(this.last?.stdout ?? "");
+    const printed = shellEnvs.get(this);
+    assert.ok(printed !== undefined, "a step before printed the shell's env");
+    const shell = envLines(printed);
     const said = await toolResultWith(this, "AGENT-ENV");
     const agent = envLines(said.slice(said.indexOf("AGENT-ENV") + "AGENT-ENV".length));
     assert.ok(
