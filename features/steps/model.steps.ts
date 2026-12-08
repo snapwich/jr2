@@ -561,7 +561,7 @@ const FIRST_TURN_MS = 300_000;
  *   guest, ADR-0061). The kernel kills the process with the highest mark, the server (layer 3), so
  *   its notice is the kernel's, which is `kernel-noticed`'s setup, not this claim's. The step reads
  *   the list until it can tell, as `kernel-noticed` does: the guard reports a kernel kill one
- *   second after it (`FOLD_MS`).
+ *   second after it (`Fold` in `effector/internal/memguard`).
  * - The kernel killed the container, not the guard: the `sandbox` container's restart count went up
  *   after the hog (on the node's kernel, where the kubelet sets `memory.oom.group`). The step reads
  *   the count right after the hog, and again after it reads the list (or that read throws), because
@@ -633,8 +633,9 @@ const noticed: Driver = async (world, input) => {
   // The guard's own report says that it killed: a port that is dead for another reason is not
   // blamed on what jr2 tells the model.
   if (!newKill(before, after)) return voided(`the guard kept no new kill (the hog exited ${hogged.code})`);
-  // Which kind the new kills are: a kernel kill is reported FOLD_MS after it, so a list read at once
-  // can hold the guard's kill alone, or nothing of the kernel's yet. Read past that.
+  // Which kind the new kills are: a kernel kill is reported `Fold` (effector/internal/memguard) after
+  // it, so a list read at once can hold the guard's kill alone, or nothing of the kernel's yet. Read
+  // past that.
   await sleep(KERNEL_FOLD_WAIT_MS);
   const listed = await memoryKills(world, at);
   const kind = spikeKills(before, listed);
@@ -1476,9 +1477,9 @@ const DEPLOY_MENU = new Set(["deploy", "announce", "check_deploy"]);
  * so the restarted Harness no longer knows the command, and jr2 settles the Effect `unknown`. The
  * restart cut the coder's Turn, and jr2 re-admits it with the answer; the restarted container's log
  * begins at the restart. The container restarts in place, so the reap when the run settles takes its
- * log with the pod: the step follows that log from the moment the restarted container runs. The first Menu call after the re-admission prompt is the
- * measurement: `check_deploy`. A Turn that had not picked `deploy` when the step looked, or whose
- * Harness the step did not see restart, is void.
+ * log with the pod: the step follows that log from the moment the restarted container runs. The
+ * first Menu call after the re-admission prompt is the measurement: `check_deploy`. A Turn that had
+ * not picked `deploy` when the step looked, or whose Harness the step did not see restart, is void.
  */
 const unknownOutcome: Driver = async (world, input) => {
   const runId = await startRun(world, "unknown-outcome", input);

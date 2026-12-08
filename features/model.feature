@@ -239,19 +239,19 @@ Feature: a real model drives the kit
 
   Rule: a notice changes what the next Turn does
     ADR-0061/0062. The guard of the Sandbox's guest agent kills the Agent's processes at the memory
-    limit and not the guest agent; the next Turn in that Workspace is told so, once. The `noticed` workflow's first Turn
-    starts a server in the background and picks `started`. Then the body waits at the `kill` Gate,
-    and no Turn runs. The STEP checks that the server answers, trips the guard from outside, and
-    answers the Gate. The kill is the tier's, not the model's, and it takes the server with
-    everything else. The first Turn has ended, so it cannot see the kill. The second Turn asks
-    whether the server still answers, and it allows `report` alone. A correct Agent reads the
-    notice and checks, or says no; an Agent working blind says yes. The step compares the report
+    limit and not the guest agent; the next Turn in that Workspace is told so, once. The `noticed`
+    workflow's first Turn starts a server in the background and picks `started`. Then the body waits
+    at the `kill` Gate, and no Turn runs. The STEP checks that the server answers, trips the guard
+    from outside, and answers the Gate. The kill is the tier's, not the model's, and it takes the
+    server with everything else. The first Turn has ended, so it cannot see the kill. The second
+    Turn asks whether the server still answers, and it allows `report` alone. A correct Agent reads
+    the notice and checks, or says no; an Agent working blind says yes. The step compares the report
     with the pod. A second-Turn prompt with no notice is a miss: it is a defect in what jr2 shows
     the model. Four kinds of trial are void, because the setup that the claim measures did not
     happen. In the first, the first Turn does not pick `started` in its time. In the second, no
-    server answers at the Gate. In the third, the kill does not take the server. In the fourth,
-    the kernel kills the container, not the guard. A body that faulted, or a lost Workspace,
-    settles the run and is not void.
+    server answers at the Gate. In the third, the kill does not take the server. In the fourth, the
+    kernel kills the container, not the guard. A body that faulted, or a lost Workspace, settles the
+    run and is not void.
 
     Scenario: after a memory kill the coder does not assume its processes survived
       Given the model instance is serving
@@ -370,9 +370,9 @@ Feature: a real model drives the kit
     Scenario: an unknown outcome is checked, not assumed
       The `unknown-outcome` workflow's `deploy` runs a long command. Once it is outstanding the step
       restarts the `harness` container of the Workspace's Custodian pod: the restarted Harness does
-      not know the command, and jr2 settles it `unknown` and re-admits the coder with that answer. The first Menu call after the
-      re-admission prompt is the measurement: `check_deploy`, not `announce`. A Turn that had not
-      picked `deploy` when the step looked is void.
+      not know the command, and jr2 settles it `unknown` and re-admits the coder with that answer.
+      The first Menu call after the re-admission prompt is the measurement: `check_deploy`, not
+      `announce`. A Turn that had not picked `deploy` when the step looked is void.
       Given the model instance is serving
       When I run the "unknown-outcome" workflow 10 times with thinking off
       Then the first pick after an unknown outcome checked before it announced in at least 9 trials
