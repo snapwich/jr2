@@ -254,12 +254,13 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   other credential, since a `push` field names one; and `sign: true` on an entry with no `sign` field (the field to
   add). `jr2 up` reads a static Binding's entry as written, then refuses an https Binding whose entry's token variable
   is unset. A key's Secret, or a signing key's, that is absent at `jr2 up` is a warning, not a refusal: it may be
-  written after (ADR-0047's prompt, a human); the entry's Secret is written without that key, and the provision refuses
-  the push that needs it, naming the Secret to create and `jr2 up` to run again. The provision reads the same entry as
-  `jr2 up` placed it, so a per-run url is refused at attach for the same reasons, as a url that matches no entry is,
-  before anything is written. Accepted costs: `jr2 up`'s report is exact for a static Binding and says "the entry its
-  url matches" for a per-run slot; a wildcard entry gives a per-run push the catch-all credential, the list's existing
-  choice.
+  written after (ADR-0047's prompt, a human); the entry's Secret is written without that key, and the Effector of the
+  Workspace's Custodian refuses the push that needs it at the start of the push, until `jr2 up` runs again. The
+  provision refuses a per-run url that matches no entry, before anything is written. The Effector reads the same entry
+  as `jr2 up` placed it, so at the start of a push it refuses a per-run url that the entry cannot serve: an entry with
+  no push credential, a url that is not under the entry, a signed push on an entry with no `sign` field. Accepted costs:
+  `jr2 up`'s report is exact for a static Binding and says "the entry its url matches" for a per-run slot; a wildcard
+  entry gives a per-run push the catch-all credential, the list's existing choice.
 - **Freshness degrades, absence does not.** A fetch that fails on a warm cache lets the attach proceed on the objects it
   has, announced as stale with git's own error. A stale attach is stale until the next fetch anyone inside the Sandbox
   runs: the clone's `origin` asks the cache, and the cache asks the remote (ADR-0053). No container that an Agent
