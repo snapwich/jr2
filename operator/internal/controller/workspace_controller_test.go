@@ -923,6 +923,18 @@ var _ = Describe("Workspace Controller", func() {
 		quotaWait(name, quota)
 	})
 
+	It("judges the pair Lost when the status holds the intent of a pod with another name and no such pod is there", func() {
+		const name = "ws-other-intent"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		w := get(name)
+		w.Status.Custodian = &jr2v1alpha1.CustodianState{Pod: &jr2v1alpha1.PodState{Name: "another-pod"}}
+		Expect(k8sClient.Status().Update(ctx, w)).To(Succeed())
+		w = settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost), "the live status agrees with the read: %s", w.Status.Message)
+		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleCustodian))
+		Expect(pod(custodianName(name))).To(BeNil())
+	})
+
 	It("refuses a status pair id that it did not write", func() {
 		const name = "ws-forged-pair"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())

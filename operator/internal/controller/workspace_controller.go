@@ -662,8 +662,11 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 			return nil, ctrl.Result{Requeue: true}, nil
 		}
 		if cs.Pod != nil {
+			// The live status must hold the intent that this pass read, whatever pod it names: a
+			// writer of the status other than the operator can name another pod.
+			intent := cs.Pod.Name
 			if err := r.intentLive(ctx, obj, func(st *jr2v1alpha1.WorkspaceStatus) bool {
-				return st.Custodian != nil && st.Custodian.Pod != nil && st.Custodian.Pod.Name == name && st.Custodian.Pod.UID == ""
+				return st.Custodian != nil && st.Custodian.Pod != nil && st.Custodian.Pod.Name == intent && st.Custodian.Pod.UID == ""
 			}); err != nil {
 				return nil, ctrl.Result{}, err
 			}
