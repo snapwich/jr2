@@ -354,9 +354,10 @@ effector-lint:
 # very mode this loop exists to skip (ADR-0043; scripts/dist-publish.sh refuses it outright).
 dist_dir := env_var_or_default("TMPDIR", "/tmp") / "jr2-dist"
 
-# the kind cluster for `dist-up` and for the walk of the output blocks: the install page's kind config file and the registry patch; it refuses when the cluster exists
+# the kind cluster for `dist-up` and for the walk of the output blocks: the install page's kind config file and the registry patch, then Cilium, as the install page tells; it refuses when the cluster exists
 dist-kind-up: (_install-page-kind-config "features/.tmp/kind-" + cluster + "-installed.yaml")
     kind create cluster --config features/.tmp/kind-{{ cluster }}-installed.yaml --name {{ cluster }}
+    just _cilium {{ cluster }}
 
 # publish the kit locally, push its images at the published tags, install the CLI globally
 dist-up:
@@ -451,9 +452,9 @@ dist-down:
 #
 # The cluster is the tier's own, `jr2-dist`: a one-node kind cluster made from the kind config file
 # that the install page gives (docs/site/examples/get-started/install/kind-jr2.yaml), as a user makes
-# it, with no prerequisite of the Fence and no Kata. So the tier's first `jr2 up` is the one that
-# installs the Fence's prerequisites (ADR-0084), as on a user's computer, and no recipe of this repo
-# hides a step the user would miss. The recipe adds one patch to that file, and only for the stand-in
+# it. That file turns kind's own CNI off, so the recipe installs Cilium (`_cilium`), as the install page
+# tells the user to (ADR-0084). It installs no Kata and runs no `jr2 cluster init`: no scenario of the
+# tier has a Sandbox. The recipe adds one patch to that file, and only for the stand-in
 # registry: it tells containerd that per-registry config exists (ADR-0044), which is what lets the
 # fixture point the node at its own registry; a cluster created without it is refused by name at
 # bring-up, not diagnosed later as a pull failure. The cluster is made fresh, so `e2e-dist-up`
@@ -472,12 +473,13 @@ _install-page-kind-config out:
     fi
     { cat "$config"; printf '%s\n' '  - |-' '    [plugins."io.containerd.grpc.v1.cri".registry]' '      config_path = "/etc/containerd/certs.d"'; } > '{{ out }}'
 
-# a fresh kind cluster for the @dist tier from the install page's kind config file, with no image and no prerequisite of the Fence in it
+# a fresh kind cluster for the @dist tier from the install page's kind config file, with Cilium and no image in it
 e2e-dist-up: (_install-page-kind-config "features/.tmp/kind-" + dist_cluster + ".yaml")
     #!/usr/bin/env bash
     set -euo pipefail
     kind delete cluster --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
     kind create cluster --config features/.tmp/kind-{{ dist_cluster }}.yaml --name {{ dist_cluster }} --kubeconfig features/.tmp/kubeconfig-{{ dist_cluster }}
+    just _cilium {{ dist_cluster }}
     echo "now: \`just e2e-dist\`, then \`just e2e-dist-down\`"
 
 # run the @dist e2e tier (needs `just e2e-dist-up`, and network on every run — the storage is wiped)
