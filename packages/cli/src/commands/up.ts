@@ -1816,10 +1816,10 @@ export async function up(args: string[], io: Io): Promise<number> {
       why.push(`the Instance Effector serves ${serves}`);
       activity(
         io,
-        `instance effector: converging (${serves}; secrets ${names}; grace ${effectorGraceSeconds(effectorPlan)}s)`,
+        `Instance Effector: converging (${serves}; secrets ${names}; grace ${effectorGraceSeconds(effectorPlan)}s)`,
       );
     } else {
-      activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
+      activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
     }
     activity(io, `instance custodian: needed (${why.join("; ")})`);
     const part = heldPartOf(
@@ -1903,7 +1903,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     });
     await kube.waitRollout({ kind: "statefulset", name: INSTANCE_CUSTODIAN, namespace, timeoutSeconds: 300, ...ctx });
   } else {
-    activity(io, "instance effector: none (no Effect is placed there, and no Hook needs it)");
+    activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
     for (const [kind, n] of [
       ["statefulset", INSTANCE_CUSTODIAN],
       ["service", INSTANCE_CUSTODIAN],

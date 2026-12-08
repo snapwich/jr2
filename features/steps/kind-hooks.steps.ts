@@ -112,7 +112,7 @@ Then(
   "jr2 up converged the Instance Effector for the Hooks {string} and {string}",
   function (this: E2EWorld, a: string, b: string): void {
     const out = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
-    const line = out.split("\n").find((l) => l.includes("instance effector: converging ("));
+    const line = out.split("\n").find((l) => l.includes("Instance Effector: converging ("));
     assert.ok(line, `jr2 up printed the Instance Effector's converge line:\n${out}`);
     assert.ok(line.includes(`hook ${a}`) && line.includes(`hook ${b}`), line);
     assert.ok(line.includes("`GH_HOOK`") && line.includes("`CHAT_SIGNING`"), line);
@@ -156,7 +156,7 @@ Then(
   function (this: E2EWorld, hook: string, name: string): void {
     const out = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
     assert.ok(out.includes(`secret ${name}: a digest in the Orchestrator (hook ${hook})`), out);
-    const effector = out.split("\n").find((l) => l.includes("instance effector: converging ("));
+    const effector = out.split("\n").find((l) => l.includes("Instance Effector: converging ("));
     assert.ok(effector && !effector.includes(`\`${name}\``), `the Instance Effector holds no ${name}: ${effector}`);
   },
 );

@@ -3044,7 +3044,7 @@ test("GET /assembly first: the current Assembly is not published again; another 
   const said = first.err.join("\n");
   assert.match(said, new RegExp(`assembly: ${hash} is current — workflows: work`), "the door's workflows are printed");
   assert.ok(
-    said.indexOf("assembly: publishing") > said.indexOf("instance effector:"),
+    said.indexOf("assembly: publishing") > said.indexOf("Instance Effector:"),
     "published after every other layer",
   );
   assert.ok(said.indexOf("assembly: staging") < said.indexOf("kubernetes:"), "staged before any cluster read");
@@ -4577,7 +4577,7 @@ test("a mac Hook alone converges the Instance Custodian, whose effector containe
   assert.match(out, /secret GH_HOOK: an Effect secret in the Instance Effector \(hook forge\)/);
   assert.match(
     out,
-    /instance effector: converging \(hook forge, hook chat; secrets `GH_HOOK`, `SLACK_SIGNING`; grace 30s\)/,
+    /Instance Effector: converging \(hook forge, hook chat; secrets `GH_HOOK`, `SLACK_SIGNING`; grace 30s\)/,
   );
   assert.match(out, /instance custodian: needed \(the Instance Effector serves hook forge, hook chat\)/);
   const custodian = instanceCustodianOf(w)!;
@@ -4614,7 +4614,7 @@ test("a token Hook's secret: jr2 up writes its sha-256 into jr2-hook-digests, wh
   const out = w.err.join("\n");
   assert.match(out, /secret GL_HOOK: a digest in the Orchestrator \(hook lab\)/);
   assert.doesNotMatch(out, /warning: .*GL_HOOK/, "a token Hook names its secret");
-  assert.match(out, /instance effector: none/, "a token Hook needs no Instance Effector");
+  assert.match(out, /Instance Effector: none/, "a token Hook needs no Instance Effector");
   const items = (JSON.parse(w.kube.applied.find(isInstanceList)!) as { items: Array<Record<string, any>> }).items;
   const digests = items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-hook-digests")!;
   const sha = (v: string) => createHash("sha256").update(v).digest("hex");
@@ -4705,7 +4705,7 @@ test("an http Effect places its secret in the Instance Effector, a container of 
   assert.match(out, /comment: http POST https:\/\/jira\.example\.com — 120s, in the Instance Effector, secrets "jira"/);
   assert.match(out, /secret jira: an Effect secret in the Instance Effector \(notify\/comment\)/);
   assert.match(out, /warning: secrets\[1\] \(orphan\) is named by nothing; goes nowhere/);
-  assert.match(out, /instance effector: converging \(notify\/comment; secrets `jira`; grace 150s\)/);
+  assert.match(out, /Instance Effector: converging \(notify\/comment; secrets `jira`; grace 150s\)/);
 
   const custodian = instanceCustodianOf(w)!;
   assert.deepEqual(
@@ -4867,7 +4867,7 @@ test("every text that says what jr2 up keeps of a valueFrom value names the dige
 test("no Effect placed there and no Menu-only Agent: no Instance Custodian, and a stale one is deleted (ADR-0031, ADR-0068)", async () => {
   const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
   assert.equal(await up(["--yes"], w.io), 0);
-  assert.match(w.err.join("\n"), /instance effector: none \(no Effect is placed there, and no Hook needs it\)/);
+  assert.match(w.err.join("\n"), /Instance Effector: none \(no Effect is placed there, and no Hook needs it\)/);
   assert.equal(instanceCustodianOf(w), undefined);
   for (const key of [
     "statefulset/jr2-instance-custodian",
@@ -5478,7 +5478,7 @@ test("a dispatch is listed with its Workflow, its wait and where it runs; a same
   assert.equal(await up(["--yes"], w.io), 0);
   const out = w.err.join("\n");
   assert.match(out, /next: dispatch intake wait → this Orchestrator — 600s, in the Orchestrator's own process/);
-  assert.doesNotMatch(out, /instance effector: converging/, "an in-process dispatch needs no Effector");
+  assert.doesNotMatch(out, /Instance Effector: converging/, "an in-process dispatch needs no Effector");
 
   const missRoot = await withDispatch(
     await mkInstance(`export default { name: "myinst" };\n`),
@@ -5534,7 +5534,7 @@ test("a foreign dispatch is placed in the Instance Effector and preflighted from
     out,
     /warning: dispatch "intake" at https:\/\/ops\.example\.com: the door does not take the slot's input: the slot's field "sha" is not in the door, which strips it silently \(ADR-0071\)/,
   );
-  assert.match(out, /instance effector: converging \(watch\/away; secrets `ops`/);
+  assert.match(out, /Instance Effector: converging \(watch\/away; secrets `ops`/);
   // The route is open band: the token stays with the Effector, and never leaves this host.
   assert.deepEqual(asked[0], { url: "https://ops.example.com/workflows/intake", auth: undefined, redirect: "manual" });
   assert.ok(!out.includes("ops-instance-token-0123"), "the token is never printed");
