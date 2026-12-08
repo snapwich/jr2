@@ -1199,50 +1199,35 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(pod(custodianName(name)).Spec.RuntimeClassName).To(BeNil(), "a Custodian runs on the node's own runtime")
 	})
 
-	for _, iso := range []string{`{ "case": "gvisor", "runtimeClass": "gvisor" }`, `{ "case": "node" }`} {
-		It("refuses a Workspace with Docker access outside the VM case, and makes nothing for it: "+iso, func() {
-			// The gVisor case needs its RuntimeClass, so the refusal is Docker's, not the class's.
-			gv := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassGVis}, Handler: "runsc"}
-			if err := k8sClient.Create(ctx, gv); err != nil && !apierrors.IsAlreadyExists(err) {
-				Expect(err).NotTo(HaveOccurred())
-			}
-			isolation(iso)
-			const name = "ws-docker-refused"
-			Expect(k8sClient.Create(ctx, newWorkspace(name, review))).To(Succeed())
-			w := settle(name)
-			Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
-			Expect(w.Status.Message).To(ContainSubstring("only a Sandbox in the VM case can have Docker access"))
-			Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
-			var pols networkingv1.NetworkPolicyList
-			Expect(k8sClient.List(ctx, &pols, client.InNamespace(ns))).To(Succeed())
-			Expect(pols.Items).To(BeEmpty())
+	It("refuses a Workspace with Docker access in the node's-kernel case, and makes nothing for it", func() {
+		isolation(`{ "case": "node" }`)
+		const name = "ws-docker-refused"
+		Expect(k8sClient.Create(ctx, newWorkspace(name, review))).To(Succeed())
+		w := settle(name)
+		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
+		Expect(w.Status.Message).To(ContainSubstring("only a Sandbox in the VM case can have Docker access"))
+		Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
+		var pols networkingv1.NetworkPolicyList
+		Expect(k8sClient.List(ctx, &pols, client.InNamespace(ns))).To(Succeed())
+		Expect(pols.Items).To(BeEmpty())
 
-			By("the same Workspace's coder, with no Docker access, is composed in that case")
-			toCR("ws-no-docker", nil)
-			t := template("ws-no-docker")
-			if strings.Contains(iso, "gvisor") {
-				Expect(*t.Spec.RuntimeClassName).To(Equal("gvisor"))
-			} else {
-				Expect(t.Spec.RuntimeClassName).To(BeNil(), "the node's-kernel case names no RuntimeClass")
-			}
-			for _, c := range t.Spec.Containers {
-				Expect(c.SecurityContext.Privileged).To(BeNil(), c.Name)
-				Expect(c.SecurityContext.Capabilities.Add).To(BeEmpty(), c.Name)
-			}
-		})
-	}
+		By("the same Workspace's coder, with no Docker access, is composed in that case")
+		toCR("ws-no-docker", nil)
+		t := template("ws-no-docker")
+		Expect(t.Spec.RuntimeClassName).To(BeNil(), "the node's-kernel case names no RuntimeClass")
+		for _, c := range t.Spec.Containers {
+			Expect(c.SecurityContext.Privileged).To(BeNil(), c.Name)
+			Expect(c.SecurityContext.Capabilities.Add).To(BeEmpty(), c.Name)
+		}
+	})
 
 	It("refuses a Workspace while the cluster has no RuntimeClass of its case, and never falls back to the node's kernel", func() {
-		isolation(`{ "case": "gvisor", "runtimeClass": "gvisor" }`)
-		var gv nodev1.RuntimeClass
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: ws.RuntimeClassGVis}, &gv); err == nil {
-			Expect(k8sClient.Delete(ctx, &gv)).To(Succeed())
-		}
+		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}})).To(Succeed())
 		const name = "ws-no-class"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
 		w := settle(name)
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseRefused))
-		Expect(w.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass gvisor"))
+		Expect(w.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass kata-jr2"))
 		Expect(w.Status.Pair).To(BeEmpty(), "nothing is made")
 	})
 

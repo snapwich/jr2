@@ -142,8 +142,8 @@ Sandbox ends a conversation.
 The guest agent can miss a fast increase. Then what the kernel stops depends on the
 [Isolation case](../reference/glossary.md#isolation-case).
 
-When the Sandbox runs on the kernel of its node, or in gVisor, the kernel stops the whole `sandbox` container, and
-Kubernetes starts it again. The Turn goes on. Each call that ran fails, and the Agent gets this notice:
+When the Sandbox runs on the kernel of its node, the kernel stops the whole `sandbox` container, and Kubernetes starts
+it again. The Turn goes on. Each call that ran fails, and the Agent gets this notice:
 
 ```text
 Notice: the Sandbox's container restarted: its processes passed its memory limit of <limit>, and the kernel killed the container. Each process that ran in the Sandbox ended. Each file outside /work and the Sandbox's other volumes is as the image has it, so a package that was installed there is gone.

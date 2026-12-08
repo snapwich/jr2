@@ -168,9 +168,8 @@ refuses a part that leaves the `sandbox` container below its floor of memory, or
 
 ## The cluster
 
-- **A kernel of its own.** Docker access needs a Sandbox in a virtual machine. In the gVisor case and in the
-  node's-kernel case, `jr2 up` refuses each Machine with Docker access. jr2 never gives such a Workspace less in
-  silence.
+- **A kernel of its own.** Docker access needs a Sandbox in a virtual machine. In the node's-kernel case, `jr2 up`
+  refuses each Machine with Docker access. jr2 never gives such a Workspace less in silence.
 - **Pod Security.** `jr2 up` sets the level `restricted` on the namespace of each Instance. The `dockerd` container is
   privileged, and Pod Security permits it only at the level `privileged`. Thus for an Instance with Docker access,
   `jr2 up` sets the level `privileged`, and jr2's admission policy holds the rest of `restricted`.

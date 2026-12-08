@@ -767,23 +767,13 @@ func CheckIsolation(c *Converged, f *WorkspaceFacts) error {
 		return fmt.Errorf("isolation.runtimeClass is %q; the case %s has the RuntimeClass %q (ADR-0085)", c.Isolation.RuntimeClass, c.Isolation.Case, rc)
 	}
 	if f.Docker != nil && c.Isolation.Case != CaseVM {
-		return fmt.Errorf("the Workspace has Docker access, and the Instance is in the %s case: only a Sandbox in the VM case can have "+
-			"Docker access, because the Docker daemon's privileged container would be root on the node's kernel (ADR-0085)", caseWords(c.Isolation.Case))
+		return errors.New("the Workspace has Docker access, and the Instance is in the node's-kernel case: only a Sandbox in the VM case " +
+			"can have Docker access, because the Docker daemon's privileged container would be root on the node's kernel (ADR-0085)")
 	}
 	if f.Docker != nil && c.Kit.Dockerd == nil {
 		return errors.New("the Workspace has Docker access, and kit.dockerd is absent")
 	}
 	return nil
-}
-
-func caseWords(c string) string {
-	switch c {
-	case CaseGVisor:
-		return "gVisor"
-	case CaseNode:
-		return "node's-kernel"
-	}
-	return c
 }
 
 // SandboxKeys is what the template of the Sandbox CR needs of the Custodian (ADR-0001).

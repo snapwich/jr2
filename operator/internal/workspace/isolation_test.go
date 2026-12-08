@@ -85,7 +85,7 @@ func noPrivilege(t *testing.T, what string, s *corev1.PodSpec) { //nolint:gocycl
 
 func TestEachIsolationCase(t *testing.T) { //nolint:gocyclo // one assertion for each field that ADR-0085 states
 	for _, tc := range []struct{ isolationCase, runtimeClass string }{
-		{CaseVM, "kata-jr2"}, {CaseGVisor, "gvisor"}, {CaseNode, ""},
+		{CaseVM, "kata-jr2"}, {CaseNode, ""},
 	} {
 		t.Run(tc.isolationCase, func(t *testing.T) {
 			in := inputIn(t, "ticket/coder", tc.isolationCase)
@@ -140,27 +140,25 @@ func TestEachIsolationCase(t *testing.T) { //nolint:gocyclo // one assertion for
 }
 
 func TestDockerAccessOnlyInTheVMCase(t *testing.T) {
-	for _, c := range []string{CaseGVisor, CaseNode} {
-		in := inputIn(t, "review", c)
-		if _, err := SandboxTemplate(in, testKeys()); err == nil || !strings.Contains(err.Error(), "only a Sandbox in the VM case can have Docker access") {
-			t.Fatalf("%s: the Sandbox of a Workspace with Docker access: %v", c, err)
-		}
-		lint := in.F.Commands["lint"]
-		if _, err := CommandPod(in, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, testKeys()); err == nil {
-			t.Fatalf("%s: a Command pod of a Workspace that the operator refuses", c)
-		}
-		if err := CheckIsolation(in.C, in.F); err == nil || !strings.Contains(err.Error(), caseWords(c)) {
-			t.Fatalf("%s: the refusal names the case: %v", c, err)
-		}
-		// The same Workspace with no Docker access is composed in that case.
-		in.F.Docker = nil
-		if _, err := SandboxTemplate(in, testKeys()); err != nil {
-			t.Fatalf("%s: %v", c, err)
-		}
+	in := inputIn(t, "review", CaseNode)
+	if _, err := SandboxTemplate(in, testKeys()); err == nil || !strings.Contains(err.Error(), "only a Sandbox in the VM case can have Docker access") {
+		t.Fatalf("the Sandbox of a Workspace with Docker access: %v", err)
+	}
+	lint := in.F.Commands["lint"]
+	if _, err := CommandPod(in, command("cmd-lint", "value-cmd-0123456789abcdef"), &lint, testKeys()); err == nil {
+		t.Fatal("a Command pod of a Workspace that the operator refuses")
+	}
+	if err := CheckIsolation(in.C, in.F); err == nil || !strings.Contains(err.Error(), "the node's-kernel case") {
+		t.Fatalf("the refusal names the case: %v", err)
+	}
+	// The same Workspace with no Docker access is composed in that case.
+	in.F.Docker = nil
+	if _, err := SandboxTemplate(in, testKeys()); err != nil {
+		t.Fatal(err)
 	}
 	// A Converged that is not parsed, with a case that the operator does not know: no pod, never
 	// the node's kernel.
-	in := inputIn(t, "ticket/coder", CaseVM)
+	in = inputIn(t, "ticket/coder", CaseVM)
 	in.C.Isolation = Isolation{Case: "wasm"}
 	if _, err := SandboxTemplate(in, testKeys()); err == nil {
 		t.Fatal("an unknown case")
@@ -365,15 +363,14 @@ func TestTheIsolationRefusalsOfTheConverged(t *testing.T) {
 		edit func(m map[string]any)
 		want string
 	}{
-		"no case":                  {func(m map[string]any) { m["isolation"] = map[string]any{} }, "not node, vm or gvisor"},
-		"the VM case, no class":    {func(m map[string]any) { m["isolation"] = map[string]any{"case": "vm"} }, `the case vm has the RuntimeClass "kata-jr2"`},
-		"the VM case, gVisor":      {func(m map[string]any) { m["isolation"] = map[string]any{"case": "vm", "runtimeClass": "gvisor"} }, "kata-jr2"},
-		"the gVisor case, runc":    {func(m map[string]any) { m["isolation"] = map[string]any{"case": "gvisor", "runtimeClass": "runc"} }, `"gvisor"`},
-		"the gVisor case no class": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "gvisor"} }, `"gvisor"`},
+		"no case":                 {func(m map[string]any) { m["isolation"] = map[string]any{} }, "not node or vm"},
+		"the VM case, no class":   {func(m map[string]any) { m["isolation"] = map[string]any{"case": "vm"} }, `the case vm has the RuntimeClass "kata-jr2"`},
+		"the VM case, runc":       {func(m map[string]any) { m["isolation"] = map[string]any{"case": "vm", "runtimeClass": "runc"} }, "kata-jr2"},
+		"a case that jr2 has not": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "gvisor", "runtimeClass": "gvisor"} }, "not node or vm"},
 		"the node case with a class": {func(m map[string]any) {
 			m["isolation"] = map[string]any{"case": "node", "runtimeClass": "kata-jr2"}
 		}, `the case node has the RuntimeClass ""`},
-		"a case in capitals": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "VM", "runtimeClass": "kata-jr2"} }, "not node, vm or gvisor"},
+		"a case in capitals": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "VM", "runtimeClass": "kata-jr2"} }, "not node or vm"},
 		"docker with no kit image": {func(m map[string]any) {
 			delete(m["kit"].(map[string]any), "dockerd")
 		}, "kit.dockerd is absent"},
@@ -421,9 +418,9 @@ func TestTheIsolationRefusalsOfTheConverged(t *testing.T) {
 			}
 		})
 	}
-	// The example's own cases each parse; Docker access in the gVisor or node's-kernel case parses
-	// too, and is refused at the Workspace object, which it names (ADR-0085).
-	for _, iso := range []map[string]any{{"case": "vm", "runtimeClass": "kata-jr2"}, {"case": "gvisor", "runtimeClass": "gvisor"}, {"case": "node"}} {
+	// The example's own cases each parse; Docker access in the node's-kernel case parses too, and
+	// is refused at the Workspace object, which it names (ADR-0085).
+	for _, iso := range []map[string]any{{"case": "vm", "runtimeClass": "kata-jr2"}, {"case": "node"}} {
 		if _, err := ParseConverged(edit(t, func(m map[string]any) { m["isolation"] = iso }), "0123456789ab"); err != nil {
 			t.Fatalf("%v: %v", iso, err)
 		}
@@ -461,7 +458,7 @@ func TestTheConvergedGainsNoPrivilege(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, iso := range []string{CaseVM, CaseGVisor, CaseNode} {
+	for _, iso := range []string{CaseVM, CaseNode} {
 		in := inputIn(t, "ticket/coder", iso)
 		in.C.Placement, in.C.Workspaces = c.Placement, c.Workspaces
 		f := c.Workspaces["ticket/coder"]
