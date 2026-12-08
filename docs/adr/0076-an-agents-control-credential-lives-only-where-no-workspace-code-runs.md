@@ -93,10 +93,10 @@ as another, whatever it writes.
   after `--`, in the Workspace's cwd. The shell sees, signals and traces the Agents' programs: a person can stop a dev
   server that an Agent left. The Sandbox holds no credential of jr2's, so the shell needs no guard.
 - **The env of a program is the container's own env.** The container of the Sandbox Image starts with the image's `ENV`,
-  the trust variables (ADR-0059), and the Stand-ins of the secrets that the `workspace()` grants (its `secrets` list),
-  each under its own name. A program that the guest agent starts gets that env, with jr2's additions to `PATH`, the
-  umask and git's system level ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)),
-  and with two changes:
+  the Instance's `sandbox.env` and `sandbox.envFrom`, the trust variables (ADR-0059), and the Stand-ins of the secrets
+  that the `workspace()` grants (its `secrets` list), each under its own name. A program that the guest agent starts
+  gets that env, with jr2's additions to `PATH`, the umask and git's system level
+  ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), and with two changes:
   - The proxy variables (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` and `NODE_USE_ENV_PROXY`, each in any
     ASCII case) are removed, and the guest agent logs one line that names them: the Fence takes each connection to the
     Custodian, so such a variable could only send a program's requests to a host that is not permitted.
@@ -105,7 +105,11 @@ as another, whatever it writes.
     image's own entries stay. `jr2 up` warns when the `ENV` of a Sandbox Image that it builds sets `GIT_CONFIG_COUNT` or
     names `safe.bareRepository` in `GIT_CONFIG_PARAMETERS`, and says which entry then wins.
 
-  `harness.env` and `harness.envFrom` are the env of the Harness container, and no program of the Sandbox gets them.
+  `harness.env` and `harness.envFrom` are the env of the Harness container, and no program of the Sandbox gets them: the
+  guest agent makes a program's env from the env that its own container started with, and the Harness sends it no name
+  of its own env. `sandbox.env` and `sandbox.envFrom` are the env of the `sandbox` container, and no container of a
+  Custodian and no check pod gets them. So a variable for the Agent's tools and builds is in `sandbox.env`, and a
+  variable for the Harness process is in `harness.env`; ADR-0059 states the names that each refuses.
 
 - **The file tools reach what `bash` reaches.** Their I/O is the guest agent's, at the container's uid. `~` in a path is
   the Sandbox's `HOME`, as it is for `bash`. The checks of a path that the engine's tools make (whether a name is there,
@@ -191,8 +195,8 @@ as another, whatever it writes.
 - **Each tool call crosses from one pod to another.** In a trial on kind, a `sh -c` call through a guest agent took
   about 0.9 ms at the median. No run has measured a Turn's tools on this path, or a Sandbox and a Custodian on two
   nodes.
-- **`harness.env` no longer reaches an Agent's programs.** A variable that an Agent's tools need is in the Sandbox
-  Image's `ENV`.
+- **The Harness and an Agent's programs share no env.** A variable that an Agent's tools need is in `sandbox.env`, or in
+  the Sandbox Image's `ENV`.
 - **The Harness needs nothing from the Sandbox Image**: no C library, no node and no folder of its own there
   ([ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)).
 - **Tests.** The Harness conformance suite runs the engine's tools through a guest agent

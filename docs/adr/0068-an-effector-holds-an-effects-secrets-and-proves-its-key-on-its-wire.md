@@ -365,7 +365,8 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     timeout among the Effects placed there plus 30 s for the outcome to be read, and the Effector's drain ends 5 s
     before it.
 
-  `harness.env` and `harness.envFrom` may not name one of these Secrets (ADR-0059's R13).
+  Neither tier of the user's env (`harness.env` and `harness.envFrom`, `sandbox.env` and `sandbox.envFrom`) may name one
+  of these Secrets (ADR-0059's R13).
 
 - **The log is a contract.** `jr2.effector` lines: `ready placement=… secrets=<names> targets=N`,
   `action=start effect=… kind=… method=… host=…` (a push and a command log `host=-`), `action=settle effect=… outcome=…`
