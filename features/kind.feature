@@ -374,24 +374,23 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the door delivered the event to the run's Gate
       And the run ends "done", approved by "ann"
 
-  Rule: a file-body http and a credentialed command run in the Workspace's Sandbox Effector, which the Agent cannot read
-    ADR-0067, ADR-0068. The `effected` workflow's body commits a file in the Harness container, then
-    runs an Effect that `jr2 up` placed in this Workspace's Sandbox Effector: an `http` whose body is the
-    file to the echo with `bearer(secret("echo-bearer"))`, or a credentialed `command` whose env names
-    `echo-token` by value and by `.path`. The provision adds the `effector` container to the pod; the
-    Harness container mounts none of its volumes. The Custodian holds the bearer: the Effector's
-    file of it is its Stand-in, and the Custodian puts the value in its place toward the echo. A
-    credentialed command runs against the pinned commit in a scratch of its own, so an uncommitted
-    edit is never seen and the answer says `dirty`; its child is confined with Landlock, so the
-    Effector's key is no file it can read. Every string that comes back is scrubbed of each value
-    the Effector holds. The Orchestrator reaches the Effector through the Custodian's uplink, at its
-    slot's address.
+  Rule: a file-body http runs in the Effector of the Workspace's Custodian, and a credentialed command in a Command pod
+    ADR-0005, ADR-0067, ADR-0068. The `effected` workflow's body commits a file in the Sandbox, then
+    runs an Effect that `jr2 up` placed with this Workspace: an `http` whose body is the file, to
+    the echo with `bearer(secret("echo-bearer"))`, or a credentialed `command` whose env names
+    `echo-token` by value and by `.path`. The Effector is the `effector` container of the
+    Workspace's Custodian pod, outside every Sandbox, where no Workspace code runs: the Sandbox pod
+    has no Effector and mounts nothing of it. The Effector holds each Effect secret as its value,
+    and it reads the file through the Sandbox's guest agent. A credentialed command runs in a
+    Command pod of its own, which holds only the secrets that the command names: it runs against
+    the commit, so an uncommitted edit is never seen and the answer says `dirty`, and it can read
+    no key of jr2's. Every string that comes back is scrubbed of each value the Effector holds.
 
-    Scenario: an http whose body is a committed Worktree file sends it, and the Custodian puts the bearer in
+    Scenario: an http whose body is a committed Worktree file sends it with the bearer that the Effector holds
       Given the kind instance is serving
       When I start the "effected" workflow in mode "file-body" detached
-      Then the run's Sandbox pod has a Sandbox Effector beside the Agent
-      And the Sandbox Effector holds the bearer's Stand-in, and no file or env of its container holds the value
+      Then the Workspace's Custodian pod has its Effector, and the Sandbox pod has none
+      And the Effector holds the bearer's value, and no env and no file of the Sandbox holds it
       When the held Effect is released
       Then the file-body http's answer is a response from the echo, whose body is the committed file
 
@@ -405,36 +404,28 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "effected" workflow in mode "dirty" detached
       Then the credentialed command saw the commit and not the edit, and says dirty
 
-    Scenario: a credentialed command's child cannot read the Effector's key
-      ADR-0068. The author's argv runs a script the Agent committed, which reads the Effector's key from
-      a child of its child. Landlock denies it: the command ends with a permission error, and the
-      answer and the feed carry no form of the key.
+    Scenario: a credentialed command cannot read the Effector's key, and its pod holds no secret that it does not name
+      ADR-0068. The author's argv runs a script the Agent committed, which reads the Effector's key, from
+      a child of its child, at the path where the Effector holds it. The command runs in a Command
+      pod, which holds no key of jr2's: the read finds no file, and the answer, the feed and the
+      kept conversations carry no form of the key. A second credentialed command of the same
+      Workspace then holds its Command pod live, and no env and no file there holds the Effector's
+      key or the bearer, which the command does not name.
       Given the kind instance is serving
       When I start the "effected" workflow in mode "key" detached
-      Then the credentialed command's child was denied the Effector's key, and the answer holds no form of it
+      Then the credentialed command's Command pod holds no key of jr2's and no secret that the command does not name
+      And the credentialed command found no Effector's key to read, and the answer holds no form of it
 
-    Scenario: a state that exits stops its credentialed command, and its process is gone from the Effector
+    Scenario: a state that exits stops its credentialed command, and its process is gone from its Command pod
       ADR-0067, ADR-0068. The credentialed command sleeps beside a Gate. The Gate's answer exits the
-      state; the Orchestrator sends the Effector a signed DELETE on the Effect's own path, and the
-      Effector ends the command's process group. The body then waits on its next Gate, so the pod
-      is live while the step reads the Effector container's processes.
+      state; the Orchestrator sends the Effector a DELETE on the Effect's own path, and the Effector
+      has the Command pod's guest agent end the command's process group. The body then waits on its
+      next Gate, so the Workspace is live while the step reads the Command pod's processes.
       Given the kind instance is serving
       When I start the "effected" workflow in mode "stop" detached
-      Then the credentialed command is running in the Sandbox Effector
+      Then the credentialed command is running in its Command pod
       When the state that runs the credentialed command exits
-      Then the credentialed command's process is gone from the Sandbox Effector
-
-    Scenario: a process that takes the Effector's port gets a signed start it cannot answer, and the Effect fails closed
-      ADR-0068. The body holds on its Gate; the step starts a process in the Harness container, as the
-      Agent could, that binds :8082 the moment it is free, then stops the Effector, whose
-      container restarts into a port taken. Released, the file-body http's start reaches
-      that process: signed, naming the secret, carrying no value of it. Its answer carries no
-      signature the key verifies, so it is no answer: the Effect settles `unknown`.
-      Given the kind instance is serving
-      When I start the "effected" workflow in mode "takeover" detached
-      And a process in the Harness container takes the Sandbox Effector's port while the Effector is down
-      And the held Effect is released, and the takeover writes down its start
-      Then the takeover got a signed start that carries no secret, and the Effect failed closed
+      Then the credentialed command's process is gone from its Command pod
 
   Rule: a Workspace with no Repo Slot has only /work, and its steps share it
     ADR-0051. The `shared` workflow leaves `repos` out, as a GitHub Actions job has one folder its
@@ -487,21 +478,22 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I cancel "leaving"
       Then no Sandbox of "leaving" is left within 240 seconds
 
-  Rule: a signed push leaves the Sandbox Effector signed, and the sync moves the Agent's branch to it
-    ADR-0067, ADR-0051. The `pushed` workflow binds the seed's push remote over ssh; its
-    `git.credentials` entry names the deploy key the seed's sshd authorizes and the key the
-    Effector signs with, which the scenario writes into its namespace before `jr2 up`. The Effector
-    runs in the workflow's own image (`images/effector`: git and ssh). The remote verifies the
-    published commit with the signing key as the one allowed signer — git's own check, in the
-    pod. After the push the Agent's branch is the signed commit, and the Worktree is as it was.
-    Not covered: a token push over https — the seed serves no https, and its sshd is the one
-    remote that takes a push.
+  Rule: a signed push leaves the Effector of the Workspace's Custodian signed, and the sync moves the Agent's branch to it
+    ADR-0005, ADR-0067, ADR-0068, ADR-0051. The `pushed` workflow binds the seed's push remote over
+    ssh; its `git.credentials` entry names the deploy key the seed's sshd authorizes and the key the
+    Effector signs with, which the scenario writes into its namespace before `jr2 up`. The push
+    runs in the `effector` container of the Workspace's Custodian pod, whose Kit image holds git
+    and ssh, and which reads the commit from the Sandbox's guest agent as a bundle; the Sandbox pod
+    has no Effector. The remote verifies the published commit with the signing key as the one
+    allowed signer — git's own check, in the seed's pod. After the push the Agent's branch is the
+    signed commit, and the Worktree is as it was. Not covered: a token push over https — the seed
+    serves no https, and its sshd is the one remote that takes a push.
 
     Scenario: a signed ssh push verifies on the remote, and the sync changes no file
       Given the seed's push remote trusts this scenario's keys
       And the kind instance is serving
       When I start the "pushed" workflow in mode "signed" detached
-      Then the run's Sandbox pod has a Sandbox Effector beside the Agent
+      Then the Workspace's Custodian pod has its Effector, and the Sandbox pod has none
       When the held Effect is released
       Then the signed push published signed copies on the remote, which verify with the signer's key
       And the sync moved the Agent's branch to the signed commit, and its files, index and HEAD did not change
@@ -542,36 +534,43 @@ Feature: a workspace() run drives a real Sandbox on kind
       And no Sandbox was re-provisioned for the run
 
   Rule: the Agent's only control-plane peer is the Custodian
-    ADR-0013, ADR-0059, ADR-0084. The Agent reaches its Machine through a Custodian that it can
-    talk to but whose credential it cannot read: the Harness holds the control token's Stand-in,
-    and the Custodian puts the token on its own routes and no other. The Custodian is outside the
-    pod, and the Fence is the pod's only network, so nothing in the pod can reach the Orchestrator
-    at all — which is what makes "the Agent never steers the workflow" enforced rather than
-    advertised.
+    ADR-0005, ADR-0013, ADR-0076, ADR-0084. The Agent reaches its Machine through the Harness of
+    its Workspace's Custodian, a pod of its own outside the Sandbox, where no Workspace code runs:
+    the Harness proves its own key to the Orchestrator, and no Workspace code can read that key.
+    The Fence is one NetworkPolicy with one peer: the Sandbox reaches its own Custodian pod, on the
+    ports of `proxy` and of the guest agent, and `jr2 up` denies each other connection of a
+    Sandbox. So nothing in the Sandbox can reach the Orchestrator at all — which is what makes "the
+    Agent never steers the workflow" enforced rather than advertised.
 
-    Scenario: the tool call originates inside the pod and drives the Machine
+    Scenario: the tool call originates in the Workspace's Custodian and drives the Machine
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      And the run's Sandbox is on the Fence, and its Custodian is outside the pod
-      # The pod dialed out and read its Menu before the model ever spoke — visible here as the tool
-      # set the Harness put on the provider request (ADR-0015/0028/0029).
+      And the run's Sandbox is behind its Fence, and its Custodian is a pod of its own
+      # The Harness read its Menu before the model ever spoke — visible here as the tool set the
+      # Harness put on the provider request (ADR-0015/0028/0029).
       And the model was offered "finish" from the Menu and its Working tools
-      # The pod dials out; the host dials nothing. Its Harness was served this state's menu and
-      # called from it — and the Machine moved.
+      # The host dials nothing. The Harness was served this state's Menu and called from it — and
+      # the Machine moved.
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
       And the run's body settled as "finished"
 
-    Scenario: the Harness container cannot deliver to the Orchestrator itself
+    Scenario: the Agent's bash cannot reach the Orchestrator, and a client that proves no key is refused
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      # The Harness container is outside the Agents' domain, so it can read the control Stand-in.
-      # It is worth nothing there: the Orchestrator's name gets the resolver's refusal, and its
-      # address gets the Custodian's, because no entry of the Egress list names it.
-      When the Harness container posts "finish" straight to the Orchestrator, by its name and by its address
-      Then the Orchestrator never answered, and the Fence refused both with jr2's reason
+      # The Sandbox holds no key of jr2's (ADR-0076). Its resolver is the Custodian's, which answers
+      # only the names of the Egress list, and the Fence drops each connection that does not go to
+      # the Custodian, so the Sandbox makes no connection to the Orchestrator (ADR-0013, ADR-0084).
+      When the Agent's bash posts "finish" straight to the Orchestrator, by its name and by its addresses
+      Then the Orchestrator's name did not resolve in the Sandbox, and no address of it answered
+      # The Sandbox reaches no address of the Orchestrator, so the host makes the call that proves no
+      # key: the listener for Harnesses completes its half of the TLS handshake and then ends the
+      # connection of a client that gives no certificate, and the Orchestrator's port wants a
+      # credential (ADR-0013, ADR-0058).
+      When a client that proves no key posts "finish" to the Orchestrator's agent routes
+      Then the Orchestrator refused both, and delivered nothing
       And the run has not settled
 
   Rule: no Workspace code can act as an Agent
@@ -583,17 +582,13 @@ Feature: a workspace() run drives a real Sandbox on kind
     (ADR-0084). Each probe here runs as the model's own bash call, so it sees what planted code
     sees.
 
-    Scenario: an Agent's bash finds no Stand-in of the pod in its env, a file, or the Harness's /proc
+    Scenario: an Agent's bash finds no key and no token of jr2's or of the user's in the Sandbox
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Agent's bash looks everywhere it can for the pod's Stand-ins
-      Then the Agent's bash could not read a Stand-in file, nor the Harness's environ or memory
-      And the Agent's bash found no Stand-in of the pod
-      And no request to the model holds a Stand-in of the pod
-      # A module planted where node would look last runs only in a node whose HOME is the domain's.
-      When the Agent's bash plants a module in its HOME's .node_modules and .node_libraries
-      Then the Harness process's HOME, read from outside the pod, is not the HOME where the Agent planted
+      When the Agent's bash looks everywhere it can for a key or a token of jr2's or of the user's
+      Then the Agent's bash found no key and no token, and no process of the Harness or the Effector
+      And no request to the model holds a key or a token of jr2's or of the user's
 
     Scenario: code the coder plants in /work, run by the reviewer's own tests, cannot approve the review
       Given the kind instance is serving

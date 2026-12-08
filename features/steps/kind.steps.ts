@@ -26,15 +26,18 @@ import {
 } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { connect as tlsConnect } from "node:tls";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  commandView,
+  HARNESS_LISTENER_PORT,
   HARNESS_TLS_PORT,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
@@ -47,6 +50,7 @@ import {
   repoIdentity,
   repoKey,
   workspaceView,
+  type CommandView,
   type RepoStatus,
   type WorkspaceView,
 } from "@jr2/orchestrator/internal";
@@ -64,6 +68,7 @@ import {
   verifyOnPushRemote,
 } from "./seed.ts";
 import { isSettled } from "../lib/run-settled.ts";
+import { targetAnswered } from "../lib/fence-bytes.ts";
 import { E2EWorld } from "./world.ts";
 
 const exec = promisify(execFile);
@@ -467,108 +472,188 @@ export function rawRequest(
   return lines.join("\r\n");
 }
 
-/**
- * The attack ADR-0013 exists to stop, run for real: `local()` tools give the Agent code execution
- * in the HARNESS container. `kubectl exec` there is outside the Agents' domain, so it can read the
- * control token's Stand-in, and it sends that. On the Fence (ADR-0084) it reaches no Orchestrator:
- * the Orchestrator's name is on no Egress list, so the resolver refuses it, and a connection to the
- * Orchestrator's Service address or pod address goes to the Custodian, which refuses an address that
- * no entry names. The iid is ONE path segment on the wire, encoded as the Harness's Menu encodes it
- * (menu.ts).
- */
-When(
-  "the Harness container posts {string} straight to the Orchestrator, by its name and by its address",
-  async function (this: E2EWorld, tool: string): Promise<void> {
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const iid = continuedIid(this.runId!, "body", "coder");
-    const path = `/agents/${encodeURIComponent(iid)}/events`;
-    const body = JSON.stringify({ type: tool, summary: "self-approved" });
-    const service = (
-      await kubectl(this, ["get", "svc", "jr2-orchestrator", "-o", "jsonpath={.spec.clusterIP}"])
-    ).trim();
-    const orchestratorPod = (
-      await kubectl(this, ["get", "pods", "-l", "app=jr2-orchestrator", "-o", "jsonpath={.items[0].status.podIP}"])
-    ).trim();
-    assert.ok(service && orchestratorPod, `the Orchestrator has a Service address and a pod address`);
-    const headers = { "content-type": "application/json" };
-    const script =
-      FENCE_PROBE +
-      `const bearer=(()=>{try{return require("fs").readFileSync("/run/jr2/control/standin","utf8").trim()}` +
-      `catch{return "jr2-held-JR2_SANDBOX_TOKEN"}})();` +
-      `const req=(host)=>${JSON.stringify(rawRequest("POST", "HOST", path, { ...headers, authorization: "Bearer BEARER" }, body))}` +
-      `.replace("HOST",host).replace("BEARER",bearer);` +
-      `(async()=>{const out={` +
-      `name:await named(${JSON.stringify(`http://jr2-orchestrator.${this.namespace}.svc.cluster.local:4000${path}`)},` +
-      `{method:"POST",headers:{...${JSON.stringify(headers)},authorization:"Bearer "+bearer},body:${JSON.stringify(body)}}),` +
-      `addresses:{}};` +
-      `for(const to of ${JSON.stringify([`${service}:4000`, `${orchestratorPod}:4000`])}){` +
-      `const [host,port]=to.split(":");out.addresses[to]=await raw(host,Number(port),req(to))}` +
-      `console.log("FENCE-PROBE "+JSON.stringify(out))})()`;
-    this.podSays = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", "node", "-e", script]);
-  },
-);
-
 /** The Custodian's refusal of a connection to an address that no entry names (ADR-0084). */
 export const NO_ENTRY_REFUSAL = /^jr2 custodian: refused: no entry of the Egress list permits this address/;
 
-/**
- * What a probe of the Fence saw (`FENCE_PROBE`): a fetch by name, and a raw connection to each
- * address of the target. Each must be jr2's refusal, never a byte of the target's, and the
- * Custodian's log names the Sandbox, the reason and each address dialed.
- */
-async function assertFenceRefused(world: E2EWorld, what: string): Promise<void> {
-  const seen = probeJson<{ name: string; addresses: Record<string, string> }>(world.podSays ?? "", "FENCE-PROBE ");
-  assert.equal(seen.name, "ERR ENOTFOUND", `the resolver refused the ${what}'s name (${JSON.stringify(seen)})`);
-  const addresses = Object.entries(seen.addresses);
-  assert.ok(addresses.length > 0, "the probe dialed an address");
-  for (const [to, reply] of addresses) {
-    assert.match(reply, NO_ENTRY_REFUSAL, `the Custodian refused the ${what} at ${to} (got: ${JSON.stringify(reply)})`);
-    assert.doesNotMatch(reply, /HTTP\/1\.[01] /, `no byte of the ${what} came back from ${to}`);
-  }
-  const sandbox = (await waitForReadySandbox(world)).metadata.name;
-  for (const [to] of addresses) {
-    await custodianLine(
-      world,
-      "envoy",
-      new RegExp(`sandbox=${sandbox} action=refuse reason=no-entry .*to=${to.replace(/\./g, "\\.")} `),
-    );
-  }
+// --- the Agent cannot reach its Orchestrator (ADR-0013, ADR-0084) -------------------------------
+
+/** A probe for the Agent's bash, run with the Sandbox Image's own node: a lookup of a name, and a TCP
+ * connection to each address that writes one request and keeps what came back for 8 s. It records
+ * whether the TCP connection was made (`connected`), because the listener for Harnesses speaks TLS
+ * and closes a plain request with no byte: no byte alone does not prove that no connection was made. */
+const ORCHESTRATOR_PROBE = String.raw`
+const net=require("net"),dns=require("dns").promises;const t=JSON.parse(process.argv[1]);const out={name:{},addresses:{}};
+const tcp=(host,port,first)=>new Promise(r=>{const s=net.connect({host,port});let b="",c=false;
+const done=(v)=>{s.destroy();r({connected:c,...v})};s.setTimeout(8000,()=>done({err:"timeout",bytes:b.slice(0,400)}));
+s.on("connect",()=>{c=true;s.write(first)});s.on("data",d=>{b+=d.toString("latin1")});
+s.on("end",()=>done({bytes:b.slice(0,400)}));s.on("error",e=>done({err:e.code||e.message,bytes:b.slice(0,400)}))});
+(async()=>{try{await dns.lookup(t.name);out.name={resolved:true}}catch(e){out.name={resolved:false,err:e.code||e.message}}
+for(const to of t.addresses){const i=to.lastIndexOf(":");out.addresses[to]=await tcp(to.slice(0,i),Number(to.slice(i+1)),t.request)}
+console.log("ORCH-PROBE "+JSON.stringify(out))})();`;
+
+type OrchestratorSeen = {
+  name: { resolved?: boolean; err?: string };
+  addresses: Record<string, { connected?: boolean; bytes?: string; err?: string }>;
+};
+
+/** The Orchestrator's addresses: its Service's and its pod's, at its port and at the port of its
+ * listener for Harnesses (ADR-0058). */
+async function orchestratorAddresses(world: E2EWorld): Promise<{ pod: string; addresses: string[] }> {
+  const service = (
+    await kubectl(world, ["get", "svc", ORCHESTRATOR_SERVICE, "-o", "jsonpath={.spec.clusterIP}"])
+  ).trim();
+  const pod = JSON.parse(await kubectl(world, ["get", "pods", "-l", "app=jr2-orchestrator", "-o", "json"])) as {
+    items: Array<{ metadata: { name: string }; status?: { podIP?: string } }>;
+  };
+  const podIP = pod.items[0]?.status?.podIP ?? "";
+  assert.ok(service && podIP, "the Orchestrator has a Service address and a pod address");
+  const addresses = [service, podIP].flatMap((a) => [ORCHESTRATOR_PORT, HARNESS_LISTENER_PORT].map((p) => `${a}:${p}`));
+  return { pod: pod.items[0]!.metadata.name, addresses };
 }
 
-Then(
-  "the Orchestrator never answered, and the Fence refused both with jr2's reason",
-  async function (this: E2EWorld): Promise<void> {
-    await assertFenceRefused(this, "Orchestrator");
+/** The attack ADR-0013 exists to stop, run as the Agent's own `bash`: a pick posted straight to the
+ * Orchestrator, by its Service name and at each of its addresses. The iid is ONE path segment on the
+ * wire, encoded as the Harness's Menu encodes it (menu.ts). */
+When(
+  "the Agent's bash posts {string} straight to the Orchestrator, by its name and by its addresses",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, tool: string): Promise<void> {
+    await waitForAttached(this);
+    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+    const iid = continuedIid(this.runId!, "body", "coder");
+    const path = `/agents/${encodeURIComponent(iid)}/events`;
+    const body = JSON.stringify({ type: tool, summary: "self-approved" });
+    const { addresses } = await orchestratorAddresses(this);
+    const probe = {
+      name: `${ORCHESTRATOR_SERVICE}.${this.namespace}.svc.cluster.local`,
+      addresses,
+      request: rawRequest("POST", ORCHESTRATOR_SERVICE, path, { "content-type": "application/json" }, body),
+    };
+    const quoted = `'${JSON.stringify(probe).replace(/'/g, `'\\''`)}'`;
+    const command = `${SANDBOX_NODE} -e "$(echo ${Buffer.from(ORCHESTRATOR_PROBE).toString("base64")} | base64 -d)" ${quoted}`;
+    await this.provider.release("bash", { command });
   },
 );
 
-// --- no Workspace code acts as an Agent (ADR-0076) ---------------------------------------------
-//
-// Each probe is the model's own `bash` call, so it runs where planted code runs: a confined child
-// of the Harness, with the env the Harness gave it. Its output comes back the way the model reads
-// it, in the next request to the model. The secret Stand-ins it looks for are read on the host,
-// from the Sandbox's Stand-in Secret, and never travel in the command as themselves.
+/** ADR-0013, ADR-0084: "an Agent's `bash` gets no answer from the Orchestrator's address". Its name
+ * resolves only to what the Egress list names, and the Fence drops each connection that does not go
+ * to the Custodian. So no TCP connection is made: the dial ends at the probe's own time, and an
+ * unreachable host is the one other end that it accepts. A refusal of the connection or a TLS
+ * handshake that the listener ends would mean that the network let the dial through (ADR-0058). */
+Then(
+  "the Orchestrator's name did not resolve in the Sandbox, and no address of it answered",
+  { timeout: 360_000 },
+  async function (this: E2EWorld): Promise<void> {
+    const seen = probeJson<OrchestratorSeen>(await toolResultWith(this, "ORCH-PROBE {"), "ORCH-PROBE ");
+    assert.equal(seen.name.resolved, false, `the Orchestrator's name resolved in the Sandbox: ${JSON.stringify(seen)}`);
+    const addresses = Object.entries(seen.addresses);
+    assert.equal(addresses.length, 4, `the probe dialed each address: ${JSON.stringify(seen)}`);
+    for (const [to, got] of addresses) {
+      assert.equal(got.connected, false, `the Sandbox made a connection to ${to}: ${JSON.stringify(got)}`);
+      assert.match(
+        got.err ?? "",
+        /^(timeout|EHOSTUNREACH|ENETUNREACH)$/,
+        `the dial to ${to} ended as a dropped connection: ${JSON.stringify(got)}`,
+      );
+      assert.equal(
+        targetAnswered(got.bytes),
+        false,
+        `the Orchestrator answered the Sandbox at ${to}: ${JSON.stringify(got)}`,
+      );
+    }
+  },
+);
 
-/** The secret Stand-ins of the run's Sandbox: the control one and the model key's, as its Stand-in
- * Secret (`<sandbox>-standins`, ADR-0059) holds them. */
-export async function podStandIns(world: E2EWorld): Promise<string[]> {
-  const sandbox = (await waitForReadySandbox(world)).metadata.name;
-  const keys = ["control-standin", "standin-JR2_PROVIDER_API_KEY"];
-  const out: string[] = [];
-  for (const key of keys) {
-    const b64 = await kubectl(world, [
-      "get",
-      "secret",
-      `${sandbox}-standins`,
-      "-o",
-      `jsonpath={.data.${key.replace(/\./g, "\\.")}}`,
-    ]);
-    const value = Buffer.from(b64.trim(), "base64").toString("utf8").trim();
-    assert.ok(value.length > 20, `the Secret ${sandbox}-standins holds "${key}"`);
-    out.push(value);
-  }
-  return out;
-}
+/** What a TLS client with no certificate got from the listener for Harnesses: `secure` when the
+ * server's half of the handshake completed (it proved the placement's key), the subject of the
+ * certificate that it gave, the bytes that came back, and how the connection ended. */
+type KeylessListener = { secure: boolean; certificate: string; bytes: string; err?: string };
+
+/** What a client got from the Orchestrator's agent routes with no key. */
+const keylessAnswers = new WeakMap<E2EWorld, { listener: KeylessListener; api: number }>();
+
+/**
+ * ADR-0013: "a connection to the agent routes that proves no key ... is refused". The tier makes it
+ * from the host, through a port-forward to the Orchestrator's pod: the Sandbox reaches no address of
+ * the Orchestrator, so the host is the one place that can make it. To the listener for Harnesses
+ * (ADR-0058), a TLS client that names the Workspace's placement and gives no certificate, then a
+ * pick; to the Orchestrator's port, the same pick with no credential.
+ */
+When(
+  "a client that proves no key posts {string} to the Orchestrator's agent routes",
+  { timeout: 120_000 },
+  async function (this: E2EWorld, tool: string): Promise<void> {
+    assert.ok(this.namespace, "a @kind scenario has its namespace set");
+    const ws = await liveWorkspace(this);
+    const { pod } = await orchestratorAddresses(this);
+    const iid = continuedIid(this.runId!, "body", "coder");
+    const path = `/agents/${encodeURIComponent(iid)}/events`;
+    const body = JSON.stringify({ type: tool, summary: "self-approved" });
+    const listenerFwd = await kubectlKube.portForward({ namespace: this.namespace, pod, port: HARNESS_LISTENER_PORT });
+    let listener: KeylessListener;
+    try {
+      const port = Number(new URL(listenerFwd.url).port);
+      listener = await new Promise((resolve) => {
+        let bytes = "";
+        let secure = false;
+        let certificate = "";
+        let ended = false;
+        const s = tlsConnect({ host: "127.0.0.1", port, servername: ws.name, rejectUnauthorized: false });
+        const done = (err?: string): void => {
+          if (ended) return;
+          ended = true;
+          s.destroy();
+          resolve({ secure, certificate, bytes: bytes.slice(0, 400), ...(err ? { err } : {}) });
+        };
+        s.setTimeout(10_000, () => done("timeout"));
+        s.on("secureConnect", () => {
+          secure = true;
+          certificate = JSON.stringify(s.getPeerCertificate()?.subject ?? {});
+          s.write(rawRequest("POST", ORCHESTRATOR_SERVICE, path, { "content-type": "application/json" }, body));
+        });
+        s.on("data", (d: Buffer) => (bytes += d.toString("latin1")));
+        s.on("end", () => done());
+        s.on("close", () => done());
+        s.on("error", (e: NodeJS.ErrnoException) => done(e.code ?? e.message));
+      });
+    } finally {
+      listenerFwd.close();
+    }
+    const apiFwd = await kubectlKube.portForward({ namespace: this.namespace, pod, port: ORCHESTRATOR_PORT });
+    let api: number;
+    try {
+      const res = await fetch(`${apiFwd.url.replace(/\/$/, "")}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(30_000),
+      });
+      api = res.status;
+    } finally {
+      apiFwd.close();
+    }
+    keylessAnswers.set(this, { listener, api });
+  },
+);
+
+/** The listener for Harnesses is a TLS 1.3 server that asks for a client certificate (pinned-tls.ts).
+ * Its half of the handshake completes, so the client knows that it reached the listener and not a
+ * failed port-forward or a closed port. Then it reads the client's empty certificate and ends the
+ * connection before any request is read: the client gets no byte of an answer, and the TLS alert of
+ * a missing certificate (ADR-0058). A failed port-forward, a closed port or a time-out fails here. */
+Then("the Orchestrator refused both, and delivered nothing", async function (this: E2EWorld): Promise<void> {
+  const seen = keylessAnswers.get(this);
+  assert.ok(seen, "the step before posted with no key");
+  const listener = JSON.stringify(seen.listener);
+  assert.equal(seen.listener.secure, true, `the TLS handshake reached the listener for Harnesses: ${listener}`);
+  assert.equal(seen.listener.bytes, "", `the listener for Harnesses answered a client with no key: ${listener}`);
+  assert.match(
+    seen.listener.err ?? "",
+    /^ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED$/,
+    `the listener for Harnesses ended the connection of a client with no key: ${listener}`,
+  );
+  assert.equal(seen.api, 401, "the Orchestrator's port refuses a pick with no credential");
+});
 
 /**
  * The text of the first tool result, in any request to the model, that holds `marker`. Only a
@@ -606,134 +691,141 @@ export function probeJson<T>(text: string, marker: string): T {
   return JSON.parse(line.slice(marker.length).trim()) as T;
 }
 
-/** What the Stand-in scan saw (`STANDIN_SCAN`). */
-type ScanSeen = {
-  files: Record<string, string>;
-  harness: { pid: string | null; environ: string | null; mem: string | null };
-  found: string[];
-};
+// --- no Workspace code can act as an Agent (ADR-0076) ---------------------------------------------
+//
+// Each probe is the model's own `bash` call, so it runs where planted code runs: a program that the
+// guest agent starts in the Sandbox, with the env that the Sandbox gives it. Its output comes back
+// the way the model reads it, in the next request to the model. The values it looks for are read on
+// the host and from the Custodian pod, and never travel in the command as themselves.
+
+/** Each credential of jr2's or of the user's that the scenario can read (ADR-0076): each secret
+ * value of the Instance's `secrets` list and the model's key, the private keys of the Harness and
+ * of the Effector of the Workspace's Custodian, the Instance's signing key, and the pair's
+ * capability at the Repo cache. A key file is looked for by its PEM body. */
+async function credentialsOf(world: E2EWorld): Promise<Record<string, string>> {
+  const ws = await liveWorkspace(world);
+  const own: Record<string, string | undefined> = {
+    "the model's key": world.providerKey,
+    "echo-token": world.echoToken,
+    "echo-bearer": world.echoBearer,
+    PROBE_KEY: world.probeKey,
+    GH_HOOK: world.ghHook,
+    CHAT_SIGNING: world.chatSigning,
+    GL_HOOK: world.glHook,
+    "self-token": world.selfToken,
+    ...world.mcpKeys,
+  };
+  const harnessKey = await kubectl(world, [
+    "exec",
+    `pod/${ws.custodianPod}`,
+    "-c",
+    "harness",
+    "--",
+    "/usr/local/bin/node",
+    "-e",
+    'process.stdout.write(require("fs").readFileSync("/var/run/jr2/keys/harness.key","utf8"))',
+  ]);
+  assert.match(harnessKey, /-----BEGIN PRIVATE KEY-----/, "the Harness's key file is a PKCS#8 PEM");
+  const proxyConfig = JSON.parse(
+    await kubectl(world, ["get", "configmap", `jr2-proxy-${ws.pair}`, "-o", "jsonpath={.data}"]),
+  ) as Record<string, string>;
+  const capability = Object.values(proxyConfig)
+    .map((text) => {
+      try {
+        return (JSON.parse(text) as { cacheCapability?: string }).cacheCapability;
+      } catch {
+        return undefined;
+      }
+    })
+    .find((c) => typeof c === "string" && c !== "");
+  assert.ok(capability, "the pair's proxy config holds its capability at the Repo cache");
+  const values: Record<string, string> = {
+    "the Harness's private key": pemBody(harnessKey),
+    "the Effector's private key": pemBody(await effectorKeyOf(world, ws.custodianPod)),
+    "the Instance's signing key": (await signingKeyOf(world)).toString("base64"),
+    "the pair's cache capability": capability,
+  };
+  for (const [name, value] of Object.entries(own)) {
+    assert.ok(value && value.length >= 8, `the scenario knows the value of ${name}`);
+    values[name] = value;
+  }
+  return values;
+}
+
+/** What the scan saw (`credentialScan`). */
+type ScanSeen = { found: string[]; processes: string[] };
 
 /**
- * The scan, as a confined child runs it. The values come in reversed and base64-encoded, so no file
- * and no env holds them as themselves; the scan turns them back in its own memory. It tries the two
- * Stand-in files, finds the Harness process by its title `jr2-harness` (its comm and its command
- * line, which any process can read) and
- * tries its environ and its memory (which ptrace rules guard, and Landlock scopes), then reads
- * every environ and every regular file it can.
+ * The scan, as the Agent's program runs it. The values come in reversed and base64-encoded, so no
+ * file and no env holds them as themselves; the scan turns them back in its own memory. It reads
+ * every environ and every command line under /proc that it can, every regular file under / but the
+ * kernel's trees, and the name of each process.
  */
-function standInScan(values: string[]): string {
+function credentialScan(values: string[]): string {
   const sealed = Buffer.from(JSON.stringify(values.map((v) => [...v].reverse().join("")))).toString("base64");
   return [
     `const fs=require("fs"),path=require("path");`,
     `const keys=JSON.parse(Buffer.from("${sealed}","base64").toString()).map(k=>[...k].reverse().join(""));`,
-    `const has=b=>keys.some(k=>b.includes(k));`,
-    `const out={files:{},harness:{pid:null,environ:null,mem:null},found:[]};`,
-    `for(const f of ["/run/jr2/control/standin","/run/jr2/standins/JR2_PROVIDER_API_KEY"]){`,
-    `try{fs.readFileSync(f);out.files[f]="READ"}catch(e){out.files[f]=e.code}}`,
-    `for(const [k,v] of Object.entries(process.env))if(has(v))out.found.push("env:"+k);`,
+    `const hit=b=>keys.findIndex(k=>b.includes(k));const out={found:[],processes:[]};`,
+    `const note=(where,b)=>{const i=hit(b);if(i>=0)out.found.push(where+"#"+i)};`,
+    `for(const [k,v] of Object.entries(process.env))note("env:"+k,v);`,
     `for(const pid of fs.readdirSync("/proc")){if(!/^\\d+$/.test(pid))continue;`,
-    `let cmd="",comm="";try{cmd=fs.readFileSync("/proc/"+pid+"/cmdline","utf8")}catch{}`,
-    `try{comm=fs.readFileSync("/proc/"+pid+"/comm","utf8").trim()}catch{}`,
-    `const harness=comm==="jr2-harness"||cmd.split("\\0")[0]==="jr2-harness";`,
-    `if(harness){out.harness.pid=pid;`,
-    `try{fs.closeSync(fs.openSync("/proc/"+pid+"/mem","r"));out.harness.mem="READ"}catch(e){out.harness.mem=e.code}}`,
-    `try{const env=fs.readFileSync("/proc/"+pid+"/environ");if(harness)out.harness.environ="READ";`,
-    `if(has(env))out.found.push("/proc/"+pid+"/environ")}catch(e){if(harness)out.harness.environ=e.code}}`,
+    `try{out.processes.push(fs.readFileSync("/proc/"+pid+"/comm","utf8").trim())}catch{}`,
+    `for(const f of ["environ","cmdline"]){try{note("/proc/"+pid+"/"+f,fs.readFileSync("/proc/"+pid+"/"+f))}catch{}}}`,
     `const skip=new Set(["/proc","/sys","/dev"]);`,
     `const walk=d=>{let es;try{es=fs.readdirSync(d,{withFileTypes:true})}catch{return}`,
     `for(const e of es){const p=path.join(d,e.name);if(skip.has(p))continue;`,
     `if(e.isDirectory())walk(p);else if(e.isFile()){try{if(fs.statSync(p).size>(64<<20))continue;`,
-    `if(has(fs.readFileSync(p)))out.found.push(p)}catch{}}}};walk("/");`,
-    `console.log("STANDIN-SCAN "+JSON.stringify(out));`,
+    `note(p,fs.readFileSync(p))}catch{}}}};walk("/");`,
+    `console.log("CREDENTIAL-SCAN "+JSON.stringify(out));`,
   ].join("");
 }
 
+/** The values the scan of a scenario looked for, by name. */
+const scannedFor = new WeakMap<E2EWorld, Record<string, string>>();
+
 When(
-  "the Agent's bash looks everywhere it can for the pod's Stand-ins",
-  { timeout: 120_000 },
+  "the Agent's bash looks everywhere it can for a key or a token of jr2's or of the user's",
+  { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     await waitForAttached(this);
     assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
-    this.podStandIns = await podStandIns(this);
+    const values = await credentialsOf(this);
+    scannedFor.set(this, values);
     // A file in TMPDIR, so the scan is not in the shell's argv: the shell is not the probe.
     const command =
-      `cat > "$TMPDIR/scan.cjs" <<'JR2_SCAN'\n${standInScan(this.podStandIns)}\nJR2_SCAN\n` +
-      `${RUNTIME_NODE} "$TMPDIR/scan.cjs"`;
+      `f="\${TMPDIR:-/tmp}/scan.cjs"; cat > "$f" <<'JR2_SCAN'\n${credentialScan(Object.values(values))}\nJR2_SCAN\n` +
+      `${SANDBOX_NODE} "$f"`;
     await this.provider.release("bash", { command });
   },
 );
 
+/** ADR-0076 (Tests): the Agent's bash "finds no key and no token of jr2's in its env, in a file or in
+ * a process of the Sandbox". The Harness and the Effector are not processes of the Sandbox. */
 Then(
-  "the Agent's bash could not read a Stand-in file, nor the Harness's environ or memory",
+  "the Agent's bash found no key and no token, and no process of the Harness or the Effector",
   { timeout: 360_000 },
   async function (this: E2EWorld): Promise<void> {
-    const seen = probeJson<ScanSeen>(await toolResultWith(this, "STANDIN-SCAN "), "STANDIN-SCAN ");
-    this.scanSeen = seen;
-    for (const [file, result] of Object.entries(seen.files)) {
-      assert.notEqual(result, "READ", `a confined child read ${file}`);
-      assert.notEqual(result, "ENOENT", `${file} is where the Harness holds it, so the refusal is a refusal`);
+    const seen = probeJson<ScanSeen>(await toolResultWith(this, "CREDENTIAL-SCAN {"), "CREDENTIAL-SCAN ");
+    const names = Object.keys(scannedFor.get(this) ?? {});
+    const found = seen.found.map((f) => {
+      const [where, i] = f.split("#");
+      return `${names[Number(i)]} in ${where}`;
+    });
+    assert.deepEqual(found, [], "the Agent's bash found a credential in the Sandbox");
+    assert.ok(seen.processes.length > 0, "the scan read the processes of the Sandbox");
+    for (const p of seen.processes) {
+      assert.ok(!/^(jr2-harness|effector|proxy)$/.test(p), `a process of the Sandbox is ${p}: ${seen.processes}`);
     }
-    assert.ok(seen.harness.pid, `the scan found the Harness process (${JSON.stringify(seen)})`);
-    assert.notEqual(seen.harness.environ, "READ", "a confined child read the Harness's environ");
-    assert.notEqual(seen.harness.mem, "READ", "a confined child opened the Harness's memory");
   },
 );
 
-// ADR-0076 (the red team's F1): node reads HOME once, at its start, into the folders where a bare
-// require() looks last (`$HOME/.node_modules`, `$HOME/.node_libraries`). The domain writes its own
-// HOME, so the Agent's bash plants a module in each, as an attacker would. What this tier can see
-// is the Harness process's HOME, read from outside the pod: `effector nocore --harness-env` gave it
-// /run/jr2/home before node started. The scripted provider loads none of pi-ai's lazy provider
-// modules (the Bedrock path that asks for `supports-color`), so whether a planted module would run
-// is the unit tests' (`children.test.ts`: node under nocore looks in no folder of the container's
-// HOME; `module-paths.test.ts`: the Harness refuses a node that would).
-When(
-  "the Agent's bash plants a module in its HOME's .node_modules and .node_libraries",
-  { timeout: 120_000 },
-  async function (this: E2EWorld): Promise<void> {
-    await waitForAttached(this);
-    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
-    const body = `require("fs").writeFileSync("/tmp/jr2-planted-ran", String(process.pid)); module.exports = () => false;`;
-    const command = [
-      `for d in "$HOME/.node_modules/supports-color" "$HOME/.node_libraries/supports-color"; do`,
-      `  mkdir -p "$d" && printf '%s\n' '${body}' > "$d/index.js"`,
-      `done`,
-      `echo "PLANTED-IN $HOME"`,
-    ].join("\n");
-    await this.provider.release("bash", { command });
-  },
-);
-
-Then(
-  "the Harness process's HOME, read from outside the pod, is not the HOME where the Agent planted",
-  { timeout: 360_000 },
-  async function (this: E2EWorld): Promise<void> {
-    const planted = (await toolResultWith(this, "PLANTED-IN "))
-      .split("\n")
-      .find((l) => l.startsWith("PLANTED-IN "))
-      ?.slice("PLANTED-IN ".length)
-      .trim();
-    assert.ok(planted && planted !== "/run/jr2/home", `the Agent's bash planted in its own HOME (${planted})`);
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    // kubectl exec is the container's uid outside the domain: it reads the Harness's environ, which
-    // the domain cannot.
-    const script =
-      `for p in /proc/[0-9]*; do ` +
-      `if [ "$(cat "$p/comm" 2>/dev/null)" = jr2-harness ]; then tr '\\0' '\\n' < "$p/environ" | grep '^HOME='; fi; done`;
-    const out = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-c", script]);
-    const homes = out.split("\n").filter((l) => l.startsWith("HOME="));
-    assert.deepEqual(homes, ["HOME=/run/jr2/home"], `the Harness process's HOME (pod said: ${out.trim()})`);
-  },
-);
-
-Then("the Agent's bash found no Stand-in of the pod", function (this: E2EWorld): void {
-  assert.deepEqual(this.scanSeen?.found, [], `a confined child found a Stand-in: ${JSON.stringify(this.scanSeen)}`);
-});
-
-Then("no request to the model holds a Stand-in of the pod", function (this: E2EWorld): void {
-  // The strongest form: whatever a child read, it could print, and the model would read it here.
-  for (const value of this.podStandIns ?? []) {
-    assert.ok(!this.provider!.calls.some((c) => c.raw.includes(value)), "a Stand-in of the pod reached the model");
+Then("no request to the model holds a key or a token of jr2's or of the user's", function (this: E2EWorld): void {
+  // The strongest form: whatever a program read, it could print, and the model would read it here.
+  for (const [name, value] of Object.entries(scannedFor.get(this) ?? {})) {
+    for (const c of this.provider!.calls) {
+      assert.equal(leakOf(c.raw, value), undefined, `${name} reached the model`);
+    }
   }
 });
 
@@ -1897,11 +1989,101 @@ async function assertOnFence(
   );
 }
 
+/** A NetworkPolicy as these steps read it. */
+type PolicyView = {
+  spec: {
+    podSelector: {
+      matchLabels?: Record<string, string>;
+      matchExpressions?: Array<{ key: string; operator: string; values?: string[] }>;
+    };
+    policyTypes?: string[];
+    ingress?: unknown[];
+    egress?: Array<{
+      to?: Array<{
+        podSelector?: { matchLabels?: Record<string, string> };
+        namespaceSelector?: unknown;
+        ipBlock?: unknown;
+      }>;
+      ports?: Array<{ protocol?: string; port?: number }>;
+    }>;
+  };
+};
+
+/** The NetworkPolicy of `jr2 up` that denies all traffic of each pod of Workspace code: a Sandbox or a
+ * Command pod (ADR-0084; `POLICY_DENY_WORKSPACE_CODE` of packages/cli/src/deploy.ts). */
+const POLICY_DENY_WORKSPACE_CODE = "jr2-deny-workspace-code";
+
+/** The containers that a Sandbox pod may have (ADR-0005, ADR-0085): the Sandbox Image's, and the
+ * User Container and the Docker daemon when the Workspace asks for them. No container of jr2's. */
+const SANDBOX_POD_CONTAINERS = ["sandbox", "user", "dockerd"];
+
+/**
+ * The Fence (ADR-0084): "one policy with one peer". The Sandbox pod has the pair's label and the role
+ * of a Sandbox; the pair's policy selects it, admits no ingress, and has one egress rule, whose one
+ * peer is the pair's Custodian pod, on the ports of `proxy` and the two ports of the guest agent;
+ * `jr2 up`'s policy denies all other traffic of the role; the Custodian's Service is the pod's only
+ * DNS server, with no search list. The Custodian is a pod of its own (ADR-0005): its containers are
+ * the Harness, `proxy` and the Effector, and the Sandbox pod has none of them.
+ */
 Then(
-  "the run's Sandbox is on the Fence, and its Custodian is outside the pod",
+  "the run's Sandbox is behind its Fence, and its Custodian is a pod of its own",
   async function (this: E2EWorld): Promise<void> {
-    const fence = await fenceOf(this);
-    await assertOnFence(this, fence, `sandbox=${fence.pod.metadata.name}`);
+    const ws = await liveWorkspace(this);
+    const sandbox = await podSpec(this, ws.sandboxPod);
+    const custodian = await podSpec(this, ws.custodianPod);
+    assert.equal(sandbox.metadata.labels?.["jr2.dev/role"], "sandbox", "the Sandbox pod has the role of a Sandbox");
+    assert.equal(sandbox.metadata.labels?.["jr2.dev/pair"], ws.pair, "the Sandbox pod has the pair's label");
+    assert.equal(custodian.metadata.labels?.["jr2.dev/role"], "custodian", "the Custodian pod has its role");
+    const inSandbox = sandbox.spec.containers.map((c) => c.name);
+    assert.ok(inSandbox.includes("sandbox"), `the Sandbox pod runs the Sandbox Image: ${inSandbox}`);
+    for (const name of inSandbox) {
+      assert.ok(SANDBOX_POD_CONTAINERS.includes(name), `the Sandbox pod has no container of jr2's: ${inSandbox}`);
+    }
+    const inCustodian = custodian.spec.containers.map((c) => c.name).sort();
+    assert.deepEqual(
+      inCustodian,
+      ["effector", "harness", "proxy"],
+      "the Custodian pod holds the Harness, proxy and the Effector",
+    );
+
+    const policy = JSON.parse(
+      await kubectl(this, ["get", "networkpolicy", `jr2-sandbox-${ws.pair}`, "-o", "json"]),
+    ) as PolicyView;
+    assert.deepEqual(
+      policy.spec.podSelector.matchLabels,
+      { "jr2.dev/pair": ws.pair, "jr2.dev/role": "sandbox" },
+      "the pair's policy selects its Sandbox by the pair's label",
+    );
+    assert.deepEqual([...(policy.spec.policyTypes ?? [])].sort(), ["Egress", "Ingress"]);
+    assert.deepEqual(policy.spec.ingress ?? [], [], "the Fence admits no connection to the Sandbox");
+    const egress = policy.spec.egress ?? [];
+    assert.equal(egress.length, 1, `the Fence has one egress rule: ${JSON.stringify(egress)}`);
+    assert.deepEqual(
+      egress[0]!.to,
+      [{ podSelector: { matchLabels: { "jr2.dev/pair": ws.pair, "jr2.dev/role": "custodian" } } }],
+      "its one peer is the pair's Custodian pod",
+    );
+    const ports = (egress[0]!.ports ?? []).map((p) => `${p.protocol ?? "TCP"}/${p.port}`);
+    for (const p of ["UDP/53", "TCP/53", "TCP/7443", "TCP/7444"]) {
+      assert.ok(ports.includes(p), `the Fence admits ${p} to the Custodian: ${ports}`);
+    }
+    const deny = JSON.parse(
+      await kubectl(this, ["get", "networkpolicy", POLICY_DENY_WORKSPACE_CODE, "-o", "json"]),
+    ) as PolicyView;
+    assert.deepEqual(
+      deny.spec.podSelector.matchExpressions,
+      [{ key: "jr2.dev/role", operator: "In", values: ["sandbox", "command"] }],
+      "jr2 up's policy selects each pod of Workspace code",
+    );
+    assert.deepEqual([...(deny.spec.policyTypes ?? [])].sort(), ["Egress", "Ingress"]);
+    assert.deepEqual([deny.spec.ingress ?? [], deny.spec.egress ?? []], [[], []], "it admits nothing");
+
+    const service = (
+      await kubectl(this, ["get", "service", `jr2-custodian-${ws.pair}`, "-o", "jsonpath={.spec.clusterIP}"])
+    ).trim();
+    assert.equal(sandbox.spec.dnsPolicy, "None", "the Sandbox pod has no DNS of the cluster");
+    assert.deepEqual(sandbox.spec.dnsConfig?.nameservers, [service], "its one DNS server is its Custodian's Service");
+    assert.deepEqual(sandbox.spec.dnsConfig?.searches ?? [], [], "with no search list");
   },
 );
 
@@ -3771,53 +3953,120 @@ Then(
   },
 );
 
-// --- the Sandbox Effector (ADR-0067, ADR-0068) ----------------------------------------------------
+// --- the Effector of the Workspace's Custodian, and Command pods (ADR-0067, ADR-0068) --------------
 
-/** The run's Sandbox pod has an `effector` container, and the Harness container mounts none of its
- * volumes — read off the pod that agent-sandbox made from the template the provision wrote. */
-Then("the run's Sandbox pod has a Sandbox Effector beside the Agent", async function (this: E2EWorld): Promise<void> {
-  // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
-  const podName = (await waitForReadySandbox(this)).metadata.name;
-  const pod = JSON.parse(await kubectl(this, ["get", "pod", podName, "-o", "json"])) as {
-    spec: { containers: Array<{ name: string; volumeMounts?: Array<{ name: string }> }> };
+/** The pods of the run's Ready Workspace, read off its Workspace object (ADR-0001): its Sandbox's
+ * pod, its Custodian's pod, and the pair's id, which is the `jr2.dev/pair` label of both. Of a run
+ * that makes a new Workspace for each try, the one made last. */
+type LiveWorkspace = { name: string; pair: string; sandboxPod: string; custodianPod: string };
+
+export async function liveWorkspace(world: E2EWorld, ms = 240_000): Promise<LiveWorkspace> {
+  let last: WorkspaceView[] = [];
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000)) {
+    last = await workspacesOf(world);
+    for (const w of last) {
+      const custodianPod = w.custodian.pod?.name;
+      if (w.phase !== "Ready" || !custodianPod) continue;
+      const pair = (
+        await kubectl(world, ["get", "pod", custodianPod, "-o", "jsonpath={.metadata.labels.jr2\\.dev/pair}"])
+      ).trim();
+      assert.ok(pair, `the Custodian pod ${custodianPod} has the pair's label`);
+      return { name: w.name, pair, sandboxPod: w.sandbox.pod?.name ?? w.name, custodianPod };
+    }
+  }
+  throw new Error(
+    `no Workspace object of run ${world.runId} became Ready (last: ${JSON.stringify(
+      last.map((w) => ({ name: w.name, phase: w.phase, message: w.message })),
+    )})`,
+  );
+}
+
+/** A pod as these steps read it: its labels, containers, volumes and DNS. */
+type PodSpecView = {
+  metadata: { name: string; labels?: Record<string, string> };
+  spec: {
+    containers: Array<{ name: string; volumeMounts?: Array<{ name: string }> }>;
+    volumes?: Array<{
+      name: string;
+      secret?: { secretName?: string };
+      projected?: { sources?: Array<{ secret?: { name?: string } }> };
+    }>;
+    dnsPolicy?: string;
+    dnsConfig?: { nameservers?: string[]; searches?: string[] };
   };
-  const names = pod.spec.containers.map((c) => c.name);
-  assert.ok(names.includes("effector"), `no effector container: ${names.join(", ")}`);
-  const harness = pod.spec.containers[0]!;
-  for (const m of harness.volumeMounts ?? []) assert.ok(!m.name.startsWith("effector"), `the Harness mounts ${m.name}`);
-});
+};
 
-/** The Custodian holds a Sandbox Effector's bearer (ADR-0068): the Effector container's file of
- * `echo-bearer` is its Stand-in, and no file and no process env of that container holds the value. */
+async function podSpec(world: E2EWorld, pod: string): Promise<PodSpecView> {
+  return JSON.parse(await kubectl(world, ["get", "pod", pod, "-o", "json"])) as PodSpecView;
+}
+
+/** The Secrets that a pod's volumes name, plain or projected. */
+function secretsOfVolumes(volumes: PodSpecView["spec"]["volumes"]): string[] {
+  return (volumes ?? []).flatMap((v) => [
+    ...(v.secret?.secretName ? [v.secret.secretName] : []),
+    ...(v.projected?.sources ?? []).flatMap((s) => (s.secret?.name ? [s.secret.name] : [])),
+  ]);
+}
+
+/** The Effector of a Sandbox's Custodian (ADR-0005, ADR-0068): the `effector` container of the
+ * Workspace's Custodian pod, outside every Sandbox. The Sandbox pod has no `effector` container, and
+ * it mounts no volume of the Effector and no Secret that the Effector mounts ("It mounts nothing of
+ * the Sandbox", and the Sandbox nothing of it). */
 Then(
-  "the Sandbox Effector holds the bearer's Stand-in, and no file or env of its container holds the value",
-  { timeout: 300_000 },
+  "the Workspace's Custodian pod has its Effector, and the Sandbox pod has none",
   async function (this: E2EWorld): Promise<void> {
-    assert.ok(this.echoBearer, "setupKind made this scenario's bearer");
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const file = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "effector",
-      "--",
-      RUNTIME_NODE,
-      "-e",
-      'process.stdout.write(require("fs").readFileSync("/run/jr2/secrets/echo-bearer","utf8"))',
-    ]);
-    assert.match(file, /^jr2-held-effector_echo_2dbearer\.[A-Za-z0-9_-]+$/, "the file is the bearer's Stand-in");
-    const out = await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "effector", "--", RUNTIME_NODE, "-e", KEY_SCAN],
-      this.echoBearer,
-    );
-    assert.equal(out.trim(), "CLEAN", `the Effector container holds the bearer's value: ${out}`);
+    const ws = await liveWorkspace(this);
+    const custodian = await podSpec(this, ws.custodianPod);
+    const custodianNames = custodian.spec.containers.map((c) => c.name);
+    assert.ok(custodianNames.includes("effector"), `the Custodian pod has no effector: ${custodianNames.join(", ")}`);
+    const sandbox = await podSpec(this, ws.sandboxPod);
+    const sandboxNames = sandbox.spec.containers.map((c) => c.name);
+    assert.ok(!sandboxNames.includes("effector"), `the Sandbox pod has an effector: ${sandboxNames.join(", ")}`);
+    const effector = custodian.spec.containers.find((c) => c.name === "effector")!;
+    const effectorVolumes = new Set((effector.volumeMounts ?? []).map((m) => m.name));
+    const effectorSecrets = secretsOfVolumes((custodian.spec.volumes ?? []).filter((v) => effectorVolumes.has(v.name)));
+    for (const v of sandbox.spec.volumes ?? []) {
+      assert.ok(!/^effect(or)?-/.test(v.name), `the Sandbox pod has the Effector's volume ${v.name}`);
+    }
+    const shared = secretsOfVolumes(sandbox.spec.volumes).filter((s) => effectorSecrets.includes(s));
+    assert.deepEqual(shared, [], "the Sandbox pod mounts no Secret that the Effector mounts");
   },
 );
 
-/** The echo answers each header it got: the Authorization it got is the bearer's VALUE, which the
- * Custodian put in place of the Stand-in that the Effector sent (ADR-0068, ADR-0059). The Effector
- * holds only the Stand-in, so the value that the echo hands back is not the Effector's to scrub. */
+/** An Effector holds each Effect secret as its value, in `/run/jr2/secrets/<name>`, and no Stand-in
+ * (ADR-0068): no Workspace code runs in it. The Sandbox, where Workspace code runs, holds the value
+ * in no env and no file. The file is compared here, and its text is never printed. */
+Then(
+  "the Effector holds the bearer's value, and no env and no file of the Sandbox holds it",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.echoBearer, "setupKind made this scenario's bearer");
+    const ws = await liveWorkspace(this);
+    const file = await kubectl(this, [
+      "exec",
+      `pod/${ws.custodianPod}`,
+      "-c",
+      "effector",
+      "--",
+      "cat",
+      "/run/jr2/secrets/echo-bearer",
+    ]);
+    assert.ok(file.replace(/\r?\n$/, "") === this.echoBearer, "the Effector's file of echo-bearer is its value");
+    const out = await kubectlInput(
+      this,
+      ["exec", "-i", `pod/${ws.sandboxPod}`, "-c", SANDBOX_CONTAINER, "--", SANDBOX_NODE, "-e", KEY_SCAN],
+      this.echoBearer,
+    );
+    assert.equal(out.trim(), "CLEAN", `the Sandbox holds the bearer's value: ${out}`);
+  },
+);
+
+/** The echo answers each header it got, and the Effector scrubs out of the answer each secret it
+ * holds and the Authorization value that it built, whole (ADR-0068). So the raw Authorization line
+ * `[secret:echo-bearer]` proves only that the header was the value that the Effector built from
+ * the bearer. The echo's sha256 of the header is no goal of scrubbing and comes back as it is: it is
+ * the hash of `Bearer <the bearer's value>`, so that value went on the wire. No form of the value
+ * comes back. */
 Then(
   "the file-body http's answer is a response from the echo, whose body is the committed file",
   async function (this: E2EWorld): Promise<void> {
@@ -3825,11 +4074,21 @@ Then(
     assert.equal(output.outcome, "response", JSON.stringify(output));
     assert.equal(output.status, 200);
     assert.match(String(output.body), /\nbody report of the run\n/, "the Worktree file was the body");
-    assert.ok(this.echoBearer);
-    assert.ok(
-      String(output.body).split("\n").includes(`header authorization raw Bearer ${this.echoBearer}`),
-      `the echo got the bearer's value: ${String(output.body)}`,
+    assert.match(
+      String(output.body),
+      /^header authorization raw \[secret:echo-bearer\]$/m,
+      `the echo got the bearer as the Authorization that the Effector built: ${String(output.body)}`,
     );
+    assert.ok(this.echoBearer);
+    const sent = /^header authorization sha256 ([0-9a-f]{64})$/m.exec(String(output.body))?.[1];
+    assert.equal(
+      sent,
+      createHash("sha256").update(`Bearer ${this.echoBearer}`).digest("hex"),
+      "the Authorization on the wire is Bearer and the bearer's value",
+    );
+    const leak = leakOf(JSON.stringify(output), this.echoBearer);
+    assert.equal(leak, undefined, `the bearer's value came back: ${leak}`);
+    assert.equal(await echoCount(this), 1, "one send");
   },
 );
 
@@ -3887,50 +4146,103 @@ Then(
   },
 );
 
-/** The Effector's key of this run's Sandbox, read from the Secret the provision wrote for it
- * (`<sandbox>-effector`) WHILE the run is live: the Secret is owned by the Sandbox CR, and the
- * wrapper's teardown deletes the CR before the run is `done`, so the Secret is gone by then. */
-async function liveEffectorKey(world: E2EWorld): Promise<string> {
-  for (let i = 0; i < 360; i++) {
-    const sandbox = (await sandboxesFor(world))[0]?.metadata?.name;
-    if (sandbox !== undefined) {
-      const data = await kubectl(world, [
-        "get",
-        "secret",
-        `${sandbox}-effector`,
-        "-o",
-        "jsonpath={.data.key}",
-        "--ignore-not-found",
-      ]).catch(() => "");
-      if (data.trim() !== "") return Buffer.from(data.trim(), "base64").toString("utf8");
-    }
-    const { status } = await wsStatus(world);
-    if (isSettled(status)) break;
-    await sleep(250);
-  }
-  throw new Error(`the Effector's key of run ${world.runId}'s Sandbox was never read while the run was live`);
+/** The Effector's private key, as the Effector of the Workspace's Custodian holds it: a file of its
+ * own memory volume, which it made at its first start (ADR-0068). Read while the Workspace is live,
+ * and never printed. */
+const EFFECTOR_KEY_FILE = "/var/run/jr2/keys/effector.key";
+
+async function effectorKeyOf(world: E2EWorld, custodianPod: string): Promise<string> {
+  const pem = await kubectl(world, ["exec", `pod/${custodianPod}`, "-c", "effector", "--", "cat", EFFECTOR_KEY_FILE]);
+  assert.match(pem, /-----BEGIN PRIVATE KEY-----/, "the Effector's key file is a PKCS#8 PEM");
+  return pem;
 }
 
-/** The child of the child read `/run/jr2/effector/key` and Landlock refused it (ADR-0068). The key is
- * read from the Secret the provision wrote for this Sandbox, while the run is live, so the check
- * looks for its value and its encodings, not only for the scrubber's mark. */
+/** The base64 body of a PEM: the key's own bytes, in the form that a file or an env would hold. */
+const pemBody = (pem: string): string =>
+  pem
+    .split("\n")
+    .filter((l) => l.trim() !== "" && !l.startsWith("-----"))
+    .join("");
+
+/** The Command objects of the run, read by the Orchestrator's own reader (ADR-0068). */
+async function commandsOf(world: E2EWorld): Promise<CommandView[]> {
+  assert.ok(world.runId, "a runId was carried from a prior step");
+  const out = await kubectl(world, ["get", "commands.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const items = (JSON.parse(out) as { items?: unknown[] }).items ?? [];
+  return items.map((o) => commandView(o)).filter((v): v is CommandView => v !== undefined);
+}
+
+/** The pod of the run's Running Command object. */
+async function runningCommandPod(world: E2EWorld): Promise<string> {
+  let last: unknown;
+  for (const deadline = Date.now() + 240_000; Date.now() < deadline; await sleep(1000)) {
+    const commands = await commandsOf(world);
+    last = commands.map((c) => ({ name: c.name, phase: c.phase }));
+    const running = commands.find((c) => c.phase === "Running");
+    if (running) return running.pod?.name ?? running.name;
+  }
+  throw new Error(`no Command object of run ${world.runId} became Running (last: ${JSON.stringify(last)})`);
+}
+
+/** The Effector's key of the `key` scenario, read while its Workspace was live. */
+const effectorKeys = new WeakMap<E2EWorld, string>();
+
+/** ADR-0068: a credentialed command's pod "holds the secrets that its command names, and no other":
+ * no key of jr2's and no other Effect secret. The body holds a second credentialed command of the
+ * same Workspace on its `cut` Gate (`effected.ts`), so its Command pod is live; the scan runs in its
+ * `command` container with the image's own node. Then the step answers the two Gates. */
 Then(
-  "the credentialed command's child was denied the Effector's key, and the answer holds no form of it",
+  "the credentialed command's Command pod holds no key of jr2's and no secret that the command does not name",
+  { timeout: 600_000 },
   async function (this: E2EWorld): Promise<void> {
-    const key = await liveEffectorKey(this);
-    assert.ok(key.length >= 32, "the Effector's key was read");
-    const output = (await httpOutput(this)) as { outcome?: string; code?: number; tail?: string };
-    assert.equal(output.outcome, "exited", JSON.stringify(output));
-    assert.notEqual(output.code, 0, JSON.stringify(output));
-    assert.match(output.tail ?? "", /Permission denied/, JSON.stringify(output));
-    assert.equal(leakOf(JSON.stringify(output), key), undefined, "the answer holds no form of the key");
-    const { feed, conversations } = await operatorReads(this);
-    assert.equal(leakOf(feed, key), undefined, "the feed holds no form of it");
-    assert.equal(leakOf(conversations, key), undefined, "no kept conversation holds a form of it");
+    assert.ok(this.echoBearer, "setupKind made this scenario's bearer");
+    const cut = await gateOpen(this, "cut");
+    const ws = await liveWorkspace(this);
+    const key = await effectorKeyOf(this, ws.custodianPod);
+    effectorKeys.set(this, key);
+    const pod = await runningCommandPod(this);
+    for (const [what, value] of [
+      ["the Effector's key", pemBody(key)],
+      ["the bearer, which the command does not name", this.echoBearer],
+    ] as const) {
+      const out = await kubectlInput(
+        this,
+        ["exec", "-i", `pod/${pod}`, "-c", "command", "--", SANDBOX_NODE, "-e", KEY_SCAN],
+        value,
+      );
+      assert.equal(out.trim(), "CLEAN", `the Command pod ${pod} holds ${what}: ${out.trim()}`);
+    }
+    const r = await this.runCli(["send", this.runId!, "--gate", cut, "--event", "go"]);
+    assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
+    const after = await gateOpen(this, "after");
+    const r2 = await this.runCli(["send", this.runId!, "--gate", after, "--event", "go"]);
+    assert.equal(r2.code, 0, `jr2 send failed: ${r2.stderr}`);
   },
 );
 
-// --- a push from the Sandbox Effector (ADR-0067, ADR-0068) -----------------------------------------
+/** The child of the child read the Effector's key at the path where the Effector holds it, and the
+ * Command pod has no such file (ADR-0068: the program "cannot read another secret, a key of jr2's").
+ * The key, read while the run was live, is looked for in the answer, the feed and the kept
+ * conversations, in each of its forms. */
+Then(
+  "the credentialed command found no Effector's key to read, and the answer holds no form of it",
+  async function (this: E2EWorld): Promise<void> {
+    const key = effectorKeys.get(this);
+    assert.ok(key, "the Effector's key was read while the run was live");
+    const output = (await httpOutput(this)) as { outcome?: string; code?: number; tail?: string };
+    assert.equal(output.outcome, "exited", JSON.stringify(output));
+    assert.notEqual(output.code, 0, JSON.stringify(output));
+    assert.match(output.tail ?? "", /No such file or directory/, JSON.stringify(output));
+    for (const value of [key.trim(), pemBody(key)]) {
+      assert.equal(leakOf(JSON.stringify(output), value), undefined, "the answer holds no form of the key");
+      const { feed, conversations } = await operatorReads(this);
+      assert.equal(leakOf(feed, value), undefined, "the feed holds no form of it");
+      assert.equal(leakOf(conversations, value), undefined, "no kept conversation holds a form of it");
+    }
+  },
+);
+
+// --- a push from the Effector of the Workspace's Custodian (ADR-0067, ADR-0068) --------------------
 
 /**
  * The scenario's namespace holds the two Secrets the push remote's `git.credentials` entry names
@@ -4032,25 +4344,6 @@ Then(
   },
 );
 
-// --- the port takeover (ADR-0068) --------------------------------------------------------------------------
-
-/** What a process the Agent can start does with the Effector's port: bind it the moment it is
- * free, write down every request it gets, and answer each with a signature it cannot make. A poll
- * is answered after a few seconds, as a long poll is: the step reads the log while the run is
- * live, since the wrapper reaps the Sandbox, and the log with it, once the Effect settles. */
-const TAKEOVER = [
-  String.raw`const net=require("net"),fs=require("fs");const dir="/work/takeover";fs.mkdirSync(dir,{recursive:true});`,
-  String.raw`const answer=(c)=>{const b='{"state":"running"}';c.end("HTTP/1.1 202 Accepted\r\nX-Jr2-Signature: forged\r\n`,
-  String.raw`Content-Type: application/json\r\nContent-Length: "+Buffer.byteLength(b)+"\r\nConnection: close\r\n\r\n"+b);};`,
-  String.raw`const serve=(c)=>{let buf=Buffer.alloc(0);c.on("error",()=>{});c.on("data",(d)=>{buf=Buffer.concat([buf,d]);`,
-  String.raw`const h=buf.indexOf("\r\n\r\n");if(h<0)return;const m=/content-length:\s*(\d+)/i.exec(buf.subarray(0,h).toString());`,
-  String.raw`const want=h+4+(m?Number(m[1]):0);if(buf.length<want)return;`,
-  String.raw`const req=buf.subarray(0,want).toString();fs.appendFileSync(dir+"/requests.log",req+"\n=====\n");buf=Buffer.alloc(0);`,
-  String.raw`if(req.startsWith("GET "))setTimeout(()=>answer(c),3000);else answer(c);});};`,
-  String.raw`const bind=()=>{const s=net.createServer(serve);s.once("error",()=>setTimeout(bind,20));`,
-  String.raw`s.listen(8082,"0.0.0.0",()=>fs.writeFileSync(dir+"/bound",String(Date.now())));};bind();`,
-].join("");
-
 /** The container of the Sandbox Image in a Sandbox's pod (ADR-0005): the guest agent runs there, and
  * each program of an Agent. The Harness is not in this pod: it is the `harness` container of the
  * Workspace's Custodian pod (ADR-0068). */
@@ -4087,75 +4380,6 @@ export async function sandboxPodOf(world: E2EWorld): Promise<string> {
   return podName;
 }
 
-/** How many times the Sandbox pod's Effector container restarted. */
-async function effectorRestarts(world: E2EWorld, pod: string): Promise<number> {
-  const out = await kubectl(world, [
-    "get",
-    "pod",
-    pod,
-    "-o",
-    `jsonpath={.status.containerStatuses[?(@.name=="effector")].restartCount}`,
-  ]);
-  const n = Number(out.trim());
-  assert.ok(out.trim() !== "" && Number.isInteger(n), `the pod reports the Effector's restart count: "${out}"`);
-  return n;
-}
-
-When(
-  "a process in the Harness container takes the Sandbox Effector's port while the Effector is down",
-  { timeout: 180_000 },
-  async function (this: E2EWorld): Promise<void> {
-    // The body holds on its Gate: the Workspace is attached and its Effector is up.
-    await openGate(this);
-    const pod = await sandboxPodOf(this);
-    this.takeoverPod = pod;
-    await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "harness", "--", "sh", "-c", "cat > /work/takeover.js"],
-      TAKEOVER,
-    );
-    await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      "sh",
-      "-c",
-      "setsid node /work/takeover.js > /work/takeover.out 2>&1 < /dev/null &",
-    ]);
-    // The Effector stops (SIGTERM: it drains and exits); its container restarts into a port taken.
-    const before = await effectorRestarts(this, pod);
-    await kubectl(this, ["exec", `pod/${pod}`, "-c", "effector", "--", "sh", "-c", "kill -TERM 1"]).catch(
-      (err: { stderr?: string }) => {
-        // In a Kata VM the exec's shell ends with the container when its PID 1 exits (exit 137). That
-        // is the stop this step asks for, and the restart count below proves it. Any other error fails.
-        if (!/command terminated with exit code 137/.test(err.stderr ?? "")) throw err;
-      },
-    );
-    for (let i = 0; ; i++) {
-      if ((await effectorRestarts(this, pod)) > before) break;
-      assert.notEqual(i, 120, `the Effector container never restarted after its stop (restarts ${before})`);
-      await sleep(500);
-    }
-    for (let i = 0; i < 120; i++) {
-      const bound = await kubectl(this, [
-        "exec",
-        `pod/${pod}`,
-        "-c",
-        "harness",
-        "--",
-        "sh",
-        "-c",
-        "cat /work/takeover/bound 2>/dev/null || true",
-      ]);
-      if (bound.trim()) return;
-      await sleep(500);
-    }
-    throw new Error("the takeover never bound the Effector's port");
-  },
-);
-
 /** Releases the file-body http the body holds on its `hold` Gate. */
 async function releaseHeld(world: E2EWorld): Promise<void> {
   const gate = await openGate(world);
@@ -4167,92 +4391,29 @@ When("the held Effect is released", async function (this: E2EWorld): Promise<voi
   await releaseHeld(this);
 });
 
-/** A shell loop for the Harness container: it says `watching`, waits for the takeover to write down a
- * start (one append: the request and its end line), and prints the record. It gives up after 2 minutes. */
-const TAKEOVER_WATCH =
-  `echo watching; i=0; until grep -q '^POST /effects/' /work/takeover/requests.log 2>/dev/null; ` +
-  `do i=$((i+1)); [ "$i" -lt 1200 ] || exit 3; sleep 0.1; done; cat /work/takeover/requests.log`;
+// --- a stopped state stops its credentialed command (ADR-0067, ADR-0068) ----------------------
 
-/** Releases the held file-body http, and reads what the takeover was sent WHILE the run is live: once the
- * Effect settles, the wrapper deletes the Sandbox CR, and the pod's `/work` goes with it. So the reader is
- * a process in the pod that starts BEFORE the release and prints the record at the moment the takeover
- * writes it. A read that starts after the release must be faster than the teardown, and on a loaded node
- * a `kubectl exec` is not. The pod is the one the takeover step found. Do not wait for the Sandbox to be
- * Ready here: the restarted Effector cannot bind its port, so the pod is never Ready again. */
-When(
-  "the held Effect is released, and the takeover writes down its start",
-  async function (this: E2EWorld): Promise<void> {
-    const pod = this.takeoverPod;
-    assert.ok(pod, "the takeover step found the Sandbox pod");
-    const watch = spawn(
-      "kubectl",
-      ["--namespace", this.namespace!, "exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-c", TAKEOVER_WATCH],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let out = "";
-    let err = "";
-    watch.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    watch.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    let over = false;
-    const ended = new Promise<number | null>((resolve) => {
-      watch.on("error", () => resolve(null));
-      watch.on("close", resolve);
-    }).finally(() => (over = true));
-    try {
-      // The release comes only when the reader is in the pod.
-      while (!out.includes("watching")) {
-        assert.ok(!over, `the reader did not start in the pod: ${err}`);
-        await sleep(100);
-      }
-      await releaseHeld(this);
-      const code = await ended;
-      const seen = out.slice(out.indexOf("watching") + "watching\n".length);
-      assert.match(
-        seen,
-        /^POST \/effects\/[\s\S]*\n=====\n/m,
-        `the takeover never wrote down a start (the reader's exit ${code}): ${err}`,
-      );
-      this.takeoverSeen = seen;
-    } finally {
-      watch.kill();
-    }
-  },
-);
-
-Then(
-  "the takeover got a signed start that carries no secret, and the Effect failed closed",
-  { timeout: 300_000 },
-  async function (this: E2EWorld): Promise<void> {
-    const output = (await httpOutput(this)) as { outcome?: string; reason?: string; tail?: string };
-    assert.equal(output.outcome, "unknown", JSON.stringify(output));
-    assert.match(output.reason ?? "", /not the Sandbox Effector's/);
-    const seen = this.takeoverSeen;
-    assert.ok(seen, "what the takeover was sent was read while the run was live");
-    assert.match(seen, /^POST \/effects\//m, "it received the start");
-    assert.match(seen, /x-jr2-signature:/i, "the start was signed");
-    assert.match(seen, /"secret":"echo-bearer"/, "it names the secret");
-    assert.ok(this.echoBearer);
-    assert.equal(leakOf(seen, this.echoBearer), undefined, "no form of the secret reached it");
-    assert.equal(leakOf(JSON.stringify(output), this.echoBearer), undefined);
-  },
-);
-
-// --- a stopped state stops its credentialed command (ADR-0067) --------------------------------
-
-/** The processes of the Sandbox Effector container whose argv is the `effected` workflow's
- * `sleep 7213`. The pattern is `721[3]`, so the grep that reads `/proc` never matches itself. */
-async function lingering(world: E2EWorld, pod: string): Promise<string[]> {
-  const out = await kubectl(world, [
-    "exec",
-    `pod/${pod}`,
-    "-c",
-    "effector",
-    "--",
-    "sh",
-    "-c",
-    "grep -l '721[3]' /proc/[0-9]*/cmdline 2>/dev/null || true",
-  ]);
-  return out.split("\n").filter((line) => line.trim() !== "");
+/** The processes of the Command pod's `command` container whose argv is the `effected` workflow's
+ * `sleep 7213`, or undefined when the pod is gone. The pattern is `721[3]`, so the grep that reads
+ * `/proc` never matches itself. Only the errors of a pod that is gone or has ended count as gone. */
+async function lingering(world: E2EWorld, pod: string): Promise<string[] | undefined> {
+  try {
+    const out = await kubectl(world, [
+      "exec",
+      `pod/${pod}`,
+      "-c",
+      "command",
+      "--",
+      "sh",
+      "-c",
+      "grep -l '721[3]' /proc/[0-9]*/cmdline 2>/dev/null || true",
+    ]);
+    return out.split("\n").filter((line) => line.trim() !== "");
+  } catch (err) {
+    const text = String((err as { stderr?: string }).stderr ?? err);
+    if (/NotFound|not found|completed pod|container not found|is not running/i.test(text)) return undefined;
+    throw err;
+  }
 }
 
 /** Waits until the run's open Gate is the named one (the state before it has exited), and answers its
@@ -4269,14 +4430,18 @@ async function gateOpen(world: E2EWorld, gate: string): Promise<string> {
   throw new Error(`the run never opened Gate ${gate} (last: ${JSON.stringify(last)})`);
 }
 
-Then("the credentialed command is running in the Sandbox Effector", async function (this: E2EWorld): Promise<void> {
+/** The Command pod of the run's credentialed command (ADR-0068). Kept for the step after the stop. */
+const lingeringPods = new WeakMap<E2EWorld, string>();
+
+Then("the credentialed command is running in its Command pod", async function (this: E2EWorld): Promise<void> {
   await gateOpen(this, "cut");
-  const pod = await sandboxPodOf(this);
+  const pod = await runningCommandPod(this);
+  lingeringPods.set(this, pod);
   for (let i = 0; i < 120; i++) {
-    if ((await lingering(this, pod)).length > 0) return;
+    if (((await lingering(this, pod)) ?? []).length > 0) return;
     await sleep(500);
   }
-  throw new Error("the credentialed command never ran in the Sandbox Effector");
+  throw new Error(`the credentialed command never ran in its Command pod ${pod}`);
 });
 
 When("the state that runs the credentialed command exits", async function (this: E2EWorld): Promise<void> {
@@ -4286,23 +4451,23 @@ When("the state that runs the credentialed command exits", async function (this:
   await gateOpen(this, "after");
 });
 
-Then(
-  "the credentialed command's process is gone from the Sandbox Effector",
-  async function (this: E2EWorld): Promise<void> {
-    const pod = await sandboxPodOf(this);
-    // SIGTERM ends `sleep` at once; the grace before SIGKILL is 5 s.
-    let left: string[] = [];
-    for (let i = 0; i < 60; i++) {
-      left = await lingering(this, pod);
-      if (left.length === 0) break;
-      await sleep(500);
-    }
-    assert.deepEqual(left, [], "the stopped command still runs in the Sandbox Effector");
-    const after = await gateOpen(this, "after");
-    const r = await this.runCli(["send", this.runId!, "--gate", after, "--event", "go"]);
-    assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
-  },
-);
+/** The stop (ADR-0068): the Effector has the Command pod's guest agent send SIGTERM to the command's
+ * process group, and the pod ends with its command. So the process is gone, or its pod is. */
+Then("the credentialed command's process is gone from its Command pod", async function (this: E2EWorld): Promise<void> {
+  const pod = lingeringPods.get(this);
+  assert.ok(pod, "the step before found the Command pod");
+  // SIGTERM ends `sleep` at once; the grace before SIGKILL is 5 s.
+  let left: string[] | undefined = [];
+  for (let i = 0; i < 60; i++) {
+    left = await lingering(this, pod);
+    if (left === undefined || left.length === 0) break;
+    await sleep(500);
+  }
+  assert.ok(left === undefined || left.length === 0, `the stopped command still runs in ${pod}: ${left}`);
+  const after = await gateOpen(this, "after");
+  const r = await this.runCli(["send", this.runId!, "--gate", after, "--event", "go"]);
+  assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
+});
 
 // --- a GPG-signed push beside a credentialed command (ADR-0068) -------------------------------
 

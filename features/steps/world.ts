@@ -186,14 +186,6 @@ export class E2EWorld {
   podSays?: string;
   /** A held secret's Stand-in, as the Harness container's file holds it (ADR-0076). */
   standIn?: string;
-  /** @kind: the secret Stand-ins of the run's Sandbox, read from its credentials Secret (ADR-0076). */
-  podStandIns?: string[];
-  /** @kind: what a confined child's Stand-in scan saw (ADR-0076). */
-  scanSeen?: {
-    files: Record<string, string>;
-    harness: { pid: string | null; environ: string | null; mem: string | null };
-    found: string[];
-  };
   /** @kind: the branch head sha captured when the review worktree was attached — the ref the
    * ADR-0028 review Worktree scenario asserts unmoved after the stray commit. */
   branchHeadBefore?: string;
@@ -275,10 +267,6 @@ export class E2EWorld {
   /** @kind: the `self-token` the `dispatched` workflow's target names (ADR-0071), per scenario. The
    * dispatch scenario writes it as this Instance's token before `jr2 up`. */
   selfToken?: string;
-  /** @kind: every request the port takeover wrote down (ADR-0068), read while the run's Sandbox was live. */
-  takeoverSeen?: string;
-  /** @kind: the Sandbox pod whose Effector's port the takeover holds. That pod is never Ready again. */
-  takeoverPod?: string;
   /** @kvm: the Harness container's memory.events counts before and after a kernel kill (ADR-0061). */
   oomBefore?: { oom: number; oomKill: number };
   oomAfter?: { oom: number; oomKill: number };
