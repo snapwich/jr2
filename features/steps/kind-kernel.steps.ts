@@ -56,10 +56,18 @@ Then("jr2 up printed the Isolation case {string}", function (this: E2EWorld, whi
       /\nisolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node/,
     );
   } else if (which === "the node's kernel") {
+    // `jr2 up` installs no Kata, so the warning names what the Sandbox nodes lack (jr2's Kata) and the command that
+    // gives a kernel of its own on a node with KVM; the line under it names the node and what jr2's read of it found:
+    // the tier's node has a /dev/kvm that is not the KVM device (deploy/kind-nokvm.yaml).
+    const lines = said.split("\n");
+    const at = lines.findIndex((l) => l.startsWith("warning: isolation: the node's kernel"));
+    const shown = `the converge's lines of the case:\n${lines.slice(Math.max(at, 0), at + 4).join("\n")}`;
     assert.match(
-      said,
-      /\nwarning: isolation: the node's kernel — no Sandbox node has KVM, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds \(ADR-0085\):\n/,
+      lines[at] ?? "",
+      /^warning: isolation: the node's kernel — no Sandbox node has Kata with jr2's handler, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds\. `jr2 cluster init` gives each Sandbox a kernel of its own on a node with KVM \(ADR-0085\):$/,
+      shown,
     );
+    assert.match(lines[at + 1] ?? "", /^ {2}\S+: \/dev\/kvm on the node is not a character device$/, shown);
   } else {
     assert.fail(`no Isolation case "${which}"`);
   }
