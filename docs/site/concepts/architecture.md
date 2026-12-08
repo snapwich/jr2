@@ -56,7 +56,7 @@ the names that the Custodian permits. Thus jr2 puts each thing that the Agent mu
   - **Workspace**: one pair of pods for each Workspace, in the same namespace
     - **Custodian**: jr2's programs for one Sandbox
       - **harness**: runs the Turns of the Agents
-      - **effector**: runs the Effects that hold a secret
+      - **effector**: holds the Effect secrets, and runs the Effects that use them
       - **proxy**: holds the Held secrets, and decides all traffic out of the Sandbox
     - **Sandbox**: where the Agents work
       - **sandbox**: the Sandbox Image, with the guest agent
@@ -142,11 +142,11 @@ To isolate two sets of Workflows, use two Instances. Each Instance has its own n
 Each Workspace has its own Custodian: one pod, outside the Sandbox, that serves that one Sandbox. No Workspace code runs
 in it. It has three containers, from Kit images, and each holds only what it needs:
 
-| Container  | What it does                                                                                                         | What it holds                                                                                                                      |
-| ---------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `harness`  | The Harness: runs each Turn of the Agents of the Workspace.                                                          | Its own key, and the Stand-ins of the model keys and of the MCP servers' secrets. No secret.                                       |
-| `effector` | The Effector: runs a `push`, an `http` Effect whose body is a Worktree file, and each `command` that names a secret. | Its own key, the Effect secrets of the Workspace's Effects, and the push credential of each Repo of the Workspace. No Held secret. |
-| `proxy`    | Receives all traffic of the Sandbox, answers its DNS, and calls each host for the Harness and the Sandbox.           | The Held secrets of the Workspace. No key and no Effect secret.                                                                    |
+| Container  | What it does                                                                                                 | What it holds                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `harness`  | The Harness: runs each Turn of the Agents of the Workspace.                                                  | Its own key, and the Stand-ins of the model keys and of the MCP servers' secrets. No secret.                                   |
+| `effector` | The Effector: runs a `push` and an `http` Effect whose body is a Worktree file, and drives each Command pod. | Its own key, the Effect secrets of the Effects that it runs or drives, and the push credential of each Repo. No Held secret.   |
+| `proxy`    | Receives all traffic of the Sandbox, answers its DNS, and calls each host for the Harness and the Sandbox.   | The Held secrets of the Workspace, and the leaves of the Sandbox's CA, with their keys. No key of a wire and no Effect secret. |
 
 The containers share the pod's network, and they share no volume. No container of the Custodian mounts `/work`. The
 Harness and the Effector reach the Sandbox only through the guest agent, which connects out to them. A Sandbox and its
@@ -271,9 +271,8 @@ Thus a Sandbox goes when its Lease lapses, for example after the Orchestrator st
 ## The Repo cache
 
 The Repo cache keeps one bare clone of each Repo. It is one pod with a volume, `jr2-repo-cache`, in the namespace of the
-Instance. `jr2 up` converges it when a Machine of the Instance has a Workspace with a
-[Repo Slot](../reference/glossary.md#repo-slot). No Sandbox mounts it. Its NetworkPolicy admits only the Custodians of
-the Instance.
+Instance. `jr2 up` converges it when a Machine of the Instance has a Sandbox. No Sandbox mounts it. Its NetworkPolicy
+admits only the Custodians of the Instance.
 
 A Sandbox clones each of its Repos over the network, from the Repo's own `https://` url. The Sandbox's `proxy` sends
 each fetch of a Repo of its Workspace to the Repo cache, and the Repo cache first fetches from the host of the Repo,
