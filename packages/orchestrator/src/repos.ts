@@ -22,7 +22,8 @@ export type RepoNodeState = {
 
 /** One `Repo` resource as the instance reports it (`GET /repos`). */
 export type RepoStatus = {
-  /** The cache key (repo-identity.ts). */
+  // repo-identity.ts makes the key.
+  /** The cache key: the name of the Repo's folder in the Instance's Repo cache. */
   key: string;
   /** The Binding's own spelling — what the cache clones. */
   url: string;
