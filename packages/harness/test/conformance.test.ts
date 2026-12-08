@@ -1,6 +1,7 @@
 // Conformance (ADR-0027): the claims the socket-free tiers cannot see, driven through the REAL
-// turn loop — pi at the exact pin, the Menu over a real socket to the Custodian's address, a scripted
-// OpenAI-compatible provider choosing each turn's shape. The flue-contract tier's role, re-owned:
+// turn loop — pi at the exact pin, the Menu over mutual TLS from a fake Orchestrator's listener for
+// Harnesses, a scripted OpenAI-compatible provider choosing each turn's shape. The flue-contract
+// tier's role, re-owned:
 // its claims are jr2 requirements now, with the pinned-defect assertion INVERTED — an abort
 // mid-stream must NOT erase the assistant message (the only witness is the message array the
 // provider receives on the next turn). This suite runs in the default `test` gate (the opt-in
@@ -519,7 +520,7 @@ test("the project context: a Worktree's AGENTS.md and .pi/skills are in the syst
   assert.doesNotMatch(systemText(provider.calls[2]), /project_context|<skills>|node --test/);
 });
 
-test("the project context: a child that fails gives none, the pod log says so once, and the Turn runs (ADR-0062)", async () => {
+test("the project context: a read through the guest agent that fails gives none, the pod log says so once, and the Turn runs (ADR-0062)", async () => {
   const dir = join(contextWork, "app", "failing");
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "AGENTS.md"), "Rules that do not load.\n");

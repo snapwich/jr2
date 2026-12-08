@@ -182,7 +182,7 @@ export function withGitConfig(
  * `JR2_*` but `JR2_CPUS`, and without each name of {@link PROXY_ENV} in any ASCII case, said once in
  * `log`; then HOME and TMPDIR; then the Stand-in of each granted secret under its own name; then
  * {@link AGENT_GIT_CONFIG} after the start env's own git config entries. A granted name with no
- * Stand-in is a fault of the pod's maker, said loudly. A value equal to the Stand-in of a held
+ * Stand-in is a fault of the Custodian pod's maker, said loudly. A value equal to the Stand-in of a held
  * secret that no grant names is never put in, whatever its name.
  */
 export function childEnv(
@@ -217,8 +217,8 @@ export function childEnv(
     const value = standIns.get(name);
     if (value === undefined) {
       throw new Error(
-        `the workspace() grants ${name}, and the pod holds no Stand-in for it in its Stand-ins folder — ` +
-          "a fault of the pod's maker (ADR-0059, ADR-0076)",
+        `the workspace() grants ${name}, and the Harness holds no Stand-in for it — ` +
+          "a fault of the Custodian pod's maker (ADR-0059)",
       );
     }
     out[name] = value;

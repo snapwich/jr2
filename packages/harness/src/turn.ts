@@ -2,7 +2,7 @@
 // Per Submission the definition is read off the ADMISSION that queued it (ADR-0049: the Agent
 // definition rides the Turn; model, instructions and thinkingLevel resolve when the turn starts,
 // with the Frame's cwd beside them — ADR-0057 — so a later Submission on the same conversation may
-// carry a retuned one and a different worktree), the surface is read afresh through the Custodian
+// carry a retuned one and a different worktree), the surface is read afresh from the Orchestrator
 // (menu.ts) — the Menu, fixed for the conversation, becomes the tools block, and the Turn's Allowed
 // picks go into the Briefing's Turn part after the prompt (ADR-0029/0062) — and the same engine
 // part carries the conversation: a later Submission is the next run of the same engine.

@@ -95,7 +95,7 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
   ]);
   assert.throws(
     () => childEnv({}, new Map(), ["JIRA_TOKEN"], { home: "/h", tmp: "/t" }),
-    /grants JIRA_TOKEN, and the pod holds no Stand-in for it/,
+    /grants JIRA_TOKEN, and the Harness holds no Stand-in for it/,
   );
   assert.deepEqual(grantedOf(" JIRA_TOKEN, ,GH_TOKEN "), ["JIRA_TOKEN", "GH_TOKEN"]);
   assert.deepEqual(grantedOf(undefined), []);

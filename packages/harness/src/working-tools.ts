@@ -1,5 +1,6 @@
-// Working tools (ADR-0027/0028): the file and shell tools the Harness executes in its own
-// container — what an Agent may DO (the Menu, read through the Custodian, is what it may SAY).
+// Working tools (ADR-0027/0028): the file and shell tools that the Harness runs in the Sandbox,
+// through the guest agent — what an Agent may DO (the Menu, read from the Orchestrator, is what it
+// may SAY).
 // `read`, `write`, `edit`, `bash` and `find` are pi-coding-agent's (`pi-tools.ts`), with jr2's
 // operations (`tool-ops.ts`): their declarations and their texts are upstream's, at the pin. `grep`
 // is jr2's: pi's own `grep` starts `rg` in this process, outside the domain, and can download rg.
@@ -10,9 +11,8 @@
 // stays, because the tool layer states intent and stops the honest path; the worktree layer keeps a
 // stray write off the branch. Neither is a boundary between Agents: the Sandbox is. `"none"` withholds the whole set — the Menu-only Agent has no data plane at all.
 //
-// Every process a tool starts, and every file op, runs in the domain, started by the spawner with
-// the domain's env (`children.ts`, `spawner.ts`, ADR-0076): the kernel applies the domain's rules to
-// each.
+// Every process a tool starts, and every file op, runs in the Sandbox, started by the guest agent
+// with the domain's env (`children.ts`, `spawner.ts`, ADR-0084).
 //
 // pi's tools also look at a path in this process: `read` tries the variants of a name with
 // `access`, and `write` and `edit` key their queue by `realpath`. On the guest agent's connection the
