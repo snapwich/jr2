@@ -8,9 +8,10 @@ Put the programs that your [Agents](../reference/glossary.md#agent) and
 [Sandbox Image](../reference/glossary.md#sandbox-image).
 
 A [Workspace](../reference/glossary.md#workspace) runs its body in a [Sandbox](../reference/glossary.md#sandbox): a pod
-of its own. The Sandbox Image is the image of the pod's `harness` container. The Agent's
-[Working tools](../reference/glossary.md#working-tools) run in that container, and so do the `command` Effects and the
-shell that you get with `jr2 workspace shell`. Thus a program that is in the image is a program that they can run.
+of its own. The Sandbox Image is the image of the pod's `sandbox` container. The Agent's
+[Working tools](../reference/glossary.md#working-tools) run in that container, and so do the `command` Effects that name
+no secret and the shell that you get with `jr2 workspace shell`. Thus a program that is in the image is a program that
+they can run.
 
 Use this table to choose:
 
@@ -85,8 +86,10 @@ pnpm --version
 
 ## What the image must have
 
-The image is yours. jr2 adds no layer to it, and does not read the Dockerfile. When the pod starts, jr2 mounts its own
-runtime at `/opt/jr2`, and starts the [Harness](../reference/glossary.md#harness) from there. Thus:
+The image is yours. jr2 adds no layer to it, and does not read the Dockerfile. When the pod starts, jr2 copies its own
+programs to `/opt/jr2`, and starts the [guest agent](../reference/glossary.md#guest-agent) from there. Each program of
+jr2 there is a static binary, so it runs on each C library. The [Harness](../reference/glossary.md#harness) is not in
+the image: it is in the [Custodian](../reference/glossary.md#custodian) of the Sandbox. Thus:
 
 - The `ENTRYPOINT` and the `CMD` of the image do not run. To run a process all the time, use a User Container (see
   [Run a service beside the Agent](#run-a-service-beside-the-agent)).
@@ -105,13 +108,12 @@ runtime at `/opt/jr2`, and starts the [Harness](../reference/glossary.md#harness
 - Thus a test suite or a tool that runs git in a bare repository by its folder fails in a jr2 Sandbox, also when it
   passes in CI. A usual test helper does `git init --bare remote.git`, then runs git with `remote.git` as its folder.
   Fix the tool: give `--git-dir`, or set `GIT_DIR`. Or turn the setting off for each Agent of the Sandbox:
-  `GIT_CONFIG_PARAMETERS="'safe.bareRepository'='all'"` in the `ENV` of the image, or in `harness.env`. git reads that
+  `GIT_CONFIG_PARAMETERS="'safe.bareRepository'='all'"` in the `ENV` of the image, or in `sandbox.env`. git reads that
   variable after jr2's entry. `jr2 up` warns when an image that it builds sets it, because a bare repository in a commit
   can then start a program when git runs in its folder.
-- git 2.38 or later reads this setting. An older git ignores it, and the Harness then logs one warning when it starts.
-  git before 2.45 also stops when it runs inside a `.git` folder, for example `cd .git && git rev-parse --git-dir`. The
-  git of `node:24-slim` is 2.39. Thus a hook or a tool that runs git in the `.git` folder needs git 2.45 or later, or
-  `--git-dir`.
+- git 2.38 or later reads this setting. An older git ignores it. git before 2.45 also stops when it runs inside a `.git`
+  folder, for example `cd .git && git rev-parse --git-dir`. The git of `node:24-slim` is 2.39. Thus a hook or a tool
+  that runs git in the `.git` folder needs git 2.45 or later, or `--git-dir`.
 - jr2 sets this entry with the variables `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. When the
   image sets `GIT_CONFIG_COUNT` in its `ENV`, its entries stay, and jr2 adds its entry after them. Thus jr2's entry is
   used in place of a `GIT_CONFIG_KEY_<n>` entry of the image for `safe.bareRepository`. But git reads
@@ -120,24 +122,24 @@ runtime at `/opt/jr2`, and starts the [Harness](../reference/glossary.md#harness
 
 The image must have these, or the Sandbox does not start:
 
-- A glibc base no older than the glibc of jr2's node, such as a current Debian or Ubuntu. An Alpine base has musl, and
-  jr2's runtime does not run on it.
-- `git` on the system `PATH`. The Harness clones, makes the [Worktrees](../reference/glossary.md#worktree) and commits
-  with it.
+- A POSIX shell, `sh`.
+- `git` on the system `PATH`. The guest agent clones, makes the [Worktrees](../reference/glossary.md#worktree) and
+  commits with it.
 - A `HOME` that the image's `USER` can write.
 - A `USER` that is a number and is not `0`, such as `USER 1000`. An image that `jr2 up` builds can also have no `USER`.
-  The `harness` container does not run as root.
-- Nothing at `/opt/jr2` or `/work`, and nothing that listens on port `8080`.
+  The `sandbox` container does not run as root.
+- Nothing at `/opt/jr2` or `/work`.
 
-The image does not need a git author. When the image sets none, a commit in the `harness` container has the author
+The image does not need a git author. When the image sets none, a commit in the `sandbox` container has the author
 `jr2 Agent <agent@jr2.invalid>`. jr2 puts this default at git's system level, under the image's own `/etc/gitconfig`, so
 each git author that the image sets is used in its place: in `/etc/gitconfig`, in the `HOME` of its `USER`, or in
 `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`. When the image sets `GIT_CONFIG_SYSTEM` or `GIT_CONFIG_NOSYSTEM`, or its git
 reads another system file than `/etc/gitconfig`, jr2 does not set the default.
 
-Before the Harness starts, a `preflight` step in the pod checks the image. When the check fails, the run faults. Read
-the log of the step with `kubectl -n <namespace> logs <sandbox> -c preflight`. `<namespace>` is the namespace of the
-Instance, such as `my-instance`. [Look inside a Sandbox](look-inside-a-sandbox.md) tells how to find `<sandbox>`.
+Before the guest agent starts, a `preflight` step in the pod checks the image. When the check fails, the run faults.
+Read the log of the step with `kubectl -n <namespace> logs <sandbox> -c preflight`. `<namespace>` is the namespace of
+the Instance, such as `my-instance`. `<sandbox>` is the `NAME` that `jr2 workspace ls` prints (see
+[Look inside a Sandbox](look-inside-a-sandbox.md)).
 
 ## Give one Workflow its own image
 
@@ -198,31 +200,30 @@ The User Container is not a second Sandbox Image:
 
 - Its own `ENTRYPOINT` and `CMD` run. Its process must keep running. When it ends, Kubernetes starts the container
   again, so a `CMD` that ends at once restarts again and again.
-- jr2 gives it `/work`, which it can write, and `/repos` and `/opt/jr2`, which it can only read. jr2 gives it no other
-  mount, no environment variable and no command.
-- It has no floor: an Alpine base is correct here. It runs as the `USER` of its image, and root is permitted.
-- Its user can be different from the user that owns the Worktrees, for example root. Thus an image that runs git needs
+- jr2 gives it `/work`, which it can write, and `/opt/jr2`, which it can only read. It also gets a system store of CA
+  files that holds the CA of the Sandbox. jr2 gives it no other mount, no environment variable and no command.
+- It has no floor: an Alpine base is correct here. It runs as the `USER` of its image, which must be a number above `0`.
+  It does not run as root.
+- Its user can be different from the user that owns the Worktrees. Thus an image that runs git needs
   `git config --system --add safe.directory '*'`, as the example has.
-- The pod has one network. The User Container cannot listen on the ports of jr2's containers: `8080` and `8082`, and
-  `2375` with [Docker access](../reference/glossary.md#docker-access).
-- Its traffic goes through the Custodian, as all traffic of the Sandbox does. It reaches only the names that the Egress
-  list permits.
+- Its traffic goes to the Custodian, as all traffic of the Sandbox does. It reaches only the names that the Egress list
+  permits.
 - To give it a part of the [Size](../reference/glossary.md#size), write `user: { image, resources }`. See
   [Size a Workspace](size-a-workspace.md).
 
-A `push`, an `http` Effect whose body is a Worktree file, and a `command` that names an Effect secret run in a different
-container, the [Sandbox Effector](../reference/glossary.md#sandbox-effector). By default it uses the Sandbox Image. The
-`effector` option gives it an image of its own. See
-[Run a command or call a URL with an Effect](run-a-command-or-call-a-url.md) and
-[Push and sign a branch](push-and-sign-a-branch.md).
+A `push` and an `http` Effect whose body is a Worktree file run in the [Effector](../reference/glossary.md#effector) of
+the Custodian, which uses jr2's own image. A `command` that names an Effect secret runs in a
+[Command pod](../reference/glossary.md#command-pod). By default the Command pod uses the Sandbox Image. The `effector`
+option gives it an image of its own. See [Run a command or call a URL with an Effect](run-a-command-or-call-a-url.md)
+and [Push and sign a branch](push-and-sign-a-branch.md).
 
 ### Reach a service in the User Container
 
 No Service of the cluster goes to the User Container. To reach a port in the Sandbox pod, run
 [`jr2 workspace forward`](../reference/cli.md#workspace-forward). It forwards a port on your computer to the port in the
 pod, through the API server of the cluster, until you push Ctrl-C. It carries each connection through one `kubectl exec`
-into the `harness` container, where a relay of jr2 connects to the port. Thus it works the same when the Sandbox runs on
-a kernel of its own:
+into the `sandbox` container, where the guest agent's own program connects to the port. Thus it works the same when the
+Sandbox runs on a kernel of its own:
 
 ```sh
 jr2 workspace forward <workspace> 3000
@@ -236,25 +237,26 @@ forwarding 127.0.0.1:40727 → 4e82dbb1/x:0:3000 — Ctrl-C ends it
 
 The address on stdout is the local address. The port changes on each run.
 
-When the User Container runs an sshd on port `22`, `ssh` can go through `jr2 workspace forward --stdio`. Add this entry
-to `~/.ssh/config`. Replace `<namespace>` with the namespace of your Instance:
+When the User Container runs an sshd, `ssh` can go through `jr2 workspace forward --stdio`. The User Container does not
+run as root, so its sshd listens on a port above `1023`, such as `2222`. Add this entry to `~/.ssh/config`. Replace
+`<namespace>` with the namespace of your Instance:
 
 ```text
 Host *.jr2
-  ProxyCommand jr2 workspace forward %h 22 --stdio -n <namespace>
+  ProxyCommand jr2 workspace forward %h 2222 --stdio -n <namespace>
 ```
 
-Then connect with the name of the Sandbox, which `jr2 workspace ls` prints, and `.jr2`:
+Then connect with the name of the Workspace, which `jr2 workspace ls` prints in `NAME`, and `.jr2`:
 
 ```sh
-ssh <sandbox>.jr2
+ssh <name>.jr2
 ```
 
 With `-n`, `jr2 workspace forward` needs no Instance folder, so `ssh` can run it from each folder. The sshd and its keys
 are yours: jr2 gives the User Container no key. With `ssh -A`, your `ssh-agent` goes only to the User Container. The
-Agent runs nothing there, except in a Sandbox with rootful Docker access: there, Workspace code can reach the files and
-processes of the User Container, and thus use your `ssh-agent`. See
-[Rootful Docker](give-a-workspace-docker-access.md#rootful-docker).
+Agent runs nothing there, except in a Sandbox with [Docker access](../reference/glossary.md#docker-access): there,
+Workspace code can reach the files and processes of the User Container, and thus use your `ssh-agent`. See
+[Give a Workspace Docker access](give-a-workspace-docker-access.md).
 
 ## Rules
 
@@ -270,15 +272,18 @@ processes of the User Container, and thus use your `ssh-agent`. See
   ``the Sandbox Image context <path> cannot be read (<code>) — a `workspace()` names its image with `import.meta.resolve("./<dir>")`, so that directory must exist beside the Machine's own module (ADR-0037/0049).``
 - `jr2 up` refuses an `images/default` folder that has no `Dockerfile`:
   ``the Instance's `images/default` has no Dockerfile (<path>) — that directory IS a build context (ADR-0037), and it is the Sandbox Image every `workspace()` that names none falls back to.``
-- An image that `jr2 up` built, with a `USER` that is not a number or is `0`, faults the run before the pod is made.
-  `<image>` is the `image` value, or `default`:
-  ``the Sandbox Image "<image>" declares `USER <user>`, which cannot run a jr2 seat: every jr2-owned container is `runAsNonRoot` with no `runAsUser`, so the kubelet needs a NUMERIC non-zero uid it can check without reading the image (ADR-0005). Change the Dockerfile's last `USER` to that uid (e.g. `USER 1000`, or drop the line entirely and jr2 supplies uid 1000 with a writable HOME — ADR-0037), then re-run `jr2 up`.``
-- A registry image that runs as root faults the run. The text starts with
-  `Sandbox "<sandbox>" cannot start: its image runs as ROOT, and every jr2-owned seat is hardened with runAsNonRoot (ADR-0005).`
-- An image that does not have the floor stops the `preflight` step. Its log says:
-  `jr2: this Sandbox Image does not meet the floor (ADR-0037): a glibc base no older than jr2's node (musl is out entirely), git on the system PATH, a writable HOME for the image's USER, and /opt/jr2 + /work + :8080 unclaimed. jr2 vendors the rest.`
-  The run faults with a text that starts with
-  ``Sandbox "<sandbox>" never reached Ready (last phase: <phase>) — if its Sandbox Image is new, check the preflight: `kubectl logs <sandbox> -c preflight` ``.
+- `jr2 up` refuses a User Container image that runs as root, or whose `USER` is a name. `<why>` is
+  `declares no USER, so it runs as root`, `has USER <user>, and USER <user> runs as root`, or
+  `has USER <user>, and USER <user> is a name: the kubelet cannot prove a name non-root, so give its number`:
+  ``workflow "<workflow>": the User Container image "<image>" <why>. The User Container does not run as root (ADR-0005): give the image a numeric USER above 0, such as `USER 1000` ``
+- A Sandbox Image from a registry that runs as root, or whose `USER` is a name, faults the run. `<why>` is
+  ``its image runs as root: it states no USER, or USER root or 0; give it a numeric USER above 0, such as `USER 1000` ``
+  or ``its image's USER is a name, which the kubelet cannot prove non-root; give its number, such as `USER 1000` ``:
+  `Workspace "<name>": the sandbox pod's container "<container>" cannot start: <why> (ADR-0005, ADR-0037)`
+- An image that does not have the floor stops the `preflight` step, and the run faults. Its log gives one of these:
+  - `jr2 preflight: no git on the PATH of the Sandbox Image: install git in it (ADR-0037)`
+  - `jr2 preflight: 'git config --global' failed: give the image's user a HOME that it can write (ADR-0037)`
+  - `jr2 preflight: jr2's rg in /opt/jr2/bin does not run in the Sandbox Image (ADR-0037)`
 - `jr2 up` warns, and continues, when the `ENV` of an image that it builds sets `GIT_CONFIG_COUNT`. `<n>` is the value:
   `warning: sandbox image "<image>" sets GIT_CONFIG_COUNT=<n> in its ENV: an Agent's git gets the image's entries 0 to <n-1> and then jr2's safe.bareRepository=explicit as entry <n>, which wins over an image entry of that key (ADR-0080)`.
   When the value is not a number, the Harness replaces it, and the warning ends
@@ -286,9 +291,6 @@ processes of the User Container, and thus use your `ssh-agent`. See
 - `jr2 up` warns, and continues, when the `GIT_CONFIG_PARAMETERS` in the `ENV` of an image that it builds names
   `safe.bareRepository`:
   `warning: sandbox image "<image>" sets safe.bareRepository in GIT_CONFIG_PARAMETERS in its ENV: git reads it after jr2's entry, so an Agent's git uses the image's value in place of jr2's safe.bareRepository=explicit (ADR-0080)`.
-- The [Orchestrator](../reference/glossary.md#orchestrator) refuses a `file:` image that the last `jr2 up` did not
-  build. Run `jr2 up` again:
-  ``no Sandbox Image for <url> (context digest <digest>) — this instance's last converge built <n> image(s), none of them this one. Re-run `jr2 up`: it walks the registered Machines and builds every `file:` context they carry (ADR-0037/0049).``
 
 ## Read next
 
@@ -299,7 +301,7 @@ processes of the User Container, and thus use your `ssh-agent`. See
   [`SandboxOptions`](../reference/authoring-surface/type-sandboxoptions.md),
   [`UserContainer`](../reference/authoring-surface/type-usercontainer.md), [`jr2 up`](../reference/cli.md#up)
 - [ADR-0037](../reference/decisions/0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md): the
-  Instance builds its Sandbox Images, and jr2 injects the Harness.
+  Instance builds its Sandbox Images, and jr2 adds only the guest agent.
 - [ADR-0005](../reference/decisions/0005-sandbox-pod-composition.md): the containers of the Sandbox pod, and how you
   reach the User Container.
 - [ADR-0049](../reference/decisions/0049-a-machine-carries-its-parts-and-composes-by-invoke.md): a Machine carries its

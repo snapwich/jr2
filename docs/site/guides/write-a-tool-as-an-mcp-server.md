@@ -102,30 +102,28 @@ jr2 run next-version --input '{"version":"1.4.2","changes":"Add the --json flag.
 
 A stdio server is [Workspace code](../reference/glossary.md#workspace-code), as the Agent's shell is:
 
-- The Harness starts it through the spawner, inside the Landlock confinement of the Sandbox, in the directory of the
-  [Turn](../reference/glossary.md#turn). It cannot read `/run/jr2`, and it cannot read the control Stand-in of the
-  Harness.
-- Its env is the env of the confined programs. It holds only the [Stand-ins](../reference/glossary.md#stand-in) of the
-  [Held secrets](../reference/glossary.md#held-secret) that the
+- The [Harness](../reference/glossary.md#harness) starts it in the Sandbox through the
+  [guest agent](../reference/glossary.md#guest-agent), in the directory of the [Turn](../reference/glossary.md#turn).
+  The Harness is in the [Custodian](../reference/glossary.md#custodian), so the server cannot read what the Harness
+  holds.
+- Its env is the env of each program in the Sandbox. It holds only the [Stand-ins](../reference/glossary.md#stand-in) of
+  the [Held secrets](../reference/glossary.md#held-secret) that the
   [`workspace()`](../reference/authoring-surface/workspace.md) lists under `secrets`. A server that calls an API sends
-  the Stand-in, and the [Custodian](../reference/glossary.md#custodian) puts the value in its place.
+  the Stand-in, and the Custodian puts the value in its place.
 - It reaches only the names that the [Egress list](../reference/glossary.md#egress-list) of its Workspace permits, and
-  the hosts of the Held secrets that the `workspace()` lists. All its traffic goes through the Custodian. See
+  the hosts of the Held secrets that the `workspace()` lists. All its traffic goes to the Custodian. See
   [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
 - It runs as one process for each conversation of the Agent, from the first Turn to the end of the conversation. When it
   stops, its call fails, and the next call starts it again.
 
-In a Sandbox with rootful [Docker access](../reference/glossary.md#docker-access), the first two limits do not hold.
-Workspace code can start a container that reads each file of the pod, `/run/jr2` too, and each Stand-in of the Sandbox.
-See [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker).
-
-The Agent's other programs run in the same confinement. They can trace the server and write to its stdin. Thus trust the
+The Agent's other programs run in the same Sandbox. They can trace the server and write to its stdin. Thus trust the
 result of the server as much as the output of a command that the Agent runs, and no more.
-[Secrets and trust](../concepts/secrets-and-trust.md#confined-programs) tells what the confinement stops.
+[Secrets and trust](../concepts/secrets-and-trust.md) tells what a Sandbox holds.
 
 A Menu-only Agent cannot use a stdio server: its Turns run on the
-[Instance Harness](../reference/glossary.md#instance-harness), where no Workspace code runs. An `mcp` Effect cannot use
-one either. To use a tool from those, run it as a remote server, and declare its `url`.
+[Instance Harness](../reference/glossary.md#instance-harness), and no Workspace code runs there. An `mcp` Effect cannot
+use one either: it runs in the [Instance Effector](../reference/glossary.md#instance-effector), which starts no program.
+To use a tool from those, run it as a remote server, and declare its `url`.
 
 ## Rules
 
@@ -153,5 +151,5 @@ one either. To use a tool from those, run it as a remote server, and declare its
   [`AgentMcpServer`](../reference/authoring-surface/type-agentmcpserver.md).
 - [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md):
   MCP is the one contract for tools, and a stdio server is Workspace code.
-- [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): the
-  confinement of Workspace code.
+- [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): why
+  the Harness is outside the Sandbox, where no Workspace code runs.

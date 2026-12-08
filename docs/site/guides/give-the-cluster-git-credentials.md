@@ -205,9 +205,9 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
   For a Workspace inside a different Machine, `Workspace of workflow "<workflow>"` continues with its route, such as
   ` → "<state>"`.
 - An attach whose base has a large file that the Repo cache cannot get fails. The run faults, and the Sandbox stays, so
-  that you can look inside it. `<files>` is `the large file` or `<n> large files`, and `<list>` has the form that
+  that you can look inside it. `<commit>` is the commit of `<base>`. `<why>`, `<files>` and `<list>` have the forms that
   [Cut a Worktree](cut-a-worktree.md#rules) gives:
-  `Sandbox "<name>": the attach failed (500): the attach of slot "<slot>" failed at get the base's large files: the node cache cannot get <files> of <base>: <list>`.
+  `Sandbox "<name>": the attach failed (500): the attach of slot "<slot>" failed at get the base's large files of <base>: the cache cannot get (<why>) <files> of <commit>: <list>`.
 
 ## Read next
 

@@ -37,26 +37,16 @@ below explains one field. Set only the fields that your cluster needs.
   [`jr2 cluster init`](../reference/cli.md#cluster-init) installs Kata on each node that has KVM, after it asks;
   `jr2 up` installs no Kata. See [Kata on the Sandbox nodes](#kata-on-the-sandbox-nodes). With no KVM on any Sandbox
   node, each Sandbox shares the kernel of its node, and `jr2 up` prints a warning at each converge.
-- Landlock ABI 3 or later in the kernel that runs the code of each Sandbox, when the Sandbox shares the kernel of its
-  node. When the Sandbox runs on a kernel of its own, jr2 checks no Landlock in the kernel of its VM. Else the kernel of
-  each Sandbox node needs it: Linux 6.2 or later, with `landlock` in its list of security modules. A distribution kernel
-  can have it at an older version: the check, not the version, decides. The [Harness](../reference/glossary.md#harness)
-  confines each program of an [Agent](../reference/glossary.md#agent) with it. Then the Repo cache agent on each Sandbox
-  node checks it, and `jr2 up` refuses to converge while a Sandbox node has no Landlock. It names each such node. To
-  keep a node out, use `sandbox.nodeSelector` or a taint (see [Choose the Sandbox nodes](#choose-the-sandbox-nodes)). A
-  node that joins later and has no Landlock gets no working Sandbox: its Harness does not start.
-- The three prerequisites of the [Fence](../reference/glossary.md#fence): two admission policies of jr2, Multus, and the
-  DaemonSet of jr2 that loads a rule table into each node and puts the CNI plugins `bridge`, `static` and `tuning`
-  there. `jr2 up` installs each one that the cluster lacks, after it asks. See
-  [Prerequisites of the Fence](#prerequisites-of-the-fence).
+- A CNI that enforces NetworkPolicy from the first packet of a pod, such as Cilium. The
+  [Fence](../reference/glossary.md#fence) is a NetworkPolicy. `jr2 up` checks it at each converge, and refuses to
+  converge while it does not hold. See [Prerequisites of the Fence](#prerequisites-of-the-fence).
 - No node credential that a pod can get. At a cloud metadata address, the metadata service of a node can give the node's
-  cloud credential to a pod. A Sandbox and the [Instance Harness](../reference/glossary.md#instance-harness) cannot dial
-  such an address: the [Custodian](../reference/glossary.md#custodian) refuses each IP address that is not an entry of
-  the [Egress list](../reference/glossary.md#egress-list), and its dial guard refuses a permitted name that resolves to
-  a link-local address. The guard does not refuse Alibaba Cloud's `100.100.100.200`, because it is not link-local. No
-  NetworkPolicy or service mesh applies to a pod behind a Fence. The other pods of the Instance, such as the
-  [Orchestrator](../reference/glossary.md#orchestrator) and the
-  [Instance Effector](../reference/glossary.md#instance-effector), are on the network of the cluster. `jr2 up` does not
+  cloud credential to a pod. A Sandbox cannot dial such an address. A Sandbox reaches only its
+  [Custodian](../reference/glossary.md#custodian). For Workspace code, the Custodian connects only to a name that is an
+  entry of the [Egress list](../reference/glossary.md#egress-list), never to an address. Its dial guard refuses a
+  permitted name that resolves to a link-local address. The guard does not refuse Alibaba Cloud's `100.100.100.200`,
+  because it is not link-local. The egress of a Custodian, of the Repo cache and of the other pods of the Instance, such
+  as the [Orchestrator](../reference/glossary.md#orchestrator), is open on the network of the cluster. `jr2 up` does not
   check these. Do these checks:
   - Find the metadata address of your cloud provider. When the dial guard does not refuse it, put no name that resolves
     to it on an Egress list.
@@ -65,169 +55,72 @@ below explains one field. Set only the fields that your cluster needs.
 - Your kubectl user can apply objects outside the namespace of the Instance. `jr2 up` applies the operator in the
   `jr2-system` namespace, with its CustomResourceDefinition, ClusterRoles and ClusterRoleBindings. It also applies two
   PriorityClasses, unless you name your own. When a [Machine](../reference/glossary.md#machine) has a Sandbox, it also
-  applies agent-sandbox and two admission policies of jr2, with their bindings. See [agent-sandbox](#agent-sandbox).
-- When a Machine has a Sandbox, your kubectl user can impersonate a ServiceAccount of the namespace of the Instance.
-  `jr2 up` uses this right for the proof of the admission policy `jr2-repo-gate`.
+  applies agent-sandbox and the admission policy `jr2-sandbox-created-once`, with its binding. See
+  [agent-sandbox](#agent-sandbox).
 
 All the Instances on a cluster share one operator. `jr2 up` does not downgrade it. See
 [Converge](../concepts/converge.md#kit-version-and-forward).
 
 ### Prerequisites of the Fence
 
-The Fence is the only network of a Sandbox and of the Instance Harness. It is a second pod network, apart from the
-network of the cluster. `jr2 up` installs the Custodian, its uplink on each Sandbox node and its resolver. The Fence
-needs three parts on the cluster, and nothing else on a node:
+The Fence is the only network of a Sandbox and of a [Command pod](../reference/glossary.md#command-pod). It is a
+NetworkPolicy that permits the pod one peer: the pod of its own Custodian, on the ports of `proxy` and on the ports
+where the [guest agent](../reference/glossary.md#guest-agent) connects. It permits no other egress and no ingress. The
+policy selects the Custodian by a label, never by an address. `jr2 up` writes a NetworkPolicy in the namespace of the
+Instance that denies all traffic of each pod with the role of a Sandbox or of a Command pod, before the first such pod.
+The operator writes the policy of each pair before it makes a pod of the pair. Nothing on a node is part of the Fence.
 
-- Two admission policies of jr2, `jr2-fence-guard-pods` and `jr2-fence-guard-attachments`, each with a binding of the
-  same name. Multus gives a pod each attachment that its annotations name, of any namespace. So the policies keep a pod
-  of another namespace off the attachments of an Instance, with any Multus. See
-  [The admission policies](#the-admission-policies).
-- Multus, so that a Sandbox pod gets the Fence as its only network. When the cluster has no Multus, `jr2 up` applies the
-  thick form v4.3.2 to `kube-system`, from the file `manifests/fence/multus-v4.3.2.yaml` of the `@jr2/cli` package. Its
-  DaemonSet and its CustomResourceDefinition have the annotation `jr2.dev/multus`. When the cluster has a Multus that
-  jr2 did not install, `jr2 up` uses it as it is. See [A Multus of another owner](#a-multus-of-another-owner).
-- The DaemonSet `jr2-system/jr2-fence-node` on each Linux node. `jr2 up` applies it. At each start, its pod does these
-  steps:
-  1. It loads the rule table `inet jr2_fence` into the node, in one transaction that replaces the table. The table
-     matches the bridge `jr2fence0` alone. A packet from the bridge skips the connection tracking of the node, so the
-     NAT of kube-proxy does not change a dial of a Sandbox to a Service address. No packet goes between the bridge and
-     the network stack of the node, or between the bridge and another interface. This step comes first, so that each
-     node gets the table, also a node that the next steps refuse.
-  2. It waits up to 180 s for a CNI configuration in `/etc/cni/net.d` and a file in `/opt/cni/bin`, because on a new
-     node the primary CNI writes them after this pod can start.
-  3. When the node has a `bridge`, it runs the file to read its version, and fails when it is older than v1.8.0 or
-     prints no version. An older plugin does not do what the attachments of jr2 say. A `bridge` that is a link to a file
-     in another folder fails too: the pod sees only `/opt/cni/bin`, so it cannot run the file.
-  4. It copies each stock CNI plugin `bridge`, `static` and `tuning` of v1.10.0 from the operator image into
-     `/opt/cni/bin`, when the node has no file or link of that name. It never replaces one: a node that has the plugins
-     keeps them. It writes the name of the first CNI configuration of the node, and its type.
+Thus the Fence is as good as the enforcement of NetworkPolicy by the CNI of the cluster, from the first packet of a pod.
+It holds on Cilium. It does not hold on kindnet, the CNI of kind: a new pod there can connect for its first second. The
+kind config file that jr2 ships turns kindnet off. Calico, the AWS VPC CNI, GKE Dataplane V2 and Azure CNI are not
+tested. The AWS VPC CNI permits a new pod all traffic for a time in its `standard` mode, so an EKS cluster needs its
+`strict` mode.
 
-  Then it idles as a user that is not root, so a node that joins later gets the plugins and the table too. The pod runs
-  as root on the network of the node, with no privilege escalation, no other host namespace and no token. The step that
-  loads the table has the capability `NET_ADMIN`, and each other step has no capability. It mounts `/opt/cni/bin` and,
-  read-only, `/etc/cni/net.d` of the node. A policy of the cluster must permit such a pod in `jr2-system`.
+At each converge of an Instance with a Sandbox, `jr2 up` applies the NetworkPolicies of the namespace. Then it runs a
+short check pod with the role and the RuntimeClass of a Sandbox, with no privilege. From the first instant of that pod
+and for 5 seconds, a dial to the cloud metadata address, to the API server, to the DNS of the cluster, and to a public
+IPv4 and a public IPv6 address, on TCP and UDP, must each get no answer. When the Fence holds, `jr2 up` prints:
 
-  `jr2 up` checks a node only when it runs. Nothing keeps a Sandbox off a node that joins later and whose pod of
-  `jr2-fence-node` fails, until the next `jr2 up` refuses that node. On such a node with a `bridge` older than v1.3.0,
-  each port of a Sandbox keeps VLAN 1, so a Sandbox there can reach the other pods on the bridge of that node. Put the
-  stock plugins of v1.8.0 or later on a node before it joins, or run `jr2 up` after a node joins.
+```text
+fence: holds — a pod of the role sandbox reached none of <n> targets (the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP), from its first instant and for 5 s (ADR-0084)
+```
 
-The first time that `jr2 up` installs one of them, it writes a list of each part that it will apply, and asks (`--yes`
-answers it). The list says that the DaemonSet runs as root on the network of the node, runs the `bridge` of the node,
-writes into `/opt/cni/bin` and loads the rule table with `NET_ADMIN`. It says that the policies are cluster-wide
-objects, and what they refuse. For Multus, it says that the manifest has a cluster-wide CustomResourceDefinition and
-ClusterRole, and a privileged DaemonSet that writes the first CNI configuration of each node, so that the cluster makes
-each new pod through Multus. It also names the files that Multus writes on each node. Then a converge that finds each
-part asks nothing. A later `jr2 up` of a newer Kit changes the DaemonSet and the policies to its version, and does not
-ask. It asks before it changes Multus.
+When a target answers, `jr2 up` refuses to converge. The refusal names what the pod reached and when, and the CNI of the
+cluster:
 
-`jr2 down --all` removes the rule table and the bridge `jr2fence0` from each node, then the DaemonSet, the policies with
-their bindings, and the Multus that jr2 installed, with its CustomResourceDefinition. That definition goes with each
-NetworkAttachmentDefinition of the cluster. So when the cluster has a NetworkAttachmentDefinition that is not jr2's,
-`jr2 down --all` keeps jr2's Multus and the definition, names them, and gives the commands that remove them. The plugin
-files, the files of jr2's Multus on each node and the kernel module `8021q` stay on the nodes. Those in `/run` stay
-until the node restarts. A bridge that a pod is still on stays too, and `jr2 down --all` names its node.
+```text
+refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default deny, reached <targets>. The cluster's CNI (<cni>) does not enforce the namespace's NetworkPolicies, so a Sandbox would reach the network (ADR-0084). Run jr2 on a cluster whose CNI enforces NetworkPolicy from a pod's first packet.
+```
 
-`jr2 up` does not install when that is not safe. Before it applies anything, it refuses Cilium with
-`cni-exclusive: "true"`, in the ConfigMap `cilium-config` of the namespace of the Cilium DaemonSet, or in a
-`CiliumNodeConfig` of a Sandbox node. Cilium then removes the configuration of Multus. Set it to `"false"`. When jr2
-cannot read those objects, it says that it cannot tell, and goes on. A read of the cluster that fails stops the converge
-too. Right after the namespace of the Instance, it refuses when the cluster refuses the policies: the user of your
-kubectl context needs the right to create ValidatingAdmissionPolicies and their bindings.
+When each target answered only in the first time after the start of the pod, the second sentence says that the CNI
+enforces the NetworkPolicies only some time after a pod starts. For kindnet and for the AWS VPC CNI, the last sentence
+gives the fix of that CNI.
 
-After it applies the namespace `jr2-system` and the DaemonSet, and before it applies Multus, `jr2 up` refuses a Sandbox
-node where the pod of `jr2-fence-node`:
+A rule for an address range does not mean the same on each CNI. On Cilium, an `ipBlock` rule matches no node and no pod
+of the cluster. Thus no pod of jr2 needs such a rule: the egress of a Custodian and of the Repo cache is open on the
+network, and the dial guard decides each address.
 
-- finds no CNI configuration in `/etc/cni/net.d`, or no file in `/opt/cni/bin`, in 180 s, or the kubelet cannot mount
-  one of the two folders in that time. The container runtime of the node reads another folder. Keep the node out of the
-  Sandbox nodes;
-- finds a `bridge` that is older than v1.8.0, prints no version, or is a link to a file in another folder. Replace it
-  with the file of a stock plugin of v1.8.0 or later, or delete it, so that jr2 writes v1.10.0;
-- cannot write into `/opt/cni/bin`, for example on a node where the folder is read-only;
-- cannot load the rule table: the node needs nftables with the inet family;
-- has no pod, because a policy of the cluster refused it;
-- is not ready in 300 s.
-
-These refusals come after the apply, so the namespace `jr2-system` and the DaemonSet stay, with the plugins that it
-wrote and the rule table on each node where it loaded. The table loads before the checks of a node, so a node that they
-refuse has the table too. `jr2 down --all` removes the DaemonSet and the table.
-
-The bridge plugin makes the bridge `jr2fence0` and its VLANs from the attachments of each Instance. Each port of a
-Sandbox is in its own VLAN only, the uplink of the Custodian is in the VLANs of its Instance only, and the side of the
-node is in VLAN 1 only, which no pod uses. That VLAN state keeps a Sandbox off the node and off other pods, also with no
-rule table. The rule table keeps the NAT of the node from changing the frames of a Sandbox, so that each dial reaches
-the Custodian, and it is a second barrier. After a restart of the node, the plugin makes the bridge again when the pods
-of the node start again, and the pod of `jr2-fence-node` loads the table again: there is nothing to do.
-
-Before it applies the Custodian, `jr2 up` checks the policies with server-side dry runs, which make nothing. After the
-Custodian is ready, `jr2 up` runs a short pod on the Fence of each Sandbox node. It refuses to converge while a node
-fails, and it names the node, the part and the likely causes. The pod must have the address of its slot: else Multus did
-not give it the Fence. The check dials the address of the API Service: on a node with no rule table, the NAT of the node
-changes that dial, the dial gets no answer, and the check fails. Then `jr2 up` replaces the pod of `jr2-fence-node` on
-that node, which loads the table again. The check has no privilege on the node, so it sees what the VLANs and the table
-do, not the VLANs and the table. A managed cluster that permits no second CNI plugin cannot have the Fence.
-
-### The admission policies
-
-`jr2 up` applies the two policies right after the namespace of the Instance, before the first pod of the Instance and
-the first attachment of the Fence, at each converge. They act in each namespace:
-
-- `jr2-fence-guard-pods` refuses a pod whose annotation `v1.multus-cni.io/default-network` or
-  `k8s.v1.cni.cncf.io/networks` holds `jr2-fence-` (the start of the name of each attachment of the Fence) or a JSON
-  escape `\u`, unless the pod is in the namespace of an Instance (the label `jr2.dev/instance`, which `jr2 up` sets) and
-  each network in the annotation is `<the pod's namespace>/<name>` or `<the pod's namespace>/<name>@<interface>`, in a
-  comma list with no space. It acts on a create, and on each change of one of the two annotations, also through
-  `pods/status`. It also acts on a Binding, because the API server puts the annotations of a Binding on its pod.
-- `jr2-fence-guard-attachments` refuses a NetworkAttachmentDefinition whose config holds `jr2fence0` (the bridge of the
-  Fence) or a JSON escape `\u`, unless it is in the namespace of an Instance and its name starts with `jr2-fence-`.
-
-So a pod of your own that uses Multus is not touched, unless its annotation holds `jr2-fence-` or `\u`. Before it
-applies the Custodian, `jr2 up` makes three server-side dry runs, which make nothing: from `jr2-system`, a pod that
-names the attachment of the Instance through each annotation, and an attachment on the bridge. jr2's policies must deny
-each one, or `jr2 up` refuses to converge.
-
-The policies judge each new request. They do not judge a pod or an attachment that was made before they were in force.
-So `jr2 up` then lists the pods and the attachments of the cluster, and refuses while one exists that the policies
-refuse now. It names each one. Delete each one that it names, then run `jr2 up` again.
+A Sandbox with [Docker access](../reference/glossary.md#docker-access) is root in its own kernel, so it can send a
+packet with the address of another pod. The CNI must drop such a packet. On Cilium, no forged packet arrived. The check
+of `jr2 up` cannot test this.
 
 ### Who can reach an Instance
 
-The policies keep a person who can create pods in another namespace off the Fence. They do not keep off a person who has
-the power of a node, or the power to change the policies. Thus, on a shared cluster, do these steps for each person who
-must not reach an Instance:
+jr2 trusts each person who can change a NetworkPolicy or the labels of a pod in the namespace of the Instance, who can
+create a pod there, or who can change the CNI or a node. A pod with the label of a pair can reach the Custodian of that
+pair. jr2 does not trust a person who can create pods in another namespace. Thus, on a shared cluster, do these steps
+for each person who must not reach an Instance:
 
-1. Enforce the Pod Security level `baseline`, or a stricter level, in each namespace where the person can create pods,
-   or workloads that make pods. Without it, the person can make a pod with the network of the node, or with a capability
-   that `baseline` does not permit, such as `NET_ADMIN`.
-2. Do not give the person the right to create or change NetworkAttachmentDefinitions, in any namespace. An attachment
-   can name each device, bridge and VLAN of a node.
-3. Do not give the person the right to create `pods/binding`.
-4. Do not give the person the right to create or label namespaces.
-5. Do not give the person the right to change ValidatingAdmissionPolicies or their bindings.
-6. Do not give the person the right to create pods, or workloads that make pods, in the namespace of the Instance. A pod
-   there can name an attachment of the Instance. A Sandbox of agent-sandbox is such a workload.
-7. Do not give the person the right to change the controller of agent-sandbox, its ServiceAccount or its rights. The
+1. Do not give the person the right to create or change NetworkPolicies, or to change the labels of pods, in the
+   namespace of the Instance.
+2. Do not give the person the right to create pods, or workloads that make pods, in the namespace of the Instance. A
+   Sandbox of agent-sandbox is such a workload.
+3. Do not give the person the right to change the CNI of the cluster or a node.
+4. Do not give the person the right to change the controller of agent-sandbox, its ServiceAccount or its rights. The
    controller can create pods in each namespace.
 
 [ADR-0084](../reference/decisions/0084-a-sandboxs-only-network-leads-to-the-custodian.md) states whom jr2 trusts, and
 why.
-
-### A Multus of another owner
-
-When the cluster has the CustomResourceDefinition of Multus (`network-attachment-definitions.k8s.cni.cncf.io`) with no
-annotation `jr2.dev/multus`, and no DaemonSet with that annotation, the cluster has a Multus of another owner. `jr2 up`
-uses it as it is: it reads none of its settings, installs no Multus beside it, and never changes it. The policies are
-the guard, so its `namespaceIsolation` does not matter to jr2. Whether it works on a node, the check pod shows: when the
-pod does not get the address of its slot, `jr2 up` names the node and says to look at the Multus pod of that node and at
-the first CNI configuration of the node.
-
-An uninstall of Multus can keep its CustomResourceDefinition. To `jr2 up`, such a cluster has a Multus of another owner.
-Then the check pod, or the rollout of the Custodian, fails, and the error says that the likely cause is a Multus that
-does not run. When the cluster has no Multus, delete the CustomResourceDefinition, then run `jr2 up` again: it installs
-Multus. The delete also deletes each NetworkAttachmentDefinition of the cluster.
-
-A Multus can run plugins from a folder other than `/opt/cni/bin` (its `binDir`). jr2 checks the version of `bridge` in
-`/opt/cni/bin` only. Do not put an older `bridge` in such a folder.
 
 ### Kata on the Sandbox nodes
 
@@ -257,19 +150,16 @@ loaded until the node restarts. The question names it. A Pod Security level or a
 with no KVM in the ConfigMap `jr2-system/jr2-kata-nodes`, so that a later read does not ask again for that node.
 `jr2 up` reads each Sandbox node in the same way at each converge, and installs nothing.
 
-For each Instance, `jr2 up` also lists one privileged part, also when no node has KVM: an init container of the
-DaemonSet of the Repo cache. On each Sandbox node, it makes a read-only bind mount of the cache folder of the Instance,
-and then it stops. The mount stays until you remove the Instance.
-
-The Sandboxes then run only on the Sandbox nodes that have Kata, and so do the Instance Harness, the pod that checks the
-models and the Custodian, because they are behind the Fence, and the check of the Fence runs on Kata. `jr2 up` names
-each node that it leaves out, and why. A node that has KVM and no Kata is left out, and its line names
-`jr2 cluster init`. A node that joins later has no Kata until the next `jr2 cluster init`, and no Sandbox runs there
-until then. A new run of the provisioning of a node can write the configuration of containerd again, and remove the line
-of kata-deploy. The node keeps the label of Kata. Then a Sandbox on that node fails until the next `jr2 cluster init`.
-When the status of the node lists the runtime handlers of containerd and not `kata-jr2`, `jr2 up` leaves the node out,
-and the next `jr2 cluster init` asks, and installs Kata on that node again. When containerd lists no runtime handlers in
-the status of the node, `jr2 up` refuses the node. Then remove the label `katacontainers.io/kata-runtime` from the node
+The Sandboxes then run only on the Sandbox nodes that have Kata, and so does the pod that checks the Fence. jr2's
+RuntimeClass carries the `nodeSelector` that kata-deploy sets on each node where it installs, so the scheduler keeps a
+Sandbox off a node with no Kata. `jr2 up` names each node that it leaves out, and why. A node that has KVM and no Kata
+is left out, and its line names `jr2 cluster init`. A node that joins later has no Kata until the next
+`jr2 cluster init`, and no Sandbox runs there until then. A new run of the provisioning of a node can write the
+configuration of containerd again, and remove the line of kata-deploy. The node keeps the label of Kata. Then a Sandbox
+on that node fails until the next `jr2 cluster init`. When the status of the node lists the runtime handlers of
+containerd and not `kata-jr2`, `jr2 up` leaves the node out, and the next `jr2 cluster init` asks, and installs Kata on
+that node again. When containerd lists no runtime handlers in the status of the node, `jr2 up` refuses the node. Then
+remove the label `katacontainers.io/kata-runtime` from the node
 (`kubectl label node <node> katacontainers.io/kata-runtime-`), and the next `jr2 cluster init` asks to install Kata
 there again.
 
@@ -332,26 +222,11 @@ jr2 writes:
 - It can keep a Sandbox after the end of its Lease. Then a Sandbox whose Orchestrator is gone holds its Size until a
   person deletes it. The Orchestrator still deletes each Sandbox at the end of its Workspace.
 
-In each case, `jr2 up` applies two admission policies of jr2, each with a binding of the same name for the namespaces of
-the Instances:
+In each case, `jr2 up` applies the admission policy `jr2-sandbox-created-once` of jr2, with a binding of the same name
+for the namespaces of the Instances. It refuses a second pod for a Sandbox. A second pod would start with an empty
+`/work`.
 
-- `jr2-sandbox-created-once` refuses a second pod for a Sandbox. A second pod would start with an empty `/work`.
-- `jr2-repo-gate` limits what the Repo cache may write. On each Sandbox node, the Repo cache sets the readiness gate
-  `jr2.dev/repos` on each Sandbox pod that mounts a [Repo](../reference/glossary.md#repo). It sets the gate when each
-  Repo of the pod is on the node, and the first fetch of each Repo since the pod was made has ended. To do this, its
-  Role has `patch` on `pods/status` in the namespace of the Instance. That right covers the whole status and the labels,
-  annotations and finalizers of each pod of the namespace, and the Repo cache runs git on data from remotes. So the
-  policy permits the Repo cache to change only the condition `jr2.dev/repos`, only on the pod of a Sandbox, and nothing
-  else of the pod.
-
-Beside an agent-sandbox of another owner, the list of the question names the policies only. Before the Repo cache gets
-its right, `jr2 up` proves `jr2-repo-gate`. A ServiceAccount of jr2's, `jr2-repo-gate-check`, with the same right, asks
-for a server-side dry run of a write that sets a label on a pod of the same name. The policy must deny it. A scheduling
-gate keeps that pod from each node, so it never runs, and `jr2 up` deletes it after the proof. For this, your kubectl
-user needs the right to impersonate a ServiceAccount of the namespace of the Instance. When the proof fails, `jr2 up`
-removes the Role of the Repo cache and stops. See [Fix a failed converge](fix-a-failed-converge.md#rules).
-
-`jr2 down --all` removes the policies, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
+`jr2 down --all` removes the policy, and the agent-sandbox that jr2 installed. It keeps that agent-sandbox while the
 cluster has a Sandbox in a namespace that is not the namespace of an Instance. The removal of its
 CustomResourceDefinition would delete each Sandbox of each owner at once. See [Clean up](clean-up.md).
 
@@ -403,13 +278,12 @@ jr2 sets no image pull secret on its pods. The nodes must pull from the registry
 credentials on the nodes or with anonymous pulls.
 
 The [Kit images](../reference/glossary.md#kit-image) do not go to `registry`. The image of the Orchestrator is one of
-them. The nodes pull them from `ghcr.io/snapwich`, the Envoy image of the Custodian from `docker.io`, and the controller
-of agent-sandbox from `registry.k8s.io`. When `jr2 cluster init` installs Kata, the nodes also pull the images of
-kata-deploy from `ghcr.io/kata-containers` and `quay.io`. When the nodes cannot reach those registries, see
-[Mirror the Kit images](mirror-the-kit-images.md).
+them. The nodes pull them from `ghcr.io/snapwich`, and the controller of agent-sandbox from `registry.k8s.io`. When
+`jr2 cluster init` installs Kata, the nodes also pull the images of kata-deploy from `ghcr.io/kata-containers` and
+`quay.io`. When the nodes cannot reach those registries, see [Mirror the Kit images](mirror-the-kit-images.md).
 
-`jr2 up` also checks each model that an Agent names, from a pod in the cluster. That pod uses the Harness Kit image, so
-it needs no other image.
+`jr2 up` also checks each model that an Agent names, from a pod in the cluster. That pod uses the Kit images of a
+[Custodian](../reference/glossary.md#custodian), so it needs no other image.
 
 ## Choose the platforms
 
@@ -466,11 +340,8 @@ warning: no Sandbox node right now — a Sandbox stays Pending until one appears
   a Sandbox lands where an ordinary pod lands; to admit a tainted or labeled node, set `sandbox: { nodeSelector, tolerations }` in jr2.config.ts (raw pod-spec shapes, ADR-0052).
 ```
 
-The Repo cache runs only on the Sandbox nodes, so it has no pod either. `jr2 up` says so later in its output:
-`repo cache: WARNING — rollout succeeded but no pod matched app=jr2-repo-cache (nothing verified)`.
-
 With no Sandbox node, `jr2 up` cannot find the [Isolation case](../reference/glossary.md#isolation-case). When an
-earlier converge found it, the Orchestrator keeps that case, and `jr2 up` says so. For the Kata case:
+earlier converge found it, the Orchestrator keeps that case, and `jr2 up` says so. For the VM case:
 `isolation: no Sandbox node right now, so this converge does not find the Isolation case; the Orchestrator keeps the case of an earlier converge: a kernel of its own, on jr2's RuntimeClass kata-jr2 (ADR-0085)`.
 
 When no Sandbox node can hold the Size of a Workspace now, `jr2 up` also gives a warning and continues. In this output,
@@ -490,8 +361,8 @@ again in the cluster, where your shell and `.env` are not available.
 ## Use the priority classes of the cluster
 
 `jr2 up` creates two PriorityClasses by default. `jr2-control` is for the Orchestrator, the operator, the Repo cache and
-the Instance Effector. `jr2-sandbox` is for the Sandboxes and the Instance Harness. An ordinary pod cannot preempt a
-Sandbox, and a Sandbox that waits for a node preempts no pod.
+the [Instance Custodian](../reference/glossary.md#instance-custodian). `jr2-sandbox` is for each Sandbox, its Custodian
+and its Command pods. An ordinary pod cannot preempt a Sandbox, and a Sandbox that waits for a node preempts no pod.
 
 When the cluster has its own priority scheme, set [`priorityClasses`](../reference/config.md#priorityclasses) to the
 names of its classes. `jr2 up` creates no class for a key that you set, and tells you which classes it uses:
@@ -542,6 +413,8 @@ it continues. In CI, add `--yes`.
 jr2 up --context <context>
 ```
 
+<!-- output: not run -->
+
 ```text
 → .env: JR2_REGISTRY, …
 jr2 up — instance "my-instance" → context <context> / namespace my-instance
@@ -551,7 +424,7 @@ kubernetes: v1.36.1 (floor 1.35, ADR-0037)
 …
 first contact: deploy instance "my-instance" to context <context> (create namespace "my-instance")? [y/N] y
 platforms: linux/amd64 (from 1 schedulable node(s))
-images: installed kit — the published v<version> Harness, operator and Orchestrator, pulled from ghcr.io/snapwich
+images: installed kit — the published v<version> Kit images orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, pulled from ghcr.io/snapwich
 …
 priority: the Instance's own — control "platform-critical", sandbox "batch-low"
 …
@@ -562,7 +435,6 @@ sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e6
   push → <registry>
 …
 agent-sandbox: v1.0.12 in place
-agent-sandbox: jr2-repo-gate is in force: a server-side dry run of a write beyond the Repo gate's condition was denied (ADR-0051)
 …
 assembly: publishing 21da001a9626 (no current Assembly)
 assembly: 21da001a9626 is current — workflows: hold, ping
@@ -572,9 +444,9 @@ converged — `jr2 run <workflow>` when ready
 
 In this output, the cluster runs Kubernetes v1.36.1 and has one node, `jr2-control-plane`, with the label
 `pool: agents`, and it has the [prerequisites of the Fence](#prerequisites-of-the-fence) and
-[agent-sandbox](#agent-sandbox) with its policies already. On a cluster that lacks one, the question also says what
-`jr2 up` will install, and lines that start with `fence:` or `agent-sandbox:` show the install. The Workflows are `ping`
-and `hold`, a Workflow with a Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the
+[agent-sandbox](#agent-sandbox) with its policy already. On a cluster that lacks agent-sandbox, the question also says
+what `jr2 up` will install, and lines that start with `agent-sandbox:` show the install. The Workflows are `ping` and
+`hold`, a Workflow with a Workspace. `<version>` is the [Kit version](../reference/glossary.md#kit-version) of the
 Instance. `5e601a543032` changes when the inputs of the image change. `21da001a9626` is the hash of the
 [Assembly](../reference/glossary.md#assembly) of the Instance. Your version of Kubernetes, your nodes and your hashes
 are different.
@@ -587,8 +459,9 @@ These things also change in a shared cluster:
   [Use a local model](use-a-local-model.md) and [Use a hosted provider or a gateway](use-a-hosted-provider.md).
 - The cluster needs the git credentials. See [Give the cluster git credentials](give-the-cluster-git-credentials.md).
 - The cluster needs your Secrets. `jr2.config.ts` can name a Secret in the namespace of the Instance, with `valueFrom`
-  in `secrets`, with `valueFrom` in `harness.env`, or with `harness.envFrom`. A Secret that you made on kind is not in
-  the shared cluster. Make each of these Secrets in the namespace of the shared cluster before you converge.
+  in `secrets`, with `valueFrom` in `harness.env` or `sandbox.env`, or with `harness.envFrom` or `sandbox.envFrom`. A
+  Secret that you made on kind is not in the shared cluster. Make each of these Secrets in the namespace of the shared
+  cluster before you converge.
 
 ## Rules
 
@@ -602,9 +475,8 @@ These things also change in a shared cluster:
 - `jr2 up` refuses a namespace that a different Instance owns:
   `refusing: namespace "<namespace>" on <context> belongs to another instance ("<instance>")`. Give a different
   namespace with `-n`, or a different context.
-- `jr2 up` refuses a cluster where it cannot install a prerequisite of the Fence safely. Some of these refusals come
-  before it applies anything, and some after it applies the DaemonSet `jr2-fence-node`. See
-  [Prerequisites of the Fence](#prerequisites-of-the-fence) and [Fix a failed converge](fix-a-failed-converge.md#rules).
+- `jr2 up` refuses a cluster where the Fence does not hold, after it applies the NetworkPolicies of the namespace. See
+  [Prerequisites of the Fence](#prerequisites-of-the-fence).
 - A first converge into a namespace needs an answer. With no terminal and no `--yes`, `jr2 up` stops:
   `first contact: deploy instance "<name>" to context <context> (<what>)? — not a tty; pass --yes to proceed non-interactively`
 - `platforms` holds `linux/amd64` and `linux/arm64` only:
@@ -618,8 +490,8 @@ These things also change in a shared cluster:
   architectures of the missing platforms.
 - `jr2 up` refuses a Secret that `jr2.config.ts` names and that is not in the namespace. For `valueFrom` in `secrets`:
   `error: secrets[<i>].valueFrom names Secret "<name>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <name> --from-literal=<key>=... (ADR-0019, ADR-0059)`.
-  For `harness.envFrom`:
-  `error: harness.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`.
+  For `harness.envFrom` or `sandbox.envFrom`, `<tier>` is `harness` or `sandbox`:
+  `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`.
 - `priorityClasses` has the keys `control` and `sandbox` only, and each is a name that is not empty:
   `error: <file> at priorityClasses<path>: <problem> — { control?, sandbox? }, each the name of an existing PriorityClass (ADR-0060)`
 

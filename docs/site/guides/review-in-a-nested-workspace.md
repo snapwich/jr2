@@ -183,7 +183,7 @@ These settle as `refused`, and nothing changes. `<handoff>` is `the Handoff of <
   `the Handoff's bundle is not a regular file`
 
 A Git LFS object that came with the Handoff goes into the nested Workspace's clone only when a pointer of the handed-off
-commits names it and its sha256 is its oid. The cut leaves out each other object, and asks the node cache for each large
+commits names it and its sha256 is its oid. The cut leaves out each other object, and asks the Repo cache for each large
 file that it still does not have. When the cache cannot get one, the cut is `refused`, and the reason names the file.
 
 These settle as `unknown`, and the Machine can cut again. The reason is

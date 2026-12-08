@@ -74,10 +74,11 @@ the [Stand-in](../reference/glossary.md#stand-in). The model and the
 the entry of the `secrets` list, jr2 binds the token to the host of the server's URL, in the header `authorization`.
 When you set them, they must let the Stand-in through to the URL.
 
-The call of a Harness goes through the Custodian, in a [Sandbox](../reference/glossary.md#sandbox) and on the Instance
-Harness alike. The host of a server with a `secret` needs no entry on the
-[Egress list](../reference/glossary.md#egress-list). A server with no `secret` needs an entry for its host, also for a
-Menu-only Agent. `jr2 up` refuses to converge while it has none, and it prints the entry to add. See
+The Harness is in the Custodian, outside the [Sandbox](../reference/glossary.md#sandbox), for the Agent of a Workspace
+and for a Menu-only Agent alike. The Custodian calls each remote server. The host of a server needs no entry on the
+[Egress list](../reference/glossary.md#egress-list), with a `secret` or with none: the Egress list governs only
+[Workspace code](../reference/glossary.md#workspace-code). The dial guard of the Custodian refuses a private address and
+an address of the pods and Services of the cluster, but for a URL that the config names exactly. See
 [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
 
 ## Name the servers in the Agent
@@ -100,16 +101,15 @@ An Agent can name a server only one time. A Menu-only Agent can name remote serv
 ## When the allowlist is a guarantee
 
 The allowlist guards the token of the server. For a remote server, it is a guarantee: the Harness gives the model only
-those tools, and it runs only those tools. The Harness holds the Stand-in of the token in a file that Workspace code
-cannot read, except in the last case below. Thus only a call of the Harness gets the token from the Custodian.
+those tools, and it runs only those tools. The Harness is in the Custodian, not in the Sandbox, so Workspace code cannot
+read the Stand-in of the token that it holds. Thus only a call of the Harness gets the token from the Custodian.
 
-Workspace code in the Agent's Sandbox can spend the token in four cases. In each case, jr2 takes only `tools: "*"`:
+Workspace code in the Agent's Sandbox can spend the token in three cases. In each case, jr2 takes only `tools: "*"`:
 
 - The [`workspace()`](../reference/authoring-surface/workspace.md) of the Sandbox lists the secret under `secrets`.
-- A `command` Effect of that Workspace names the secret in its `env`.
+- A `command` Effect of that Workspace names the secret in its `env`. Its
+  [Command pod](../reference/glossary.md#command-pod) holds the value.
 - An `http` Effect of that Workspace sends a file of a Worktree with the secret.
-- That Workspace has rootful [Docker access](../reference/glossary.md#docker-access). Then Workspace code can read each
-  Stand-in of the Sandbox. See [Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker).
 
 In these cases, a file that the Agent wrote can call each tool of the server with the token. Thus a list would not be a
 limit, and `jr2 up` refuses it. A Menu-only Agent keeps its list, because its Turns run on the Instance Harness.
@@ -133,10 +133,11 @@ starts the program for each conversation of an Agent that names it, at the first
 conversation ends, or until the Harness stops. Two Agents never share one process. When the process stops, its call
 fails, and the next call starts the program again.
 
-The program is Workspace code. The Harness starts it through the spawner, inside the Landlock confinement of the
-Sandbox, in the directory of the Turn. Its env has only the Stand-ins that the `workspace()` grants, so a stdio server
-has no `secret` of its own. [Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md) adds a stdio server to the
-Sandbox Image.
+The program is Workspace code. The Harness starts it in the Sandbox through the
+[guest agent](../reference/glossary.md#guest-agent), in the directory of the Turn, with the env of each program there.
+Its env has only the Stand-ins that the `workspace()` grants, so a stdio server has no `secret` of its own. The Instance
+Custodian has no Sandbox, so a Menu-only Agent gets only remote servers.
+[Write a tool as an MCP server](write-a-tool-as-an-mcp-server.md) adds a stdio server to the Sandbox Image.
 
 ## The tools of a conversation
 
@@ -258,9 +259,8 @@ the entry in the `secrets` list:
   `lists the tool "<tool>" of MCP server "<server>" twice — a model provider refuses a tools block that has one name two times: list each tool once (ADR-0079)`
 - a server that the list names two times: `names the MCP server "<server>" twice — one entry for each server (ADR-0079)`
 - a list where Workspace code in the Sandbox can spend the secret. `<how>` is one of
-  `its workspace() lists it under secrets`, `the command Effect "<effect>" names it`,
-  `the http Effect "<effect>" sends a Worktree file with it` and
-  `its workspace() has rootful Docker access, so Workspace code can read each Stand-in of its Sandbox`:
+  `its workspace() lists it under secrets`, `the command Effect "<effect>" names it` and
+  `the http Effect "<effect>" sends a Worktree file with it`:
   `gives a tools list for MCP server "<server>", and Workspace code in its Sandbox can spend that server's secret, <NAME>: <how>. A list would be a hint, not a limit — write { server: "<server>", tools: "*" }, or keep <NAME> out of that Workspace (ADR-0079, ADR-0028)`
 
 For a child Machine, `(on the Machine composed as "<slot>")` comes after the Agent's slot. The publish door of the
@@ -272,10 +272,10 @@ Orchestrator keeps the Assembly that it has.
 - a name in an allowlist that the server does not list:
   `error: mcp: workflow "<workflow>": Agent "<slot>" allowlists the tool "<tool>", which "<server>" does not list — it lists: <tools> (ADR-0079)`
 - a server that refuses the request with 401 or 403:
-  `error: mcp: "<server>" at <url> refused the request from a pod on <where> (HTTP <status>) — a wrong or expired value of <NAME>, or a binding of it (hosts, headers, paths) that does not let its Stand-in through to the url; every call of an Agent that names it would fail (ADR-0079)`
+  `error: mcp: "<server>" at <url> refused the request from the check pod (HTTP <status>) — a wrong or expired value of <NAME>, or a binding of it (hosts, headers, paths) that does not let its Stand-in through to the url; every call of an Agent that names it would fail (ADR-0079)`
 
 It warns about a server that does not answer:
-`warning: mcp: "<server>" at <url> did not answer from a pod on <where> (<reason>) — its tool names are not checked; a Turn of an Agent that names it fails if it does not answer then (ADR-0079)`.
+`warning: mcp: "<server>" at <url> did not answer from the check pod (<reason>) — its tool names are not checked; a Turn of an Agent that names it fails if it does not answer then (ADR-0079)`.
 With `--skip-provider-preflight`, it warns:
 `warning: provider: preflight skipped (--skip-provider-preflight) — these models were not checked: <models>; these MCP servers' tool lists were not checked: <servers>`.
 
