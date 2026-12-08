@@ -15,6 +15,7 @@ import type { Execs } from "../src/exec.ts";
 import { landingExecs } from "../src/handoff-land.ts";
 import type { ExecOutcome, ExecRequest } from "../src/wire.ts";
 import { apartChildren, type Apart } from "./support/children.ts";
+import { fakeFetches } from "./support/fetches.ts";
 
 let a: Apart;
 let children: ChildPolicy;
@@ -22,6 +23,9 @@ let execs: Execs;
 let paths: CutPaths;
 
 const CUT_ARGV = ["/opt/jr2/bin/node", "/opt/jr2/src/cut.ts"];
+
+/** A Git LFS pointer, as `printf` text: an object that no store holds, so a cut of it asks git-lfs. */
+const POINTER = `version https://git-lfs.github.com/spec/v1\\noid sha256:${"a".repeat(64)}\\nsize 5\\n`;
 
 async function sh(command: string, cwd = a.root): Promise<string> {
   const r = await runIn(children, ["sh", "-c", command], {
@@ -43,24 +47,20 @@ async function sh(command: string, cwd = a.root): Promise<string> {
 before(async () => {
   a = await apartChildren();
   children = a.children;
-  // A remote with `main` and `feature`, a clone of it as the attach makes one, and a jr2-lfs that
-  // finds no large file: all in the apart Sandbox.
+  // A remote with `main`, `feature` and `media` (a branch with a Git LFS file), and a clone of it:
+  // all in the apart Sandbox.
   await sh(
     [
       "git init -q --bare -b main remote.git",
       "git clone -q remote.git seed",
       "cd seed && echo a > a.txt && git add . && git commit -qm first && git push -q origin main",
       "git switch -qc feature && echo f > f.txt && git add . && git commit -qm feature && git push -q origin feature",
-      `cd .. && mkdir -p ${a.work}/app && git clone -q --shared remote.git ${a.work}/app/default`,
+      `git switch -qc media main && printf '${POINTER}' > big.bin && git add . && git commit -qm media && git push -q origin media`,
+      `cd .. && mkdir -p ${a.work}/app && git clone -q remote.git ${a.work}/app/default`,
       `mkdir -p ${a.root}/bin`,
     ].join(" && "),
   );
-  await children.spawner.write(
-    join(a.root, "bin", "jr2-lfs"),
-    `#!/bin/sh\necho '${JSON.stringify({ pointers: 0, asked: 0, missing: [] })}'\n`,
-  );
-  await sh(`chmod 755 ${a.root}/bin/jr2-lfs`);
-  paths = { workRoot: a.work, gitLfs: "/nonexistent/git-lfs", jr2Lfs: join(a.root, "bin", "jr2-lfs") };
+  paths = { workRoot: a.work, gitLfs: "/nonexistent/git-lfs", fetches: fakeFetches().read };
   execs = landingExecs(children, a.work, paths);
 });
 after(() => a?.close());
@@ -164,12 +164,13 @@ test("an exec with the cut's argv and no `step` is an Agent's command: it runs i
 });
 
 test("a cut that its timeout stops kills what it runs in the Sandbox, settles `timeout`, and frees the clone's lock", async () => {
+  // A git-lfs whose ask for the large files of `media` takes 600 seconds.
   const slow = join(a.root, "bin", "slow-lfs");
   await sh(`printf '#!/bin/sh\\nsleep 600\\n' > ${slow} && chmod 755 ${slow}`);
-  const slowExecs = landingExecs(children, a.work, { ...paths, jr2Lfs: slow });
+  const slowExecs = landingExecs(children, a.work, { ...paths, gitLfs: slow });
   assert.equal(
     slowExecs.start("slow", {
-      argv: [...CUT_ARGV, JSON.stringify({ id: "s", base: "main", path: join(a.work, "app", "s"), branch: "s" })],
+      argv: [...CUT_ARGV, JSON.stringify({ id: "s", base: "main", path: join(a.work, "app", "s"), branch: "media" })],
       cwd: a.work,
       step: "cut",
       timeoutMs: 3000,
@@ -189,9 +190,9 @@ test("a cut that its timeout stops kills what it runs in the Sandbox, settles `t
 
 test("a kill of a cut that runs settles `killed`", async () => {
   const slow = join(a.root, "bin", "slow-lfs");
-  const slowExecs = landingExecs(children, a.work, { ...paths, jr2Lfs: slow });
+  const slowExecs = landingExecs(children, a.work, { ...paths, gitLfs: slow });
   slowExecs.start("k", {
-    argv: [...CUT_ARGV, JSON.stringify({ id: "k", base: "main", path: join(a.work, "app", "k"), branch: "k" })],
+    argv: [...CUT_ARGV, JSON.stringify({ id: "k", base: "main", path: join(a.work, "app", "k"), branch: "media" })],
     cwd: a.work,
     step: "cut",
     timeoutMs: 60_000,

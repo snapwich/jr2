@@ -168,7 +168,6 @@ const attach = () =>
     children,
     paths: {
       workRoot: a.work,
-      network: true,
       cloneUrl: (s) => fake.repoUrl(s.slot),
       gitLfs: GIT_LFS,
       fetches: fetchesReaderOf(fake.url),
@@ -226,7 +225,7 @@ test("the guest agent sets the default ACL on the slot's folder, so a file made 
   const slot = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app", key: "k-app" };
   await attacher({
     children,
-    paths: { workRoot: a.work, network: true, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
+    paths: { workRoot: a.work, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
     log: (line) => lines.push(line),
   })({ slots: [slot] });
   assert.deepEqual(
@@ -296,7 +295,7 @@ test("an attach whose clone the cache served stale goes on, and names the slot w
 
 test("an attach of a url that the cache would refuse fails before any clone, naming the slot", async () => {
   await assert.rejects(
-    attacher({ children, paths: { workRoot: a.work, network: true }, log: () => {} })({
+    attacher({ children, paths: { workRoot: a.work }, log: () => {} })({
       slots: [{ slot: "odd", url: "file:///etc", identity: "x/y", key: "k" }],
     }),
     (err: unknown) => err instanceof AttachFault && err.slot === "odd" && /no https form/.test(err.message),
@@ -414,15 +413,12 @@ test("a cut with no time left for the large files sends no ask, and says so", as
   assert.match(r.outcome === "refused" ? r.reason : "", /left no time to ask the cache for the large file .*late\.dat/);
 });
 
-test("no process of the attach or the cut names a program of the old design, and git-lfs runs by its path alone (ADR-0037, ADR-0053)", () => {
+test("no process of the attach or the cut names a path under /opt/jr2 but the guest agent, and git-lfs runs by its path alone (ADR-0037, ADR-0053)", () => {
   assert.ok(seen.length > 20, "the spy saw the processes");
   const named = seen.flatMap(({ argv, env }) =>
     [...argv, ...Object.values(env)].filter((v) => v.includes("/opt/jr2") && v !== GUEST),
   );
   assert.deepEqual(named, []);
-  assert.ok(
-    seen.every(({ argv }) => !["jr2-lfs", "jr2-upload-pack", "work-acl", "cut-lock"].some((p) => argv[0]!.endsWith(p))),
-  );
   const lfsRuns = seen.filter(({ argv }) => argv[0]!.endsWith("git-lfs"));
   assert.ok(lfsRuns.length > 0, "the attach and the cut asked git-lfs for the large files");
   assert.deepEqual(

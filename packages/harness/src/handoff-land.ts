@@ -10,7 +10,7 @@ import { HANDOFF_CARRY_MS } from "./wire.ts";
 import { Execs } from "./exec.ts";
 import { landGuest, removeLandedGuest } from "./handoff-guest.ts";
 import { cutStepOf } from "./cut-step.ts";
-import { POD_CUT_PATHS, type CutPaths } from "./cut.ts";
+import type { CutPaths } from "./cut.ts";
 
 /** The bytes that the Harness sends ahead of what the guest agent wrote. */
 const WINDOW = 4 << 20;
@@ -147,8 +147,8 @@ export async function dropLandedOf(children: ChildPolicy, id: string, workRoot =
  */
 export function landingOf(
   children: ChildPolicy,
-  workRoot = "/work",
-  cutPaths?: CutPaths,
+  workRoot: string,
+  cutPaths: CutPaths,
 ): {
   execs: Execs;
   land: (id: string, body: ReadableStream<Uint8Array> | null, opts?: LandOptions) => Promise<Landing>;
@@ -161,11 +161,11 @@ export function landingOf(
 
 /** The exec of a Harness with a domain (ADR-0067): when an exec settles, the files landed for its
  * id go ({@link dropLandedOf}). */
-export function landingExecs(children: ChildPolicy, workRoot = "/work", cutPaths?: CutPaths): Execs {
+export function landingExecs(children: ChildPolicy, workRoot: string, cutPaths: CutPaths): Execs {
   return new Execs({
     children,
     onSettled: (id) => void dropLandedOf(children, id, workRoot),
     // The cut is a step of the Harness (ADR-0076): the Sandbox has no Node of jr2's.
-    steps: { cut: cutStepOf(children, cutPaths ?? { ...POD_CUT_PATHS, workRoot }) },
+    steps: { cut: cutStepOf(children, cutPaths) },
   });
 }

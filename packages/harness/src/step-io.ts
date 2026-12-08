@@ -2,7 +2,7 @@
 // Handoff, its landing and its take. A step is code of the Harness. What it runs and what it reads
 // or writes is in the Sandbox, so a step reaches the Sandbox through this seam alone:
 //
-//   - `run`: one program (git, jr2-lfs), started in the Sandbox to its end, with its output bounded.
+//   - `run`: one program (git, git-lfs), started in the Sandbox to its end, with its output bounded.
 //   - the file ops, each on an absolute path in the Sandbox.
 //   - `lock`: the cut's lock of one clone.
 //
@@ -52,7 +52,7 @@ export type StepWrite = { body: Writable; done: Promise<number> };
 export interface StepIO {
   /** Where a step makes its own folders: the Sandbox's TMPDIR. */
   readonly tmp: string;
-  /** The Sandbox's env that a step reads: PATH, and the Custodian's URL and trust (`cutEnv`). */
+  /** The Sandbox's env that a step reads: PATH, and the trust bundle (`cutEnv`). */
   readonly env: Readonly<Record<string, string | undefined>>;
   run(r: StepRun): Promise<StepResult>;
   /** Whether `path` is there: a `stat`, which follows links. */

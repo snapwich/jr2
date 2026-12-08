@@ -18,6 +18,7 @@ import { bundleHandoff, type BundleOptions } from "../src/handoff-bundle.ts";
 import { landHandoff, landingExecs } from "../src/handoff-land.ts";
 import type { Execs } from "../src/exec.ts";
 import type { ExecOutcome, HandoffFrame } from "../src/wire.ts";
+import { fakeFetches } from "./support/fetches.ts";
 import { apartChildren, type Apart } from "./support/children.ts";
 
 const CUT_ARGV = ["/opt/jr2/bin/node", "/opt/jr2/src/cut.ts"];
@@ -96,19 +97,31 @@ before(async () => {
     `printf 'the large file linked' > ${parent.root}/secret && rm ${at(objects.linked.oid)} && ln -s ${parent.root}/secret ${at(objects.linked.oid)}`,
   );
 
-  // The child: its own clone of the real remote, and a jr2-lfs that finds no large file missing.
-  await sh(child, `mkdir -p ${child.work}/app ${child.root}/bin && git clone -q ${remote} ${child.work}/app/default`);
-  await child.children.spawner.write(
-    join(child.root, "bin", "jr2-lfs"),
-    `#!/bin/sh\necho '${JSON.stringify({ pointers: 0, asked: 0, missing: [] })}'\n`,
+  // The child: its own clone of the real remote, the cache's fresh word on each fetch, and a git-lfs
+  // whose `fetch` puts the objects that the cache holds into the clone's store: the Repo's objects
+  // of `piped` and `linked`, and not `kept`, which only the Handoff carries.
+  const cache = join(child.root, "cache");
+  await sh(
+    child,
+    `mkdir -p ${child.work}/app ${cache} ${child.root}/bin && git clone -q ${remote} ${child.work}/app/default`,
   );
-  await sh(child, `chmod 755 ${child.root}/bin/jr2-lfs`);
-  childPaths = {
-    workRoot: child.work,
-
-    gitLfs: "/nonexistent/git-lfs",
-    jr2Lfs: join(child.root, "bin", "jr2-lfs"),
-  };
+  for (const name of ["piped", "linked"] as const) {
+    await child.children.spawner.write(join(cache, objects[name].oid), objects[name].bytes);
+  }
+  const gitLfs = join(child.root, "bin", "git-lfs");
+  await child.children.spawner.write(
+    gitLfs,
+    `#!/bin/sh
+[ "$1" = fetch ] || exit 9
+for f in ${cache}/*; do
+  oid=$(basename "$f")
+  d=".git/lfs/objects/$(echo "$oid" | cut -c1-2)/$(echo "$oid" | cut -c3-4)"
+  mkdir -p "$d" && cp "$f" "$d/$oid"
+done
+`,
+  );
+  await sh(child, `chmod 755 ${gitLfs}`);
+  childPaths = { workRoot: child.work, gitLfs, fetches: fakeFetches().read };
   childExecs = landingExecs(child.children, child.work, childPaths);
 });
 after(() => {
@@ -201,11 +214,13 @@ test("a Handoff carried between two apart Sandboxes: the bundle and its one good
   const store = (oid: string) =>
     `${child.work}/app/default/.git/lfs/objects/${oid.slice(0, 2)}/${oid.slice(2, 4)}/${oid}`;
   assert.equal(await sh(child, `sha256sum ${store(objects.kept.oid)} | cut -c1-64`), objects.kept.oid);
-  assert.equal(await sh(child, `test -e ${store(objects.piped.oid)} && echo there || echo gone`), "gone");
+  // The FIFO of the parent's store did not land: the object is the cache's, a regular file.
+  assert.equal(await sh(child, `test -f ${store(objects.piped.oid)} && echo file || echo other`), "file");
+  assert.equal(await sh(child, `sha256sum ${store(objects.piped.oid)} | cut -c1-64`), objects.piped.oid);
   assert.equal(await sh(child, `test -e ${child.work}/.jr2/handoffs/${id} && echo there || echo gone`), "gone");
 });
 
-test("in the child, a FIFO in place of the landed bundle is refused and holds nothing; a link in place of a landed object is left out", async () => {
+test("in the child, a FIFO in place of the landed bundle is refused and holds nothing; a link in place of a landed object is left out, and the cut is refused when no store holds it", async () => {
   const got = await collect(take());
   const piped = "1d2e3c4b-0b7c-4c55-9a51-6f1d2e3c4b5a";
   assert.deepEqual(await land(piped, got.all), { landed: true });
@@ -223,8 +238,10 @@ test("in the child, a FIFO in place of the landed bundle is refused and holds no
   await sh(child, `cp ${lfs} ${child.root}/copy && rm ${lfs} && ln -s ${child.root}/copy ${lfs}`);
   const store = `${child.work}/app/default/.git/lfs/objects/${objects.kept.oid.slice(0, 2)}/${objects.kept.oid.slice(2, 4)}/${objects.kept.oid}`;
   await sh(child, `rm -f ${store}`);
-  const ready = await cutIn(linked, join(child.work, "app", "linked"), "fix/linked");
-  assert.equal(ready.outcome, "ready", JSON.stringify(ready));
+  // The cache does not hold `kept`, so no store holds it: the cut is refused, naming the file.
+  const refused = await cutIn(linked, join(child.work, "app", "linked"), "fix/linked");
+  assert.equal(refused.outcome, "refused", JSON.stringify(refused));
+  assert.match((refused as { reason: string }).reason, /kept\.bin/);
   assert.equal(await sh(child, `test -e ${store} && echo there || echo gone`), "gone");
 });
 

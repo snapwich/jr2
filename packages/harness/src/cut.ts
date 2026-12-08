@@ -27,33 +27,32 @@
 //     out. A re-cut first removes each `.gitattributes` file that the last commit it wrote does not
 //     have, so that only the commit's own attributes apply. It keeps each `.gitignore` and each file
 //     that one ignores (ADR-0075).
-//   - The one filter that a cut's checkout runs is jr2's own LFS filter, set by `-c` by the absolute
-//     paths of the runtime volume, with jr2's transfer agent: no config of the Agent's chooses the
-//     program (ADR-0053). It reads the large files from the clone's LFS store and the node cache's.
-//     The agent asks for nothing there (`transfer --no-ask`): a file that no store holds at the
-//     checkout makes the cut `refused`, naming the file.
+//   - The one filter that a cut's checkout runs is git-lfs's, set by `-c` by the absolute path of
+//     jr2's static git-lfs (`gitLfs`, ADR-0037): no config of the Agent's chooses the program
+//     (ADR-0053). Its LFS url names no server, so the checkout asks none: it reads the large files
+//     from the clone's LFS store. A file that the store does not hold at the checkout makes the cut
+//     `refused`, naming the file.
 //   - A cut gets its commit's large files first (ADR-0075). After the fetch and before git changes
-//     anything, `jr2-lfs fetch <commit>` asks the node cache for each LFS object that no store holds.
-//     A file whose object the cache cannot get makes the cut `refused`, naming the file. A remote that
-//     is down with every object held is `ready` with `stale`. No submodule is fetched or checked out.
+//     anything, `<git-lfs> fetch origin <commit>` asks the Instance's cache, through `proxy`, for
+//     each LFS object that the clone's store does not hold. A file whose object the cache cannot get
+//     makes the cut `refused`, naming the file. A remote that is down with every object held is
+//     `ready` with `stale`. No submodule is fetched or checked out.
 //   - A cut at a Handoff (ADR-0080) takes the files that the Orchestrator landed for its Effect id
 //     (`handoff-take.ts`): only `head`'s closure, with fsck, and only the large files whose sha256
 //     is their oid. It removes those files when it settles, whatever its outcome.
 //   - The lock: one cut of a clone at a time, in the Harness's memory, one for each clone
 //     (ADR-0075).
-//   - Each file of the Sandbox that the cut reads (its record, an admin folder's `gitdir`, the
-//     alternates) is the Agents' data: read with a bound, and a record out of jr2's form is not
+//   - Each file of the Sandbox that the cut reads (its record, its memo, an admin folder's `gitdir`)
+//     is the Agents' data: read with a bound, and a record out of jr2's form is not
 //     acted on.
-//   - The fetch lock (jr2-upload-pack, ADR-0075) is a second lock with one rule: a fetch waits only
-//     for a fetch. A cut's fetch can wait in that line under this lock, and no holder of that lock
-//     waits for a cut, so the two cannot deadlock.
-//   - `stale` reads ADR-0053's warning, never the exit code. A lock race with an Agent's fetch is
-//     retried, because the remote is fine then. A warned fetch asks once more, and after that the
-//     next cuts in the window skip the ask, so that N cuts on a dead remote do not each wait under the lock. A
-//     name that is not known with a stale fetch is `refused`: it is never `none`.
+//   - `stale` is the cache's own word, which `proxy` keeps (ADR-0053), never git's output. A lock
+//     race with an Agent's fetch is retried, because the remote is fine then. A stale fetch asks once
+//     more, and after that the next cuts in the window skip the ask, so that N cuts on a dead remote
+//     do not each wait under the lock. A name that is not known with a stale fetch is `refused`: it
+//     is never `none`.
 
 import { createHash } from "node:crypto";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { LAND_ID, landedFolder } from "./handoff-form.ts";
 import { takeHandoff } from "./handoff-take.ts";
@@ -106,41 +105,30 @@ export type CutAnswer =
     }
   | { outcome: "refused"; reason: string };
 
-/** The seams of the tests. `gitLfs` and `jr2Lfs`: the two LFS programs
- * (ADR-0053). `env`: added to the cleared environment. `staleWindowMs`: how long a warned fetch
- * answers for the next cuts. `tmp`: where the cut makes its own folder; the default is the
- * Sandbox's TMPDIR. */
+/** Where a cut works, and how it reaches the Instance's cache (ADR-0053, ADR-0075). `origin` is the
+ * Repo's https url, which `proxy` sends to the cache, and `fetches` reads what the cache said of each
+ * fetch (`proxy`'s loopback route). git is the image's, on a PATH that jr2 fixes; `gitLfs` is jr2's
+ * static git-lfs, by its absolute path (ADR-0037, ADR-0053). The other fields are seams of the tests:
+ * `env` is added to the cleared environment, `staleWindowMs` is how long a stale fetch answers for
+ * the next cuts, and `tmp` is where the cut makes its own folder (the default is the Sandbox's
+ * TMPDIR). */
 export type CutPaths = {
   workRoot: string;
   gitLfs: string;
-  jr2Lfs: string;
+  fetches: FetchesReader;
   env?: NodeJS.ProcessEnv;
   staleWindowMs?: number;
   tmp?: string;
-  /** The cut of a Harness in a Custodian (ADR-0053, ADR-0075): `origin` is the Repo's https url,
-   * which `proxy` sends to the Instance's cache, and `fetches` reads what the cache said of each
-   * fetch (`proxy`'s loopback route). git is the image's, on its PATH; git-lfs is jr2's static one
-   * at `gitLfs`, by its absolute path (ADR-0037, ADR-0053). `jr2Lfs` is not read. */
-  egress?: CutEgress;
   /** The image's git by its absolute path and the PATH that jr2 fixes (`findImageGit`). The cut
-   * sets it from its probe when `egress` is set; a caller does not. */
+   * sets it from its probe; a caller does not. */
   image?: ImageGit;
 };
 
-/** The reach of a cut in a Custodian: `proxy`'s record of the fetches of the Repos. */
-export type CutEgress = { fetches: FetchesReader };
-
-/** The cut of a Harness in a Custodian: the Sandbox's `/work`, over the network (`egress`). git-lfs is jr2's static one beside the guest agent, by its
- * absolute path (ADR-0053); `gitLfs` is a seam of the tests. No jr2-lfs is run. */
+/** The cut of a Harness in a Custodian: the Sandbox's `/work`, and jr2's static git-lfs beside the
+ * guest agent, by its absolute path (ADR-0053). `workRoot` and `gitLfs` are seams of the tests. */
 export function custodianCutPaths(fetches: FetchesReader, workRoot = "/work", gitLfs = GUEST_GIT_LFS): CutPaths {
-  return { workRoot, gitLfs, jr2Lfs: "", egress: { fetches } };
+  return { workRoot, gitLfs, fetches };
 }
-
-export const POD_CUT_PATHS: CutPaths = {
-  workRoot: "/work",
-  gitLfs: "/opt/jr2/bin/git-lfs",
-  jr2Lfs: "/opt/jr2/bin/jr2-lfs",
-};
 
 // --- The shared rules ------------------------------------------------------------------------------
 
@@ -210,70 +198,42 @@ export const CLEAN = [
   "checkout.guess=false",
 ];
 
-/**
- * The LFS server url of `fill`'s git-lfs. No server is asked (the transfer agent is standalone), but
- * git-lfs reads `lfs.<url>.standalonetransferagent` before `lfs.standalonetransferagent`. With this
- * url and its own key pinned, no `lfs.<url>.*` key (of a `.lfsconfig` in the commit) chooses the agent.
- */
+/** The LFS server url of `fill`'s git-lfs: a url that names no server, so that no `lfs.url` of the
+ * Agent's or of a `.lfsconfig` in the commit sends the checkout to a server. */
 const PINNED_LFS_URL = "https://jr2-cut.invalid/lfs";
 
-/** jr2's own LFS filter and transfer agent, by `-c` on `fill`'s git, so that the program that a
- * checkout starts is jr2's (ADR-0053). The keys are the attach's (attach.ts), but the agent is
- * `transfer --no-ask`: the cut asked for its commit's large files before (`askLargeFiles`), and
- * git-lfs reads them from the stores, so the agent refuses each object that it is asked for, and
- * the cut's refusal names the file (`smudgeFault`). `lfs.storage` is the clone's LFS store, where
- * git-lfs keeps what it gets: `fill`'s git folder is the cut's, and goes. */
+/** git-lfs's filter by `-c` on `fill`'s git, by jr2's absolute path, never by the PATH, which an
+ * Agent can write a folder of (ADR-0053). The cut asked for its commit's large files before
+ * (`askLargeFiles`), so git-lfs reads them from the clone's store (`lfs.storage`): `fill`'s git folder
+ * is the cut's, and goes. The LFS url names no server, so the checkout asks none, and a file that the
+ * store does not hold makes the cut's refusal name it (`smudgeFault`). */
 function lfsPins(paths: CutPaths, clone: string): string[] {
-  if (paths.egress !== undefined) {
-    // jr2's git-lfs by its absolute path, never by the PATH, which an Agent can write a folder of
-    // (ADR-0053). The LFS url names no server, so the checkout asks none.
-    return [...lfsFilter(paths.gitLfs), ["lfs.url", PINNED_LFS_URL], ["lfs.storage", `${clone}/.git/lfs`]].flatMap(
-      ([k, v]) => ["-c", `${k}=${v}`],
-    );
-  }
-  return [
-    ["lfs.url", PINNED_LFS_URL],
-    [`lfs.${PINNED_LFS_URL}.standalonetransferagent`, "jr2"],
-    ["filter.lfs.process", `${paths.gitLfs} filter-process`],
-    ["filter.lfs.clean", `${paths.gitLfs} clean -- %f`],
-    ["filter.lfs.smudge", `${paths.gitLfs} smudge -- %f`],
-    ["filter.lfs.required", "true"],
-    ["lfs.standalonetransferagent", "jr2"],
-    ["lfs.customtransfer.jr2.path", paths.jr2Lfs],
-    ["lfs.customtransfer.jr2.args", "transfer --no-ask"],
-    ["lfs.customtransfer.jr2.concurrent", "true"],
-    ["lfs.customtransfer.jr2.direction", "download"],
-    ["lfs.storage", `${clone}/.git/lfs`],
-  ].flatMap(([k, v]) => ["-c", `${k}=${v}`]);
+  return [...lfsFilter(paths.gitLfs), ["lfs.url", PINNED_LFS_URL], ["lfs.storage", `${clone}/.git/lfs`]].flatMap(
+    ([k, v]) => ["-c", `${k}=${v}`],
+  );
 }
 
 type Git = { code: number; out: string; err: string };
 type Runner = (cwd: string, args: readonly string[], maxBuffer?: number) => Promise<Git>;
 
-/** The cleared environment of each program that the cut starts. It keeps `JR2_CUSTODIAN_URL` for
- * jr2-lfs and jr2-upload-pack and, when that URL is HTTPS, `SSL_CERT_FILE` beside it: the Custodian's
- * leaf is of the pod's CA, which the system roots do not hold (ADR-0084). `from` is the Sandbox's
- * env: the program's own, or the guest agent's start env in the Harness. */
+/** The cleared environment of each program that the cut starts. `origin` is https to `proxy`, whose
+ * leaf is of the Sandbox's CA: it keeps the Sandbox's own trust bundle (`GIT_SSL_CAINFO`,
+ * `SSL_CERT_FILE`), which wins over a `http.sslCAInfo` that an Agent changed (ADR-0059). `from` is
+ * the Sandbox's env: the guest agent's start env in the Harness. */
 export function cutEnv(
   paths: CutPaths,
   home: string,
   from: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string | undefined> {
-  const custodian = from.JR2_CUSTODIAN_URL;
-  const trust: Record<string, string> =
-    custodian?.startsWith("https:") && from.SSL_CERT_FILE ? { SSL_CERT_FILE: from.SSL_CERT_FILE } : {};
-  if (paths.egress !== undefined) {
-    // `origin` is https to `proxy`, whose leaf is of the Sandbox's CA: the Sandbox's own trust
-    // bundle, which wins over a `http.sslCAInfo` that an Agent changed (ADR-0059).
-    for (const name of ["GIT_SSL_CAINFO", "SSL_CERT_FILE"] as const) {
-      const v = from[name];
-      if (v !== undefined && v.startsWith("/")) trust[name] = v;
-    }
+  const trust: Record<string, string> = {};
+  for (const name of ["GIT_SSL_CAINFO", "SSL_CERT_FILE"] as const) {
+    const v = from[name];
+    if (v !== undefined && v.startsWith("/")) trust[name] = v;
   }
   return {
-    // In a Custodian: the PATH that jr2 fixes, the image git's folder and then the system folders,
-    // so that no folder an Agent can write chooses a program of the cut, or the `git` that
-    // git-lfs runs (ADR-0037, ADR-0053).
+    // The PATH that jr2 fixes, the image git's folder and then the system folders, so that no
+    // folder an Agent can write chooses a program of the cut, or the `git` that git-lfs runs
+    // (ADR-0037, ADR-0053).
     PATH: paths.image?.path ?? from.PATH ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: home,
     LC_ALL: "C",
@@ -281,7 +241,6 @@ export function cutEnv(
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_TERMINAL_PROMPT: "0",
-    ...(custodian ? { JR2_CUSTODIAN_URL: custodian } : {}),
     ...trust,
     ...paths.env,
   };
@@ -532,9 +491,6 @@ const nameFault = (what: string, name: string): string | undefined =>
 
 // --- The fetch ----------------------------------------------------------------------------------------
 
-/** ADR-0053's one line: the ask never fails a fetch, so this is the only sign of a dead remote. */
-const WARNED = /^warning: jr2: remote fetch failed \((.*)\); serving the cache as of (.*)$/m;
-
 const STALE_WINDOW_MS = 120_000;
 
 type Memo = { at: number; stale: string };
@@ -562,39 +518,7 @@ async function fetched(c: Clone, paths: CutPaths): Promise<string | undefined> {
     await writeWhole(c.io, file, JSON.stringify({ at: Date.now(), stale } satisfies Memo));
     return stale;
   };
-  if (paths.egress !== undefined) return fetchedEgress(c, paths.egress, file, say);
-  let asks = 1;
-  for (let tries = 1; ; tries++) {
-    const r = await c.git(c.clone, [
-      "fetch",
-      "--prune",
-      "--no-recurse-submodules",
-      "--no-write-fetch-head",
-      "--no-auto-maintenance",
-      "origin",
-    ]);
-    const warned = r.err.match(WARNED);
-    // One ask more: a cache that was slow lands before a second budget ends. Measured in a pod on a
-    // loaded node: 2 of about 90 first cuts of a new name met "timed out waiting for the node cache"
-    // with the remote fine. A dead remote pays two budgets, once in the window.
-    if (warned && asks < 2) {
-      asks++;
-      continue;
-    }
-    if (warned) return say(`${warned[1]}; the clone is as of ${warned[2]}`);
-    if (r.code === 0) {
-      await c.io.remove(file);
-      return undefined;
-    }
-    // An Agent's fetch moved a ref under this one: the remote is fine, and a second fetch lands.
-    if (LOCK_RACE.test(r.err) && tries < 6) {
-      await sleep(40 * tries + Math.random() * 80);
-      continue;
-    }
-    // Not a memo: a lock race says nothing of the remote, and a broken transport says it at once.
-    const line = r.err.split("\n").find((l) => /^(fatal|error):/.test(l)) ?? r.err.split("\n")[0];
-    return (line || "the fetch failed").slice(0, 400);
-  }
+  return fetchedOrigin(c, paths.fetches, file, say);
 }
 
 /** The git command of a cut's fetch: `origin`, its refs pruned, no submodule and no FETCH_HEAD. */
@@ -608,16 +532,17 @@ const FETCH_ARGS = [
 ] as const;
 
 /**
- * The fetch of a cut in a Custodian (ADR-0053, ADR-0075): a plain `git fetch origin` through the
- * guest agent, which the Sandbox's resolver and `proxy` send to the Instance's cache. `stale` is
- * the cache's own word, never git's output: the cut reads the Repo's count of asks at `proxy`
+ * The fetch of a cut (ADR-0053, ADR-0075): a plain `git fetch origin` through the guest agent,
+ * which the Sandbox's resolver and `proxy` send to the Instance's cache. `stale` is the cache's own
+ * word, never git's output: the cut reads the Repo's count of asks at `proxy`
  * before its fetch and the results after it, and one `stale`, or none at all, makes it `stale`. A
- * stale answer asks once more, as the program's fetch does, and the memo then answers for the next
+ * stale answer asks once more, because a cache that was slow lands before a second budget ends, and
+ * the memo then answers for the next
  * cuts in the window. A record that cannot be read is stale too: nothing confirmed the refs.
  */
-async function fetchedEgress(
+async function fetchedOrigin(
   c: Clone,
-  egress: CutEgress,
+  fetches: FetchesReader,
   memo: string,
   say: (stale: string) => Promise<string>,
 ): Promise<string | undefined> {
@@ -625,7 +550,7 @@ async function fetchedEgress(
   const identity = await originIdentity(c);
   const entry = async (): Promise<RepoFetches | string> => {
     try {
-      return repoOf(await egress.fetches(), slot, identity) ?? "proxy keeps no fetch of this Repo";
+      return repoOf(await fetches(), slot, identity) ?? "proxy keeps no fetch of this Repo";
     } catch (err) {
       return `the record of the fetches cannot be read at proxy: ${(err as Error).message.slice(0, 200)}`;
     }
@@ -715,51 +640,17 @@ function netGitOf(io: StepIO, paths: CutPaths, home: string, cwd: string, extra:
 
 // --- The large files ------------------------------------------------------------------------------------
 
-/** One LFS file of a commit whose object no store holds, as `jr2-lfs fetch` prints it. */
-export type MissingFile = { path: string; oid: string; reason: string };
-
-/** The `missing` list of `jr2-lfs fetch`'s one JSON line, or undefined when the output is not one.
- * The line is a program's output in the Sandbox, so each entry is taken as text, with a bound. */
-export function largeFilesMissing(stdout: string): MissingFile[] | undefined {
-  const line = stdout.trim().split("\n").pop() ?? "";
-  try {
-    const parsed = JSON.parse(line) as { missing?: unknown } | null;
-    if (!Array.isArray(parsed?.missing)) return undefined;
-    const text = (v: unknown, max: number): string => (typeof v === "string" ? v : String(v ?? "")).slice(0, max);
-    return parsed.missing.map((m: unknown) => {
-      const o = (typeof m === "object" && m !== null ? m : {}) as Record<string, unknown>;
-      return { path: text(o.path, 1024), oid: text(o.oid, 128), reason: text(o.reason, 400) };
-    });
-  } catch {
-    return undefined;
-  }
-}
-
-/** At most this many files are named when large files cannot be had. */
-const NAMED_FILES = 5;
-
-/** The words for large files that cannot be had: each file (at most a few) and the cache's reason. */
-export function describeMissing(missing: readonly MissingFile[], of: string): string {
-  const named = missing
-    .slice(0, NAMED_FILES)
-    .map((m) => `${m.path} (${String(m.oid).slice(0, 12)}): ${m.reason}`)
-    .join("; ");
-  const more = missing.length > NAMED_FILES ? `; and ${missing.length - NAMED_FILES} more` : "";
-  const files = missing.length === 1 ? "the large file" : `${missing.length} large files`;
-  return `the node cache cannot get ${files} of ${of}: ${named}${more}`;
-}
-
 /**
  * What the cut keeps of its Effect's timeout after the ask for the large files: the checkout that
  * copies them out of the cache, and the answer. The ask gets the rest, so a cut whose large files do
  * not come in time ends `refused`, naming the files, and not at the Effect's timeout (ADR-0075).
  * With `worktree()`'s default of 10 minutes, a fetch that spends its two budgets (2 × 75 s) leaves the
- * ask 10 min − 150 s − 60 s = 6.5 minutes. The node cache's own LFS budget is 10 minutes, so an
- * object that comes later is in the cache for the next cut.
+ * ask 10 min − 150 s − 60 s = 6.5 minutes.
  */
 export const CUT_LFS_MARGIN_MS = 60_000;
 
-/** The config of `jr2-lfs fetch` in the cut, by `GIT_CONFIG_COUNT`: CLEAN's keys that its git reads. */
+/** The config of the cut's ask for the large files, by `GIT_CONFIG_COUNT`: CLEAN's keys that git-lfs's
+ * git calls read. */
 export const LARGE_FILES_PINS: ReadonlyArray<readonly [string, string]> = [
   ["safe.directory", "*"],
   ["core.commitGraph", "false"],
@@ -778,14 +669,14 @@ function configEnv(pins: ReadonlyArray<readonly [string, string]>): Record<strin
 }
 
 /**
- * Ask the node cache for the LFS objects of `commit` (ADR-0053, ADR-0075): `jr2-lfs fetch` asks for
- * each object that no store holds, waits for the landing, and names each file whose object is still
- * missing. A commit with no LFS file makes no ask. When the Effect's timeout left no time for the
- * ask (`budgetMs` of zero or less), jr2-lfs sends none, and the refusal names each file that no
- * store holds. jr2-lfs runs no program of the clone's config. It gets the cut's pins by env
+ * Ask the Instance's cache for the LFS objects of `commit` (ADR-0053, ADR-0075): jr2's git-lfs,
+ * through `proxy`, `<git-lfs> fetch origin <commit>` within the budget, then each file whose object
+ * the clone's store still lacks is named. A commit with no LFS file makes no ask. When the Effect's
+ * timeout left no time for the ask (`budgetMs` of zero or less), no ask goes, and the refusal names
+ * each file that the store does not hold. git-lfs and its git calls get the cut's pins by env
  * (`LARGE_FILES_PINS`): `safe.directory`, because the cleared environment reads no global config,
  * and no commit-graph, no multi-pack-index and no attributes file of the cut's HOME, which the
- * Agents write. jr2-lfs pins the last three itself too (ADR-0075).
+ * Agents write.
  */
 async function askLargeFiles(
   io: StepIO,
@@ -795,49 +686,18 @@ async function askLargeFiles(
   commit: string,
   budgetMs: number | undefined,
 ): Promise<string | undefined> {
-  if (paths.egress !== undefined) {
-    // jr2's git-lfs, through `proxy`, to the cache (ADR-0053): `<git-lfs> fetch origin <commit>`
-    // within the budget, then each file whose object the clone's store still lacks is named.
-    try {
-      return await askLfs({
-        git: netGitOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
-        lfs: netLfsOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
-        commit,
-        store: `${clone}/.git/lfs`,
-        size: (path) => io.fileSize(path),
-        ...(budgetMs !== undefined ? { budgetMs } : {}),
-      });
-    } catch (err) {
-      return `cannot ask for the large files of ${commit}: ${(err as Error).message.slice(0, 400)}`;
-    }
+  try {
+    return await askLfs({
+      git: netGitOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
+      lfs: netLfsOf(io, paths, home, clone, configEnv(LARGE_FILES_PINS)),
+      commit,
+      store: `${clone}/.git/lfs`,
+      size: (path) => io.fileSize(path),
+      ...(budgetMs !== undefined ? { budgetMs } : {}),
+    });
+  } catch (err) {
+    return `cannot ask for the large files of ${commit}: ${(err as Error).message.slice(0, 400)}`;
   }
-  const env = { ...cutEnv(paths, home, io.env), ...configEnv(LARGE_FILES_PINS) };
-  const args = [
-    "fetch",
-    ...(budgetMs !== undefined ? ["--budget", `${Math.max(0, Math.floor(budgetMs))}ms`] : []),
-    "--",
-    commit,
-  ];
-  const run = await io.run({ argv: [paths.jr2Lfs, ...args], cwd: clone, env, maxOut: 16 << 20 });
-  const r = { code: run.code, out: run.out.toString("utf8").trim(), err: run.err || (run.fault ?? "") };
-  if (r.code !== 0) return `cannot ask for the large files of ${commit}: ${r.err || r.out || `exit ${r.code}`}`;
-  const missing = largeFilesMissing(r.out);
-  if (missing === undefined)
-    return `jr2-lfs printed no result for the large files of ${commit}: ${r.out.slice(0, 200)}`;
-  if (missing.length === 0) return undefined;
-  if (budgetMs !== undefined && budgetMs <= 0) return describeNoTime(missing, commit);
-  return describeMissing(missing, commit);
-}
-
-/** The refusal of a cut whose Effect's timeout left no time to ask for its large files. */
-function describeNoTime(missing: readonly MissingFile[], of: string): string {
-  const named = missing
-    .slice(0, NAMED_FILES)
-    .map((m) => `${m.path} (${String(m.oid).slice(0, 12)})`)
-    .join("; ");
-  const more = missing.length > NAMED_FILES ? `; and ${missing.length - NAMED_FILES} more` : "";
-  const files = missing.length === 1 ? "the large file" : `${missing.length} large files`;
-  return `the Effect's timeout left no time to ask the node cache for ${files} of ${of}: ${named}${more}`;
 }
 
 // --- The cut --------------------------------------------------------------------------------------------
@@ -877,13 +737,11 @@ async function cutOnce(req: CutRequest, given: CutPaths, io: StepIO): Promise<Cu
   const started = Date.now();
   const typed = requestFault(req);
   if (typed !== undefined) return refused(typed);
-  let paths = given;
-  if (paths.egress !== undefined) {
-    try {
-      paths = { ...paths, image: await findImageGit(stepProbe(io)) };
-    } catch (err) {
-      return refused((err as Error).message);
-    }
+  let paths: CutPaths;
+  try {
+    paths = { ...given, image: await findImageGit(stepProbe(io)) };
+  } catch (err) {
+    return refused((err as Error).message);
   }
   const bad = pathFault(req.path, paths.workRoot);
   if (bad !== undefined) return refused(bad);
@@ -1113,8 +971,7 @@ async function copyFile(io: StepIO, from: string, to: string, max: number): Prom
  * or a multi-pack-index that an Agent forged (CLEAN), and (below) not a `.gitattributes` in the work
  * tree that the commit does not have. Then the index is copied into the Worktree's admin folder, and
  * a detached Worktree's HEAD is set to `sha`. The one filter that runs is jr2's LFS filter (`lfsPins`),
- * which reads the large files that the cut asked for first from the clone's LFS store and, by the
- * alternates, the node cache's (`alternatesOf`). A known limit: a pack index (`.idx`) that an Agent
+ * which reads the large files that the cut asked for first from the clone's LFS store. A known limit: a pack index (`.idx`) that an Agent
  * forged in the clone can give a commit the bytes of another object, because git 2.56 reads a pack
  * without a check of the object's hash and no config turns a pack index off.
  *
@@ -1153,7 +1010,7 @@ async function fill(
   const own = await c.io.mkdtemp(join(c.home, "fill-"));
   await c.io.mkdir(join(own, "objects", "info"));
   await c.io.mkdir(join(own, "refs"));
-  await c.io.writeFile(join(own, "objects", "info", "alternates"), await alternatesOf(c.io, c.clone));
+  await c.io.writeFile(join(own, "objects", "info", "alternates"), `${c.clone}/.git/objects\n`);
   await c.io.writeFile(join(own, "HEAD"), `${sha}\n`);
   await c.io.writeFile(
     join(own, "config"),
@@ -1161,12 +1018,10 @@ async function fill(
       ? "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n"
       : "[core]\n\trepositoryformatversion = 0\n",
   );
-  if (c.paths.egress !== undefined) {
-    // A filtered clone holds no blob above 1 MiB that no checkout needed (ADR-0051), and the cut's
-    // own git folder has no `origin` to ask: the clone gets them first, in one fetch.
-    const fault = await prefetchBlobs(netGitOf(c.io, c.paths, c.home, c.clone), sha);
-    if (fault !== undefined) return fault;
-  }
+  // A filtered clone holds no blob above 1 MiB that no checkout needed (ADR-0051), and the cut's
+  // own git folder has no `origin` to ask: the clone gets them first, in one fetch.
+  const prefetched = await prefetchBlobs(netGitOf(c.io, c.paths, c.home, c.clone), sha);
+  if (prefetched !== undefined) return prefetched;
   const git = runner(c.io, c.paths, c.home, { GIT_DIR: own, GIT_WORK_TREE: path }, lfsPins(c.paths, c.clone));
   if (opts.again !== undefined) {
     const seed = await git(path, ["read-tree", opts.again]);
@@ -1194,32 +1049,13 @@ async function fill(
 
 /**
  * The refusal of a checkout that git-lfs could not smudge: the file, from git's last line
- * (`fatal: <path>: smudge filter lfs failed`), and jr2's line, from the agent. A large file that the
- * cut asked for and that went from the stores before the checkout comes here. Undefined for another
- * fault.
+ * (`fatal: <path>: smudge filter lfs failed`). A large file that the cut asked for and that went
+ * from the store before the checkout comes here. Undefined for another fault.
  */
 export function smudgeFault(err: string, sha: string): string | undefined {
   const file = /^fatal: (.+): smudge filter lfs failed$/m.exec(err)?.[1];
   if (file === undefined) return undefined;
-  const why = /jr2: (.+?)(?:\s*$)/m.exec(err)?.[1];
-  return `the checkout of ${sha} cannot get the large file ${file}${why !== undefined ? `: ${why}` : ""}`;
-}
-
-/**
- * The alternates of `fill`'s git folder: the node cache's object stores that the clone borrows from,
- * first, then the clone's objects. git reads alternates of alternates, but git-lfs reads only the
- * first level, beside each one (`<objects>/../lfs/objects`): so the cache's large files are found by
- * a cache line here (ADR-0053). A line that names no folder is passed over by git and git-lfs alike.
- */
-async function alternatesOf(io: StepIO, clone: string): Promise<string> {
-  const objects = `${clone}/.git/objects`;
-  const text = (await io.readText(`${objects}/info/alternates`, MAX_RECORD)) ?? "";
-  const borrowed = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "" && !l.startsWith("#"))
-    .map((l) => (l.startsWith('"') || isAbsolute(l) ? l : join(objects, l)));
-  return `${[...borrowed, objects].join("\n")}\n`;
+  return `the checkout of ${sha} cannot get the large file ${file}`;
 }
 
 /** A path a cut made. The record says what it is, and a re-cut agrees with it or is refused. */
