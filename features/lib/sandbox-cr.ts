@@ -35,12 +35,6 @@ export function sandboxPhase(cr: SandboxCR): "Lost" | "Terminating" | "Ready" | 
   return ready && notes["jr2.dev/pod-uid"] !== undefined ? "Ready" : "Pending";
 }
 
-/** The Fence attachment that the template puts the pod on (`jr2-fence-<i>`), or "". */
-export function attachmentOf(cr: SandboxCR): string {
-  const value = cr.spec?.podTemplate?.metadata?.annotations?.["v1.multus-cni.io/default-network"] ?? "";
-  return value.slice(value.indexOf("/") + 1);
-}
-
 /** The Repo keys whose node cache the pod mounts. */
 export function repoKeysOf(cr: SandboxCR): string[] {
   return (cr.spec?.podTemplate?.spec?.volumes ?? []).flatMap((v) =>
