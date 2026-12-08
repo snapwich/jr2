@@ -331,9 +331,9 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   each Secret of values come from it. Both is both, and `jr2 up` reports it per placement. An entry nothing names goes
   nowhere, and `jr2 up` warns: `secrets[i] (<name>) is named by nothing; goes nowhere`. There is no `placement:` key:
   naming is the placement. `jr2 up` prints one line per secret with its placements, and one per placement with what it
-  holds (`Workspace of workflow "coding": proxy holds ANTHROPIC_API_KEY (provider), JIRA_TOKEN`,
+  holds (`Workspace of workflow "coding": Custodian holds ANTHROPIC_API_KEY (provider), JIRA_TOKEN`,
   `the Instance Effector: holds jira`,
-  `Workspace of workflow "coding": Effector holds aws; pushes Repo Slot "app" with git.credentials "*"; a Command pod of "deploy" (image the Sandbox Image) holds aws`
+  `Workspace of workflow "coding": the Workspace's Effector holds aws; a Command pod runs each credentialed command, on the Sandbox Image; pushes Repo Slot "app" with git.credentials "*"`
   — for a slot the run or a `customize()` binds, `with the git.credentials entry its url matches at provision`). Right
   after the walk, before anything is built or applied, it refuses an Effect of any kind or a `workspace()` that names a
   secret the list does not hold (with the line to add) and a literal Effect secret shorter than 8 characters, saying

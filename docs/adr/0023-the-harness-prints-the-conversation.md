@@ -111,26 +111,26 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   that the Harness lost with its pod starts again under the same iid, and its new entries must come after the old ones.
   An entry is made when it is complete (at `message_end` for the model's words), so text and thinking deltas are not in
   it. The Harness writes each entry locally first, and then sends the entries in batches to the Orchestrator while the
-  Turn runs, on `POST /agents/<iid>/conversation`, through the Custodian, with its pod's control token
+  Turn runs, on `POST /agents/<iid>/conversation`, on the Orchestrator's listener for Harnesses
   ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md),
-  [ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)): a Sandbox's control token, or the
-  Instance Harness's own control token, which is signed for its placement. The Instance token is never one of them. The
-  route takes entries only for an iid that the run's admission ledger places in the token's pod, and only when the slot
-  that the Harness states is the ledger's
-  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It checks the ledger, not
-  the live registration: the ledger outlives the Turn and the run's end, so a batch that comes after the Turn's sweep or
-  after the run ended is still kept, and those are the entries that tell how a run ended. The Harness starts a send of
-  its pending entries when the model's answer ends (before its picks run) and at a Turn's end, and does not wait for it.
-  On SIGTERM it tries again for a few seconds. While a live run's ledger does not name the iid yet (the batch came
-  before the admission's save), the route answers 409 and the Harness sends the batch again. The Instance-token door of
-  ADR-0013 does not open it: a holder of the Instance token can speak as an Agent, but it cannot write an Agent's kept
-  conversation. Each entry's `seq` makes a send idempotent: the Orchestrator keeps each `seq` of a conversation once, so
-  a batch that the Harness sends again after a failure or a restart adds nothing twice. A batch that fails stays in the
-  local copy and goes with the next batch. Menu-only Agents send the same way, from the Instance Harness
-  ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). The kept conversation holds what the print holds:
-  no Working tool's result and no MCP tool's result, but the residual of a pick's answer stated above (a Held value that
-  an upstream echoed into a `command` Effect's output, an Effect secret in a form that the scrub does not catch). The
-  Orchestrator keeps that residual for `runs.retain`, behind `read`.
+  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The listener proves the Harness's key and gives the
+  request the control token of that Harness's placement: a Workspace's Custodian, or the Instance Custodian. A bearer
+  that the Harness sent is dropped, and the Instance token is never a control token. The route takes entries only for an
+  iid that the run's admission ledger places in the token's placement, and only when the slot that the Harness states is
+  the ledger's ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It checks the
+  ledger, not the live registration: the ledger outlives the Turn and the run's end, so a batch that comes after the
+  Turn's sweep or after the run ended is still kept, and those are the entries that tell how a run ended. The Harness
+  starts a send of its pending entries when the model's answer ends (before its picks run) and at a Turn's end, and does
+  not wait for it. On SIGTERM it tries again for a few seconds. While a live run's ledger does not name the iid yet (the
+  batch came before the admission's save), the route answers 409 and the Harness sends the batch again. The
+  Instance-token door of ADR-0013 does not open it: a holder of the Instance token can speak as an Agent, but it cannot
+  write an Agent's kept conversation. Each entry's `seq` makes a send idempotent: the Orchestrator keeps each `seq` of a
+  conversation once, so a batch that the Harness sends again after a failure or a restart adds nothing twice. A batch
+  that fails stays in the local copy and goes with the next batch. Menu-only Agents send the same way, from the Instance
+  Harness ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). The kept conversation holds what the print
+  holds: no Working tool's result and no MCP tool's result, but the residual of a pick's answer stated above (a Held
+  value that an upstream echoed into a `command` Effect's output, an Effect secret in a form that the scrub does not
+  catch). The Orchestrator keeps that residual for `runs.retain`, behind `read`.
 - **The Orchestrator keeps it in `conversations.db`.** It is a second SQLite file beside `state.db` on the
   Orchestrator's state volume ([ADR-0065](0065-a-persist-survives-a-crash-and-history-is-kept-for-a-set-time.md)), with
   plain JSON rows, so a person or a tool can query it with SQLite alone. It is a second file because its writes are
