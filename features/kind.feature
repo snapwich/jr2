@@ -562,11 +562,12 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       # The Sandbox holds no key of jr2's (ADR-0076). Its resolver is the Custodian's, which answers
       # only the names of the Egress list, and the Fence drops each connection that does not go to
-      # the Custodian, so the Orchestrator gives the Sandbox no byte (ADR-0013, ADR-0084).
+      # the Custodian, so the Sandbox makes no connection to the Orchestrator (ADR-0013, ADR-0084).
       When the Agent's bash posts "finish" straight to the Orchestrator, by its name and by its addresses
       Then the Orchestrator's name did not resolve in the Sandbox, and no address of it answered
       # The Sandbox reaches no address of the Orchestrator, so the host makes the call that proves no
-      # key: the listener for Harnesses ends the handshake, and the Orchestrator's port wants a
+      # key: the listener for Harnesses completes its half of the TLS handshake and then ends the
+      # connection of a client that gives no certificate, and the Orchestrator's port wants a
       # credential (ADR-0013, ADR-0058).
       When a client that proves no key posts "finish" to the Orchestrator's agent routes
       Then the Orchestrator refused both, and delivered nothing

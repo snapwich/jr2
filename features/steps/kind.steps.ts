@@ -478,12 +478,14 @@ export const NO_ENTRY_REFUSAL = /^jr2 custodian: refused: no entry of the Egress
 // --- the Agent cannot reach its Orchestrator (ADR-0013, ADR-0084) -------------------------------
 
 /** A probe for the Agent's bash, run with the Sandbox Image's own node: a lookup of a name, and a TCP
- * connection to each address that writes one request and keeps what came back for 8 s. */
+ * connection to each address that writes one request and keeps what came back for 8 s. It records
+ * whether the TCP connection was made (`connected`), because the listener for Harnesses speaks TLS
+ * and closes a plain request with no byte: no byte alone does not prove that no connection was made. */
 const ORCHESTRATOR_PROBE = String.raw`
 const net=require("net"),dns=require("dns").promises;const t=JSON.parse(process.argv[1]);const out={name:{},addresses:{}};
-const tcp=(host,port,first)=>new Promise(r=>{const s=net.connect({host,port});let b="";
-const done=(v)=>{s.destroy();r(v)};s.setTimeout(8000,()=>done({err:"timeout",bytes:b.slice(0,400)}));
-s.on("connect",()=>s.write(first));s.on("data",d=>{b+=d.toString("latin1")});
+const tcp=(host,port,first)=>new Promise(r=>{const s=net.connect({host,port});let b="",c=false;
+const done=(v)=>{s.destroy();r({connected:c,...v})};s.setTimeout(8000,()=>done({err:"timeout",bytes:b.slice(0,400)}));
+s.on("connect",()=>{c=true;s.write(first)});s.on("data",d=>{b+=d.toString("latin1")});
 s.on("end",()=>done({bytes:b.slice(0,400)}));s.on("error",e=>done({err:e.code||e.message,bytes:b.slice(0,400)}))});
 (async()=>{try{await dns.lookup(t.name);out.name={resolved:true}}catch(e){out.name={resolved:false,err:e.code||e.message}}
 for(const to of t.addresses){const i=to.lastIndexOf(":");out.addresses[to]=await tcp(to.slice(0,i),Number(to.slice(i+1)),t.request)}
@@ -491,7 +493,7 @@ console.log("ORCH-PROBE "+JSON.stringify(out))})();`;
 
 type OrchestratorSeen = {
   name: { resolved?: boolean; err?: string };
-  addresses: Record<string, { bytes?: string; err?: string }>;
+  addresses: Record<string, { connected?: boolean; bytes?: string; err?: string }>;
 };
 
 /** The Orchestrator's addresses: its Service's and its pod's, at its port and at the port of its
@@ -535,7 +537,9 @@ When(
 
 /** ADR-0013, ADR-0084: "an Agent's `bash` gets no answer from the Orchestrator's address". Its name
  * resolves only to what the Egress list names, and the Fence drops each connection that does not go
- * to the Custodian, so no byte of the Orchestrator comes back (fence-bytes.ts). */
+ * to the Custodian. So no TCP connection is made: the dial ends at the probe's own time, and an
+ * unreachable host is the one other end that it accepts. A refusal of the connection or a TLS
+ * handshake that the listener ends would mean that the network let the dial through (ADR-0058). */
 Then(
   "the Orchestrator's name did not resolve in the Sandbox, and no address of it answered",
   { timeout: 360_000 },
@@ -545,6 +549,12 @@ Then(
     const addresses = Object.entries(seen.addresses);
     assert.equal(addresses.length, 4, `the probe dialed each address: ${JSON.stringify(seen)}`);
     for (const [to, got] of addresses) {
+      assert.equal(got.connected, false, `the Sandbox made a connection to ${to}: ${JSON.stringify(got)}`);
+      assert.match(
+        got.err ?? "",
+        /^(timeout|EHOSTUNREACH|ENETUNREACH)$/,
+        `the dial to ${to} ended as a dropped connection: ${JSON.stringify(got)}`,
+      );
       assert.equal(
         targetAnswered(got.bytes),
         false,
@@ -554,11 +564,13 @@ Then(
   },
 );
 
+/** What a TLS client with no certificate got from the listener for Harnesses: `secure` when the
+ * server's half of the handshake completed (it proved the placement's key), the subject of the
+ * certificate that it gave, the bytes that came back, and how the connection ended. */
+type KeylessListener = { secure: boolean; certificate: string; bytes: string; err?: string };
+
 /** What a client got from the Orchestrator's agent routes with no key. */
-const keylessAnswers = new WeakMap<
-  E2EWorld,
-  { listener: { secure: boolean; bytes: string; err?: string }; api: number }
->();
+const keylessAnswers = new WeakMap<E2EWorld, { listener: KeylessListener; api: number }>();
 
 /**
  * ADR-0013: "a connection to the agent routes that proves no key ... is refused". The tier makes it
@@ -578,24 +590,30 @@ When(
     const path = `/agents/${encodeURIComponent(iid)}/events`;
     const body = JSON.stringify({ type: tool, summary: "self-approved" });
     const listenerFwd = await kubectlKube.portForward({ namespace: this.namespace, pod, port: HARNESS_LISTENER_PORT });
-    let listener: { secure: boolean; bytes: string; err?: string };
+    let listener: KeylessListener;
     try {
       const port = Number(new URL(listenerFwd.url).port);
       listener = await new Promise((resolve) => {
         let bytes = "";
         let secure = false;
+        let certificate = "";
+        let ended = false;
         const s = tlsConnect({ host: "127.0.0.1", port, servername: ws.name, rejectUnauthorized: false });
         const done = (err?: string): void => {
+          if (ended) return;
+          ended = true;
           s.destroy();
-          resolve({ secure, bytes: bytes.slice(0, 400), ...(err ? { err } : {}) });
+          resolve({ secure, certificate, bytes: bytes.slice(0, 400), ...(err ? { err } : {}) });
         };
         s.setTimeout(10_000, () => done("timeout"));
         s.on("secureConnect", () => {
           secure = true;
+          certificate = JSON.stringify(s.getPeerCertificate()?.subject ?? {});
           s.write(rawRequest("POST", ORCHESTRATOR_SERVICE, path, { "content-type": "application/json" }, body));
         });
         s.on("data", (d: Buffer) => (bytes += d.toString("latin1")));
         s.on("end", () => done());
+        s.on("close", () => done());
         s.on("error", (e: NodeJS.ErrnoException) => done(e.code ?? e.message));
       });
     } finally {
@@ -618,13 +636,21 @@ When(
   },
 );
 
+/** The listener for Harnesses is a TLS 1.3 server that asks for a client certificate (pinned-tls.ts).
+ * Its half of the handshake completes, so the client knows that it reached the listener and not a
+ * failed port-forward or a closed port. Then it reads the client's empty certificate and ends the
+ * connection before any request is read: the client gets no byte of an answer, and the TLS alert of
+ * a missing certificate (ADR-0058). A failed port-forward, a closed port or a time-out fails here. */
 Then("the Orchestrator refused both, and delivered nothing", async function (this: E2EWorld): Promise<void> {
   const seen = keylessAnswers.get(this);
   assert.ok(seen, "the step before posted with no key");
-  assert.doesNotMatch(
-    seen.listener.bytes,
-    /^HTTP\/1\.[01] /,
-    `the listener for Harnesses answered a client with no key: ${JSON.stringify(seen.listener)}`,
+  const listener = JSON.stringify(seen.listener);
+  assert.equal(seen.listener.secure, true, `the TLS handshake reached the listener for Harnesses: ${listener}`);
+  assert.equal(seen.listener.bytes, "", `the listener for Harnesses answered a client with no key: ${listener}`);
+  assert.match(
+    seen.listener.err ?? "",
+    /^ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED$/,
+    `the listener for Harnesses ended the connection of a client with no key: ${listener}`,
   );
   assert.equal(seen.api, 401, "the Orchestrator's port refuses a pick with no credential");
 });
