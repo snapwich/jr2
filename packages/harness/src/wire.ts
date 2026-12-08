@@ -387,18 +387,17 @@ export type EchoRequest = { events: EchoEvent[] };
 // the same paths.
 
 /** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` and cache `key`
- * (repo-identity.ts) — the Harness never re-derives them, so the cache path this side clones from
- * and the node cache that the pod template mounted agree by construction (ADR-0051). `url` is the Binding's
- * own spelling, the push url (ADR-0005); `ref` is the base that `default/` stays on and a new branch
- * starts from, omitted for the Repo's default branch. */
+ * (repo-identity.ts); the Harness checks that the key is a plain name and does not use it for other
+ * things. `url` is the Binding's own spelling, which the attach clones over the Sandbox's network (ADR-0051);
+ * `ref` is the base that `default/` stays on and a new branch starts from, omitted for the Repo's
+ * default branch. */
 export type AttachSlot = {
   slot: string;
   url: string;
   identity: string;
   key: string;
   ref?: string;
-  /** `"full"`: the clone takes every blob, not only those up to 1 MiB (ADR-0051). A Harness in a
-   * Custodian alone reads it: the attach off a node cache shares the cache's objects. */
+  /** `"full"`: the clone takes every blob, not only those up to 1 MiB (ADR-0051). */
   clone?: "full";
 };
 

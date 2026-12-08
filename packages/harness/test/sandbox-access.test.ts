@@ -68,18 +68,25 @@ const codeOf = (name: string): string =>
 
 test("no code path of a guest transport names a path under /opt/jr2 but the guest agent and git-lfs (ADR-0037, ADR-0053)", () => {
   // The Custodian's composition, and the modules that only it and the guest's steps use.
-  for (const name of ["custodian-main.ts", "repo-network.ts", "proxy-reach.ts", "step-io.ts", "cut-step.ts"]) {
+  for (const name of [
+    "custodian-main.ts",
+    "repo-network.ts",
+    "proxy-reach.ts",
+    "step-io.ts",
+    "cut-step.ts",
+    "attach.ts",
+    "cut.ts",
+  ]) {
     const named = [...codeOf(name).matchAll(/\/opt\/jr2[^\s"'`),;]*/g)]
       .map((m) => m[0])
       .filter((p) => p !== GUEST && p !== GIT_LFS);
     assert.deepEqual(named, [], `${name} names a path of jr2's runtime volume`);
   }
-  // The attach and the cut of a Custodian name git-lfs alone, by its absolute path: not jr2-lfs or
-  // jr2-upload-pack.
+  // The attach and the cut of a Custodian name git-lfs alone, by its absolute path.
   assert.doesNotMatch(JSON.stringify(CUSTODIAN_ATTACH_PATHS), /\/opt\/jr2/);
   const cutPaths = custodianCutPaths(async () => []);
   assert.equal(cutPaths.gitLfs, GIT_LFS);
-  assert.doesNotMatch(JSON.stringify({ ...cutPaths, gitLfs: "" }), /\/opt\/jr2|jr2-lfs|jr2-upload-pack/);
+  assert.doesNotMatch(JSON.stringify({ ...cutPaths, gitLfs: "" }), /\/opt\/jr2/);
   // Each process that the attach and the cut start in an apart Sandbox is checked too
   // (egress-apart.test.ts): git-lfs runs by its path, and a git-lfs on the PATH is never run.
 });

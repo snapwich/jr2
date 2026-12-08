@@ -17,8 +17,8 @@
 //   4. A Git LFS object lands in the clone's LFS store only when a pointer of the handed-off range
 //      (the commits that the fetch brought, so the blobs that the clone's refs do not reach) names
 //      its oid with its size, and its sha256 is its oid. git-lfs checks only the size of an object
-//      in the store. The cut leaves out each other object, and its usual ask of the node cache gets
-//      the objects that the Handoff did not carry (ADR-0075).
+//      in the store. The cut leaves out each other object, and its usual ask of the Instance's cache
+//      gets the objects that the Handoff did not carry (ADR-0075).
 //
 // The git here is the cut's: a cleared env and the cut's pinned config (`CLEAN`), given by the cut.
 // Each file is read and written through the cut's seam (`StepIO`): in the Harness, by the guest

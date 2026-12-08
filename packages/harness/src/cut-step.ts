@@ -18,8 +18,7 @@ import { guestStepIO } from "./step-io.ts";
 const MAX_REQUEST = 64 * 1024;
 
 /** The cut's step, over the guest agent of `children`. `paths` is the Sandbox's: a Custodian's
- * (`custodianCutPaths`), or a test's work folder and LFS programs. No default: the old pod's paths
- * name programs that a Sandbox of a Custodian does not have. */
+ * (`custodianCutPaths`), or a test's work folder, git-lfs and record of fetches. */
 export function cutStepOf(children: ChildPolicy, paths: CutPaths): ExecStep {
   return async (req, signal) => {
     const text = req.argv.length === 3 ? req.argv[2]! : undefined;

@@ -168,7 +168,6 @@ const attach = () =>
     children,
     paths: {
       workRoot: a.work,
-      network: true,
       cloneUrl: (s) => fake.repoUrl(s.slot),
       gitLfs: GIT_LFS,
       fetches: fetchesReaderOf(fake.url),
@@ -226,7 +225,7 @@ test("the guest agent sets the default ACL on the slot's folder, so a file made 
   const slot = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app", key: "k-app" };
   await attacher({
     children,
-    paths: { workRoot: a.work, network: true, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
+    paths: { workRoot: a.work, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
     log: (line) => lines.push(line),
   })({ slots: [slot] });
   assert.deepEqual(
@@ -245,13 +244,21 @@ test("the guest agent sets the default ACL on the slot's folder, so a file made 
   assert.ok(!seen.some(({ argv }) => argv[0] === "setfacl"), "no setfacl of the image");
 });
 
-test("the attach gets the base's large files through the cache before the checkout", async () => {
-  const res = await attach()({
+test("the attach gets the base's large files through the cache before the checkout, and a second attach asks for none", async () => {
+  const req = {
     slots: [{ slot: "media", url: "https://example.test/media.git", identity: "example.test/media", key: "k-m" }],
-  });
+  };
+  const lfsFetches = () => seen.filter(({ argv }) => argv[0] === GIT_LFS && argv[1] === "fetch").length;
+  const before = lfsFetches();
+  const res = await attach()(req);
   assert.equal(res.bases.media, "main");
   const text = await inGuest(["cat", join(a.work, "media", "default", "asset.dat")]);
   assert.match(text, /^the large file of media/, "smudged, not the pointer");
+  const asked = lfsFetches();
+  assert.equal(asked, before + 1, "the first attach asks the cache one time");
+  // The base is placed: the second attach finds it and asks for no large file.
+  assert.deepEqual((await attach()(req)).bases, { media: "main" });
+  assert.equal(lfsFetches(), asked, "the second attach asks for no large file");
 });
 
 test("an attach whose base names a large file that the cache cannot get fails, naming the file", async () => {
@@ -296,7 +303,7 @@ test("an attach whose clone the cache served stale goes on, and names the slot w
 
 test("an attach of a url that the cache would refuse fails before any clone, naming the slot", async () => {
   await assert.rejects(
-    attacher({ children, paths: { workRoot: a.work, network: true }, log: () => {} })({
+    attacher({ children, paths: { workRoot: a.work }, log: () => {} })({
       slots: [{ slot: "odd", url: "file:///etc", identity: "x/y", key: "k" }],
     }),
     (err: unknown) => err instanceof AttachFault && err.slot === "odd" && /no https form/.test(err.message),
@@ -414,15 +421,12 @@ test("a cut with no time left for the large files sends no ask, and says so", as
   assert.match(r.outcome === "refused" ? r.reason : "", /left no time to ask the cache for the large file .*late\.dat/);
 });
 
-test("no process of the attach or the cut names a program of the old design, and git-lfs runs by its path alone (ADR-0037, ADR-0053)", () => {
+test("no process of the attach or the cut names a path under /opt/jr2 but the guest agent, and git-lfs runs by its path alone (ADR-0037, ADR-0053)", () => {
   assert.ok(seen.length > 20, "the spy saw the processes");
   const named = seen.flatMap(({ argv, env }) =>
     [...argv, ...Object.values(env)].filter((v) => v.includes("/opt/jr2") && v !== GUEST),
   );
   assert.deepEqual(named, []);
-  assert.ok(
-    seen.every(({ argv }) => !["jr2-lfs", "jr2-upload-pack", "work-acl", "cut-lock"].some((p) => argv[0]!.endsWith(p))),
-  );
   const lfsRuns = seen.filter(({ argv }) => argv[0]!.endsWith("git-lfs"));
   assert.ok(lfsRuns.length > 0, "the attach and the cut asked git-lfs for the large files");
   assert.deepEqual(

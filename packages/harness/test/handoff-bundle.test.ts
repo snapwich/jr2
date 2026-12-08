@@ -473,7 +473,7 @@ test("the Git LFS objects that the range points to and that the clone holds go a
   assert.equal(got.parts.get(one.oid)!.toString(), "the first large file\n");
   assert.equal(got.parts.get(two.oid)!.toString(), "the second large file, longer\n");
   assert.ok(!carried.includes(old.oid), "an object of a commit outside the range stays");
-  assert.ok(!carried.includes(notHeld.oid), "an object that the clone does not hold is left to the node cache");
+  assert.ok(!carried.includes(notHeld.oid), "an object that the clone does not hold is left to the Instance's cache");
 });
 
 test("a Git LFS object that is a link, a FIFO or of another size than its pointer says is left out, and holds nothing", async (t) => {

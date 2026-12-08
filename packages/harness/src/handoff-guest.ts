@@ -278,7 +278,7 @@ export function bundleGuest(
 
     // The Git LFS objects: the pointers among the range's small blobs, which the clone's store holds
     // as a regular file of the pointer's size. A link, a FIFO or another size is left out, and the
-    // child asks the node cache for it.
+    // child's cut asks the Instance's cache for it.
     const pointers = await pointersOfRange(at, range(req.head)).catch((err: Error) => {
       throw new Refused(`the Handoff of ${req.head}: ${err.message}`);
     });

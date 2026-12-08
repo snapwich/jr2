@@ -18,6 +18,15 @@ import { HANDOFF_CARRY_MS, HANDOFF_CONTENT_TYPE } from "../src/wire.ts";
 import type { ChildPolicy } from "../src/children.ts";
 import type { SpawnHandlers, SpawnRequest, Spawned, Spawner } from "../src/spawner.ts";
 import { testChildren } from "./support/children.ts";
+import { fakeFetches } from "./support/fetches.ts";
+import type { CutPaths } from "../src/cut.ts";
+
+/** The cut's paths of a Harness whose work folder is `work`: no test here cuts a Repo. */
+const cutPathsOf = (work: string): CutPaths => ({
+  workRoot: work,
+  gitLfs: "/nonexistent/git-lfs",
+  fetches: fakeFetches().read,
+});
 
 const ID = "0b7c5e1a-4d2f-4c55-9a51-6f1d2e3c4b5a";
 const OID_A = "a".repeat(64);
@@ -444,11 +453,9 @@ test("the whole path on real git: the parent's bundle step, the land in the chil
   const source = bundleHandoff(parent, { path: coder, head }, { workRoot: parentWork });
   assert.deepEqual(await landHandoff(child, ID, source, { workRoot: childWork }), { landed: true });
 
-  const jr2Lfs = join(dir, "jr2-lfs");
-  writeFileSync(jr2Lfs, `#!/bin/sh\necho '{"pointers":0,"asked":0,"missing":[]}'\n`, { mode: 0o755 });
   const answer = await cut(
     { id: ID, path: join(childWork, "app", "final"), branch: "fix/one", handoff: head },
-    { workRoot: childWork, gitLfs: "/nonexistent", jr2Lfs },
+    { workRoot: childWork, gitLfs: "/nonexistent", fetches: fakeFetches().read },
   );
   assert.equal(answer.outcome, "ready", JSON.stringify(answer));
   const final = join(childWork, "app", "final");
@@ -464,7 +471,7 @@ test("the files landed for a cut go when its exec settles, also when the Effect'
   const children = testChildren({ work });
   t.after(() => children.spawner.close());
   // The Execs that `main.ts` serves.
-  const execs = landingExecs(children, work);
+  const execs = landingExecs(children, work, cutPathsOf(work));
   const plant = (id: string) => {
     const folder = landedFolder(work, id);
     mkdirSync(join(folder, "lfs"), { recursive: true });
@@ -486,7 +493,7 @@ test("the files landed for a cut go when its exec settles, also when the Effect'
 test("a land for an id whose exec started in this Harness lands nothing and answers started: no later settle would remove its files", async (t) => {
   const w = world(t);
   // What `main.ts` serves: the Execs and the land of one domain.
-  const { execs, land } = landingOf(w.children, w.work);
+  const { execs, land } = landingOf(w.children, w.work, cutPathsOf(w.work));
   const whole = () => streamOf(body({ bundle: 3 }, Buffer.from("one"), { end: true }));
   // The cut of the id ran and settled; the Orchestrator restarted and carries its files again.
   execs.start(ID, { argv: ["true"], cwd: w.work, timeoutMs: 10_000, tail: 100 });
@@ -508,7 +515,7 @@ test(
   { timeout: 30_000 },
   async (t) => {
     const w = world(t, { slowRmMs: 800 });
-    const execs = landingExecs(w.children, w.work);
+    const execs = landingExecs(w.children, w.work, cutPathsOf(w.work));
     const b = held(t, body({ bundle: 10 }, '{"data":10}\nabcde'));
     const landing = w.land(b.stream);
     await until(() => existsSync(join(`${w.folder}.part`, "bundle")), "the part is written");
