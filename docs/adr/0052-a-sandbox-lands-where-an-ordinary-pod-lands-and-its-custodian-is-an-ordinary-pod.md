@@ -85,7 +85,6 @@ platforms. **Which nodes are an Instance's Sandbox nodes, and who follows that s
 - The Orchestrator, the operator, agent-sandbox, each Custodian and the cache keep the placement of an ordinary pod;
   `sandbox.*` names Sandboxes and Command pods only.
 - **In the node's-kernel case, a pair on one node shares that node's kernel.** Workspace code that leaves its containers
-  there is on the node of its own Custodian. The VM case and the gVisor case put a kernel boundary between them
-  (ADR-0085).
+  there is on the node of its own Custodian. The VM case puts a kernel boundary between them (ADR-0085).
 - A `NoExecute` taint an Instance tolerates on the Sandbox pod is tolerated verbatim: jr2 adds no `tolerationSeconds`,
   so a Sandbox stays through the taint for as long as its Lease is renewed (ADR-0021).

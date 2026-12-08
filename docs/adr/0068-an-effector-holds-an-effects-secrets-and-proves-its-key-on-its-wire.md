@@ -103,12 +103,12 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
     ([ADR-0001](0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)),
     which names its Workspace object, the Effect by its slot in the Assembly, and a random value. The operator reads the
     rest from the converged ConfigMap, never from the object: the image, and the name of each secret that the command
-    names. It makes one pod, one time. The image is the one that the command states (`command(argv, { image })`,
-    resolved as a Sandbox Image is,
+    names. It makes one pod, one time. The image is the one that the Workspace states for its Command pods
+    (`workspace(body, { effector: { image } })`, resolved as a Sandbox Image is,
     [ADR-0037](0037-a-sandbox-image-is-built-or-brought-jr2-adds-only-the-guest-agent.md)), or the Workspace's Sandbox
-    Image. An image that a command states needs what a Sandbox Image needs, `git` on the `PATH` first: the guest agent
-    clones the Repo and takes the commit with the image's git. The pod's first process is the guest agent, which an init
-    container copies in, as in a Sandbox. The pod runs on the RuntimeClass of the Instance's Sandboxes
+    Image. An image that a Workspace states for them needs what a Sandbox Image needs, `git` on the `PATH` first: the
+    guest agent clones the Repo and takes the commit with the image's git. The pod's first process is the guest agent,
+    which an init container copies in, as in a Sandbox. The pod runs on the RuntimeClass of the Instance's Sandboxes
     ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md)), with its
     Workspace's Size ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), with no Docker
     access, no User Container and no restart.
@@ -377,6 +377,8 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
 
 ## Considered options
 
+- **An image that each command states (`command(argv, { image })`).** Rejected: one image for the Command pods of a
+  Workspace is simpler to state, to build and to mirror, and a command that needs a tool gets it in that image.
 - **Run a credentialed command in the Effector, with its child confined by Landlock.** Rejected: the program is
   Workspace code, and it runs with the Effector's uid beside each other secret, the push keys and the Effector's key.
   One mechanism of one kernel keeps it from those files, and Landlock governs files and not `connect()`, so three more

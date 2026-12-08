@@ -193,15 +193,15 @@ through the run host and holds no secret.
   against the Worktree's own HEAD, never the pin, so the commits the Agent made after an approved one are not edits;
   when it cannot tell, it says dirty. That is the Sandbox's word, and it decides nothing. The child's env is what the
   author named, a secret's value or its file's path, plus `PATH`, `HOME` and `TMPDIR`, and nothing else. `PATH` is the
-  image's own, and `argv[0]` is looked up there: the tools are the author's, in the image that the command states
-  (`image`, resolved as a Sandbox Image is) or in the Workspace's Sandbox Image. Its cwd is the checkout. Its output is
-  scrubbed as it streams, in the Effector, before it is cut to its tail (ADR-0068). The Agent's files are the author's
-  choice to run (a tool's plugins, a `local-exec`, a `credential_process`), so "no program the Agent's files name runs"
-  is not claimed for it. Its claims are three: the Agent never reads or spends the secret, the tool sees a pinned commit
-  and not the live Worktree, and the output is scrubbed. A Workspace with no Repo Slot has no commit to run it against,
-  so there it is refused, by `jr2 up` and at invoke, with the fix: declare a slot, or name no secret, and it runs in
-  `/work` beside the Agent (ADR-0051). A run of the live files under a credential is the claim this kind exists not to
-  make.
+  image's own, and `argv[0]` is looked up there: the tools are the author's, in the image that the Workspace states for
+  its Command pods (`effector: { image }`, resolved as a Sandbox Image is) or in the Workspace's Sandbox Image. Its cwd
+  is the checkout. Its output is scrubbed as it streams, in the Effector, before it is cut to its tail (ADR-0068). The
+  Agent's files are the author's choice to run (a tool's plugins, a `local-exec`, a `credential_process`), so "no
+  program the Agent's files name runs" is not claimed for it. Its claims are three: the Agent never reads or spends the
+  secret, the tool sees a pinned commit and not the live Worktree, and the output is scrubbed. A Workspace with no Repo
+  Slot has no commit to run it against, so there it is refused, by `jr2 up` and at invoke, with the fix: declare a slot,
+  or name no secret, and it runs in `/work` beside the Agent (ADR-0051). A run of the live files under a credential is
+  the claim this kind exists not to make.
 - **A `push` pushes a Worktree's branch to its Repo Slot's Binding**, from the Effector of its Workspace's Custodian:
   `push({ pin?, sign?, squash?, force?, slot?, timeout? })`, with `worktree` in its input and no `to` and no `branch`.
   `slot` stays static: a Machine with one slot leaves it out, and a Machine with two names it. The Orchestrator finds

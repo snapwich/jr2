@@ -15,8 +15,8 @@ gives jr2 a way to know a Caller with no kube credentials, a scope for each act,
   credential decides. A credential that an authenticator claims and then finds bad is 401; it never falls through to the
   next one. A credential that no authenticator claims is 401. `via` names the authenticator (`token`, `jwt`, `hook`),
   `name` is the Caller's name for that authenticator, `may` is its scopes (below), and `onBehalfOf` is the Caller's
-  claim about the party it acts for. The principals inside the Orchestrator stay outside the seam: an Agent's control
-  token and the publish token
+  claim about the party it acts for. Two credentials stay outside the seam: a Harness's control credential
+  ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)) and the publish token
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) are not Callers, and no
   authenticator makes a Caller from one. So a Harness's key still reaches no Gate (ADR-0013).
 - **The Instance token is one authenticator.** It gives the Caller `{ via: "token", name: "instance" }`, with every

@@ -81,7 +81,7 @@ The template of the Sandbox CR holds:
   ([ADR-0085](0085-a-sandbox-runs-on-a-kernel-of-its-own-and-only-such-a-sandbox-gets-docker.md));
 - the pod's place behind the Fence: the labels that the pair's NetworkPolicy selects, and the address of the Custodian's
   Service as its only DNS server (`dnsPolicy: None`) (ADR-0084);
-- in the VM case and the gVisor case, the RuntimeClass of that case (ADR-0085);
+- in the VM case, the RuntimeClass of that case (ADR-0085);
 - the Size as resources and the priority class `jr2-sandbox`
   ([ADR-0060](0060-a-workspace-states-its-size-and-jr2-reserves-all-of-it.md)), the placement from `sandbox.*`, and a
   soft affinity that keeps the Sandbox and its Custodian on one node

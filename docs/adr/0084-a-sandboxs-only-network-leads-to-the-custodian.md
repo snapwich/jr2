@@ -117,18 +117,19 @@ and that holds when Workspace code is root in the Sandbox.
   ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)). Its dials pass the dial guard, and its own policy
   admits the Orchestrator alone. The check pod is made as a Custodian is made and calls a model as a Turn calls it
   ([ADR-0019](0019-one-converging-command-against-the-current-context.md)).
-- **`jr2 up` checks the Fence at each converge, and refuses to converge while it does not hold.** It runs a one-shot
-  pair in the Instance's namespace: a pod with the role, the RuntimeClass and the DNS setting of a Sandbox, with no
-  privilege, and a Custodian for it. From that pod, a dial to the cloud metadata address, to the API Service, to a
+- **`jr2 up` checks the Fence at each converge, and refuses to converge while it does not hold.** It runs one short pod
+  in the Instance's namespace, with the role, the RuntimeClass and the DNS setting of a Sandbox, and with no privilege.
+  No Custodian is made for it, and no pair's policy names it, so the namespace's default deny for Workspace code is all
+  that applies to it. From that pod, a dial to the cloud metadata address, to the API Service, to the cluster DNS, to a
   public IPv4 address and a public IPv6 address, and a UDP packet to ports 53 and 443 of a public address, must each get
-  no answer. A lookup of a permitted name must get the Custodian's address, and a TLS connection to that name must reach
-  the Custodian. The pod's program is jr2's own, static, and it starts in milliseconds: it dials each target from its
-  first instant, again each 50 ms for 5 seconds, and one last time. A target that answered at any time fails the check,
-  so the check sees a policy that the CNI enforces late, as far as that time is longer than the start of the pod's first
-  program. On kindnet, with the pod on Kata, the program started 58 to 158 ms before that time ended, and the check
-  refused 6 converges of 6 (2026-12-06): the margin is small, and a pod that starts more slowly can pass. A cluster
-  whose CNI enforces no NetworkPolicy, or enforces it late, fails the first part, and the refusal names the CNI as the
-  likely cause. The pod has no privilege, so the check does not test a forged source address (below).
+  no answer. The check does not test that a permitted name resolves to a Custodian, or that a pair's policy admits a
+  guest agent to its Custodian. The pod's program is jr2's own, static, and it starts in milliseconds: it dials each
+  target from its first instant, again each 50 ms for 5 seconds, and one last time. A target that answered at any time
+  fails the check, so the check sees a policy that the CNI enforces late, as far as that time is longer than the start
+  of the pod's first program. On kindnet, with the pod on Kata, the program started 58 to 158 ms before that time ended,
+  and the check refused 6 converges of 6 (2026-12-06): the margin is small, and a pod that starts more slowly can pass.
+  A cluster whose CNI enforces no NetworkPolicy, or enforces it late, fails the first part, and the refusal names the
+  CNI as the likely cause. The pod has no privilege, so the check does not test a forged source address (below).
 - **The Fence trusts the cluster's CNI, and the people who can change it.** jr2 trusts each person who can change a
   NetworkPolicy or a pod's labels in the Instance's namespace, who can create a pod there (a pod with a pair's label is
   admitted to that pair's Custodian), or who can change the CNI or a node. jr2 does not trust a person who can create
@@ -136,6 +137,9 @@ and that holds when Workspace code is root in the Sandbox.
 
 ## Considered options
 
+- **A Custodian beside the check pod**, so that the check also tests that a permitted name resolves to the Custodian.
+  Rejected: one pod is simpler and faster, and it finds the two faults that the check is for, a CNI that enforces no
+  NetworkPolicy and a CNI that enforces it late.
 - **An isolated segment as the Sandbox's only network.** A second pod network (Multus) put each Sandbox on a bridge of
   its node, in a VLAN of its own, with a rule table of the node as a second barrier, and one Custodian pod for each
   Instance on each Sandbox node held the uplink. It did not depend on the CNI's enforcement, and it carried a connection

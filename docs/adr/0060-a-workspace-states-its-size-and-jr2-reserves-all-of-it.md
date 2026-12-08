@@ -64,8 +64,7 @@ follows Agent Substrate's, because that keeps a door to Substrate open at low co
   limit stops, and the guest's kernel then kills the process with the highest mark, an Agent's
   ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)), while the `sandbox` container is below
   its limit. jr2 tells the Agent that kill with its cause (ADR-0061). A split keeps the other container's programs
-  inside a limit of their own; an author need not give one. In the gVisor case no run has measured how a container's
-  limit holds.
+  inside a limit of their own; an author need not give one.
 - **A Command pod has its Workspace's Size**, reserved whole as a Sandbox's is, for the life of its command
   ([ADR-0068](0068-an-effector-holds-an-effects-secrets-and-proves-its-key-on-its-wire.md)), and the RuntimeClass's
   overhead with it. It has one container, so no split applies.

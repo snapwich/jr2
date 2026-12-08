@@ -410,6 +410,13 @@ The Harness of the Instance Custodian, which serves no Sandbox: the Turns of eve
 a Workspace encloses that Agent. It has no Worktree, and it keeps a conversation only while a live run holds it.
 _Avoid_: shared harness, global harness, dev harness
 
+**control credential**:
+The key of a Harness, which the Harness proves to the Orchestrator on each connection that it opens for an Agent. With
+it the Harness acts for the Agents that run on it and for no other: it reads an Agent's Menu, delivers its pick and
+sends its conversation. No Sandbox holds it. It is not a Caller's credential: it starts no run, reads no run state and
+answers no Gate.
+_Avoid_: control token, Sandbox token, agent token, Harness principal, control principal
+
 **Custodian**:
 The pod of jr2's own programs that is outside a Sandbox and serves that one Sandbox, or serves none as the Instance
 Custodian. It holds each secret that the Sandbox's work uses, and it decides all traffic out of the Sandbox: it carries
@@ -526,9 +533,8 @@ are read from)
 
 **Isolation case**:
 Which kernel an Instance's Sandboxes run on: a fact of the Instance, which follows its Sandbox nodes, never a choice of
-one Sandbox. There are three, and an Instance has the first one that its Sandbox nodes can give. In the VM case each
-Sandbox has a kernel of its own, in a virtual machine. In the gVisor case each has gVisor's kernel, which is a process
-on the node. In the node's-kernel case each shares the node's kernel. `jr2 up` says so at each converge of an Instance
+one Sandbox. There are two, and an Instance has the VM case where its Sandbox nodes can give it. In the VM case each
+Sandbox has a kernel of its own, in a virtual machine. In the node's-kernel case each shares the node's kernel. `jr2 up` says so at each converge of an Instance
 that is not in the VM case.
 _Avoid_: runtime, tier, isolation mode, isolation level, sandbox mode, Kata case (Kata is one mechanism of the VM case),
 Kata mode

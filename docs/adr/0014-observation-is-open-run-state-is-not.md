@@ -47,9 +47,9 @@ guarded        each route below, opened by one scope of a Caller   run state + c
   that Workflow, and `GET /gates` (its entries are ADR-0011's) and the `gates` of `GET /runs/:id` list only the Gates
   that the Caller may answer. Neither gives the run's `context`. `GET /runs/resolve` answers ids to a Caller with any
   scope, for the Workflows of its scopes. `GET /whoami` answers any Caller. A route that no scope names stays the
-  Instance token's: the runtime Chart routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), `GET /repos`, a
-  Hook's log (`GET /hooks/:name`, which can hold a payload's fields and a handler's words), and the Instance-token door
-  on `/agents/:iid/*` (ADR-0013) except the conversation route, which takes only a control token
+  Instance token's: the runtime Chart routes (`PUT` and `DELETE /workflows/:wrapper/charts/:name`), a Hook's log
+  (`GET /hooks/:name`, which can hold a payload's fields and a handler's words), and the Instance-token door on
+  `/agents/:iid/*` (ADR-0013) except the conversation route, which takes only a Harness's control credential
   ([ADR-0023](0023-the-harness-prints-the-conversation.md)). `POST /hooks/:name` is outside the bands: the Hook's own
   verifier authenticates it ([ADR-0011](0011-workflow-defined-events.md)). The band is named for what it checks, not for
   a role — "operator" in this repo is the Kubernetes operator (ADR-0001).
