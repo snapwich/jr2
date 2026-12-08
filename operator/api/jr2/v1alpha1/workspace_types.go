@@ -269,8 +269,10 @@ type LostState struct {
 	// UID is the pod's recorded UID.
 	// +optional
 	UID string `json:"uid,omitempty"`
-	// Reason is a word: `PodDeleted`, `PodReplaced`, `PodFailed`, `PodSucceeded`, `PodTerminating`,
-	// `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+	// Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
+	// status.reason, such as the kubelet's `Evicted` or `Terminated`, or `PodFailed` or
+	// `PodSucceeded` when the pod has no reason of its own. Else it is one of `PodDeleted`,
+	// `PodReplaced`, `PodTerminating`, `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
 	Reason string `json:"reason"`
 	// Message is the pod's own message, or the operator's words.
 	// +optional
