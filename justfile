@@ -295,7 +295,7 @@ operator-test:
 
 # --- the Effector (ADR-0068; requires go) ---
 #
-# The static binary the Harness image carries at /opt/jr2/bin/effector. Its tests are loopback only.
+# The Go module of the Effector, the guest agent (jr2-guest) and the proxy (jr2-proxy). Its tests are loopback only.
 
 # run the Effector's tests
 effector-test:
