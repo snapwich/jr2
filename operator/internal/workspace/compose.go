@@ -945,14 +945,17 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 	if floor := resource.MustParse("64Mi"); shm.Cmp(floor) < 0 {
 		shm = floor
 	}
-	env := []corev1.EnvVar{
+	// First the Instance's `sandbox.env` (ADR-0059, ADR-0076), then jr2's own, so a name of both is
+	// jr2's; `sandbox.envFrom` is the container's envFrom, below each `env` entry.
+	env := append([]corev1.EnvVar{}, in.C.SandboxEnv.Env...)
+	env = append(env, []corev1.EnvVar{
 		{Name: EnvGuestHarness, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestHarness))},
 		{Name: EnvGuestHarnessKey, Value: k.Harness},
 		{Name: EnvGuestEffector, Value: net.JoinHostPort(k.Address, strconv.Itoa(PortGuestEffector))},
 		{Name: EnvGuestEffectorKey, Value: k.Effector},
 		{Name: EnvGuestHarnessValue, Value: harnessValue},
 		{Name: EnvGuestEffectorValue, Value: effectorValue},
-	}
+	}...)
 	env = append(append(env, trustEnv()...), cpuHints("sandbox")...)
 	mounts := []corev1.VolumeMount{
 		{Name: volWork, MountPath: WorkDir},
@@ -981,6 +984,8 @@ func SandboxTemplate(in Input, k SandboxKeys) (*corev1.PodTemplateSpec, error) {
 		Image:   in.F.Image,
 		Command: []string{GuestBinary},
 		Env:     env,
+		// `sandbox.envFrom` (ADR-0059, ADR-0076): each `env` entry wins over a key of the same name.
+		EnvFrom: in.C.SandboxEnv.EnvFrom,
 		Resources: corev1.ResourceRequirements{
 			// The Size reserved whole: request = limit (ADR-0060), and the disk of /work.
 			Requests: corev1.ResourceList{corev1.ResourceCPU: shareCPU, corev1.ResourceMemory: shareMem,

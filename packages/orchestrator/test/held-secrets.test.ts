@@ -18,6 +18,7 @@ import {
   isProxyEnv,
   PROXY_ENV,
   LOADER_ENV,
+  CONTAINER_ENV,
   RESERVED_HELD_ENV,
   standIn,
   type HeldLookups,
@@ -745,5 +746,109 @@ test("R7 and R9 for an MCP server: an https url with a secret, and hosts that ho
       mcp: { a: { url: "https://mcp.a.example/mcp", secret: "A_TOKEN" } },
     }),
     /secrets\[0\]\.hosts leaves out mcp\.a\.example, the host of mcp\.a\.url, whose secret A_TOKEN is/,
+  );
+});
+
+// ADR-0059, ADR-0076: `sandbox.env` and `sandbox.envFrom` reach the `sandbox` container alone, so
+// they take the names that a Workspace's env takes (the operator's reservedEnv: JR2_, trust, proxy,
+// loader, container) and no model key: the Agent reads each value of the Sandbox.
+test("sandbox.env and each key that sandbox.envFrom loads take the names of a Workspace's env, and no model key (ADR-0059, ADR-0076)", async () => {
+  const table = await reservedEnvTable();
+  assert.deepEqual([...CONTAINER_ENV].sort(), table.of("container"));
+  for (const name of [...table.of("trust", "proxy", "loader", "container"), "JR2_MENU_ONLY", "https_proxy"]) {
+    assert.match(
+      refusal({ sandbox: { env: [{ name, value: "/x" }] } }),
+      new RegExp(`^sandbox\\.env\\[0\\] sets ${name},`),
+      name,
+    );
+    assert.match(
+      refusal(
+        { sandbox: { envFrom: [{ configMapRef: { name: "c" } }] } },
+        { envFromKeys: new Map([["configmap/c", ["LOG_LEVEL", name]]]) },
+      ),
+      new RegExp(`^sandbox\\.envFrom\\[0\\] loads ConfigMap "c", which carries ${name},`),
+      name,
+    );
+  }
+  // The names that the Harness sets in its own env are not the Sandbox's: a build may set TMPDIR.
+  for (const name of [...table.of("domain").filter((n) => !n.startsWith("JR2_")), "E2E_SANDBOX_MARK"]) {
+    rules({ sandbox: { env: [{ name, value: "/x" }] } });
+  }
+  assert.match(
+    refusal({ sandbox: { envFrom: [{ prefix: "JR2_", secretRef: { name: "empty" } }] } }, { envFromKeys: new Map() }),
+    /^sandbox\.envFrom\[0\]\.prefix JR2_ makes names of jr2's own/,
+  );
+  assert.match(
+    refusal({ sandbox: { env: [{ name: "ANTHROPIC_API_KEY", value: SECRET }] } }),
+    /^sandbox\.env\[0\] sets ANTHROPIC_API_KEY, a model key, and the Agent reads each value of the Sandbox — hold it instead: secrets: \[/,
+  );
+  assert.match(
+    refusal(
+      { sandbox: { envFrom: [{ secretRef: { name: "team" } }] } },
+      { envFromKeys: new Map([["secret/team", ["OPENAI_API_KEY"]]]) },
+    ),
+    /^sandbox\.envFrom\[0\] loads Secret "team", which carries OPENAI_API_KEY — a model key/,
+  );
+});
+
+// ADR-0059: a Held secret's Stand-in is an env value of its name in the `sandbox` container of a
+// Sandbox that it is granted to, so `sandbox.env` and `sandbox.envFrom` take no such name.
+test("a Held secret's name is no name of sandbox.env and no key of sandbox.envFrom (ADR-0059)", () => {
+  assert.match(
+    refusal({ ...held({}), sandbox: { env: [{ name: "GATEWAY_KEY", value: "x" }] } }),
+    /^secrets\[0\]\.name GATEWAY_KEY is also set by sandbox\.env\[0\]/,
+  );
+  assert.match(
+    refusal(
+      { ...held({}), sandbox: { envFrom: [{ prefix: "GATEWAY_", configMapRef: { name: "c" } }] } },
+      { envFromKeys: new Map([["configmap/c", ["KEY"]]]) },
+    ),
+    /^secrets\[0\]\.name GATEWAY_KEY is also a key that sandbox\.envFrom\[0\] loads from ConfigMap "c"/,
+  );
+});
+
+// ADR-0059, ADR-0076: a held value, and a Secret of the kit's, reach the Sandbox under no name. The
+// literals of each tier are the kit's: neither tier reads the other's.
+test("R13 for the Sandbox: no held value and no Secret of the kit's reaches sandbox.env or sandbox.envFrom (ADR-0059)", () => {
+  const ref = { name: "team", key: "gateway" };
+  const lookups: HeldLookups = { secretKeys: () => ["gateway"] };
+  const config = (sandbox: JR2Config["sandbox"]): JR2Config => ({
+    secrets: [{ name: "GATEWAY_KEY", valueFrom: { secretKeyRef: ref }, hosts: ["gw.example.com"] }],
+    sandbox,
+  });
+  assert.match(
+    refusal(config({ env: [{ name: "GW", valueFrom: { secretKeyRef: ref } }] }), lookups),
+    /^sandbox\.env\[0\] reads key "gateway" of Secret "team", which GATEWAY_KEY holds/,
+  );
+  assert.match(
+    refusal(config({ envFrom: [{ secretRef: { name: "team" } }] }), lookups),
+    /^sandbox\.envFrom\[0\] loads Secret "team", which GATEWAY_KEY holds/,
+  );
+  assert.match(
+    refusal({ ...held({}), sandbox: { env: [{ name: "COPY", value: SECRET }] } }),
+    /^sandbox\.env\[0\] \(COPY\) is set to the value GATEWAY_KEY holds/,
+  );
+  for (const secret of ["jr2-instance", "jr2-held-tls", "jr2-custodian-slot-3", "jr2-harness-env", "jr2-sandbox-env"]) {
+    assert.match(
+      refusal({ sandbox: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "k" } } }] } }),
+      new RegExp(`^sandbox\\.env\\[0\\] \\(X\\) reads Secret "${secret}", which is the kit's`),
+    );
+    assert.match(
+      refusal({ sandbox: { envFrom: [{ secretRef: { name: secret } }] } }),
+      new RegExp(`^sandbox\\.envFrom\\[0\\] loads Secret "${secret}", which is the kit's`),
+    );
+  }
+  // harness.env reads no literal of the Sandbox's tier either.
+  assert.match(
+    refusal({ harness: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: "jr2-sandbox-env", key: "k" } } }] } }),
+    /^harness\.env\[0\] \(X\) reads Secret "jr2-sandbox-env", which is the kit's/,
+  );
+  // Another key of the same Secret, and a Secret of the user's that holds nothing held, are the user's.
+  rules(
+    config({
+      env: [{ name: "REGION", valueFrom: { secretKeyRef: { name: "team", key: "region" } } }],
+      envFrom: [{ secretRef: { name: "other" } }],
+    }),
+    lookups,
   );
 });

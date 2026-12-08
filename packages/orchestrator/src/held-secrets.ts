@@ -23,16 +23,18 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { isStdioServer, type JR2Config, type HarnessEnvVar } from "./config.ts";
+import { isStdioServer, type JR2Config, type HarnessEnvVar, type SandboxEnvVar } from "./config.ts";
 import { MODEL_KEYS, MODEL_KEY_PROVIDERS, SIGNING_CREDENTIALS } from "./model-keys.ts";
 import {
   CUSTODIAN_SERVICE,
+  HARNESS_ENV_SECRET,
   HELD_CA_SECRET,
   HELD_SECRETS_SECRET,
   HELD_TLS_SECRET,
   INSTANCE_EFFECTOR,
   INSTANCE_HARNESS_SERVICE,
   INSTANCE_SECRET,
+  SANDBOX_ENV_SECRET,
 } from "./names.ts";
 import type { PlacementRoute } from "./parts.ts";
 import { sign } from "./tokens.ts";
@@ -56,6 +58,9 @@ const KIT_SECRETS: readonly string[] = [
   INSTANCE_EFFECTOR,
   `${INSTANCE_HARNESS_SERVICE}-token`,
   `${INSTANCE_HARNESS_SERVICE}-standins`,
+  // The literals of each tier of the user's env (ADR-0059, ADR-0076): neither tier reads the other's.
+  HARNESS_ENV_SECRET,
+  SANDBOX_ENV_SECRET,
 ];
 const KIT_SECRET_PREFIXES: readonly string[] = [
   `${HELD_SECRETS_SECRET}-`,
@@ -248,6 +253,33 @@ export function harnessEnvNameFault(name: string): string | undefined {
   return undefined;
 }
 
+/** The names that jr2 sets in the `sandbox` container of each Sandbox (ADR-0060, ADR-0076): the role
+ * `container` of operator/testdata/reserved-env.json; a test compares the two. */
+export const CONTAINER_ENV: readonly string[] = ["PATH", "HOME", "OMP_NUM_THREADS", "PYTHON_CPU_COUNT", "GOMAXPROCS"];
+
+/**
+ * Why a name of the Sandbox container's env from the user — a name of `sandbox.env`, or a key that
+ * `sandbox.envFrom` loads, with its prefix — is jr2's (ADR-0059, ADR-0076), or undefined when the
+ * user may set it. They are the names that the operator refuses in a Workspace's env (its
+ * `reservedEnv`): each `JR2_` name, and the roles trust, proxy, loader and container. A known model
+ * key and a Held secret's name are refused apart.
+ */
+export function sandboxEnvNameFault(name: string): string | undefined {
+  if (name.startsWith("JR2_")) return "JR2_ names are jr2's own, and the guest agent takes them from jr2 alone";
+  if (MECHANISM_ENV.includes(name)) {
+    return "a trust variable, which jr2 sets in the Sandbox to the Sandbox's CA. Put a private CA in harness.caBundle";
+  }
+  if (isProxyEnv(name)) {
+    return (
+      "a proxy variable, and a Sandbox has no proxy: each connection goes to the Custodian's proxy, which sends " +
+      "nothing on to another proxy. Give each host an Egress entry (ADR-0084)"
+    );
+  }
+  if (LOADER_ENV.includes(name)) return "a variable that loads code from a path, which jr2 keeps as its own";
+  if (CONTAINER_ENV.includes(name)) return "which jr2 sets in the Sandbox's container (ADR-0060, ADR-0076)";
+  return undefined;
+}
+
 /** The names that no held secret may take (R2): its Stand-in is an env value of that name in the
  * Agent's domain (ADR-0059). They are the trust and the proxy variables, the variables that load
  * code (`LOADER_ENV`), the ones jr2 sets in a Sandbox's container (`PATH`, `HOME`, the CPU hints),
@@ -259,11 +291,7 @@ export const RESERVED_HELD_ENV: readonly string[] = [
   ...MECHANISM_ENV,
   ...PROXY_ENV,
   ...LOADER_ENV,
-  "PATH",
-  "HOME",
-  "OMP_NUM_THREADS",
-  "PYTHON_CPU_COUNT",
-  "GOMAXPROCS",
+  ...CONTAINER_ENV,
   "TMPDIR",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
@@ -473,6 +501,57 @@ export function heldSecretsOf(
     }
   }
 
+  // The Sandbox's tier (ADR-0059, ADR-0076): `sandbox.env` and each key that `sandbox.envFrom` loads
+  // take the names that a Workspace's env takes (the operator's `reservedEnv`), and no model key: the
+  // Agent reads each value of the Sandbox, so a model key is held instead.
+  const sandbox = config.sandbox ?? {};
+  const sandboxEnv = sandbox.env ?? [];
+  const sourceKeys = (ref: { prefix?: string; secretRef?: { name: string }; configMapRef?: { name: string } }) => {
+    const lookup = ref.secretRef
+      ? `secret/${ref.secretRef.name}`
+      : ref.configMapRef
+        ? `configmap/${ref.configMapRef.name}`
+        : "";
+    const where = ref.secretRef ? `Secret "${ref.secretRef.name}"` : `ConfigMap "${ref.configMapRef?.name}"`;
+    // The env var names, as the kubelet writes them: `prefix` first.
+    return { where, keys: (lookups.envFromKeys?.get(lookup) ?? []).map((k) => (ref.prefix ?? "") + k) };
+  };
+  for (const [i, v] of sandboxEnv.entries()) {
+    const fault = sandboxEnvNameFault(v.name);
+    if (fault !== undefined) throw new Error(`sandbox.env[${i}] sets ${v.name}, ${fault}. Drop the entry.`);
+    if (v.name in MODEL_KEYS) {
+      throw new Error(
+        `sandbox.env[${i}] sets ${v.name}, a model key, and the Agent reads each value of the Sandbox — hold it ` +
+          `instead: secrets: [${heldLine(v)}] (ADR-0059)`,
+      );
+    }
+  }
+  for (const [i, ref] of (sandbox.envFrom ?? []).entries()) {
+    if (ref.prefix !== undefined && ref.prefix.startsWith("JR2_")) {
+      throw new Error(
+        `sandbox.envFrom[${i}].prefix ${ref.prefix} makes names of jr2's own: JR2_ names are jr2's (ADR-0076). ` +
+          "Give the source another prefix.",
+      );
+    }
+    const { where, keys } = sourceKeys(ref);
+    for (const key of keys) {
+      const fault = sandboxEnvNameFault(key);
+      if (fault !== undefined) {
+        throw new Error(
+          `sandbox.envFrom[${i}] loads ${where}, which carries ${key}, ${fault}. Drop the key, or give the source a prefix.`,
+        );
+      }
+      if (key in MODEL_KEYS) {
+        throw new Error(
+          `sandbox.envFrom[${i}] loads ${where}, which carries ${key} — a model key, and the Agent reads each value ` +
+            "of the Sandbox. Hold it " +
+            `instead: secrets: [{ name: "${key}", valueFrom: { secretKeyRef: { name: "${ref.secretRef?.name ?? "<secret>"}", key: "${key}" } } }], ` +
+            `and drop the key from that ${ref.secretRef ? "Secret" : "ConfigMap"} (ADR-0059)`,
+        );
+      }
+    }
+  }
+
   // R1: a known model key. The Harness holds Stand-ins only, and the key is held instead (ADR-0059).
   for (const [i, v] of env.entries()) {
     if (!(v.name in MODEL_KEYS)) continue;
@@ -575,6 +654,24 @@ export function heldSecretsOf(
     if (envNames.has(e.name)) {
       throw new Error(
         `${e.at}.name ${e.name} is also set by harness.env — drop that entry; the Harness sees the Stand-in (ADR-0059)`,
+      );
+    }
+    // The Stand-in of a Held secret is an env value of its name in the `sandbox` container of a
+    // Sandbox whose `workspace()` grants it (ADR-0059): `sandbox.env` and `sandbox.envFrom` take no
+    // such name.
+    const inSandboxEnv = sandboxEnv.findIndex((v) => v.name === e.name);
+    if (inSandboxEnv >= 0) {
+      throw new Error(
+        `${e.at}.name ${e.name} is also set by sandbox.env[${inSandboxEnv}] — drop that entry; a Sandbox that the ` +
+          "secret is granted to holds its Stand-in under that name (ADR-0059)",
+      );
+    }
+    for (const [i, ref] of (sandbox.envFrom ?? []).entries()) {
+      const { where, keys } = sourceKeys(ref);
+      if (!keys.includes(e.name)) continue;
+      throw new Error(
+        `${e.at}.name ${e.name} is also a key that sandbox.envFrom[${i}] loads from ${where} — a Sandbox that the ` +
+          "secret is granted to holds its Stand-in under that name. Drop the key, or give the source a prefix (ADR-0059)",
       );
     }
 
@@ -722,6 +819,49 @@ export function heldSecretsOf(
       throw new Error(
         `harness.envFrom[${i}] loads Secret "${secret}", which ${by} holds — the Harness would hold ` +
           "the value. Move the held key to a Secret harness.envFrom does not load (ADR-0059)",
+      );
+    }
+  }
+
+  // R13 for the Sandbox's tier (ADR-0059, ADR-0076): a held value, and a Secret of the kit's, reach
+  // the Sandbox under no name, as they reach no Harness.
+  for (const [i, v] of sandboxEnv.entries()) {
+    const ref = (v.valueFrom as { secretKeyRef?: { name?: string; key?: string } } | undefined)?.secretKeyRef;
+    if (ref?.name !== undefined && isKitSecret(ref.name)) {
+      throw new Error(
+        `sandbox.env[${i}] (${v.name}) reads Secret "${ref.name}", which is the kit's and never the Sandbox's. ` +
+          "Drop the entry (ADR-0059)",
+      );
+    }
+    const by = ref?.name !== undefined ? heldBy(ref.name, ref.key) : undefined;
+    if (by !== undefined) {
+      throw new Error(
+        `sandbox.env[${i}] reads key "${ref!.key}" of Secret "${ref!.name}", which ${by} holds — the Agent would ` +
+          `read the value as ${v.name}. Drop the entry; grant the secret to the workspace() instead (ADR-0059)`,
+      );
+    }
+    const same = v.value !== undefined ? Object.keys(literals).find((n) => literals[n] === v.value) : undefined;
+    if (same !== undefined) {
+      throw new Error(
+        `sandbox.env[${i}] (${v.name}) is set to the value ${same} holds — the Agent would read the value. Drop ` +
+          "the entry; grant the secret to the workspace() instead (ADR-0059)",
+      );
+    }
+  }
+  for (const [i, ref] of (sandbox.envFrom ?? []).entries()) {
+    const secret = ref.secretRef?.name;
+    if (secret === undefined) continue;
+    if (isKitSecret(secret)) {
+      throw new Error(
+        `sandbox.envFrom[${i}] loads Secret "${secret}", which is the kit's and never the Sandbox's. ` +
+          "Drop the entry (ADR-0059)",
+      );
+    }
+    const by = heldBy(secret);
+    if (by !== undefined) {
+      throw new Error(
+        `sandbox.envFrom[${i}] loads Secret "${secret}", which ${by} holds — the Agent would read ` +
+          "the value. Move the held key to a Secret sandbox.envFrom does not load (ADR-0059)",
       );
     }
   }
@@ -904,7 +1044,7 @@ export function normalHost(raw: string): string {
 }
 
 /** The `secrets` line R1 hands back, built from the entry it refuses. */
-function heldLine(v: HarnessEnvVar): string {
+function heldLine(v: HarnessEnvVar | SandboxEnvVar): string {
   const ref = (v.valueFrom as { secretKeyRef?: { name?: string; key?: string } } | undefined)?.secretKeyRef;
   if (ref?.name && ref.key) {
     return `{ name: "${v.name}", valueFrom: { secretKeyRef: { name: "${ref.name}", key: "${ref.key}" } } }`;

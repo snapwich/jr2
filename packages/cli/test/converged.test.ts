@@ -69,6 +69,11 @@ const config: JR2Config = {
   sandbox: {
     nodeSelector: { "kubernetes.io/arch": "amd64" },
     tolerations: [{ key: "jr2.dev/sandbox", operator: "Exists", effect: "NoSchedule" }],
+    env: [
+      { name: "BUILD_MODE", value: "fixture-build-mode-0006" },
+      { name: "TEAM_REGISTRY", valueFrom: { configMapKeyRef: { name: "team", key: "registry" } } },
+    ],
+    envFrom: [{ configMapRef: { name: "build-env" } }],
   } as never,
 };
 
@@ -237,6 +242,29 @@ test("the converged facts carry harness.env as refs, and no value of it", () => 
     fixtureInput({ config: { ...config, harness: { ...config.harness, env: [], envFrom: [] } } }),
   );
   assert.equal(none.converged.harnessEnv, undefined);
+});
+
+// ADR-0059, ADR-0076: `sandbox.env` and `sandbox.envFrom` go to the operator once for the Instance,
+// for the `sandbox` container of each Sandbox. A literal value is never in the ConfigMap: it is a key
+// of the Secret `jr2-sandbox-env`, by the entry's name, apart from the Harness's tier.
+test("the converged facts carry sandbox.env as refs, and no value of it", () => {
+  const { converged, secrets } = convergedOf(fixtureInput());
+  assert.deepEqual(converged.sandboxEnv, {
+    env: [
+      { name: "BUILD_MODE", valueFrom: { secretKeyRef: { name: "jr2-sandbox-env", key: "BUILD_MODE" } } },
+      { name: "TEAM_REGISTRY", valueFrom: { configMapKeyRef: { name: "team", key: "registry" } } },
+    ],
+    envFrom: [{ configMapRef: { name: "build-env" } }],
+  });
+  assert.ok(!JSON.stringify(converged.harnessEnv).includes("BUILD_MODE"), "sandbox.env is in the Harness's tier");
+  assert.ok(!JSON.stringify(converged.sandboxEnv).includes("TEAM_ZONE"), "harness.env is in the Sandbox's tier");
+  const text = JSON.stringify(convergedConfigMap({ name: "demo", namespace: "jr2-demo", converged }));
+  assert.ok(!text.includes("fixture-build-mode-0006"), "a value of sandbox.env is in the ConfigMap");
+  assert.ok(!JSON.stringify(secrets).includes("fixture-build-mode-0006"), "a container's Secret holds sandbox.env");
+  const none = convergedOf(
+    fixtureInput({ config: { ...config, sandbox: { ...config.sandbox, env: [], envFrom: [] } } }),
+  );
+  assert.equal(none.converged.sandboxEnv, undefined);
 });
 
 test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Harness and the Effector each get their own part", () => {

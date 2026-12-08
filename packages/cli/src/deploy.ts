@@ -23,8 +23,9 @@ import {
   HELD_MOUNT,
   heldManifestKey,
   heldSecretsSecret,
-  harnessEnvLiterals,
+  containerEnvLiterals,
   HARNESS_ENV_SECRET,
+  SANDBOX_ENV_SECRET,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
   IMAGES_MOUNT,
@@ -57,6 +58,7 @@ import {
   mcpTimeoutMs,
   type HeldManifest,
   type PriorityClasses,
+  type SandboxConfig,
 } from "@jr2/orchestrator/internal";
 
 export {
@@ -66,6 +68,7 @@ export {
   HARNESS_ENV_SECRET,
   INSTANCE_HARNESS_SERVICE,
   KIT_VERSION,
+  SANDBOX_ENV_SECRET,
   REPO_CACHE,
   STATE_PVC,
 };
@@ -533,6 +536,8 @@ export function instanceObjects(opts: {
    * mounts them in `jr2-hook-digests` (`hookDigestsObject`). Absent: none. */
   hookDigests?: Readonly<Record<string, string>>;
   harness?: HarnessConfig;
+  /** The config's `sandbox` block: the literals of `sandbox.env` go into `jr2-sandbox-env`. */
+  sandbox?: SandboxConfig;
   /** The config's `mcp` block (ADR-0079), for the `jr2-harness` ConfigMap. */
   mcp?: JR2Config["mcp"];
   /** Held secrets (ADR-0059): the Custodian's objects. The `jr2-held` ConfigMap is applied always —
@@ -701,15 +706,29 @@ export function instanceObjects(opts: {
     ...callerTokenObjects(opts.callerTokens ?? {}, meta),
     // The literal values of `harness.env` (ADR-0013, ADR-0059): a Secret of their own, never beside
     // the Instance token. The `harness` container of each Custodian reads each one by its name
-    // (`harnessEnvOf`). `jr2 up` deletes it when no literal is left.
-    ...(Object.keys(harnessEnvLiterals(opts.harness)).length
+    // (`containerEnvOf`). `jr2 up` deletes it when no literal is left.
+    ...(Object.keys(containerEnvLiterals(opts.harness)).length
       ? [
           {
             apiVersion: "v1",
             kind: "Secret",
             metadata: meta(HARNESS_ENV_SECRET),
             type: "Opaque",
-            stringData: harnessEnvLiterals(opts.harness),
+            stringData: containerEnvLiterals(opts.harness),
+          },
+        ]
+      : []),
+    // The literal values of `sandbox.env` (ADR-0013, ADR-0059): a Secret of their own, apart from the
+    // Harness's tier. The `sandbox` container of each Sandbox reads each one by its name
+    // (`containerEnvOf`). `jr2 up` deletes it when no literal is left.
+    ...(Object.keys(containerEnvLiterals(opts.sandbox)).length
+      ? [
+          {
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: meta(SANDBOX_ENV_SECRET),
+            type: "Opaque",
+            stringData: containerEnvLiterals(opts.sandbox),
           },
         ]
       : []),

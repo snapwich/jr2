@@ -53,6 +53,12 @@
     ],
     "envFrom": [{ "secretRef": { "name": "team-env" } }]
   },
+  "sandboxEnv": {
+    "env": [
+      { "name": "BUILD_MODE", "valueFrom": { "secretKeyRef": { "name": "jr2-sandbox-env", "key": "BUILD_MODE" } } }
+    ],
+    "envFrom": [{ "configMapRef": { "name": "build-env" } }]
+  },
   "workspaces": {
     "ticket/coder": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",

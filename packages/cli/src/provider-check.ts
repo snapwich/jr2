@@ -19,7 +19,7 @@
 // Custodian's policies give them. It lands where an ordinary pod lands (ADR-0052), with the priority class of the
 // control tier (ADR-0060), and it meets the Pod Security level `restricted`.
 
-import { HARNESS_CONFIG_KEY, type HarnessEnvEntry, type HarnessEnvFromEntry } from "@jr2/orchestrator/internal";
+import { HARNESS_CONFIG_KEY, type ContainerEnvEntry, type ContainerEnvFromEntry } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
 import { KIT_POD_SIZES, LABEL_INSTANCE, PREFLIGHT_MCP_ARG } from "./deploy.ts";
 import {
@@ -101,10 +101,10 @@ export function checkPodObjects(opts: {
   literals: Record<string, string>;
   /** The Instance's harness config (`harnessConfigJson`): names, never a value. */
   harnessJson: string;
-  /** `harness.env` and `harness.envFrom` (`harnessEnvOf`), a literal as a key of {@link checkHarnessEnvSecret}. */
-  harnessEnv: { env: HarnessEnvEntry[]; envFrom: HarnessEnvFromEntry[] };
-  /** The literal values of `harness.env`, by name (`harnessEnvLiterals`). */
-  harnessEnvLiterals: Record<string, string>;
+  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), a literal as a key of {@link checkHarnessEnvSecret}. */
+  harnessEnv: { env: ContainerEnvEntry[]; envFrom: ContainerEnvFromEntry[] };
+  /** The literal values of `harness.env`, by name (`containerEnvLiterals`). */
+  containerEnvLiterals: Record<string, string>;
   /** The roots and the user's `caBundle` (`trustObject`'s data), when there is a `caBundle`. */
   trust?: { "ca.crt": string; "roots.crt": string };
   clusterCidrs: readonly string[];
@@ -240,14 +240,14 @@ export function checkPodObjects(opts: {
           },
         ]
       : []),
-    ...(Object.keys(opts.harnessEnvLiterals).length
+    ...(Object.keys(opts.containerEnvLiterals).length
       ? [
           {
             apiVersion: "v1",
             kind: "Secret",
             metadata: meta(checkHarnessEnvSecret(o)),
             type: "Opaque",
-            data: Object.fromEntries(Object.entries(opts.harnessEnvLiterals).map(([k, v]) => [k, b64(v)])),
+            data: Object.fromEntries(Object.entries(opts.containerEnvLiterals).map(([k, v]) => [k, b64(v)])),
           },
         ]
       : []),

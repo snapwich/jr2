@@ -22,7 +22,8 @@ import { isIP } from "node:net";
 import {
   assemblyWorkspaceId,
   HARNESS_ENV_SECRET,
-  harnessEnvOf,
+  SANDBOX_ENV_SECRET,
+  containerEnvOf,
   heldSecretsSecret,
   isStdioServer,
   matchCredential,
@@ -32,8 +33,8 @@ import {
   type CarriedEffect,
   type CarriedSize,
   type EgressEntry as ConfigEgressEntry,
-  type HarnessEnvEntry,
-  type HarnessEnvFromEntry,
+  type ContainerEnvEntry,
+  type ContainerEnvFromEntry,
   type HeldManifest,
   type JR2Config,
   type PlacementWalk,
@@ -132,9 +133,12 @@ export type Converged = {
   gitCredentials?: Array<{ match: string; push?: string }>;
   clusterCidrs: string[];
   harnessConfig?: Record<string, unknown>;
-  /** `harness.env` and `harness.envFrom` (`harnessEnvOf`), for the `harness` container of each
+  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), for the `harness` container of each
    * Custodian alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-harness-env`, never here. */
-  harnessEnv?: { env?: HarnessEnvEntry[]; envFrom?: HarnessEnvFromEntry[] };
+  harnessEnv?: { env?: ContainerEnvEntry[]; envFrom?: ContainerEnvFromEntry[] };
+  /** `sandbox.env` and `sandbox.envFrom` (`containerEnvOf`), for the `sandbox` container of each
+   * Sandbox alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-sandbox-env`, never here. */
+  sandboxEnv?: { env?: ContainerEnvEntry[]; envFrom?: ContainerEnvFromEntry[] };
   workspaces: Record<string, WorkspaceFacts>;
 };
 
@@ -489,7 +493,8 @@ export function heldPartOf(
  */
 export function convergedOf(input: ConvergedInput): { converged: Converged; secrets: ContainerSecret[] } {
   const { config } = input;
-  const harnessEnv = harnessEnvOf(config.harness, HARNESS_ENV_SECRET);
+  const harnessEnv = containerEnvOf(config.harness, HARNESS_ENV_SECRET);
+  const sandboxEnv = containerEnvOf(config.sandbox, SANDBOX_ENV_SECRET);
   const workspaces: Record<string, WorkspaceFacts> = {};
   const secrets: ContainerSecret[] = [];
   const credentials = config.git?.credentials ?? [];
@@ -684,6 +689,14 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
           harnessEnv: {
             ...(harnessEnv.env.length ? { env: harnessEnv.env } : {}),
             ...(harnessEnv.envFrom.length ? { envFrom: harnessEnv.envFrom } : {}),
+          },
+        }
+      : {}),
+    ...(sandboxEnv.env.length || sandboxEnv.envFrom.length
+      ? {
+          sandboxEnv: {
+            ...(sandboxEnv.env.length ? { env: sandboxEnv.env } : {}),
+            ...(sandboxEnv.envFrom.length ? { envFrom: sandboxEnv.envFrom } : {}),
           },
         }
       : {}),

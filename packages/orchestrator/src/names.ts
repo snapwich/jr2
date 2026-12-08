@@ -129,10 +129,16 @@ export function callerTokenSecret(name: string): string {
 }
 
 /** The Secret of the literal values of `harness.env` (ADR-0013, ADR-0059): the `harness` container of
- * each Custodian reads each one by a `secretKeyRef` (`harnessEnvOf`). `jr2 up` writes it while
+ * each Custodian reads each one by a `secretKeyRef` (`containerEnvOf`). `jr2 up` writes it while
  * `harness.env` has a literal value, and deletes it when none is left. The operator's
  * `HarnessEnvSecret` is the same name. */
 export const HARNESS_ENV_SECRET = "jr2-harness-env";
+
+/** The Secret of the literal values of `sandbox.env` (ADR-0013, ADR-0059): the `sandbox` container of
+ * each Sandbox reads each one by a `secretKeyRef` (`containerEnvOf`). `jr2 up` writes it while
+ * `sandbox.env` has a literal value, and deletes it when none is left. The operator's
+ * `SandboxEnvSecret` is the same name. */
+export const SANDBOX_ENV_SECRET = "jr2-sandbox-env";
 
 /** The instance's trust ConfigMap (ADR-0020): the user's `harness.caBundle` as `ca.crt`, and
  * nothing else. It exists only while a `caBundle` is set. Each Harness pod's own bundles are in its

@@ -6913,6 +6913,54 @@ test("harness.env and harness.envFrom reach the Harness containers and the check
   assert.ok(!appliedObjects(w2).has("Secret/jr2-harness-env"));
 });
 
+test("sandbox.env and sandbox.envFrom reach the converged facts alone: no Harness container and no check container gets them (ADR-0059, ADR-0076)", async () => {
+  const cfg =
+    `export default { name: "myinst", sandbox: { env: [{ name: "E2E_SANDBOX_MARK", value: "sandbox-mark-1" }], ` +
+    `envFrom: [{ secretRef: { name: "build-env" } }] } };\n`;
+  const root = await mkInstance(cfg, "myinst", { coder: { model: "openai/gpt-x", workspace: "none" } });
+  // A Secret that sandbox.envFrom names must exist, as for harness.envFrom (ADR-0019).
+  const missing = mkWorld(root);
+  await assert.rejects(
+    up(["--yes"], missing.io),
+    /sandbox\.envFrom references Secret "build-env", which does not exist/,
+  );
+  // Each key of it takes the name rules of sandbox.env.
+  const bad = mkWorld(root);
+  bad.kube.set("myinst", "secret", "build-env", {
+    metadata: { name: "build-env" },
+    data: { PATH: Buffer.from("/x").toString("base64") },
+  });
+  await assert.rejects(up(["--yes"], bad.io), /sandbox\.envFrom\[0\] loads Secret "build-env", which carries PATH/);
+
+  const w = mkWorld(root);
+  w.kube.set("myinst", "secret", "build-env", {
+    metadata: { name: "build-env" },
+    data: { REGISTRY: Buffer.from("r").toString("base64") },
+  });
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const objects = appliedObjects(w);
+  // The Secret of the literal values: the literal alone, apart from the Harness's tier.
+  assert.deepEqual(objects.get("Secret/jr2-sandbox-env")!.stringData, { E2E_SANDBOX_MARK: "sandbox-mark-1" });
+  assert.ok(!w.kube.deleted.includes("myinst/secret/jr2-sandbox-env"), "the Secret is kept");
+  assert.ok(w.kube.deleted.includes("myinst/secret/jr2-harness-env"), "the Harness's Secret of no literal is deleted");
+  const sts = objects.get("StatefulSet/jr2-instance-custodian")!;
+  for (const c of sts.spec.template.spec.containers as Array<Record<string, any>>) {
+    assert.ok(!JSON.stringify(c).includes("E2E_SANDBOX_MARK"), `the Instance Custodian's ${c.name} gets sandbox.env`);
+    assert.ok(!JSON.stringify(c).includes("build-env"), `the Instance Custodian's ${c.name} gets sandbox.envFrom`);
+  }
+  const seen = w.kube.checkPodsSeen[0]!;
+  for (const c of [...seen.pod.spec.containers, ...(seen.pod.spec.initContainers ?? [])] as Array<
+    Record<string, any>
+  >) {
+    assert.ok(!JSON.stringify(c).includes("E2E_SANDBOX_MARK"), `the check pod's ${c.name} gets sandbox.env`);
+    assert.ok(!JSON.stringify(c).includes("build-env"), `the check pod's ${c.name} gets sandbox.envFrom`);
+  }
+  // With no literal value left, the Secret goes.
+  const w2 = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], w2.io), 0, w2.err.join("\n"));
+  assert.ok(w2.kube.deleted.includes("myinst/secret/jr2-sandbox-env"), "the Secret of no literal is deleted");
+});
+
 const CHECK_MCP_CONFIG =
   `export default { name: "myinst", secrets: [{ name: "SLACK_TOKEN", value: "xoxb-the-real-token" }], ` +
   `mcp: { slack: { url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN", timeout: "90s" } } };\n`;

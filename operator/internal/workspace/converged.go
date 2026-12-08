@@ -104,7 +104,12 @@ type Converged struct {
 	// operator gives them to the `harness` container of each Custodian, and to no other container
 	// of a pair. The Sandbox never gets them. Absent: none.
 	// +optional
-	HarnessEnv HarnessEnv `json:"harnessEnv,omitzero"`
+	HarnessEnv UserEnv `json:"harnessEnv,omitzero"`
+	// SandboxEnv is the Instance's `sandbox.env` and `sandbox.envFrom` (ADR-0059, ADR-0076): the
+	// operator gives them to the `sandbox` container of each Sandbox, and to no other container of a
+	// pair. A Custodian never gets them. Absent: none.
+	// +optional
+	SandboxEnv UserEnv `json:"sandboxEnv,omitzero"`
 	// Workspaces holds the facts of each Workspace of the Assembly, by its id.
 	Workspaces map[string]WorkspaceFacts `json:"workspaces"`
 }
@@ -114,15 +119,20 @@ type Converged struct {
 // value is in the converged ConfigMap (ADR-0013, ADR-0059).
 const HarnessEnvSecret = "jr2-harness-env"
 
-// HarnessEnv is `harness.env` and `harness.envFrom`, in the Kubernetes shapes (ADR-0059, ADR-0076).
-// Each `env` entry has a `valueFrom`. The operator puts the list before jr2's own env in the
-// `harness` container, so each name of jr2's wins; Kubernetes gives each `env` entry the higher
-// place over an `envFrom` key of the same name.
-type HarnessEnv struct {
-	// Env is `harness.env`: each entry a `valueFrom`.
+// SandboxEnvSecret is the Secret where `jr2 up` writes each literal value of `sandbox.env`, as
+// HarnessEnvSecret is for `harness.env` (ADR-0013, ADR-0059). Neither tier reads the other's.
+const SandboxEnvSecret = "jr2-sandbox-env"
+
+// UserEnv is the env of one trust tier from the user, in the Kubernetes shapes (ADR-0059,
+// ADR-0076): `harness.env` and `harness.envFrom`, or `sandbox.env` and `sandbox.envFrom`. Each `env`
+// entry has a `valueFrom`. The operator puts the list before jr2's own env in its container, so each
+// name of jr2's wins; Kubernetes gives each `env` entry the higher place over an `envFrom` key of
+// the same name.
+type UserEnv struct {
+	// Env is the tier's `env`: each entry a `valueFrom`.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
-	// EnvFrom is `harness.envFrom`: each a Secret or a ConfigMap of the user's.
+	// EnvFrom is the tier's `envFrom`: each a Secret or a ConfigMap of the user's.
 	// +optional
 	EnvFrom []corev1.EnvFromSource `json:"envFrom,omitempty"`
 }
@@ -544,7 +554,7 @@ func (c *Converged) check(assembly string) error {
 	if err := checkObject("harnessConfig", c.HarnessConfig, true); err != nil {
 		return err
 	}
-	if err := c.checkHarnessEnv(); err != nil {
+	if err := c.checkUserEnvs(); err != nil {
 		return err
 	}
 	if err := checkHostPort("orchestrator.address", c.Orchestrator.Address); err != nil {
@@ -708,40 +718,40 @@ func (c *CommandFacts) check() error {
 	return nil
 }
 
-// The bounds of `harness.env` and `harness.envFrom`.
+// The bounds of each tier's `env` and `envFrom`.
 const (
-	maxHarnessEnv     = 128
-	maxHarnessEnvFrom = 32
+	maxUserEnv     = 128
+	maxUserEnvFrom = 32
 )
 
-// checkHarnessEnv refuses a name of jr2's in `harness.env` (isReservedHarnessEnv), a literal value
-// (`jr2 up` writes each one into HarnessEnvSecret), and a ref of a Secret whose value the Custodian
-// holds for a Workspace: a Held secret's, an Effect secret's, a push Secret, a Command's secret. A
-// held value reaches neither the Harness nor the Sandbox (ADR-0059, ADR-0068). `jr2 up` refuses each
-// of these first; the operator checks again, as it trusts no value that it can check.
-func (c *Converged) checkHarnessEnv() error {
-	he := c.HarnessEnv
-	if len(he.Env) > maxHarnessEnv {
-		return fmt.Errorf("harnessEnv.env holds %d variables, above %d", len(he.Env), maxHarnessEnv)
-	}
-	if len(he.EnvFrom) > maxHarnessEnvFrom {
-		return fmt.Errorf("harnessEnv.envFrom holds %d sources, above %d", len(he.EnvFrom), maxHarnessEnvFrom)
-	}
-	// The Secrets, and their keys, whose values the Custodian holds.
-	heldKeys, heldSecrets := map[[2]string]bool{}, map[string]bool{}
+// heldRefs are the Secrets, and their keys, whose values the Custodian holds for a Workspace: a Held
+// secret's, an Effect secret's, a push Secret, a Command's secret. A held value reaches neither the
+// Harness nor the Sandbox (ADR-0059, ADR-0068).
+type heldRefs struct {
+	keys    map[[2]string]bool
+	secrets map[string]bool
+}
+
+// readsHeld is true when the key of secret is held, or when the whole Secret is (a push Secret).
+func (h heldRefs) readsHeld(secret, key string) bool {
+	return h.keys[[2]string{secret, key}] || (h.secrets[secret] && !heldKeysOf(h.keys, secret))
+}
+
+func (c *Converged) heldRefs() heldRefs {
+	h := heldRefs{keys: map[[2]string]bool{}, secrets: map[string]bool{}}
 	hold := func(secret, key string) {
-		heldSecrets[secret] = true
-		heldKeys[[2]string{secret, key}] = true
+		h.secrets[secret] = true
+		h.keys[[2]string{secret, key}] = true
 	}
 	for _, w := range c.Workspaces {
-		for _, h := range w.Proxy.Held {
-			hold(h.Secret, h.Key)
+		for _, held := range w.Proxy.Held {
+			hold(held.Secret, held.Key)
 		}
 		for _, f := range w.Secrets.Effector {
 			hold(f.Secret, f.Key)
 		}
 		for _, p := range w.Secrets.Push {
-			heldSecrets[p] = true
+			h.secrets[p] = true
 		}
 		for _, cf := range w.Commands {
 			for _, f := range cf.Secrets {
@@ -751,44 +761,89 @@ func (c *Converged) checkHarnessEnv() error {
 	}
 	for _, g := range c.GitCredentials {
 		if g.Push != "" {
-			heldSecrets[g.Push] = true
+			h.secrets[g.Push] = true
 		}
 	}
+	return h
+}
+
+// checkUserEnvs checks the two tiers of the user's env (ADR-0059, ADR-0076). `harness.env` refuses
+// the names of isReservedHarnessEnv; `sandbox.env` refuses the names that a Workspace's env refuses
+// (isReservedEnv, and each `JR2_` name), and the name of each Held secret, whose Stand-in is an env
+// value of that name in the `sandbox` container. `jr2 up` refuses each of these first; the operator
+// checks again, as it trusts no value that it can check.
+func (c *Converged) checkUserEnvs() error {
+	held := c.heldRefs()
+	if err := checkUserEnv("harnessEnv", c.HarnessEnv, isReservedHarnessEnv, nil, HarnessEnvSecret, SandboxEnvSecret, held); err != nil {
+		return err
+	}
+	heldNames := map[string]bool{}
+	for _, w := range c.Workspaces {
+		for _, h := range w.Proxy.Held {
+			heldNames[h.Name] = true
+		}
+		for _, e := range w.Env {
+			heldNames[e.Name] = true
+		}
+	}
+	sandboxReserved := func(name string) bool { return strings.HasPrefix(name, "JR2_") || isReservedEnv(name) }
+	return checkUserEnv("sandboxEnv", c.SandboxEnv, sandboxReserved, heldNames, SandboxEnvSecret, HarnessEnvSecret, held)
+}
+
+// checkUserEnv refuses, in one tier: a name of jr2's (reserved), a Held secret's name (heldNames), a
+// literal value (`jr2 up` writes each one into own), a ref of a Secret whose value the Custodian
+// holds, a ref of the other tier's Secret, and an `envFrom` prefix that makes names of jr2's.
+func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldNames map[string]bool, own, other string, held heldRefs) error {
+	if len(ue.Env) > maxUserEnv {
+		return fmt.Errorf("%s.env holds %d variables, above %d", field, len(ue.Env), maxUserEnv)
+	}
+	if len(ue.EnvFrom) > maxUserEnvFrom {
+		return fmt.Errorf("%s.envFrom holds %d sources, above %d", field, len(ue.EnvFrom), maxUserEnvFrom)
+	}
 	seen := map[string]bool{}
-	for i, e := range he.Env {
-		at := fmt.Sprintf("harnessEnv.env[%d]", i)
+	for i, e := range ue.Env {
+		at := fmt.Sprintf("%s.env[%d]", field, i)
 		if !envName.MatchString(e.Name) {
 			return fmt.Errorf("%s.name %q is not a variable name", at, e.Name)
 		}
-		if isReservedHarnessEnv(e.Name) {
+		if reserved(e.Name) {
 			return fmt.Errorf("%s.name %s is jr2's own (ADR-0059, ADR-0076)", at, e.Name)
+		}
+		if heldNames[e.Name] {
+			return fmt.Errorf("%s.name %s is a Held secret's, whose Stand-in has that name (ADR-0059)", at, e.Name)
 		}
 		if seen[e.Name] {
 			return fmt.Errorf("%s.name %s is set two times", at, e.Name)
 		}
 		seen[e.Name] = true
 		if e.Value != "" {
-			return fmt.Errorf("%s has a value: jr2 up writes each value into the Secret %s", at, HarnessEnvSecret)
+			return fmt.Errorf("%s has a value: jr2 up writes each value into the Secret %s", at, own)
 		}
 		if e.ValueFrom == nil {
 			return fmt.Errorf("%s has no valueFrom", at)
 		}
 		if r := e.ValueFrom.SecretKeyRef; r != nil {
-			if heldKeys[[2]string{r.Name, r.Key}] || (heldSecrets[r.Name] && !heldKeysOf(heldKeys, r.Name)) {
+			if held.readsHeld(r.Name, r.Key) {
 				return fmt.Errorf("%s reads Secret %q, whose value the Custodian holds (ADR-0059)", at, r.Name)
+			}
+			if r.Name == other {
+				return fmt.Errorf("%s reads Secret %q, the literals of the other tier (ADR-0059, ADR-0076)", at, r.Name)
 			}
 		}
 	}
-	for i, f := range he.EnvFrom {
-		at := fmt.Sprintf("harnessEnv.envFrom[%d]", i)
+	for i, f := range ue.EnvFrom {
+		at := fmt.Sprintf("%s.envFrom[%d]", field, i)
 		if (f.SecretRef == nil) == (f.ConfigMapRef == nil) {
 			return fmt.Errorf("%s names no Secret and no ConfigMap, or both", at)
 		}
-		if f.Prefix != "" && (!envName.MatchString(f.Prefix) || isReservedHarnessEnv(f.Prefix)) {
+		if f.Prefix != "" && (!envName.MatchString(f.Prefix) || reserved(f.Prefix)) {
 			return fmt.Errorf("%s.prefix %s makes names of jr2's own, or is no start of a variable name", at, f.Prefix)
 		}
-		if f.SecretRef != nil && heldSecrets[f.SecretRef.Name] {
+		if f.SecretRef != nil && held.secrets[f.SecretRef.Name] {
 			return fmt.Errorf("%s loads Secret %q, whose value the Custodian holds (ADR-0059)", at, f.SecretRef.Name)
+		}
+		if f.SecretRef != nil && (f.SecretRef.Name == other || f.SecretRef.Name == own) {
+			return fmt.Errorf("%s loads Secret %q, which is jr2's (ADR-0059, ADR-0076)", at, f.SecretRef.Name)
 		}
 	}
 	return nil

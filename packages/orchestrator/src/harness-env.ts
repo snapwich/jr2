@@ -1,44 +1,59 @@
-// The env of a Harness container from the user (ADR-0059, ADR-0076): `harness.env` and
-// `harness.envFrom`, in the shapes of a pod spec. They reach the `harness` container of each
-// Custodian (the operator composes a Workspace's, `jr2 up` the Instance Custodian's) and the check
-// container of the provider check pod, and no other container: never the Sandbox, whose programs
-// get their env from the Sandbox container's own start env, through the guest agent.
+// The env of a container from the user (ADR-0059, ADR-0076), in two trust tiers, each in the
+// shapes of a pod spec:
+//
+//   harness.env, harness.envFrom   the `harness` container of each Custodian (the operator composes
+//                                  a Workspace's, `jr2 up` the Instance Custodian's) and the check
+//                                  container of the provider check pod, and no other container.
+//   sandbox.env, sandbox.envFrom   the `sandbox` container of each Sandbox's pod (the operator
+//                                  composes it), and no other container: each program that the
+//                                  guest agent starts gets the Sandbox container's start env.
+//
+// Neither tier reaches the other: the Harness holds Stand-ins only, and the Agent reads each value
+// of the Sandbox.
 //
 // A literal `value` is not written into a pod spec or the converged ConfigMap: `jr2 up` writes it
-// into a Secret, and the entry becomes a `secretKeyRef` of that Secret by the entry's own name.
-// The Secret holds no other value, and never one of jr2's (ADR-0013). jr2's own env goes after
-// these entries in each container, so a name of both is jr2's; Kubernetes gives each `env` entry
-// the higher place over an `envFrom` key of the same name.
+// into the tier's own Secret (`jr2-harness-env`, `jr2-sandbox-env`), and the entry becomes a
+// `secretKeyRef` of that Secret by the entry's own name. The Secret holds no other value, and never
+// one of jr2's (ADR-0013). jr2's own env goes after these entries in each container, so a name of
+// both is jr2's; Kubernetes gives each `env` entry the higher place over an `envFrom` key of the
+// same name.
 
-import type { HarnessConfig } from "./config.ts";
+import type { HarnessEnvFromSource, HarnessEnvVar, SandboxEnvFromSource, SandboxEnvVar } from "./config.ts";
 
-/** One env entry of a Harness container from the user: each with a `valueFrom`. */
-export type HarnessEnvEntry = { name: string; valueFrom: Record<string, unknown> };
+/** The env of one tier from the user: `harness.env` and `harness.envFrom`, or `sandbox.env` and
+ * `sandbox.envFrom`. The two have the same shapes. */
+export type UserEnv = {
+  env?: readonly (HarnessEnvVar | SandboxEnvVar)[];
+  envFrom?: readonly (HarnessEnvFromSource | SandboxEnvFromSource)[];
+};
 
-/** One `envFrom` source of a Harness container from the user. */
-export type HarnessEnvFromEntry = NonNullable<HarnessConfig["envFrom"]>[number];
+/** One env entry of a container from the user: each with a `valueFrom`. */
+export type ContainerEnvEntry = { name: string; valueFrom: Record<string, unknown> };
+
+/** One `envFrom` source of a container from the user. */
+export type ContainerEnvFromEntry = HarnessEnvFromSource;
 
 /**
- * `harness.env` and `harness.envFrom` as a container takes them: each literal `value` as a
- * `secretKeyRef` of `literalSecret` under the entry's name, each `valueFrom` as it is, and each
- * `envFrom` source as it is. `jr2 up` checked the names before (`heldSecretsOf`, R1, R11, R13).
+ * One tier's env as a container takes it: each literal `value` as a `secretKeyRef` of
+ * `literalSecret` under the entry's name, each `valueFrom` as it is, and each `envFrom` source as it
+ * is. `jr2 up` checked the names before (`heldSecretsOf`).
  */
-export function harnessEnvOf(
-  harness: HarnessConfig | undefined,
+export function containerEnvOf(
+  source: UserEnv | undefined,
   literalSecret: string,
-): { env: HarnessEnvEntry[]; envFrom: HarnessEnvFromEntry[] } {
-  const env = (harness?.env ?? []).map((v) =>
+): { env: ContainerEnvEntry[]; envFrom: ContainerEnvFromEntry[] } {
+  const env = (source?.env ?? []).map((v) =>
     v.valueFrom !== undefined
       ? { name: v.name, valueFrom: v.valueFrom }
       : { name: v.name, valueFrom: { secretKeyRef: { name: literalSecret, key: v.name } } },
   );
-  const envFrom = (harness?.envFrom ?? []).map((f) => ({ ...f }));
+  const envFrom = (source?.envFrom ?? []).map((f) => ({ ...f }));
   return { env, envFrom };
 }
 
-/** The literal values of `harness.env`, by name: the data of the Secret that `harnessEnvOf` names. */
-export function harnessEnvLiterals(harness: HarnessConfig | undefined): Record<string, string> {
+/** The literal values of one tier's env, by name: the data of the Secret that `containerEnvOf` names. */
+export function containerEnvLiterals(source: UserEnv | undefined): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const v of harness?.env ?? []) if (v.valueFrom === undefined && v.value !== undefined) out[v.name] = v.value;
+  for (const v of source?.env ?? []) if (v.valueFrom === undefined && v.value !== undefined) out[v.name] = v.value;
   return out;
 }

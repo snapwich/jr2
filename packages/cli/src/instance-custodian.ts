@@ -19,7 +19,7 @@
 // `namespacePolicies`) admit this Instance's Orchestrator alone, on 8443 and 8444, and nothing else.
 
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
-import type { EffectorPlan, HarnessEnvEntry, HarnessEnvFromEntry } from "@jr2/orchestrator/internal";
+import type { EffectorPlan, ContainerEnvEntry, ContainerEnvFromEntry } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
 
 export const INSTANCE_CUSTODIAN = "jr2-instance-custodian";
@@ -81,8 +81,8 @@ export type InstanceCustodianInput = {
   proxy: { held: HeldFact[]; targets: ProxyTarget[]; harnessHeld: string[] };
   /** The Instance's harness config (`harnessConfigJson`), names only. */
   harnessJson: string;
-  /** `harness.env` and `harness.envFrom` (`harnessEnvOf`), for the `harness` container alone (ADR-0059, ADR-0076). */
-  harnessEnv: { env: HarnessEnvEntry[]; envFrom: HarnessEnvFromEntry[] };
+  /** `harness.env` and `harness.envFrom` (`containerEnvOf`), for the `harness` container alone (ADR-0059, ADR-0076). */
+  harnessEnv: { env: ContainerEnvEntry[]; envFrom: ContainerEnvFromEntry[] };
   /** The Effects placed in the Instance Effector, when there are any (`placements.instance`). */
   effector?: EffectorPlan;
   /** With `effector`: the pod's grace, the longest Effect timeout plus the read margin (ADR-0068). */

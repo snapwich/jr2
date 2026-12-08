@@ -69,8 +69,9 @@ import {
   defaultImageContext,
   heldSecretsOf,
   HARNESS_ENV_SECRET,
-  harnessEnvLiterals,
-  harnessEnvOf,
+  SANDBOX_ENV_SECRET,
+  containerEnvLiterals,
+  containerEnvOf,
   HELD_CA_SECRET,
   HELD_TLS_SECRET,
   INSTANCE_HARNESS_HELD_POD,
@@ -1085,11 +1086,16 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Preflight referenced-but-unmanaged Secrets: turn the CreateContainerConfigError hang into an
   // immediate, named error (ADR-0019). Sealed/External Secrets ride this seam untouched. The read
   // keeps each one's key NAMES (never a value), which the held-secret rules check for a model key.
+  // `harness.envFrom` and `sandbox.envFrom` alike: each tier's keys take its own name rules (`heldSecretsOf`).
   const envFromKeys = new Map<string, string[]>();
-  for (const ref of config.harness?.envFrom ?? []) {
+  for (const [tier, ref] of [
+    ...(config.harness?.envFrom ?? []).map((r) => ["harness", r] as const),
+    ...(config.sandbox?.envFrom ?? []).map((r) => ["sandbox", r] as const),
+  ]) {
     const refName = ref.secretRef?.name ?? ref.configMapRef?.name;
     if (!refName) continue;
     const kind = ref.secretRef ? "secret" : "configmap";
+    if (envFromKeys.has(`${kind}/${refName}`)) continue;
     const found = await kube.getJson<KubeObject & { data?: Record<string, string> }>({
       kind,
       name: refName,
@@ -1098,7 +1104,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     });
     if (!found && kind === "secret") {
       throw new Error(
-        `harness.envFrom references Secret "${refName}", which does not exist in namespace "${namespace}" — ` +
+        `${tier}.envFrom references Secret "${refName}", which does not exist in namespace "${namespace}" — ` +
           `create it first: kubectl -n ${namespace} create secret generic ${refName} --from-literal=KEY=...`,
       );
     }
@@ -1539,6 +1545,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     callerTokens: callerTokens.values,
     hookDigests,
     harness: config.harness,
+    ...(config.sandbox ? { sandbox: config.sandbox } : {}),
     ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
     // The Secret of each Workspace's `proxy` is the converged facts' (below), and the Instance Custodian's is its
@@ -1631,10 +1638,16 @@ export async function up(args: string[], io: Io): Promise<number> {
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
   // The Secrets of the older design that no pod reads (ADR-0059, ADR-0084): each Custodian's `proxy` has a CA of its
-  // own. A converge deletes each one that an earlier Kit wrote, and `jr2-harness-env` when `harness.env` has no
-  // literal value left (ADR-0076).
-  const noLiteral = Object.keys(harnessEnvLiterals(config.harness)).length === 0;
-  for (const stale of [HELD_CA_SECRET, HELD_TLS_SECRET, ...(noLiteral ? [HARNESS_ENV_SECRET] : [])]) {
+  // own. A converge deletes each one that an earlier Kit wrote, and the Secret of a tier's literals
+  // (`jr2-harness-env`, `jr2-sandbox-env`) when that tier's env has no literal value left (ADR-0076).
+  const noLiteral = (tier: JR2Config["harness"] | JR2Config["sandbox"]) =>
+    Object.keys(containerEnvLiterals(tier)).length === 0;
+  for (const stale of [
+    HELD_CA_SECRET,
+    HELD_TLS_SECRET,
+    ...(noLiteral(config.harness) ? [HARNESS_ENV_SECRET] : []),
+    ...(noLiteral(config.sandbox) ? [SANDBOX_ENV_SECRET] : []),
+  ]) {
     await kube.deleteObject({ kind: "secret", name: stale, namespace, ...ctx });
   }
 
@@ -1866,7 +1879,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       keys: custodianKeys,
       proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
       harnessJson,
-      harnessEnv: harnessEnvOf(config.harness, HARNESS_ENV_SECRET),
+      harnessEnv: containerEnvOf(config.harness, HARNESS_ENV_SECRET),
       ...(effectorPlan !== undefined
         ? {
             effector: effectorPlan,
@@ -1885,7 +1898,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       ...(placements.instance?.values ?? {}),
       // The literal values of `harness.env`, which its `harness` container reads at its start (ADR-0076).
       ...Object.fromEntries(
-        Object.entries(harnessEnvLiterals(config.harness)).map(([k, v]) => [`harness.env/${k}`, v]),
+        Object.entries(containerEnvLiterals(config.harness)).map(([k, v]) => [`harness.env/${k}`, v]),
       ),
     })
       .map(([k, v]) => `${k}=${createHmac("sha256", signing).update(v).digest("hex")}`)
@@ -3255,8 +3268,8 @@ async function preflightProviders(
       proxy: { held, targets: part.targets, harnessHeld: part.harnessHeld },
       literals: part.secret?.data ?? {},
       harnessJson: opts.harnessJson,
-      harnessEnv: harnessEnvOf(opts.config.harness, checkHarnessEnvSecret(object)),
-      harnessEnvLiterals: harnessEnvLiterals(opts.config.harness),
+      harnessEnv: containerEnvOf(opts.config.harness, checkHarnessEnvSecret(object)),
+      containerEnvLiterals: containerEnvLiterals(opts.config.harness),
       ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
       clusterCidrs: opts.clusterCidrs,
       models,
