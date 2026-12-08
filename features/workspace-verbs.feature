@@ -7,8 +7,9 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
   own program in the container of the Sandbox Image, which gives the shell the env of an Agent's
   program. `rm` removes only a Sandbox that no run holds.
 
-  The Harness of each pod sends its conversation to the Orchestrator during the Turn, so
-  `jr2 logs` reads it after the pod is gone, and after a pod that is killed in a Turn.
+  The Harness of each Workspace, in its Custodian, sends its conversation to the Orchestrator
+  during the Turn (ADR-0023), so `jr2 logs` reads it after the Sandbox is gone, and after a
+  Sandbox pod that is killed in a Turn.
 
   Same infrastructure as kind.feature: `just e2e-kind-up`, then `just e2e-kind`.
 
