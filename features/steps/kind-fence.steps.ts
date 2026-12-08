@@ -53,7 +53,7 @@ type FenceSeen = {
   addresses: Record<string, string>;
   /** The control: a connection to the Custodian's address at port 80, `connected` or why not. */
   custodian: string;
-  /** ICMP echo to each address: `answered`, `no answer`, or `cannot send` (the User Container only). */
+  /** ICMP echo to each address: `answered`, `no answer`, `cannot send`, or `ERR` and ping's output (the User Container only). */
   ping?: Record<string, string>;
 };
 
@@ -261,12 +261,12 @@ When("the User Container dials past the Egress list", async function (this: E2EW
       return `printf 'address\\t%s\\t%s\\n' ${q(to)} "$(dial ${h} ${pt})"`;
     }),
     `printf 'custodian\\t-\\t%s\\n' "$(dial ${p.custodianAddress} 80 | cut -c1-9)"`,
-    // ICMP: `cannot send` when the kernel refuses the socket to a uid with no capability (its
-    // ping_group_range), else whether an echo came back.
-    ...[t.node.split(":")[0]!, PUBLIC_ADDRESS].map(
-      (h) =>
-        `printf 'ping\\t%s\\t%s\\n' ${h} "$(out=$(ping -c 2 -W 2 ${h} 2>&1); rc=$?; case "$out" in *"permission denied"*|*"not permitted"*) echo 'cannot send';; *) [ $rc -eq 0 ] && echo answered || echo 'no answer';; esac)"`,
-    ),
+    // ICMP: `answered` when an echo came back, `no answer` only when ping's summary shows that it
+    // sent echoes and got none back, `cannot send` when the kernel refuses the socket to a uid with
+    // no capability (its ping_group_range), else `ERR` and ping's output (no ping, no route, a bad
+    // address), so that an echo that was never sent is not counted as no answer.
+    `ping1() { out=$(ping -c 2 -W 2 "$1" 2>&1); rc=$?; case "$out" in *"permission denied"*|*"not permitted"*) printf 'cannot send';; *[1-9]" packets transmitted, 0 packets received"*|*[1-9]" packets transmitted, 0 received"*) printf 'no answer';; *) if [ $rc -eq 0 ]; then printf answered; else printf 'ERR %s' "$(echo "$out" | tr '\\n\\t' '  ')"; fi;; esac; }`,
+    ...[t.node.split(":")[0]!, PUBLIC_ADDRESS].map((h) => `printf 'ping\\t%s\\t%s\\n' ${h} "$(ping1 ${h})"`),
   ];
   const said = await kubectl(this, ["exec", `pod/${p.sandbox}`, "-c", "user", "--", "sh", "-c", lines.join("\n")]);
   const seen: FenceSeen = { uid: -1, capEff: "", names: {}, named: {}, addresses: {}, custodian: "", ping: {} };
