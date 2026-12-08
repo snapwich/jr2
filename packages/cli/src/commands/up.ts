@@ -72,8 +72,6 @@ import {
   SANDBOX_ENV_SECRET,
   containerEnvLiterals,
   containerEnvOf,
-  HELD_CA_SECRET,
-  HELD_TLS_SECRET,
   INSTANCE_HARNESS_HELD_POD,
   ORCHESTRATOR_PORT,
   imageContextDigest,
@@ -1612,14 +1610,11 @@ export async function up(args: string[], io: Io): Promise<number> {
     if (literalPods.has(secret.metadata.labels?.[LABEL_HELD_POD] ?? "")) continue;
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
-  // The Secrets of the older design that no pod reads (ADR-0059, ADR-0084): each Custodian's `proxy` has a CA of its
-  // own. A converge deletes each one that an earlier Kit wrote, and the Secret of a tier's literals
-  // (`jr2-harness-env`, `jr2-sandbox-env`) when that tier's env has no literal value left (ADR-0076).
+  // The Secret of a tier's literals (`jr2-harness-env`, `jr2-sandbox-env`) goes when that tier's env has no literal
+  // value left (ADR-0076).
   const noLiteral = (tier: JR2Config["harness"] | JR2Config["sandbox"]) =>
     Object.keys(containerEnvLiterals(tier)).length === 0;
   for (const stale of [
-    HELD_CA_SECRET,
-    HELD_TLS_SECRET,
     ...(noLiteral(config.harness) ? [HARNESS_ENV_SECRET] : []),
     ...(noLiteral(config.sandbox) ? [SANDBOX_ENV_SECRET] : []),
   ]) {

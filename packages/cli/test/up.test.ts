@@ -3338,7 +3338,7 @@ test("secret: token + signing key persist across re-runs; harness.env literals m
   assert.equal(instance.stringData.API_KEY, undefined, "config env values are not beside the Instance token");
 });
 
-test("`jr2 up` writes no Secret that no pod reads (jr2-held-ca, jr2-held-tls, and jr2-harness-env with no literal of harness.env), and deletes each one that an earlier Kit wrote (ADR-0059, ADR-0084)", async () => {
+test("`jr2 up` writes no jr2-harness-env when harness.env has no literal, and deletes the one that an earlier converge wrote (ADR-0076)", async () => {
   for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
@@ -3346,10 +3346,8 @@ test("`jr2 up` writes no Secret that no pod reads (jr2-held-ca, jr2-held-tls, an
       .map(({ item }) => item)
       .filter((i) => i.kind === "Secret")
       .map((i) => i.metadata.name);
-    for (const stale of ["jr2-held-ca", "jr2-held-tls", "jr2-harness-env"]) {
-      assert.ok(!names.includes(stale), `${stale} is not applied`);
-      assert.ok(w.kube.deleted.includes(`myinst/secret/${stale}`), `${stale} is deleted`);
-    }
+    assert.ok(!names.includes("jr2-harness-env"), "jr2-harness-env is not applied");
+    assert.ok(w.kube.deleted.includes("myinst/secret/jr2-harness-env"), "jr2-harness-env is deleted");
   }
 });
 
