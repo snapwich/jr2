@@ -186,14 +186,6 @@ export class E2EWorld {
   podSays?: string;
   /** A held secret's Stand-in, as the Harness container's file holds it (ADR-0076). */
   standIn?: string;
-  /** @kind: the secret Stand-ins of the run's Sandbox, read from its credentials Secret (ADR-0076). */
-  podStandIns?: string[];
-  /** @kind: what a confined child's Stand-in scan saw (ADR-0076). */
-  scanSeen?: {
-    files: Record<string, string>;
-    harness: { pid: string | null; environ: string | null; mem: string | null };
-    found: string[];
-  };
   /** @kind: the branch head sha captured when the review worktree was attached — the ref the
    * ADR-0028 review Worktree scenario asserts unmoved after the stray commit. */
   branchHeadBefore?: string;

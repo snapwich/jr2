@@ -534,36 +534,42 @@ Feature: a workspace() run drives a real Sandbox on kind
       And no Sandbox was re-provisioned for the run
 
   Rule: the Agent's only control-plane peer is the Custodian
-    ADR-0013, ADR-0059, ADR-0084. The Agent reaches its Machine through a Custodian that it can
-    talk to but whose credential it cannot read: the Harness holds the control token's Stand-in,
-    and the Custodian puts the token on its own routes and no other. The Custodian is outside the
-    pod, and the Fence is the pod's only network, so nothing in the pod can reach the Orchestrator
-    at all — which is what makes "the Agent never steers the workflow" enforced rather than
-    advertised.
+    ADR-0005, ADR-0013, ADR-0076, ADR-0084. The Agent reaches its Machine through the Harness of
+    its Workspace's Custodian, a pod of its own outside the Sandbox, where no Workspace code runs:
+    the Harness proves its own key to the Orchestrator, and no Workspace code can read that key.
+    The Fence is one NetworkPolicy with one peer: the Sandbox reaches its own Custodian pod, on the
+    ports of `proxy` and of the guest agent, and `jr2 up` denies each other connection of a
+    Sandbox. So nothing in the Sandbox can reach the Orchestrator at all — which is what makes "the
+    Agent never steers the workflow" enforced rather than advertised.
 
-    Scenario: the tool call originates inside the pod and drives the Machine
+    Scenario: the tool call originates in the Workspace's Custodian and drives the Machine
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      And the run's Sandbox is on the Fence, and its Custodian is outside the pod
-      # The pod dialed out and read its Menu before the model ever spoke — visible here as the tool
-      # set the Harness put on the provider request (ADR-0015/0028/0029).
+      And the run's Sandbox is behind its Fence, and its Custodian is a pod of its own
+      # The Harness read its Menu before the model ever spoke — visible here as the tool set the
+      # Harness put on the provider request (ADR-0015/0028/0029).
       And the model was offered "finish" from the Menu and its Working tools
-      # The pod dials out; the host dials nothing. Its Harness was served this state's menu and
-      # called from it — and the Machine moved.
+      # The host dials nothing. The Harness was served this state's Menu and called from it — and
+      # the Machine moved.
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
       And the run's body settled as "finished"
 
-    Scenario: the Harness container cannot deliver to the Orchestrator itself
+    Scenario: the Agent's bash cannot reach the Orchestrator, and a client that proves no key is refused
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      # The Harness container is outside the Agents' domain, so it can read the control Stand-in.
-      # It is worth nothing there: the Orchestrator's name gets the resolver's refusal, and its
-      # address gets the Custodian's, because no entry of the Egress list names it.
-      When the Harness container posts "finish" straight to the Orchestrator, by its name and by its address
-      Then the Orchestrator never answered, and the Fence refused both with jr2's reason
+      # The Sandbox holds no key of jr2's (ADR-0076). Its resolver is the Custodian's, which answers
+      # only the names of the Egress list, and the Fence drops each connection that does not go to
+      # the Custodian, so the Orchestrator gives the Sandbox no byte (ADR-0013, ADR-0084).
+      When the Agent's bash posts "finish" straight to the Orchestrator, by its name and by its addresses
+      Then the Orchestrator's name did not resolve in the Sandbox, and no address of it answered
+      # The Sandbox reaches no address of the Orchestrator, so the host makes the call that proves no
+      # key: the listener for Harnesses ends the handshake, and the Orchestrator's port wants a
+      # credential (ADR-0013, ADR-0058).
+      When a client that proves no key posts "finish" to the Orchestrator's agent routes
+      Then the Orchestrator refused both, and delivered nothing
       And the run has not settled
 
   Rule: no Workspace code can act as an Agent
@@ -575,17 +581,13 @@ Feature: a workspace() run drives a real Sandbox on kind
     (ADR-0084). Each probe here runs as the model's own bash call, so it sees what planted code
     sees.
 
-    Scenario: an Agent's bash finds no Stand-in of the pod in its env, a file, or the Harness's /proc
+    Scenario: an Agent's bash finds no key and no token of jr2's or of the user's in the Sandbox
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Agent's bash looks everywhere it can for the pod's Stand-ins
-      Then the Agent's bash could not read a Stand-in file, nor the Harness's environ or memory
-      And the Agent's bash found no Stand-in of the pod
-      And no request to the model holds a Stand-in of the pod
-      # A module planted where node would look last runs only in a node whose HOME is the domain's.
-      When the Agent's bash plants a module in its HOME's .node_modules and .node_libraries
-      Then the Harness process's HOME, read from outside the pod, is not the HOME where the Agent planted
+      When the Agent's bash looks everywhere it can for a key or a token of jr2's or of the user's
+      Then the Agent's bash found no key and no token, and no process of the Harness or the Effector
+      And no request to the model holds a key or a token of jr2's or of the user's
 
     Scenario: code the coder plants in /work, run by the reviewer's own tests, cannot approve the review
       Given the kind instance is serving
