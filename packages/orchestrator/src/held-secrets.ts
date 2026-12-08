@@ -31,6 +31,7 @@ import {
   HELD_CA_SECRET,
   HELD_SECRETS_SECRET,
   HELD_TLS_SECRET,
+  INSTANCE_CUSTODIAN_HARNESS_SECRET,
   INSTANCE_EFFECTOR,
   INSTANCE_HARNESS_SERVICE,
   INSTANCE_SECRET,
@@ -50,31 +51,38 @@ import type { EgressRule } from "./egress.ts";
  * Instance Harness's `jr2-instance-harness-standins`), and a pod's credentials Secret of before the
  * Fence (`jr2-instance-harness-token`, which `jr2 up` deletes, and `<sandbox>-token`, which goes with
  * its CR), each of which holds a live control token — and the Instance's
- * dial token (`jr2-custodian-dial`). Every Secret of the Custodian starts `jr2-custodian-`. */
-const KIT_SECRETS: readonly string[] = [
+ * dial token (`jr2-custodian-dial`). Every Secret of the Custodian starts `jr2-custodian-`. Neither tier
+ * of the user's env reads one of them. operator/testdata/kit-secrets.json is the one table of these
+ * names, which the operator refuses in each tier at converge too; a test compares the two. */
+export const KIT_SECRETS: readonly string[] = [
   INSTANCE_SECRET,
+  HELD_SECRETS_SECRET,
   HELD_TLS_SECRET,
   HELD_CA_SECRET,
   INSTANCE_EFFECTOR,
   `${INSTANCE_HARNESS_SERVICE}-token`,
   `${INSTANCE_HARNESS_SERVICE}-standins`,
+  // The Instance Custodian's Harness key (ADR-0068).
+  INSTANCE_CUSTODIAN_HARNESS_SECRET,
   // The literals of each tier of the user's env (ADR-0059, ADR-0076): neither tier reads the other's.
   HARNESS_ENV_SECRET,
   SANDBOX_ENV_SECRET,
 ];
-const KIT_SECRET_PREFIXES: readonly string[] = [
+export const KIT_SECRET_PREFIXES: readonly string[] = [
   `${HELD_SECRETS_SECRET}-`,
   "jr2-effector-",
   "jr2-git-",
   `${CUSTODIAN_SERVICE}-`,
 ];
-const isKitSecret = (name: string): boolean =>
+/** A Sandbox's own Effector key and its Stand-ins: every Sandbox's name starts `ws-`
+ * (`workspaceName`). `-token` is a Sandbox's credentials Secret of before the Fence (above). */
+export const KIT_SANDBOX_SECRET_SUFFIXES: readonly string[] = ["-effector", "-standins", "-token"];
+/** True for a Secret of the kit's: {@link KIT_SECRETS}, a name with a prefix of
+ * {@link KIT_SECRET_PREFIXES}, or a Sandbox's own ({@link KIT_SANDBOX_SECRET_SUFFIXES}). */
+export const isKitSecret = (name: string): boolean =>
   KIT_SECRETS.includes(name) ||
-  name === HELD_SECRETS_SECRET ||
   KIT_SECRET_PREFIXES.some((p) => name.startsWith(p)) ||
-  // A Sandbox's own Effector key and its Stand-ins: every Sandbox's name starts `ws-`
-  // (`workspaceName`). `-token` is a Sandbox's credentials Secret of before the Fence (above).
-  (name.startsWith("ws-") && ["-effector", "-standins", "-token"].some((s) => name.endsWith(s)));
+  (name.startsWith("ws-") && KIT_SANDBOX_SECRET_SUFFIXES.some((s) => name.endsWith(s)));
 
 /**
  * The pod key of one Workspace (ADR-0059): its registered workflow and the placement route to its

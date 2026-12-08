@@ -7,6 +7,9 @@ SPDX-License-Identifier: MIT
 package workspace
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -292,5 +295,106 @@ func TestTheSandboxEnvRefusals(t *testing.T) {
 	}}}, nil), "0123456789ab")
 	if err == nil || !strings.Contains(err.Error(), `reads Secret "jr2-sandbox-env"`) {
 		t.Errorf("harness.env reads the Sandbox's literals: %v", err)
+	}
+}
+
+// kitSecretsTable is testdata/kit-secrets.json: the one table of the kit's Secrets, which
+// packages/orchestrator checks its lists against too (ADR-0059, ADR-0076).
+type kitSecretsTable struct {
+	Names           []string `json:"names"`
+	Prefixes        []string `json:"prefixes"`
+	SandboxSuffixes []string `json:"sandboxSuffixes"`
+}
+
+// modelKeysTable is testdata/model-keys.json: the names of the known model keys, which
+// packages/orchestrator checks its MODEL_KEYS against too (ADR-0059).
+type modelKeysTable struct {
+	Names []string `json:"names"`
+}
+
+func readTestdata(t *testing.T, file string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, into); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The kit's Secrets and the known model keys of the operator are the tables'.
+func TestTheKitSecretsAndModelKeysAreTheTables(t *testing.T) {
+	var kit kitSecretsTable
+	readTestdata(t, "kit-secrets.json", &kit)
+	if got, want := sortedStrings(kitSecrets), sortedStrings(kit.Names); !slices.Equal(got, want) {
+		t.Errorf("kitSecrets is %v, the table's is %v", got, want)
+	}
+	if got, want := sortedStrings(kitSecretPrefixes), sortedStrings(kit.Prefixes); !slices.Equal(got, want) {
+		t.Errorf("kitSecretPrefixes is %v, the table's is %v", got, want)
+	}
+	if got, want := sortedStrings(kitSandboxSecretSuffixes), sortedStrings(kit.SandboxSuffixes); !slices.Equal(got, want) {
+		t.Errorf("kitSandboxSecretSuffixes is %v, the table's is %v", got, want)
+	}
+	var mk modelKeysTable
+	readTestdata(t, "model-keys.json", &mk)
+	if got, want := sortedKeys(modelKeys), sortedStrings(mk.Names); !slices.Equal(got, want) {
+		t.Errorf("modelKeys is %v, the table's is %v", got, want)
+	}
+}
+
+// Neither tier reads a Secret of the kit's, by a `secretKeyRef` or by `envFrom`; a tier reads its own
+// literal Secret by an entry's own name alone (ADR-0059, ADR-0068, ADR-0076).
+func TestNeitherTierReadsASecretOfTheKit(t *testing.T) {
+	var kit kitSecretsTable
+	readTestdata(t, "kit-secrets.json", &kit)
+	secrets := []string{"ws-0123456789abcdef-effector", "ws-0123456789abcdef-standins", "ws-0123456789abcdef-token"}
+	for _, n := range kit.Names {
+		if n != HarnessEnvSecret && n != SandboxEnvSecret {
+			secrets = append(secrets, n)
+		}
+	}
+	for _, p := range kit.Prefixes {
+		secrets = append(secrets, p+"x")
+	}
+	tiers := map[string]func(*testing.T, []any, []any) string{"harnessEnv": withHarnessEnv, "sandboxEnv": withSandboxEnv}
+	for field, with := range tiers {
+		for _, secret := range secrets {
+			_, err := ParseConverged(with(t, []any{map[string]any{"name": "A", "valueFrom": map[string]any{
+				"secretKeyRef": map[string]any{"name": secret, "key": "k"},
+			}}}, nil), "0123456789ab")
+			if err == nil || !strings.Contains(err.Error(), field+`.env[0] reads Secret "`+secret+`"`) {
+				t.Errorf("%s.env reads %s: %v", field, secret, err)
+			}
+			_, err = ParseConverged(with(t, nil, []any{map[string]any{"secretRef": map[string]any{"name": secret}}}), "0123456789ab")
+			if err == nil || !strings.Contains(err.Error(), field+`.envFrom[0] loads Secret "`+secret+`"`) {
+				t.Errorf("%s.envFrom loads %s: %v", field, secret, err)
+			}
+		}
+	}
+	// A tier's own literal Secret, by a key that is not the entry's name: a value of another entry.
+	own := map[string]string{"harnessEnv": HarnessEnvSecret, "sandboxEnv": SandboxEnvSecret}
+	for field, with := range tiers {
+		_, err := ParseConverged(with(t, []any{map[string]any{"name": "A", "valueFrom": map[string]any{
+			"secretKeyRef": map[string]any{"name": own[field], "key": "B"},
+		}}}, nil), "0123456789ab")
+		if err == nil || !strings.Contains(err.Error(), field+`.env[0] reads key "B" of Secret "`+own[field]+`"`) {
+			t.Errorf("%s.env reads another key of its own Secret: %v", field, err)
+		}
+	}
+}
+
+// Neither tier sets a known model key: the Harness holds Stand-ins only, and the Agent reads each
+// value of the Sandbox, so the key is held instead (ADR-0059).
+func TestNeitherTierSetsAModelKey(t *testing.T) {
+	for _, name := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"} {
+		_, err := ParseConverged(withHarnessEnv(t, []any{literal(name)}, nil), "0123456789ab")
+		if err == nil || !strings.Contains(err.Error(), "harnessEnv.env[0].name "+name+" is a model key") {
+			t.Errorf("harness.env %s: %v", name, err)
+		}
+		_, err = ParseConverged(withSandboxEnv(t, []any{sandboxLiteral(name)}, nil), "0123456789ab")
+		if err == nil || !strings.Contains(err.Error(), "sandboxEnv.env[0].name "+name+" is a model key") {
+			t.Errorf("sandbox.env %s: %v", name, err)
+		}
 	}
 }

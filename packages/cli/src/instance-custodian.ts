@@ -20,11 +20,13 @@
 
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
 import type { EffectorPlan, ContainerEnvEntry, ContainerEnvFromEntry } from "@jr2/orchestrator/internal";
+import { INSTANCE_CUSTODIAN_HARNESS_SECRET } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
 
 export const INSTANCE_CUSTODIAN = "jr2-instance-custodian";
-/** The Secret of the Harness's key, and the Secret of the Effector's key and its literal Effect secrets. */
-export const INSTANCE_CUSTODIAN_HARNESS_SECRET = "jr2-instance-custodian-harness";
+/** The Secret of the Harness's key (the Orchestrator's name, which its rules know as the kit's), and the
+ * Secret of the Effector's key and its literal Effect secrets. */
+export { INSTANCE_CUSTODIAN_HARNESS_SECRET };
 export const INSTANCE_CUSTODIAN_EFFECTOR_SECRET = "jr2-effector-instance";
 /** The file names of the keys in the key folder (packages/harness custodian-wire.ts, effector custodian). */
 export const HARNESS_KEY_FILE = "harness.key";

@@ -767,6 +767,60 @@ func (c *Converged) heldRefs() heldRefs {
 	return h
 }
 
+// kitSecrets, kitSecretPrefixes and kitSandboxSecretSuffixes name the Secrets of the kit's, which
+// neither tier of the user's env reads (ADR-0059, ADR-0068, ADR-0076): a name of kitSecrets, a name
+// with a prefix of kitSecretPrefixes, or a Sandbox's own (`ws-` and a suffix of
+// kitSandboxSecretSuffixes). testdata/kit-secrets.json is the one table of them, which `jr2 up`
+// refuses first; a test compares these lists with it.
+var (
+	kitSecrets = []string{
+		"jr2-harness-env", "jr2-held-ca", "jr2-held-secrets", "jr2-held-tls", "jr2-instance",
+		"jr2-instance-custodian-harness", "jr2-instance-effector", "jr2-instance-harness-standins",
+		"jr2-instance-harness-token", "jr2-sandbox-env",
+	}
+	kitSecretPrefixes        = []string{"jr2-custodian-", "jr2-effector-", "jr2-git-", "jr2-held-secrets-"}
+	kitSandboxSecretSuffixes = []string{"-effector", "-standins", "-token"}
+)
+
+// isKitSecret is true for a Secret of the kit's.
+func isKitSecret(name string) bool {
+	if slices.Contains(kitSecrets, name) {
+		return true
+	}
+	for _, p := range kitSecretPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	if strings.HasPrefix(name, "ws-") {
+		for _, s := range kitSandboxSecretSuffixes {
+			if strings.HasSuffix(name, s) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// modelKeys are the known model keys (ADR-0059): each env var that pi's catalog reads a provider's
+// credential from. Neither tier of the user's env sets one: the Harness holds Stand-ins only, and the
+// Agent reads each value of the Sandbox, so a model key is held instead. testdata/model-keys.json is
+// the table of them, which `jr2 up` refuses first (packages/orchestrator MODEL_KEYS); a test compares
+// this map with it.
+var modelKeys = map[string]bool{
+	"AWS_BEARER_TOKEN_BEDROCK": true, "ANT_LING_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true,
+	"ANTHROPIC_OAUTH_TOKEN": true, "ANTHROPIC_API_KEY": true, "AZURE_OPENAI_API_KEY": true,
+	"BASETEN_API_KEY": true, "CEREBRAS_API_KEY": true, "CLOUDFLARE_API_KEY": true, "DEEPSEEK_API_KEY": true,
+	"FIREWORKS_API_KEY": true, "COPILOT_GITHUB_TOKEN": true, "GEMINI_API_KEY": true,
+	"GOOGLE_CLOUD_API_KEY": true, "GROQ_API_KEY": true, "HF_TOKEN": true, "KIMI_API_KEY": true,
+	"META_API_KEY": true, "MINIMAX_API_KEY": true, "MINIMAX_CN_API_KEY": true, "MISTRAL_API_KEY": true,
+	"MOONSHOT_API_KEY": true, "NVIDIA_API_KEY": true, "OPENAI_API_KEY": true, "OPENCODE_API_KEY": true,
+	"OPENROUTER_API_KEY": true, "QWEN_TOKEN_PLAN_API_KEY": true, "QWEN_TOKEN_PLAN_CN_API_KEY": true,
+	"RADIUS_API_KEY": true, "TOGETHER_API_KEY": true, "AI_GATEWAY_API_KEY": true, "XAI_API_KEY": true,
+	"XIAOMI_API_KEY": true, "XIAOMI_TOKEN_PLAN_AMS_API_KEY": true, "XIAOMI_TOKEN_PLAN_CN_API_KEY": true,
+	"XIAOMI_TOKEN_PLAN_SGP_API_KEY": true, "ZAI_API_KEY": true, "ZAI_CODING_CN_API_KEY": true,
+}
+
 // checkUserEnvs checks the two tiers of the user's env (ADR-0059, ADR-0076). `harness.env` refuses
 // the names of isReservedHarnessEnv; `sandbox.env` refuses the names that a Workspace's env refuses
 // (isReservedEnv, and each `JR2_` name), and the name of each Held secret, whose Stand-in is an env
@@ -791,8 +845,9 @@ func (c *Converged) checkUserEnvs() error {
 }
 
 // checkUserEnv refuses, in one tier: a name of jr2's (reserved), a Held secret's name (heldNames), a
-// literal value (`jr2 up` writes each one into own), a ref of a Secret whose value the Custodian
-// holds, a ref of the other tier's Secret, and an `envFrom` prefix that makes names of jr2's.
+// known model key, a literal value (`jr2 up` writes each one into own), a ref of a Secret whose value
+// the Custodian holds, a ref of a Secret of the kit's (the other tier's included; own by the entry's
+// own name alone), and an `envFrom` prefix that makes names of jr2's.
 func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldNames map[string]bool, own, other string, held heldRefs) error {
 	if len(ue.Env) > maxUserEnv {
 		return fmt.Errorf("%s.env holds %d variables, above %d", field, len(ue.Env), maxUserEnv)
@@ -808,6 +863,9 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 		}
 		if reserved(e.Name) {
 			return fmt.Errorf("%s.name %s is jr2's own (ADR-0059, ADR-0076)", at, e.Name)
+		}
+		if modelKeys[e.Name] {
+			return fmt.Errorf("%s.name %s is a model key: hold it in `secrets` instead (ADR-0059)", at, e.Name)
 		}
 		if heldNames[e.Name] {
 			return fmt.Errorf("%s.name %s is a Held secret's, whose Stand-in has that name (ADR-0059)", at, e.Name)
@@ -829,6 +887,12 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 			if r.Name == other {
 				return fmt.Errorf("%s reads Secret %q, the literals of the other tier (ADR-0059, ADR-0076)", at, r.Name)
 			}
+			if r.Name == own && r.Key != e.Name {
+				return fmt.Errorf("%s reads key %q of Secret %q, which holds the value of another entry (ADR-0059)", at, r.Key, r.Name)
+			}
+			if r.Name != own && isKitSecret(r.Name) {
+				return fmt.Errorf("%s reads Secret %q, which is the kit's (ADR-0059, ADR-0076)", at, r.Name)
+			}
 		}
 	}
 	for i, f := range ue.EnvFrom {
@@ -842,8 +906,8 @@ func checkUserEnv(field string, ue UserEnv, reserved func(string) bool, heldName
 		if f.SecretRef != nil && held.secrets[f.SecretRef.Name] {
 			return fmt.Errorf("%s loads Secret %q, whose value the Custodian holds (ADR-0059)", at, f.SecretRef.Name)
 		}
-		if f.SecretRef != nil && (f.SecretRef.Name == other || f.SecretRef.Name == own) {
-			return fmt.Errorf("%s loads Secret %q, which is jr2's (ADR-0059, ADR-0076)", at, f.SecretRef.Name)
+		if f.SecretRef != nil && isKitSecret(f.SecretRef.Name) {
+			return fmt.Errorf("%s loads Secret %q, which is the kit's (ADR-0059, ADR-0076)", at, f.SecretRef.Name)
 		}
 	}
 	return nil

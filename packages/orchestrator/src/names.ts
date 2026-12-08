@@ -34,6 +34,10 @@ export const EFFECTOR_PORT = 8082;
  * The Orchestrator dials the Instance Effector at this Service on 8444 (`EFFECTOR_TLS_PORT`). */
 export const INSTANCE_CUSTODIAN = "jr2-custodian-instance";
 
+/** The Secret of the Instance Custodian's Harness key (ADR-0068), which `jr2 up` writes; the kit's,
+ * so neither tier of the user's env reads it (ADR-0059). */
+export const INSTANCE_CUSTODIAN_HARNESS_SECRET = "jr2-instance-custodian-harness";
+
 /** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031). The
  * Instance Harness's PersistentVolumeClaim is mounted here (deploy.ts); a Sandbox keeps them in its
  * Harness folder (`SANDBOX_CONVERSATIONS_DIR`). Each is in the Harness container alone, and under

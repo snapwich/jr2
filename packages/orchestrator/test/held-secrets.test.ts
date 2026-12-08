@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { JR2Config } from "../src/config.ts";
+import { MODEL_KEYS } from "../src/model-keys.ts";
 import {
   heldSecretsOf,
   heldStandIn,
@@ -20,6 +21,9 @@ import {
   LOADER_ENV,
   CONTAINER_ENV,
   RESERVED_HELD_ENV,
+  KIT_SECRETS,
+  KIT_SECRET_PREFIXES,
+  KIT_SANDBOX_SECRET_SUFFIXES,
   standIn,
   type HeldLookups,
 } from "../src/held-secrets.ts";
@@ -906,4 +910,39 @@ test("each entry of harness.env and sandbox.env has one value, a variable name a
       ]),
     );
   }
+});
+
+// ADR-0059, ADR-0068: the Instance Harness's mTLS key is the kit's: it reaches neither tier.
+test("the Instance Custodian's Harness Secret reaches neither tier (ADR-0059, ADR-0068)", () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    const secret = "jr2-instance-custodian-harness";
+    assert.match(
+      refusal({ [tier]: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "harness.key" } } }] } }),
+      new RegExp(`^${tier}\\.env\\[0\\] \\(X\\) reads Secret "${secret}", which is the kit's`),
+    );
+    assert.match(
+      refusal({ [tier]: { envFrom: [{ secretRef: { name: secret } }] } }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\] loads Secret "${secret}", which is the kit's`),
+    );
+  }
+});
+
+// operator/testdata/kit-secrets.json is the one table of the kit's Secrets: the operator refuses
+// each of them in each tier at converge, so a Secret that one lets through cannot come unseen.
+test("the kit's Secrets are the table's, which the operator refuses too (ADR-0059, ADR-0076)", async () => {
+  const table = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/kit-secrets.json", import.meta.url), "utf8"),
+  ) as { names: string[]; prefixes: string[]; sandboxSuffixes: string[] };
+  assert.deepEqual([...KIT_SECRETS].sort(), [...table.names].sort());
+  assert.deepEqual([...KIT_SECRET_PREFIXES].sort(), [...table.prefixes].sort());
+  assert.deepEqual([...KIT_SANDBOX_SECRET_SUFFIXES].sort(), [...table.sandboxSuffixes].sort());
+});
+
+// operator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
+// each of them in each tier at converge, as `jr2 up` does first (ADR-0059).
+test("the known model keys are the operator's table (ADR-0059)", async () => {
+  const table = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/model-keys.json", import.meta.url), "utf8"),
+  ) as { names: string[] };
+  assert.deepEqual(Object.keys(MODEL_KEYS).sort(), [...table.names].sort());
 });
