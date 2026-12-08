@@ -93,7 +93,6 @@ import {
   secretPlacementsOf,
   storedValueLength,
   isStdioServer,
-  effectorKey,
   targetText,
   formatCpu,
   formatMemory,

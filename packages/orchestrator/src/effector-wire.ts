@@ -46,7 +46,7 @@ export const WireAuthShape = z.union([
 export type WireAuth = z.infer<typeof WireAuthShape>;
 
 /** A Worktree file (a file-body `http`, ADR-0067): the Worktree, relative to the work
- * root, and the file, relative to the Worktree. The Sandbox Effector opens both beneath, with no
+ * root, and the file, relative to the Worktree. The Workspace's Effector opens both beneath, with no
  * symlink, and refuses a FIFO and a file with more than one link — output, with nothing sent. */
 export const FileRefShape = z.strictObject({
   worktree: z.string(),
@@ -81,7 +81,7 @@ const HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 export const isEffectHeader = (name: string): boolean =>
   HEADER_NAME.test(name) && !FRAMING_HEADERS.has(name) && !name.startsWith("proxy-");
 
-/** An `http` start; its body may be a Worktree file (ADR-0067), which only a Sandbox Effector
+/** An `http` start; its body may be a Worktree file (ADR-0067), which only a Workspace's Effector
  * serves. */
 export const HttpStartShape = z.strictObject({
   kind: z.literal("http"),

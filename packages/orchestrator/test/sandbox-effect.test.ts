@@ -1,4 +1,4 @@
-// The Sandbox Effector's kinds from the Orchestrator's side (ADR-0067): push, a file-body http and the
+// The Workspace's Effector's kinds from the Orchestrator's side (ADR-0067): push, a file-body http and the
 // credentialed command, driven through the real signed client against the in-process fake
 // Effector (ADR-0010) — the start each builds from the Workspace's handles, the commit the intent
 // row keeps, and the restore rule per kind.
@@ -405,7 +405,7 @@ test("a push restored when its Effector no longer holds it is sent again with on
   await waitFor(() => host.status(rig.runId)?.value === "done");
 });
 
-test("a credentialed command runs in the Sandbox Effector; restored when its Effector forgot it, it is sent again with only the pinned commit", async () => {
+test("a credentialed command runs in the Workspace's Effector; restored when its Effector forgot it, it is sent again with only the pinned commit", async () => {
   const fake = new FakeEffector(["sandbox"]);
   const exec = new FakeHarnessExec();
   const effect = () =>
@@ -497,7 +497,7 @@ test("a credentialed command with `pin` takes the approved commit from its input
   assert.throws(() => commandWith(exec.factory, ["make"], { pin: true }), /names no secret/);
 });
 
-test("an http whose body is a Worktree file names it, in the Sandbox Effector; restored with no Effector holding it, unknown unless idempotent (ADR-0067)", async () => {
+test("an http whose body is a Worktree file names it, in the Workspace's Effector; restored with no Effector holding it, unknown unless idempotent (ADR-0067)", async () => {
   const input = z.object({ path: z.string() });
   const def = {
     method: "PUT" as const,
@@ -596,7 +596,7 @@ test("http({ body: file(...) }) is refused, with the fix, with a method that sen
     () => http({ method: "PUT", url, body: file("a"), request: () => ({ path: ["x"] }) }),
     /with a file body the run's part is file\(\)'s .* write no `request`/,
   );
-  // Placement follows the body: a file body is the Sandbox Effector's, any other the Instance's.
+  // Placement follows the body: a file body is the Workspace's Effector's, any other the Instance's.
   assert.equal(placementOf(http({ method: "PUT", url, body: file("a") }).effect), "sandbox");
   assert.equal(placementOf(http({ method: "PUT", url, request: () => ({ text: "a" }) }).effect), "instance");
   assert.deepEqual(

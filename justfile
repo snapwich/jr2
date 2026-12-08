@@ -151,11 +151,12 @@ e2e-kind-nokvm-down:
 # Instance Harness 250m, the Repo cache and the Instance Effector 50m each), the Custodian pod
 # (ADR-0084: 100m and 1,920Mi) and a 500m Sandbox (features/kind-instance/jr2.config.ts) — so four
 # at once ask a node for 5.8 cpu. A 4-vCPU hosted runner allocates 4, of which the system pods ask
-# about 1,050m (v0.4.0's run: every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the
-# node's kernel, two at once ask 2.9, which fits and leaves about 50m. Measured on a kind node capped at 4 allocatable
+# about 1,050m (measured with another CNI; the requests of Cilium's pods are not measured here. v0.4.0's run: every
+# Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the node's kernel, two at once ask
+# 2.9, which fits and leaves about 50m. Measured on a kind node capped at 4 allocatable
 # cpu: 4 workers fail 34 of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered
 # for a runner. On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks
-# 1.7 cpu and two at once ask 3.4: with the system pods' 1,060m, more than the 4 cpu of a 4-vCPU runner. So the release
+# 1.7 cpu and two at once ask 3.4: with the system pods' 1,050m, more than the 4 cpu of a 4-vCPU runner. So the release
 # job, which runs each Sandbox on Kata, passes 1: one scenario asks 1.7 cpu, or 2.45 with two Sandboxes at once, and
 # fits beside the system pods. A scenario of the nested Workflows holds three or four Sandboxes at once: at the tier's
 # Size, four ask 3 cpu, and the scenario 3.95 (v0.9.0's run: `Insufficient cpu` in two shards). So those Workflows state

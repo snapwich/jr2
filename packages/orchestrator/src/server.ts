@@ -14,8 +14,8 @@
 //   JR2_PUBLISH_TOKEN   the publish credential (ADR-0069): `PUT /assembly` alone accepts it. From
 //                      the same Secret; minted per boot when absent, so no host-booted process has
 //                      a publish door anyone outside it can open.
-//   JR2_SIGNING_KEY     base64 key that the Harness bearers, the Effector keys and the placement keys
-//                      derive from; from the Secret so that live Sandboxes survive a pod restart.
+//   JR2_SIGNING_KEY     base64 key that the placement keys and the control tokens derive from;
+//                      from the Secret so that live Sandboxes survive a pod restart.
 //                      Absent → minted into `<dir>/.jr2/secret` (dev-grade).
 //   JR2_CALLER_DIGESTS  the file of the named Caller tokens' digests (ADR-0078). Default, deployed:
 //                      the `jr2-caller-digests` mount; host-booted: none. Read again when it

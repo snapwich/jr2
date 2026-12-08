@@ -1,6 +1,6 @@
 // The sync (ADR-0067): after every push whose published commit is not the Agent's own, the Agent's
 // branch moves to the published commits, HERE, in the Harness container, on `POST /sync`. The
-// Sandbox Effector re-created the Agent's commits — as signed copies, or as one squashed commit,
+// Workspace's Effector re-created the Agent's commits — as signed copies, or as one squashed commit,
 // signed or not — and pushed them; their bundle travels to this container through the
 // Orchestrator, never through a shared volume (the Worktree stays read-only on the credentialed
 // side). The sync reads no signature. The procedure:

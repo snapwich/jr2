@@ -270,7 +270,7 @@ export type SandboxParts = {
   secrets?: string[];
   /** The Egress list the `workspace()` states (ADR-0084), as written. Absent → the Instance's. */
   egress?: EgressEntry[];
-  /** The Sandbox Effector's image (ADR-0068). Absent → the Sandbox Image. */
+  /** The image of the Workspace's Command pods (ADR-0068). Absent → the Sandbox Image. */
   effector?: { image: string };
   /** How far up an Agent's context files are read (ADR-0062). Absent → `"worktree"`. */
   projectContext?: "worktree" | "workspace";
@@ -590,7 +590,7 @@ export type CarriedEffect = {
   placement: Placement;
   timeoutMs: number;
 } &
-  /** A command; one whose env names a secret runs in the Sandbox Effector (ADR-0067). */
+  /** A command; one whose env names a secret runs in the Workspace's Effector (ADR-0067). */
   (| {
         kind: "command";
         argv: string[];
@@ -602,7 +602,7 @@ export type CarriedEffect = {
       }
     /** An http Effect (ADR-0068): its method, its fixed target, and the secrets it names — what
      * places each secret, and what its Effector's config allows. `file`: its body is a Worktree
-     * file (ADR-0067), so it runs in its Workspace's Sandbox Effector.
+     * file (ADR-0067), so it runs in its Workspace's Effector.
      * An Open url has no target, and names only the secrets its headers and auth name. */
     | {
         kind: "http";
@@ -613,7 +613,7 @@ export type CarriedEffect = {
          * Effector holds each, so they bind no host of the Custodian's (ADR-0068, ADR-0084). */
         urlSecrets?: string[];
         /** Each secret that rides a header (its auth: `authorization`), by the header's lowercase
-         * name, and the form it rides in: what the Custodian swaps for a Sandbox Effector (ADR-0068). */
+         * name, and the form it rides in: what the Custodian swaps for a Workspace's Effector (ADR-0068). */
         headerSecrets?: HeaderSecret[];
         idempotent: boolean;
         file?: true;
@@ -1074,8 +1074,8 @@ function tokenSchemeLead(lead: string): boolean {
  * One secret in one header of an http Effect, and its form (ADR-0059's swap): `value` (the secret
  * alone), `scheme` (a scheme of {@link TOKEN_SCHEMES}, in any case, one space, the secret), `basic` (the password of a `basic`
  * auth whose user is text), or `other` (any other mix of text and secrets, another scheme among
- * them, which the Custodian does not swap: a Sandbox Effector refuses it). `url`: the url's path of the same Effect also names the
- * secret, so a Sandbox Effector must hold its value too, and refuses it (ADR-0068).
+ * them, which the Custodian does not swap: a Workspace's Effector refuses it). `url`: the url's path of the same Effect also names the
+ * secret, so a Workspace's Effector must hold its value too, and refuses it (ADR-0068).
  */
 export type HeaderSecret = {
   secret: string;
@@ -1179,7 +1179,7 @@ export function carriedEffectOf(
       ...(openParts.length ? { open: openParts as Array<"url" | "secret"> } : {}),
       secrets: [...parts.secrets],
       ...urlSecretsOf(parts),
-      // Only a Sandbox Effector needs it: the Custodian holds its header secrets (ADR-0068).
+      // Only a Workspace's Effector needs it: the Custodian holds its header secrets (ADR-0068).
       ...(parts.file ? headerSecretsOf(parts) : {}),
       idempotent: parts.idempotent,
       timeoutMs: parts.timeoutMs,
@@ -1272,9 +1272,9 @@ export type WorkspacePod = {
    * that names each and its allowlist: what places each server's secret in this pod, and what the
    * allowlist rule reads. Absent when none names one. */
   mcp?: Array<{ slot: string; path: OpenSlot["path"]; entry: AgentMcpServer }>;
-  /** The Effects placed in this pod's Sandbox Effector (ADR-0068): every `push`, file-body `http` and
+  /** The Effects placed in this Workspace's Effector (ADR-0068): every `push`, file-body `http` and
    * credentialed `command` slot below the `workspace()`, down to the next `workspace()` — read off
-   * their plain data, statically. Empty → the pod gets no Sandbox Effector and no Secret. */
+   * their plain data, statically. Empty → the Workspace's Effector gets no Secret. */
   effects: CarriedEffect[];
   /** The slot of each `worktree()` below the `workspace()`, down to the next `workspace()`. A cut runs
    * in the Harness container, so `effects` does not hold it. Absent when there is none. */

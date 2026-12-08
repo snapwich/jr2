@@ -49,7 +49,7 @@ export class FakeEffector {
   forgePolls = 0;
   /** When set, every answer's body is not the wire's shape (a jr2 defect). */
   malformed = false;
-  /** The Agent's branch tip a Sandbox Effector reads for a push or a credentialed command that
+  /** The Agent's branch tip a Workspace's Effector reads for a push or a credentialed command that
    * names no pin: its answer carries it (`pinned`). */
   tip = "a".repeat(40);
 

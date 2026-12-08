@@ -2,7 +2,7 @@
 // pod's: the Agent's clone at `<slot>/default` and its branch Worktree beside it (ADR-0004). The
 // "Effector" here is a second clone that copies the Agent's commits with a new committer — what a
 // signing does to an id — and writes their bundle with the Agent's tip as its prerequisite, as the
-// Sandbox Effector does. Every claim is about what the Agent's repository holds after the sync:
+// Workspace's Effector does. Every claim is about what the Agent's repository holds after the sync:
 // one ref moved, and nothing else.
 
 import { test } from "node:test";

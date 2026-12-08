@@ -33,8 +33,9 @@
 // checks it:
 //
 //   Harness bearer  what the Orchestrator presents to a Harness that has no key — admit, stream,
-//                   abort, echo. Derived per placement (`harnessToken`); the Harness holds only
-//                   its sha-256 (`harnessTokenDigest`), so it verifies and mints nothing.
+//                   abort, echo. Derived per placement (`harnessToken`). The Harness of a
+//                   Custodian checks no bearer: its mutual TLS proves the Orchestrator's
+//                   placement key (ADR-0058).
 //
 // A control token is a SIGNED NAME, not a random string in a table: `agent:<pod>.<hmac(key, name)>`,
 // verified by recomputing. So the Orchestrator holds no state per pod, and a token minted before a
@@ -296,38 +297,17 @@ export function controlToken(key: Buffer, pod: string): string {
 }
 
 /**
- * The Harness bearer for one placement (ADR-0058): what the Orchestrator presents on every Harness
- * wire call — admit, stream, abort, echo — to the Harness in the pod `placement` names (a
- * Sandbox, or `jr2-instance-harness`). The same signed-name idea as the control token, turned the
- * other way: here the Orchestrator is the CALLER. Deterministic for the same reason — a restarted
- * Orchestrator re-derives the bearer a live Harness already checks against.
+ * The Harness bearer for one placement (ADR-0058): what the Orchestrator presents on a Harness
+ * wire call — admit, stream, abort, echo — that is not mutual TLS. The Harness of a Custodian
+ * checks no bearer, because its TLS proves the Orchestrator's placement key; a Harness that has
+ * no key (the stub Harness of a test) can check this one. The same signed-name idea as the control
+ * token, turned the other way: here the Orchestrator is the CALLER.
  *
  * Domain-separated from `controlToken` by the `harness:` prefix, so no control token ever doubles
  * as a Harness bearer or the reverse.
  */
 export function harnessToken(key: Buffer, placement: string): string {
   return sign(key, `harness:${placement}`);
-}
-
-/**
- * What the Harness in `placement` holds to CHECK its bearer: the sha-256 of it, never the bearer
- * (ADR-0058). The Agent executes code in that container, and a digest inverts to nothing — so the
- * Harness can verify its own bearer and can mint none, for itself or for any other pod.
- */
-export function harnessTokenDigest(key: Buffer, placement: string): string {
-  return createHash("sha256").update(harnessToken(key, placement)).digest("base64url");
-}
-
-/**
- * The signing key of one Effector placement (ADR-0068): `HMAC(signing key, "effector:" + placement)`,
- * as the Harness bearer is derived (ADR-0058). The Orchestrator signs every request to that
- * Effector with it and verifies every answer; the Effector reads it from a file in its own mount,
- * which `jr2 up` writes (`instance` → the `jr2-instance-effector` Secret). Derived, not stored: a
- * restarted Orchestrator derives the key a live Effector already holds. The `effector:` prefix
- * keeps it apart from every control token and Harness bearer. The key's bytes are this string's.
- */
-export function effectorKey(key: Buffer, placement: string): string {
-  return sign(key, `effector:${placement}`);
 }
 
 /** Mint the per-boot Instance token (opaque and random — it names nothing, it just IS the trust).
@@ -340,9 +320,9 @@ export function mintInstanceToken(): string {
  * The instance's HMAC signing key, at `<dir>/.jr2/secret` (0600), created on first use.
  *
  * It MUST outlive the process: an Orchestrator restart leaves live Sandboxes running (ADR-0012
- * re-attach), and their Custodians still hold the Harness bearers, the Effector keys and the
- * placement keys that derive from it. A fresh key would refuse every one of them — the Agent would
- * silently lose its only route to its Machine.
+ * re-attach), and their Custodians pin the placement keys that derive from it (ADR-0058). A fresh key
+ * gives other placement keys, and each Custodian refuses them — the Agent would silently lose its
+ * only route to its Machine. The control tokens derive from it too.
  */
 export async function loadSigningKey(dir: string): Promise<Buffer> {
   const path = join(dir, ".jr2", "secret");

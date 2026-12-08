@@ -36,7 +36,6 @@ import {
   fileStartOf,
   type CommandEnv,
 } from "../src/sandbox-effect.ts";
-import { effectorKey } from "../src/tokens.ts";
 import { dispatchParts, dispatchStartOf } from "../src/dispatch-effect.ts";
 import { mcp, mcpStartOf } from "../src/mcp-effect.ts";
 import type { McpParts } from "../src/effect.ts";
@@ -113,7 +112,7 @@ test("every request fixture is what a definition encodes", () => {
       }),
       { path: ["a/b", "ü ñ", "%2e%2e", ".."] },
     ),
-    // The Sandbox Effector's kinds (ADR-0067).
+    // The Workspace's Effector's kinds (ADR-0067).
     "request.push-signed.json": pushStartOf(
       pushParts({ sign: true }),
       repo("git@github.com:ourorg/app.git"),
@@ -377,13 +376,6 @@ test("a dispatch start's shape refuses a url that is not an origin, a name `jr2 
   }
   const { instance: _instance, ...by } = good.dispatchedBy as Record<string, unknown>;
   assert.ok(!StartRequestShape.safeParse({ ...good, dispatchedBy: by }).success);
-});
-
-test("the placement's key is derived, as the Harness bearer is: the same signing key gives the same key", () => {
-  const signing = Buffer.alloc(32, 7);
-  assert.equal(effectorKey(signing, "instance"), effectorKey(signing, "instance"));
-  assert.notEqual(effectorKey(signing, "instance"), effectorKey(signing, "sandbox-a"));
-  assert.notEqual(effectorKey(signing, "instance"), effectorKey(Buffer.alloc(32, 8), "instance"));
 });
 
 const req = startRequestOf(httpParts({ method: "GET", url: "https://api.example.com" }), {});

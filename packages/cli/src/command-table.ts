@@ -228,7 +228,7 @@ const TABLE = [
       {
         name: "all",
         description:
-          "also uninstall the operator, the Fence, Kata, agent-sandbox, the Docker policy and the old Sandbox CRD, where jr2 installed them",
+          "also uninstall the operator with its CRDs and its admission policy, the admission policy of Docker access, and the agent-sandbox that jr2 installed with its admission policy; Kata stays",
       },
       { name: "yes", description: "do not ask for confirmation (for CI)" },
       NAMESPACE_FLAG,

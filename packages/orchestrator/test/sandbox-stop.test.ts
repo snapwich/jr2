@@ -235,7 +235,7 @@ test("a state that exits while its credentialed command's start is on the wire s
   assert.equal(host.status(runId)?.value, "left");
 });
 
-test("a stop that does not reach its Sandbox Effector is said on the feed while the run goes on", async () => {
+test("a stop that does not reach its Workspace's Effector is said on the feed while the run goes on", async () => {
   const fake = new FakeEffector(["sandbox"]);
   fake.stopsFail = true;
   const { host, runId, feed } = await running(credentialed(fake), fake);
@@ -247,7 +247,7 @@ test("a stop that does not reach its Sandbox Effector is said on the feed while 
   );
 });
 
-test("a stop that does not reach its Sandbox Effector after its run ended is said in the Orchestrator's log", async (t) => {
+test("a stop that does not reach its Workspace's Effector after its run ended is said in the Orchestrator's log", async (t) => {
   const logged: string[] = [];
   t.mock.method(console, "error", (line: unknown) => logged.push(String(line)));
   const ends: Record<string, (host: RunHost, runId: string) => Promise<unknown>> = {

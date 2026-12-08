@@ -12,7 +12,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import {
   imageContextDigest,
-  effectorKey,
   gitPushSecretName,
   gitPushTokenSecretName,
   gitTokenSecretName,
@@ -4341,7 +4340,7 @@ test("a split that leaves the Harness below its floor is refused at the converge
   const err = w.err.join("\n");
   assert.match(
     err,
-    /refusing: workflow "sized" \(on the Machine composed as "review"\): the Size leaves the Harness container 224Mi/,
+    /refusing: workflow "sized" \(on the Machine composed as "review"\): the Size leaves the sandbox container 224Mi/,
   );
   assert.match(err, /the User Container's 800Mi \(its user\.resources\.limits\.memory\)/);
   assert.match(
@@ -5309,7 +5308,7 @@ test("the Effector of a Workspace's Custodian has one Secret, which the converge
   );
   assert.deepEqual(ws!.effector.targets, [{ scheme: "https", host: "files.example.com", port: 443, secrets: ["aws"] }]);
   assert.equal(ws!.proxy.held, undefined);
-  assert.match(first.err.join("\n"), /holds no Effect secret; the Custodian holds aws for it/);
+  assert.match(first.err.join("\n"), /Workspace of workflow "deploy": the Workspace's Effector holds aws\n/);
 
   // A Secret of a Workspace that no kept converged ConfigMap names goes; the one of a kept Workspace stays.
   const kept = items.find((i) => i.kind === "Secret" && i.metadata?.labels?.["jr2.dev/placement-secret"] !== undefined);
@@ -6041,7 +6040,7 @@ test("a Docker daemon's share that leaves the Harness below its floor is refused
   assert.equal(await up(["--yes"], w.io), 1);
   assert.match(
     w.err.join(""),
-    /refusing: workflow "dockered": the Size leaves the Harness container 128Mi memory, below its 256Mi floor: .*the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\)/,
+    /refusing: workflow "dockered": the Size leaves the sandbox container 128Mi memory, below its 256Mi floor: .*the Docker daemon's 1920Mi \(its docker\.resources\.limits\.memory\)/,
   );
 });
 
@@ -6523,7 +6522,7 @@ test("an Egress entry that is an address, or on a port of the Custodian, is refu
   assert.equal(await up(["--yes"], w.io), 1);
   assert.match(
     w.err.join("\n"),
-    /refusing: jr2\.config\.ts at egress\[1\]: "10\.1\.2\.3" is an address or not a host name/,
+    /refusing: jr2\.config\.ts at egress\[1\] "10\.1\.2\.3:443" is an address, and an address is never an entry/,
   );
   assert.deepEqual(w.built, [], "nothing was built");
   assert.deepEqual(w.kube.applied, [], "nothing was applied: not the namespace, not a policy");

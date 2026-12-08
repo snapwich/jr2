@@ -9,7 +9,7 @@
 //     request: ({ key, body }) => ({ path: [key, "comment"], json: { body } }),
 //   })
 //
-// Its body may be a Worktree file instead (ADR-0067), and then it runs in the Sandbox Effector of the
+// Its body may be a Worktree file instead (ADR-0067), and then it runs in the Effector of the
 // Workspace whose body invokes it, which opens the file beneath the Worktree with no symlink:
 //
 //   report: http({
@@ -404,7 +404,7 @@ export function bearer(s: Secret): { readonly bearer: Secret } {
 /**
  * Make the `auth` of an `http` Effect that sends `Authorization: Basic <value>`, where the value
  * is the base64 of `user:password`. The Effector puts in the value of each secret. In an `http`
- * whose body is a Worktree file, which runs in the Sandbox Effector, the Custodian puts in the
+ * whose body is a Worktree file, which runs in the Workspace's Effector, the Custodian puts in the
  * password's value: there the user must be text, and the password one `secret(...)`.
  *
  * Each of `user` and `password` is a string, a `secret(...)` or a `text`. In a packaged Machine,
@@ -543,7 +543,7 @@ export type FileBody<S extends z.ZodType | undefined = undefined> = {
 
 /**
  * Make a Worktree file the body of an `http` Effect: `body: file("dist/report.pdf")`. The Effect
- * then runs in the Sandbox Effector of the Workspace whose body invokes it. Under a Workspace with
+ * then runs in the Effector of the Workspace whose body invokes it. Under a Workspace with
  * Repo Slots, the invoke's input names the Worktree: `input: { worktree: "/work/app/fix" }`. It is a
  * Worktree that a cut of this run made. That Effector opens the file in that Worktree and sends it.
  * In a Workspace with no Repo Slot, the input names no `worktree`, and the path is relative to
@@ -669,7 +669,7 @@ export function file<S extends z.ZodType | undefined = undefined>(
     contentType?: string;
   } = {},
 ): FileBody<S> {
-  // The Sandbox Effector opens the file beneath the Worktree with no symlink at any component
+  // The Workspace's Effector opens the file beneath the Worktree with no symlink at any component
   // (ADR-0067, ADR-0068); the refusals it makes are output, never a fault.
   if (typeof path !== "string" && typeof path !== "function") {
     throw new Error("file(path): the path is a string, or a function of the Effect's input that returns one");
@@ -764,10 +764,10 @@ export type HttpDefinition<S extends z.ZodType | undefined = undefined> = {
    * Effect secret. Do not write it beside `body`.
    */
   request?: (input: S extends z.ZodType ? z.infer<S> : void) => HttpRequestParts;
-  // A file body is an ADR-0067 Effect: the Sandbox Effector of the Workspace sends it.
+  // A file body is an ADR-0067 Effect: the Effector of the Workspace sends it.
   /**
    * A Worktree file as the body: `file(path, { segments?, contentType? })`. The Effect then
-   * runs in the Sandbox Effector of its Workspace. Under a Workspace with Repo Slots, the invoke's
+   * runs in the Effector of its Workspace. Under a Workspace with Repo Slots, the invoke's
    * input names a Worktree that a cut of this run made, in `worktree`; with none, it refuses when
    * it starts: ``http "<slot>" reads a Worktree file, under a Workspace with Repo Slots, and its
    * input names no `worktree` ``. Do not write `request` beside it: the `segments`
@@ -1036,7 +1036,7 @@ export function startRequestOf(parts: HttpParts, run: HttpRequestParts): HttpSta
 
 // --- The actor logic -----------------------------------------------------------------------------
 
-/** Which Effector an Effect asks for: the Instance Effector, or the Sandbox Effector of one
+/** Which Effector an Effect asks for: the Instance Effector, or the Effector of one
  * Workspace's Sandbox (ADR-0067). */
 export type EffectorPlacement = "instance" | { sandbox: string };
 
@@ -1464,7 +1464,7 @@ function parseDuration(d: Duration): number {
  * src: "comment" }`.
  *
  * It runs in the Instance Effector, which `jr2 up` deploys when a Machine has an `http` Effect.
- * With `body: file(...)`, it runs in the Sandbox Effector of the Workspace whose body invokes it,
+ * With `body: file(...)`, it runs in the Effector of the Workspace whose body invokes it,
  * and under Repo Slots its input names the Worktree in `worktree`. The Effector makes the call. The
  * Orchestrator holds no secret.
  *
