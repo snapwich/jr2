@@ -371,7 +371,7 @@ test("a guest agent whose count of bytes written is not the part's is a fault", 
 
 test("PUT /handoffs/<id>: landed is 200, started 409, a fault 500, a bad id 400, another body type 415, the Instance Harness 403, none 501", async () => {
   const seen: string[] = [];
-  const deps = { checkBearer: () => true, runSubmissionFor: () => () => new Promise<void>(() => {}) };
+  const deps = { runSubmissionFor: () => () => new Promise<void>(() => {}) };
   const land = async (id: string, b: ReadableStream<Uint8Array> | null) => {
     seen.push(id);
     const text = b === null ? "" : await new Response(b).text();

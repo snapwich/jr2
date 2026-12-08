@@ -135,7 +135,6 @@ test("a guest agent's kill is kept in the pod's list, in the Harness's own file,
   const kills = new GuestKills(() => {});
   const app = harnessApp({
     longPollMs: 25,
-    checkBearer: () => true,
     runSubmissionFor: () => () => new Promise<void>(() => {}),
     conversationsDir: root,
     memoryKills: (listener) => kills.onKill(listener),

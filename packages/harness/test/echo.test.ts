@@ -1,6 +1,5 @@
 // The run-narrative echo (ADR-0023): rendering per event kind, and the wire route. Rendering is
-// the printer's craft — label-prefixed lines, bounded payloads, no ANSI — and the route is
-// gated on the placement's bearer (ADR-0058) without the bearer ever resting in this process (the injected check).
+// the printer's craft — label-prefixed lines, bounded payloads, no ANSI.
 // Socket-free: the route is driven via `app.request()`, lines land in a collector.
 
 import { test } from "node:test";
@@ -80,19 +79,17 @@ function echoApp() {
   const lines: string[] = [];
   const app = harnessApp({
     runSubmissionFor: () => () => Promise.resolve(),
-    checkBearer: (bearer) => bearer === "harness-bearer",
     echoOut: { write: (chunk: string) => void lines.push(chunk) },
   });
   return { app, lines };
 }
 
-function post(events: unknown, bearer?: string): RequestInit {
+function post(events: unknown): RequestInit {
   return {
     method: "POST",
     body: JSON.stringify({ events }),
     headers: {
       "content-type": "application/json",
-      ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
     },
   };
 }
@@ -105,7 +102,7 @@ test("echo: renders each event to the out, in order, and answers the line count"
     { kind: "pick", agent: "decisioner", event: "approve" },
     { kind: "emit", event: { type: "shipped" } },
   ];
-  const res = await app.request("/echo", post(events, "harness-bearer"));
+  const res = await app.request("/echo", post(events));
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { printed: 4 });
   assert.deepEqual(lines, [
@@ -116,33 +113,21 @@ test("echo: renders each event to the out, in order, and answers the line count"
   ]);
 });
 
-test("echo: bearer-gated (ADR-0058) — a missing or wrong bearer is 401, and nothing prints", async () => {
-  const { app, lines } = echoApp();
-  for (const init of [post([{ kind: "emit", event: { type: "x" } }]), post([], "wrong")]) {
-    const res = await app.request("/echo", init);
-    assert.equal(res.status, 401);
-  }
-  assert.deepEqual(lines, []);
-});
-
 test("echo: a body that is not { events: [...] } is 400", async () => {
   const { app } = echoApp();
   const res = await app.request("/echo", {
     method: "POST",
     body: "not json",
-    headers: { "content-type": "application/json", authorization: "Bearer harness-bearer" },
+    headers: { "content-type": "application/json" },
   });
   assert.equal(res.status, 400);
-  const noArray = await app.request("/echo", post(undefined, "harness-bearer"));
+  const noArray = await app.request("/echo", post(undefined));
   assert.equal(noArray.status, 400);
 });
 
 test("echo: unrenderable events are skipped, not errors — the batch's good lines still print", async () => {
   const { app, lines } = echoApp();
-  const res = await app.request(
-    "/echo",
-    post([{ kind: "mystery" }, { kind: "emit", event: { type: "ok" } }], "harness-bearer"),
-  );
+  const res = await app.request("/echo", post([{ kind: "mystery" }, { kind: "emit", event: { type: "ok" } }]));
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { printed: 1 });
   assert.deepEqual(lines, ["[run] [emit] ok\n"]);

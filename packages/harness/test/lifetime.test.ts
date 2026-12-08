@@ -34,7 +34,6 @@ function harnessOver(dir: string | undefined, overrides?: Partial<HarnessAppDeps
   const boot: string[] = [];
   const server = harnessServer({
     longPollMs: 25,
-    checkBearer: () => true,
     ...(dir ? { conversationsDir: dir } : {}),
     bootOut: { write: (chunk: string) => void boot.push(chunk) },
     runSubmissionFor: (seat) => {
@@ -362,17 +361,6 @@ test("a live set that cannot be read whole frees nothing: 400", async () => {
   assert.equal((await harness.app.request("/agents/decider/i1")).status, 200);
 });
 
-test("PUT /agents is gated on the bearer like every route (ADR-0058)", async () => {
-  const harness = harnessOver(scratch(), { checkBearer: (bearer) => bearer === "b" });
-  assert.equal((await statement(harness.app, { live: [] })).status, 401);
-  const res = await harness.app.request("/agents", {
-    method: "PUT",
-    body: JSON.stringify({ live: [] }),
-    headers: { "content-type": "application/json", authorization: "Bearer b" },
-  });
-  assert.equal(res.status, 200);
-});
-
 // ---- the drain ------------------------------------------------------------------------------------
 
 test("the drain: a new admission is 503, and the Submissions it holds settle before it resolves", async () => {
@@ -618,8 +606,8 @@ test("any other listen error is not dressed up as a taken port", () => {
   );
 });
 
-test("GET /healthz answers 204 with no bearer, and still answers while the Harness drains (ADR-0063, ADR-0031)", async () => {
-  const { app, drain } = harnessOver(undefined, { checkBearer: () => false });
+test("GET /healthz answers 204, and still answers while the Harness drains (ADR-0063, ADR-0031)", async () => {
+  const { app, drain } = harnessOver(undefined);
   assert.equal((await app.request("/healthz")).status, 204);
   const draining = drain();
   assert.equal((await app.request("/healthz")).status, 204, "a draining Harness is still the Harness");

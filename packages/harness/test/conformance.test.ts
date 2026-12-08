@@ -205,7 +205,6 @@ before(async () => {
       // `aborted` when this short wait for the sweep runs out (ADR-0024).
       sweepWaitMs: seams?.sweepWaitMs ?? 50,
       // The turn loop is under test here; the wire's gate is `auth.test.ts`'s (ADR-0058).
-      checkBearer: () => true,
       // The real composition (`main.ts`): admission rejects a definition (or dial) the turn
       // could not run.
       checkAdmission: (resolved) => admissionFault(registry, resolved),

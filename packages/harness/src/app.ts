@@ -19,7 +19,7 @@
 // pi.
 
 import { Hono } from "hono";
-import type { Context, MiddlewareHandler } from "hono";
+import type { Context } from "hono";
 import { AttachFault, attachFault } from "./attach.ts";
 import { syncFault } from "./sync.ts";
 import { handoffRequestFault } from "./handoff-bundle.ts";
@@ -139,14 +139,6 @@ export type HarnessAppDeps = {
    * on its Workspace's Harness or nowhere. Omitted (the Harness of a Custodian), every definition admits.
    */
   menuOnly?: boolean;
-  /**
-   * Verify a request's bearer. Every route but `/healthz` and the unknown-route answers goes
-   * through it. The Harness of a Custodian (`custodian-main.ts`) gives `() => true`: its gate is the
-   * mutual TLS of the Orchestrator's listener for Harnesses (ADR-0058), so a request comes here only
-   * on a connection that proved the Orchestrator's key, and no bearer goes on that wire. Only a test
-   * gives another check.
-   */
-  checkBearer: (bearer: string | undefined) => boolean;
   /** Where echo lines land — the pod log (`process.stdout`) unless a test collects them. */
   echoOut?: PrinterOut;
   /** Run the attach (ADR-0063) — `attach.ts`'s `attacher()` in production, a stub in wire tests.
@@ -205,13 +197,6 @@ export type HarnessServer = {
    * termination grace is a Turn's worst case, and the kubelet ends what outlives it. */
   drain: () => Promise<void>;
 };
-
-/** The bearer token on a request, if it carries one. */
-function bearerOf(c: Context): string | undefined {
-  const header = c.req.header("authorization") ?? "";
-  const match = /^Bearer\s+(.+)$/i.exec(header);
-  return match?.[1]?.trim() || undefined;
-}
 
 /** How long one `POST /attach` waits before it answers 202: far below undici's 300 s for the headers,
  * as a long-poll's 25 s is. */
@@ -345,23 +330,6 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
 
   const app = new Hono();
 
-  // The bearer check, ahead of every route that names a conversation or prints: a refused caller
-  // learns nothing — not whether a conversation exists (401 before 404), and a refused admission
-  // creates none. In a Custodian the check passes each request (`checkBearer`).
-  const gate: MiddlewareHandler = async (c, next) => {
-    if (!deps.checkBearer(bearerOf(c))) return c.json({ error: "unauthorized" }, 401);
-    return next();
-  };
-  app.use("/agents", gate);
-  app.use("/agents/*", gate);
-  app.use("/echo", gate);
-  app.use("/attach", gate);
-  app.use("/sync", gate);
-  app.use("/handoff", gate);
-  app.use("/handoffs/*", gate);
-  app.use("/exec/*", gate);
-  app.use("/memory-kills", gate);
-
   /** The process's execs, or the refusal a Harness that runs none answers. */
   const execsOrRefusal = (c: Context): Execs | Response => {
     if (deps.menuOnly) {
@@ -376,7 +344,7 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   // Readiness (ADR-0063): the probe asks THIS route, not the port. A pod has one network
   // namespace, so another container that takes the Harness's port answers a socket probe and
   // the pod goes Ready with no Harness in it (the scaling review's R16: an nginx on :8080 turned
-  // the attach into its 404 page). Ungated and content-free — it says only "the Harness is
+  // the attach into its 404 page). Content-free — it says only "the Harness is
   // serving", which each caller may know — and a draining Harness still answers it, so
   // the pod stays Ready while it finishes its Turns (ADR-0031).
   app.get("/healthz", (c) => c.body(null, 204));
@@ -549,8 +517,7 @@ export function harnessServer(deps: HarnessAppDeps): HarnessServer {
   // The run-narrative echo (ADR-0023): "print these events". The body is the STRUCTURED feed —
   // rendering is this side's craft (printer.ts), so the wire never carries preformatted strings.
   // Rendering is total: an event the renderer does not recognize prints nothing and fails
-  // nothing, because the log is a courtesy view and the feed remains the record. Gated like the
-  // conversation routes (`checkBearer`).
+  // nothing, because the log is a courtesy view and the feed remains the record.
   app.post("/echo", async (c) => {
     const body = (await c.req.json().catch(() => undefined)) as { events?: unknown } | undefined;
     if (!body || !Array.isArray(body.events)) {

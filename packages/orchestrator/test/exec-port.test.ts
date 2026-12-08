@@ -10,15 +10,16 @@ import { testChildren } from "@jr2/harness/test-children";
 import { ExecNotSent, ExecRefused } from "../src/effect.ts";
 import { createExecPort } from "../src/harness-client.ts";
 
-function wired(checkBearer: (b: string | undefined) => boolean = (b) => b === "bearer") {
+function wired(opts: { menuOnly?: boolean } = {}) {
   const app = harnessApp({
-    checkBearer,
     runSubmissionFor: () => async () => {},
     execs: new Execs({ children: testChildren() }),
     longPollMs: 1_000,
+    ...opts,
   });
-  const fetchImpl = ((url: string, init?: RequestInit) => app.request(url, init)) as typeof fetch;
-  return createExecPort({ baseUrl: "http://harness.invalid", token: "bearer", fetch: fetchImpl });
+  // `app.request` gives a Response, not a Promise, for a route that answers at once.
+  const fetchImpl = (async (url: string, init?: RequestInit) => app.request(url, init)) as typeof fetch;
+  return createExecPort({ baseUrl: "http://harness.invalid", fetch: fetchImpl });
 }
 
 test("start, then read by offset to the end: the stream and the output", async () => {
@@ -56,7 +57,8 @@ test("an exec the Harness does not know reads undefined; a refused request is Ex
     () => port.start("bad", { argv: ["true"], cwd: "relative", timeoutMs: 1_000, tail: 0 }, signal),
     ExecRefused,
   );
-  const refused = wired(() => false);
+  // The Instance Harness answers 403 to each exec route.
+  const refused = wired({ menuOnly: true });
   await assert.rejects(() => refused.start("x", { argv: ["true"], timeoutMs: 1_000, tail: 0 }, signal), ExecRefused);
 });
 

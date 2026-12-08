@@ -38,7 +38,6 @@ function scripted(overrides?: Partial<HarnessAppDeps>) {
   const app = harnessApp({
     longPollMs: 25,
     // Routing alone is under test here; the gate is `auth.test.ts`'s (ADR-0058).
-    checkBearer: () => true,
     runSubmissionFor: () => (submission, signal) =>
       new Promise<void>((resolve, reject) => {
         runs.push({ message: submission.message, submission, resolve, reject });

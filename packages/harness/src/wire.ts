@@ -267,8 +267,8 @@ export const LIVE_LONG_POLL = "long-poll";
 // frees what it would have. The Harness frees the memory and the directory of every conversation
 // not named, except one whose Submission is still running: that one is kept until it settles and
 // goes on the next statement. No idle TTL — a run parked on a Gate for a day keeps its
-// conversation, because the live set is the only thing that can say it is gone. Idempotent; gated
-// on the same bearer as every route (ADR-0058). Only the Instance Harness is told: a Sandbox's
+// conversation, because the live set is the only thing that can say it is gone. Idempotent; its gate
+// is the mutual TLS of every route (ADR-0058). Only the Instance Harness is told: a Sandbox's
 // Harness is freed whole by its Workspace's teardown.
 
 /** One conversation a live run holds: the `:name` and `:id` of its `/agents/:name/:id` route. */
@@ -343,8 +343,8 @@ export const MAX_KILLS_BODY = 256 * 1024;
 // tees the owning run's feed to the enclosing Workspace's Harness, which renders it into its own
 // pod log beside the conversations it hosts. The wire payload is the STRUCTURED event, never a
 // preformatted string — the Harness renders, and printing stays ADR-0023's craft (printer.ts).
-// Instance-token-gated (200 `{ printed }`; 401 on a bad bearer; 403 when the Harness has no gate
-// configured), and FIRE-AND-FORGET on the pushing side: the feed remains the record, the log is
+// Its gate is the mutual TLS of every route (ADR-0058); it answers 200 `{ printed }`. It is
+// FIRE-AND-FORGET on the pushing side: the feed remains the record, the log is
 // a courtesy view, and a failed echo never fails a turn, a state, or a run.
 
 /** One live child MACHINE's place, nested — state keys and spawn ids only, by construction. A
@@ -382,7 +382,7 @@ export type EchoRequest = { events: EchoEvent[] };
 // ---- The attach (`POST /attach` — ADR-0063) ----------------------------------------------------
 // The post-Ready attach (ADR-0004, ADR-0051), run by the Harness in its own container instead of
 // by the Orchestrator over `kubectl exec`: no stream per Workspace crosses the API server, and a
-// pod already running can receive its Repos late. Gated on the same bearer as every route
+// pod already running can receive its Repos late. Its gate is the mutual TLS of every route
 // (ADR-0058). Idempotent: a second attach with the same body finds every clone present and answers
 // the same paths.
 
@@ -429,7 +429,7 @@ export type AttachPending = { attaching: true };
 // After a push whose published commit is not the Agent's own — signed copies of its commits, or
 // one squashed commit, signed or not — the sync moves the Agent's branch to it, here, in the
 // Harness container, with one `update-ref` (files, index, HEAD and stash do not change). The
-// bundle of the published commits travels through the Orchestrator. Same bearer as every Harness route (ADR-0058).
+// bundle of the published commits travels through the Orchestrator. Its gate is the mutual TLS of every Harness route (ADR-0058).
 
 /** What `POST /sync` accepts: the branch Worktree (absolute, under `/work`), the branch, the pair
  * the push published (`published`, the published tip; `source`, the Agent's commit it re-creates) and,
@@ -451,7 +451,7 @@ export type SyncAnswer =
 // A Machine's `command` Effect runs here, in the Harness container of its Workspace's Sandbox: a
 // child of the Harness process, so the Agent's user and the same Stand-ins, never through a shell.
 // The Orchestrator names each exec by its Effect's id, so one id runs once whoever asks again.
-// Same bearer as every Harness route (ADR-0058).
+// Its gate is the mutual TLS of every Harness route (ADR-0058).
 
 /** What `POST /exec/:id` accepts. `argv` is never shell text: each entry is one argument. `cwd` is
  * absolute, or absent for the Harness's own (`/work`). `tail`: how many characters of the end of
@@ -488,8 +488,8 @@ export type ExecRead = {
 // --- the Handoff's files (ADR-0080) -------------------------------------------------------------
 // The Orchestrator asks the source Harness for the files of a Handoff (`POST /handoff`) when it
 // runs the cut of a nested Workspace. The bundle step (`handoff-bundle.ts`) runs in the parent
-// Agent's domain, and the answer is one stream of frames. Same bearer as every Harness route
-// (ADR-0058).
+// Agent's domain, and the answer is one stream of frames. Its gate is the mutual TLS of every
+// Harness route (ADR-0058).
 
 /** What `POST /handoff` accepts: the Worktree and the head of the ledger row (ADR-0080). The
  * Worktree names the clone (`<root>/<slot>/default`); the head is a full commit id. */

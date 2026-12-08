@@ -291,7 +291,6 @@ const json = (method: string, body?: unknown): RequestInit => ({
 
 test("the routes: start, read, kill, forget — and a relative cwd or a shell string is refused", async () => {
   const app = harnessApp({
-    checkBearer: () => true,
     runSubmissionFor: () => async () => {},
     execs: new Execs({ children }),
   });
@@ -334,18 +333,8 @@ test("the routes: start, read, kill, forget — and a relative cwd or a shell st
   assert.equal(late.status, 200, "known: the late start runs nothing");
 });
 
-test("the routes are gated on the bearer, like every other (ADR-0058)", async () => {
-  const app = harnessApp({
-    checkBearer: () => false,
-    runSubmissionFor: () => async () => {},
-    execs: new Execs({ children }),
-  });
-  assert.equal((await app.request("/exec/r1")).status, 401);
-});
-
 test("the Instance Harness holds no Workspace and refuses every exec route (ADR-0031)", async () => {
   const app = harnessApp({
-    checkBearer: () => true,
     runSubmissionFor: () => async () => {},
     execs: new Execs({ children }),
     menuOnly: true,
@@ -364,7 +353,7 @@ test("the Instance Harness holds no Workspace and refuses every exec route (ADR-
 });
 
 test("a Harness with no exec answers 501", async () => {
-  const app = harnessApp({ checkBearer: () => true, runSubmissionFor: () => async () => {} });
+  const app = harnessApp({ runSubmissionFor: () => async () => {} });
   const res = await app.request("/exec/r1", json("POST", { argv: ["true"], timeoutMs: 1000, tail: 10 }));
   assert.equal(res.status, 501);
 });
