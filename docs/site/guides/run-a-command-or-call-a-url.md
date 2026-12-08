@@ -70,9 +70,10 @@ folder. In a Workspace with no Repo Slot, it starts in `/work`, the folder that 
 [Workspaces](../concepts/workspaces.md#a-workspace-with-no-repo)). To run it in a subfolder, give the path as an
 argument, such as `["node", "--test", "<dir>/test/*.test.js"]`, or write `["sh", "-c", "cd <dir> && <program>"]`.
 
-A `command` with no Effect secret runs in the [Harness](../reference/glossary.md#harness) container of the
-[Sandbox](../reference/glossary.md#sandbox), beside the [Working tools](../reference/glossary.md#working-tools) of the
-Agent. It uses the tools of the [Sandbox Image](../reference/glossary.md#sandbox-image). Thus invoke it in the body of a
+A `command` with no Effect secret runs in the [Sandbox](../reference/glossary.md#sandbox), beside the
+[Working tools](../reference/glossary.md#working-tools) of the Agent: the [Harness](../reference/glossary.md#harness)
+starts it there through the [guest agent](../reference/glossary.md#guest-agent), as it starts the programs of the Agent.
+It uses the tools of the [Sandbox Image](../reference/glossary.md#sandbox-image). Thus invoke it in the body of a
 [`workspace()`](../reference/authoring-surface/workspace.md).
 
 Each outcome is output for `onDone`, also a failure. Route on `outcome`
@@ -92,20 +93,22 @@ A program that needs a credential gets it from the `env` option. Each value is a
 the value. `secret("<name>").path` gives the path of a file that holds the value. The name is an entry of the `secrets`
 list of `jr2.config.ts`, as for `hook-token`.
 
-A `command` with an Effect secret in `env` does not run beside the Agent. It runs in the
-[Sandbox Effector](../reference/glossary.md#sandbox-effector), a container that the Agent cannot reach, except in a
-Sandbox with rootful Docker access (see
-[Give a Workspace Docker access](give-a-workspace-docker-access.md#rootful-docker)). Its `worktree` must be a branch
-Worktree that a cut made in this Sandbox, because a path alone does not name the target of a credential. It runs against
-one commit of that branch, not against the live Worktree:
+A `command` with an Effect secret in `env` does not run beside the Agent. It runs in a
+[Command pod](../reference/glossary.md#command-pod): a pod of its own, which holds only the secrets that the command
+names, and which the Agent cannot reach. The [Effector](../reference/glossary.md#effector) of the
+[Custodian](../reference/glossary.md#custodian) of the Workspace drives it, and the pod ends with the command. Its
+`worktree` must be a branch Worktree that a cut made in this Sandbox, because a path alone does not name the target of a
+credential. It runs against one commit of that branch, in a clone of its own, not against the live Worktree:
 
 - By default, the commit is the tip of the branch when the Effect starts. When the Worktree holds changes that the
   program did not see, its output has `dirty: true`.
 - With `pin: true`, the commit is the `sha` of the input of the Effect: `{ worktree, sha: "<full commit id>" }`. Use it
   for a commit that a [Gate](../reference/glossary.md#gate) approved.
 
-The Sandbox Effector runs in the Sandbox Image, or in the image of the `effector` option of `workspace()`. Thus that
-image must hold the program.
+The Command pod runs the Sandbox Image, or the image of the `effector` option of `workspace()`. Thus that image must
+hold the program, and `git`. The pod has the [Size](../reference/glossary.md#size) of the Workspace, and it reaches out
+only through the Custodian of the Workspace, with the same [Egress list](../reference/glossary.md#egress-list) as the
+Sandbox. Thus the program can send its secret to each host that the list permits.
 
 The program gets the files of the commit in a copy of its own. In that copy, each Git LFS file is its pointer, not its
 contents. Thus a program that must read a large file cannot run as a `command` with an Effect secret. Read
@@ -135,16 +138,17 @@ input of the Effect names the Worktree, `{ worktree }`, and a cut in this Sandbo
 relative to that Worktree. In a Workspace with no Repo Slot, the input has no `worktree`, and the path is relative to
 `/work`. jr2 sends a file body only with `PUT`, `POST` or `PATCH`.
 
-An `http` Effect runs in the [Instance Effector](../reference/glossary.md#instance-effector). The
-[Effector](../reference/glossary.md#effector) puts the value of each Effect secret into the call. The Agent never reads
-the value. You can invoke an `http` Effect in a Machine with no Workspace. An `http` Effect with a file body runs in the
-Sandbox Effector, so invoke it in the body of a `workspace()`. In a Sandbox with rootful Docker access,
-[Workspace code](../reference/glossary.md#workspace-code) can read what the Sandbox Effector holds, and thus spend each
-Effect secret of the call (see [Rootful Docker](give-a-workspace-docker-access.md#rootful-docker)). Its call goes out
-through the [Custodian](../reference/glossary.md#custodian), so the [Egress list](../reference/glossary.md#egress-list)
-of the Workspace must permit the host of its `url`. For a `url` with no secret, `jr2 up` refuses to converge while the
-list has no entry for its host, and it prints the entry to add. See
-[Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
+An `http` Effect runs in the [Instance Effector](../reference/glossary.md#instance-effector). The Effector puts the
+value of each Effect secret into the call. The Agent never reads the value. You can invoke an `http` Effect in a Machine
+with no Workspace. An `http` Effect with a file body runs in the Effector of the Custodian of its Workspace, so invoke
+it in the body of a `workspace()`. The Effector reads the file from the Sandbox through the guest agent. No
+[Workspace code](../reference/glossary.md#workspace-code) runs in an Effector.
+
+An Effector is outside each Sandbox, so it makes the call itself, and the host of the `url` needs no entry on an Egress
+list. Its dial guard refuses a private address, or an address of the pods and Services of the cluster, unless the `url`
+names the host exactly. The guard looks up a name as it is written, with no search list. Thus give a Service of the
+cluster its full name, such as `hooks.tools.svc.cluster.local`. For a short name, `jr2 up` warns:
+`workflow "<workflow>": http Effect "<slot>": the host "<host>" is a short name of a cluster Service — the dial guard looks a name up as it is written, with no search list, so a call there gets no answer; name its full form, <full name> (ADR-0068, ADR-0084)`.
 
 Each outcome is output for `onDone`. Route on `outcome`
 ([`HttpOutput`](../reference/authoring-surface/type-httpoutput.md)):
@@ -227,7 +231,7 @@ When a `command` starts, it refuses:
 - a state outside a `workspace()`. With no Effect secret in `env`:
   `command "<slot>" runs in the Harness container of a Workspace, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`.
   With one:
-  `command "<slot>" runs in the Sandbox Effector of a Workspace, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
+  `command "<slot>" runs in the Effector of a Workspace's Custodian, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
 - no `worktree` under Repo Slots, with no Effect secret in `env`:
   ``command "<slot>" runs under a Workspace with Repo Slots (<slots>) and its input names no `worktree`: say which, a Worktree that a cut gave or `<slot>/default` ``
 - with an Effect secret in `env`, a Workspace with no Repo Slot:
@@ -267,10 +271,10 @@ When an `http` Effect starts, it refuses an input that its `input` schema does n
 `http "<slot>": its input does not match the definition's input schema — <path>: <message>`. With a file body, the text
 ends after `input schema`.
 
-An `http` Effect with a file body runs in the Sandbox Effector. When it starts, it refuses:
+An `http` Effect with a file body runs in the Effector of the Custodian of its Workspace. When it starts, it refuses:
 
 - a state outside a `workspace()`:
-  `http "<slot>" runs in the Sandbox Effector of a Workspace, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
+  `http "<slot>" runs in the Effector of a Workspace's Custodian, and its state is not inside a workspace() — invoke it from a Workspace's body (ADR-0067)`
 - no `worktree` under Repo Slots:
   ``http "<slot>" reads a Worktree file, under a Workspace with Repo Slots, and its input names no `worktree` ``
 
@@ -311,8 +315,8 @@ When you call `secret()`, `bearer()` or `text`, they refuse:
   such as `hook-token`. Set the variable that `process.env` reads, such as `HOOK_TOKEN`:
   `secrets[<i>] needs exactly one of value or valueFrom — <name> has neither, which is what an unset .env variable reads as: set <name> in .env, or reference a Secret with valueFrom: { secretKeyRef: { name, key } } (ADR-0059)`
 - in an `http` whose body is a Worktree file, a header that holds a secret in a form that the Custodian cannot swap (a
-  Basic user from a secret, or text on both sides of the secret):
-  `workflow "<workflow>": the http Effect "<slot>" runs in Workspace of workflow "<workflow>", and its <header> header holds secret("<name>") in a form the Custodian cannot swap: the Custodian holds a Sandbox Effector's header secret, and swaps its Stand-in when the header is the secret alone, one scheme and the secret ("Token " + secret), or a Basic pair whose user is text and whose password is the secret (ADR-0068, ADR-0059)`
+  Basic user from a secret, text on both sides of the secret, or a scheme that is not in the list):
+  `workflow "<workflow>": the http Effect "<slot>" runs in Workspace of workflow "<workflow>", and its <header> header holds secret("<name>") in a form the Custodian cannot swap: the Custodian holds a Sandbox Effector's header secret, and swaps its Stand-in when the header is the secret alone, a scheme, one space and the secret, where the scheme is "Bearer", "Token", "ApiKey", "Bot" or "SSWS" in any case, or a Basic pair whose user is text and whose password is the secret (ADR-0068, ADR-0059)`
 - in an `http` whose body is a Worktree file, a header secret toward `http://` on a port other than 80, or toward
   `https://` on port 80:
   `workflow "<workflow>": the http Effect "<slot>" runs in Workspace of workflow "<workflow>", and its <header> header holds secret("<name>"), which the Custodian holds, toward <scheme>://<host>:<port>: the Custodian reads plain HTTP on port 80 alone and ends TLS on each other port of a host it holds a secret for, so this call cannot work. Use https on a port other than 80, or http on port 80 (ADR-0068, ADR-0084)`
