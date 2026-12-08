@@ -3935,13 +3935,13 @@ test("git ssh source: generate — the menu leads with it, the key prints, and u
   assert.equal(pauses.length, 1, "the converge waits at the moment of truth");
   assert.match(pauses[0]!, /register this public key.*press enter/i);
 
-  // The end of the converge repeats it: the key, what will not sync, and who retries (ADR-0048).
+  // The end of the converge repeats it: the key, what will not sync, and who tries again (ADR-0051).
   const tail = w.err.join("");
   const notice = tail.slice(tail.indexOf("converged —"));
   assert.match(notice, /ssh-ed25519 AAAAC3/, "the public key is repeated last");
   assert.match(notice, /generated into "jr2-git-ssh"/, "…and the Secret it landed in");
   assert.match(notice, /git@github\.com:o\/app will not sync/, "the url, never a name");
-  assert.match(notice, /cache agent retries on its own/);
+  assert.match(notice, /Repo cache tries again at its next fetch/);
 });
 
 test("git ssh: the Secret is the matched entry's `sshKey`; an ssh url no entry keys is warned, not asked", async () => {

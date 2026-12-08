@@ -186,7 +186,7 @@ export type ConvergedInput = {
   config: JR2Config;
   walk: PlacementWalk;
   sizes: readonly WalkedSize[];
-  /** Where each secret goes (`secretPlacementsOf`): each Harness pod's names, and each Effector's plan. */
+  /** Where each secret goes (`secretPlacementsOf`): each Custodian's names, and each Effector's plan. */
   placements: Pick<SecretPlacements, "sandbox" | "held">;
   /** The Held secrets, normalized (`heldSecretsOf`): each one's binding, and the literal values by name. */
   heldManifest: HeldManifest;
@@ -413,7 +413,7 @@ function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): Secr
 }
 
 /**
- * The part of one Harness pod's `proxy` (ADR-0059): its Held secrets, by name and binding, the
+ * The part of one Custodian's `proxy` (ADR-0059): its Held secrets, by name and binding, the
  * Harness's targets (each model provider of its Agents, `model-<id>`, and each remote MCP server,
  * `mcp-<name>`), the names whose Stand-ins the Harness holds, and the Secret of the literal values.
  * For a Workspace's pod and for the Instance Custodian (`instance`) alike.

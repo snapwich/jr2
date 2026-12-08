@@ -629,7 +629,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // Which Kit images this converge deploys (ADR-0038): each one that a pod of this Instance runs. The Orchestrator,
   // always. The operator, unless `operator.manage: false` and no Machine has a Workspace (its image also runs the
   // trial pod of the Isolation case, and, unless `operator.manage: false`, the read of each Sandbox node, ADR-0085). The three containers of a Custodian, for an
-  // Instance with a Harness pod: a Workspace's Custodian, or the Instance Custodian. The guest agent, the stock
+  // Instance with a Custodian: a Workspace's Custodian, or the Instance Custodian. The guest agent, the stock
   // Sandbox Image and the Repo cache, for an Instance with a Workspace. The Docker daemon, for a Machine with Docker
   // access.
   const harnessPod = carried.composesSandbox || carried.instanceHarness !== undefined;
@@ -1046,11 +1046,10 @@ export async function up(args: string[], io: Io): Promise<number> {
   // name with none gets one now. The Orchestrator gets only their digests. Read here and written
   // with the instance objects below, so a converge that stops before the apply writes no value.
   const callerTokens = await planCallerTokens(kube, Object.keys(config.callers?.tokens ?? {}), namespace, ctx);
-  // The Instance Harness Custodian's credentials are not here (ADR-0076): its control token and
-  // its secret Stand-ins ride its own Secret (`INSTANCE_HARNESS_CREDENTIALS`), whose Stand-ins its
-  // Harness container mounts — so it must never be this one.
+  // The Instance Custodian's keys are not here (ADR-0058): each one is in a Secret of its own container
+  // (instance-custodian.ts) — so it must never be this one.
   // Git tokens (ADR-0051, ADR-0068): each entry's token, from `.env`, goes into that entry's own clone
-  // Secret (`jr2-git-<hash>`, Flux's key names), which the cache agent reads — never into this
+  // Secret (`jr2-git-<hash>`, Flux's key names), which the Repo cache reads — never into this
   // Secret, the Orchestrator's env. The Orchestrator names the Secret on a Repo and holds no git token.
   // Only when a registered Machine composes a Sandbox: nothing else clones.
   const gitClone = carried.composesSandbox ? gitCloneSecretsOf(config.git?.credentials ?? [], (n) => io.env[n]) : [];
@@ -1125,7 +1124,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   };
   const valueLength = (secret: string, key: string) => referenced.get(secret)?.get(key);
   // Where each secret goes (ADR-0059, ADR-0068): read off the list and what names it, never
-  // declared — each Harness pod gets the Held secrets something in it names, the Instance Effector
+  // declared — each Custodian gets the Held secrets something in it names, the Instance Effector
   // what its Effects name. The walk's refusals ran above; a `valueFrom` the user's Secrets do not
   // hold is refused here, before the instance objects are applied.
   const placements = secretPlacementsOf(config, placementWalk, { secretKeys, valueLength });
@@ -2250,7 +2249,7 @@ async function resolveHeld(
 
 /**
  * R14 (ADR-0059): a held secret's name that is also a key of a Secret `harness.envFrom` loads. The
- * Secret's real value would reach the Harness container's env under the held secret's own name,
+ * Secret's real value would reach the `harness` container's env under the held secret's own name,
  * and the Harness uses a held secret but never holds it (ADR-0076). The key is compared as the kubelet writes it, `prefix` first.
  * The message names the Secret, the key and the held secret, and never a value. Exported for its
  * test.
@@ -2374,7 +2373,7 @@ async function verifyRunningImage(
   // thing serving — the question is what the cluster runs now, not what it is done running.
   const live = pods.filter((p) => !p.metadata.deletionTimestamp);
   // `container` narrows a multi-container pod to the one this layer's image claim is about
-  // (the Instance Harness pod also carries the Custodian, which is not this check's business).
+  // (a pod of the Instance Custodian has three containers, and one of them is the layer's).
   const stale = live.filter((p) =>
     p.spec.containers.some((c) => (container === undefined || c.name === container) && c.image !== image),
   );
@@ -2541,7 +2540,7 @@ type GitSshSource = { kind: "generate" } | { kind: "file"; path: string } | { ki
  * once per such Secret that does not exist yet, listing the urls it will serve. The sources are
  * ADR-0047's three: a fresh in-cluster deploy keypair (recommended, listed first, and the only
  * thing `--yes` will ever take), a local key — the `~/.ssh` candidates plus a path typed in — or
- * one pasted with echo off. Declining bails, as before: the cache agent would only fail on an
+ * one pasted with echo off. Declining bails, as before: the Repo cache would only fail on an
  * unauthenticated clone later. An ssh url whose entry names no `sshKey` — or that matches no
  * entry — is warned once and not asked about: its cache clone will fail unless the host allows
  * anonymous ssh, and the fix is a config line, not a key.
@@ -2604,7 +2603,7 @@ async function ensureGitSsh(
       activity(io, `generated deploy key ${sshFingerprint(publicKey)} — register this PUBLIC key (read access):`);
       activity(io, `  ${publicKey.trim()}`);
       // The pause sits exactly where the user must act anyway (ADR-0047): the printed key is useless
-      // until it is registered, and the cache agent's first clone of every one of these Repos will
+      // until it is registered, and the Repo cache's first clone of every one of these Repos will
       // fail until it is. `--yes` has nobody to wait for.
       if (!yes) {
         await promptLine(io, `register this public key with your git host, then press enter to continue: `);
@@ -2725,7 +2724,7 @@ async function readSuppliedKey(path: string): Promise<string> {
 }
 
 /** The Secret both key sources converge on, in Flux's key names (ADR-0051) so a Flux or Argo user's
- * existing Secret serves unchanged: `identity` is what the cache agent authenticates with,
+ * existing Secret serves unchanged: `identity` is what the Repo cache authenticates with,
  * `identity.pub` rides along so the cluster can say which key it holds without holding it up to a
  * human. Trailing newline enforced — ssh refuses a key file that lacks one. */
 async function applyGitSshSecret(
@@ -2764,7 +2763,7 @@ function sshFingerprint(publicKey: string): string {
 }
 
 /** The last word of a converge that generated a keypair (ADR-0047): the key, what stays broken
- * until it is registered, and who fixes it — the cache agent, on its own (ADR-0048/0051), so nobody
+ * until it is registered, and who fixes it — the Repo cache, at its next fetch (ADR-0051), so nobody
  * re-runs `jr2 up` looking for a button. */
 function reportGeneratedKey(io: Io, notice: GitSshNotice): void {
   activity(
@@ -2773,7 +2772,10 @@ function reportGeneratedKey(io: Io, notice: GitSshNotice): void {
   );
   activity(io, `  ${notice.publicKey}`);
   activity(io, `  until it is registered, ${notice.urls.join(", ")} will not sync (the Orchestrator serves anyway)`);
-  activity(io, `  the cache agent retries on its own — \`jr2 status\` reports each Repo's last error per node`);
+  activity(
+    io,
+    `  the Repo cache tries again at its next fetch — \`jr2 status\` prints each Repo's last fetch or git's error`,
+  );
 }
 
 /** Generate an ed25519 keypair with ssh-keygen (no passphrase — it lives only in the Secret). */
@@ -2928,10 +2930,10 @@ async function preflightDispatch(io: Io, effects: readonly CarriedEffect[]): Pro
 export type CheckedProvider = {
   /** The provider id, the specifier's part before the first `/`. */
   id: string;
-  /** Every carried model of it that a Harness pod runs: a typo, a retired model or a model the key has no access to
+  /** Every carried model of it that a Custodian runs: a typo, a retired model or a model the key has no access to
    * is per model. */
   models: string[];
-  /** The held secrets that are its keys in the check pod's `proxy`; none when no Harness pod holds one, and the check
+  /** The held secrets that are its keys in the check pod's `proxy`; none when no Custodian holds one, and the check
    * then shows what a Turn meets. */
   keys: string[];
   /** Where the calls go: the keys' bound hosts, else the provider's host as jr2 knows it. */
@@ -2943,7 +2945,7 @@ export type CheckedProvider = {
   custom?: true;
 };
 
-/** The check pod: the providers that the Harness pods call, and the remote MCP servers that their Agents name
+/** The check pod: the providers that the Custodians call, and the remote MCP servers that their Agents name
  * (ADR-0019, ADR-0079). */
 export type CheckPod = {
   /** The bindings of the keys and of the MCP servers' secrets that the check uses, each one as a held pod binds it:
@@ -2963,7 +2965,7 @@ export type CheckedMcpServer = {
   secret?: string;
 };
 
-/** One Harness pod as the walk places it: its held pod key, the models it runs, the MCP servers its Agents name, and
+/** One Custodian as the walk places it: its held pod key, the models it runs, the MCP servers its Agents name, and
  * the bindings it holds. */
 type Seat = {
   pod: string;
@@ -2983,7 +2985,7 @@ type Seat = {
  * A provider's keys are the ones the first pod that runs one of its models holds (`MODEL_KEYS`, claimed by the
  * provider). The check pod holds that pod's bindings of them. A provider no pod holds a key for is checked all the
  * same, with no key: a Turn meets the same, and pi says so (`not configured`). The check container gets `harness.env`,
- * as each Harness container in a Custodian does, and R1 refuses a model key there (ADR-0059, ADR-0076). Pure, for its
+ * as the `harness` container of each Custodian does, and R1 refuses a model key there (ADR-0059, ADR-0076). Pure, for its
  * test.
  */
 export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readonly HeldPodObjects[]): CheckPod[] {
@@ -3006,7 +3008,7 @@ export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readon
         ]
       : []),
   ];
-  // One check pod for every Harness pod, when any Harness runs.
+  // One check pod for every Custodian, when any Harness runs.
   if (seats.length === 0) return [];
   const models: string[] = [];
   for (const seat of seats) for (const m of seat.models) if (!models.includes(m)) models.push(m);
@@ -3049,7 +3051,7 @@ export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readon
       ...(gateway ? { gateway } : {}),
     });
   }
-  // Each remote MCP server that an Agent names (ADR-0079), with its secret's binding from a Harness pod that holds
+  // Each remote MCP server that an Agent names (ADR-0079), with its secret's binding from a Custodian that holds
   // it: the check reads the list as a Turn reads it. A stdio server is Workspace code, and the check pod runs none.
   const servers = [...new Set(seats.flatMap((s) => s.servers))].sort();
   for (const name of servers) {
@@ -3069,8 +3071,8 @@ export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readon
 
 const hostText = (h: { host: string; port: number }): string => (h.port === 443 ? h.host : `${h.host}:${h.port}`);
 
-/** How long a check pod may take to start: two cold image pulls (the Harness and the Custodian) and
- * Envoy's start. The check's own bound starts when its container runs. */
+/** How long a check pod may take to start: two cold image pulls (the Harness and `proxy`) and
+ * the start of `proxy`. The check's own bound starts when its container runs. */
 const CHECK_START_SECONDS = 300;
 /** Each model's bound in the pod: its own budget in the check (`PREFLIGHT_MODEL_BUDGET_SECONDS` in
  * `@jr2/harness`'s `preflight-line.ts`, which a test holds this to), so one slow model never uses

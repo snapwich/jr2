@@ -377,7 +377,7 @@ export function priorityClassNames(classes: PriorityClasses | undefined): { cont
 /**
  * The PriorityClasses `jr2 up` creates, cluster-scoped, beside the CRDs (ADR-0060) — one manifest
  * each, and none for a key `priorityClasses` names, since the cluster then has its own scheme.
- * `jr2-control` preempts lower priorities: the Orchestrator, the operator, the Repo cache agent and the
+ * `jr2-control` preempts lower priorities: the Orchestrator, the operator, the Repo cache and the
  * Instance Effector are small and fixed, and the first three are needed by every Sandbox.
  * `jr2-sandbox` never preempts: a waiting Sandbox evicts nobody, and an ordinary pod (priority 0)
  * cannot preempt a live one. Both stay far below the
@@ -403,7 +403,7 @@ export function priorityClassObjects(classes: PriorityClasses | undefined): stri
             PRIORITY_CLASS_CONTROL,
             100000,
             "PreemptLowerPriority",
-            "jr2 control: the Orchestrator, the operator and the Repo cache agent (ADR-0060)",
+            "jr2 control: the Orchestrator, the operator and the Repo cache (ADR-0060)",
           ),
         ]
       : []),
@@ -771,9 +771,9 @@ export function instanceObjects(opts: {
                   // admits the Custodians is visibly one number.
                   { name: "JR2_HARNESS_LISTENER_PORT", value: String(HARNESS_LISTENER_PORT) },
                 ],
-                // The Orchestrator creates Repo resources and never clones (ADR-0051) — the cache
-                // agent on each node does, reading the credential Secret a Repo's `secretRef`
-                // names, which `jr2 up` wrote (ADR-0068) — so nothing of git's is mounted here and no
+                // The Orchestrator writes no Repo resource and never clones (ADR-0051) — the Repo cache
+                // does, reading the credential Secret that its config names, which `jr2 up` wrote
+                // (ADR-0068) — so nothing of git's is mounted here and no
                 // git token is in this container's env: state, the image map and the manifests.
                 volumeMounts: [
                   { name: "state", mountPath: "/instance/.jr2" },
@@ -781,9 +781,7 @@ export function instanceObjects(opts: {
                   // The image map, read per provision (ADR-0038). A mount, so `jr2 up` rewriting
                   // it costs one kubelet propagation window instead of a rollout.
                   { name: "images", mountPath: IMAGES_MOUNT, readOnly: true },
-                  // What each Workspace's Custodian holds, read per provision the same way
-                  // (ADR-0059): names and hosts, which this process could not derive — its `.env`
-                  // values are absent.
+                  // The `jr2-held` ConfigMap (ADR-0059): names, never a value.
                   { name: "held", mountPath: HELD_MOUNT, readOnly: true },
                   // The digests of the named Caller tokens (ADR-0078), read again when they
                   // change: a new token or a rotation costs one kubelet propagation window, about
