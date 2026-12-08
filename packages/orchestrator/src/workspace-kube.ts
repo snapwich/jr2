@@ -64,6 +64,10 @@ export const SANDBOX_CONTAINER = "sandbox";
 const CRASH_LOOP_RESTARTS = 2;
 /** The kubelet's reasons for a container that it will never start: no retry mends them. */
 const TERMINAL_WAITING: ReadonlySet<string> = new Set(["InvalidImageName", "ErrImageNeverPull"]);
+/** The kubelet's words when a container's image would run as root, or names a user that it cannot
+ * prove non-root, under `runAsNonRoot`: no retry mends them, as the image decides (ADR-0005, ADR-0037). */
+const RUNS_AS_ROOT = /runAsNonRoot and image will run as root/;
+const USER_IS_A_NAME = /runAsNonRoot and image has non-numeric user/;
 const OOM_KILLED = "OOMKilled";
 /** How long a memory fault waits for the status's word, which can trail the restart (ADR-0061). */
 const MEMORY_FAULT_GRACE_MS = 5_000;
@@ -215,6 +219,10 @@ function faultIn(name: string, view: WorkspaceView): string | undefined {
   ];
   for (const [which, pod] of pods) {
     for (const c of pod?.containers ?? []) {
+      const root = rootRefusal(c);
+      if (root !== undefined) {
+        return `Workspace "${name}": the ${which} pod's container "${c.name}" cannot start: ${root} (ADR-0005, ADR-0037)`;
+      }
       if (c.waiting?.reason !== undefined && TERMINAL_WAITING.has(c.waiting.reason)) {
         return `Workspace "${name}": the ${which} pod's container "${c.name}" cannot start: ${c.waiting.reason}${
           c.waiting.message ? `: ${c.waiting.message}` : ""
@@ -222,6 +230,21 @@ function faultIn(name: string, view: WorkspaceView): string | undefined {
       }
       if (!c.ready && c.restarts >= CRASH_LOOP_RESTARTS) return crashLoop(name, which, c);
     }
+  }
+  return undefined;
+}
+
+/** Why the kubelet will never start a container whose image would run as root, or undefined: the
+ * Sandbox pod's containers carry `runAsNonRoot`, and a ref was never inspected, so the provision
+ * learns it here, from the kubelet's words (ADR-0005, ADR-0037). */
+function rootRefusal(c: ContainerView): string | undefined {
+  if (c.waiting?.reason !== "CreateContainerConfigError") return undefined;
+  const said = c.waiting.message ?? "";
+  if (RUNS_AS_ROOT.test(said)) {
+    return "its image runs as root: it states no USER, or USER root or 0; give it a numeric USER above 0, such as `USER 1000`";
+  }
+  if (USER_IS_A_NAME.test(said)) {
+    return "its image's USER is a name, which the kubelet cannot prove non-root; give its number, such as `USER 1000`";
   }
   return undefined;
 }

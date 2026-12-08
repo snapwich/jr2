@@ -392,6 +392,86 @@ test("provision: a container that crash-loops, or one the kubelet will never sta
   }
 });
 
+test("provision: a User Container or Sandbox Image ref that runs as root fails it at once, naming the image's USER line (ADR-0005, ADR-0037)", async () => {
+  const { api, port } = cluster({ readyTimeoutMs: 60_000 });
+  try {
+    await placed(api, port, { phase: "Pending", sandbox: { pod: pod(NAME, "uid-s", []) } });
+    const p = port.provision(NAME);
+    api.setStatus("workspaces", NAME, {
+      phase: "Pending",
+      sandbox: {
+        pod: pod(NAME, "uid-s", [
+          {
+            name: "user",
+            ready: false,
+            restarts: 0,
+            waiting: {
+              reason: "CreateContainerConfigError",
+              message: `container has runAsNonRoot and image will run as root (pod: "${NAME}_ns(uid-s)", container: user)`,
+            },
+          },
+        ]),
+      },
+    });
+    await assert.rejects(
+      p,
+      /the Sandbox pod's container "user" cannot start: its image runs as root.*USER.*\(ADR-0005, ADR-0037\)/,
+    );
+  } finally {
+    port.stop();
+  }
+});
+
+test("provision: an image whose USER is a name fails it at once: the kubelet cannot prove a name non-root (ADR-0037)", async () => {
+  const { api, port } = cluster({ readyTimeoutMs: 60_000 });
+  try {
+    await placed(api, port, { phase: "Pending", sandbox: { pod: pod(NAME, "uid-s", []) } });
+    const p = port.provision(NAME);
+    api.setStatus("workspaces", NAME, {
+      phase: "Pending",
+      sandbox: {
+        pod: pod(NAME, "uid-s", [
+          {
+            name: "sandbox",
+            ready: false,
+            restarts: 0,
+            waiting: {
+              reason: "CreateContainerConfigError",
+              message:
+                "container has runAsNonRoot and image has non-numeric user (dev), cannot verify user is non-root",
+            },
+          },
+        ]),
+      },
+    });
+    await assert.rejects(p, /container "sandbox" cannot start: its image's USER is a name/);
+  } finally {
+    port.stop();
+  }
+});
+
+test("provision: a CreateContainerConfigError of a missing Secret waits, as the kubelet retries it", async () => {
+  const { api, port } = cluster({ readyTimeoutMs: 1_500 });
+  try {
+    await placed(api, port, {
+      phase: "Pending",
+      sandbox: {
+        pod: pod(NAME, "uid-s", [
+          {
+            name: "sandbox",
+            ready: false,
+            restarts: 0,
+            waiting: { reason: "CreateContainerConfigError", message: 'secret "x" not found' },
+          },
+        ]),
+      },
+    });
+    await assert.rejects(port.provision(NAME), /not Ready within/);
+  } finally {
+    port.stop();
+  }
+});
+
 test("Lost: the provision fails, and Continuity says which pod, its reason and its words (ADR-0021)", async () => {
   const { api, port } = cluster();
   try {
