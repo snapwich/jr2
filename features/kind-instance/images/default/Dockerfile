@@ -43,8 +43,8 @@ WORKDIR /srv/jr2-e2e
 RUN mkdir -p /app && chown 1000:1000 /app
 ENV E2E_IMAGE_ENV=from-images-default
 # An image-only name that loads code from a path: the Agent's bash sees it, and the Harness process
-# does not (ADR-0076: `effector nocore --harness-env`). /app/lib does not exist, so it changes no
-# program's libraries.
+# does not, because the Harness runs in the Custodian from jr2's own image (ADR-0076). /app/lib does
+# not exist, so it changes no program's libraries.
 ENV LD_LIBRARY_PATH=/app/lib
 
 # No USER on purpose: this is the no-USER FALLBACK image (ADR-0037), so the pod must run it as uid

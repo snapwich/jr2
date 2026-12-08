@@ -101,6 +101,64 @@
       }
     }
   },
+  "harnessEnv": {
+    "env": [
+      {
+        "name": "TEAM_REGION",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "jr2-harness-env",
+            "key": "TEAM_REGION"
+          }
+        }
+      },
+      {
+        "name": "TEAM_ZONE",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "team",
+            "key": "zone"
+          }
+        }
+      }
+    ],
+    "envFrom": [
+      {
+        "secretRef": {
+          "name": "team-env"
+        }
+      }
+    ]
+  },
+  "sandboxEnv": {
+    "env": [
+      {
+        "name": "BUILD_MODE",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "jr2-sandbox-env",
+            "key": "BUILD_MODE"
+          }
+        }
+      },
+      {
+        "name": "TEAM_REGISTRY",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "team",
+            "key": "registry"
+          }
+        }
+      }
+    ],
+    "envFrom": [
+      {
+        "configMapRef": {
+          "name": "build-env"
+        }
+      }
+    ]
+  },
   "workspaces": {
     "ws-eb64aeeb48406af4": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",

@@ -187,29 +187,70 @@ export function isSshUrl(url: string): boolean {
   }
 }
 
-// An env var on the Harness container, in the CR's (corev1.EnvVar) shape — `value` or a
-// `valueFrom` secret/configmap reference, passed through to the pod template verbatim.
-/** One env var of the Harness container, in the Kubernetes `EnvVar` shape. The Agent can read it,
- * so it must not hold a model key: put a model key in `secrets`. */
+// An env var of the Harness containers (ADR-0059, ADR-0076), in the corev1.EnvVar shape — `value`
+// or a `valueFrom` secret/configmap reference, passed through to the pod spec as it is.
+/** One env var of the `harness` container of each Custodian and of the provider check pod, in the
+ * Kubernetes `EnvVar` shape. It never reaches the Sandbox. The Harness holds Stand-ins only, so it
+ * must not hold a model key: put a model key in `secrets`. */
 export type HarnessEnvVar = {
   /** The env var's name. A known model key name, such as `ANTHROPIC_API_KEY`, is refused:
-   * `harness.env[<i>] sets <NAME>, a model key the Agent could read and take out of the pod — hold it instead`. */
+   * `harness.env[<i>] sets <NAME>, a model key, and the Harness holds Stand-ins only — hold it instead`. */
   name: string;
-  /** The value, usually read from `process.env`. `jr2 up` writes it into a Secret of the Instance.
-   * Write `value` or `valueFrom`. */
+  /** The value, usually read from `process.env`. `jr2 up` writes it into the Secret `jr2-harness-env`
+   * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
   value?: string;
   /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
-   * pod as it is. A reference to a Secret of the kit is refused:
+   * container as it is. A reference to a Secret of the kit is refused:
    * `harness.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Harness's`. */
   valueFrom?: Record<string, unknown>;
 };
 
-// A whole-Secret/ConfigMap env injection (corev1.EnvFromSource) for the Harness container.
-/** A Secret or a ConfigMap whose keys all become env vars of the Harness container, in the
- * Kubernetes `EnvFromSource` shape. Write `secretRef` or `configMapRef`. The Agent can read every
- * key, so `jr2 up` refuses one that holds a known model key:
- * `harness.envFrom[<i>] loads <where>, which carries <KEY> — a model key the Agent could read`. */
+// A whole-Secret/ConfigMap env injection (corev1.EnvFromSource) for the Harness containers.
+/** A Secret or a ConfigMap whose keys all become env vars of the `harness` container of each
+ * Custodian and of the provider check pod, in the Kubernetes `EnvFromSource` shape. They never reach
+ * the Sandbox. Write `secretRef` or `configMapRef`. Each key takes the name rules of `harness.env`, so
+ * `jr2 up` refuses one that holds a known model key:
+ * `harness.envFrom[<i>] loads <where>, which carries <KEY> — a model key, and the Harness holds Stand-ins only`. */
 export type HarnessEnvFromSource = {
+  /** Text put before each key's name, as Kubernetes does. Default: none. */
+  prefix?: string;
+  /** A Secret that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
+  secretRef?: {
+    /** The name of the Secret. */
+    name: string;
+  };
+  /** A ConfigMap that you manage, by name: `{ name }`. */
+  configMapRef?: {
+    /** The name of the ConfigMap. */
+    name: string;
+  };
+};
+
+// An env var of the `sandbox` container of each Sandbox's pod (ADR-0059, ADR-0076): the shape of
+// `HarnessEnvVar`, for the other trust tier. The Agent's programs read it.
+/** One env var of the `sandbox` container of each Sandbox, in the Kubernetes `EnvVar` shape: each
+ * program that an Agent starts in the Sandbox, and a person's shell, get it. It never reaches a
+ * Custodian or the provider check pod. The Agent reads each value, so a credential goes in
+ * `secrets`, never here. */
+export type SandboxEnvVar = {
+  /** The env var's name. A known model key name, such as `ANTHROPIC_API_KEY`, is refused:
+   * `sandbox.env[<i>] sets <NAME>, a model key, and the Agent reads each value of the Sandbox — hold it instead`. */
+  name: string;
+  /** The value, usually read from `process.env`. `jr2 up` writes it into the Secret `jr2-sandbox-env`
+   * of the Instance, which holds no other value. Write `value` or `valueFrom`. */
+  value?: string;
+  /** Or a Kubernetes `valueFrom` reference, such as `{ secretKeyRef: { name, key } }`, given to the
+   * container as it is. A reference to a Secret of the kit is refused:
+   * `sandbox.env[<i>] (<NAME>) reads Secret "<name>", which is the kit's and never the Sandbox's`. */
+  valueFrom?: Record<string, unknown>;
+};
+
+/** A Secret or a ConfigMap whose keys all become env vars of the `sandbox` container of each
+ * Sandbox, in the Kubernetes `EnvFromSource` shape. They never reach a Custodian or the provider check
+ * pod. Write `secretRef` or `configMapRef`. Each key takes the name rules of `sandbox.env`, so `jr2 up`
+ * refuses one that holds a known model key:
+ * `sandbox.envFrom[<i>] loads <where>, which carries <KEY> — a model key, and the Agent reads each value of the Sandbox`. */
+export type SandboxEnvFromSource = {
   /** Text put before each key's name, as Kubernetes does. Default: none. */
   prefix?: string;
   /** A Secret that you manage, by name: `{ name }`. `jr2 up` checks that it exists. */
@@ -475,22 +516,19 @@ export type HarnessConfig = {
   catalog?: Readonly<Record<string, CatalogReach>>;
   // Values read from `process.env`/`.env` are materialized into the instance-owned Secret by
   // `jr2 up`. A known model key here is refused (ADR-0059).
-  /** Env vars for the Harness container. The Agent can read every one of them, so do not put a
-   * credential here. A known model key is refused here. Put it in the top-level `secrets` list.
-   * The Harness process gets each one, except a name that loads code from a path, such as
-   * `NODE_OPTIONS` or `LD_PRELOAD`, and `HOME`, which is its own; the Agent's programs get each
-   * one. A name that starts with `JR2_` is jr2's own, and is refused. A credential file that the
-   * Harness process reads, such as `AWS_CONFIG_FILE`, is refused in a folder that the Agent's code
-   * writes (`/work`, `/tmp`, `/home/jr2`), and gives a warning anywhere else.
-   * See {@link HarnessEnvVar}. */
+  /** Env vars of the Harness: the `harness` container of each Custodian (each Workspace's and the
+   * Instance Custodian's) and the check container of the provider check pod. They never reach the
+   * Sandbox, so the Agent's programs do not get them. The Harness holds Stand-ins only, so a known
+   * model key is refused here: put it in the top-level `secrets` list. A name that starts with
+   * `JR2_`, a trust or a proxy variable, a variable that loads code from a path (`NODE_OPTIONS`,
+   * `LD_PRELOAD` and the rest), and `HOME` are jr2's own, and are refused. See {@link HarnessEnvVar}. */
   env?: readonly HarnessEnvVar[];
   // `jr2 up` preflights that each referenced Secret exists (ADR-0019), and refuses one that
   // carries a known model key (ADR-0059).
   /** Secrets and ConfigMaps that you manage, whose keys all become env vars of the Harness
-   * process and of the Agent's programs, as `env` does. In the container's spec each key has the
-   * prefix `JR2_ENVFROM_`, so that the Harness can tell jr2's names from the image's; the Harness
-   * removes it. A key that starts with `JR2_` is refused: `jr2 up` refuses it, and the Harness does
-   * not start with one. See {@link HarnessEnvFromSource}. */
+   * containers, as `env` does, and never of the Sandbox. `jr2 up` reads the key names of each one,
+   * and refuses a key that `env` would refuse. jr2's own env wins over a key of the same name.
+   * See {@link HarnessEnvFromSource}. */
   envFrom?: readonly HarnessEnvFromSource[];
   // Only `jr2 up` reads it (host-side): it materializes the `jr2-ca` ConfigMap and runs the
   // provider preflight with the same trust (ADR-0020, ADR-0059).
@@ -542,10 +580,25 @@ export type SandboxPlacement = {
 
 // The Instance's Sandbox defaults (ADR-0052, ADR-0060).
 /** The Instance's Sandbox defaults: the Sandbox nodes (see {@link SandboxPlacement}), and the Size
- * of a Workspace that states none. The config load refuses a `sandbox` that is not an object:
- * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources? }`. A key that
- * this type does not have fails the typecheck that `jr2 up` runs. */
+ * of a Workspace that states none, and the env of its `sandbox` container. The config load refuses a
+ * `sandbox` that is not an object:
+ * `<file> at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`.
+ * A key that this type does not have fails the typecheck that `jr2 up` runs. */
 export type SandboxConfig = SandboxPlacement & {
+  // The Sandbox's trust tier (ADR-0059, ADR-0076): the env of the Agent's tools and builds. The
+  // operator puts it in the `sandbox` container alone; `harness.env` is the other tier.
+  /** Env vars of the `sandbox` container of each Sandbox: each program that an Agent starts there,
+   * and a person's shell, get them. They never reach a Custodian, the Harness or the provider check
+   * pod. The Agent reads each value, so a known model key is refused here: put it in the top-level
+   * `secrets` list. A name that starts with `JR2_`, a trust or a proxy variable, a variable that
+   * loads code from a path (`LD_PRELOAD` and the rest), a name that jr2 sets in the container
+   * (`PATH`, `HOME`, the CPU hints), and the name of a Held secret are refused. See
+   * {@link SandboxEnvVar}. */
+  env?: readonly SandboxEnvVar[];
+  /** Secrets and ConfigMaps that you manage, whose keys all become env vars of the `sandbox`
+   * container, as `env` does. `jr2 up` reads the key names of each one, and refuses a key that `env`
+   * would refuse. jr2's own env wins over a key of the same name. See {@link SandboxEnvFromSource}. */
+  envFrom?: readonly SandboxEnvFromSource[];
   // NEVER an override of a Size a Machine states: a Size is a fact of the Machine, and its one
   // override path is `customize(machine, { resources })` (ADR-0060).
   /**
@@ -1368,7 +1421,9 @@ const CATALOG_HINT = "an entry is <provider id>: { baseUrl } (ADR-0059)";
  * the two limits, is refused naming itself (`sandbox.resources.requests`). */
 function checkSandbox(sandbox: unknown, where: string): void {
   if (typeof sandbox !== "object" || sandbox === null || Array.isArray(sandbox)) {
-    throw new Error(`${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources? }`);
+    throw new Error(
+      `${where} at sandbox: expected an object — { nodeSelector?, tolerations?, resources?, env?, envFrom? }`,
+    );
   }
   const { resources } = sandbox as { resources?: unknown };
   if (resources !== undefined) assertSize(`${where} at sandbox.resources`, resources);

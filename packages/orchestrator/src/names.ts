@@ -34,6 +34,10 @@ export const EFFECTOR_PORT = 8082;
  * The Orchestrator dials the Instance Effector at this Service on 8444 (`EFFECTOR_TLS_PORT`). */
 export const INSTANCE_CUSTODIAN = "jr2-custodian-instance";
 
+/** The Secret of the Instance Custodian's Harness key (ADR-0068), which `jr2 up` writes; the kit's,
+ * so neither tier of the user's env reads it (ADR-0059). */
+export const INSTANCE_CUSTODIAN_HARNESS_SECRET = "jr2-instance-custodian-harness";
+
 /** Where a Harness persists its conversations, and the env var that tells it so (ADR-0031). The
  * Instance Harness's PersistentVolumeClaim is mounted here (deploy.ts); a Sandbox keeps them in its
  * Harness folder (`SANDBOX_CONVERSATIONS_DIR`). Each is in the Harness container alone, and under
@@ -128,9 +132,17 @@ export function callerTokenSecret(name: string): string {
   return `jr2-caller-${name}`;
 }
 
-/** A Secret of the older design that held the literal `harness.env` values. No pod reads it: `jr2 up`
- * deletes it where it finds it. */
+/** The Secret of the literal values of `harness.env` (ADR-0013, ADR-0059): the `harness` container of
+ * each Custodian reads each one by a `secretKeyRef` (`containerEnvOf`). `jr2 up` writes it while
+ * `harness.env` has a literal value, and deletes it when none is left. The operator's
+ * `HarnessEnvSecret` is the same name. */
 export const HARNESS_ENV_SECRET = "jr2-harness-env";
+
+/** The Secret of the literal values of `sandbox.env` (ADR-0013, ADR-0059): the `sandbox` container of
+ * each Sandbox reads each one by a `secretKeyRef` (`containerEnvOf`). `jr2 up` writes it while
+ * `sandbox.env` has a literal value, and deletes it when none is left. The operator's
+ * `SandboxEnvSecret` is the same name. */
+export const SANDBOX_ENV_SECRET = "jr2-sandbox-env";
 
 /** The instance's trust ConfigMap (ADR-0020): the user's `harness.caBundle` as `ca.crt`, and
  * nothing else. It exists only while a `caBundle` is set. Each Harness pod's own bundles are in its

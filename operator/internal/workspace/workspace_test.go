@@ -248,7 +248,8 @@ func TestTheCustodianPod(t *testing.T) { //nolint:gocyclo // one assertion for e
 		he[EnvGrantedSecrets] != "GITHUB_TOKEN" || he[EnvProjectContext] != "worktree" || he[EnvHarnessJSON] != string(in.C.HarnessConfig) {
 		t.Fatalf("harness env of its reach: %v", he)
 	}
-	for _, e := range h.Env {
+	// jr2's own env is in the pod spec; only `harness.env` comes from another object (ADR-0059).
+	for _, e := range h.Env[len(in.C.HarnessEnv.Env):] {
 		if e.ValueFrom != nil {
 			t.Fatalf("the harness's env %s comes from another object: %+v", e.Name, e.ValueFrom)
 		}

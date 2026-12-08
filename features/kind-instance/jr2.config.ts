@@ -135,7 +135,19 @@ export default defineConfig({
     chat: chat({ secret: secret("CHAT_SIGNING") }),
     lab: gitlab({ secret: secret("GL_HOOK") }),
   },
-  sandbox: { resources: { limits: { memory: "1Gi", cpu: "500m" } } },
+  // The two tiers of the user's env (ADR-0059, ADR-0076). `sandbox.env` and `sandbox.envFrom` reach
+  // the `sandbox` container of each Sandbox alone: each program of an Agent gets them. `harness.env`
+  // and `harness.envFrom` (below) reach the `harness` container of each Custodian and the check
+  // container alone. Each value is a mark of the scenario's (`World.setupKind`): a literal rides env,
+  // as the provider key does, and in-cluster the entry is left out; each envFrom Secret is made in
+  // the scenario's namespace before each `jr2 up` (`World.modelService`).
+  sandbox: {
+    resources: { limits: { memory: "1Gi", cpu: "500m" } },
+    env: [
+      ...(process.env.JR2_E2E_SANDBOX_ENV ? [{ name: "E2E_SANDBOX_ENV", value: process.env.JR2_E2E_SANDBOX_ENV }] : []),
+    ],
+    envFrom: [{ secretRef: { name: "e2e-sandbox-env" } }],
+  },
   // What a Sandbox may reach with no secret (ADR-0084). A host that a secret is bound to (the model,
   // the MCP server) and each SSH Repo that a workflow binds need no entry. Each entry here is a
   // host that a Sandbox calls and that no secret and no binding names:
@@ -169,5 +181,10 @@ export default defineConfig({
     // The tier's provider CA (`features/steps/world.ts` issues it on first need, gitignored). The
     // Custodian verifies the provider with it, and the Harness trusts it beside the jr2 CA.
     caBundle: "../.tmp/fake-provider-ca.crt",
+    // The Harness's tier of the user's env (ADR-0059, ADR-0076): see `sandbox` above.
+    env: [
+      ...(process.env.JR2_E2E_HARNESS_ENV ? [{ name: "E2E_HARNESS_ENV", value: process.env.JR2_E2E_HARNESS_ENV }] : []),
+    ],
+    envFrom: [{ secretRef: { name: "e2e-harness-env" } }],
   },
 });

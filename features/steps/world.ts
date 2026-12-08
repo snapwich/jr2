@@ -257,6 +257,11 @@ export class E2EWorld {
    * name. The config binds each to the server's host in `authorization`, and two servers of the
    * `mcp` block, `lookup-a` and `lookup-b`, name one each (ADR-0079, ADR-0059). */
   mcpKeys?: Record<string, string>;
+  /** @kind: the mark of each tier of the user's env (ADR-0059, ADR-0076), by the env name that holds
+   * it: `E2E_HARNESS_ENV` (`harness.env`), `E2E_HARNESS_ENVFROM` (a key of the Secret that
+   * `harness.envFrom` loads), `E2E_SANDBOX_ENV` (`sandbox.env`) and `E2E_SANDBOX_ENVFROM` (a key of
+   * the Secret that `sandbox.envFrom` loads). Each is a value that a scan can find. */
+  envMarks?: Record<string, string>;
   /** @model: the payment status of each order the `mcp-then-pick` claim's fake server knows, by
    * order id: each trial's driver adds its own before it starts the run. */
   readonly mcpOrders = new Map<string, string>();
@@ -399,6 +404,17 @@ export class E2EWorld {
     this.extraEnv.JR2_FAKE_MCP_URL = `https://${svc(MCP_SERVICE)}${this.mcp.path}`;
     this.extraEnv.JR2_MCP_A_KEY = keyA;
     this.extraEnv.JR2_MCP_B_KEY = keyB;
+    // The two tiers of the user's env (ADR-0059, ADR-0076), one mark each per scenario: the kind
+    // config reads the two literals from env, and `modelService` makes the two envFrom Secrets.
+    const mark = (tier: string): string => `e2e-mark-${tier}-${randomBytes(12).toString("hex")}`;
+    this.envMarks = {
+      E2E_HARNESS_ENV: mark("harness-env"),
+      E2E_HARNESS_ENVFROM: mark("harness-envfrom"),
+      E2E_SANDBOX_ENV: mark("sandbox-env"),
+      E2E_SANDBOX_ENVFROM: mark("sandbox-envfrom"),
+    };
+    this.extraEnv.JR2_E2E_HARNESS_ENV = this.envMarks.E2E_HARNESS_ENV!;
+    this.extraEnv.JR2_E2E_SANDBOX_ENV = this.envMarks.E2E_SANDBOX_ENV!;
   }
 
   /** @kind @docker: the kind tier's setup, on the Instance with Docker access (ADR-0085). */
@@ -436,6 +452,21 @@ export class E2EWorld {
           endpoints: [{ addresses: [address] }],
         },
       );
+    }
+    // The Secrets that `harness.envFrom` and `sandbox.envFrom` of the kind config load (ADR-0059,
+    // ADR-0076): `jr2 up` refuses a converge whose envFrom Secret does not exist.
+    if (this.envMarks) {
+      for (const [secret, key] of [
+        ["e2e-harness-env", "E2E_HARNESS_ENVFROM"],
+        ["e2e-sandbox-env", "E2E_SANDBOX_ENVFROM"],
+      ] as const) {
+        items.push({
+          apiVersion: "v1",
+          kind: "Secret",
+          metadata: { name: secret, namespace: this.namespace },
+          stringData: { [key]: this.envMarks[key] },
+        });
+      }
     }
     const list = { apiVersion: "v1", kind: "List", items };
     await new Promise<void>((resolve, reject) => {

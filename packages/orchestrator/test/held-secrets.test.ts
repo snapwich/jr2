@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { JR2Config } from "../src/config.ts";
+import { MODEL_KEYS } from "../src/model-keys.ts";
 import {
   heldSecretsOf,
   heldStandIn,
@@ -17,7 +18,12 @@ import {
   PROVIDER_KEY_NAME,
   isProxyEnv,
   PROXY_ENV,
+  LOADER_ENV,
+  CONTAINER_ENV,
   RESERVED_HELD_ENV,
+  KIT_SECRETS,
+  KIT_SECRET_PREFIXES,
+  KIT_SANDBOX_SECRET_SUFFIXES,
   standIn,
   type HeldLookups,
 } from "../src/held-secrets.ts";
@@ -198,7 +204,7 @@ test("a JR2_ name in harness.env, or a JR2_ key that harness.envFrom loads, is r
       { harness: { envFrom: [{ prefix: "JR2_", configMapRef: { name: "c" } }] } },
       { envFromKeys: new Map([["configmap/c", ["X"]]]) },
     ),
-    /carries JR2_X/,
+    /^harness\.envFrom\[0\]\.prefix JR2_ makes names of jr2's own/,
   );
 });
 
@@ -207,39 +213,6 @@ test("warn, never refuse: a signing credential in harness.env names the gateway 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /AWS_SECRET_ACCESS_KEY.*cannot be held.*gateway/);
   assert.ok(!warnings[0]!.includes(SECRET));
-});
-
-// ADR-0076: the Harness process reads a credential file that harness.env names. A path in a folder
-// that the domain writes is refused; any other path is a warning, since the image decides whether the
-// Sandbox's user can write it.
-test("a credential file in harness.env: refused in a folder the Agent's code writes, else a warning (ADR-0076)", () => {
-  for (const value of [
-    "/work/app/.aws/config",
-    "/tmp/creds.json",
-    "/home/jr2/.aws/config",
-    "relative/aws",
-    "/etc/../tmp/x",
-  ]) {
-    assert.match(
-      refusal({ harness: { env: [{ name: "AWS_CONFIG_FILE", value }] } }),
-      /harness\.env\[0\] sets AWS_CONFIG_FILE .*the Harness process reads that file/,
-      value,
-    );
-  }
-  const { warnings } = rules({
-    harness: { env: [{ name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/etc/gcp/key.json" }] },
-  });
-  assert.ok(
-    warnings.some((w) => /GOOGLE_APPLICATION_CREDENTIALS: the Harness process reads "\/etc\/gcp\/key\.json"/.test(w)),
-  );
-  const fromEnvFrom = rules(
-    { harness: { envFrom: [{ configMapRef: { name: "aws" } }] } },
-    { envFromKeys: new Map([["configmap/aws", ["AWS_CONFIG_FILE"]]]) },
-  ).warnings;
-  assert.ok(
-    fromEnvFrom.some((w) => /harness\.envFrom\[0\] sets AWS_CONFIG_FILE/.test(w)),
-    fromEnvFrom.join("\n"),
-  );
 });
 
 test("R2: the kit's names are not a held secret's to take", () => {
@@ -308,7 +281,7 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
       assert.equal(isProxyEnv(form), true, form);
       assert.match(
         refusal({ harness: { env: [{ name: form, value: "http://p" }] } }),
-        new RegExp(`^harness\\.env\\[0\\] sets ${form}, and a Harness pod has no proxy`),
+        new RegExp(`^harness\\.env\\[0\\] sets ${form}, a proxy variable, and a Harness pod has no proxy`),
         form,
       );
       // A held secret's name has no lower-case letter at all ([A-Z_][A-Z0-9_]*).
@@ -318,11 +291,47 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
   // The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
   for (const name of ["HTTPS_PROXY_2", "MY_HTTPS_PROXY", "HTTPſ_PROXY"]) assert.equal(isProxyEnv(name), false, name);
   rules({ harness: { env: [{ name: "Ssl_Cert_File", value: "/x" }] } });
-  // harness.env may set PATH and a loader variable: the Agent's programs get it, and the Harness
-  // process drops it (config.ts, harness.env).
-  for (const name of table.of("loader", "container", "domain").filter((n) => !n.startsWith("JR2_"))) {
+  // harness.env reaches the Harness alone (ADR-0076): it refuses a loader variable and HOME, and
+  // may set the Sandbox's own names, such as PATH and TMPDIR, which it never reaches.
+  assert.deepEqual([...LOADER_ENV].sort(), table.of("loader"));
+  for (const name of [...table.of("loader"), "HOME"]) {
+    assert.match(
+      refusal({ harness: { env: [{ name, value: "/x" }] } }),
+      new RegExp(`^harness\\.env\\[0\\] sets ${name},`),
+      name,
+    );
+  }
+  for (const name of table.of("container", "domain").filter((n) => !n.startsWith("JR2_") && n !== "HOME")) {
     rules({ harness: { env: [{ name, value: "/x" }] } });
   }
+});
+
+// ADR-0059, ADR-0076: a key of a Secret or a ConfigMap that harness.envFrom loads is an env name of
+// the Harness container, so it takes the name rules of harness.env, as the kubelet writes it
+// (`prefix` first). A prefix that starts with JR2_ makes each key a name of jr2's.
+test("each key that harness.envFrom loads takes the name rules of harness.env (ADR-0059, ADR-0076)", async () => {
+  const table = await reservedEnvTable();
+  for (const key of [...table.of("trust", "proxy", "loader"), "HOME", "https_proxy"]) {
+    assert.match(
+      refusal(
+        { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
+        { envFromKeys: new Map([["configmap/c", ["LOG_LEVEL", key]]]) },
+      ),
+      new RegExp(`^harness\\.envFrom\\[0\\] loads ConfigMap "c", which carries ${key},`),
+      key,
+    );
+  }
+  assert.match(
+    refusal({ harness: { envFrom: [{ prefix: "JR2_", secretRef: { name: "empty" } }] } }, { envFromKeys: new Map() }),
+    /^harness\.envFrom\[0\]\.prefix JR2_ makes names of jr2's own/,
+  );
+  assert.equal(
+    rules(
+      { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
+      { envFromKeys: new Map([["configmap/c", ["PATH", "TMPDIR", "LOG_LEVEL"]]]) },
+    ).manifest.secrets.length,
+    0,
+  );
 });
 
 test("R3: one name held twice, or held and set by harness.env", () => {
@@ -497,6 +506,37 @@ test("R13: a held Secret key that harness.env or harness.envFrom also hands the 
   );
 });
 
+// ADR-0059, ADR-0068: the value of each entry of `secrets` is held — by a Custodian's `proxy` or
+// an Effector — wherever it is placed, so harness.env never reads it, also when no Harness claims it.
+test("R13: a Secret key that an entry of secrets reads, held or not by a Harness, never reaches harness.env", () => {
+  // No Harness claims `slack`: an Effector holds it (ADR-0068).
+  const refusal = (config: JR2Config): string => {
+    assert.throws(() => heldSecretsOf(config, new Set()));
+    try {
+      heldSecretsOf(config, new Set());
+    } catch (err) {
+      return (err as Error).message;
+    }
+    return "";
+  };
+  const config = (extra: JR2Config["harness"]): JR2Config => ({
+    secrets: [{ name: "slack", valueFrom: { secretKeyRef: { name: "user-slack", key: "webhook" } } }],
+    harness: { ...extra },
+  });
+  assert.match(
+    refusal(config({ env: [{ name: "HOOK", valueFrom: { secretKeyRef: { name: "user-slack", key: "webhook" } } }] })),
+    /^harness\.env\[0\] reads key "webhook" of Secret "user-slack", which slack holds/,
+  );
+  assert.match(
+    refusal(config({ envFrom: [{ secretRef: { name: "user-slack" } }] })),
+    /^harness\.envFrom\[0\] loads Secret "user-slack", which slack holds/,
+  );
+  assert.match(
+    refusal({ secrets: [{ name: "slack", value: SECRET }], harness: { env: [{ name: "COPY", value: SECRET }] } }),
+    /^harness\.env\[0\] \(COPY\) is set to the value slack holds/,
+  );
+});
+
 test("R13: a harness.env literal equal to a held literal", () => {
   assert.match(
     refusal(held({}, { env: [{ name: "COPY", value: SECRET }] })),
@@ -542,13 +582,13 @@ test("R13: the kit's Secrets never reach the Harness, by env or envFrom, whateve
 test("R11: harness.env may not set a proxy or a trust variable, whether or not a secret is held (ADR-0084)", () => {
   assert.match(
     refusal(held({}, { env: [{ name: "HTTPS_PROXY", value: "http://corp-proxy:3128" }] })),
-    /harness\.env\[0\] sets HTTPS_PROXY, and a Harness pod has no proxy/,
+    /harness\.env\[0\] sets HTTPS_PROXY, a proxy variable, and a Harness pod has no proxy/,
   );
   // Nothing held: a Harness pod is on the Fence all the same, so no proxy, and jr2 sets the trust.
   for (const name of ["HTTPS_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"]) {
     assert.throws(
       () => rules({ harness: { env: [{ name, value: "http://p" }] } }),
-      new RegExp(`harness\\.env\\[0\\] sets ${name}, and a Harness pod has no proxy`),
+      new RegExp(`harness\\.env\\[0\\] sets ${name}, a proxy variable, and a Harness pod has no proxy`),
     );
   }
   assert.throws(
@@ -711,4 +751,198 @@ test("R7 and R9 for an MCP server: an https url with a secret, and hosts that ho
     }),
     /secrets\[0\]\.hosts leaves out mcp\.a\.example, the host of mcp\.a\.url, whose secret A_TOKEN is/,
   );
+});
+
+// ADR-0059, ADR-0076: `sandbox.env` and `sandbox.envFrom` reach the `sandbox` container alone, so
+// they take the names that a Workspace's env takes (the operator's reservedEnv: JR2_, trust, proxy,
+// loader, container) and no model key: the Agent reads each value of the Sandbox.
+test("sandbox.env and each key that sandbox.envFrom loads take the names of a Workspace's env, and no model key (ADR-0059, ADR-0076)", async () => {
+  const table = await reservedEnvTable();
+  assert.deepEqual([...CONTAINER_ENV].sort(), table.of("container"));
+  for (const name of [...table.of("trust", "proxy", "loader", "container"), "JR2_MENU_ONLY", "https_proxy"]) {
+    assert.match(
+      refusal({ sandbox: { env: [{ name, value: "/x" }] } }),
+      new RegExp(`^sandbox\\.env\\[0\\] sets ${name},`),
+      name,
+    );
+    assert.match(
+      refusal(
+        { sandbox: { envFrom: [{ configMapRef: { name: "c" } }] } },
+        { envFromKeys: new Map([["configmap/c", ["LOG_LEVEL", name]]]) },
+      ),
+      new RegExp(`^sandbox\\.envFrom\\[0\\] loads ConfigMap "c", which carries ${name},`),
+      name,
+    );
+  }
+  // The names that the Harness sets in its own env are not the Sandbox's: a build may set TMPDIR.
+  for (const name of [...table.of("domain").filter((n) => !n.startsWith("JR2_")), "E2E_SANDBOX_MARK"]) {
+    rules({ sandbox: { env: [{ name, value: "/x" }] } });
+  }
+  assert.match(
+    refusal({ sandbox: { envFrom: [{ prefix: "JR2_", secretRef: { name: "empty" } }] } }, { envFromKeys: new Map() }),
+    /^sandbox\.envFrom\[0\]\.prefix JR2_ makes names of jr2's own/,
+  );
+  assert.match(
+    refusal({ sandbox: { env: [{ name: "ANTHROPIC_API_KEY", value: SECRET }] } }),
+    /^sandbox\.env\[0\] sets ANTHROPIC_API_KEY, a model key, and the Agent reads each value of the Sandbox — hold it instead: secrets: \[/,
+  );
+  assert.match(
+    refusal(
+      { sandbox: { envFrom: [{ secretRef: { name: "team" } }] } },
+      { envFromKeys: new Map([["secret/team", ["OPENAI_API_KEY"]]]) },
+    ),
+    /^sandbox\.envFrom\[0\] loads Secret "team", which carries OPENAI_API_KEY — a model key/,
+  );
+});
+
+// ADR-0059: a Held secret's Stand-in is an env value of its name in the `sandbox` container of a
+// Sandbox that it is granted to, so `sandbox.env` and `sandbox.envFrom` take no such name.
+test("a Held secret's name is no name of sandbox.env and no key of sandbox.envFrom (ADR-0059)", () => {
+  assert.match(
+    refusal({ ...held({}), sandbox: { env: [{ name: "GATEWAY_KEY", value: "x" }] } }),
+    /^secrets\[0\]\.name GATEWAY_KEY is also set by sandbox\.env\[0\]/,
+  );
+  assert.match(
+    refusal(
+      { ...held({}), sandbox: { envFrom: [{ prefix: "GATEWAY_", configMapRef: { name: "c" } }] } },
+      { envFromKeys: new Map([["configmap/c", ["KEY"]]]) },
+    ),
+    /^secrets\[0\]\.name GATEWAY_KEY is also a key that sandbox\.envFrom\[0\] loads from ConfigMap "c"/,
+  );
+});
+
+// ADR-0059, ADR-0076: a held value, and a Secret of the kit's, reach the Sandbox under no name. The
+// literals of each tier are the kit's: neither tier reads the other's.
+test("R13 for the Sandbox: no held value and no Secret of the kit's reaches sandbox.env or sandbox.envFrom (ADR-0059)", () => {
+  const ref = { name: "team", key: "gateway" };
+  const lookups: HeldLookups = { secretKeys: () => ["gateway"] };
+  const config = (sandbox: JR2Config["sandbox"]): JR2Config => ({
+    secrets: [{ name: "GATEWAY_KEY", valueFrom: { secretKeyRef: ref }, hosts: ["gw.example.com"] }],
+    sandbox,
+  });
+  assert.match(
+    refusal(config({ env: [{ name: "GW", valueFrom: { secretKeyRef: ref } }] }), lookups),
+    /^sandbox\.env\[0\] reads key "gateway" of Secret "team", which GATEWAY_KEY holds/,
+  );
+  assert.match(
+    refusal(config({ envFrom: [{ secretRef: { name: "team" } }] }), lookups),
+    /^sandbox\.envFrom\[0\] loads Secret "team", which GATEWAY_KEY holds/,
+  );
+  assert.match(
+    refusal({ ...held({}), sandbox: { env: [{ name: "COPY", value: SECRET }] } }),
+    /^sandbox\.env\[0\] \(COPY\) is set to the value GATEWAY_KEY holds/,
+  );
+  for (const secret of ["jr2-instance", "jr2-held-tls", "jr2-custodian-slot-3", "jr2-harness-env", "jr2-sandbox-env"]) {
+    assert.match(
+      refusal({ sandbox: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "k" } } }] } }),
+      new RegExp(`^sandbox\\.env\\[0\\] \\(X\\) reads Secret "${secret}", which is the kit's`),
+    );
+    assert.match(
+      refusal({ sandbox: { envFrom: [{ secretRef: { name: secret } }] } }),
+      new RegExp(`^sandbox\\.envFrom\\[0\\] loads Secret "${secret}", which is the kit's`),
+    );
+  }
+  // harness.env reads no literal of the Sandbox's tier either.
+  assert.match(
+    refusal({ harness: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: "jr2-sandbox-env", key: "k" } } }] } }),
+    /^harness\.env\[0\] \(X\) reads Secret "jr2-sandbox-env", which is the kit's/,
+  );
+  // Another key of the same Secret, and a Secret of the user's that holds nothing held, are the user's.
+  rules(
+    config({
+      env: [{ name: "REGION", valueFrom: { secretKeyRef: { name: "team", key: "region" } } }],
+      envFrom: [{ secretRef: { name: "other" } }],
+    }),
+    lookups,
+  );
+});
+
+// ADR-0059, ADR-0076: each entry of a tier's env has exactly one of a `value` and a `valueFrom`, a
+// name that a shell can read, and a name of its own. `jr2 up` refuses each fault before the operator
+// does at converge, so no pod waits on a key that its tier's Secret does not hold.
+test("each entry of harness.env and sandbox.env has one value, a variable name and a name of its own (ADR-0059, ADR-0076)", () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    const at = (env: unknown[], envFrom?: unknown[]): JR2Config =>
+      ({ [tier]: { env, ...(envFrom ? { envFrom } : {}) } }) as JR2Config;
+    assert.match(
+      refusal(at([{ name: "FOO", value: undefined }])),
+      new RegExp(`^${tier}\\.env\\[0\\]\\.value is empty — set FOO in \\.env`),
+    );
+    assert.match(
+      refusal(at([{ name: "FOO" }])),
+      new RegExp(`^${tier}\\.env\\[0\\]\\.value is empty — set FOO in \\.env`),
+    );
+    assert.match(
+      refusal(at([{ name: "FOO", value: "x", valueFrom: { secretKeyRef: { name: "s", key: "k" } } }])),
+      new RegExp(`^${tier}\\.env\\[0\\] \\(FOO\\) has a value and a valueFrom`),
+    );
+    for (const name of ["1BAD", "A-B", "", `A${"B".repeat(128)}`]) {
+      assert.match(
+        refusal(at([{ name, value: "x" }])),
+        new RegExp(`^${tier}\\.env\\[0\\]\\.name .* is not a variable name`),
+      );
+    }
+    assert.match(
+      refusal(
+        at([
+          { name: "FOO", value: "x" },
+          { name: "FOO", value: "y" },
+        ]),
+      ),
+      new RegExp(`^${tier}\\.env\\[1\\]\\.name FOO is set two times`),
+    );
+    assert.match(
+      refusal(at([], [{ prefix: "1X", configMapRef: { name: "c" } }]), { envFromKeys: new Map() }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\]\\.prefix 1X is no start of a variable name`),
+    );
+    assert.match(
+      refusal(at([], [{}]), { envFromKeys: new Map() }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\] names no Secret and no ConfigMap, or both`),
+    );
+    assert.match(
+      refusal(at([], [{ secretRef: { name: "s" }, configMapRef: { name: "c" } }]), { envFromKeys: new Map() }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\] names no Secret and no ConfigMap, or both`),
+    );
+    rules(
+      at([
+        { name: "lower_ok", value: "" },
+        { name: "_X", valueFrom: { configMapKeyRef: { name: "c", key: "k" } } },
+      ]),
+    );
+  }
+});
+
+// ADR-0059, ADR-0068: the Instance Harness's mTLS key is the kit's: it reaches neither tier.
+test("the Instance Custodian's Harness Secret reaches neither tier (ADR-0059, ADR-0068)", () => {
+  for (const tier of ["harness", "sandbox"] as const) {
+    const secret = "jr2-instance-custodian-harness";
+    assert.match(
+      refusal({ [tier]: { env: [{ name: "X", valueFrom: { secretKeyRef: { name: secret, key: "harness.key" } } }] } }),
+      new RegExp(`^${tier}\\.env\\[0\\] \\(X\\) reads Secret "${secret}", which is the kit's`),
+    );
+    assert.match(
+      refusal({ [tier]: { envFrom: [{ secretRef: { name: secret } }] } }),
+      new RegExp(`^${tier}\\.envFrom\\[0\\] loads Secret "${secret}", which is the kit's`),
+    );
+  }
+});
+
+// operator/testdata/kit-secrets.json is the one table of the kit's Secrets: the operator refuses
+// each of them in each tier at converge, so a Secret that one lets through cannot come unseen.
+test("the kit's Secrets are the table's, which the operator refuses too (ADR-0059, ADR-0076)", async () => {
+  const table = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/kit-secrets.json", import.meta.url), "utf8"),
+  ) as { names: string[]; prefixes: string[]; sandboxSuffixes: string[] };
+  assert.deepEqual([...KIT_SECRETS].sort(), [...table.names].sort());
+  assert.deepEqual([...KIT_SECRET_PREFIXES].sort(), [...table.prefixes].sort());
+  assert.deepEqual([...KIT_SANDBOX_SECRET_SUFFIXES].sort(), [...table.sandboxSuffixes].sort());
+});
+
+// operator/testdata/model-keys.json holds the names of the known model keys: the operator refuses
+// each of them in each tier at converge, as `jr2 up` does first (ADR-0059).
+test("the known model keys are the operator's table (ADR-0059)", async () => {
+  const table = JSON.parse(
+    await readFile(new URL("../../../operator/testdata/model-keys.json", import.meta.url), "utf8"),
+  ) as { names: string[] };
+  assert.deepEqual(Object.keys(MODEL_KEYS).sort(), [...table.names].sort());
 });

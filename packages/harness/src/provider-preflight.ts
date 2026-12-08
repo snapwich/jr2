@@ -1,7 +1,7 @@
 // The provider preflight's check (ADR-0019, ADR-0059): `jr2 up` runs this file in the stock
 // Harness image, in the check pod beside a Custodian, with the Harness container's env — the
-// harness config, `harness.env` and `harness.envFrom`, a Stand-in for each held model key, the
-// proxy and the trust. So each model resolves and is called as a Turn calls it: pi's catalog and
+// harness config, `harness.env` and `harness.envFrom`, a Stand-in for each held model key, and
+// `proxy`'s loopback. So each model resolves and is called as a Turn calls it: pi's catalog and
 // its api, the `harness.catalog` gateway, and the Custodian that swaps the key in toward the bound
 // host. The key itself never reaches this process.
 //
