@@ -76,13 +76,16 @@ const NODE_IMAGE = "node:24-alpine";
  * The echo server an `http` Effect calls (ADR-0068's scrubbing proof): it answers with every header it
  * received and the url, each in the encodings the Effector scrubs — raw, base64 in both alphabets,
  * percent-encoded, JSON-escaped — and repeats the Authorization and the url in response headers.
+ * It also answers the sha256 of each header (`header <name> sha256 <hex>`): ADR-0068 makes a hash no
+ * goal of scrubbing, so that line comes back as the echo computed it, and a step can compare it with
+ * the hash of the value that it expects on the wire.
  * `/slow/<marker>/<seconds>` holds the answer that long, and every request that carries a
  * `m-…` segment is counted by it: `/count/<marker>` answers how many arrived, which is how a step
  * proves one send across an Orchestrator restart or an Effector rollout. Its own port is
  * 8080; nothing about it is secret, and it holds no state but the counts.
  */
 export const ECHO_SCRIPT = [
-  `const http=require("http");const counts={};`,
+  `const http=require("http"),crypto=require("crypto");const counts={};`,
   `const forms=(v)=>[["raw",v],["b64",Buffer.from(v).toString("base64")],`,
   `["b64url",Buffer.from(v).toString("base64url")],["pct",encodeURIComponent(v)],`,
   `["json",JSON.stringify(v).slice(1,-1)]];`,
@@ -93,6 +96,7 @@ export const ECHO_SCRIPT = [
   `const wait=segs[1]==="slow"?Number(segs[3]||0)*1000:0;`,
   `let body="";req.on("data",(d)=>body+=d);req.on("end",()=>setTimeout(()=>{`,
   `const lines=[];for(const [k,v] of Object.entries(req.headers))for(const [f,x] of forms(String(v)))lines.push("header "+k+" "+f+" "+x);`,
+  `for(const [k,v] of Object.entries(req.headers))lines.push("header "+k+" sha256 "+crypto.createHash("sha256").update(String(v)).digest("hex"));`,
   `for(const [f,x] of forms(req.url))lines.push("url "+f+" "+x);lines.push("body "+body);`,
   `res.setHeader("content-type","text/plain");res.setHeader("x-echo-authorization",req.headers.authorization||"");`,
   `res.setHeader("x-echo-url",req.url);res.end(lines.join("\\n")+"\\n");},wait));`,

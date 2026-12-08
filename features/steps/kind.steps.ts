@@ -26,7 +26,7 @@ import {
 } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -4062,9 +4062,11 @@ Then(
 );
 
 /** The echo answers each header it got, and the Effector scrubs out of the answer each secret it
- * holds and the Authorization value that it built from the bearer, whole (ADR-0068). So an
- * Authorization line that is `[secret:echo-bearer]`, raw, is the header that carried the bearer's
- * value: the `Bearer` it wrote is inside what was replaced. No form of the value comes back. */
+ * holds and the Authorization value that it built, whole (ADR-0068). So the raw Authorization line
+ * `[secret:echo-bearer]` proves only that the header was the value that the Effector built from
+ * the bearer. The echo's sha256 of the header is no goal of scrubbing and comes back as it is: it is
+ * the hash of `Bearer <the bearer's value>`, so that value went on the wire. No form of the value
+ * comes back. */
 Then(
   "the file-body http's answer is a response from the echo, whose body is the committed file",
   async function (this: E2EWorld): Promise<void> {
@@ -4078,6 +4080,12 @@ Then(
       `the echo got the bearer as the Authorization that the Effector built: ${String(output.body)}`,
     );
     assert.ok(this.echoBearer);
+    const sent = /^header authorization sha256 ([0-9a-f]{64})$/m.exec(String(output.body))?.[1];
+    assert.equal(
+      sent,
+      createHash("sha256").update(`Bearer ${this.echoBearer}`).digest("hex"),
+      "the Authorization on the wire is Bearer and the bearer's value",
+    );
     const leak = leakOf(JSON.stringify(output), this.echoBearer);
     assert.equal(leak, undefined, `the bearer's value came back: ${leak}`);
     assert.equal(await echoCount(this), 1, "one send");
