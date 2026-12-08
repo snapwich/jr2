@@ -1128,9 +1128,10 @@ Feature: a workspace() run drives a real Sandbox on kind
       And a human's shell in the Sandbox lands in "/srv/jr2-e2e" with the image's own toolchain
 
   Rule: a repo tree is group-writable for the work group, whatever the writer's umask
-    ADR-0005. The attach stamps a default ACL on each repo root before the clone fills it, and
-    POSIX ignores the process umask where a default ACL exists — so cross-uid sharing on /work
-    needs zero umask lines in any image: no login-shell discipline in a User Container, nothing.
+    ADR-0005. The guest agent sets a default ACL on each Repo Slot's folder before the clone fills
+    it, with no program of the image, and POSIX ignores the process umask where a default ACL
+    exists. So cross-uid sharing on /work needs zero umask lines in any image: no login-shell
+    discipline in a User Container, nothing.
     Only a real pod can prove it: ACL inheritance is filesystem physics, invisible to every
     socket-free test.
 

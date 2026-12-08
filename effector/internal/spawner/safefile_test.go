@@ -663,3 +663,68 @@ func TestARemoveWithMaxGoesInBoundedCalls(t *testing.T) {
 		t.Fatalf("max 0: %v", f)
 	}
 }
+
+// The default ACL of ADR-0005 on a Repo Slot's folder: the guest agent sets it itself, with no
+// program of the image, so each file made beneath the folder is group-writable whatever the umask.
+func TestDefaultACLMakesEachNewFileGroupWritable(t *testing.T) {
+	h := start(t, nil)
+	dir := realTemp(t)
+	outside := realTemp(t)
+	op := func(frame map[string]any) map[string]any {
+		t.Helper()
+		h.send(frame)
+		return h.next(frame["id"].(string))
+	}
+	if err := os.Mkdir(filepath.Join(dir, "slot"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := op(map[string]any{"op": "default-acl", "id": "a1", "root": dir, "path": "slot"})
+	if f["op"] == "error" && f["code"] == "ENOTSUP" {
+		t.Skipf("the test's file system has no POSIX ACL: %v", f)
+	}
+	if f["op"] != "ok" {
+		t.Fatalf("%v", f)
+	}
+	buf := make([]byte, 256)
+	n, err := syscall.Getxattr(filepath.Join(dir, "slot"), "system.posix_acl_default", buf)
+	if err != nil {
+		t.Fatalf("no default ACL on the folder: %v", err)
+	}
+	// posix_acl_xattr: version 2, then {tag, perm, id} of u::rwx, g::rwx, o::r-x, little-endian.
+	want := []byte{2, 0, 0, 0,
+		0x01, 0, 7, 0, 0xff, 0xff, 0xff, 0xff,
+		0x04, 0, 7, 0, 0xff, 0xff, 0xff, 0xff,
+		0x20, 0, 5, 0, 0xff, 0xff, 0xff, 0xff}
+	if string(buf[:n]) != string(want) {
+		t.Fatalf("the default ACL is %x, want %x", buf[:n], want)
+	}
+	old := syscall.Umask(0o077)
+	err = os.WriteFile(filepath.Join(dir, "slot", "made"), nil, 0o666)
+	syscall.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "slot", "made")); err != nil || st.Mode().Perm() != 0o664 {
+		t.Fatalf("a file made under umask 077 is %v (%v), want 0664", st.Mode().Perm(), err)
+	}
+
+	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for id, c := range map[string]struct{ rel, code string }{
+		"a-link":    {"out", "ELOOP"},
+		"a-file":    {"file", "ENOTDIR"},
+		"a-dots":    {"slot/..", "EINVAL"},
+		"a-missing": {"none", "ENOENT"},
+	} {
+		if f := op(map[string]any{"op": "default-acl", "id": id, "root": dir, "path": c.rel}); f["op"] != "error" || f["code"] != c.code {
+			t.Errorf("%s: %v", id, f)
+		}
+	}
+	if n, err := syscall.Getxattr(outside, "system.posix_acl_default", buf); err == nil && n > 0 {
+		t.Fatal("the ACL went through a link")
+	}
+}

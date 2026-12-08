@@ -1641,10 +1641,11 @@ Then(
 );
 
 /**
- * ADR-0005: the attach stamped a default ACL on the repo root before the clone filled it, and a
- * default ACL makes POSIX IGNORE the creating process's umask — so a file born under the most
- * hostile umask there is still lands 664, group-writable for the work group. This is the whole
- * "zero umask lines in any image" promise, and only a real filesystem can prove the inheritance.
+ * ADR-0005: the guest agent set a default ACL on the Repo Slot's folder before the clone filled it,
+ * with no program of the image, and a default ACL makes POSIX ignore the creating process's umask,
+ * so a file made there under the most hostile umask still lands 664, group-writable for the work
+ * group. The probe runs in the `sandbox` container, as a person's or an Agent's program does. Only
+ * a real file system can prove the inheritance.
  */
 Then(
   "a file created under umask 077 in repo {string} branch {string} is group-writable",
@@ -1652,7 +1653,7 @@ Then(
     const pod = (await waitForReadySandbox(this)).metadata.name;
     const probe = `/work/${repo}/${branch}/.jr2-acl-probe`;
     const script = `umask 077; rm -f '${probe}'; touch '${probe}'; stat -c %a '${probe}'; rm -f '${probe}'`;
-    const out = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-ec", script]);
+    const out = await sandboxExec(this, ["sh", "-ec", script], pod);
     assert.equal(out.trim(), "664", "the default ACL governs creation modes, not the writer's umask (ADR-0005)");
   },
 );

@@ -48,6 +48,7 @@
 //	{"op":"rename","id":ID,"root":ROOT,"from":REL,"to":REL,"noReplace":BOOL}
 //	{"op":"remove","id":ID,"root":ROOT,"path":REL}  a file, a link, or a folder with all it holds
 //	{"op":"remove",...,"max":N}                    at most N names in this call (below)
+//	{"op":"default-acl","id":ID,"root":ROOT,"path":REL}  the default ACL of ADR-0005 on a folder (below)
 //
 // To the Harness:
 //
@@ -68,7 +69,7 @@
 //	{"id":ID,"op":"opened"}                                        stream-write: the file is made
 //	{"id":ID,"op":"wrote","bytes":N}                               stream-write: N bytes written in all
 //	{"id":ID,"op":"ok","bytes":N}                                  stream-write: the last frame, after close
-//	{"id":ID,"op":"ok"}                                            mkdir, rename, remove
+//	{"id":ID,"op":"ok"}                                            mkdir, rename, remove, default-acl
 //	{"id":ID,"op":"ok","more":true}                                remove with `max`: names are left
 //
 // And one frame that answers no call, an event, with no ID. Only the guest agent sends it
@@ -123,7 +124,10 @@
 // to a depth of 256. With `max` (1 or more) a remove takes at most that many names and then stops:
 // it answers `ok` with `more` when names are left, and the caller sends the remove again. Each call
 // with a `max` takes at least one name, so a large tree goes in a bounded number of short calls,
-// and no call waits on the whole tree (the Harness gives each call a time).
+// and no call waits on the whole tree (the Harness gives each call a time). `default-acl` sets the
+// default ACL `u::rwx,g::rwx,o::r-x` on the folder REL (ADR-0005), by fsetxattr(2) on that folder:
+// the guest agent sets it itself, with no program of the image. A file system with no POSIX ACL
+// answers ENOTSUP.
 //
 // An ID is a non-empty string. A spawn's ID names that spawn until its exit frame; a file op's ID
 // is answered once. A spawn either answers `error` (it did not start) or `started`, then any `out`,

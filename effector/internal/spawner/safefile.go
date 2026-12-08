@@ -27,6 +27,7 @@ const (
 	opMkdir       = "mkdir"
 	opRename      = "rename"
 	opRemove      = "remove"
+	opDefaultACL  = "default-acl"
 )
 
 // streamPart is the most bytes in one `data` frame of a stream read.
@@ -303,6 +304,8 @@ func (s *spawner) handleSafe(id string, f *inFrame) bool {
 		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, budget)
 	case opRename:
 		go s.safeOp(id, f.Op, f.Root, f.From, f.To, f.NoReplace, 0)
+	case opDefaultACL:
+		go s.safeOp(id, f.Op, f.Root, f.Path, "", false, 0)
 	default:
 		return false
 	}
@@ -332,7 +335,7 @@ func openRegular(op, root, rel string) (*os.File, syscall.Stat_t, *safeError) {
 	}
 	defer func() { _ = syscall.Close(rootfd) }()
 	rel = strings.Join(parts, "/")
-	pfd, serr := openBeneath(op, root, rootfd, rel, oPath, 0)
+	pfd, serr := openBeneath(op, root, rootfd, rel, oPath)
 	if serr != nil {
 		return nil, st, serr
 	}
@@ -348,7 +351,7 @@ func openRegular(op, root, rel string) (*os.File, syscall.Stat_t, *safeError) {
 		return nil, st, refuse(codeNotRegular, "%s %s/%s: it is %s, not a regular file, and the guest agent "+
 			"reads only a regular file (ADR-0076)", op, root, rel, kindWords(st.Mode))
 	}
-	fd, serr := openBeneath(op, root, rootfd, rel, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	fd, serr := openBeneath(op, root, rootfd, rel, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY)
 	if serr != nil {
 		return nil, st, serr
 	}
@@ -610,7 +613,7 @@ func renameat2(olddir int, oldname string, newdir int, newname string, flags int
 	return nil
 }
 
-// safeOp does one mkdir, rename or remove beneath root, and answers `ok` or `error`. maxNames, when
+// safeOp does one mkdir, rename, remove or default-acl beneath root, and answers `ok` or `error`. maxNames, when
 // it is above 0, is the most names that a remove takes in this call: a remove that stops there
 // answers `ok` with `"more":true`.
 func (s *spawner) safeOp(id, op, root, a, b string, noReplace bool, maxNames int64) {
@@ -623,6 +626,8 @@ func (s *spawner) safeOp(id, op, root, a, b string, noReplace bool, maxNames int
 		more, serr = removeBeneath(root, a, maxNames)
 	case opRename:
 		serr = renameBeneath(root, a, b, noReplace)
+	case opDefaultACL:
+		serr = defaultACLBeneath(root, a)
 	}
 	if serr != nil {
 		s.failSafe(id, serr)
@@ -660,6 +665,60 @@ func mkdirBeneath(root, rel string) *safeError {
 		dirfd = next
 	}
 	return nil
+}
+
+// workACL is the default ACL of ADR-0005, `u::rwx,g::rwx,o::r-x`, as the kernel's
+// system.posix_acl_default value: version 2, then one {tag, perm, id} entry each for the owner,
+// the group and the others, little-endian, with no id (ACL_UNDEFINED_ID).
+var workACL = []byte{
+	2, 0, 0, 0,
+	0x01, 0, 7, 0, 0xff, 0xff, 0xff, 0xff, // ACL_USER_OBJ rwx
+	0x04, 0, 7, 0, 0xff, 0xff, 0xff, 0xff, // ACL_GROUP_OBJ rwx
+	0x20, 0, 5, 0, 0xff, 0xff, 0xff, 0xff, // ACL_OTHER r-x
+}
+
+// defaultACLBeneath sets workACL as the default ACL of the folder rel beneath root (ADR-0005): each
+// file and folder made beneath it later inherits it, so each seat's writes are group-writable
+// whatever its umask. The guest agent sets it itself, so no image owes a program for it. A file
+// system with no POSIX ACL answers ENOTSUP, and the caller warns and goes on.
+func defaultACLBeneath(root, rel string) *safeError {
+	if _, serr := splitRel(opDefaultACL, rel); serr != nil {
+		return serr
+	}
+	rootfd, serr := openRoot(opDefaultACL, root)
+	if serr != nil {
+		return serr
+	}
+	defer func() { _ = syscall.Close(rootfd) }()
+	// A real open, not O_PATH: fsetxattr takes no O_PATH fd.
+	fd, serr := openBeneath(opDefaultACL, root, rootfd, rel, syscall.O_RDONLY|syscall.O_DIRECTORY)
+	if serr != nil {
+		return serr
+	}
+	defer func() { _ = syscall.Close(fd) }()
+	if err := fsetxattr(fd, "system.posix_acl_default", workACL); err != nil {
+		return words(opDefaultACL, root, rel, err)
+	}
+	return nil
+}
+
+// fsetxattr is fsetxattr(2) with no flags.
+func fsetxattr(fd int, name string, value []byte) error {
+	n, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return syscall.EINVAL
+	}
+	for {
+		_, _, errno := syscall.Syscall6(syscall.SYS_FSETXATTR, uintptr(fd), uintptr(unsafe.Pointer(n)),
+			uintptr(unsafe.Pointer(&value[0])), uintptr(len(value)), 0, 0)
+		if errno == syscall.EINTR {
+			continue
+		}
+		if errno != 0 {
+			return errno
+		}
+		return nil
+	}
 }
 
 // renameBeneath moves from to to, both beneath root. Neither last part is followed: a link moves as

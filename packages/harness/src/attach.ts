@@ -40,6 +40,7 @@ import {
   type NetGit,
   type NetLfs,
 } from "./repo-network.ts";
+import { FileOpError } from "./spawner.ts";
 import { repoOf, staleOf, staleWarning, type FetchesReader, type RepoFetches } from "./proxy-reach.ts";
 import type { AttachRequest, AttachResponse, AttachSlot } from "./wire.ts";
 
@@ -192,8 +193,8 @@ async function attach(req: AttachRequest, paths: AttachPaths, env: Env): Promise
 /**
  * The attach over the network (ADR-0051, ADR-0053), per Repo Slot in declaration order:
  *
- *   1. `mkdir <work>/<slot>`, and the default ACL of ADR-0005 on it before the clone fills it, by the
- *      image's `setfacl` when it has one (`stampAcl`).
+ *   1. `mkdir <work>/<slot>`, and the default ACL of ADR-0005 on it before the clone fills it, which
+ *      the guest agent sets itself (`stampAcl`).
  *   2. `git clone --no-checkout --filter=blob:limit=1m -- <the Repo's https url> <slot>/default`:
  *      the request goes through the Sandbox's resolver and the Fence to `proxy`, which sends it to
  *      the Instance's cache. The url is the Repo's own, so `git remote -v` shows it, and a push
@@ -261,7 +262,7 @@ async function attachNetwork(
     const dflt = `${slotDir}/default`;
     repos[s.slot] = slotDir;
     await run("make the slot's folder", s.slot, "mkdir", ["-p", "--", slotDir], net);
-    if (acl) acl = await stampAcl(slotDir, net, log);
+    if (acl) acl = await stampAcl(paths.workRoot, s.slot, net, log);
     if ((await exists(net, `${dflt}/.git`)) && !(await placedOrCheckedOut(dflt, net))) {
       // No checkout yet, so no person or Agent worked here: a kill cut the first attach short.
       await run("remove a clone that a kill cut short", s.slot, "rm", ["-rf", "--", dflt], net);
@@ -437,20 +438,23 @@ async function workBundle(workRoot: string, env: Env, log: (line: string) => voi
 }
 
 /**
- * The default ACL of ADR-0005 on a slot's folder, before the clone fills it, by the image's
- * `setfacl`. An image with no `setfacl`, or a filesystem with no POSIX ACL, gets a warning, and
- * sharing falls back to the umask (ADR-0005). False when no later slot needs a try.
+ * The default ACL of ADR-0005 on a slot's folder, before the clone fills it. The guest agent sets it
+ * itself (`default-acl`), with no program of the image. A file system with no POSIX ACL gets a
+ * warning, and sharing falls back to the umask (ADR-0005). False when no later slot needs a try.
  */
-async function stampAcl(dir: string, env: Env, log: (line: string) => void): Promise<boolean> {
-  const r = await exec("setfacl", ["-d", "-m", "u::rwx,g::rwx,o::r-x", "--", dir], env);
-  if (r.code === 0) return true;
-  const missing = r.code === 127 || r.code === null || /ENOENT|not found/i.test(r.error?.message ?? "");
-  log(
-    missing
-      ? "jr2 attach: the Sandbox Image has no setfacl: no default ACL on the Repo Slots' folders; sharing falls back to the umask (ADR-0005)"
-      : `jr2 attach: no default ACL on ${dir} (${(r.stderr.trim() || `exit ${r.code}`).slice(0, 200)}); sharing falls back to the umask (ADR-0005)`,
-  );
-  return !missing;
+async function stampAcl(workRoot: string, slot: string, env: Env, log: (line: string) => void): Promise<boolean> {
+  try {
+    await env.children.spawner.defaultAcl(workRoot, slot);
+    return true;
+  } catch (err) {
+    const unsupported = err instanceof FileOpError && err.code === "ENOTSUP";
+    log(
+      unsupported
+        ? "jr2 attach: the file system of /work takes no POSIX ACL: no default ACL on the Repo Slots' folders; sharing falls back to the umask (ADR-0005)"
+        : `jr2 attach: no default ACL on ${workRoot}/${slot} (${(err as Error).message.slice(0, 200)}); sharing falls back to the umask (ADR-0005)`,
+    );
+    return !unsupported;
+  }
 }
 
 /**
