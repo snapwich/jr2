@@ -97,8 +97,8 @@ export const HttpStartShape = z.strictObject({
 export type HttpStartRequest = z.infer<typeof HttpStartShape>;
 
 /** Where one Repo Slot's repositories are in a Sandbox pod (ADR-0004, ADR-0051): the Agent's
- * common git dir and Worktree, relative to `/work`, and the node cache's key under `/repos`. */
-export const RepoRefShape = z.strictObject({ gitDir: z.string(), worktree: z.string(), cache: z.string() });
+ * common git dir and Worktree, relative to `/work`. */
+export const RepoRefShape = z.strictObject({ gitDir: z.string(), worktree: z.string() });
 export type RepoRef = z.infer<typeof RepoRefShape>;
 
 /** One push's published commit and the Agent's commit it was made from: a ledger push row's pair,
@@ -130,8 +130,9 @@ export const PushStartShape = z.strictObject({
     /** The remote must not hold the branch: the push's cut had `expect: "new"`, and no push of the
      * run published the branch yet. The Effector pushes with a lease on no branch (ADR-0075). */
     fresh: z.boolean().optional(),
-    /** The Binding's base, where the Binding names one (ADR-0051): the Effector reads the LFS
-     * server from `.lfsconfig` at this commit of the node cache, and uploads the push's LFS objects
+    /** The Binding's base, where the Binding names one (ADR-0051): the Effector fetches it
+     * from the Instance's Repo cache, or from the remote, reads the LFS server from `.lfsconfig` at
+     * that commit, and uploads the push's LFS objects
      * there before the branch moves (ADR-0067). Absent, the cache's HEAD. */
     base: z
       .string()

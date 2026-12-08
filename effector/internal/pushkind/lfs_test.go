@@ -267,8 +267,8 @@ func putObject(t *testing.T, gitDir, oid string, body []byte) {
 	}
 }
 
-// lfsConfigAtBase commits `.lfsconfig` naming server on the remote's main, and brings it into the
-// node cache, as the cache agent's fetch does. The push's base is main.
+// lfsConfigAtBase commits `.lfsconfig` naming server on the remote's main. The push's base is
+// main.
 func lfsConfigAtBase(t *testing.T, f *fixture, server string) {
 	t.Helper()
 	lfsConfigRawAtBase(t, f, "[lfs]\n\turl = "+server+"\n")

@@ -162,7 +162,7 @@ func run(t *testing.T, name string, args ...string) string {
 func (f *fixture) request(sign bool, pairs []wire.Pair) *wire.StartRequest {
 	f.t.Helper()
 	spec := &wire.PushSpec{
-		Repo:       wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		Repo:       wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work"},
 		URL:        f.pod.Remote,
 		Branch:     f.pod.Branch,
 		Credential: "*",

@@ -110,7 +110,6 @@ import { open } from "./open.ts";
 import type { OpenOf } from "./open-effect.ts";
 import { boundRun, type AnyActorSystem } from "./registration.ts";
 import type { AnyWorktreePath } from "./worktree.ts";
-import { repoKey } from "./repo-identity.ts";
 import { harnessSyncPort, type SyncPortFactory } from "./sync-client.ts";
 import type { SyncAnswer } from "./wire.ts";
 
@@ -186,8 +185,8 @@ function cutTargetOf(
   return { target: row };
 }
 
-/** The slot's repositories, relative to the work root: the Agent's common git dir is the pod-local
- * clone's, beside the branch Worktree (ADR-0004); the cache is the Binding's key (ADR-0051). */
+/** The slot's repositories, relative to the work root: the Agent's common git dir is the
+ * Sandbox's clone's, beside the branch Worktree (ADR-0004). */
 export function repoRefOf(
   ambient: AmbientHandles,
   repoSlot: string,
@@ -202,7 +201,6 @@ export function repoRefOf(
     // The clone of the slot, read from the slot and not from the Worktree's folder.
     gitDir: posix.join(repoSlot, "default", ".git"),
     worktree: rel,
-    cache: repoKey(url),
     url,
   };
 }
@@ -432,7 +430,7 @@ export function pushStartOf(
   return {
     kind: "push",
     push: {
-      repo: { gitDir: ref.gitDir, worktree: ref.worktree, cache: ref.cache },
+      repo: { gitDir: ref.gitDir, worktree: ref.worktree },
       url: ref.url,
       branch,
       ...(pin ? { pin } : {}),
@@ -496,7 +494,7 @@ export function commandStartOf(
   return {
     kind: "command",
     command: {
-      repo: { gitDir: ref.gitDir, worktree: ref.worktree, cache: ref.cache },
+      repo: { gitDir: ref.gitDir, worktree: ref.worktree },
       url: ref.url,
       branch,
       ...(pin ? { pin } : {}),

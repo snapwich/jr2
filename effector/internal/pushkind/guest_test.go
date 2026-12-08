@@ -52,7 +52,7 @@ func sandboxFixture(t *testing.T, sb func(*fixture) Sandbox) *fixture {
 func (f *fixture) sandboxPush(t *testing.T) wire.Output {
 	t.Helper()
 	spec := &wire.PushSpec{
-		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work"},
 		URL:  f.pod.Remote, Branch: f.pod.Branch, Credential: "*",
 	}
 	req := &wire.StartRequest{Kind: wire.KindPush, Push: spec, TimeoutMs: 60_000}
@@ -333,7 +333,7 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 func (f *fixture) sandboxRequest(t *testing.T, set func(*wire.PushSpec)) *wire.StartRequest {
 	t.Helper()
 	spec := &wire.PushSpec{
-		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work"},
 		URL:  f.pod.Remote, Branch: f.pod.Branch, Credential: "*",
 	}
 	if set != nil {

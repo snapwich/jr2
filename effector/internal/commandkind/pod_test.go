@@ -173,7 +173,7 @@ func newValue() string {
 func (r *podRig) start(value string, timeout time.Duration, argv ...string) *wire.StartRequest {
 	r.t.Helper()
 	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: timeout.Milliseconds(), Command: &wire.CommandSpec{
-		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-run-1", Cache: "app-key"},
+		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-run-1"},
 		URL:    "https://github.com/ourorg/app.git",
 		Branch: branch, Argv: argv, Tail: 4096, Value: value,
 		Env: map[string]wire.EnvRef{"TOKEN": {Secret: "token"}, "TOKEN_FILE": {Secret: "token", Path: true}},
