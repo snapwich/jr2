@@ -10,24 +10,18 @@
 //     into the entry's token Secret, `jr2-git-push-<hash>-token`, alone: the Custodian holds it and
 //     swaps it into the push's Basic pair, and its Role names that Secret and never the push Secret,
 //     which holds the keys (ADR-0068). A key is copied as data from the Secret the entry names, never
-//     decoded. And it writes the manifest `git-push.json` in `jr2-held`: which entries
-//     it wrote and what each can spend, names only.
-//   - At provision the Orchestrator resolves each pushed slot's url against the fence and names the
-//     matched entry's Secret in the Sandbox's pod template, projected into the Sandbox Effector
-//     alone at `@git/<its name>/`. Static, per-run and
-//     `customize()`-bound urls take this one path, and the Orchestrator reads no value.
+//     decoded. Its list of the entries that it wrote (`GitPushManifest`, names only) gives the
+//     converged facts the push Secret of each Repo of a Workspace: the operator mounts that Secret
+//     in the `effector` container of the Workspace's Custodian, which runs the push (ADR-0068).
 //
-// The refusal is one function for both sides: `jr2 up` for a static Binding, from the entry as
-// written; the provision for any url, from what `jr2 up` wrote.
+// The refusal is one function (`pushRefusal`): `jr2 up` runs it for a static Binding, from the
+// entry as written.
 
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { matchCredential, type GitCredential } from "./config.ts";
 import { gitPushStandIn } from "./held-secrets.ts";
 import { repoIdentity } from "./repo-identity.ts";
 
-/** The `jr2-held` key of the push manifest. */
-export const GIT_PUSH_MANIFEST_KEY = "git-push.json";
 /** The label every entry's push Secret and token Secret carries, so a stale one is found. */
 export const LABEL_GIT_PUSH = "jr2.dev/git-push";
 
@@ -75,7 +69,7 @@ export type GitPushEntry = {
   sign?: "ssh" | "gpg";
 };
 
-/** `git-push.json`: every entry `jr2 up` wrote a push Secret for. */
+/** Every entry that `jr2 up` wrote a push Secret for. */
 export type GitPushManifest = { version: 1; entries: GitPushEntry[] };
 
 /** The push credentials an entry declares: its `push` field alone when it has one; otherwise the
@@ -340,20 +334,4 @@ export function gitPushPlansOf(
     plans.push({ entry: placed, sources, ...(tokenValue !== undefined ? { token: tokenValue } : {}) });
   });
   return { plans, skipped };
-}
-
-/** The manifest the provision reads, or none when `jr2 up` wrote no push Secret. */
-export async function readGitPushManifest(path: string): Promise<GitPushManifest> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, entries: [] };
-    throw err;
-  }
-  const parsed = JSON.parse(raw) as GitPushManifest;
-  if (parsed.version !== 1 || !Array.isArray(parsed.entries)) {
-    throw new Error(`${path} is not a push manifest jr2 reads (version 1)`);
-  }
-  return parsed;
 }
