@@ -765,7 +765,7 @@ export function agentActorWith(
         throw new Error(
           `turn ${instanceId}: agent "${input.agentName}" has workspace: "none" — its Turn runs on ` +
             `the Instance Harness (ADR-0031), and this host knows no Instance Harness address (a deployed ` +
-            `Instance derives it from the VLAN range that \`jr2 up\` gave it, ADR-0084; tests pass an explicit \`endpoint\`)`,
+            `Instance reads it from \`JR2_INSTANCE_HARNESS\`, which \`jr2 up\` sets; tests pass an explicit \`endpoint\`)`,
         );
       }
       endpoint = binding.instanceHarness;

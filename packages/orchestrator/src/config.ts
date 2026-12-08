@@ -187,7 +187,7 @@ export function isSshUrl(url: string): boolean {
   }
 }
 
-// An env var of the Harness containers (ADR-0059, ADR-0076), in the corev1.EnvVar shape — `value`
+// An env var of the `harness` containers (ADR-0059, ADR-0076), in the corev1.EnvVar shape — `value`
 // or a `valueFrom` secret/configmap reference, passed through to the pod spec as it is.
 /** One env var of the `harness` container of each Custodian and of the provider check pod, in the
  * Kubernetes `EnvVar` shape. It never reaches the Sandbox. The Harness holds Stand-ins only, so it
@@ -205,7 +205,7 @@ export type HarnessEnvVar = {
   valueFrom?: Record<string, unknown>;
 };
 
-// A whole-Secret/ConfigMap env injection (corev1.EnvFromSource) for the Harness containers.
+// A whole-Secret/ConfigMap env injection (corev1.EnvFromSource) for the `harness` containers.
 /** A Secret or a ConfigMap whose keys all become env vars of the `harness` container of each
  * Custodian and of the provider check pod, in the Kubernetes `EnvFromSource` shape. They never reach
  * the Sandbox. Write `secretRef` or `configMapRef`. Each key takes the name rules of `harness.env`, so
@@ -356,11 +356,12 @@ export type CatalogReach = {
 /**
  * One secret of the Instance. You do not say where it goes: it goes where something names it.
  *
- * - It is a Held secret in each Harness pod that names it. A pod names it when its `workspace()`
- *   lists it under `secrets`, or when it is the model key of a provider that an Agent there uses. The Harness
- *   process then holds only its Stand-in, a secret value that starts `jr2-held-<name>.`, and the
- *   pod's Custodian puts the value into requests toward `hosts` only. The Agent's programs get the
- *   Stand-in, in their env under this name, only when the `workspace()` lists it under `secrets`.
+ * - It is a Held secret in each Custodian that names it. A Workspace's Custodian names it when its
+ *   `workspace()` lists it under `secrets`, or when it is the model key of a provider that an Agent
+ *   there uses. The Harness then holds only its Stand-in, a secret value that starts
+ *   `jr2-held-<name>.`, and the Custodian's `proxy` puts the value into requests toward `hosts` only.
+ *   The Agent's programs in the Sandbox get the Stand-in, in their env under this name, only when the
+ *   `workspace()` lists it under `secrets`.
  * - It is an Effect secret where an Effect names it with `secret("name")`: a file in that
  *   Effect's Effector.
  *
@@ -490,9 +491,8 @@ export type McpStdioServer = {
 export type McpServer = McpRemoteServer | McpStdioServer;
 
 // The agent-runtime section (ADR-0018): what the stock Harness image consumes alongside the Agent
-// definition each Turn hands it (ADR-0049). Moved out of `sandbox` deliberately — `sandbox` is pod
-// transport (it still CARRIES this env to the Harness container), but model concerns are Harness
-// semantics.
+// definition each Turn hands it (ADR-0049). It is apart from `sandbox` on purpose: `sandbox` is
+// the Sandbox's pod, and model concerns are the Harness's, in the Custodian.
 //
 // It declares what this instance can REACH — endpoints, credentials, trust — and never WHICH
 // model to use (ADR-0018). This config holds no instance-wide `model` default and no Agent
@@ -848,9 +848,9 @@ export type JR2Config = {
    * vars, and CAs. See {@link HarnessConfig}. */
   harness?: HarnessConfig;
   // The Instance's default Egress list (ADR-0084). A `workspace()` that states its own replaces it
-  // for that Workspace; the Instance Harness takes from it only the hosts that `jr2 up` requires.
+  // for that Workspace. The Instance Custodian has no Sandbox, so it has no Egress list.
   /** The Egress list, what a Sandbox may reach: {@link EgressEntry}. A `workspace()` can replace
-   * it. A host that jr2 uses with no secret needs an entry. */
+   * it. A host that jr2 itself calls needs no entry. */
   egress?: readonly EgressEntry[];
   // See `SandboxPlacement` (ADR-0052) and `SandboxConfig` (ADR-0060).
   /** Which nodes are Sandbox nodes, and the Size of a Workspace that states none. Default: a
