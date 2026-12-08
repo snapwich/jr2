@@ -816,18 +816,18 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Sandbox dials the Instance Harness
       Then the Instance Harness never answered: its name is refused, and its address gets no answer
 
-  Rule: a Sandbox's only peer is the Custodian, and each refusal names the Sandbox and the reason
-    ADR-0084. Workspace code can be root in its pod, so the Fence is outside the pod, and each
-    probe here is a regular client in a posture of the product: the Harness container (the image's
-    uid, no capability) and the User Container (root, with the runtime's default capabilities,
-    NET_RAW among them). A name that no entry names gets the resolver's refusal, also from a DNS
-    server that the client names. A connection to an address that no entry names (the node, the API
-    server, a public address) gets the Custodian's refusal and no byte of the target. A placeholder
-    that another slot holds does not carry its name here. Another Harness pod gets no answer, and
-    ICMP gets nothing. The Custodian logs each refusal with the Sandbox and the reason. From the
-    cluster's network, only the Custodian pod's published ports answer, and a plain pod reaches no
-    slot. The checks that forge an identity (a spoofed address, a VLAN of the pod's own, a PROXY
-    preamble, a header of jr2's) are not here: they are an open item.
+  Rule: a Sandbox's only peer is the Custodian, and each refusal names the reason
+    ADR-0084, ADR-0005, ADR-0058. The Fence is NetworkPolicy, outside the pod, so a probe here is a
+    regular client in the Sandbox's container, as Workspace code runs there: the image's uid, which
+    is not root, with no capability. A name that no entry names gets the resolver's refusal, also
+    from a DNS server that the client names. A connection to an address that no entry names (the
+    node, the API server, a public address) gets the Custodian's refusal and no byte of the target.
+    A placeholder that another Sandbox's Custodian holds does not carry its name here. Another
+    Sandbox and the Instance Harness get no answer. The Custodian logs each refusal with the reason.
+    From the cluster's network, no port of a Custodian answers a plain pod: the Orchestrator alone
+    reaches the ports of the Harness and the Effector, and the Custodian's own Sandbox alone the
+    ports of `proxy` and of the guest agent. The checks that forge an identity (a spoofed address, a
+    VLAN of the pod's own, a PROXY preamble, a header of jr2's) are not here: they are an open item.
 
     Scenario: the Harness container and the User Container reach the Custodian alone, and get jr2's reason
       Given the kind instance is serving
@@ -851,12 +851,14 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the Custodian logged each refusal with the Sandbox and the reason
 
     Scenario: a plain pod on the cluster's network reaches no port of a Custodian
-      ADR-0058, ADR-0084. A dial toward a Custodian's Harness or Effector comes from the
-      Orchestrator alone, and the Custodian's policy admits no other peer but its own Sandbox and
-      Command pods. Its probes are exec probes, so no port of it answers any peer.
+      ADR-0058, ADR-0084. The namespace's policies alone select the Instance Custodian, and the
+      Workspace Custodian's own policy opens its ports of `proxy` and of the guest agent to its
+      Sandbox alone. Their probes are exec probes, so no port of either answers any other peer.
       Given the kind instance is serving
-      When a plain pod on the cluster's network dials each port of a Custodian pod
-      Then no port of the Custodian answered it, and the Orchestrator's pod connected
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When a plain pod on the cluster's network dials each port of the Instance Custodian and of the run's Custodian
+      Then no port of either Custodian answered it, the Orchestrator's pod connected to each, and the resolver answered the Sandbox alone
 
   Rule: agent-sandbox makes a Sandbox's pod once, and with no Service
     ADR-0019, ADR-0021, ADR-0001. `jr2 up` installs agent-sandbox, the lifecycle controller, from the core manifest

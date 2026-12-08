@@ -123,7 +123,7 @@ async function workspacesOf(world: E2EWorld): Promise<WorkspaceView[]> {
 /** The Harness of the run's Workspace: the `harness` container of its Custodian pod, which the
  * Workspace object's status names with the Harness's key. Of a run that makes a new Sandbox for each
  * try, the Workspace object made last. */
-async function workspaceHarness(world: E2EWorld, ms = 240_000): Promise<HarnessAt> {
+export async function workspaceHarness(world: E2EWorld, ms = 240_000): Promise<HarnessAt> {
   let last: WorkspaceView[] = [];
   for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000)) {
     last = await workspacesOf(world);
@@ -2698,7 +2698,7 @@ Then(
 /** The Instance Custodian's Running pod in this scenario's namespace — converged by `jr2 up`
  * whenever a carried definition declares `workspace: "none"`, which the kind instance's `advisor`
  * does, so it is there in every scenario whether or not one uses it (ADR-0031). */
-async function instanceCustodianPod(world: E2EWorld): Promise<string> {
+export async function instanceCustodianPod(world: E2EWorld): Promise<string> {
   for (let i = 0; i < 60; i++) {
     const out = await kubectl(world, [
       "get",
