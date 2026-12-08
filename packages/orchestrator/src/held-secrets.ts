@@ -132,15 +132,6 @@ export const CREDENTIAL_HEADERS: readonly string[] = [...DEFAULT_CREDENTIAL_HEAD
 /** The env var the custom provider's key rides as (ADR-0018) — held since ADR-0059, and the kit's. */
 export const PROVIDER_KEY_NAME = "JR2_PROVIDER_API_KEY";
 
-/** The fetch token's held name (ADR-0013, ADR-0076) — a held secret of the kit's own, bound to the
- * Orchestrator's fetch route (ADR-0059). Its Stand-in is the public `jr2-held-JR2_SANDBOX_TOKEN`,
- * which `jr2-upload-pack` holds; the Custodian holds the token. */
-export const SANDBOX_TOKEN_NAME = "JR2_SANDBOX_TOKEN";
-
-/** The control token's held name (ADR-0076) — the kit's own, bound to the agent routes. Its Stand-in
- * is secret: the Harness process alone holds it, as `/run/jr2/control/standin`. */
-export const CONTROL_TOKEN_NAME = "JR2_CONTROL_TOKEN";
-
 /** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust. jr2 sets
  * each one in a Sandbox's container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
  * choose them. operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
