@@ -1,7 +1,7 @@
 // Package gittest builds, for tests, the repositories a Sandbox pod holds (ADR-0004, ADR-0051):
-// a remote, the node's cache of it, and the Agent's pod-local clone with its branch Worktree —
-// `/work/<slot>/default` and `/work/<slot>/<name>` — and plants in the Agent's repository every
-// program git could be made to run. A test then proves that none ran.
+// a remote, a mirror of it in the place of the Instance's Repo cache, and the Agent's pod-local
+// clone with its branch Worktree — `/work/<slot>/default` and `/work/<slot>/<name>` — and plants in
+// the Agent's repository every program git could be made to run. A test then proves that none ran.
 package gittest
 
 import (
@@ -57,7 +57,7 @@ type Pod struct {
 	T      *testing.T
 	Root   string
 	Remote string // a bare repository, the Binding (file://)
-	Cache  string // the node's cache: /repos/<key>
+	Cache  string // a mirror of Remote, in the place of the Instance's Repo cache
 	Work   string // /work
 	Slot   string
 	Branch string

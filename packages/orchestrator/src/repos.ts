@@ -1,9 +1,9 @@
-// The shape of `GET /repos` (ADR-0014): what `jr2 status` reads. No object names a Repo, and the
-// Orchestrator has no way to the Instance's cache (ADR-0051): `jr2 status` reaches the cache with
-// the rights of the person who runs it. So the Orchestrator writes and reads no Repo resource, and
-// its route answers no Repos. The types stay while the CLI still reads the route.
+// The shape of `GET /repos` (ADR-0014). No object names a Repo, and the Orchestrator has no way to
+// the Instance's cache (ADR-0051): `jr2 status` reads the cache with the rights of the person who
+// runs it. So the Orchestrator writes and reads no Repo resource, no caller gives the route a
+// source of Repos, and the route answers no Repos. No part of the kit reads it.
 
-/** One node's view of a Repo, as the cache agent reports it on the resource's status. */
+/** One node's view of a Repo. */
 export type RepoNodeState = {
   node: string;
   /** A clone exists on this node. */
@@ -22,8 +22,7 @@ export type RepoNodeState = {
 
 /** One `Repo` resource as the instance reports it (`GET /repos`). */
 export type RepoStatus = {
-  // repo-identity.ts makes the key.
-  /** The cache key: the resource's name, the hostPath leaf, `/repos/<key>`. */
+  /** The cache key (repo-identity.ts). */
   key: string;
   /** The Binding's own spelling — what the cache clones. */
   url: string;

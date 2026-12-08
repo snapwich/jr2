@@ -16,7 +16,7 @@
 // under test would not be tested.
 
 import { After, AfterAll, Given, Then, When, type ITestCaseHookParameter } from "@cucumber/cucumber";
-import { SANDBOX_KIND, repoKeysOf, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
+import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -4075,15 +4075,6 @@ Then(
     assert.equal(await echoCount(this), 1, "one send");
   },
 );
-
-/** A Workspace with no Repo Slot (ADR-0051): the pod template the provision wrote mounts no cache
- * and declares no Repo readiness gate. */
-Then("the run's Sandbox names no Repo", async function (this: E2EWorld): Promise<void> {
-  const out = await kubectl(this, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]);
-  const [sandbox] = (JSON.parse(out) as { items: SandboxCR[] }).items;
-  assert.ok(sandbox, "the run has a Sandbox");
-  assert.deepEqual(repoKeysOf(sandbox), [], "a Workspace with no Repo Slot mounts no Repo");
-});
 
 /** The `shared` workflow's output: the command's answer, and the upload's. The upload's body is
  * report.txt, which the editor joined from the command's data.txt and the writer's notes.md — so

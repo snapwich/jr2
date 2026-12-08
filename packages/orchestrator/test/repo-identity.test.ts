@@ -1,7 +1,7 @@
 // A Repo's identity is its url, normalized (ADR-0051): host plus path, with scheme, user, `.git`,
 // a trailing `/`, a default port, and the host's case dropped — so every spelling of one
-// repository lands on ONE identity and ONE cache key. The key is what the cluster addresses the
-// cache by (the Repo CR's name, the hostPath leaf, `/repos/<key>`), so its shape is a contract.
+// repository lands on ONE identity and ONE cache key. The key names the Repo's folder in the
+// Instance's Repo cache, whose port of this function must agree with it, so its shape is a contract.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
