@@ -6,7 +6,6 @@
 //   parseEgressList(...)   one list as the author wrote it (`egress` in `jr2.config.ts`, or a
 //                          `workspace()`'s), into items, or the first refusal
 //   egressWarnings(...)    the warning of each `"*"` and `*.` entry: each one is a channel out
-//   missingEntry(...)      the refusal of a host that jr2 itself uses, has no secret, and no entry
 //   egressRulesOf(...)     one pod's rules: its list, its bound hosts (Intercepted) and the port of
 //                          each SSH Repo's url, 22 by default — what its manifest (`held-<pod>.json`)
 //                          carries
@@ -30,12 +29,11 @@ import { isIP } from "node:net";
  *   ends the TLS of that host, checks the `Host` header, and removes each credential header.
  *
  * A host that a Held secret of the pod is bound to needs no entry, and each SSH Repo that the
- * Workspace binds is permitted with no entry, on the port of its url, 22 by default. A host that jr2 uses from the pod with no secret
- * needs an entry: a model endpoint with no key, an MCP server with no `secret`, and the url of a
- * Sandbox Effector's `http` Effect with no secret. `jr2 up` refuses to converge without it:
- * `<pod> reaches <host> for <part>. No secret is bound to that host, and <list> has no entry for it — add egress: ["<entry>"]`.
- * The Instance Harness takes from the Instance's list only those hosts of its own Agents. `jr2 up`
- * gives a warning for `"*"` and for each `*.` entry, because each one is a channel out.
+ * Workspace binds is permitted with no entry, on the port of its url, 22 by default. The list
+ * governs Workspace code alone. The host of a call that jr2 itself makes needs no entry, with a
+ * secret or with none: a model endpoint, an MCP server, an Effect's target. The Custodian makes
+ * those calls, and no code in the Sandbox can reach such a host through them. `jr2 up` gives a
+ * warning for `"*"` and for each `*.` entry, because each one is a channel out.
  *
  * The config load checks only that `egress` is a list: in-cluster `.env` is absent, so an entry that
  * reads it (`process.env.LOCAL_MODEL_ADDR ?? ""`) is empty there. A `workspace()` checks its own list
@@ -45,8 +43,7 @@ import { isIP } from "node:net";
  * The problem is one of: an IPv6 address, a range, an address with no port, an address that the
  * Custodian never dials (loopback, link-local, `0.0.0.0`), an address in the Fence's own ranges
  * (`fence`, and 198.18.0.0/15), a multicast or reserved address (224.0.0.0/4, 240.0.0.0/4), a URL, a name whose last label is a number (`0x7f.1`), a loopback
- * name, a name in `jr2.internal`, or `intercept` on a wildcard. A host that jr2 uses with no secret
- * and that no entry can permit (such as `localhost` or an IPv6 address) is refused with the reason.
+ * name, a name in `jr2.internal`, or `intercept` on a wildcard.
  */
 export type EgressEntry = string | EgressHost;
 
@@ -401,51 +398,6 @@ export function permits(item: EgressItem, host: string, port: number): boolean {
     case "any":
       return isIP(host) === 0;
   }
-}
-
-/** One host that jr2 itself uses from a pod and holds no secret for (ADR-0084): it needs an entry.
- * `what` says which part of the config names it, for the refusal. */
-export type RequiredHost = HostPort & { what: string };
-
-/**
- * The refusal of the first host of `required` that no item of `list` permits, or undefined. It names
- * the pod, the part of the config that uses the host, and the entry to add. `where` says which list
- * the entry goes in. A host that no entry can permit (`uncarried`) is refused with the reason, and
- * with no entry to add. `bound` holds the hosts that a Held secret of the pod is bound to: such a
- * host still needs the entry, because this call carries no Stand-in, and the refusal says so.
- */
-export function missingEntry(
-  label: string,
-  required: readonly RequiredHost[],
-  list: readonly EgressItem[],
-  where: string,
-  ranges: FenceRanges = fenceRangesOf(undefined),
-  bound: readonly HostPort[] = [],
-): string | undefined {
-  for (const r of required) {
-    const why = uncarried(r.host, ranges);
-    if (why !== undefined) {
-      return (
-        `${label} reaches ${hostText(r)} for ${r.what}, with no secret. The Fence cannot carry that host: it ${why}, ` +
-        "so no entry can permit it — use a host that the pod can reach through the Fence (ADR-0084)"
-      );
-    }
-    if (list.some((i) => permits(i, r.host, r.port))) continue;
-    const secret = bound.some((b) => b.host === r.host)
-      ? "A Held secret of the pod is bound to that host, but this call carries no Stand-in of it, so only an " +
-        `entry permits the call, and ${where} has none`
-      : `No secret is bound to that host, and ${where} has no entry for it`;
-    return (
-      `${label} reaches ${hostText(r)} for ${r.what}. ${secret} — add egress: ["${entryText(r)}"]. All code in ` +
-      "the pod can then reach it (ADR-0084)"
-    );
-  }
-  return undefined;
-}
-
-/** The entry that permits `host:port`: the name alone for 443 and 80, else `host:port`. */
-export function entryText({ host, port }: HostPort): string {
-  return isIP(host) === 0 && DEFAULT_EGRESS_PORTS.includes(port) ? host : `${host}:${port}`;
 }
 
 /** `host` for 443, else `host:port`; an IPv6 address in brackets. */

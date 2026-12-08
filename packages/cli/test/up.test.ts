@@ -3642,27 +3642,22 @@ test("caBundle: the PEM rides a jr2-ca ConfigMap; a missing file fails loudly", 
   await assert.rejects(() => up(["--yes"], missing.io), /caBundle.*relative to the instance folder/s);
 });
 
-test("egress (ADR-0084): each pod's held manifest carries its Egress list, reported per pod; a keyless endpoint with no entry refuses", async () => {
+test("egress (ADR-0084): a keyless endpoint at an address converges with no entry, and the Instance Harness has no list", async () => {
   const provider = `provider: { id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1" }`;
-  const config = `export default { name: "myinst", egress: ["github.com", "10.0.0.5:8000"], harness: { ${provider} } };\n`;
+  const config = `export default { name: "myinst", egress: ["github.com"], harness: { ${provider} } };\n`;
   const root = await mkInstance(config, "myinst", { coder: { model: "vllm/qwen-x", workspace: "none" } });
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
-  // The Instance Harness takes no entry of the author's: only the host it needs, from the list.
-  assert.match(w.err.join("\n"), /the Instance Harness: Egress list Tunneled 10\.0\.0\.5:8000/);
+  // The Instance Custodian has no Sandbox, so it takes no entry of the author's.
   const items = (JSON.parse(w.kube.applied.find(isInstanceList)!) as { items: Array<Record<string, any>> }).items;
   const heldCm = items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-  assert.deepEqual((JSON.parse(heldCm.data["held-instance.json"]) as HeldManifest).egress, [
-    { host: "10.0.0.5", port: 8000, match: "address", intercept: false, from: ["entry"] },
-  ]);
+  assert.deepEqual((JSON.parse(heldCm.data["held-instance.json"]) as HeldManifest).egress, []);
 
+  // With no `egress` at all, the same converge passes: the Custodian calls the model.
   const bare = `export default { name: "myinst", harness: { ${provider} } };\n`;
-  const refused = mkWorld(await mkInstance(bare, "myinst", { coder: { model: "vllm/qwen-x", workspace: "none" } }));
-  await assert.rejects(
-    () => up(["--yes"], refused.io),
-    /the Instance Harness reaches 10\.0\.0\.5:8000 for the "vllm\/…" models .* add egress: \["10\.0\.0\.5:8000"\]/,
-  );
-  assert.ok(!refused.kube.applied.some(isInstanceList), "nothing of the Instance is applied");
+  const plain = mkWorld(await mkInstance(bare, "myinst", { coder: { model: "vllm/qwen-x", workspace: "none" } }));
+  assert.equal(await up(["--yes"], plain.io), 0, plain.err.join("\n"));
+  assert.ok(plain.kube.applied.some(isInstanceList), "the Instance is applied");
 });
 
 test("no caBundle → no jr2-ca ConfigMap, and one that an earlier converge applied is deleted", async () => {

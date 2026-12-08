@@ -35,11 +35,9 @@
 // replaces every match of a secret in what it returns, and a short one would match ordinary text.
 
 import { createHash } from "node:crypto";
-import { isIP } from "node:net";
 import {
   effectorBindingName,
   leafStem,
-  parseTarget,
   providerClaims,
   sourceOf,
   workspaceHeldPod,
@@ -52,18 +50,14 @@ import { hookParts } from "./hook-kinds/door.ts";
 import { needsASlot } from "./effect.ts";
 import { declaredPushKinds, pushRefusal } from "./git-push.ts";
 import { INSTANCE_HARNESS_HELD_POD } from "./names.ts";
-import { MODEL_KEYS } from "./model-keys.ts";
 import {
   egressWarnings,
   fenceRangesOf,
   httpHostOf,
-  missingEntry,
   parseEgressList,
-  permits,
   sshHostOf,
   type EgressItem,
   type HostPort,
-  type RequiredHost,
 } from "./egress.ts";
 import { routeText, TOKEN_SCHEMES, type CarriedEffect, type WorkspacePod } from "./parts.ts";
 
@@ -785,7 +779,7 @@ function heldPodsOf(
       names,
       byProvider: ordered(byProvider),
       ...(Object.keys(byServer).length ? { byServer } : {}),
-      egress: egress ? workspaceEgressOf(config, ws, label, names, instanceList, ranges) : NO_EGRESS,
+      egress: egress ? workspaceEgressOf(ws, instanceList, ranges) : NO_EGRESS,
     };
     if (pods.some((p) => p.pod === plan.pod)) throw sharedPodKey(plan.pod, label);
     pods.push(plan);
@@ -795,48 +789,28 @@ function heldPodsOf(
     const byServer = serverClaims(walk.instanceHarness.servers ?? []);
     const names = ordered([...byProvider, ...Object.keys(byServer)]);
     const label = "the Instance Harness";
-    // No entry of the author's (ADR-0084): only the hosts it must reach with no secret, each
-    // narrowed from the Instance's entry that permits it.
-    const required = egress
-      ? requiredHostsOf(config, walk.instanceHarness.models, walk.instanceHarness.servers ?? [], names)
-      : [];
-    const refusal = missingEntry(
-      label,
-      required,
-      instanceList,
-      "the Instance's egress (jr2.config.ts)",
-      ranges,
-      boundHostsOf(config, names),
-    );
-    if (refusal) throw new Error(refusal);
-    const list: EgressItem[] = required.map((r) => {
-      const entry = instanceList.find((i) => permits(i, r.host, r.port))!;
-      const exact = entry.match === "name" || entry.match === "address";
-      const match = isIP(r.host) === 0 ? ("name" as const) : ("address" as const);
-      return { at: entry.at, host: r.host, match, ports: [r.port], intercept: exact && entry.intercept };
-    });
+    // No list (ADR-0084): the Instance Custodian has no Sandbox, and the host of each call that jr2 itself makes
+    // needs no entry.
     pods.push({
       pod: INSTANCE_HARNESS_HELD_POD,
       label,
       names,
       byProvider,
       ...(Object.keys(byServer).length ? { byServer } : {}),
-      egress: { list, effector: [], repos: [] },
+      egress: NO_EGRESS,
     });
   }
   return { pods, redundant };
 }
 
 /**
- * A Workspace's Egress list before its Held secrets are resolved (ADR-0084), or the refusal of a
- * host that it must reach with no secret and that the list does not permit. Its own `egress`
- * replaces the Instance's whole; it is checked here against the Instance's `fence`.
+ * A Workspace's Egress list before its Held secrets are resolved (ADR-0084). Its own `egress`
+ * replaces the Instance's whole; it is checked here against the Instance's `fence`. The list
+ * governs Workspace code alone: the host of a call that jr2 itself makes (a model endpoint, an MCP
+ * server, an Effect's target) needs no entry, with a secret or with none.
  */
 function workspaceEgressOf(
-  config: JR2Config,
   ws: PlacedWorkspace,
-  label: string,
-  names: readonly string[],
   instanceList: readonly EgressItem[],
   ranges: ReturnType<typeof fenceRangesOf>,
 ): PodEgress {
@@ -845,12 +819,6 @@ function workspaceEgressOf(
     own === undefined
       ? [...instanceList]
       : parseEgressList(`workflow "${ws.workflow}": workspace() egress`, own, ranges);
-  const required = requiredHostsOf(
-    config,
-    ws.pod.models,
-    (ws.pod.mcp ?? []).map((m) => m.entry.server),
-    names,
-  );
   const effector: HostPort[] = [];
   const add = (into: HostPort[], h: HostPort) => {
     if (!into.some((x) => x.host === h.host && x.port === h.port)) into.push(h);
@@ -859,15 +827,11 @@ function workspaceEgressOf(
   for (const effect of ws.pod.effects) {
     if (effect.kind === "http" && effect.target !== undefined) {
       const target = { host: effect.target.host, port: effect.target.port };
-      // A target whose Effect names a secret in a header or its auth is a bound host of the Sandbox
-      // Effector: the Custodian holds that secret. A secret in the url's path stays in the Effector
-      // (ADR-0068), so a target with no other secret is a host jr2 uses with none, and needs an entry.
+      // A target whose Effect names a secret in a header or its auth is a bound host of the
+      // Workspace's Effector: the Custodian holds that secret. A secret in the url's path stays in
+      // the Effector (ADR-0068), so a target with no other secret is a host jr2 uses with none.
       const inUrl = effect.urlSecrets ?? [];
       if (effect.secrets.some((s) => !inUrl.includes(s))) add(effector, target);
-      else {
-        const what = inUrl.length ? "a secret in its url alone" : "no secret";
-        required.push({ ...target, what: `the http Effect "${effect.name}" (${what})` });
-      }
     }
     if (effect.kind === "push") {
       const slot = effect.slot ?? (slots.length === 1 ? slots[0] : undefined);
@@ -876,17 +840,6 @@ function workspaceEgressOf(
       if (https) add(effector, https);
     }
   }
-  const refusal = missingEntry(
-    label,
-    required,
-    list,
-    own === undefined
-      ? "the Instance's egress (jr2.config.ts)"
-      : "its workspace()'s egress, which replaces the Instance's,",
-    ranges,
-    boundHostsOf(config, names),
-  );
-  if (refusal) throw new Error(refusal);
   // Each SSH Repo it binds, on the port of its url (22 by default), with no entry: the push of its
   // Sandbox Effector over SSH is a Tunneled host, and the push key stays in the Effector (ADR-0068,
   // ADR-0084). A slot the run or a `customize()` binds has no url here.
@@ -896,56 +849,6 @@ function workspaceEgressOf(
     if (ssh) add(repos, ssh);
   }
   return { list, effector, repos };
-}
-
-/** The hosts that the `hosts` of each Held secret in `names` states, for the text of a refusal. An
- * entry that does not parse is left out: the rules of the list refuse it (`heldSecretsOf`). */
-function boundHostsOf(config: JR2Config, names: readonly string[]): HostPort[] {
-  const out: HostPort[] = [];
-  for (const e of config.secrets ?? []) {
-    if (!names.includes(e.name)) continue;
-    for (const entry of e.hosts ?? []) {
-      try {
-        out.push(parseTarget(`${e.name}.hosts`, entry));
-      } catch {
-        // Refused later, by its own rule.
-      }
-    }
-  }
-  return out;
-}
-
-/**
- * The hosts that jr2 itself reaches from a pod with no secret (ADR-0084): the custom provider's
- * endpoint when it has no `apiKey`, a `harness.catalog` endpoint when the pod holds no key of that
- * provider, for a provider that an Agent there names; and the url of each remote MCP server with no
- * `secret` that an Agent there names. Each needs an entry.
- */
-function requiredHostsOf(
-  config: JR2Config,
-  models: readonly string[],
-  servers: readonly string[],
-  names: readonly string[],
-): RequiredHost[] {
-  const out: RequiredHost[] = [];
-  const providers = new Set(models.map((m) => m.split("/")[0] ?? ""));
-  const custom = config.harness?.provider;
-  if (custom && providers.has(custom.id) && !custom.apiKey) {
-    const h = httpHostOf(custom.baseUrl);
-    if (h) out.push({ ...h, what: `the "${custom.id}/…" models (harness.provider.baseUrl, with no apiKey)` });
-  }
-  for (const [id, reach] of Object.entries(config.harness?.catalog ?? {})) {
-    if (!providers.has(id) || names.some((n) => MODEL_KEYS[n]?.providers.includes(id))) continue;
-    const h = httpHostOf(reach.baseUrl);
-    if (h) out.push({ ...h, what: `the "${id}/…" models (harness.catalog.${id}.baseUrl, with no key held)` });
-  }
-  for (const server of [...new Set(servers)].sort()) {
-    const declared = config.mcp?.[server];
-    if (declared === undefined || isStdioServer(declared) || declared.secret !== undefined) continue;
-    const h = httpHostOf(declared.url);
-    if (h) out.push({ ...h, what: `the MCP server "${server}" (mcp.${server}.url, with no secret)` });
-  }
-  return out;
 }
 
 /** The warnings of each `"*"` and `*.` entry (ADR-0084): the Instance's list, then each

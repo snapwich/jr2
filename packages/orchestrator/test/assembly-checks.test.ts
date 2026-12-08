@@ -464,11 +464,9 @@ test("the door runs no Egress refusal: its config has no .env, so a key read fro
     [],
     lines.join("\n"),
   );
-  // Host-side, a provider with no key at all and no entry is still refused, with the entry to add.
-  assert.throws(
-    () => secretPlacementsOf(inCluster, placementWalkOf(workflows)),
-    /reaches vllm\.example\.test for the "vllm\/…" models .* add egress: \["vllm\.example\.test"\]/,
-  );
+  // Host-side, a provider with no key at all and no entry passes too: the Custodian calls the model, and
+  // the Egress list governs Workspace code alone.
+  assert.doesNotThrow(() => secretPlacementsOf(inCluster, placementWalkOf(workflows)));
   // And with the key that `.env` gives the host, it passes.
   const host: JR2Config = {
     harness: { provider: { ...inCluster.harness!.provider!, apiKey: "a-long-enough-key-value" } },

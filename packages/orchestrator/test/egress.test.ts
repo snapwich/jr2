@@ -332,48 +332,32 @@ test("a bound host needs no entry and is Intercepted; one the list also names ke
   ]);
 });
 
-test("a model endpoint with no key, an MCP server with no secret, and a Sandbox Effector url with no secret each refuse with the entry", () => {
+test("a host that jr2 itself calls with no secret needs no entry: a model endpoint with no key, at an address also, an MCP server with no secret, and an http Effect's target with no secret", () => {
+  // The Egress list governs Workspace code alone (ADR-0084): the Custodian makes these calls, so the
+  // placement refuses none of them, and the list of the Workspace gets no rule for their hosts.
   const provider = { id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1" } as const;
   const config: JR2Config = { harness: { provider } };
   const keyless = walk({ workspaces: [ws({ models: ["vllm/qwen-x"] })] });
-  assert.throws(
-    () => secretPlacementsOf(config, keyless),
-    (err: Error) => {
-      assert.equal(
-        err.message,
-        'Workspace of workflow "ticket" reaches 10.0.0.5:8000 for the "vllm/…" models (harness.provider.baseUrl, ' +
-          "with no apiKey). No secret is bound to that host, and the Instance's egress (jr2.config.ts) has no entry " +
-          'for it — add egress: ["10.0.0.5:8000"]. All code in the pod can then reach it (ADR-0084)',
-      );
-      return true;
-    },
+  assert.deepEqual(rulesOf(config, keyless)[ROOT], []);
+  // A workspace()'s own list replaces the Instance's, and needs no entry for the endpoint either.
+  assert.deepEqual(
+    rulesOf(config, walk({ workspaces: [ws({ models: ["vllm/qwen-x"], egress: ["github.com:443"] })] }))[ROOT],
+    [rule("github.com", 443)],
   );
-  assert.deepEqual(rulesOf({ ...config, egress: ["10.0.0.5:8000"] }, keyless)[ROOT], [
-    rule("10.0.0.5", 8000, { match: "address" }),
-  ]);
-  // A workspace()'s own list replaces the Instance's, so the entry must be in it, and the refusal says so.
-  assert.throws(
-    () =>
-      secretPlacementsOf(
-        { ...config, egress: ["10.0.0.5:8000"] },
-        walk({ workspaces: [ws({ models: ["vllm/qwen-x"], egress: ["github.com"] })] }),
-      ),
-    /and its workspace\(\)'s egress, which replaces the Instance's, has no entry for it — add egress: \["10\.0\.0\.5:8000"\]/,
-  );
-  // The Instance Harness has no entry of the author's: the Instance's list gives it the hosts it needs, alone.
+  // The Instance Harness has no list: the Instance Custodian has no Sandbox.
   const instance = walk({ instanceHarness: { models: ["vllm/qwen-x"] } });
-  assert.throws(() => secretPlacementsOf(config, instance), /^Error: the Instance Harness reaches 10\.0\.0\.5:8000/);
-  assert.deepEqual(rulesOf({ ...config, egress: ["github.com", "10.0.0.5:8000"] }, instance).instance, [
-    rule("10.0.0.5", 8000, { match: "address" }),
-  ]);
+  assert.deepEqual(rulesOf({ ...config, egress: ["github.com"] }, instance).instance, []);
+  // A host that no entry could name is no refusal here: the dial guard of `proxy` judges the call.
+  for (const baseUrl of ["http://localhost:8000/v1", "http://[fd00::5]:8000/v1"]) {
+    const local: JR2Config = { harness: { provider: { id: "vllm", api: "openai-completions", baseUrl } } };
+    assert.doesNotThrow(() => secretPlacementsOf(local, walk({ workspaces: [ws({ models: ["vllm/q"] })] })), baseUrl);
+  }
   // A catalog gateway with no key held.
-  assert.throws(
-    () =>
-      secretPlacementsOf(
-        { harness: { catalog: { anthropic: { baseUrl: "https://llm.example.com" } } } },
-        walk({ workspaces: [ws({ models: ["anthropic/claude-sonnet-4-6"] })] }),
-      ),
-    /reaches llm\.example\.com for the "anthropic\/…" models \(harness\.catalog\.anthropic\.baseUrl, with no key held\)\. .* add egress: \["llm\.example\.com"\]/,
+  assert.doesNotThrow(() =>
+    secretPlacementsOf(
+      { harness: { catalog: { anthropic: { baseUrl: "https://llm.example.com" } } } },
+      walk({ workspaces: [ws({ models: ["anthropic/claude-sonnet-4-6"] })] }),
+    ),
   );
 
   // An MCP server with no secret, which an Agent there names.
@@ -381,18 +365,9 @@ test("a model endpoint with no key, an MCP server with no secret, and a Sandbox 
   const naming = walk({
     workspaces: [ws({ mcp: [{ slot: "coder", path: [], entry: { server: "orders", tools: ["list"] } }] })],
   });
-  assert.throws(
-    () => secretPlacementsOf(mcp, naming),
-    /reaches mcp\.example\.com:9000 for the MCP server "orders" \(mcp\.orders\.url, with no secret\)\. .* add egress: \["mcp\.example\.com:9000"\]/,
-  );
-  assert.throws(() => secretPlacementsOf({ ...mcp, egress: ["*"] }, naming), /add egress/, "`*` permits 443 and 80");
-  assert.deepEqual(
-    rulesOf({ ...mcp, egress: ["*.example.com:9000"] }, naming)[ROOT],
-    [rule("example.com", 9000, { match: "below", tlsHttpOnly: true })],
-    "a wildcard entry with its port permits the name",
-  );
+  assert.deepEqual(rulesOf(mcp, naming)[ROOT], []);
 
-  // A Sandbox Effector's http Effect with no secret needs an entry; one that names a secret is bound.
+  // An http Effect of the Workspace's Effector with no secret needs no entry; one that names a secret is bound.
   const effect = (name: string, host: string, secrets: string[]) =>
     ({
       name,
@@ -412,36 +387,9 @@ test("a model endpoint with no key, an MCP server with no secret, and a Sandbox 
       ws({ effects: [effect("notify", "hooks.example.com", []), effect("upload", "s3.example.com", ["S3"])] }),
     ],
   });
-  assert.throws(
-    () => secretPlacementsOf({ secrets: [{ name: "S3", value: "a-long-enough-key" }] }, effector),
-    /reaches hooks\.example\.com for the http Effect "notify" \(no secret\)\. .* add egress: \["hooks\.example\.com"\]/,
-  );
-  assert.deepEqual(
-    rulesOf({ secrets: [{ name: "S3", value: "a-long-enough-key" }], egress: ["hooks.example.com:443"] }, effector)[
-      ROOT
-    ],
-    [rule("hooks.example.com", 443), rule("s3.example.com", 443, { intercept: true, from: ["effector"] })],
-  );
-});
-
-test("a host jr2 uses with no secret that no entry can permit is refused with the reason, not with an entry to add", () => {
-  for (const [baseUrl, why] of [
-    ["http://localhost:8000/v1", /it is a loopback name/],
-    ["http://127.0.0.1:8000/v1", /it is in 127\.0\.0\.0\/8, which the Custodian never dials/],
-    ["http://198.18.0.9:8000/v1", /it is in 198\.18\.0\.0\/16, the Fence's placeholder range/],
-    ["http://[fd00::5]:8000/v1", /reaches \[fd00::5\]:8000 .*it is an IPv6 address, and the Fence carries IPv4 alone/],
-  ] as const) {
-    const config: JR2Config = { harness: { provider: { id: "vllm", api: "openai-completions", baseUrl } } };
-    assert.throws(
-      () => secretPlacementsOf(config, walk({ workspaces: [ws({ models: ["vllm/q"] })] })),
-      (err: Error) => {
-        assert.match(err.message, /The Fence cannot carry that host/, baseUrl);
-        assert.match(err.message, why, baseUrl);
-        assert.doesNotMatch(err.message, /add egress/, baseUrl);
-        return true;
-      },
-    );
-  }
+  assert.deepEqual(rulesOf({ secrets: [{ name: "S3", value: "a-long-enough-key" }] }, effector)[ROOT], [
+    rule("s3.example.com", 443, { intercept: true, from: ["effector"] }),
+  ]);
 });
 
 test("a bound or SSH Repo host that the Fence cannot carry gets no rule, and a warning", () => {
@@ -471,7 +419,7 @@ test("a bound or SSH Repo host that the Fence cannot carry gets no rule, and a w
   assert.match(effector[0]!, /\(its Sandbox Effector uses it with a secret\).*it is in 169\.254\.0\.0\/16/);
 });
 
-test("an http Effect whose secrets sit in its url alone binds no host: its target needs an entry", () => {
+test("an http Effect whose secrets sit in its url alone binds no host, and its target needs no entry", () => {
   const body = (actors: Record<string, unknown>) =>
     workspace(
       jr2Setup({ events: [], actors: actors as never }).createMachine({ on: { "workspace.lost": {} }, id: "b" }),
@@ -485,14 +433,7 @@ test("an http Effect whose secrets sit in its url alone binds no host: its targe
   });
   const w = placementWalkOf([{ name: "ticket", machine: body({ notify: inUrl }) }]);
   assert.deepEqual(w.workspaces[0]!.pod.effects[0], { ...w.workspaces[0]!.pod.effects[0], urlSecrets: ["tg"] });
-  assert.throws(
-    () => secretPlacementsOf(config, w),
-    /reaches api\.telegram\.org for the http Effect "notify" \(a secret in its url alone\)\. .* add egress: \["api\.telegram\.org"\]/,
-  );
-  assert.deepEqual(rulesOf({ ...config, egress: ["api.telegram.org"] }, w)[ROOT], [
-    rule("api.telegram.org", 80),
-    rule("api.telegram.org", 443),
-  ]);
+  assert.deepEqual(rulesOf(config, w)[ROOT], []);
   // The same secret in its auth too: it is no url secret alone, but the Sandbox Effector would hold
   // its value for the url and its Stand-in for the header in one file, so it is refused (ADR-0068).
   const both = http({
@@ -548,26 +489,13 @@ test("an SSH Repo that the Workspace binds gets its port, 22 by default, as a Tu
   assert.match(v6[0]!, /reaches \[fd00::1\]:22 \(it binds an SSH Repo there\).*it is an IPv6 address/);
 });
 
-test("a keyless model endpoint whose host a Held secret of the pod binds is refused with that reason", () => {
+test("a keyless model endpoint whose host a Held secret of the pod binds needs no entry", () => {
   const config: JR2Config = {
     secrets: [{ name: "VLLM_TOKEN", value: "a-long-enough-key", hosts: ["vllm.example.test"], headers: ["x-gw"] }],
     harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "https://vllm.example.test/v1" } },
   };
   const w = walk({ workspaces: [ws({ secrets: ["VLLM_TOKEN"], models: ["vllm/q"] })] });
-  assert.throws(
-    () => secretPlacementsOf(config, w),
-    (err: Error) => {
-      assert.equal(
-        err.message,
-        'Workspace of workflow "ticket" reaches vllm.example.test for the "vllm/…" models (harness.provider.baseUrl, ' +
-          "with no apiKey). A Held secret of the pod is bound to that host, but this call carries no Stand-in of it, " +
-          "so only an entry permits the call, and the Instance's egress (jr2.config.ts) has none — add egress: " +
-          '["vllm.example.test"]. All code in the pod can then reach it (ADR-0084)',
-      );
-      return true;
-    },
-  );
-  assert.doesNotThrow(() => secretPlacementsOf({ ...config, egress: ["vllm.example.test"] }, w));
+  assert.deepEqual(rulesOf(config, w)[ROOT], [rule("vllm.example.test", 443, { intercept: true, from: ["held"] })]);
 });
 
 test("a held manifest carries its Egress list; one without it is malformed", async () => {

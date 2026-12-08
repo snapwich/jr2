@@ -45,14 +45,8 @@ export default defineConfig({
   // the server is plain HTTP and has no secret, which a server with no `secret` may be. In-cluster
   // the url reads empty, which is safe: the Harness reads what `jr2 up` resolved.
   mcp: { orders: { url: process.env.JR2_FAKE_MCP_URL ?? "" } },
-  // The hosts jr2 reaches with no secret (ADR-0084): each needs an entry, else `jr2 up` refuses.
-  // The endpoint of a profile with no key, by its name, and the fake MCP server, by the name of its
-  // Service in the scenario's namespace (an entry is never an address). In-cluster the url reads
-  // empty, and the entry is left out.
-  egress: [
-    ...(profile.key === undefined ? [new URL(profile.baseUrl).host] : []),
-    ...(process.env.JR2_FAKE_MCP_URL ? [new URL(process.env.JR2_FAKE_MCP_URL).host] : []),
-  ],
+  // No `egress` (ADR-0084): the list governs Workspace code alone. The endpoint of a profile with no key and the fake
+  // MCP server are hosts that jr2 itself calls, from the Custodian, so neither needs an entry.
   // The key is a Held secret either way (ADR-0059). A catalog provider (`profile.key`) reads a known
   // model key, so the key goes in `secrets` under that name, exactly as a user's instance holds it;
   // a custom provider's key is its `apiKey`.
