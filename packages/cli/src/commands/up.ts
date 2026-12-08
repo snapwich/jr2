@@ -117,10 +117,6 @@ import {
   type JR2Config,
   memoryBytes,
   cpuMillis,
-  egressRulesOf,
-  egressText,
-  fenceRangesOf,
-  uncarriedHosts,
   CA_CONFIGMAP,
 } from "@jr2/orchestrator/internal";
 import { stageAssembly, stagedCopyOf } from "../assembly.ts";
@@ -2210,7 +2206,7 @@ async function resolveHeld(
   io: Io,
   kube: KubeAdmin,
   opts: {
-    /** Each Harness pod and the names it holds (`secretPlacementsOf`). */
+    /** Each Custodian and the names it holds (`secretPlacementsOf`). */
     pods: readonly HeldPodPlan[];
     claimed: ReadonlySet<string>;
     config: JR2Config;
@@ -2240,27 +2236,13 @@ async function resolveHeld(
   for (const warning of warnings) activity(io, `warning: ${warning}`);
   const r14 = envFromHeldRefusal(config, manifest, opts.envFromKeys);
   if (r14) throw new Error(r14);
-  // Each pod's own: the bindings of the names it holds and their literal values. Its Custodian's
-  // files are rendered by whoever makes the pod — here for the Instance Harness alone; the
-  // Orchestrator at provision for a Sandbox, from the same manifest (ADR-0059).
-  // Its Egress list (ADR-0084) joins what the placement read with the hosts its Held secrets are
-  // bound to: each is an Intercepted host, which needs no entry. A bound or SSH Repo host that the
-  // Fence cannot carry gets no rule, and a warning.
-  const ranges = fenceRangesOf(config.fence);
-  // The secrets the Custodian holds for the pod's Sandbox Effector (ADR-0068) are bindings of the same
-  // manifest, after the Harness's own; their hosts are in the Egress parts already (`effector`).
+  // Each pod's own: the bindings of the names it holds and their literal values (ADR-0059).
   const pods: HeldPodObjects[] = opts.pods.map((plan) => {
     const secrets = manifest.secrets.filter((b) => plan.names.includes(b.name));
-    const parts = { ...plan.egress, held: secrets.flatMap((b) => b.hosts) };
-    for (const warning of uncarriedHosts(plan.label, parts, ranges)) activity(io, `warning: ${warning}`);
-    const egress = egressRulesOf(parts, ranges);
-    activity(io, `${plan.label}: Egress list ${egressText(egress)}`);
-    const own: HeldManifest = { version: 1, secrets: [...secrets, ...(plan.effector?.bindings ?? [])], egress };
-    const literals = Object.fromEntries([
-      ...secrets.filter((b) => b.source.kind === "literal").map((b) => [b.name, values[b.name] as string]),
-      ...Object.entries(plan.effector?.values ?? {}),
-    ]);
-    return { pod: plan.pod, manifest: own, values: literals };
+    const literals = Object.fromEntries(
+      secrets.filter((b) => b.source.kind === "literal").map((b) => [b.name, values[b.name] as string]),
+    );
+    return { pod: plan.pod, secrets, values: literals };
   });
   if (manifest.secrets.length === 0) return { objects: { pods }, manifest, values };
   for (const s of manifest.secrets) {
@@ -3012,7 +2994,7 @@ type Seat = {
  */
 export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readonly HeldPodObjects[]): CheckPod[] {
   const custom = config.harness?.provider;
-  const heldOf = (pod: string) => pods.find((p) => p.pod === pod)?.manifest.secrets ?? [];
+  const heldOf = (pod: string) => pods.find((p) => p.pod === pod)?.secrets ?? [];
   const seats: Seat[] = [
     ...walk.workspaces.map((ws) => {
       const pod = workspaceHeldPod({ workflow: ws.workflow, route: ws.pod.route });
@@ -3051,8 +3033,8 @@ export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readon
     const runs = seats.filter((s) => s.models.some((m) => m.startsWith(`${id}/`)));
     const holder = runs
       .map((s) => pods.find((p) => p.pod === s.pod))
-      .find((p) => p?.manifest.secrets.some((b) => names.includes(b.name)));
-    const bindings = holder?.manifest.secrets.filter((b) => names.includes(b.name)) ?? [];
+      .find((p) => p?.secrets.some((b) => names.includes(b.name)));
+    const bindings = holder?.secrets.filter((b) => names.includes(b.name)) ?? [];
     for (const b of bindings) {
       if (checkPod.secrets.some((h) => h.name === b.name)) continue;
       checkPod.secrets.push(b);

@@ -21,7 +21,6 @@ import {
   GIT_SSH_SECRET,
   HELD_CONFIGMAP,
   HELD_MOUNT,
-  heldManifestKey,
   heldSecretsSecret,
   containerEnvLiterals,
   HARNESS_ENV_SECRET,
@@ -46,7 +45,6 @@ import {
   STATE_VOLUME_DEFAULT,
   memoryBytes,
   type EffectorPlan,
-  GIT_PUSH_MANIFEST_KEY,
   LABEL_GIT_PUSH,
   GIT_CLONE_MANIFEST_KEY,
   LABEL_GIT_CLONE,
@@ -56,7 +54,7 @@ import {
   type JR2Config,
   isStdioServer,
   mcpTimeoutMs,
-  type HeldManifest,
+  type HeldBinding,
   type PriorityClasses,
   type SandboxConfig,
 } from "@jr2/orchestrator/internal";
@@ -446,30 +444,30 @@ export function priorityClassObjects(classes: PriorityClasses | undefined): stri
 }
 
 /**
- * One Harness pod's held objects (ADR-0059): what `jr2 up` placed in it, ready to become objects.
- * A Workspace's, or the Instance Harness's.
+ * One Custodian's held objects (ADR-0059): what `jr2 up` placed in it, ready to become objects.
+ * A Workspace's, or the Instance Custodian's.
  */
 export type HeldPodObjects = {
   /** The pod key (`INSTANCE_HARNESS_HELD_POD`, `workspaceHeldPod`). */
   pod: string;
-  manifest: HeldManifest;
-  /** Its literal values, by name — for its `jr2-held-secrets-<pod>` Secret; never in the manifest,
-   * never in a ConfigMap. */
+  /** The bindings of the names it holds: names, hosts and headers, never a value. */
+  secrets: HeldBinding[];
+  /** Its literal values, by name — for its `jr2-held-secrets-<pod>` Secret; never in a ConfigMap. */
   values: Record<string, string>;
 };
 
 /**
- * What `jr2 up` resolved about held secrets (ADR-0059), ready to become objects. Values appear in
- * two places only: each pod's `values` (the literals, for its own `jr2-held-secrets-<pod>` Secret)
- * and the CA's and the leaves' keys — each lands in a Secret no Harness container mounts.
+ * What `jr2 up` resolved about held secrets (ADR-0059), ready to become objects. A value is in one
+ * place only: a pod's `values` (the literals, for its own `jr2-held-secrets-<pod>` Secret), which
+ * the `proxy` container of its Custodian mounts and no `harness` container mounts.
  */
 export type HeldObjects = {
-  /** Every Harness pod the walk found, each with what its Custodian holds. */
+  /** Every Custodian the walk found, each with what it holds. */
   pods: HeldPodObjects[];
 };
 
 /** Does any pod hold a secret? */
-export const holdsAny = (held: HeldObjects): boolean => held.pods.some((p) => p.manifest.secrets.length > 0);
+export const holdsAny = (held: HeldObjects): boolean => held.pods.some((p) => p.secrets.length > 0);
 
 /** What `jr2 up` does with the state volume claim (ADR-0065): the size to apply and the one line
  * that says what changed, or the refusal's text. */
@@ -637,22 +635,12 @@ export function instanceObjects(opts: {
       metadata: meta(IMAGES_CONFIGMAP),
       data: { [IMAGES_KEY]: imagesJson },
     },
-    // Held secrets (ADR-0059): what `jr2 up` DECLARES. A pod's `held-<pod>.json` is what its
-    // composition reads — the Orchestrator per provision from the mount below, `jr2 up` for the
-    // Instance Harness — and the Custodian's program is here once. Envoy's per-pod files are
-    // rendered by whoever makes the pod, never collected here: a shared object stops at 1 MiB.
-    // Names, hosts, headers: never a value.
+    // Names only: never a value.
     {
       apiVersion: "v1",
       kind: "ConfigMap",
       metadata: meta(HELD_CONFIGMAP),
       data: {
-        ...Object.fromEntries(opts.held.pods.map((p) => [heldManifestKey(p.pod), JSON.stringify(p.manifest, null, 2)])),
-        // The push manifest (ADR-0051): which entries have a push Secret, and what each can spend.
-        // Names only; the provision names the matched entry's Secret on the Sandbox CR.
-        ...(opts.gitPush?.manifest.entries.length
-          ? { [GIT_PUSH_MANIFEST_KEY]: JSON.stringify(opts.gitPush.manifest, null, 2) }
-          : {}),
         // The clone manifest (ADR-0068): which entries' clone Secrets exist, by name. The Orchestrator
         // names one as a Repo's `secretRef` only when it is listed here.
         ...(opts.gitClone?.length

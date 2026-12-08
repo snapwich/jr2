@@ -17,7 +17,6 @@ import {
   gitPushTokenSecretName,
   gitTokenSecretName,
   KIT_VERSION,
-  leafStem,
   workspaceHeldPod,
   type HeldManifest,
   type JR2Config,
@@ -38,7 +37,7 @@ import {
   up,
 } from "../src/commands/up.ts";
 import { newCustodianKey, rawPublicKeyOf } from "../src/instance-custodian.ts";
-import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG, type HeldObjects } from "../src/deploy.ts";
+import { instanceObjects, stateVolumePlan, trustObject, PREFLIGHT_MCP_ARG } from "../src/deploy.ts";
 import { fenceRefusal, fenceSeenOf } from "../src/fence-check.ts";
 import { restrictedViolations, type PodLike } from "../src/pod-security.ts";
 // The Harness's own result-line writer, from beside it, so the CLI's parser is held to its format.
@@ -62,6 +61,7 @@ import {
 } from "../src/repo-cache.ts";
 import type { BuildPort, ObservedImage } from "../src/build.ts";
 import type { Io } from "../src/output.ts";
+import type { WorkspaceFacts } from "../src/converged.ts";
 import { agentSandboxManifest, agentSandboxQuestion } from "../src/agent-sandbox-install.ts";
 import { KATA_ANNOTATION, KATA_NODE_LABEL, KATA_RUNTIME_CLASS, kataManifest } from "../src/kata-install.ts";
 
@@ -3490,9 +3490,7 @@ test("checkPodsOf: a remote MCP server is listed by a check pod of the class who
       },
     ],
   } as unknown as PlacementWalk;
-  const [checkPod, ...rest] = checkPodsOf(config, walk, [
-    { pod, manifest: { version: 1, secrets: [binding] }, values: {} } as never,
-  ]);
+  const [checkPod, ...rest] = checkPodsOf(config, walk, [{ pod, secrets: [binding], values: {} } as never]);
   assert.equal(rest.length, 0);
   assert.deepEqual(checkPod!.mcp, [
     { server: "open", url: "https://open.example/mcp" },
@@ -3622,9 +3620,8 @@ test("egress (ADR-0084): a keyless endpoint at an address converges with no entr
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
   // The Instance Custodian has no Sandbox, so it takes no entry of the author's.
-  const items = (JSON.parse(w.kube.applied.find(isInstanceList)!) as { items: Array<Record<string, any>> }).items;
-  const heldCm = items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-  assert.deepEqual((JSON.parse(heldCm.data["held-instance.json"]) as HeldManifest).egress, []);
+  const cm = appliedObjects(w).get("ConfigMap/jr2-instance-custodian")!;
+  assert.deepEqual(JSON.parse(cm.data["proxy.json"]).egress, []);
 
   // With no `egress` at all, the same converge passes: the Custodian calls the model.
   const bare = `export default { name: "myinst", harness: { ${provider} } };\n`;
@@ -3687,16 +3684,12 @@ test("converged is claimed only of a pod observed carrying the intended image", 
 function heldPod(pod: string, names: string[], hosts: Record<string, string> = {}) {
   return {
     pod,
-    manifest: {
-      version: 1 as const,
-      egress: [],
-      secrets: names.map((name) => ({
-        name,
-        source: { kind: "literal" as const },
-        hosts: [{ host: hosts[name] ?? "api.anthropic.com", port: 443, leaf: "l" }],
-        headers: ["x-api-key"],
-      })),
-    },
+    secrets: names.map((name) => ({
+      name,
+      source: { kind: "literal" as const },
+      hosts: [{ host: hosts[name] ?? "api.anthropic.com", port: 443, leaf: "l" }],
+      headers: ["x-api-key"],
+    })),
     values: {},
   };
 }
@@ -5002,7 +4995,7 @@ test("one secret both Held and named by an Effect is both, and the report says s
   );
   assert.match(out, /Workspace of workflow "coding": Custodian holds JIRA_TOKEN/);
   assert.match(out, /the Instance Effector: holds JIRA_TOKEN/);
-  // The Workspace's pod has its own manifest and its own values' Secret; the Effector its own.
+  // The Workspace's pod has its own values' Secret; the Effector its own.
   const objects = appliedObjects(w);
   const pod = workspaceHeldPod({ workflow: "coding", route: [] });
   // The pod's `proxy` Secret is written by the converged facts alone, as data (converged.ts).
@@ -5010,11 +5003,6 @@ test("one secret both Held and named by an Effect is both, and the report says s
   assert.deepEqual(
     Object.fromEntries(Object.entries(podSecret ?? {}).map(([k, v]) => [k, Buffer.from(v, "base64").toString()])),
     { JIRA_TOKEN: "jira-token-value-0123" },
-  );
-  const cm = objects.get("ConfigMap/jr2-held")!;
-  assert.deepEqual(
-    (JSON.parse(cm.data[`held-${pod}.json`]) as HeldManifest).secrets.map((s) => s.name),
-    ["JIRA_TOKEN"],
   );
   // As a Held secret its name is an env var; one that is not is refused as one (R2).
   const lower = await withHeldWorkspace(
@@ -5040,83 +5028,13 @@ test("hosts alone places nothing: an Effect secret with hosts that no workspace(
     );
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, name);
-    const cm = appliedObjects(w).get("ConfigMap/jr2-held")!;
-    for (const [key, manifest] of Object.entries(cm.data as Record<string, string>)) {
-      if (key.startsWith("held-")) assert.deepEqual(JSON.parse(manifest).secrets, [], `${name} in ${key}`);
-    }
-    assert.equal(appliedObjects(w).get(`Secret/jr2-held-secrets-instance`), undefined);
+    const valueSecrets = [...appliedObjects(w).keys()].filter((k) => k.startsWith("Secret/jr2-held-secrets-"));
+    assert.deepEqual(valueSecrets, [], name);
     assert.match(w.err.join("\n"), new RegExp(`secret ${name}: an Effect secret in the Instance Effector`));
   }
 });
 
-/** A Workspace pod's manifest as the walk places it: two bound secrets, each its own host. */
-function wsManifest(i: number): HeldManifest {
-  return {
-    version: 1,
-    egress: [],
-    secrets: [
-      {
-        name: "ANTHROPIC_API_KEY",
-        source: { kind: "secret", secret: "team", key: "anthropic" },
-        hosts: [{ host: "api.anthropic.com", port: 443, leaf: leafStem("api.anthropic.com", 443) }],
-        headers: ["x-api-key"],
-        paths: ["/v1/messages"],
-      },
-      {
-        name: `JIRA_TOKEN_${i}`,
-        source: { kind: "literal" },
-        hosts: [{ host: `jira-${i}.example.com`, port: 443, leaf: leafStem(`jira-${i}.example.com`, 443) }],
-        headers: ["authorization"],
-      },
-    ],
-  };
-}
-
-test("jr2-held grows by one manifest per Workspace — 40 Workspaces stay under the apply limit (ADR-0059)", () => {
-  // The @kind failure this pins: nine pods' rendered Envoy files in one ConfigMap passed client-side
-  // apply's 256 KiB annotation. `jr2 up` DECLARES; a pod's maker renders its own files.
-  const heldOf = (n: number): HeldObjects => ({
-    pods: Array.from({ length: n }, (_, i) => ({
-      pod: workspaceHeldPod({ workflow: `w${i}`, route: [] }),
-      manifest: wsManifest(i),
-      values: {},
-    })),
-  });
-  const heldCm = (n: number): { text: string; data: Record<string, string> } => {
-    const list = JSON.parse(
-      instanceObjects({
-        name: "myinst",
-        namespace: "myinst",
-        image: "jr2-orchestrator:o",
-        secretData: {},
-        held: heldOf(n),
-        imageRefs: {},
-      }),
-    ) as { items: Array<Record<string, any>> };
-    const cm = list.items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-    // The whole List, too: no object carries a rendered file or the program, which is the
-    // Custodian's (ADR-0084).
-    assert.equal(JSON.stringify(list).split("function envoy_on_request").length - 1, 0, "no program");
-    assert.ok(!list.items.some((i) => i.metadata.name === "jr2-held-custodian"), "no Instance Harness, no files");
-    return { text: JSON.stringify(cm), data: cm.data };
-  };
-
-  const forty = heldCm(40);
-  assert.ok(forty.text.length < 256 * 1024, `jr2-held for 40 Workspaces: ${forty.text.length} bytes`);
-  assert.equal(Object.keys(forty.data).length, 40, "forty manifests");
-  for (const key of Object.keys(forty.data)) {
-    assert.ok(/^held-ws-[0-9a-f]+\.json$/.test(key), `no rendered file: ${key}`);
-  }
-
-  // One more Workspace adds its manifest, and nothing else.
-  const fortyOne = heldCm(41);
-  const added = Object.keys(fortyOne.data).filter((k) => !(k in forty.data));
-  assert.equal(added.length, 1);
-  const entry = JSON.stringify({ [added[0]!]: fortyOne.data[added[0]!] }).length - 2 + 1; // `,"k":"v"`
-  assert.equal(fortyOne.text.length - forty.text.length, entry);
-});
-
-test("the push manifest rides jr2-held with names only, and each entry's push Secret is labeled (ADR-0051)", () => {
+test("each entry's push Secret is labeled, and jr2-held holds no push manifest (ADR-0051)", () => {
   const list = JSON.parse(
     instanceObjects({
       name: "myinst",
@@ -5140,12 +5058,7 @@ test("the push manifest rides jr2-held with names only, and each entry's push Se
     }),
   ) as { items: Array<Record<string, any>> };
   const cm = list.items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-  // The push manifest: names only.
-  assert.deepEqual(JSON.parse(cm.data["git-push.json"]), {
-    version: 1,
-    entries: [{ match: "*", order: 0, secret: "jr2-git-push-0a1b2c3d", push: ["token"], sign: "ssh" }],
-  });
-  assert.ok(!JSON.stringify(cm).includes("ghp_token"), "no value");
+  assert.deepEqual(cm.data, {}, "no reader, so no manifest");
   // The entry's own push Secret, labeled so a stale one is found.
   const push = list.items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-git-push-0a1b2c3d")!;
   assert.equal(push.metadata.labels["jr2.dev/git-push"], "true");
@@ -5304,11 +5217,7 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     push: ["ssh", "token"],
     sign: { format: "ssh", name: "jr2 bot", email: "bot@example.test" },
   });
-  const held = objects.get("ConfigMap/jr2-held")!;
-  assert.deepEqual(JSON.parse(held.data["git-push.json"]).entries, [
-    { match: "*", order: 0, secret: name, push: ["ssh", "token"], sign: "ssh" },
-  ]);
-  assert.ok(!JSON.stringify(held).includes("ghp_"), "the manifest holds no value");
+  assert.ok(!JSON.stringify(objects.get("ConfigMap/jr2-held")).includes("ghp_"), "no value in a ConfigMap");
   const own = [...objects.values()].find(
     (o) => o.kind === "Secret" && String(o.metadata.name).startsWith("jr2-effector-"),
   );
@@ -5341,10 +5250,9 @@ test("a key's Secret absent at jr2 up is a warning, and the entry's Secret is wr
     1,
     "one warning for the absent Secret, not one for each key it was to give",
   );
-  const held = appliedObjects(w).get("ConfigMap/jr2-held")!;
-  assert.deepEqual(JSON.parse(held.data["git-push.json"]).entries, [
-    { match: "*", order: 0, secret: gitPushSecretName("*"), push: ["ssh"] },
-  ]);
+  const secret = appliedObjects(w).get(`Secret/${gitPushSecretName("*")}`)!;
+  assert.equal(secret.data["sign.identity"], undefined, "no key of the absent Secret");
+  assert.ok(secret.data.identity, "…and the keys of the Secret that exists");
 });
 
 test("jr2 up refuses, before it applies anything, a token over http, and a token whose variable is unset — and the fix works (ADR-0051)", async () => {
@@ -5414,17 +5322,19 @@ test("the Effector of a Workspace's Custodian has one Secret, which the converge
   assert.ok(
     !items.some((i) => i.kind === "ConfigMap" && Object.keys(i.data ?? {}).some((k) => k.startsWith("effector-"))),
   );
-  // A bearer of a file-body http is the Custodian's (ADR-0068): its value is in the pod's held values, bound toward
-  // the Effect's host.
-  const pod = workspaceHeldPod({ workflow: "deploy", route: [] });
-  const heldMap = appliedObjects(first).get("ConfigMap/jr2-held")!;
-  const manifest = JSON.parse(heldMap.data[`held-${pod}.json`]) as {
-    secrets: Array<{ name: string; holder?: string; hosts: Array<{ host: string; port: number }>; headers: string[] }>;
+  // A bearer of a file-body http is the Workspace's Effector's (ADR-0068): a file of its Secret, spent toward the
+  // Effect's host; `proxy` holds nothing for it.
+  const [, facts] = [...first.kube.objects].find(([k]) => k.startsWith("myinst/configmap/jr2-converged-"))!;
+  const converged = JSON.parse((facts as unknown as { data: Record<string, string> }).data["converged.json"]!) as {
+    workspaces: Record<string, WorkspaceFacts>;
   };
+  const [ws] = Object.values(converged.workspaces);
   assert.deepEqual(
-    manifest.secrets.map((b) => [b.name, b.holder, b.hosts.map((h) => `${h.host}:${h.port}`), b.headers]),
-    [["effector_aws", "effector", ["files.example.com:443"], ["authorization"]]],
+    ws!.secrets.effector?.map((f) => f.name),
+    ["aws"],
   );
+  assert.deepEqual(ws!.effector.targets, [{ scheme: "https", host: "files.example.com", port: 443, secrets: ["aws"] }]);
+  assert.equal(ws!.proxy.held, undefined);
   assert.match(first.err.join("\n"), /holds no Effect secret; the Custodian holds aws for it/);
 
   // A Secret of a Workspace that no kept converged ConfigMap names goes; the one of a kept Workspace stays.
