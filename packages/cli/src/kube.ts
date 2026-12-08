@@ -212,15 +212,6 @@ export type KubeAdmin = {
   /** `kubectl create --dry-run=server -o json -f -`: the object as admission would store it,
    * stored nowhere. THROWS on a refusal, with kubectl's reason. */
   dryRunCreate(opts: { manifest: string; context?: string }): Promise<{ spec?: { resources?: unknown } }>;
-  /** `kubectl patch pod --subresource=status --type=merge --dry-run=server --as=<as>`: a write through pods/status as
-   * another user, stored nowhere (ADR-0051's proof of jr2-repo-gate). THROWS on a refusal, with kubectl's reason. */
-  dryRunPatchStatus(opts: {
-    namespace: string;
-    name: string;
-    patch: string;
-    as: string;
-    context?: string;
-  }): Promise<void>;
   /** Wait until one pod has run to its end, and read its logs — the provider preflight's seam
    * (ADR-0019, ADR-0084). Its pod is on the Fence, which `kubectl run` cannot make, so `jr2 up`
    * applies it and waits here. Two bounds: `startSeconds` until the check container runs (the image
@@ -736,28 +727,6 @@ export const kubectlAdmin: KubeAdmin = {
       manifest,
     );
     return JSON.parse(out) as { spec?: { resources?: unknown } };
-  },
-
-  async dryRunPatchStatus({ namespace, name, patch, as, context }) {
-    try {
-      await exec("kubectl", [
-        ...ctxArgs(context),
-        "patch",
-        "pod",
-        name,
-        "-n",
-        namespace,
-        "--subresource=status",
-        "--type=merge",
-        "-p",
-        patch,
-        "--dry-run=server",
-        `--as=${as}`,
-      ]);
-    } catch (e) {
-      const err = e as { stderr?: string; message?: string };
-      throw new Error((err.stderr ?? err.message ?? String(e)).trim());
-    }
   },
 
   async awaitPodEnd({ namespace, name, container, startSeconds, runSeconds, context, onPending, onLog }) {

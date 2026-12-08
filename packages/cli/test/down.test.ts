@@ -119,7 +119,6 @@ function mkKube(
     execIn: async () => assert.fail("down runs no exec") as never,
     serverVersion: async () => assert.fail("down reads no version") as never,
     dryRunCreate: async () => assert.fail("down dry-runs nothing") as never,
-    dryRunPatchStatus: async () => assert.fail("down dry-runs no status write") as never,
     create: async () => assert.fail("down creates nothing") as never,
     replace: async () => assert.fail("down replaces nothing") as never,
     // No VLAN range of the Fence is claimed, so none is given back.

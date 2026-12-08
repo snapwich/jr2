@@ -282,9 +282,6 @@ class FakeCluster implements KubeAdmin {
   sandboxPolicies = true;
   /** Each apply of jr2's agent-sandbox, by its kind of apply. */
   agentSandboxApplies: string[] = [];
-  async dryRunPatchStatus(): Promise<void> {
-    assert.fail("`jr2 up` dry-runs no status write: no pod of jr2's has that right");
-  }
   /** Whether the cluster has jr2's admission policy of Docker access and its binding (ADR-0085). */
   dockerGuard = false;
   /** A namespace whose Pod Security refuses a privileged container (ADR-0085): the first Docker dry run. */

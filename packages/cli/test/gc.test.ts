@@ -143,7 +143,6 @@ function mkKube(listing: Listing = {}, context = "kind-jr2"): Fake {
     },
     serverVersion: async () => assert.fail("gc reads no version") as never,
     dryRunCreate: async () => assert.fail("gc dry-runs nothing") as never,
-    dryRunPatchStatus: async () => assert.fail("gc dry-runs no status write") as never,
     create: async () => assert.fail("unused") as never,
     replace: async () => assert.fail("unused") as never,
     // The delete with a precondition: a Command object (ADR-0068).
