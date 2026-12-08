@@ -61,7 +61,8 @@ const BIN = fileURLToPath(new URL("../../packages/cli/bin/jr2.js", import.meta.u
 const SERVER_BIN = fileURLToPath(new URL("../../packages/orchestrator/bin/server.ts", import.meta.url));
 /** @kind: the name of the scripted model's Service in each scenario's namespace (`modelService`). */
 const MODEL_SERVICE = "model";
-/** @kind: the names of the unbound echo's and the fake MCP server's Services (`modelService`). An
+/** @kind: the names of the unbound echo's and the fake MCP server's Services (`modelService`; @model
+ * has the `mcp` one too). An
  * Egress entry is a host name and never an address (ADR-0084), so each host server has a name. */
 const ECHO_SERVICE = "echo";
 const MCP_SERVICE = "mcp";
@@ -286,9 +287,10 @@ export class E2EWorld {
   echoUrl?: string;
   /** The scripted model's base url, as a pod reaches it: by the name of the `model` Service. */
   providerUrl?: string;
-  /** @kind: where the host Services' endpoints are: this host's address, and the port of each
-   * Service by its name (`modelService`). */
-  modelEndpoint?: { address: string; ports: Record<string, number> };
+  /** @kind, @model: where the host Services' endpoints are: this host's address, and the port of
+   * each Service by its name (`modelService`). A Service named in `plain` serves HTTP on port 80;
+   * each other Service serves HTTPS on port 443. */
+  modelEndpoint?: { address: string; ports: Record<string, number>; plain?: string[] };
   /** @model: the endpoint profile this scenario's instance converged against (ADR-0066) — what
    * names the model id the scorecard is keyed by, and the trial counts the claim steps use. */
   modelProfile?: ModelEndpointProfile;
@@ -427,28 +429,30 @@ export class E2EWorld {
    * @kind: the names of this host's servers in the scenario's namespace (ADR-0084): `model`, `echo`
    * and `mcp`, each a Service with no selector and an EndpointSlice whose one endpoint is this host,
    * at that server's port, as the chat Hook's follow-up host is made (`kind-hooks.steps.ts`). Port
-   * 443, so a url names no port. Applied before each `jr2 up`, because the converge's check pod calls
-   * the model by its name; the namespace is made here when it does not exist yet. Idempotent.
+   * 443 (port 80 for a Service in `plain`), so a url names no port. Applied before each `jr2 up`,
+   * because the converge's check pod calls the model and the MCP server by their names; the
+   * namespace is made here when it does not exist yet. Idempotent.
    */
   async modelService(): Promise<void> {
     if (!this.namespace || !this.modelEndpoint) return;
-    const { address, ports } = this.modelEndpoint;
+    const { address, ports, plain = [] } = this.modelEndpoint;
     const items: unknown[] = [{ apiVersion: "v1", kind: "Namespace", metadata: { name: this.namespace } }];
     for (const [name, port] of Object.entries(ports)) {
       const meta = { name, namespace: this.namespace };
+      const [scheme, servicePort] = plain.includes(name) ? ["http", 80] : ["https", 443];
       items.push(
         {
           apiVersion: "v1",
           kind: "Service",
           metadata: meta,
-          spec: { ports: [{ name: "https", port: 443, targetPort: port, protocol: "TCP" }] },
+          spec: { ports: [{ name: scheme, port: servicePort, targetPort: port, protocol: "TCP" }] },
         },
         {
           apiVersion: "discovery.k8s.io/v1",
           kind: "EndpointSlice",
           metadata: { ...meta, labels: { "kubernetes.io/service-name": name } },
           addressType: "IPv4",
-          ports: [{ name: "https", port, protocol: "TCP" }],
+          ports: [{ name: scheme, port, protocol: "TCP" }],
           endpoints: [{ addresses: [address] }],
         },
       );
@@ -513,9 +517,16 @@ export class E2EWorld {
     if (key) this.extraEnv.JR2_MODEL_API_KEY = key;
     // The `mcp-then-pick` claim's fake MCP server (ADR-0079): every converge lists its tools from
     // the check pod, so it is served for every scenario. This tier has no CA of its own, so it is
-    // plain HTTP with no secret.
+    // plain HTTP with no secret. It has a name, as in @kind: the `mcp` Service of the scenario's
+    // namespace, whose one endpoint is this host (`modelService`), because an Egress entry is a name
+    // and never an address (ADR-0084).
     this.mcp = await startFakeMcp({ tools: [orderLookupTool(this.mcpOrders)] });
-    this.extraEnv.JR2_FAKE_MCP_URL = `http://${await kindHostAddress()}:${this.mcp.port}${this.mcp.path}`;
+    this.modelEndpoint = {
+      address: await kindHostAddress(),
+      ports: { [MCP_SERVICE]: this.mcp.port },
+      plain: [MCP_SERVICE],
+    };
+    this.extraEnv.JR2_FAKE_MCP_URL = `http://${MCP_SERVICE}.${this.namespace}.svc.cluster.local${this.mcp.path}`;
   }
 
   /**

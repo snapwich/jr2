@@ -182,8 +182,8 @@ thresholds, two meanings:
   model, or in the step (except `chart-refusal`, above: one run below its floor is not by itself a defect, and so one
   run cannot tell its known regression from noise; a pattern over runs or cells can). Read the failure list — each trial
   prints its run id and what it observed — and the pod log
-  (`kubectl -n <ns> logs statefulset/jr2-instance-harness -c harness`) before touching a prompt or a floor. Do not raise
-  a floor to pass; do not re-run until it passes.
+  (`kubectl -n <ns> logs statefulset/jr2-instance-custodian -c harness`) before touching a prompt or a floor. Do not
+  raise a floor to pass; do not re-run until it passes.
 - **A baseline** is committed in `features/model-baselines/<id>--<model>.json`. Below it while above the floor, the cell
   is REPORTED (`BELOW baseline`), not failed: drift, a signal to read. A 9/10 that was 10/10 is one trial; a pattern
   across cells is a regression.
@@ -199,8 +199,8 @@ the difference from outside the pod. A workflow in `features/model-instance/work
 claims read the model's first call off the Instance Harness's printed conversation (ADR-0023) — the only place a refused
 pick is visible. Each trial reads only its own run's lines, by the Instance ID on each line, so these trials run
 `parallel` at once, as the Sandbox claims, which read their pods, do. `cut-pick` runs one trial at a time: each trial
-deletes the Instance Harness pod, which would cut every other trial in flight there. `noticed` runs at most two: on a
-loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
+deletes the Instance Custodian's pod, which would cut every other trial in flight there. `noticed` runs at most two: on
+a loaded host the kernel kills before the guard kills the hog (on the node's kernel it kills the container; in a Kata
 guest it kills the Agent's server, a kernel kill), which voids the trial. `kernel-noticed` runs at most two: its spike
 fills its Sandbox to the limit too. A trial whose SETUP never happened (the claim measures a later Turn) is `void` and
 replaced, a bounded number of times; it is not a failure of the claim.

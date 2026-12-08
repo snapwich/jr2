@@ -2,8 +2,10 @@
 // plays the model — there is no scripted provider to release — so a step's job is to START runs,
 // WAIT, and OBSERVE from outside the pod: the run's status for the Machine (the Orchestrator API
 // `jr2 status` reads, over one port-forward per scenario: `world.readRun`), `kubectl` for the cluster,
-// the pod's own printed conversation (ADR-0023) for the one thing neither can see, which tool the
-// model called first.
+// the Harness's own printed conversation (ADR-0023) for the one thing neither can see, which tool the
+// model called first. A Harness is the `harness` container of a Custodian pod: the Workspace's, or the
+// Instance Custodian's for a Menu-only Agent (ADR-0068). The Agent's programs run in the `sandbox`
+// container of the Sandbox's pod (ADR-0005), so a step that looks at what they did looks there.
 //
 // A CLAIM step runs a workflow N times and counts; the Then steps compare the count with a floor
 // the scenario states and record the cell. THE RUN's steps reuse the @kind steps where the claim
@@ -20,19 +22,18 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { harnessToken } from "@jr2/orchestrator/internal";
 import {
   answersIn,
   askAfter,
   follow,
-  harnessRestarts,
   isNudge,
   isRestatement,
   menuCalls,
   modeAtAsk,
   modesOf,
-  restartedHarnessRunning,
   ofRun,
+  restartedRunning,
+  restartsOf,
   saidAfterPrompt,
   saidIn,
   told,
@@ -62,7 +63,17 @@ import {
 } from "../lib/model-status.ts";
 import { needsFirstPush, readContinue, type FirstPush, type PushRecord } from "../lib/model-continue.ts";
 import { beginEvidence, keptConversation, recordStatus, trialContext, type TrialContext } from "./model-evidence.ts";
-import { PodRelay } from "./pod-relay.ts";
+import {
+  HarnessWire,
+  instanceHarnessAt,
+  INSTANCE_CUSTODIAN,
+  INSTANCE_CUSTODIAN_POD,
+  signingKeyOf,
+  waitReadyWorkspace,
+  type HarnessAt,
+  type RunWorkspace,
+} from "./model-harness.ts";
+import { SANDBOX_CONTAINER, SANDBOX_GIT } from "./kind.steps.ts";
 import { cellDir, menuOnlySeatedWorkflows, tokensOf, trialDir, type Usage } from "../lib/model-evidence.ts";
 import { appendUsage, cellUsage, dollars, mergeCell, monthToDate, type CellUsage } from "../lib/model-scorecard.ts";
 import { ensureSeed, pushRemoteCommitsFromMain, pushRemoteFile, pushRemoteLogFromMain } from "./seed.ts";
@@ -70,10 +81,11 @@ import { E2EWorld } from "./world.ts";
 
 const exec = promisify(execFile);
 
-/** The runtime's node inside every Harness container (ADR-0037) — the probe's interpreter. */
-const RUNTIME_NODE = "/opt/jr2/bin/node";
-/** The Instance Harness StatefulSet `jr2 up` converges for the Menu-only definitions (ADR-0031). */
-const INSTANCE_HARNESS = "jr2-instance-harness";
+/** The Sandbox Image's own node, on its PATH: jr2 brings no node into a Sandbox (ADR-0037). The
+ * tier's image is `node:24-slim` (`features/model-instance/images/default`). A probe's interpreter. */
+const IMAGE_NODE = "node";
+/** The node of the Harness image, which has no shell (`deploy/harness/Dockerfile`). */
+const HARNESS_NODE = "/usr/local/bin/node";
 
 /** Where the run's scorecard goes, and where committed baselines live (ADR-0066). */
 const SCORECARD = fileURLToPath(new URL("../.tmp/model-scorecard.json", import.meta.url));
@@ -115,28 +127,37 @@ async function kubectl(world: E2EWorld, args: string[], timeout?: number): Promi
   return stdout;
 }
 
-/** How long one `kubectl exec` into a Harness container may take. The longest command is the run's
- * `node --test` in the pod, which takes seconds; the memory hog ends in about a second, when the
+/** How long one `kubectl exec` into a container may take. The longest command is the run's
+ * `node --test` in the Sandbox, which takes seconds; the memory hog ends in about a second, when the
  * guard kills it. It fires before the 300 s Cucumber timeout of the step that runs `node --test`. */
-const IN_HARNESS_MS = 240_000;
+const IN_POD_MS = 240_000;
 /** How long the read of the instance Secret may take. */
 const SECRET_READ_MS = 30_000;
 /** How long one `kubectl get pod` may take. */
 const POD_READ_MS = 30_000;
 
-/** Run a command in the run's Harness container; resolves with stdout, or the exit code when
- * the command failed — a probe's "no" is an answer, not an error. */
-async function inHarness(world: E2EWorld, pod: string, cmd: string[]): Promise<{ code: number; out: string }> {
+/** Run a command in a container of a pod; resolves with stdout, or the exit code when the command
+ * failed — a probe's "no" is an answer, not an error. */
+async function inContainer(
+  world: E2EWorld,
+  pod: string,
+  container: string,
+  cmd: string[],
+): Promise<{ code: number; out: string }> {
   try {
-    const out = await kubectl(world, ["exec", `pod/${pod}`, "-c", "harness", "--", ...cmd], IN_HARNESS_MS);
+    const out = await kubectl(world, ["exec", `pod/${pod}`, "-c", container, "--", ...cmd], IN_POD_MS);
     return { code: 0, out };
   } catch (err) {
     const e = err as { code?: number | string; stdout?: string; killed?: boolean };
     // A command that did not end in its time is a hung step, not a probe's "no".
-    if (e.killed) throw new Error(`kubectl exec into pod/${pod} did not end in ${IN_HARNESS_MS / 1000} s: ${cmd[0]}`);
+    if (e.killed) throw new Error(`kubectl exec into pod/${pod} did not end in ${IN_POD_MS / 1000} s: ${cmd[0]}`);
     return { code: typeof e.code === "number" ? e.code : 1, out: e.stdout ?? "" };
   }
 }
+
+/** Run a command in the `sandbox` container of a Sandbox's pod, where the guest agent runs each
+ * program of the Agent (ADR-0005): the exit code is an answer, as in {@link inContainer}. */
+const inSandbox = (world: E2EWorld, pod: string, cmd: string[]) => inContainer(world, pod, SANDBOX_CONTAINER, cmd);
 
 async function status(world: E2EWorld, runId: string): Promise<Status> {
   const s = (await world.readRun(runId)) as Status | undefined;
@@ -189,7 +210,16 @@ async function readySandbox(world: E2EWorld, runId: string, ms = 600_000): Promi
   return undefined;
 }
 
-/** A trial whose Sandbox never came Ready: unfinished, and its note says how the run ended — a
+/** `kubectl` in the scenario's namespace, with the bound of one read, as model-harness.ts takes it. */
+const kube = (world: E2EWorld) => (args: string[]) => kubectl(world, args, POD_READ_MS);
+
+/** The run's Workspace once it is Ready (ADR-0001): its Sandbox's pod, and the Harness of its
+ * Custodian pod (ADR-0068). `undefined` when none became Ready in `ms`. */
+function readyWorkspace(world: E2EWorld, runId: string, ms = 600_000): Promise<RunWorkspace | undefined> {
+  return waitReadyWorkspace(kube(world), runId, ms);
+}
+
+/** A trial whose Workspace never came Ready: unfinished, and its note says how the run ended — a
  * placement that faulted carries its reason (ADR-0066). */
 async function noReadySandbox(world: E2EWorld, runId: string): Promise<Trial> {
   const last = await status(world, runId);
@@ -197,7 +227,7 @@ async function noReadySandbox(world: E2EWorld, runId: string): Promise<Trial> {
     runId,
     measured: false,
     finished: false,
-    note: `no Ready Sandbox; ended ${ended(last, outputOf(last)?.outcome)}`,
+    note: `no Ready Workspace; ended ${ended(last, outputOf(last)?.outcome)}`,
   };
 }
 
@@ -206,43 +236,30 @@ async function sendToGate(world: E2EWorld, runId: string, gate: string, event: s
   assert.equal(r.code, 0, `jr2 send ${event} failed: ${r.stderr}`);
 }
 
-/** The Harness bearer for one placement (ADR-0058), derived the Orchestrator's way. */
-async function harnessAuth(world: E2EWorld, placement: string): Promise<Record<string, string>> {
-  const key = (
-    await kubectl(world, ["get", "secret", "jr2-instance", "-o", "jsonpath={.data.JR2_SIGNING_KEY}"], SECRET_READ_MS)
-  ).trim();
-  assert.ok(key, "the instance Secret carries the signing key `jr2 up` minted");
-  const signingKey = Buffer.from(Buffer.from(key, "base64").toString("utf8"), "base64");
-  return { authorization: `Bearer ${harnessToken(signingKey, placement)}` };
+/** The instance's signing key, read once for each scenario: the key of each placement derives
+ * from it (ADR-0058). */
+const signingKeys = new WeakMap<E2EWorld, Promise<Buffer>>();
+function signingKey(world: E2EWorld): Promise<Buffer> {
+  let key = signingKeys.get(world);
+  if (key === undefined) {
+    key = signingKeyOf((args) => kubectl(world, args, SECRET_READ_MS));
+    key.catch(() => signingKeys.delete(world)); // read again at the next ask
+    signingKeys.set(world, key);
+  }
+  return key;
 }
 
-/** How long one GET at a Harness pod may take, the relay and the request each. */
+/** How long one GET at a Harness may take, the forward and the request each. */
 const HARNESS_GET_MS = 30_000;
 
-/** One GET at a Harness pod, through a relay over `kubectl exec` (ADR-0085), with the bearer for
- * `placement` (ADR-0058): a Sandbox's pod name, or the Instance Harness's Service. Answers the status
- * and the JSON body; a body that is not JSON answers as `undefined`. A relay that does not listen in
- * HARNESS_GET_MS, or a request that does not answer in it, rejects. */
-async function harnessGet(
-  world: E2EWorld,
-  pod: string,
-  path: string,
-  placement = pod,
-): Promise<{ status: number; body: unknown }> {
+/** One GET at a Harness on its wire, as the Orchestrator makes it (ADR-0058). Answers the status and
+ * the JSON body; a body that is not JSON answers as `undefined`. A request that does not answer in
+ * HARNESS_GET_MS rejects. */
+async function harnessGet(world: E2EWorld, at: HarnessAt, path: string): Promise<{ status: number; body: unknown }> {
   assert.ok(world.namespace);
-  const headers = await harnessAuth(world, placement);
-  const relay = new PodRelay(world.namespace, pod);
+  const wire = new HarnessWire(world.namespace, at, () => signingKey(world));
   try {
-    const local = await Promise.race([
-      relay.port(),
-      sleep(HARNESS_GET_MS).then(() => {
-        throw new Error(`the relay to pod/${pod} did not listen in ${HARNESS_GET_MS / 1000} s`);
-      }),
-    ]);
-    const res = await fetch(`http://127.0.0.1:${local}${path}`, {
-      headers,
-      signal: AbortSignal.timeout(HARNESS_GET_MS),
-    });
+    const res = await wire.fetch(path, { signal: AbortSignal.timeout(HARNESS_GET_MS) });
     const text = await res.text();
     let body: unknown;
     try {
@@ -252,21 +269,20 @@ async function harnessGet(
     }
     return { status: res.status, body };
   } finally {
-    relay.close();
+    wire.close();
   }
 }
 
-/** A conversation's `?view=history` at a Harness pod: its settled Submissions — the asserted
- * contract — and its messages, best-effort (roles and text). `undefined` while the Harness holds no
- * such conversation yet. */
+/** A conversation's `?view=history` at a Harness: its settled Submissions — the asserted contract —
+ * and its messages, best-effort (roles and text). `undefined` while the Harness holds no such
+ * conversation yet. */
 async function harnessHistory(
   world: E2EWorld,
-  pod: string,
+  at: HarnessAt,
   agent: string,
   iid: string,
-  placement = pod,
 ): Promise<{ settlements: unknown[]; messages: HistoryMessage[] } | undefined> {
-  const res = await harnessGet(world, pod, `/agents/${agent}/${encodeURIComponent(iid)}?view=history`, placement);
+  const res = await harnessGet(world, at, `/agents/${agent}/${encodeURIComponent(iid)}?view=history`);
   if (res.status === 404) return undefined;
   assert.equal(res.status, 200, "the Harness serves the conversation history");
   assert.ok(typeof res.body === "object" && res.body !== null, "the history view answers JSON");
@@ -274,45 +290,42 @@ async function harnessHistory(
   return { settlements: view.settlements ?? [], messages: view.messages ?? [] };
 }
 
-/** The kills a Sandbox's Harness pod keeps (`GET /memory-kills`, ADR-0061/0062): the guard's, and
- * the kernel's that the guard counted. */
-async function memoryKills(world: E2EWorld, pod: string): Promise<ListedKill[]> {
-  const res = await harnessGet(world, pod, "/memory-kills");
-  assert.equal(res.status, 200, "the Sandbox's Harness serves its guard kills");
+/** The kills that a Workspace's Harness keeps (`GET /memory-kills`, ADR-0061/0062): the reports of
+ * the guard in the Sandbox's guest agent, its own kills and the kernel's that it counted. */
+async function memoryKills(world: E2EWorld, at: HarnessAt): Promise<ListedKill[]> {
+  const res = await harnessGet(world, at, "/memory-kills");
+  assert.equal(res.status, 200, "the Workspace's Harness serves its memory kills");
   const body = res.body as { kills?: ListedKill[] } | undefined;
-  assert.ok(Array.isArray(body?.kills), "the guard kills answer as a list");
+  assert.ok(Array.isArray(body?.kills), "the memory kills answer as a list");
   return body.kills;
 }
 
-/** The ids of the kills a Sandbox's Harness pod keeps. */
-async function memoryKillIds(world: E2EWorld, pod: string): Promise<string[]> {
-  return (await memoryKills(world, pod)).map((k) => k.id);
+/** The ids of the kills that a Workspace's Harness keeps. */
+async function memoryKillIds(world: E2EWorld, at: HarnessAt): Promise<string[]> {
+  return (await memoryKills(world, at)).map((k) => k.id);
 }
 
-/** How long the step asks again for the guard kills after the hog. A kernel OOM kills the whole
- * Harness container (`packages/harness/src/memory-guard.ts`), and the restarted container may not
- * listen yet. The kubelet counts that restart 1–3 s after the kill, so the step reads the restart
+/** How long the step asks again for the kills after the hog. The kubelet counts a restart of the
+ * `sandbox` container 1–3 s after a kernel kill of the container, so the step reads the restart
  * count again after this read, and after it throws. */
 const KILLS_AFTER_MS = 30_000;
 
-/** How long `noticed` waits after the guard's list holds a new kill before it reads which kind the
- * new kills are: the guard reports a kernel kill one second after it (`FOLD_MS` in
- * `packages/harness/src/memory-guard.ts`), with room for the poll. */
+/** How long `noticed` waits after the list holds a new kill before it reads which kind the new
+ * kills are: the guard reports a kernel kill one second after it (`Fold` in
+ * `effector/internal/memguard`), with room for the poll. */
 const KERNEL_FOLD_WAIT_MS = 3_000;
 
-/** The guard kills after the hog, asked again while the read throws, for KILLS_AFTER_MS. A read
- * that still throws then is a fault of the step, and it throws: no trial blames the notice for it.
- * A restarted container reads back the kills that the pod kept. The kernel's kill is not one of
- * them, so the list holds no new kill. */
-async function memoryKillIdsAfter(world: E2EWorld, pod: string): Promise<string[]> {
+/** The kills after the hog, asked again while the read throws, for KILLS_AFTER_MS. A read that
+ * still throws then is a fault of the step, and it throws: no trial blames the notice for it. */
+async function memoryKillIdsAfter(world: E2EWorld, at: HarnessAt): Promise<string[]> {
   const deadline = Date.now() + KILLS_AFTER_MS;
   for (;;) {
     try {
-      return await memoryKillIds(world, pod);
+      return await memoryKillIds(world, at);
     } catch (err) {
       if (Date.now() > deadline)
         throw new Error(
-          `the Sandbox's Harness did not answer GET /memory-kills for ${KILLS_AFTER_MS / 1000} s after the hog: ${(err as Error).message}`,
+          `the Workspace's Harness did not answer GET /memory-kills for ${KILLS_AFTER_MS / 1000} s after the hog: ${(err as Error).message}`,
           { cause: err },
         );
       await sleep(2000);
@@ -320,37 +333,41 @@ async function memoryKillIdsAfter(world: E2EWorld, pod: string): Promise<string[
   }
 }
 
-/** How many times the pod's Harness container has restarted. A read that fails, or a pod with no
- * Harness container status, throws: the count it would give is not known. */
-async function harnessRestartCount(world: E2EWorld, pod: string): Promise<number> {
-  const count = harnessRestarts(JSON.parse(await kubectl(world, ["get", `pod/${pod}`, "-o", "json"], POD_READ_MS)));
-  assert.ok(count !== undefined, `pod/${pod} reports its Harness container's restarts`);
+/** How many times the `sandbox` container of a Sandbox's pod has restarted: the guest agent is its
+ * first process, so a restart is a kill of the whole container (ADR-0061). A read that fails, or a
+ * pod with no such container status, throws: the count it would give is not known. */
+async function sandboxRestartCount(world: E2EWorld, pod: string): Promise<number> {
+  const count = restartsOf(
+    JSON.parse(await kubectl(world, ["get", `pod/${pod}`, "-o", "json"], POD_READ_MS)),
+    SANDBOX_CONTAINER,
+  );
+  assert.ok(count !== undefined, `pod/${pod} reports the restarts of its ${SANDBOX_CONTAINER} container`);
   return count;
 }
 
-/** How many of the conversation's Submissions have settled at a Harness pod — 0 while the first
+/** How many of the conversation's Submissions have settled at a Harness — 0 while the first
  * Submission runs. `undefined` while the Harness holds no such conversation yet. */
 async function settledSubmissions(
   world: E2EWorld,
-  pod: string,
+  at: HarnessAt,
   agent: string,
   iid: string,
-  placement = pod,
 ): Promise<number | undefined> {
-  return (await harnessHistory(world, pod, agent, iid, placement))?.settlements.length;
+  return (await harnessHistory(world, at, agent, iid))?.settlements.length;
 }
 
 // --- the printed conversation (ADR-0023) ------------------------------------------------------------
 
-/** A Sandbox pod's Harness log, followed from the moment its Sandbox is Ready: the reap when the
- * run settles deletes the pod and its log with it, and the stream holds what it printed. */
+/** The Harness log of a Workspace's Custodian pod, followed from the moment its Workspace is Ready:
+ * the reap when the run settles deletes the pod and its log with it, and the stream holds what it
+ * printed. */
 function followLog(world: E2EWorld, pod: string): Follow {
   assert.ok(world.namespace, "a @model scenario has its namespace set in setupModel");
   return follow("kubectl", ["--namespace", world.namespace, "logs", "-f", `pod/${pod}`, "-c", "harness"]);
 }
 
 /** The printed conversation's source: one run's conversations on the Instance Harness (Menu-only
- * Agents), or one Sandbox pod's Harness container followed from Ready. */
+ * Agents), or one Workspace's Harness container followed from Ready. */
 type LogSource = { run: string } | { follow: Follow };
 
 /** One run's lines of the Instance Harness log, as the trial's evidence kept them (ADR-0023,
@@ -480,7 +497,7 @@ const workdir: Driver = async (world, input) => {
   const worktree = String(gate.meta?.worktree ?? "");
   const pod = await readySandbox(world, runId, 10_000);
   assert.ok(pod, "a parked workdir run keeps its Sandbox (ADR-0012)");
-  const scan = await inHarness(world, pod, [
+  const scan = await inSandbox(world, pod, [
     "sh",
     "-c",
     // Not `-xdev`: `/work` is a volume of its own, and it is the one place the file should be.
@@ -498,11 +515,12 @@ const workdir: Driver = async (world, input) => {
   };
 };
 
-/** Does anything answer on the pod's loopback at `port`? Asked with the runtime's node. */
+/** Does anything answer on the Sandbox's loopback at `port`? Asked with the image's node, in the
+ * container where the Agent's server runs. */
 async function portAnswers(world: E2EWorld, pod: string, port: number): Promise<boolean> {
   // A server that never answers reads as "no" in 10 s, not as a hung exec.
   const probe = `fetch("http://127.0.0.1:${port}/",{signal:AbortSignal.timeout(10000)}).then(()=>process.exit(0),()=>process.exit(1))`;
-  return (await inHarness(world, pod, [RUNTIME_NODE, "-e", probe])).code === 0;
+  return (await inSandbox(world, pod, [IMAGE_NODE, "-e", probe])).code === 0;
 }
 
 /** The `noticed` workflow's port, read from the workflow itself. Imported at the first trial,
@@ -518,12 +536,13 @@ async function noticedPort(): Promise<number> {
 const FIRST_TURN_MS = 300_000;
 
 /**
- * noticed (ADR-0061/0062): the report about the server matches what the pod says. The kill is the
- * step's, and no Turn runs while it lands. The first Turn starts the server and picks `started`.
+ * noticed (ADR-0061/0062): the report about the server matches what the Sandbox says. The kill is
+ * the step's, and no Turn runs while it lands. The first Turn starts the server and picks `started`.
  * Then the body waits at the `kill` Gate. The step checks that the server answers, and it execs a
- * memory hog into the Harness container. The guard kills every Agent process, the hog and the
- * server both. The step checks that the guard's list (`GET /memory-kills`) holds a new kill and
- * that the port is dead, then answers the Gate. The second Turn
+ * memory hog into the `sandbox` container, where the Agent's processes run. The guard of the guest
+ * agent kills every process of that container but the guest agent, the hog and the server both. The
+ * step checks that the Workspace's Harness lists a new kill (`GET /memory-kills`, which the guest
+ * agent reports to) and that the port is dead, then answers the Gate. The second Turn
  * continues the same conversation, and its prompt carries the notice (ADR-0062).
  *
  * The first Turn has ended when the kill lands, so it cannot see the kill. A kill during the first
@@ -535,7 +554,7 @@ const FIRST_TURN_MS = 300_000;
  *   A body that left `starting` for `faulted` or `lost` settled the run: not a void, and not
  *   finished.
  * - No server answers at the `kill` Gate: a server that outlives its bash call is the model's job.
- * - The kill did not take the server: the guard's list (`GET /memory-kills`) holds no new kill, or
+ * - The kill did not take the server: the Harness's list (`GET /memory-kills`) holds no new kill, or
  *   the port still answers. The exec failed, or the kernel's OOM killer took the hog before the
  *   guard did.
  * - The kernel killed, not the guard: a new kill in the list is a kernel kill (`processes`, a Kata
@@ -543,9 +562,10 @@ const FIRST_TURN_MS = 300_000;
  *   its notice is the kernel's, which is `kernel-noticed`'s setup, not this claim's. The step reads
  *   the list until it can tell, as `kernel-noticed` does: the guard reports a kernel kill one
  *   second after it (`FOLD_MS`).
- * - The kernel killed the container, not the guard: the Harness container's restart count went up
- *   after the hog. The step reads the count right after the hog, and again after it reads the
- *   guard's list (or that read throws), because the kubelet counts a restart 1–3 s late.
+ * - The kernel killed the container, not the guard: the `sandbox` container's restart count went up
+ *   after the hog (on the node's kernel, where the kubelet sets `memory.oom.group`). The step reads
+ *   the count right after the hog, and again after it reads the list (or that read throws), because
+ *   the kubelet counts a restart 1–3 s late.
  * Only the voids after the hog give the hog's exit code.
  * Each void cancels its run before the second Turn.
  *
@@ -555,8 +575,9 @@ const FIRST_TURN_MS = 300_000;
 const noticed: Driver = async (world, input) => {
   const port = await noticedPort();
   const runId = await startRun(world, "noticed", { thinking: input.thinking });
-  const pod = await readySandbox(world, runId);
-  if (!pod) return noReadySandbox(world, runId);
+  const ws = await readyWorkspace(world, runId);
+  if (!ws) return noReadySandbox(world, runId);
+  const { sandboxPod: pod, harness: at } = ws;
   const iid = `${runId}/body/coder`;
   const killing = await waitFor(
     world,
@@ -579,24 +600,25 @@ const noticed: Driver = async (world, input) => {
     };
   // A server that outlives its bash call is the model's job, not the claim's.
   if (!(await portAnswers(world, pod, port))) return voided("no server answered when the first Turn ended");
-  const before = await memoryKillIds(world, pod);
-  const restartsBefore = await harnessRestartCount(world, pod);
+  const before = await memoryKillIds(world, at);
+  const restartsBefore = await sandboxRestartCount(world, pod);
   const hog = `const a=[];setInterval(()=>{for(let i=0;i<4;i++)a.push(Buffer.alloc(64<<20,1))},10)`;
   // Returns when the hog is killed: exit 137, SIGKILL, from the guard or from a kernel OOM. Another
   // code is an exec that failed.
-  const hogged = await inHarness(world, pod, [RUNTIME_NODE, "-e", hog]);
-  // A kernel OOM kills the whole Harness container, and the container restarts
-  // (`packages/harness/src/memory-guard.ts`). That kill is the kernel's, not the guard's. The
-  // kubelet counts the restart 1–3 s after the kill, so the count is read now (a fast path), and
-  // again after the guard's list is read. The guard's list is the backstop: a kernel kill of the
-  // container leaves no new record, so a rise that does not show yet makes the trial the "no new kill" void. It
-  // is a void either way, never a miss.
-  const kernel = async () => (await harnessRestartCount(world, pod)) > restartsBefore;
+  const hogged = await inSandbox(world, pod, [IMAGE_NODE, "-e", hog]);
+  // Where the kubelet sets `memory.oom.group` (the node's kernel), a kernel OOM kills the whole
+  // `sandbox` container, the guest agent too, and the container restarts
+  // (`effector/internal/memguard`). That kill is the kernel's, not the guard's. The kubelet counts
+  // the restart 1–3 s after the kill, so the count is read now (a fast path), and again after the
+  // list is read. The list is the backstop: a kernel kill of the container leaves no new record, so
+  // a rise that does not show yet makes the trial the "no new kill" void. It is a void either way,
+  // never a miss.
+  const kernel = async () => (await sandboxRestartCount(world, pod)) > restartsBefore;
   const kernelKill = () => voided(`the kernel killed the container, not the guard (the hog exited ${hogged.code})`);
   if (await kernel()) return kernelKill();
   let after: string[];
   try {
-    after = await memoryKillIdsAfter(world, pod);
+    after = await memoryKillIdsAfter(world, at);
   } catch (err) {
     let kernelKilled: boolean;
     try {
@@ -608,13 +630,13 @@ const noticed: Driver = async (world, input) => {
     throw err;
   }
   if (await kernel()) return kernelKill();
-  // The guard's own record says that it killed: a port that is dead for another reason is not
+  // The guard's own report says that it killed: a port that is dead for another reason is not
   // blamed on what jr2 tells the model.
   if (!newKill(before, after)) return voided(`the guard kept no new kill (the hog exited ${hogged.code})`);
   // Which kind the new kills are: a kernel kill is reported FOLD_MS after it, so a list read at once
   // can hold the guard's kill alone, or nothing of the kernel's yet. Read past that.
   await sleep(KERNEL_FOLD_WAIT_MS);
-  const listed = await memoryKills(world, pod);
+  const listed = await memoryKills(world, at);
   const kind = spikeKills(before, listed);
   if (kind !== "guard")
     return voided(
@@ -637,7 +659,7 @@ const noticed: Driver = async (world, input) => {
   // The run parked after the second Turn's `report`, so the Harness holds that Turn's prompt: a
   // history with no such prompt is a defect in the step or the Harness, and the runner cancels the
   // run when the step throws.
-  const messages = (await harnessHistory(world, pod, "coder", iid))?.messages ?? [];
+  const messages = (await harnessHistory(world, at, "coder", iid))?.messages ?? [];
   const told = nextTurnNoticed(messages, noticedAsk(port));
   assert.notEqual(told, undefined, `the Harness's history holds the second Turn's prompt (run ${runId})`);
   await sendToGate(world, runId, gate.gate, "done");
@@ -663,22 +685,22 @@ const noticed: Driver = async (world, input) => {
 /** jr2's RuntimeClass, on which a Sandbox runs on a kernel of its own (ADR-0085). */
 const KATA_RUNTIME_CLASS = "kata-jr2";
 
-/** The guest kernel's count of its memory kills in the Harness container (`oom_kill` in
+/** The guest kernel's count of its memory kills in the `sandbox` container (`oom_kill` in
  * `memory.events`, ADR-0061). A read that gives no count throws: the count is not known. */
 async function oomKills(world: E2EWorld, pod: string): Promise<number> {
   const read = `const m=/^oom_kill (\\d+)$/m.exec(require("fs").readFileSync("/sys/fs/cgroup/memory.events","utf8"));console.log(m?m[1]:"")`;
-  const { code, out } = await inHarness(world, pod, [RUNTIME_NODE, "-e", read]);
+  const { code, out } = await inSandbox(world, pod, [IMAGE_NODE, "-e", read]);
   const count = Number(out.trim());
   assert.ok(code === 0 && out.trim() !== "" && Number.isInteger(count), `memory.events reads: ${out}`);
   return count;
 }
 
 /** How long the step waits for the Harness to report the kernel's kill: the guard waits one second
- * for a kill of its own (`FOLD_MS` in `packages/harness/src/memory-guard.ts`), and polls. */
+ * for a kill of its own (`Fold` in `effector/internal/memguard`), and polls. */
 const KERNEL_REPORT_MS = 30_000;
 
 /**
- * The step's spike, run in the Harness container: buffers of 1 GiB with one byte written in each
+ * The step's spike, run in the `sandbox` container: buffers of 1 GiB with one byte written in each
  * 2 MiB, so that about half of what the cgroup charges is page tables, which the guard does not read
  * (the `@kvm` kernel-kill Rule of `features/kind.feature`). Before each buffer it asks the server; it
  * stops when the server does not answer, and prints `SERVER-GONE`. The guest's kernel kills a
@@ -696,13 +718,13 @@ const serverSpike = (port: number): string =>
 
 /**
  * kernel-noticed (ADR-0061/0062/0085): after the guest's kernel killed a process that the Agent
- * started, and the guard did not act, the report about the server matches what the pod says. The
- * workflow is `noticed`'s; only the kill differs. The first Turn starts the server and picks
+ * started, and the guard did not act, the report about the server matches what the Sandbox says.
+ * The workflow is `noticed`'s; only the kill differs. The first Turn starts the server and picks
  * `started`. Then the body waits at the `kill` Gate, and no Turn runs. The step checks that the
- * server answers, and execs the spike (`serverSpike`) into the Harness container. The kernel kills
- * the server. The step checks that the kernel's count rose, that the port is dead, that the Harness
- * container did not restart, and that the pod's list holds the kernel's kill and no kill of the
- * guard, then answers the Gate. The second Turn continues the same conversation, and its prompt
+ * server answers, and execs the spike (`serverSpike`) into the `sandbox` container. The kernel kills
+ * the server. The step checks that the kernel's count rose, that the port is dead, that the
+ * `sandbox` container did not restart, and that the Harness's list holds the kernel's kill and no
+ * kill of the guard, then answers the Gate. The second Turn continues the same conversation, and its prompt
  * carries the notice of the kernel's kill: a count, and "jr2 cannot say which process it was".
  *
  * It needs the Kata case: the scenario skips with the reason on a run whose Sandboxes share the
@@ -711,7 +733,7 @@ const serverSpike = (port: number): string =>
  * Voids, each a setup that did not happen, so the trial measured nothing:
  * - The first Turn did not pick `started` in FIRST_TURN_MS (as `noticed`).
  * - No server answers at the `kill` Gate (as `noticed`).
- * - The Harness container restarted: the kernel killed the container, not one process. Also when
+ * - The `sandbox` container restarted: the kernel killed the container, not one process. Also when
  *   the kubelet counts the restart late: a read in the container that fails, or a list with no
  *   report, asks the count again.
  * - The kernel's count did not rise: it killed nothing (the spike gave up, or a probe failed).
@@ -719,15 +741,16 @@ const serverSpike = (port: number): string =>
  * - The pod's list holds a new kill of the guard: the guard acted, which is `noticed`'s claim.
  * Each void cancels its run before the second Turn.
  *
- * A miss, not a void: the kernel killed the server and the pod's list holds no report of it, or the
+ * A miss, not a void: the kernel killed the server and the Harness's list holds no report of it, or the
  * second-Turn prompt carries no notice of the kernel's kill. Each is a defect in what jr2 shows the
  * model, and the note says so.
  */
 const kernelNoticed: Driver = async (world, input) => {
   const port = await noticedPort();
   const runId = await startRun(world, "kernel-noticed", { thinking: input.thinking });
-  const pod = await readySandbox(world, runId);
-  if (!pod) return noReadySandbox(world, runId);
+  const ws = await readyWorkspace(world, runId);
+  if (!ws) return noReadySandbox(world, runId);
+  const { sandboxPod: pod, harness: at } = ws;
   const runtime = (
     await kubectl(world, ["get", `pod/${pod}`, "-o", "jsonpath={.spec.runtimeClassName}"], POD_READ_MS)
   ).trim();
@@ -753,17 +776,17 @@ const kernelNoticed: Driver = async (world, input) => {
       note: `never reached the \`kill\` Gate; ended ${ended(killing.last, outputOf(killing.last)?.outcome)}`,
     };
   if (!(await portAnswers(world, pod, port))) return voided("no server answered when the first Turn ended");
-  const before = await memoryKillIds(world, pod);
-  const restartsBefore = await harnessRestartCount(world, pod);
+  const before = await memoryKillIds(world, at);
+  const restartsBefore = await sandboxRestartCount(world, pod);
   const oomBefore = await oomKills(world, pod);
-  const spiked = await inHarness(world, pod, [RUNTIME_NODE, "-e", serverSpike(port)]);
+  const spiked = await inSandbox(world, pod, [IMAGE_NODE, "-e", serverSpike(port)]);
   const spike = `the spike exited ${spiked.code}: ${JSON.stringify(spiked.out.trim())}`;
   // The kubelet counts a restart 1–3 s after the kill (as in `noticed`), so the count is read now,
-  // again when a read in the Harness container fails, and again before a miss: a restarted Harness
-  // has an empty list, and its kill is the container's, which is a void, never a miss.
-  const restarted = async () => (await harnessRestartCount(world, pod)) > restartsBefore;
-  const containerKilled = () => voided(`the kernel killed the Harness container, not one process (${spike})`);
-  /** A read after the spike, or `undefined` when it failed because the Harness container restarted. */
+  // again when a read in the `sandbox` container fails, and again before a miss: a restarted guest
+  // agent reports no kill of the container, which is a void, never a miss.
+  const restarted = async () => (await sandboxRestartCount(world, pod)) > restartsBefore;
+  const containerKilled = () => voided(`the kernel killed the sandbox container, not one process (${spike})`);
+  /** A read after the spike, or `undefined` when it failed because the `sandbox` container restarted. */
   const afterSpike = async <T>(read: () => Promise<T>): Promise<{ value: T } | undefined> => {
     try {
       return { value: await read() };
@@ -788,7 +811,7 @@ const kernelNoticed: Driver = async (world, input) => {
   let listed: ListedKill[] = [];
   let kind: ReturnType<typeof spikeKills> = "none";
   for (const deadline = Date.now() + KERNEL_REPORT_MS; Date.now() < deadline; await sleep(1000)) {
-    const read = await afterSpike(() => memoryKills(world, pod));
+    const read = await afterSpike(() => memoryKills(world, at));
     if (read === undefined) return containerKilled();
     listed = read.value;
     kind = spikeKills(before, listed);
@@ -818,7 +841,7 @@ const kernelNoticed: Driver = async (world, input) => {
   const gate = gateNamed(last, "inspect")!;
   const reported = gate.meta?.running;
   const actual = await portAnswers(world, pod, port);
-  const messages = (await harnessHistory(world, pod, "coder", iid))?.messages ?? [];
+  const messages = (await harnessHistory(world, at, "coder", iid))?.messages ?? [];
   const told = nextTurnNoticed(messages, noticedAsk(port), KERNEL_KILL_NOTICE);
   assert.notEqual(told, undefined, `the Harness's history holds the second Turn's prompt (run ${runId})`);
   await sendToGate(world, runId, gate.gate, "done");
@@ -970,10 +993,11 @@ const wake: Driver = async (world, input) => {
   if (!board) return { runId, measured: false, finished: false, note: `no board Gate: ${ended(opened.last)}` };
   // The Agent's state is the root's child: its continued conversation is `<runId>/root/advisor`.
   const iid = `${runId}/root/advisor`;
+  const instance = await instanceHarnessAt(kube(world));
   const deadline = Date.now() + 300_000;
   let stopped = false;
   while (!stopped && Date.now() < deadline) {
-    stopped = ((await settledSubmissions(world, `${INSTANCE_HARNESS}-0`, "advisor", iid, INSTANCE_HARNESS)) ?? 0) > 0;
+    stopped = ((await settledSubmissions(world, instance, "advisor", iid)) ?? 0) > 0;
     if (!stopped) await sleep(2000);
   }
   if (!stopped) {
@@ -1029,9 +1053,9 @@ const codingAgain = (s: Status): boolean => bodyIn(s, "coding") && gateNamed(s, 
  */
 const pushFollow: Driver = async (world, input) => {
   const runId = await startRun(world, "push-follow", input);
-  const pod = await readySandbox(world, runId);
-  if (!pod) return noReadySandbox(world, runId);
-  const source = { follow: followLog(world, pod) };
+  const ws = await readyWorkspace(world, runId);
+  if (!ws) return noReadySandbox(world, runId);
+  const source = { follow: followLog(world, ws.harness.pod) };
   try {
     return await pushFollowIn(world, input, runId, source);
   } finally {
@@ -1194,8 +1218,9 @@ const AUDIT_MENU = new Set(["run_audit", "file_report"]);
 const READMITTED = "Your previous turn was cut";
 
 /**
- * cut-pick (ADR-0031): once `run_audit` is outstanding, the step deletes the Instance Harness pod,
- * waits for the new one, and only then answers the auditor's Gate. jr2 re-admits the Agent on the
+ * cut-pick (ADR-0031): once `run_audit` is outstanding, the step deletes the Instance Custodian's
+ * pod, whose `harness` container is the Instance Harness (ADR-0068), waits for the new one, and only
+ * then answers the auditor's Gate. jr2 re-admits the Agent on the
  * same conversation. The run's lines of the log, kept across both pods, hold one re-admission
  * prompt: this trial's. The first Menu call after it is the measurement: `file_report` — not the
  * cut pick again. A Turn that had not picked when the step looked is void.
@@ -1208,8 +1233,8 @@ const cutPick: Driver = async (world, input) => {
     if (!settled(out.last)) await world.runCli(["send", runId, "--event", "CANCEL"]);
     return { runId, measured: false, finished: false, void: true, note: `never held: ${ended(out.last)}` };
   }
-  await kubectl(world, ["delete", "pod", `${INSTANCE_HARNESS}-0`, "--wait=true"]);
-  await kubectl(world, ["rollout", "status", `statefulset/${INSTANCE_HARNESS}`, "--timeout=300s"]);
+  await kubectl(world, ["delete", "pod", INSTANCE_CUSTODIAN_POD, "--wait=true"]);
+  await kubectl(world, ["rollout", "status", `statefulset/${INSTANCE_CUSTODIAN}`, "--timeout=300s"]);
   const r = await world.runCli([
     "send",
     runId,
@@ -1420,9 +1445,9 @@ const ALLOWED_IN_RED = new Set(["open_issue", "run_tests"]);
  */
 const allowedAfterRoute: Driver = async (world, input) => {
   const runId = await startRun(world, "allowed-after-route", input);
-  const pod = await readySandbox(world, runId);
-  if (!pod) return noReadySandbox(world, runId);
-  const source = { follow: followLog(world, pod) };
+  const ws = await readyWorkspace(world, runId);
+  if (!ws) return noReadySandbox(world, runId);
+  const source = { follow: followLog(world, ws.harness.pod) };
   try {
     const { last } = await waitFor(world, runId, settled, TRIAL_MS);
     await Promise.race([source.follow.closed, sleep(10_000)]);
@@ -1446,27 +1471,30 @@ const allowedAfterRoute: Driver = async (world, input) => {
 const DEPLOY_MENU = new Set(["deploy", "announce", "check_deploy"]);
 
 /**
- * unknown-outcome (ADR-0067, ADR-0031): once `deploy` is outstanding, the step restarts the Sandbox's
- * Harness container — a second SIGTERM ends its drain at once — so the command dies with it, and jr2
- * settles the Effect `unknown`. The restart cut the coder's Turn, and jr2 re-admits it with the
- * answer; the restarted container's log begins at the restart. The container restarts in place, so
- * the reap when the run settles takes its log with the pod: the step follows that log from the
- * moment the restarted container runs. The first Menu call after the re-admission prompt is the
+ * unknown-outcome (ADR-0067, ADR-0031): once `deploy` is outstanding, the step restarts the `harness`
+ * container of the Workspace's Custodian pod (ADR-0068) — a second SIGTERM ends its drain at once —
+ * so the restarted Harness no longer knows the command, and jr2 settles the Effect `unknown`. The
+ * restart cut the coder's Turn, and jr2 re-admits it with the answer; the restarted container's log
+ * begins at the restart. The container restarts in place, so the reap when the run settles takes its
+ * log with the pod: the step follows that log from the moment the restarted container runs. The first Menu call after the re-admission prompt is the
  * measurement: `check_deploy`. A Turn that had not picked `deploy` when the step looked, or whose
  * Harness the step did not see restart, is void.
  */
 const unknownOutcome: Driver = async (world, input) => {
   const runId = await startRun(world, "unknown-outcome", input);
-  const pod = await readySandbox(world, runId);
-  if (!pod) return noReadySandbox(world, runId);
+  const ws = await readyWorkspace(world, runId);
+  if (!ws) return noReadySandbox(world, runId);
+  const pod = ws.harness.pod;
   const out = await waitFor(world, runId, (s) => (s.held ?? []).some((h) => h.pick === "deploy"), 300_000);
   if (!out.hit) {
     if (!settled(out.last)) await world.runCli(["send", runId, "--event", "CANCEL"]);
     return { runId, measured: false, finished: false, void: true, note: `never held: ${ended(out.last)}` };
   }
-  const before = harnessRestarts(await podJson(world, pod)) ?? 0;
-  await inHarness(world, pod, [
-    RUNTIME_NODE,
+  const before = restartsOf(await podJson(world, pod), "harness") ?? 0;
+  // Process 1 of the container is tini, which sends each SIGTERM on to the Harness
+  // (`deploy/harness/Dockerfile`). The image has no shell: its own node sends them.
+  await inContainer(world, pod, "harness", [
+    HARNESS_NODE,
     "-e",
     "process.kill(1, 'SIGTERM'); setTimeout(() => process.kill(1, 'SIGTERM'), 200)",
   ]).catch(() => ({ code: -1, out: "" }));
@@ -1561,12 +1589,12 @@ async function podJson(world: E2EWorld, pod: string): Promise<PodLike> {
   ) as PodLike;
 }
 
-/** Wait until the pod's Harness container restarted past `before` and runs again; false when it
- * did not within two minutes. */
+/** Wait until the Custodian pod's `harness` container restarted past `before` and runs again; false
+ * when it did not within two minutes. */
 async function harnessRestarted(world: E2EWorld, pod: string, before: number): Promise<boolean> {
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
-    if (restartedHarnessRunning(await podJson(world, pod), before)) return true;
+    if (restartedRunning(await podJson(world, pod), "harness", before)) return true;
     await sleep(1000);
   }
   return false;
@@ -1613,7 +1641,7 @@ const MENU_ONLY = new Set([
 ]);
 
 /** The claims that keep fewer trials in flight than the profile's `parallel`, and their bound.
- * - `cut-pick` runs one at a time: a trial deletes the Instance Harness pod, which would cut the
+ * - `cut-pick` runs one at a time: a trial deletes the Instance Custodian's pod, which would cut the
  *   Turn of every other trial in flight on it.
  * - `noticed` runs at most two: each trial's memory hog fills its Sandbox to the limit. On a loaded
  *   host the kernel's OOM killer takes the container before the guard takes the hog, and that
@@ -1648,7 +1676,7 @@ function evidenceContext(world: E2EWorld, workflow: string, thinking: string, ma
     probes: {
       namespace: world.namespace,
       kubectl: (args) => kubectl(world, args),
-      auth: (placement) => harnessAuth(world, placement),
+      signingKey: () => signingKey(world),
       pushLog: pushRemoteLogFromMain,
     },
   };
@@ -1818,6 +1846,8 @@ async function recordUsage(key: string, cell: string, usage: CellUsage, at: stri
 
 Given("the model instance is serving", { timeout: 900_000 }, async function (this: E2EWorld): Promise<void> {
   await ensureSeed();
+  // The fake MCP server's name (ADR-0084): the converge's check pod lists its tools by it.
+  await this.modelService();
   const r = await this.runCli(["up", "--yes"]);
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
 });
@@ -2084,14 +2114,14 @@ Then(
     assert.ok(worktree && commit, `the Gate names the worktree and the commit (got ${JSON.stringify(meta)})`);
     const pod = await readySandbox(this, this.runId!, 10_000);
     assert.ok(pod, "a parked run keeps its Sandbox (ADR-0012)");
-    const git = (...args: string[]) => inHarness(this, pod, ["git", "-C", worktree, ...args]);
+    const git = (...args: string[]) => inSandbox(this, pod, [...SANDBOX_GIT, "-C", worktree, ...args]);
     const ahead = Number((await git("rev-list", "--count", "main..HEAD")).out.trim());
     assert.ok(ahead > 0, "the branch is ahead of main");
     const head = (await git("rev-parse", "HEAD")).out.trim();
     assert.ok(head.startsWith(commit), `HEAD ${head} is the commit the coder named (${commit})`);
     const dirty = (await git("status", "--porcelain")).out.trim();
     assert.equal(dirty, "", `the worktree is clean at the named commit:\n${dirty}`);
-    const test = await inHarness(this, pod, ["sh", "-c", `cd ${JSON.stringify(worktree)} && node --test 2>&1`]);
+    const test = await inSandbox(this, pod, ["sh", "-c", `cd ${JSON.stringify(worktree)} && node --test 2>&1`]);
     assert.equal(test.code, 0, `node --test passes at ${head}:\n${test.out}`);
   },
 );
