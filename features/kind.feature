@@ -651,26 +651,29 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Agent reads the full output's file
       Then the model was shown the first line of the full output
 
-  Rule: an Agent reads its project context in the domain, up to the Workspace's bound
-    ADR-0062, ADR-0076. A child in the domain loads the context files and the skills with
-    pi-coding-agent, and the Harness keeps only the files from the Turn's folder up to the bound: the
-    Worktree's root by default, `/work` under `projectContext: "workspace"`, never above `/work`. A
-    command writes the files before the reader's first Turn (`_contexted.ts`): the Worktree's
-    CLAUDE.md and a skill, an AGENTS.md beside it that links to the control Stand-in, and files in
-    the slot's folder, in `/work` and in jr2's fallback home. Each step reads the system prompt of
-    the reader's first request, as the scripted model received it.
+  Rule: an Agent's project context is read through the guest agent, up to the Workspace's bound
+    ADR-0062, ADR-0076. No program of the Sandbox loads the context files and the skills: the
+    Harness asks the guest agent for each folder from the Turn's folder up to the bound, the
+    Worktree's root by default, `/work` under `projectContext: "workspace"`, never above `/work`, and
+    puts the text in pi's frame. The image user's `~/.pi/agent` in the Agents' HOME, jr2's fallback
+    HOME too (ADR-0037), comes first, under each bound. A command writes the files before the
+    reader's first Turn (`_contexted.ts`): the Worktree's CLAUDE.md and a skill, an AGENTS.md beside
+    it that links to a path that is not in the Sandbox, and files in the slot's folder, in `/work`
+    and in the fallback HOME. Each step reads the system prompt of the reader's first request, as
+    the scripted model received it.
 
-    Scenario: under the default bound, the Worktree's context file and skill reach the model, and nothing of /work, the slot's folder, jr2's home or a link to /run/jr2 does
+    Scenario: under the default bound, the image user's context and the Worktree's context file and skill reach the model, and nothing of /work, the slot's folder or a link to /run/jr2 does
       Given the kind instance is serving
       When I start the "contexted" workflow detached
       Then the run's Sandbox becomes Ready
       And the reader's system prompt holds the context file "/work/app/ctx/CLAUDE.md" with "CTX-WORKTREE-RULE" in pi's frame
+      And the reader's system prompt holds the context file "/home/jr2/.pi/agent/AGENTS.md" with "CTX-HOME-RULE" in pi's frame
+      And the reader's system prompt holds "CTX-HOME-RULE" before "CTX-WORKTREE-RULE"
       And the reader's system prompt lists the skill "ctx-skill" with "CTX-SKILL-DESC"
       And the reader's system prompt names no context file "/work/app/ctx/AGENTS.md"
       And the reader's system prompt holds no text of "CTX-WORK-RULE"
       And the reader's system prompt holds no text of "CTX-SLOT-RULE"
-      And the reader's system prompt holds no text of "CTX-HOME-RULE"
-      And the domain wrote jr2's fallback home, and the Harness logged no failure to load a project context
+      And the Harness logged no failure to load a project context
       When the Agent in the Sandbox calls "finish" with summary "read the rules"
       Then the run's Sandbox is destroyed
 
@@ -681,48 +684,42 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the reader's system prompt holds the context file "/work/AGENTS.md" with "CTX-WORK-RULE" in pi's frame
       And the reader's system prompt holds the context file "/work/app/AGENTS.md" with "CTX-SLOT-RULE" in pi's frame
       And the reader's system prompt holds "CTX-WORK-RULE" before "CTX-SLOT-RULE" before "CTX-WORKTREE-RULE"
+      And the reader's system prompt holds "CTX-HOME-RULE" before "CTX-WORK-RULE"
       And the reader's system prompt lists the skill "ctx-skill" with "CTX-SKILL-DESC"
       And the reader's system prompt names no context file "/work/app/ctx/AGENTS.md"
-      And the reader's system prompt holds no text of "CTX-HOME-RULE"
-      And the domain wrote jr2's fallback home, and the Harness logged no failure to load a project context
+      And the Harness logged no failure to load a project context
       When the Agent in the Sandbox calls "finish" with summary "read the rules"
       Then the run's Sandbox is destroyed
 
-  Rule: the image user's context is read from a read-only mount of the Sandbox Image, and from nowhere else
-    ADR-0062, ADR-0076. Each Agent runs as the image's user and can write that user's home, so
-    `~/.pi/agent` as it is in the home would let one Agent write each later Agent's system prompt.
-    `jr2 up` records the folder when the image has it, the pod mounts that folder of the image
-    again, read-only, at its own path and at /run/jr2/user-context, and tells the Harness
-    (`JR2_USER_CONTEXT`). The Harness reads it under /run/jr2 alone, and the prompt names its files
-    there, where the model reads a skill's file: a folder that an Agent puts at ~/.pi/agent is never
-    read, by the Harness or by the model. A command in the domain tries to
-    change the folder, and to put a folder of its own in its place, before the reader's first Turn
-    (`contexted-image.ts`). An image with a `USER`
-    and no such folder gets no mount, and a folder that a command makes there is not read
-    (`contexted-home.ts`).
+  Rule: the image user's context is read as it is in HOME, first, and its auth.json never
+    ADR-0062. When the image's user has `~/.pi/agent` in the Sandbox, the Harness reads it through
+    the guest agent: its context file comes first, before the walk's files, and its skills come
+    from `skills/`. Each path in the prompt is as it is in the Sandbox, where the model reads a
+    skill's file. In that folder the Harness asks only for the names that pi's loaders read, so
+    never for `auth.json` (`contexted-image.ts`). Each Agent runs as the image's user and can write
+    that folder, and what one Agent's program wrote there is in the system prompt of each later
+    Agent of the Sandbox: jr2 accepts that. An image with a `USER` and no such folder gets one when
+    a command makes it, and the reader reads it (`contexted-home.ts`).
 
-    Scenario: an image's ~/.pi/agent reaches the model from a read-only mount, its auth.json never does, and the domain cannot change it or put another folder in its place
+    Scenario: an image's ~/.pi/agent reaches the model at its HOME paths, first, and its auth.json never does
       Given the kind instance is serving
       When I start the "contexted-image" workflow detached
       Then the run's Sandbox becomes Ready
-      And the reader's system prompt holds the context file "/run/jr2/user-context/AGENTS.md" with "CTX-IMAGE-RULE" in pi's frame
+      And the reader's system prompt holds the context file "/home/node/.pi/agent/AGENTS.md" with "CTX-IMAGE-RULE" in pi's frame
       And the reader's system prompt holds "CTX-IMAGE-RULE" before "CTX-WORKTREE-RULE"
-      And the reader's system prompt lists the skill "img-skill" with "CTX-IMAGE-SKILL-DESC" at "/run/jr2/user-context/skills/img-skill/SKILL.md"
-      And the reader's system prompt holds no text of "CTX-FAKE-RULE"
-      And the reader's system prompt holds no text of "/home/node/.pi/agent"
+      And the reader's system prompt lists the skill "img-skill" with "CTX-IMAGE-SKILL-DESC" at "/home/node/.pi/agent/skills/img-skill/SKILL.md"
       And no request to the model holds "CTX-AUTH-SECRET"
-      And the pod mounts "/home/node/.pi/agent" read-only from its own Sandbox Image, there and under /run/jr2, and the Harness reads the user context under /run/jr2
-      And each try of a command in the domain to change the image user's context failed on a read-only file system
+      And the Harness logged no failure to load a project context
       When the Agent in the Sandbox calls "finish" with summary "read the rules"
       Then the run's Sandbox is destroyed
 
-    Scenario: an image with a USER and no ~/.pi/agent gets no mount, and a ~/.pi/agent that the domain makes is not read
+    Scenario: a ~/.pi/agent that a command makes in the image user's HOME reaches the reader's prompt, first, at its HOME path
       Given the kind instance is serving
       When I start the "contexted-home" workflow detached
       Then the run's Sandbox becomes Ready
-      And the reader's system prompt holds the context file "/work/app/ctx/CLAUDE.md" with "CTX-WORKTREE-RULE" in pi's frame
-      And the reader's system prompt holds no text of "CTX-MADE-RULE"
-      And the domain made the image user's ~/.pi/agent, and the pod mounts none and tells the Harness none
+      And the reader's system prompt holds the context file "/home/node/.pi/agent/AGENTS.md" with "CTX-MADE-RULE" in pi's frame
+      And the reader's system prompt holds "CTX-MADE-RULE" before "CTX-WORKTREE-RULE"
+      And the Harness logged no failure to load a project context
       When the Agent in the Sandbox calls "finish" with summary "read the rules"
       Then the run's Sandbox is destroyed
 

@@ -139,7 +139,7 @@ async function workspacesOf(world: E2EWorld): Promise<WorkspaceView[]> {
 /** The Harness of the run's Workspace: the `harness` container of its Custodian pod, which the
  * Workspace object's status names with the Harness's key. Of a run that makes a new Sandbox for each
  * try, the Workspace object made last. */
-async function workspaceHarness(world: E2EWorld, ms = 240_000): Promise<HarnessAt> {
+export async function workspaceHarness(world: E2EWorld, ms = 240_000): Promise<HarnessAt> {
   let last: WorkspaceView[] = [];
   for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000)) {
     last = await workspacesOf(world);

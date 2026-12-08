@@ -5,15 +5,17 @@
 // outside any Repo (`/work/AGENTS.md`, `/work/app/AGENTS.md`, `~/.pi/agent/AGENTS.md`).
 //
 //   /work/app/ctx/CLAUDE.md                   the Worktree's own rules            read: always
-//   /work/app/ctx/AGENTS.md -> /run/jr2/…     a link to the control Stand-in      read: never (no text)
+//   /work/app/ctx/AGENTS.md -> /run/jr2/…     a link to no file of the Sandbox    read: never (no text)
 //   /work/app/ctx/.pi/skills/ctx-skill/       a skill of the Worktree             listed: always
 //   /work/app/AGENTS.md                       the slot's folder                   read: under "workspace"
 //   /work/AGENTS.md                           the Workspace's folder              read: under "workspace"
-//   $HOME/.pi/agent/AGENTS.md                 jr2's fallback home (ADR-0037)      read: never
+//   $HOME/.pi/agent/AGENTS.md                 the image user's context, in jr2's  read: always, first
+//                                             fallback HOME (ADR-0037)
 //
 // pi reads the first name of each folder that it can read, so the Worktree's CLAUDE.md is read
-// only because its AGENTS.md (a link into /run/jr2) cannot be. The command prints where it wrote
-// the home file: the domain writes the home, as every Agent of the Workspace can.
+// only because its AGENTS.md (a link to a path that is not in the Sandbox) cannot be. The Harness
+// reads `~/.pi/agent` in the Agents' HOME through the guest agent, as it is there, whoever wrote it:
+// the command writes it, as each Agent of the Workspace can (ADR-0062).
 //
 // `_`-prefixed, so workflow discovery skips it: this module is imported, never registered.
 
