@@ -3755,34 +3755,29 @@ Then(
 );
 
 /** The other half of "a secret reaches only the pods that name it" (ADR-0068): the bound secret is
- * no file and no env of the Sandbox's Harness container — the Agent's — read while the run is live. */
+ * no file and no env of a place where an Agent's work runs, read while the run is live — the
+ * `sandbox` container of the run's Sandbox, where Workspace code runs, and the `harness` container
+ * of its Workspace's Custodian (ADR-0054, ADR-0076). */
 Then(
-  "the echo token is nowhere in the Sandbox's Harness container",
+  "the echo token is nowhere in the Workspace's Harness container or its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const out = await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "harness", "--", RUNTIME_NODE, "-e", KEY_SCAN],
-      this.echoToken,
-    );
-    assert.equal(out.trim(), "CLEAN", `the echo token is in the Harness container: ${out.trim()}`);
+    await assertNotInWorkspace(this, this.echoToken, "the echo token");
   },
 );
 
+/** The Instance Harness is the `harness` container of the Instance Custodian. Its Instance Effector,
+ * the `effector` container of the same pod, holds the token; the two share no volume and no process
+ * namespace (ADR-0005, ADR-0068). */
 Then(
   "the echo token is nowhere in the Instance Harness's Harness container",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");
     const pod = await instanceCustodianPod(this);
-    const out = await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "harness", "--", RUNTIME_NODE, "-e", KEY_SCAN],
-      this.echoToken,
-    );
-    assert.equal(out.trim(), "CLEAN", `the echo token is in the Instance Harness's container: ${out.trim()}`);
+    const out = await scanFor(this, pod, "harness", this.echoToken);
+    assert.equal(out, "CLEAN", `the echo token is in the harness container of ${pod}: ${out}`);
   },
 );
 
