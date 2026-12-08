@@ -78,23 +78,6 @@ _cilium name:
 kind-down:
     kind delete cluster --name {{ cluster }}
 
-# --- the Fence on kind (ADR-0084; requires docker + kind) ---
-#
-# A kind cluster with three nodes, so that a test can put two Sandboxes of one Instance on two nodes.
-# The Fence is NetworkPolicies of the Kubernetes API: `jr2 up` applies those of the namespace, and the operator those
-# of each pair. The cluster's CNI enforces them: Cilium, which the recipe installs (`_cilium`); `jr2 up` installs
-# nothing on a node. The command names the cluster's own kubeconfig file, never the shell's current context.
-
-# create the three-node kind cluster for the Fence, with Cilium (a second run changes nothing)
-fence-kind-up:
-    mkdir -p features/.tmp
-    kind get clusters | grep -qxF {{ cluster }} || kind create cluster --config deploy/kind-fence.yaml --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-    just _cilium {{ cluster }}
-
-# delete the Fence's kind cluster
-fence-kind-down:
-    kind delete cluster --name {{ cluster }} --kubeconfig features/.tmp/kubeconfig-{{ cluster }}
-
 # --- kit images (docker) — SHORTCUTS for building one image by hand (ADR-0038) ---
 #
 # None of these is a prerequisite of anything. `jr2 up` run from this checkout builds every image it
@@ -168,9 +151,7 @@ e2e-kind-nokvm-down:
 # Instance Harness 250m, the Repo cache and the Instance Effector 50m each), the Custodian pod
 # (ADR-0084: 100m and 1,920Mi) and a 500m Sandbox (features/kind-instance/jr2.config.ts) — so four
 # at once ask a node for 5.8 cpu. A 4-vCPU hosted runner allocates 4, of which the system pods ask
-# 1,050m with Multus (100m and 300Mi on each node; measured on jr2-control-plane), and the pod of
-# jr2-fence-node asks 10m (v0.4.0's run:
-# every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the
+# about 1,050m (v0.4.0's run: every Sandbox Pending, `0/1 nodes are available: 1 Insufficient cpu`). With each Sandbox on the
 # node's kernel, two at once ask 2.9, which fits and leaves about 50m. Measured on a kind node capped at 4 allocatable
 # cpu: 4 workers fail 34 of 47, 2 pass 47 of 47. Requests are the kit's, sized for a real cluster, and are not lowered
 # for a runner. On Kata (ADR-0085) each Sandbox pod asks 250m more, the RuntimeClass's overhead, so a scenario asks
