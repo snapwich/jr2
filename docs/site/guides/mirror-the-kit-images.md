@@ -54,20 +54,19 @@ guest: copied ghcr.io/snapwich/jr2-guest:<version> → <registry>/jr2-guest:<ver
 sandbox: copied ghcr.io/snapwich/jr2-sandbox:<version> → <registry>/jr2-sandbox:<version>
 repo-cache: copied ghcr.io/snapwich/jr2-repo-cache:<version> → <registry>/jr2-repo-cache:<version>
 dockerd: copied ghcr.io/snapwich/jr2-dockerd:<version> → <registry>/jr2-dockerd:<version>
-custodian: copied docker.io/envoyproxy/envoy:<tag>@<digest> → <registry>/envoy:<tag>@<digest>
 kata/k8s-job-dispatcher: copied ghcr.io/kata-containers/k8s-job-dispatcher:<tag>@<digest> → <registry>/k8s-job-dispatcher:<tag>@<digest>
 kata/kata-deploy: copied quay.io/kata-containers/kata-deploy:<tag>@<digest> → <registry>/kata-deploy:<tag>@<digest>
 kata/kubectl: copied quay.io/kata-containers/kubectl:<tag>@<digest> → <registry>/kubectl:<tag>@<digest>
 agent-sandbox-controller: copied registry.k8s.io/agent-sandbox/agent-sandbox-controller:<tag>@<digest> → <registry>/agent-sandbox-controller:<tag>@<digest>
-mirrored 14 image(s), 0 already present
-{"registry":"<registry>","version":"<version>","images":{"orchestrator":"<registry>/jr2-orchestrator:<version>","operator":"<registry>/jr2-operator:<version>","harness":"<registry>/jr2-harness:<version>","proxy":"<registry>/jr2-proxy:<version>","effector":"<registry>/jr2-effector:<version>","guest":"<registry>/jr2-guest:<version>","sandbox":"<registry>/jr2-sandbox:<version>","repo-cache":"<registry>/jr2-repo-cache:<version>","dockerd":"<registry>/jr2-dockerd:<version>","custodian":"<registry>/envoy:<tag>@<digest>","kata/k8s-job-dispatcher":"<registry>/k8s-job-dispatcher:<tag>@<digest>","kata/kata-deploy":"<registry>/kata-deploy:<tag>@<digest>","kata/kubectl":"<registry>/kubectl:<tag>@<digest>","agent-sandbox-controller":"<registry>/agent-sandbox-controller:<tag>@<digest>"}}
+mirrored 13 image(s), 0 already present
+{"registry":"<registry>","version":"<version>","images":{"orchestrator":"<registry>/jr2-orchestrator:<version>","operator":"<registry>/jr2-operator:<version>","harness":"<registry>/jr2-harness:<version>","proxy":"<registry>/jr2-proxy:<version>","effector":"<registry>/jr2-effector:<version>","guest":"<registry>/jr2-guest:<version>","sandbox":"<registry>/jr2-sandbox:<version>","repo-cache":"<registry>/jr2-repo-cache:<version>","dockerd":"<registry>/jr2-dockerd:<version>","kata/k8s-job-dispatcher":"<registry>/k8s-job-dispatcher:<tag>@<digest>","kata/kata-deploy":"<registry>/kata-deploy:<tag>@<digest>","kata/kubectl":"<registry>/kubectl:<tag>@<digest>","agent-sandbox-controller":"<registry>/agent-sandbox-controller:<tag>@<digest>"}}
 ```
 
 `<version>` is the Kit version. On each line, `<tag>` and `<digest>` are the tag and the digest of that image, which
 this Kit version pins. The images of kata-deploy have the names that start with `kata/`. `jr2 kit push` copies each Kit
-image, also one that your Instance does not deploy, such as `jr2-dockerd` when no Workspace has Docker access. The
-`custodian` line copies an Envoy image that no pod of this Kit version runs. The first line (`…`) is the `.env` line,
-when `.env` sets a variable that your shell does not set. The last line is on stdout. The other lines are on stderr.
+image, also one that your Instance does not deploy, such as `jr2-dockerd` when no Workspace has Docker access. The first
+line (`…`) is the `.env` line, when `.env` sets a variable that your shell does not set. The last line is on stdout. The
+other lines are on stderr.
 
 `jr2 kit push` copies the images from registry to registry. It copies each platform of an image, with the same digests,
 and it does not put the images on your computer.
@@ -93,12 +92,11 @@ guest: already present — <registry>/jr2-guest:<version>
 sandbox: already present — <registry>/jr2-sandbox:<version>
 repo-cache: already present — <registry>/jr2-repo-cache:<version>
 dockerd: already present — <registry>/jr2-dockerd:<version>
-custodian: already present — <registry>/envoy:<tag>@<digest>
 kata/k8s-job-dispatcher: already present — <registry>/k8s-job-dispatcher:<tag>@<digest>
 kata/kata-deploy: already present — <registry>/kata-deploy:<tag>@<digest>
 kata/kubectl: already present — <registry>/kubectl:<tag>@<digest>
 agent-sandbox-controller: already present — <registry>/agent-sandbox-controller:<tag>@<digest>
-mirrored 0 image(s), 14 already present
+mirrored 0 image(s), 13 already present
 …
 ```
 
