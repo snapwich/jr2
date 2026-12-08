@@ -21,9 +21,9 @@ import (
 // isolationRefusal is the reason to refuse a pod that runs Workspace code for the Workspace of
 // facts, or "" (ADR-0085): what ws.CheckIsolation refuses, and in the VM case a RuntimeClass
 // `kata-jr2` that the cluster does not have, or one whose handler is not jr2's Kata. The operator
-// never puts such a pod on the node's kernel in its place. A read that fails is an error, not a refusal: a fact that the operator cannot read is never taken for
-// "no RuntimeClass". The RuntimeClass is read by name past the cache, so the operator needs only
-// `get` of it.
+// never puts such a pod on the node's kernel in its place. A read that fails is an error, not a
+// refusal: a fact that the operator cannot read is never taken for "no RuntimeClass". The
+// RuntimeClass is read by name past the cache, so the operator needs only `get` of it.
 func isolationRefusal(ctx context.Context, reader client.Reader, c *ws.Converged, f *ws.WorkspaceFacts) (string, error) {
 	if err := ws.CheckIsolation(c, f); err != nil {
 		return err.Error(), nil
