@@ -850,10 +850,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       And an ICMP echo to the node and to a public address got no answer
       And the Custodian logged each refusal with the Sandbox and the reason
 
-    Scenario: a plain pod on the cluster's network reaches only the Custodian's published ports
+    Scenario: a plain pod on the cluster's network reaches no port of a Custodian
+      ADR-0058, ADR-0084. A dial toward a Custodian's Harness or Effector comes from the
+      Orchestrator alone, and the Custodian's policy admits no other peer but its own Sandbox and
+      Command pods. Its probes are exec probes, so no port of it answers any peer.
       Given the kind instance is serving
       When a plain pod on the cluster's network dials each port of a Custodian pod
-      Then only the Custodian's health port answered it, and no slot listener, resolver, inbound or control port did
+      Then no port of the Custodian answered it, and the Orchestrator's pod connected
 
   Rule: agent-sandbox makes a Sandbox's pod once, and with no Service
     ADR-0019, ADR-0021, ADR-0001. `jr2 up` installs agent-sandbox, the lifecycle controller, from the core manifest

@@ -13,15 +13,7 @@ import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  CUSTODIAN_CONTROL_PORT,
-  CUSTODIAN_HEALTH_PORT,
-  CUSTODIAN_INBOUND_PORT,
-  INSTANCE_HARNESS_SERVICE,
-  SLOT_LISTENER_BASE,
-  SLOT_RESOLVER_BASE,
-  SLOT_SPEC_KEY,
-} from "@jr2/orchestrator/internal";
+import { INSTANCE_HARNESS_SERVICE, SLOT_SPEC_KEY } from "@jr2/orchestrator/internal";
 import {
   CONNECT_PROBE,
   FENCE_PROBE,
@@ -463,7 +455,8 @@ Then(
 // --- a plain pod on the cluster's network --------------------------------------------------------
 
 /** The plain pod: the Orchestrator's image, as an image that is on each node, with no label of jr2's,
- * no ServiceAccount token, no capability and a uid that is not root. */
+ * no ServiceAccount token, no capability, a uid that is not root, and the runtime's default seccomp
+ * profile, as Pod Security `restricted` asks of each pod of the Instance's namespace (ADR-0085). */
 const PLAIN_POD = "jr2-e2e-plain";
 
 /** A UDP DNS query for `example.com` to `host:port`, 3 s: `answered` or `no answer`. */
@@ -474,6 +467,13 @@ const UDP_PROBE =
   `const t=setTimeout(()=>{s.close();r("no answer")},3000);` +
   `s.on("message",()=>{clearTimeout(t);s.close();r("answered")});` +
   `s.on("error",(e)=>{clearTimeout(t);s.close();r("ERR "+e.code)});s.send(q,port,host)});`;
+
+/** Each port of a Custodian (operator/internal/workspace names.go, packages/cli instance-custodian.ts):
+ * the resolver, `proxy`'s ports of the Sandbox, the two ports where a guest agent connects, the
+ * Harness's and the Effector's ports of the Orchestrator, and the three ports of the keys. */
+const CUSTODIAN_PORTS = [53, 80, 443, 7443, 7444, 8443, 8444, 8080, 8081, 8082];
+/** The Harness's port of the Orchestrator: the control's port. */
+const ORCHESTRATOR_HARNESS_PORT = 8443;
 
 When(
   "a plain pod on the cluster's network dials each port of a Custodian pod",
@@ -495,6 +495,7 @@ When(
       spec: {
         automountServiceAccountToken: false,
         restartPolicy: "Never",
+        securityContext: { seccompProfile: { type: "RuntimeDefault" } },
         containers: [
           {
             name: "plain",
@@ -518,35 +519,24 @@ When(
       child.stdin?.end(JSON.stringify(pod));
     });
     await kubectl(this, ["wait", "--for=condition=Ready", `pod/${PLAIN_POD}`, "--timeout=180s"]);
+    // The scenario starts no run, so the one Custodian of the namespace is the Instance Custodian.
     const custodian = (
-      await kubectl(this, ["get", "pods", "-l", "app=jr2-custodian", "-o", "jsonpath={.items[0].status.podIP}"])
+      await kubectl(this, ["get", "pods", "-l", "jr2.dev/role=custodian", "-o", "jsonpath={.items[0].status.podIP}"])
     ).trim();
     assert.ok(custodian, "a Custodian pod has an address on the cluster's network");
-    // Its published ports, the slot listeners and resolvers of the Instance Harness and of a
-    // Sandbox's first slot, and Envoy's admin port (on the pod's loopback alone).
-    const ports = [
-      CUSTODIAN_HEALTH_PORT,
-      CUSTODIAN_INBOUND_PORT,
-      CUSTODIAN_CONTROL_PORT,
-      SLOT_LISTENER_BASE,
-      SLOT_LISTENER_BASE + 3,
-      SLOT_RESOLVER_BASE,
-      SLOT_RESOLVER_BASE + 3,
-      15000,
-    ];
     const script =
       CONNECT_PROBE +
       UDP_PROBE +
       `(async()=>{const out={ports:{}};` +
-      `for(const pt of ${JSON.stringify(ports)})out.ports[pt]=await probe(${JSON.stringify(custodian)},pt);` +
-      `out.udp=await udp(${JSON.stringify(custodian)},${SLOT_RESOLVER_BASE});` +
+      `for(const pt of ${JSON.stringify(CUSTODIAN_PORTS)})out.ports[pt]=await probe(${JSON.stringify(custodian)},pt);` +
+      `out.udp=await udp(${JSON.stringify(custodian)},53);` +
       `console.log("PLAIN-SEEN "+JSON.stringify(out))})()`;
     const seen = probeJson<{ ports: Record<string, string>; udp: string }>(
       await kubectl(this, ["exec", `pod/${PLAIN_POD}`, "--", "node", "-e", script]),
       "PLAIN-SEEN ",
     );
     // The control: the Orchestrator of the Instance, which the NetworkPolicy admits, connects to the
-    // inbound port of the same pod.
+    // Harness's port of the same pod.
     const control = (
       await kubectl(this, [
         "exec",
@@ -554,34 +544,39 @@ When(
         "--",
         "node",
         "-e",
-        `${CONNECT_PROBE}probe(${JSON.stringify(custodian)},${CUSTODIAN_INBOUND_PORT}).then((r)=>console.log(r))`,
+        `${CONNECT_PROBE}probe(${JSON.stringify(custodian)},${ORCHESTRATOR_HARNESS_PORT}).then((r)=>console.log(r))`,
       ])
     ).trim();
     p.plain = { custodian, ports: seen.ports, udp: seen.udp, control };
   },
 );
 
-Then(
-  "only the Custodian's health port answered it, and no slot listener, resolver, inbound or control port did",
-  function (this: E2EWorld): void {
-    const plain = probeOf(this).plain;
-    assert.ok(plain, "the plain pod dialed the Custodian pod");
-    assert.equal(
-      plain.control,
-      "connected",
-      `the Instance's Orchestrator connects to the inbound port (got: ${plain.control})`,
+/** ADR-0058: a dial toward a Custodian's Harness or Effector comes from the Orchestrator alone. A
+ * Custodian has no port that answers any peer: its probes are exec probes. */
+Then("no port of the Custodian answered it, and the Orchestrator's pod connected", function (this: E2EWorld): void {
+  const plain = probeOf(this).plain;
+  assert.ok(plain, "the plain pod dialed the Custodian pod");
+  assert.equal(
+    plain.control,
+    "connected",
+    `the Instance's Orchestrator connects to the Harness's port (got: ${plain.control})`,
+  );
+  assert.deepEqual(
+    Object.keys(plain.ports)
+      .map(Number)
+      .sort((x, y) => x - y),
+    [...CUSTODIAN_PORTS].sort((x, y) => x - y),
+  );
+  for (const [port, result] of Object.entries(plain.ports)) {
+    assert.match(
+      result,
+      /^(timeout|EHOSTUNREACH)$/,
+      `port ${port} of the Custodian pod ${plain.custodian} gave a plain pod no answer (got: ${JSON.stringify(plain.ports)})`,
     );
-    for (const [port, result] of Object.entries(plain.ports)) {
-      if (Number(port) === CUSTODIAN_HEALTH_PORT) {
-        assert.equal(result, "connected", `the health port answers any peer (got: ${result})`);
-        continue;
-      }
-      assert.notEqual(
-        result,
-        "connected",
-        `port ${port} of the Custodian pod ${plain.custodian} gave a plain pod no connection (got: ${JSON.stringify(plain.ports)})`,
-      );
-    }
-    assert.equal(plain.udp, "no answer", `a DNS query to a slot's resolver got no answer (got: ${plain.udp})`);
-  },
-);
+  }
+  assert.equal(
+    plain.udp,
+    "no answer",
+    `a DNS query to the Custodian's resolver port got no answer (got: ${plain.udp})`,
+  );
+});
