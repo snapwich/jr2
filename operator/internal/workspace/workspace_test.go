@@ -473,8 +473,17 @@ func TestJudge(t *testing.T) {
 	}
 	failed := pod.DeepCopy()
 	failed.Status = corev1.PodStatus{Phase: corev1.PodFailed, Reason: "Evicted", Message: "The node was low on resource: memory."}
-	if l := Judge("sandbox", "p", "u1", failed, nil, now); l == nil || l.Reason != "PodFailed" || !strings.Contains(l.Message, "Evicted") {
-		t.Fatalf("failed: %+v", l)
+	if l := Judge("sandbox", "p", "u1", failed, nil, now); l == nil || l.Reason != "Evicted" || l.Message != "The node was low on resource: memory." {
+		t.Fatalf("failed with the pod's own reason and message: %+v", l)
+	}
+	failed.Status.Reason = ""
+	if l := Judge("sandbox", "p", "u1", failed, nil, now); l == nil || l.Reason != "PodFailed" {
+		t.Fatalf("failed with no reason of its own: %+v", l)
+	}
+	done := pod.DeepCopy()
+	done.Status = corev1.PodStatus{Phase: corev1.PodSucceeded, Reason: "Terminated", Message: "the node shut down"}
+	if l := Judge("custodian", "p", "u1", done, nil, now); l == nil || l.Reason != "Terminated" || l.Message != "the node shut down" {
+		t.Fatalf("succeeded with the pod's own reason and message: %+v", l)
 	}
 	del := pod.DeepCopy()
 	del.DeletionTimestamp = &now

@@ -1,22 +1,22 @@
-// The Orchestrator's half of agent-sandbox (ADR-0001, ADR-0021, ADR-0063, ADR-0064): it writes the Sandbox CR with
-// the whole pod in its template, records the first pod's UID with the label that jr2's created-once policy reads, and
-// judges the pod from its Pod watch — Lost when the pod is gone or ended, with the pod's own reason, written on the CR
-// as jr2's verdict. A quota's refusal of a pod of the pair is a wait with the API server's words. The CR's shutdown time is the
-// Lease's: agent-sandbox deletes a Sandbox whose Lease stopped, and the garbage collector what it owns.
+// The operator's half of agent-sandbox (ADR-0001, ADR-0021, ADR-0063, ADR-0064): it writes the Sandbox CR with the
+// whole pod in its template, records the first pod's UID with the label that jr2's created-once policy reads, and
+// judges each pod of the pair — Lost when the pod is gone or ended, with the pod's own reason, written in the status of
+// the Workspace object as the operator's verdict. A quota's refusal of a pod of the pair is a wait with the API server's
+// words. The CR's shutdown time is the Lease's: agent-sandbox deletes a Sandbox whose Lease stopped, and the garbage
+// collector what it owns.
 //
-// The eviction check is a stand-in Sandbox in the Instance's namespace with the run label, so the Orchestrator's watch
-// judges it as it judges its own: one busybox container that fills an emptyDir past its size limit, which the kubelet
-// evicts. No check here takes another identity or goes around a boundary.
+// The eviction check fills the Harness's /tmp, an emptyDir with a sizeLimit, past its limit, so the kubelet evicts the
+// run's Custodian pod. No check here takes another identity or goes around a boundary.
 
 import { Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
+import { workspaceView, type WorkspaceView } from "@jr2/orchestrator/internal";
 import { kubectl, waitForAttached, waitForReadySandbox } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
-const EVICTED = "jr2-e2e-evicted";
 const QUOTA = "jr2-e2e-quota";
 const WORKSPACES = "workspaces.jr2.dev";
 
@@ -39,10 +39,14 @@ async function crOf(world: E2EWorld, name: string): Promise<SandboxCR | undefine
 
 const sandboxName = new WeakMap<E2EWorld, string>();
 
-async function deletePod(world: E2EWorld): Promise<void> {
+async function deletePod(
+  world: E2EWorld,
+  grace: "--grace-period=1" | "--grace-period=0" = "--grace-period=1",
+): Promise<void> {
   const name = (await waitForReadySandbox(world)).metadata.name;
   sandboxName.set(world, name);
-  const d = await run(world, ["delete", "pod", name, "--grace-period=1", "--wait=true"]);
+  const force = grace === "--grace-period=0" ? ["--force"] : [];
+  const d = await run(world, ["delete", "pod", name, grace, ...force, "--wait=true"]);
   assert.ok(d.ok, d.said);
 }
 
@@ -54,6 +58,12 @@ When("the run's attached Sandbox pod is deleted", { timeout: 180_000 }, async fu
 
 When("the run's Sandbox pod is deleted", { timeout: 120_000 }, async function (this: E2EWorld): Promise<void> {
   await deletePod(this);
+});
+
+// A delete with no grace period removes the pod at once: the operator's watch never sees it with a deletionTimestamp
+// (the verdict `PodTerminating`), only gone (`PodDeleted`), as a pod that a node took with it (ADR-0021).
+When("the run's Sandbox pod is deleted at once", { timeout: 120_000 }, async function (this: E2EWorld): Promise<void> {
+  await deletePod(this, "--grace-period=0");
 });
 
 Then(
@@ -74,52 +84,41 @@ Then(
   },
 );
 
-/** Each value of the Sandbox's `jr2.dev/lost` that a watch of the CR saw: the run's teardown can delete the CR a
- * moment after the verdict, so a later read could miss it. */
-const verdictsSeen = new WeakMap<E2EWorld, string[]>();
+/** The run's one Workspace object, by the Orchestrator's own reader (ADR-0001). */
+async function workspaceOf(world: E2EWorld): Promise<WorkspaceView> {
+  const out = JSON.parse(
+    await kubectl(world, ["get", WORKSPACES, "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]),
+  ) as { items?: unknown[] };
+  const views = (out.items ?? []).map((o) => workspaceView(o)).filter((v): v is WorkspaceView => v !== undefined);
+  assert.equal(views.length, 1, `the run has one Workspace object (${JSON.stringify(views.map((v) => v.name))})`);
+  return views[0]!;
+}
 
-When("I watch the run's Sandbox", async function (this: E2EWorld): Promise<void> {
-  const name = sandboxName.get(this) ?? this.sandboxBefore!;
-  sandboxName.set(this, name);
-  const seen: string[] = [];
-  verdictsSeen.set(this, seen);
-  const child = spawn("kubectl", [
-    "--namespace",
-    this.namespace!,
-    "get",
-    SANDBOX_KIND,
-    name,
-    "--watch",
-    "-o",
-    'jsonpath={.metadata.annotations.jr2\\.dev/lost}{"|"}{.metadata.annotations.jr2\\.dev/pod-uid}{"\\n"}',
-  ]);
-  let buf = "";
-  child.stdout.on("data", (d: Buffer) => {
-    buf += d.toString();
-    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
-      seen.push(buf.slice(0, nl));
-      buf = buf.slice(nl + 1);
-    }
-  });
-  this.closers.push(async () => void child.kill());
-});
-
+/** The operator judges each pod of a pair by the UID that it recorded, and writes the verdict in the status of the
+ * Workspace object: the phase `Lost`, with the pod, its UID, its reason and its message (ADR-0021). No Orchestrator
+ * runs while this step reads it, so the verdict is the operator's alone. */
 Then(
-  "the run's Sandbox carried jr2's verdict {string}",
+  "the run's Workspace object is Lost with the reason {string}, for the Sandbox pod that it recorded, while no orchestrator runs",
   { timeout: 120_000 },
   async function (this: E2EWorld, reason: string): Promise<void> {
-    const seen = verdictsSeen.get(this)!;
-    for (let i = 0; ; i++) {
-      const line = seen.find((l) => l.split("|")[0] !== "");
-      if (line !== undefined) {
-        const [lost, uid] = line.split("|");
-        assert.equal((JSON.parse(lost!) as { reason: string }).reason, reason);
-        assert.ok(uid, "the first pod's UID is recorded with it");
-        return;
-      }
-      assert.ok(i < 90, `no verdict on the Sandbox in 90 s (seen: ${JSON.stringify(seen)})`);
-      await sleep(1000);
+    const orchestrators = await kubectl(this, ["get", "pods", "-l", "app=jr2-orchestrator", "-o", "name"]);
+    assert.equal(orchestrators.trim(), "", "no Orchestrator pod runs");
+    let ws: WorkspaceView | undefined;
+    for (const deadline = Date.now() + 90_000; Date.now() < deadline; await sleep(1000)) {
+      ws = await workspaceOf(this);
+      if (ws.phase === "Lost") break;
     }
+    assert.equal(ws?.phase, "Lost", `the operator judged the Workspace Lost in 90 s: ${JSON.stringify(ws)}`);
+    assert.equal(ws.lost?.reason, reason, JSON.stringify(ws.lost));
+    assert.equal(ws.lost?.pod, "sandbox", JSON.stringify(ws.lost));
+    const uid = ws.sandbox.pod?.uid;
+    assert.ok(uid, `the Sandbox pod's UID is recorded: ${JSON.stringify(ws.sandbox)}`);
+    const raw = JSON.parse(await kubectl(this, ["get", WORKSPACES, ws.name, "-o", "json"])) as {
+      status?: { lost?: { uid?: string } };
+    };
+    assert.equal(raw.status?.lost?.uid, uid, "the verdict names the pod that was recorded");
+    const orchestratorsAfter = await kubectl(this, ["get", "pods", "-l", "app=jr2-orchestrator", "-o", "name"]);
+    assert.equal(orchestratorsAfter.trim(), "", "still no Orchestrator pod runs");
   },
 );
 
@@ -207,73 +206,94 @@ Then(
   },
 );
 
+/** The size of the Harness's `/tmp`, an emptyDir on the node's disk (`tmpLimit`, `operator/internal/workspace/compose.go`):
+ * past it the kubelet evicts the Custodian pod. */
+const HARNESS_TMP_MIB = 1024;
+
+/** A verdict that a watch of the Workspace object saw. */
+type LostSeen = { pod: string; name: string; reason: string; uid: string; message: string };
+
+/** What the eviction scenario keeps: the Custodian pod and its UID, and each verdict that the watch saw. The run's
+ * teardown deletes the Workspace object soon after its verdict, so a later read could miss it. */
+const evicted = new WeakMap<E2EWorld, { pod: string; uid?: string; seen: LostSeen[]; said: string[] }>();
+
+/**
+ * The kubelet evicts a pod of the run's Workspace: the Harness's `/tmp` is an emptyDir with a sizeLimit, and a write
+ * past it makes the kubelet evict the Custodian pod, as a node-pressure eviction ends a pod in place (ADR-0021). The
+ * `harness` container has no shell: its own node writes the file, in steps of 16 MiB, past the limit. A Sandbox pod has
+ * no emptyDir on the node's disk with a sizeLimit (`/work` has none; its memory volumes are tmpfs of a fixed size, where
+ * a write past the size fails with ENOSPC) and no container with a limit of the node's disk, so the tier has no way to
+ * make the kubelet evict it.
+ */
 When(
-  "a Sandbox of the run label fills an emptyDir past its size limit",
+  "the Harness writes its \\/tmp past the size limit of its volume",
   { timeout: 180_000 },
   async function (this: E2EWorld): Promise<void> {
-    const ns = this.namespace!;
-    const sandbox = {
-      apiVersion: "agents.x-k8s.io/v1beta1",
-      kind: "Sandbox",
-      metadata: { name: EVICTED, namespace: ns, labels: { "jr2.dev/run": "jr2-e2e-evicted" } },
-      spec: {
-        service: false,
-        shutdownPolicy: "Delete",
-        shutdownTime: new Date(Date.now() + 15 * 60_000).toISOString().replace(/\.\d+Z$/, "Z"),
-        podTemplate: {
-          metadata: { labels: { "sandbox.jr2.dev/name": EVICTED } },
-          spec: {
-            automountServiceAccountToken: false,
-            restartPolicy: "Always",
-            securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: "RuntimeDefault" } },
-            containers: [
-              {
-                name: "c",
-                // ECR Public, not Docker Hub: Docker Hub limits the pulls of a client with no login, which a hosted runner hits.
-                image: "public.ecr.aws/docker/library/busybox:1.37",
-                command: ["sh", "-c", "sleep 5; dd if=/dev/zero of=/scratch/f bs=1M count=16; sleep 3600"],
-                resources: { requests: { cpu: "1m", memory: "8Mi" }, limits: { cpu: "50m", memory: "32Mi" } },
-                securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
-                volumeMounts: [{ name: "scratch", mountPath: "/scratch" }],
-              },
-            ],
-            volumes: [{ name: "scratch", emptyDir: { sizeLimit: "2Mi" } }],
-          },
-        },
-      },
-    };
-    const made = await run(this, ["create", "-f", "-"], JSON.stringify(sandbox));
-    assert.ok(made.ok, made.said);
-    sandboxName.set(this, EVICTED);
-    this.closers.push(async () => {
-      await run(this, ["delete", SANDBOX_KIND, EVICTED, "--ignore-not-found", "--wait=false"]);
+    const ws = await workspaceOf(this);
+    const pod = ws.custodian.pod?.name;
+    assert.ok(pod, `the Workspace object names its Custodian pod: ${JSON.stringify(ws.custodian)}`);
+    const seen: LostSeen[] = [];
+    const said: string[] = [];
+    evicted.set(this, { pod, uid: ws.custodian.pod?.uid, seen, said });
+    const child = spawn("kubectl", [
+      "--namespace",
+      this.namespace!,
+      "get",
+      WORKSPACES,
+      ws.name,
+      "--watch",
+      "-o",
+      'jsonpath={.status.lost.pod}{"|"}{.status.lost.name}{"|"}{.status.lost.reason}{"|"}{.status.lost.uid}{"|"}{.status.lost.message}{"\\n"}',
+    ]);
+    let buf = "";
+    child.stdout.on("data", (d: Buffer) => {
+      buf += d.toString();
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        said.push(buf.slice(0, nl));
+        const [lostPod = "", name = "", reason = "", uid = "", ...message] = buf.slice(0, nl).split("|");
+        if (reason !== "") seen.push({ pod: lostPod, name, reason, uid, message: message.join("|") });
+        buf = buf.slice(nl + 1);
+      }
     });
+    child.stderr.on("data", (d: Buffer) => said.push(`stderr: ${d.toString().trim()}`));
+    this.closers.push(async () => void child.kill());
+    const r = await run(this, [
+      "exec",
+      pod,
+      "-c",
+      "harness",
+      "--",
+      "/usr/local/bin/node",
+      "-e",
+      `const fs=require("fs");const fd=fs.openSync("/tmp/jr2-e2e-fill","w");const b=Buffer.alloc(16<<20,1);` +
+        `for(let i=0;i<${(HARNESS_TMP_MIB + 128) / 16};i++)fs.writeSync(fd,b);fs.fsyncSync(fd);console.log("FILLED")`,
+    ]);
+    // The kubelet can evict the pod while the write runs, and then the exec ends with the container.
+    assert.ok(r.ok || /terminated|not found|exit code 137|connection/i.test(r.said), `the write ran: ${r.said}`);
   },
 );
 
 Then(
-  "the Sandbox's verdict is the kubelet's eviction, in the kubelet's words",
+  "the run's Workspace object is Lost with the kubelet's eviction of the Custodian pod, in the kubelet's words",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
-    for (let i = 0; ; i++) {
-      const cr = await crOf(this, EVICTED);
-      const raw = cr?.metadata.annotations?.["jr2.dev/lost"];
-      if (raw !== undefined) {
-        const lost = JSON.parse(raw) as { reason: string; message: string };
-        assert.equal(lost.reason, "Evicted");
-        assert.match(lost.message, /scratch|ephemeral|limit/i, lost.message);
-        assert.ok(cr!.metadata.annotations?.["jr2.dev/pod-uid"], "the pod was recorded first");
-        const pod = JSON.parse(await kubectl(this, ["get", "pod", EVICTED, "-o", "json"])) as {
-          metadata: { uid: string };
-          status: { phase: string; reason?: string };
-        };
-        assert.equal(pod.status.phase, "Failed");
-        assert.equal(pod.metadata.uid, cr!.metadata.annotations?.["jr2.dev/pod-uid"], "the same pod, ended in place");
-        return;
-      }
-      assert.ok(i < 240, `no verdict in 240 s (annotations: ${JSON.stringify(cr?.metadata.annotations)})`);
-      await sleep(1000);
-    }
+    const { pod, uid, seen, said } = evicted.get(this)!;
+    for (const deadline = Date.now() + 270_000; seen.length === 0 && Date.now() < deadline; ) await sleep(1000);
+    assert.ok(
+      seen.length > 0,
+      `the Workspace was not Lost in 270 s (the watch saw: ${JSON.stringify(said.slice(-20))})`,
+    );
+    const lost = seen[0]!;
+    assert.equal(lost.pod, "custodian", JSON.stringify(lost));
+    assert.equal(lost.name, pod, JSON.stringify(lost));
+    assert.equal(lost.uid, uid, `the verdict names the pod that was recorded: ${JSON.stringify(lost)}`);
+    assert.equal(lost.reason, "Evicted", JSON.stringify(lost));
+    // The kubelet's own words for an emptyDir past its sizeLimit, as the pod's status message holds them.
+    assert.match(
+      lost.message,
+      /^Usage of EmptyDir volume "harness-tmp" exceeds the limit "1Gi"\.?/,
+      `the verdict has the kubelet's message: ${JSON.stringify(lost)}`,
+    );
   },
 );
 

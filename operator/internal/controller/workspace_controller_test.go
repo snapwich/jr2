@@ -568,8 +568,8 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(k8sClient.Status().Update(ctx, sp)).To(Succeed())
 		w := settle(name)
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
-		Expect(w.Status.Lost.Reason).To(Equal("PodFailed"))
-		Expect(w.Status.Lost.Message).To(ContainSubstring("low on resource"))
+		Expect(w.Status.Lost.Reason).To(Equal("Evicted"))
+		Expect(w.Status.Lost.Message).To(Equal("The node was low on resource: memory."))
 	})
 
 	It("does not take a pod that another controller owns as the Sandbox's pod", func() {

@@ -125,8 +125,10 @@ spec:
                     type: string
                   reason:
                     description: |-
-                      Reason is a word: `PodDeleted`, `PodReplaced`, `PodFailed`, `PodSucceeded`, `PodTerminating`,
-                      `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
+                      Reason is a word. For a pod that ended in place (Failed or Succeeded), it is the pod's own
+                      status.reason, such as the kubelet's `Evicted` or `Terminated`, or `PodFailed` or
+                      `PodSucceeded` when the pod has no reason of its own. Else it is one of `PodDeleted`,
+                      `PodReplaced`, `PodTerminating`, `DeletionByTaintManager`, `DeletionByPodGC`, `SandboxGone`.
                     type: string
                   uid:
                     description: UID is the pod's recorded UID.
