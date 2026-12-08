@@ -280,7 +280,9 @@ When(
 
 // The quota admits the pods that live now, so the first pod of the run's pair is refused: the Custodian pod, which the
 // operator makes before the Sandbox CR (ADR-0001). The operator records the API server's answer to its create in
-// status.custodian.refusal, and the Orchestrator reads it as the wait (ADR-0063, ADR-0064).
+// status.custodian.refusal, and the Orchestrator reads it as the wait (ADR-0063, ADR-0064). The operator tries the
+// create again every 15 seconds, and writes its record of each try before the create (ADR-0021), so a read can see
+// that record beside the last refusal.
 Then(
   "the run waits for quota in the API server's words",
   { timeout: 180_000 },
@@ -294,12 +296,11 @@ Then(
         assert.match(wait.message, /exceeded quota: jr2-e2e-quota/);
         const ws = JSON.parse(
           await kubectl(this, ["get", WORKSPACES, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
-        ) as { items: Array<{ status?: { phase?: string; custodian?: { refusal?: string; pod?: unknown } } }> };
+        ) as { items: Array<{ status?: { phase?: string; custodian?: { refusal?: string } } }> };
         assert.equal(ws.items.length, 1);
         const st = ws.items[0]!.status;
         assert.equal(st?.phase, "Pending");
         assert.match(st?.custodian?.refusal ?? "", /exceeded quota: jr2-e2e-quota/);
-        assert.equal(st?.custodian?.pod, undefined, "the refused Custodian pod is recorded");
         // No Sandbox CR before the Custodian pod is Ready (ADR-0001).
         const crs = JSON.parse(
           await kubectl(this, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
