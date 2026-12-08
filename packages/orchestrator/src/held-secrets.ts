@@ -321,9 +321,6 @@ export type HeldBinding = {
   /** The one scheme that the Custodian swaps for it, in place of the token schemes and the bare
    * Stand-in (ADR-0059). Absent: the token schemes and the bare Stand-in. */
   scheme?: string;
-  /** A secret that the Workspace's Effector spends (ADR-0068), and the Harness never does.
-   * Absent: a Held secret of the Harness. Its name is {@link effectorBindingName} or {@link pushBindingName}. */
-  holder?: "effector";
   /** It rides a Basic pair (an http Effect's `basic` auth, a token push): a request to its host with
    * no credential gets 401 with `WWW-Authenticate: Basic`, so git sends its helper's pair. */
   basic?: true;
@@ -332,16 +329,6 @@ export type HeldBinding = {
    * ({@link gitPushStandIn}, minted from this name), which the push Secret holds as `password`. */
   push?: string;
 };
-
-/**
- * The binding name of an Effect secret of the Workspace's Effector (ADR-0068):
- * `effector_` and the secret's name, each character outside `[A-Za-z0-9]` written `_` and its two
- * hex digits. A Held secret's name is upper case, so no Held name takes this form, and the form is
- * one to one. It is an env name, as the Custodian's files of values need.
- */
-export function effectorBindingName(secret: string): string {
-  return `effector_${secret.replace(/[^A-Za-z0-9]/g, (c) => `_${c.charCodeAt(0).toString(16).padStart(2, "0")}`)}`;
-}
 
 /** The binding name of the token of an entry's push Secret (`jr2-git-push-<hash>`): `push_<hash>`. */
 export function pushBindingName(pushSecret: string): string {

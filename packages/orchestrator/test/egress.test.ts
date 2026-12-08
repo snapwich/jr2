@@ -275,7 +275,7 @@ test("a host that jr2 itself calls needs no entry: a model endpoint with no key,
   assert.doesNotThrow(() => secretPlacementsOf({ secrets: [{ name: "S3", value: "a-long-enough-key" }] }, effector));
 });
 
-test("an http Effect whose secret sits in its url and in its auth is refused: one file cannot hold both", () => {
+test("an http Effect whose secret sits in its url and in its auth is accepted: the Effector holds the value once (ADR-0068)", () => {
   const body = (actors: Record<string, unknown>) =>
     workspace(
       jr2Setup({ events: [], actors: actors as never }).createMachine({ on: { "workspace.lost": {} }, id: "b" }),
@@ -298,7 +298,10 @@ test("an http Effect whose secret sits in its url and in its auth is refused: on
   });
   const same = placementWalkOf([{ name: "ticket", machine: body({ notify: both }) }]);
   assert.equal((same.workspaces[0]!.pod.effects[0] as { urlSecrets?: string[] }).urlSecrets, undefined);
-  assert.throws(() => secretPlacementsOf(config, same), /one file cannot hold both\. Name two secrets/);
+  assert.deepEqual(
+    secretPlacementsOf(config, same).sandbox[0]!.secrets.map((s) => s.name),
+    ["tg"],
+  );
 });
 
 test("the host and port of an SSH Repo url: 22 by default", () => {

@@ -397,9 +397,6 @@ function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): Secr
     );
   };
   for (const s of plan.secrets) add(s.name, s.source);
-  // A secret of a file-body `http`: the Effector, a container of the Custodian, calls the Effect's
-  // target itself, so it holds the value (ADR-0068).
-  for (const c of plan.custodian) add(c.name, c.binding.source);
   return out;
 }
 
@@ -416,9 +413,7 @@ export function heldPartOf(
   const { config } = input;
   const { pod: id, where } = pod;
   const names = input.placements.held.find((p) => p.pod === id)?.names ?? [];
-  const bindings = input.heldManifest.secrets.filter(
-    (b) => names.includes(b.name) && b.holder === undefined && b.push === undefined,
-  );
+  const bindings = input.heldManifest.secrets.filter((b) => names.includes(b.name) && b.push === undefined);
   const granted = new Set(pod.granted);
   const held: HeldFact[] = bindings.map((b) => ({
     name: b.name,
@@ -551,7 +546,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     const effectorLiterals: Record<string, string> = {};
     for (const f of files) {
       if (f.secret !== effectorSecretName(id)) continue;
-      const value = plan?.values[f.name] ?? plan?.custodianValues[f.name] ?? input.effectValues[f.name];
+      const value = plan?.values[f.name] ?? input.effectValues[f.name];
       if (value === undefined)
         throw new Error(`${where}: the literal value of the Effect secret ${f.name} is not known — a jr2 defect`);
       effectorLiterals[f.name] = value;

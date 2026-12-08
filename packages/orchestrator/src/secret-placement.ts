@@ -32,8 +32,6 @@
 
 import { createHash } from "node:crypto";
 import {
-  effectorBindingName,
-  leafStem,
   providerClaims,
   sourceOf,
   workspaceHeldPod,
@@ -47,7 +45,7 @@ import { needsASlot } from "./effect.ts";
 import { declaredPushKinds, pushRefusal } from "./git-push.ts";
 import { INSTANCE_HARNESS_HELD_POD } from "./names.ts";
 import { egressWarnings, httpHostOf, parseEgressList, sshHostOf, type EgressItem, type HostPort } from "./egress.ts";
-import { routeText, TOKEN_SCHEMES, type CarriedEffect, type WorkspacePod } from "./parts.ts";
+import { routeText, type CarriedEffect, type WorkspacePod } from "./parts.ts";
 
 /** The shortest Effect secret jr2 accepts (ADR-0068) — the Effector refuses a shorter file at start. */
 export const EFFECT_SECRET_MIN_LENGTH = 8;
@@ -160,17 +158,12 @@ export type SandboxEffectorPlan = {
   /** The `workspace()`'s `effector: { image }`, as written: the image of each Command pod of a
    * credentialed command. Absent → the Sandbox Image. */
   image?: string;
-  /** Every Effect secret its Effects name that it holds as a value, in list order: a credentialed
-   * command's, and one in a url's path. */
+  /** Every Effect secret its Effects name, in list order: a credentialed command's, and one in the url
+   * or a header of a file-body `http`. The Effector calls the Effect's target itself, so it holds each
+   * value (ADR-0068). */
   secrets: EffectSecret[];
   /** The literal values of `secrets`, by name — host-side only. */
   values: Record<string, string>;
-  /** Every Effect secret that rides a header of its file-body `http`s (a bearer, a Basic password, a
-   * header secret), in list order. The Effector calls the Effect's target itself, so it holds the
-   * value (ADR-0068). */
-  custodian: Array<{ name: string; binding: HeldBinding }>;
-  /** The literal values of `custodian`, by binding name — host-side only. */
-  custodianValues: Record<string, string>;
   /** The targets its file-body `http`s name, with their secrets. */
   targets: EffectorTargetConfig[];
   /** Its pushes, by Repo Slot: each one spends the push Secret of the entry that its url matches. */
@@ -218,7 +211,6 @@ export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, _opt
   for (const ws of walk.workspaces) {
     refuseWithNoSlot(ws);
     pushesOf(config, ws);
-    custodianHeldOf(ws);
   }
 }
 
@@ -357,8 +349,7 @@ export function secretPlacementsOf(
     // Two plans of one pod key would give a Workspace's Effector another's secrets (ADR-0059).
     if (sandbox.some((p) => p.pod === plan.pod)) throw sharedPodKey(plan.pod, plan.label);
     sandbox.push(plan);
-    // The Effector calls the target of a file-body `http` itself, so it holds each value (ADR-0068).
-    const holds = [...plan.secrets, ...plan.custodian].map((s) => s.name);
+    const holds = plan.secrets.map((s) => s.name);
     // Exact for a slot the Machine binds; for one the run or a customize() binds, the entry is
     // the one its url matches at provision (ADR-0051).
     const pushes = plan.pushes.map(
@@ -387,24 +378,7 @@ function sandboxPlanOf(
   values: Record<string, string>,
 ): SandboxEffectorPlan {
   const named = new Set(ws.pod.effects.flatMap((e) => e.secrets ?? []));
-  const custodian = custodianHeldOf(ws);
-  const own = secrets.filter((s) => named.has(s.name) && !custodian.has(s.name));
-  const bindings: Array<{ name: string; binding: HeldBinding }> = [];
-  const custodianValues: Record<string, string> = {};
-  for (const s of secrets) {
-    const held = custodian.get(s.name);
-    if (held === undefined) continue;
-    const binding: HeldBinding = {
-      name: effectorBindingName(s.name),
-      source: s.source,
-      hosts: held.hosts.map((h) => ({ ...h, leaf: leafStem(h.host, h.port) })),
-      headers: held.headers,
-      holder: "effector",
-      ...(held.basic ? { basic: true as const } : {}),
-    };
-    bindings.push({ name: s.name, binding });
-    if (s.source.kind === "literal" && values[s.name] !== undefined) custodianValues[binding.name] = values[s.name]!;
-  }
+  const own = secrets.filter((s) => named.has(s.name));
   const targets: EffectorTargetConfig[] = [];
   for (const effect of ws.pod.effects) {
     if (effect.kind !== "http") continue;
@@ -425,85 +399,11 @@ function sandboxPlanOf(
     ...(ws.pod.effector ? { image: ws.pod.effector.image } : {}),
     secrets: own,
     values: Object.fromEntries(Object.entries(values).filter(([name]) => own.some((s) => s.name === name))),
-    custodian: bindings,
-    custodianValues,
     targets,
     pushes,
     commands,
     effects: ws.pod.effects.map((e) => `${ws.workflow}/${e.name}`),
   };
-}
-
-/** The token schemes as a refusal names them: `"Bearer", "Token", … or "SSWS"`. */
-const schemeList = `${TOKEN_SCHEMES.slice(0, -1)
-  .map((t) => `"${t}"`)
-  .join(", ")} or "${TOKEN_SCHEMES.at(-1)}"`;
-
-/** The longest binding name the Custodian's control process takes (an env name, ADR-0059). */
-const BINDING_NAME_MAX = 128;
-
-type CustodianHeld = { hosts: Array<{ host: string; port: number }>; headers: string[]; basic: boolean };
-
-/**
- * The secrets that ride a header of the Workspace's file-body `http`s (ADR-0068), by name: the
- * targets and headers the Custodian binds each to, and whether it rides Basic. Throws, with the fix,
- * on a form the Custodian cannot swap (ADR-0059: the Stand-in alone, a scheme of `TOKEN_SCHEMES` and the Stand-in, or
- * a Basic pair whose password is the Stand-in), on a target whose scheme does not agree with its
- * port (the Custodian reads plain HTTP on port 80 alone, ADR-0084), on a secret that the Effector
- * must also hold as a value (in a url's path, or in a credentialed command's env: its file holds one
- * of the two), and on a name too long for a binding.
- */
-function custodianHeldOf(ws: PlacedWorkspace): Map<string, CustodianHeld> {
-  const out = new Map<string, CustodianHeld>();
-  const asValue = new Map<string, string>();
-  for (const effect of ws.pod.effects) {
-    if (effect.kind === "command") for (const s of effect.secrets ?? []) asValue.set(s, `the command "${effect.name}"`);
-    if (effect.kind === "http") for (const s of effect.urlSecrets ?? []) asValue.set(s, `the url of "${effect.name}"`);
-  }
-  for (const effect of ws.pod.effects) {
-    if (effect.kind !== "http" || effect.target === undefined) continue;
-    const t = effect.target;
-    for (const h of effect.headerSecrets ?? []) {
-      const at = `workflow "${ws.workflow}": the http Effect "${effect.name}" runs in ${workspaceLabel(ws)}`;
-      if (h.form === "other") {
-        throw new Error(
-          `${at}, and its ${h.header} header holds secret("${h.secret}") in a form the Custodian cannot swap: ` +
-            "the Custodian holds the header secret of the Workspace's Effector, and swaps its Stand-in when the header is the " +
-            `secret alone, a scheme, one space and the secret, where the scheme is ${schemeList} in any case, or a ` +
-            "Basic pair whose user is text and whose password is the secret (ADR-0068, ADR-0059)",
-        );
-      }
-      if ((t.scheme === "http") !== (t.port === 80)) {
-        throw new Error(
-          `${at}, and its ${h.header} header holds secret("${h.secret}"), which the Custodian holds, toward ` +
-            `${t.scheme}://${t.host}:${t.port}: the Custodian reads plain HTTP on port 80 alone and ends TLS on each ` +
-            "other port of a host it holds a secret for, so this call cannot work. Use https on a port other than 80, " +
-            "or http on port 80 (ADR-0068, ADR-0084)",
-        );
-      }
-      const also = h.url ? `the url of "${effect.name}"` : asValue.get(h.secret);
-      if (also !== undefined) {
-        throw new Error(
-          `${at}, and secret("${h.secret}") rides its ${h.header} header, where the Custodian holds it, and ${also}, ` +
-            "where the Workspace's Effector holds its value: one file cannot hold both. Name two secrets (ADR-0068)",
-        );
-      }
-      if (effectorBindingName(h.secret).length > BINDING_NAME_MAX) {
-        throw new Error(
-          `${at}, and the name of secret("${h.secret}") is too long for the Custodian, which holds it: the binding ` +
-            `name "effector_" + the name, where each character other than a letter or a digit takes three, may have ` +
-            `at most ${BINDING_NAME_MAX} characters. Use a shorter name (ADR-0068)`,
-        );
-      }
-      const known = out.get(h.secret) ?? { hosts: [], headers: [], basic: false };
-      if (!known.hosts.some((x) => x.host === t.host && x.port === t.port))
-        known.hosts.push({ host: t.host, port: t.port });
-      if (!known.headers.includes(h.header)) known.headers.push(h.header);
-      known.basic ||= h.form === "basic";
-      out.set(h.secret, known);
-    }
-  }
-  return out;
 }
 
 /**
