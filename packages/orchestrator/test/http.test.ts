@@ -13,7 +13,6 @@ import { RunHost } from "../src/run-host.ts";
 import { DISPATCHED_BY_HEADER, KEY_ONLY_HEADER } from "../src/registration.ts";
 import { createApp } from "../src/http.ts";
 import { KIT_VERSION } from "../src/config.ts";
-import type { RepoStatus } from "../src/repos.ts";
 import { admittedIid, codingDef, gatedDef, mkStore, MockFlueClient, waitFor } from "./_fixtures.ts";
 import { existsSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
@@ -344,36 +343,6 @@ test("GET /runs/resolve truncates rather than dumping the table", async () => {
   const body = (await res.json()) as { runIds: string[]; truncated: boolean };
   assert.equal(body.runIds.length, 10);
   assert.equal(body.truncated, true);
-});
-
-test("GET /repos serves the data-plane switch and the Repos as the cluster reports them (ADR-0051)", async () => {
-  // ADR-0048's observability half, on ADR-0051's shape: the cache agent keeps retrying on its
-  // own, so this is read per request off the port, never a boot-time snapshot. An instance
-  // without a data plane (what `mkApp` builds) answers `{ dataPlane: false, repos: [] }` rather
-  // than 404 — "no Workspace runs here" is an answer.
-  const host = new RunHost({ store: await mkStore() });
-  const state: RepoStatus[] = [
-    {
-      key: "app-0123abcd",
-      url: "git@github.com:acme/app.git",
-      identity: "github.com/acme/app",
-      bound: true,
-      nodes: [{ node: "n1", present: false, synced: false, lastError: "Permission denied (publickey)." }],
-    },
-  ];
-  const app = createApp(host, undefined, { dataPlane: true, repos: async () => state });
-
-  const res = await app.request("/repos");
-  assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { dataPlane: true, repos: state });
-
-  // Mutating the port's answer (a clone that finally succeeded) shows on the NEXT read.
-  state[0] = { ...state[0]!, nodes: [{ node: "n1", present: true, synced: true }] };
-  const after = (await (await app.request("/repos")).json()) as { repos: RepoStatus[] };
-  assert.equal(after.repos[0]!.nodes[0]!.present, true);
-
-  const none = await (await mkApp()).app.request("/repos");
-  assert.deepEqual(await none.json(), { dataPlane: false, repos: [] });
 });
 
 test("SSE: GET /runs/:id/events on a PARKED run streams its status, then `gone` (ADR-0022, ADR-0025)", async () => {

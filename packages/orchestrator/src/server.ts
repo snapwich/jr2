@@ -143,8 +143,8 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   // an Assembly with no `jr2.config.ts` binds `undefined`, which is the defaults; no current
   // Assembly binds nothing. In that window no run runs: the boot defers its restore to the first
   // publish, which binds a config before it restores (instance.ts), and no Workflow is registered
-  // to start. The read routes (`GET /repos`, `GET /assembly`, `/healthz`, the feeds) read no
-  // config, so they answer in the window.
+  // to start. The read routes (`GET /assembly`, `/healthz`, the feeds) read no config, so they
+  // answer in the window.
   let config: JR2Config | undefined;
   let bound = false;
   // The current Assembly's hash, beside its config: a held run's provision names it (ADR-0069).
@@ -222,7 +222,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     ...(hookDigests ? { hookDigests: hookDigests.current } : {}),
     signingKey,
     sandbox,
-    dataPlane,
     // The door reads the same image map a provision reads (ADR-0069): a `file:` context whose
     // digest it lacks is refused at the publish rather than at the first provision.
     ...(dataPlane
