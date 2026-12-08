@@ -158,10 +158,8 @@ When(
   async function (this: E2EWorld): Promise<void> {
     const name = this.sandboxBefore!;
     sandboxName.set(this, name);
-    const pair = (
-      await kubectl(this, ["get", "workspaces.jr2.dev", name, "-o", "jsonpath={.metadata.labels.jr2\\.dev/pair}"])
-    ).trim();
-    assert.ok(pair, `the Workspace object ${name} names its pair`);
+    const pair = (await kubectl(this, ["get", "pod", name, "-o", "jsonpath={.metadata.labels.jr2\\.dev/pair}"])).trim();
+    assert.ok(pair, `the Sandbox pod ${name} names its pair`);
     pairOf.set(this, pair);
     const soon = new Date(Date.now() + 10_000).toISOString().replace(/\.\d+Z$/, "Z");
     const p = await run(this, [
