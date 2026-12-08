@@ -15,7 +15,7 @@ import { fakeKube, type FakeCall, type FakeKube } from "./_fake-kube.ts";
 import { packAssembly } from "../src/assembly-tar.ts";
 import { KIT_VERSION } from "../src/config.ts";
 import { assemblyHash } from "../src/content-hash.ts";
-import { EMPTY_HELD, workspaceHeldPod } from "../src/held-secrets.ts";
+import { workspaceHeldPod } from "../src/held-secrets.ts";
 import { kubeWorkspaces } from "../src/workspace-kube.ts";
 import { makeKeyCert } from "../src/key-cert.ts";
 import { placementKey } from "../src/placement-key.ts";

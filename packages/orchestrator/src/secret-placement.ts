@@ -44,7 +44,7 @@ import { hookParts } from "./hook-kinds/door.ts";
 import { needsASlot } from "./effect.ts";
 import { declaredPushKinds, pushRefusal } from "./git-push.ts";
 import { INSTANCE_HARNESS_HELD_POD } from "./names.ts";
-import { egressWarnings, httpHostOf, parseEgressList, sshHostOf, type EgressItem, type HostPort } from "./egress.ts";
+import { egressWarnings, parseEgressList, type EgressItem } from "./egress.ts";
 import { routeText, type CarriedEffect, type WorkspacePod } from "./parts.ts";
 
 /** The shortest Effect secret jr2 accepts (ADR-0068) — the Effector refuses a shorter file at start. */
@@ -118,19 +118,15 @@ export type HeldPodPlan = {
 };
 
 /**
- * One Workspace's Egress list, parsed, and the hosts that need no entry (ADR-0084):
- *
- * - `list`: the entries it may reach. A Workspace's own `egress`, else the Instance's. The Instance
- *   Custodian has no Sandbox, so its list is empty ({@link NO_EGRESS}).
- * - `effector`: the hosts to which the Workspace's Effector sends a secret: each `http` Effect's target
- *   that names one, and the host of each HTTPS push. Each is an Intercepted host and needs no entry.
- * - `repos`: the host and port of each SSH Repo that its Workspace binds, a Tunneled host.
+ * One Workspace's Egress list, parsed (ADR-0084): `list`, the entries it may reach. A Workspace's own
+ * `egress`, else the Instance's. The Instance Custodian has no Sandbox, so its list is empty
+ * ({@link NO_EGRESS}).
  */
-export type PodEgress = { list: EgressItem[]; effector: HostPort[]; repos: HostPort[] };
+export type PodEgress = { list: EgressItem[] };
 
-/** The Egress parts of the Instance Custodian, which has no Sandbox, and of each pod in
- * `refuseEffectSecrets`, which does not derive them. */
-const NO_EGRESS: PodEgress = { list: [], effector: [], repos: [] };
+/** The Egress list of the Instance Custodian, which has no Sandbox, and of each pod in
+ * `refuseEffectSecrets`, which does not parse it. */
+const NO_EGRESS: PodEgress = { list: [] };
 /** The config path of the Instance's Egress list, as a refusal and a warning name it. */
 const INSTANCE_EGRESS_AT = "jr2.config.ts at egress";
 
@@ -199,9 +195,9 @@ export type SecretPlacements = {
  *
  * It reads no Egress list: the door loads `jr2.config.ts` with no `.env`, so an entry that reads
  * `.env` is empty there. `jr2 up` and `jr2 check` refuse a bad entry in `convergedConfigRefusals`
- * (`egressFactsOf`), host-side. `_opts` is read by nothing.
+ * (`egressFactsOf`), host-side.
  */
-export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, _opts: { egress?: boolean } = {}): void {
+export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk): void {
   const { entries, namedBy } = namesOf(config, walk);
   heldPodsOf(config, walk, new Set(entries.map((e) => e.name)), false);
   for (const e of entries) {
@@ -683,36 +679,7 @@ function workspaceEgressOf(ws: PlacedWorkspace, instanceList: readonly EgressIte
   const own = ws.pod.egress;
   const list =
     own === undefined ? [...instanceList] : parseEgressList(`workflow "${ws.workflow}": workspace() egress`, own);
-  const effector: HostPort[] = [];
-  const add = (into: HostPort[], h: HostPort) => {
-    if (!into.some((x) => x.host === h.host && x.port === h.port)) into.push(h);
-  };
-  const slots = Object.keys(ws.pod.bindings);
-  for (const effect of ws.pod.effects) {
-    if (effect.kind === "http" && effect.target !== undefined) {
-      const target = { host: effect.target.host, port: effect.target.port };
-      // A target whose Effect names a secret in a header or its auth is a bound host of the
-      // Workspace's Effector: the Custodian holds that secret. A secret in the url's path stays in
-      // the Effector (ADR-0068), so a target with no other secret is a host jr2 uses with none.
-      const inUrl = effect.urlSecrets ?? [];
-      if (effect.secrets.some((s) => !inUrl.includes(s))) add(effector, target);
-    }
-    if (effect.kind === "push") {
-      const slot = effect.slot ?? (slots.length === 1 ? slots[0] : undefined);
-      const url = slot === undefined ? undefined : ws.pod.bindings[slot];
-      const https = url !== undefined && /^https:\/\//i.test(url) ? httpHostOf(url) : undefined;
-      if (https) add(effector, https);
-    }
-  }
-  // Each SSH Repo it binds, on the port of its url (22 by default), with no entry: the push of its
-  // Workspace's Effector over SSH is a Tunneled host, and the push key stays in the Effector (ADR-0068,
-  // ADR-0084). A slot the run or a `customize()` binds has no url here.
-  const repos: HostPort[] = [];
-  for (const url of Object.values(ws.pod.bindings)) {
-    const ssh = url === undefined ? undefined : sshHostOf(url);
-    if (ssh) add(repos, ssh);
-  }
-  return { list, effector, repos };
+  return { list };
 }
 
 /** The warnings of each `"*"` and `*.` entry (ADR-0084): the Instance's list, then each

@@ -46,20 +46,6 @@ export type ImageRefs = {
    * key `default` — the Instance's `images/default`, ADR-0037's middle leg. Empty when the
    * instance ships no context and scaffolded no default. */
   sandbox: Record<string, string>;
-  /**
-   * What each BUILT Sandbox Image's `USER` is, keyed by the same key — the answer to a
-   * question a provision cannot ask. ADR-0037 gives an image that declares no user a fallback
-   * (uid 1000, `HOME=/home/jr2` on an emptyDir), and only the host that built the image can see
-   * which case it is: `docker inspect` at converge is free, the cluster has no such reach.
-   *
-   * `""` is DATA, not a missing value: it is docker's own answer for "declares none", and it is
-   * exactly what the fallback turns on. An ABSENT key means jr2 did not build the image — a
-   * registry ref by construction, never built, never inspected — so it runs as whatever its own
-   * `USER` says, and one that would run as root fails the `sandbox` container's `runAsNonRoot`.
-   * Optional so an older converge's map still reads: absent reads as "nothing known", which
-   * applies no fallback, which is the safe direction (the image keeps its own identity).
-   */
-  sandboxUser?: Record<string, string>;
 };
 
 /**
@@ -110,16 +96,6 @@ export async function readImageRefs(path: string): Promise<ImageRefs> {
     if (typeof value !== "string" || !value) bad(`\`sandbox.${name}\` is not a ref (got ${JSON.stringify(value)})`);
     sandbox[name] = value as string;
   }
-  const userRaw = map["sandboxUser"];
-  if (userRaw !== undefined && (typeof userRaw !== "object" || userRaw === null || Array.isArray(userRaw)))
-    bad("`sandboxUser` must be an object of name → USER");
-  const sandboxUser: Record<string, string> = {};
-  for (const [name, value] of Object.entries((userRaw ?? {}) as Record<string, unknown>)) {
-    // `""` is admitted deliberately — it is docker's answer for "declares no USER", the fact the
-    // fallback turns on. Only a non-string is malformed.
-    if (typeof value !== "string") bad(`\`sandboxUser.${name}\` is not a USER (got ${JSON.stringify(value)})`);
-    sandboxUser[name] = value as string;
-  }
   const dockerd = map["dockerd"];
   if (dockerd !== undefined && (typeof dockerd !== "string" || !dockerd))
     bad(`\`dockerd\` is not a ref (got ${JSON.stringify(dockerd)})`);
@@ -128,7 +104,6 @@ export async function readImageRefs(path: string): Promise<ImageRefs> {
     custodian,
     ...(dockerd !== undefined ? { dockerd: dockerd as string } : {}),
     sandbox,
-    sandboxUser,
   };
 }
 

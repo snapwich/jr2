@@ -1,16 +1,9 @@
 // The push credentials (ADR-0051): one Secret per `git.credentials` entry, never per pod, and
-// one refusal rule for `jr2 up` and the provision. In-process, socket-free (ADR-0010).
+// the refusal rule of `jr2 up`. In-process, socket-free (ADR-0010).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  declaredPushKinds,
-  gitPushPlansOf,
-  gitPushSecretName,
-  placedPushRefusal,
-  pushRefusal,
-  type GitPushManifest,
-} from "../src/git-push.ts";
+import { declaredPushKinds, gitPushPlansOf, gitPushSecretName, pushRefusal } from "../src/git-push.ts";
 import { gitTokenSecretName, type GitCredential } from "../src/config.ts";
 import { gitPushStandIn } from "../src/held-secrets.ts";
 
@@ -71,52 +64,23 @@ test("each entry's push Secret: what it pushes and signs with, in Flux's key nam
   assert.deepEqual(declaredPushKinds(LIST[2]!), ["token"], "as written, it pushes with its token");
 });
 
-test("the provision's refusal reads what jr2 up wrote: the longest match, its kinds, its signing key", () => {
-  const manifest: GitPushManifest = {
-    version: 1,
-    entries: [
-      { match: "*", order: 0, secret: "jr2-git-push-a", push: ["ssh", "token"] },
-      { match: "github.com/ourorg/", order: 1, secret: "jr2-git-push-b", push: ["ssh"], sign: "gpg" },
-    ],
-  };
-  const at = 'Sandbox "sb" refuses the push of Repo Slot "app" (u)';
-  const ok = placedPushRefusal({ at, url: "git@github.com:ourorg/app.git", sign: true }, LIST, manifest);
-  assert.ok("entry" in ok && ok.entry.secret === "jr2-git-push-b", "the longest match wins");
-  const wild = placedPushRefusal({ at, url: "https://bitbucket.org/x/y.git", sign: false }, LIST, manifest);
-  assert.ok("entry" in wild && wild.entry.secret === "jr2-git-push-a", "the wildcard pushes too");
-  const https = placedPushRefusal({ at, url: "https://github.com/ourorg/app.git", sign: false }, LIST, manifest);
+test("jr2 up's refusal reads each entry as written: the longest match, its kinds, its signing key", () => {
+  const at = 'workflow "w": push "p" pushes Repo Slot "app" (u)';
+  const check = (need: { url: string; sign: boolean; squash?: boolean }) =>
+    pushRefusal({ at, ...need }, LIST, declaredPushKinds, (entry) => entry.sign !== undefined);
+  const ok = check({ url: "git@github.com:ourorg/app.git", sign: true });
+  assert.ok("entry" in ok && ok.entry.match === "github.com/ourorg/", "the longest match wins");
+  const wild = check({ url: "https://bitbucket.org/x/y.git", sign: false });
+  assert.ok("entry" in wild && wild.entry.match === "*", "the wildcard pushes too");
+  const https = check({ url: "https://github.com/ourorg/app.git", sign: false });
   assert.ok("refusal" in https && /over https can spend/.test(https.refusal));
-  const unsigned = placedPushRefusal({ at, url: "https://bitbucket.org/x/y.git", sign: true }, LIST, manifest);
+  const unsigned = check({ url: "https://bitbucket.org/x/y.git", sign: true });
   assert.ok("refusal" in unsigned && /holds no sign field/.test(unsigned.refusal));
-  // ADR-0067: an unsigned squash on an entry with neither sign nor committer, for any url at provision.
-  const squash = placedPushRefusal(
-    { at, url: "https://bitbucket.org/x/y.git", sign: false, squash: true },
-    LIST,
-    manifest,
-  );
+  // ADR-0067: an unsigned squash on an entry with neither sign nor committer.
+  const squash = check({ url: "https://bitbucket.org/x/y.git", sign: false, squash: true });
   assert.ok("refusal" in squash && /holds neither sign nor committer/.test(squash.refusal), JSON.stringify(squash));
-  const signer = placedPushRefusal(
-    { at, url: "git@github.com:ourorg/app.git", sign: false, squash: true },
-    LIST,
-    manifest,
-  );
+  const signer = check({ url: "git@github.com:ourorg/app.git", sign: false, squash: true });
   assert.ok("entry" in signer, "an entry with a sign field commits an unsigned squash as its signer");
-  const unset = placedPushRefusal({ at, url: "https://gitlab.com/x/y.git", sign: false }, LIST, manifest);
-  assert.ok(
-    "refusal" in unset &&
-      /jr2 up placed no push credential for git\.credentials entry "gitlab\.com\/"/.test(unset.refusal),
-  );
-});
-
-test("an entry whose config signs, and whose Secret jr2 up wrote with no signing key, is refused as that — not as a field to add", () => {
-  const manifest: GitPushManifest = {
-    version: 1,
-    entries: [{ match: "github.com/ourorg/", order: 1, secret: "jr2-git-push-b", push: ["ssh"] }],
-  };
-  const out = placedPushRefusal({ at: "a push", url: "git@github.com:ourorg/app.git", sign: true }, LIST, manifest);
-  assert.ok("refusal" in out);
-  assert.match(out.refusal, /jr2 up placed no signing key for git\.credentials entry "github\.com\/ourorg\/"/);
-  assert.doesNotMatch(out.refusal, /add sign:/);
 });
 
 // Each refusal names a fix; following it must clear the refusal, never trade it for the next one
@@ -236,22 +200,4 @@ test("each push refusal names a fix, and the fix it names is accepted", () => {
     const was = c.list.length === 0 ? [] : declaredPushKinds(c.list[0]!);
     for (const kind of was) assert.ok(declaredPushKinds(c.fixed.list[0]!).includes(kind), `${c.name}: keeps ${kind}`);
   }
-});
-
-test("at the provision, an http url whose entry's token was unset is told the https url, and the https url then names the unset token", () => {
-  const list: GitCredential[] = [{ match: "*", token: "UNSET" }];
-  const manifest: GitPushManifest = { version: 1, entries: [] };
-  const http = placedPushRefusal({ at: "a push", url: "http://git.example.com/o/a.git", sign: false }, list, manifest);
-  assert.ok("refusal" in http);
-  assert.match(
-    http.refusal,
-    /bind the slot to the https url \(git\.credentials entry "\*" then pushes with its token\)/,
-  );
-  const https = placedPushRefusal(
-    { at: "a push", url: "https://git.example.com/o/a.git", sign: false },
-    list,
-    manifest,
-  );
-  assert.ok("refusal" in https);
-  assert.match(https.refusal, /jr2 up placed no push credential for git\.credentials entry "\*"/);
 });

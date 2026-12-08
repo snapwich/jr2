@@ -90,9 +90,8 @@ export type PushNeed = {
 
 /**
  * Why a push of `need.url` cannot be spent, with the fix that works, or undefined. `kinds` says
- * what an entry can push with — as written (`jr2 up`, `declaredPushKinds`) or as placed (the
- * provision, the manifest; undefined when `jr2 up` placed nothing for it); `signs` whether it holds
- * a signing key. Refused: a local path and `git://` (jr2 never pushes there), `http://` (a
+ * what an entry can push with, as written (`declaredPushKinds`); `signs` whether it holds a
+ * signing key. Refused: a local path and `git://` (jr2 never pushes there), `http://` (a
  * credential over cleartext http is the credential in the clear: a token goes over https only and
  * an ssh key over ssh only), a url no entry matches, an entry whose credentials the url's scheme
  * cannot spend, `sign: true` on an entry with no `sign` field, and an unsigned squash on an entry
@@ -212,43 +211,6 @@ function addLine(entry: GitCredential, kind: PushKind): string {
   const value = kind === "ssh" ? `sshKey: "${SSH_SECRET}"` : `token: "${TOKEN_ENV}"`;
   if (entry.push === undefined && (entry.token !== undefined || entry.sshKey !== undefined)) return value;
   return `push: { ${value} }`;
-}
-
-/** The refusal against the manifest `jr2 up` wrote: what the provision checks for any url. An entry
- * whose config holds what the push needs, and whose Secret `jr2 up` wrote without it — a token
- * unset, a key's Secret absent at the last `jr2 up` — is refused as that, never as a field to add. */
-export function placedPushRefusal(
-  need: PushNeed,
-  list: readonly GitCredential[],
-  manifest: GitPushManifest,
-): { refusal: string } | { entry: GitPushEntry } {
-  const placed = (entry: GitCredential) => manifest.entries.find((e) => e.match === entry.match);
-  const out = pushRefusal(
-    need,
-    list,
-    (entry) => placed(entry)?.push,
-    (entry) => placed(entry)?.sign !== undefined,
-  );
-  if (!("refusal" in out)) return { entry: placed(out.entry)! };
-  const written = pushRefusal(need, list, declaredPushKinds, (entry) => entry.sign !== undefined);
-  // An http:// url is never pushed: the url to bind instead is read from the entry as written, so
-  // a token whose variable was unset is named as the entry's, and the https url then says so.
-  if (repoIdentity(need.url).scheme === "http" && "refusal" in written) return written;
-  // As written, would the entry push? Then what is missing is what `jr2 up` could not place.
-  if ("refusal" in written) return out;
-  const entry = written.entry;
-  const what =
-    placed(entry) === undefined
-      ? "no push credential"
-      : need.sign && placed(entry)!.sign === undefined
-        ? "no signing key"
-        : "no credential for this url's scheme";
-  return {
-    refusal:
-      `${need.at}, and jr2 up placed ${what} for git.credentials entry "${entry.match}" — its token's variable was ` +
-      "not set, or a Secret it names did not exist, when jr2 up last ran; set it or create it, and run jr2 up again " +
-      "(ADR-0051)",
-  };
 }
 
 /** One key of an entry's push Secret, and where its value comes from: a token's value, or a key of

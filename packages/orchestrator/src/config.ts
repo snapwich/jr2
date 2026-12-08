@@ -155,22 +155,6 @@ export function matchCredential(identity: string, list: readonly GitCredential[]
   return best?.entry;
 }
 
-/** The clone Secret of `entry` for `url`, picked by the url's scheme:
- * https/http spend a token (the clone Secret `jr2 up` writes from the env var), ssh spends the
- * named deploy-key Secret. `undefined` when no entry, no applicable field, or a scheme that carries
- * no credential (`git://`, a local path) — the clone is anonymous. */
-export function credentialSecretFor(
-  url: string,
-  entry: GitCredential | undefined,
-): { kind: "token"; env: string; secret: string } | { kind: "ssh"; secret: string } | undefined {
-  if (entry === undefined) return undefined;
-  const { scheme } = repoIdentity(url);
-  if ((scheme === "https" || scheme === "http") && entry.token !== undefined)
-    return { kind: "token", env: entry.token, secret: gitTokenSecretName(entry.match) };
-  if (scheme === "ssh" && entry.sshKey !== undefined) return { kind: "ssh", secret: entry.sshKey };
-  return undefined;
-}
-
 /** The token Secret's name for one entry — deterministic in `match`, so a redeploy finds its own
  * Secret and two entries never share one. */
 export function gitTokenSecretName(match: string): string {

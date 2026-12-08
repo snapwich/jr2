@@ -37,7 +37,6 @@ import {
 } from "./names.ts";
 import type { PlacementRoute } from "./parts.ts";
 import { sign } from "./tokens.ts";
-import type { EgressRule } from "./egress.ts";
 
 /** The kit's Secret names (R13), which neither tier of the user's env may read: the Instance token
  * and signing key (`jr2-instance`), each pod's literal held values (`jr2-held-secrets-<pod>`), the
@@ -300,9 +299,8 @@ export const RESERVED_HELD_ENV: readonly string[] = [
 ];
 
 /** The Held secrets that `jr2 up` resolved (`heldSecretsOf`): the converged facts of each Custodian
- * read their bindings from it. `egress` is empty: `proxy` reads the Egress list from the converged
- * facts (ADR-0084). Values never appear here. */
-export type HeldManifest = { version: 1; secrets: HeldBinding[]; egress: EgressRule[] };
+ * read their bindings from it. Values never appear here. */
+export type HeldManifest = { version: 1; secrets: HeldBinding[] };
 
 /** One held secret, normalized. */
 export type HeldBinding = {
@@ -343,9 +341,6 @@ export function gitPushStandIn(key: Buffer, pushSecret: string): string {
 }
 
 export type HeldHost = { host: string; port: number; leaf: string };
-
-/** The manifest with nothing held. */
-export const EMPTY_HELD: HeldManifest = { version: 1, secrets: [], egress: [] };
 
 /**
  * The file stem of one bound `host:port`'s leaf certificate: 16 hex characters of its sha-256.
@@ -901,8 +896,7 @@ export function heldSecretsOf(
     }
   }
 
-  // `proxy` reads the Egress list from the converged facts (ADR-0084), so the manifest has no rule.
-  return { manifest: { version: 1, secrets, egress: [] }, values, warnings };
+  return { manifest: { version: 1, secrets }, values, warnings };
 }
 
 /** R4 and R10: exactly one source, and a literal that can ride a header. */

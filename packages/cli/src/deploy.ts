@@ -25,8 +25,6 @@ import {
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
   IMAGES_MOUNT,
-  INSTANCE_HARNESS_PODS_SERVICE,
-  INSTANCE_HARNESS_SERVICE,
   HARNESS_LISTENER_PORT,
   INSTANCE_SECRET,
   KIT_VERSION,
@@ -52,16 +50,7 @@ import {
   type SandboxConfig,
 } from "@jr2/orchestrator/internal";
 
-export {
-  INSTANCE_HARNESS_PODS_SERVICE,
-  GIT_SSH_SECRET,
-  HARNESS_ENV_SECRET,
-  INSTANCE_HARNESS_SERVICE,
-  KIT_VERSION,
-  SANDBOX_ENV_SECRET,
-  REPO_CACHE,
-  STATE_PVC,
-};
+export { GIT_SSH_SECRET, HARNESS_ENV_SECRET, KIT_VERSION, SANDBOX_ENV_SECRET, REPO_CACHE, STATE_PVC };
 
 export const LABEL_INSTANCE = "jr2.dev/instance";
 export const LABEL_VERSION = "jr2.dev/version";
@@ -522,8 +511,9 @@ export function instanceObjects(opts: {
    * content digest or the reserved `default`. It lands twice, deliberately as one JSON so the
    * record `up` diffs and the map pods read can never disagree: as the `jr2-images` ConfigMap the
    * Orchestrator reads per provision, and as an annotation on the Deployment's own metadata.
-   * `sandboxUser` rides along because a provision cannot inspect an image and the pod's uid-1000
-   * fallback turns on whether the image declares a `USER` (up.ts, ADR-0037). */
+   * `sandboxUser` rides along in the record: a later converge reads the `USER` of an image whose
+   * build it skips from it, and the converged facts of the pod's uid-1000 fallback turn on it (up.ts,
+   * ADR-0037). */
   imageRefs: Record<string, unknown>;
   /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
   priorityClasses?: PriorityClasses;

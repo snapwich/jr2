@@ -14,9 +14,6 @@ export const INSTANCE_SECRET = "jr2-instance";
  * records — the name the placement's tokens are signed for (tokens.ts, ADR-0013). */
 export const INSTANCE_HARNESS_SERVICE = "jr2-instance-harness";
 
-/** A name that `deploy.ts` exports again and no code reads. */
-export const INSTANCE_HARNESS_PODS_SERVICE = `${INSTANCE_HARNESS_SERVICE}-pods`;
-
 /** The Secret of the Instance Effector's secrets (ADR-0068). `jr2 up` writes it when a registered
  * Machine places an Effect at the Instance, or a Hook needs the Effector (a `mac` verifier, or a
  * kind that declares `posts`). */

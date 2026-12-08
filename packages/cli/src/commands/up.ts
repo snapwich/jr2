@@ -2401,7 +2401,7 @@ type PodObject = {
 type GitSshNotice = { secret: string; publicKey: string; urls: string[] };
 
 /** What `jr2 up` writes for the push credentials (ADR-0051): each entry's Secret, its data base64, and
- * the manifest the provision reads. */
+ * the list of the entries, which the converged facts read. */
 export type GitPushObjects = {
   secrets: Array<{ name: string; data: Record<string, string> }>;
   manifest: GitPushManifest;
@@ -2416,8 +2416,8 @@ export type GitPushObjects = {
  * and says why. A push on a slot the Machine binds to an https url whose entry's token is unset is
  * refused, with its fix. A key's Secret that is absent, or a signing key's, is a warning, not a
  * refusal: the Secret may be written after `jr2 up` (ADR-0047's prompt, a scenario, a human), and
- * the entry's Secret is written without that key, so the provision refuses the push that needs it
- * until the Secret exists and `jr2 up` runs again.
+ * the entry's Secret is written without that key, so the Workspace's Effector refuses the push that
+ * needs it until the Secret exists and `jr2 up` runs again.
  */
 async function resolveGitPush(
   io: Io,
@@ -3193,12 +3193,12 @@ async function preflightProviders(
               label: "the check pod",
               names,
               byProvider: [],
-              egress: { list: [], effector: [], repos: [] },
+              egress: { list: [] },
             },
           ],
         },
         // The check pod's `proxy` has the role `instance`, with no Egress list (ADR-0084).
-        heldManifest: { version: 1, secrets: checkPod.secrets, egress: [] },
+        heldManifest: { version: 1, secrets: checkPod.secrets },
         heldValues: opts.heldValues,
       },
       { pod: object, where: "the check pod", granted: [], models, mcp: servers },

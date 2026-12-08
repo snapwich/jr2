@@ -785,7 +785,7 @@ export async function assemblyRefusals(input: AssemblyRefusalInput): Promise<str
   try {
     // The door has no `.env`: a key the host reads there is absent here, so the Egress refusals
     // are the host's alone (ADR-0084), as the `mcp` block's urls are.
-    refuseEffectSecrets(input.config ?? {}, placementWalkOf(input.workflows), { egress: false });
+    refuseEffectSecrets(input.config ?? {}, placementWalkOf(input.workflows));
   } catch (err) {
     lines.push(err instanceof Error ? err.message : String(err));
   }
