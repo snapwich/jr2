@@ -1357,7 +1357,8 @@ Then("the model provider received no request without the key", function (this: E
  *     a connection from the Sandbox there. A connection to a port of `proxy` at the same address
  *     is the control: the address is the Custodian's, and the network is not dead;
  *   - the key: the Orchestrator's pod, which the policy admits, opens TLS to 8443 and proves no
- *     key. The Harness ends the handshake before it reads a request, so no byte of HTTP comes back.
+ *     key. The Harness gives its certificate, then ends the handshake with the alert
+ *     certificate_required before it reads a request, so no byte of HTTP comes back.
  */
 When(
   "the Sandbox dials its own Harness, and the Orchestrator's pod dials it with no key",
@@ -1372,10 +1373,10 @@ When(
       `console.log("OWN-HARNESS "+JSON.stringify(out))})()`;
     const sandboxSays = await sandboxExec(this, [SANDBOX_NODE, "-e", fromSandbox]);
     const noKey =
-      `const tls=require("tls");const out={tcp:false,secure:false,got:"",end:""};` +
+      `const tls=require("tls");const out={tcp:false,secure:false,cert:false,got:"",end:""};` +
       `const s=tls.connect({host:${JSON.stringify(address)},port:${HARNESS_TLS_PORT},rejectUnauthorized:false,servername:"harness"});` +
       `s.on("connect",()=>{out.tcp=true});` +
-      `s.on("secureConnect",()=>{out.secure=true;s.write("GET /agents HTTP/1.1\\r\\nhost: harness\\r\\nconnection: close\\r\\n\\r\\n")});` +
+      `s.on("secureConnect",()=>{out.secure=true;out.cert=!!s.getPeerCertificate().raw;s.write("GET /agents HTTP/1.1\\r\\nhost: harness\\r\\nconnection: close\\r\\n\\r\\n")});` +
       `s.on("data",(d)=>{out.got+=d.toString("latin1")});` +
       `const done=(why)=>{if(!out.end){out.end=why;console.log("NO-KEY "+JSON.stringify(out));s.destroy()}};` +
       `s.on("error",(e)=>done("ERR "+(e.code||e.message)));s.on("close",()=>done("closed"));` +
@@ -1397,10 +1398,22 @@ Then(
         `the Fence dropped the Sandbox's connection to the Harness on ${port} (${JSON.stringify(sandbox)})`,
       );
     }
-    const peer = probeJson<{ tcp: boolean; secure: boolean; got: string; end: string }>(this.podSays ?? "", "NO-KEY ");
+    const peer = probeJson<{ tcp: boolean; secure: boolean; cert: boolean; got: string; end: string }>(
+      this.podSays ?? "",
+      "NO-KEY ",
+    );
     assert.equal(peer.tcp, true, `the policy admits the Orchestrator's pod to the Harness (${JSON.stringify(peer)})`);
+    // TLS started: the Harness gave its own certificate. A server of plain HTTP on the port gives
+    // none, and the client ends with ERR_SSL_WRONG_VERSION_NUMBER.
+    assert.ok(peer.secure && peer.cert, `the Harness gave its certificate (${JSON.stringify(peer)})`);
     assert.equal(peer.got, "", `the Harness gave no byte to a peer with no key (${JSON.stringify(peer)})`);
-    assert.match(peer.end, /^(ERR \S+|closed)$/, `the Harness ended the connection (${JSON.stringify(peer)})`);
+    // The wire is TLS 1.3 alone, and the Harness asks for the peer's certificate (pinned-tls.ts), so
+    // a peer with no key gets the alert certificate_required (ADR-0058, ADR-0068).
+    assert.equal(
+      peer.end,
+      "ERR ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED",
+      `the Harness ended the handshake of a peer with no key (${JSON.stringify(peer)})`,
+    );
   },
 );
 
