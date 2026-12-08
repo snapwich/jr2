@@ -1,10 +1,11 @@
 # The @kind tier's image of a Command pod (ADR-0068): what a `workspace()` names as
-# `effector: { image }` for the tools its Effects need and the Agent's image lacks. The tier's
-# Sandbox Image carries git and no ssh, and a signed push over ssh needs `ssh` and `ssh-keygen`
-# beside git; a GPG-signed push needs `gpg` and `gpg-agent` (the `gnupg` package, ADR-0068). Zero jr2 knowledge, like a user's: jr2's binary arrives on the runtime volume and is
-# this container's command. The build context is THIS directory (ADR-0037).
+# `effector: { image }`. A credentialed command of that Workspace runs in a Command pod of this
+# image. No push runs here: a push runs in the `effector` container of the Custodian pod, whose Kit
+# image holds git, ssh and gnupg. Zero jr2 knowledge, like a user's: an init container copies the
+# guest agent in, and it is the first process of the container. The build context is THIS directory
+# (ADR-0037).
 #
-# MUSL on purpose: the Effector is a static binary, so the seat owes it no libc.
+# MUSL on purpose: the guest agent is a static binary, so the image owes it no libc.
 FROM alpine:3.21
 
 RUN apk add --no-cache git openssh-client-default openssh-keygen gnupg

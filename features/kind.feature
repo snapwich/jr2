@@ -529,8 +529,7 @@ Feature: a workspace() run drives a real Sandbox on kind
     once, in parallel regions of one Workspace. The command runs in a Command pod and the push in
     the Workspace's Effector, so no child of the command is alive beside the push's gpg-agent, and
     both complete. The push's `git.credentials` entry signs with a GPG key the scenario makes on the host
-    and writes into its namespace before `jr2 up`; the Effector runs in the tier's effector image,
-    which carries gnupg.
+    and writes into its namespace before `jr2 up`; the Effector's Kit image carries gnupg.
 
     Scenario: a credentialed command and a GPG-signed push started together both complete
       Given the seed's GPG push remote trusts this scenario's keys

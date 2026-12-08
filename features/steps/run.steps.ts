@@ -82,8 +82,9 @@ When("I watch that run while it is cancelled", async function (this: E2EWorld): 
   this.last = await following;
 });
 
-/** `jr2 status` with NO run names the instance (ADR-0048/0051): its data-plane switch and the
- * per-node state of every Repo resource — the report a human asks for when a Repo will not clone.
+/** `jr2 status` with NO run names the instance (ADR-0048/0051): its data-plane switch and each Repo
+ * of the Repo cache with its last fetch or git's error — the report a human asks for when a Repo
+ * will not clone.
  * A REPORT verb (ADR-0009 as amended): `--json` for the object the assertion reads. */
 When("I ask for the instance's status", async function (this: E2EWorld): Promise<void> {
   await this.runCli(["status", "--json"]);

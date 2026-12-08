@@ -14,8 +14,9 @@
 // the step reads on the push remote: the model chose its order before it read any post-push text
 // (ADR-0066).
 //
-// The Effector runs in this module's own image (`images/effector`: git and ssh); its Repo Slot binds
-// the seed's push remote over ssh, whose keys the scenario writes into its namespace (`jr2.config.ts`).
+// The push runs in the `effector` container of the Custodian pod, whose Kit image holds git and ssh
+// (ADR-0068). Its Repo Slot binds the seed's push remote over ssh, whose keys the scenario writes into
+// its namespace (`jr2.config.ts`).
 //
 // Filename `continue-after-signed-push.ts` → workflow "continue-after-signed-push".
 

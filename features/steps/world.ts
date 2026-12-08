@@ -907,8 +907,7 @@ export class E2EWorld {
     });
     this.serverProc = proc;
     proc.stderr?.on("data", () => {}); // drain so the pipe never blocks
-    // The entrypoint announces one JSON object per line; the `{ url }` line is the address (an
-    // instance with a data plane announces its Repo resources on later lines — ADR-0051).
+    // The entrypoint announces one JSON object per line; the `{ url }` line is the address.
     const announced = await new Promise<Announcement>((resolve, reject) => {
       let buf = "";
       proc.stdout!.on("data", (d: Buffer) => {

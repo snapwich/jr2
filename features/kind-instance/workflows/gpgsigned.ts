@@ -6,8 +6,9 @@
 //
 // Its one Repo Slot binds the seed's GPG push remote (`steps/seed.ts`), whose `git.credentials`
 // entry names the deploy key that clones and pushes and the GPG key the Effector signs with
-// (`jr2.config.ts`). The Effector runs in the tier's effector image (`images/effector`: git, ssh
-// and gnupg). `echo-token` is the tier's one Effect secret; the command names it by value.
+// (`jr2.config.ts`). The push runs in the `effector` container of the Custodian pod, whose Kit image
+// holds git, ssh and gnupg. The command runs in a Command pod of the tier's image `images/effector`.
+// `echo-token` is the tier's one Effect secret; the command names it by value.
 
 import { z } from "zod";
 import { assign } from "xstate";

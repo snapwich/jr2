@@ -2,8 +2,8 @@
 // (`steps/seed.ts`), which the deploy key clones and pushes to (`jr2.config.ts`). The Agent commits a
 // new large file: the clone's clean filter stores its object in the clone's `.git/lfs/objects` and
 // commits its pointer. The push uploads the object to the LFS server that `.lfsconfig` names at the
-// Binding's base, and then moves the branch. The Effector runs in this tier's own image
-// (`images/effector`): the Sandbox Image has no ssh.
+// Binding's base, and then moves the branch. The push runs in the `effector` container of the
+// Custodian pod, whose Kit image holds git and ssh (ADR-0068).
 import { z } from "zod";
 import { assign } from "xstate";
 import {
