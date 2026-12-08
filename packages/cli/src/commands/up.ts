@@ -3176,7 +3176,8 @@ async function preflightProviders(
     for (const p of checkPod.providers) {
       const why = p.custom
         ? "harness.provider has no apiKey"
-        : `no Harness holds a key of "${p.id}"; a credential that pi reads from its env still reaches it`;
+        : // No `harness.env` reaches a Harness container or the check container: pi finds no key (ADR-0019).
+          `no Harness holds a key of "${p.id}", so pi finds none`;
       const holds = p.keys.length
         ? `through the check pod's proxy, which holds ${p.keys.join(", ")} for ${p.hosts.join(", ")}`
         : `with no held key (${why}), through the check pod's proxy, as a Turn calls it`;

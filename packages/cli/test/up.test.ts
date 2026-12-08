@@ -3789,6 +3789,21 @@ test("checkPodsOf: every model a Harness pod runs, in one check pod with no Sand
   );
 });
 
+test("the preflight says that a model with no held key is called with none, and claims no credential from harness.env (ADR-0019, ADR-0059)", async () => {
+  const root = await mkInstance(`export default { name: "myinst" };\n`, "myinst", {
+    coder: { model: "openai/gpt-x", workspace: "none" },
+  });
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const line = w.err.find((l) => l.includes("provider: checking openai/gpt-x"));
+  assert.match(
+    line ?? "",
+    /with no held key \(no Harness holds a key of "openai", so pi finds none\), through the check pod's proxy, as a Turn calls it/,
+  );
+  // No Harness container and no check container gets `harness.env`: nothing of it reaches the call.
+  assert.doesNotMatch(line ?? "", /env/);
+});
+
 test("checkPodsOf: one check pod for a Workspace and the Instance Harness, and a gateway is the host", () => {
   const listed = checkPodsOf(
     { harness: { catalog: { anthropic: { baseUrl: "https://litellm.corp.example" } } } },
