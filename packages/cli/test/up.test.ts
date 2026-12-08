@@ -5290,10 +5290,10 @@ test("the Effector of a Workspace's Custodian has one Secret, which the converge
   );
   const first = mkWorld(root);
   assert.equal(await up(["--yes"], first.io), 0);
-  // An http whose body is a Worktree file is the Sandbox Effector's (ADR-0067): its body places it.
+  // An http whose body is a Worktree file is the Workspace's Effector's (ADR-0067): its body places it.
   assert.match(
     first.err.join("\n"),
-    /deploy: http PUT https:\/\/files\.example\.com — 30s, in the Sandbox Effector, a Worktree file as its body, secrets "aws"/,
+    /deploy: http PUT https:\/\/files\.example\.com — 30s, in the Workspace's Effector, a Worktree file as its body, secrets "aws"/,
   );
   const items = first.kube.applied
     .filter((m) => m.startsWith("{"))
@@ -5301,7 +5301,7 @@ test("the Effector of a Workspace's Custodian has one Secret, which the converge
       (m) => ((JSON.parse(m) as { items?: Array<Record<string, any>> }).items ?? []) as Array<Record<string, any>>,
     );
   // The Effector's Secret has one writer, the converged facts (`jr2-effector-<Workspace id>`, labeled with the
-  // Workspace id): the old Sandbox Effector's Secret of the same name, with other keys, is not applied before it.
+  // Workspace id): no other Secret of the same name, with other keys, is applied before it.
   assert.deepEqual(
     items.filter((i) => i.metadata?.labels?.["jr2.dev/effector-pod"] !== undefined).map((i) => i.metadata.name),
     [],
@@ -5464,8 +5464,8 @@ test("a cut is listed in the words of the other Effect lines, with no kit path (
   const w = mkWorld(root);
   await up(["--yes"], w.io);
   const out = w.err.join("\n");
-  assert.match(out, /^ {2}cut: worktree — 600s, in the Harness$/m);
-  assert.match(out, /^ {2}named: worktree \(expect new\) — 120s, in the Harness$/m);
+  assert.match(out, /^ {2}cut: worktree — 600s, in the Sandbox$/m);
+  assert.match(out, /^ {2}named: worktree \(expect new\) — 120s, in the Sandbox$/m);
   assert.doesNotMatch(out, /cut\.ts/);
 });
 
