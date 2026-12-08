@@ -652,10 +652,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   const previous = previousImages(orch);
   const converged: ConvergedImages = {
     harness: refs.harness,
-    // The door reads the image map with a `custodian` ref (ADR-0069's check of a `file:` digest): the key names the
-    // ref of `proxy`, the network container of a Custodian (ADR-0059). The operator takes every Kit ref from the
-    // converged ConfigMap, never from this map.
-    custodian: refs.proxy,
+    // The door reads the image map with a `proxy` ref (ADR-0069's check of a `file:` digest). The operator takes every
+    // Kit ref from the converged ConfigMap, never from this map.
+    proxy: refs.proxy,
     orchestrator: refs.orchestrator,
     sandbox: {},
     sandboxUser: {},
@@ -1932,7 +1931,7 @@ export async function up(args: string[], io: Io): Promise<number> {
 }
 
 /**
- * Every image ref one converge resolved. The Orchestrator reads `harness`/`custodian`/`sandbox` from
+ * Every image ref one converge resolved. The Orchestrator reads `harness`/`proxy`/`sandbox` from
  * the mounted map (`ImageRefs`); `operator` and `orchestrator` ride the same JSON because the record `jr2 up` diffs
  * must cover every image it builds, and one map is what keeps the record it diffs and the map pods
  * read from ever disagreeing (ADR-0038).
@@ -1952,7 +1951,7 @@ type ConvergedImages = ImageRefs & {
   orchestrator?: string;
   /** Each Kit image this converge deploys, by its name (ADR-0038): the record that a later converge's build skip reads,
    * and a root of the sweep (ADR-0039), which keeps each ref a nested object of the map names. The top-level keys
-   * stay for their readers: the Orchestrator reads `harness` and `custodian`. */
+   * stay for their readers: the Orchestrator reads `harness` and `proxy`. */
   kit?: Partial<Record<KitImageName, string>>;
   sandboxUser: Record<string, string>;
 };
@@ -1975,7 +1974,7 @@ function previousImages(orch?: KubeObject): Partial<ConvergedImages> | undefined
 function mapRefs(map: Partial<ConvergedImages>): string[] {
   return [
     map.harness,
-    map.custodian,
+    map.proxy,
     map.operator,
     map.orchestrator,
     map.dockerd,

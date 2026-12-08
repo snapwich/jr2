@@ -269,7 +269,7 @@ test("the kube path: not deployed, unreachable, and deployed — each a line, th
           data: {
             "images.json": JSON.stringify({
               harness: "ghcr.io/snapwich/jr2-harness:0.0.1",
-              custodian: "ghcr.io/snapwich/jr2-proxy:0.0.1",
+              proxy: "ghcr.io/snapwich/jr2-proxy:0.0.1",
               sandbox: { default: "jr2-sandbox-proj-default:abc-arm64" },
             }),
           },
@@ -287,7 +287,7 @@ test("the kube path: not deployed, unreachable, and deployed — each a line, th
     );
     assert.match(table, /^operator:\s+0\.0\.2\s+ghcr\.io\/snapwich\/jr2-operator:0\.0\.2$/m);
     assert.match(table, /^harness:\s+ghcr\.io\/snapwich\/jr2-harness:0\.0\.1$/m);
-    assert.match(table, /^custodian:\s+ghcr\.io\/snapwich\/jr2-proxy:0\.0\.1$/m);
+    assert.match(table, /^proxy:\s+ghcr\.io\/snapwich\/jr2-proxy:0\.0\.1$/m);
     assert.match(table, /^sandbox default:\s+jr2-sandbox-proj-default:abc-arm64$/m);
     assert.match(table, /^skew:\s+deployed 0\.0\.1 predates this kit/m);
   } finally {

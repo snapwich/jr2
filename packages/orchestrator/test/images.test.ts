@@ -22,7 +22,7 @@ async function mkMap(body: string): Promise<string> {
 
 const refs = (over: Partial<ImageRefs> = {}): ImageRefs => ({
   harness: "jr2-harness:h00",
-  custodian: "jr2-proxy:c00",
+  proxy: "jr2-proxy:c00",
   sandbox: {},
   ...over,
 });
@@ -34,7 +34,7 @@ test("the map is nested, so a user image named `harness` cannot collide with the
   const path = await mkMap(
     JSON.stringify({
       harness: "jr2-harness:h00",
-      custodian: "jr2-proxy:c00",
+      proxy: "jr2-proxy:c00",
       sandbox: { harness: "jr2-sandbox-inst-harness:u00", default: "jr2-sandbox-inst-default:d00" },
     }),
   );
@@ -75,16 +75,16 @@ test("readImageRefs: unparseable or malformed content is loud, never a partial m
   };
   await rejects("not json at all", /is not JSON/);
   await rejects(["a"], /expected a JSON object/);
-  await rejects({ custodian: "jr2-proxy:c00", sandbox: {} }, /no `harness` ref/);
+  await rejects({ proxy: "jr2-proxy:c00", sandbox: {} }, /no `harness` ref/);
   // Each Custodian runs `proxy`, so its ref is required.
-  await rejects({ harness: "h", sandbox: {} }, /no `custodian` ref/);
-  await rejects({ harness: "h", custodian: "jr2-proxy:c00", sandbox: { x: 7 } }, /`sandbox\.x` is not a ref/);
+  await rejects({ harness: "h", sandbox: {} }, /no `proxy` ref/);
+  await rejects({ harness: "h", proxy: "jr2-proxy:c00", sandbox: { x: 7 } }, /`sandbox\.x` is not a ref/);
 });
 
 test("readImageRefs: a map with no Sandbox Images reads as an empty set, not an error", async () => {
   // The scaffolded, workspace-less instance: `jr2 up` builds no Sandbox Image when `repos` is empty.
-  const map = await readImageRefs(await mkMap(JSON.stringify({ harness: "h", custodian: "jr2-proxy:c00" })));
-  assert.deepEqual(map, { harness: "h", custodian: "jr2-proxy:c00", sandbox: {} });
+  const map = await readImageRefs(await mkMap(JSON.stringify({ harness: "h", proxy: "jr2-proxy:c00" })));
+  assert.deepEqual(map, { harness: "h", proxy: "jr2-proxy:c00", sandbox: {} });
 });
 
 /** A build context on disk: a directory whose FULL content is the image's address. */

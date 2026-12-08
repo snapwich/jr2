@@ -54,7 +54,7 @@ test("a `file:` context not in the image map is named relative to the Assembly, 
   const lines = await assemblyRefusals({
     config: undefined,
     workflows: [{ name: "build", machine: boxed(pathToFileURL(join(tree, "images", "box")).href) }],
-    images: async () => ({ harness: "h", custodian: "c", sandbox: {} }),
+    images: async () => ({ harness: "h", proxy: "c", sandbox: {} }),
     root: tree,
   });
   assert.equal(lines.length, 1, lines.join("\n"));

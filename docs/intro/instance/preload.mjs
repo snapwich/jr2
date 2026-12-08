@@ -56,7 +56,7 @@ export async function kitImages() {
   return [
     ...deploy.spec.template.spec.containers.map((c) => c.image),
     record.harness,
-    record.custodian,
+    record.proxy,
     record.operator,
     ...Object.values(record.sandbox ?? {}),
     ...Object.values(record.sandboxUser ?? {}),
@@ -74,7 +74,7 @@ export async function missingImages(cluster, refs) {
 
 /** Put `ref` on every node: from the host's docker, pulled first if the host lacks it. */
 export async function loadImage(cluster, ref) {
-  // A ref pinned by digest (the Custodian's Envoy, ADR-0059) names a multi-arch index. `kind load`
+  // A ref pinned by digest names a multi-arch index. `kind load`
   // carries one platform's image, not that index, so the node would still pull. The node pulls it
   // here instead, once, while there is network.
   if (ref.includes("@sha256:")) {

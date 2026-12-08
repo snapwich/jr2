@@ -3,7 +3,7 @@
 // door reads it to check that the last converge built each `file:` context of an Assembly
 // (ADR-0069). This module is the shape both sides agree on.
 //
-// The map is NESTED, never flat. The kit's own `harness` and the `custodian` sit beside a `sandbox`
+// The map is NESTED, never flat. The kit's own `harness` and `proxy` sit beside a `sandbox`
 // sub-map, so a user image can never shadow them — and `default` is the one reserved key in that
 // sub-map, because ADR-0037's fallback chain is built on it.
 //
@@ -25,8 +25,9 @@ import { byteOrder } from "./content-hash.ts";
 
 /**
  * Every image ref one converge resolved. `harness` is the kit's own (built from a kit checkout, or
- * the published `<kitversion>` tag); `custodian` is the ref of `proxy`, the Custodian's container
- * that holds the Held secrets (ADR-0059); `sandbox` is the instance's own docker-context builds —
+ * the published `<kitversion>` tag); `proxy` is the ref of the `jr2-proxy` image, which the `proxy`
+ * container of each Custodian runs; that container holds the Held secrets (ADR-0059); `sandbox` is
+ * the instance's own docker-context builds —
  * one `docker build` straight to a content tag, carrying no jr2 layers at all (ADR-0037).
  *
  * A registry REF is deliberately absent from this map and always will be: it is never built,
@@ -38,7 +39,7 @@ export type ImageRefs = {
   harness: string;
   /** The image of `proxy` (ADR-0059, ADR-0084), which each Custodian runs. Required: a map without
    * it is malformed. */
-  custodian: string;
+  proxy: string;
   /** The Docker daemon's Kit image, `jr2-dockerd` (ADR-0085): present when the converge that wrote the
    * map saw a registered Machine with Docker access, and absent otherwise. */
   dockerd?: string;
@@ -87,7 +88,7 @@ export async function readImageRefs(path: string): Promise<ImageRefs> {
   };
   const harness = ref("harness");
   // Required: the ref of `proxy`, which each Custodian runs (ADR-0059).
-  const custodian = ref("custodian");
+  const proxy = ref("proxy");
   const sandboxRaw = map["sandbox"];
   if (sandboxRaw !== undefined && (typeof sandboxRaw !== "object" || sandboxRaw === null || Array.isArray(sandboxRaw)))
     bad("`sandbox` must be an object of name → ref");
@@ -101,7 +102,7 @@ export async function readImageRefs(path: string): Promise<ImageRefs> {
     bad(`\`dockerd\` is not a ref (got ${JSON.stringify(dockerd)})`);
   return {
     harness,
-    custodian,
+    proxy,
     ...(dockerd !== undefined ? { dockerd: dockerd as string } : {}),
     sandbox,
   };
