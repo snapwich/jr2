@@ -1172,16 +1172,29 @@ Then(
 );
 
 /**
- * ADR-0059, ADR-0076: the container of the Sandbox Image starts with the Stand-ins of the secrets
- * that the `workspace()` grants, each under its own name, and of no other secret. A workflow that
- * grants none gives the Sandbox no Stand-in at all: not the model key's, not an MCP server's.
+ * ADR-0059, ADR-0076: an Agent's program gets, in its env, the Stand-in of each secret that the
+ * `workspace()` grants, under the secret's own name, and of no other secret. The Harness adds
+ * them to the env of each program that it starts in the Sandbox (`childEnv`), not to the env that
+ * the container of the Sandbox Image starts with, so the step reads the env of a real `bash` call
+ * of the Agent. A workflow that grants none gives a program no Stand-in at all: not the model
+ * key's, not an MCP server's. The positive half is "the Agent's bash held the ... Stand-in".
  */
 Then(
-  "the Sandbox's env holds no Stand-in, because its workspace\\() grants no secret",
+  "the Agent's bash finds no Stand-in in its env, because its workspace\\() grants no secret",
+  { timeout: 360_000 },
   async function (this: E2EWorld): Promise<void> {
-    const env = await sandboxExec(this, ["env"]);
-    const standIns = env.split("\n").filter((l) => /=.*jr2-held-/.test(l));
-    assert.deepEqual(standIns, [], "the Sandbox's env holds no Stand-in");
+    assert.ok(this.provider, "the scenario's scripted model is running (World.setupKind)");
+    await waitForAttached(this);
+    await this.provider.release("bash", {
+      command:
+        `printf 'ENV-HELD-HOME %s\\n' "$HOME"; ` +
+        `env | grep -e 'jr2-held-' | sed 's/=.*//; s/^/ENV-HELD-NAME /'; printf 'ENV-HELD-END\\n'`,
+    });
+    const text = await toolResultWith(this, "ENV-HELD-END");
+    // Not vacuous: the env that the bash call printed is a program's env, with its own HOME.
+    assert.match(text, /^ENV-HELD-HOME \/\S+/m, `the bash call printed its env: ${text}`);
+    const names = [...text.matchAll(/^ENV-HELD-NAME (.*)$/gm)].map((m) => m[1]);
+    assert.deepEqual(names, [], "the env of the Agent's bash holds no Stand-in");
   },
 );
 

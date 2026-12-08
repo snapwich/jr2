@@ -260,7 +260,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the converge listed the tools of "lookup-a" and "lookup-b" from a check pod
       When I start the "tooled" workflow in mode "agent" detached
       Then the run's Sandbox becomes Ready
-      And the Sandbox's env holds no Stand-in, because its workspace() grants no secret
+      And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
       And the keys of "MCP_A_KEY" and "MCP_B_KEY" are nowhere in the Workspace's Harness container or its Sandbox
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-a" with query "alpha"
       Then the model was shown the tool result "lookup-ok:alpha"
@@ -728,9 +728,9 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   Rule: a Harness holds stand-ins, and only the Custodian puts the key on the wire
     ADR-0059, ADR-0076, ADR-0084. `proxy`, one container of each Custodian, holds each Held secret.
-    The Harness, another container of the same pod, holds the Stand-in `jr2-held-<NAME>`, and a
-    Sandbox holds the Stand-in of a secret only when its `workspace()` grants that secret, in its
-    env under the secret's own name. `proxy` swaps a Stand-in for the key toward the secret's host
+    The Harness, another container of the same pod, holds the Stand-in `jr2-held-<NAME>`, and it
+    gives a program of an Agent in the Sandbox the Stand-in of a secret only when the `workspace()`
+    grants that secret, in the program's env under the secret's own name. `proxy` swaps a Stand-in for the key toward the secret's host
     alone, so what Workspace code can take out of the Sandbox is worth nothing outside it. `proxy`
     puts a bound host on a port of the Sandbox only for a granted secret: a Sandbox that is granted
     no secret of the model's host gets the resolver's refusal of its name, and where a grant binds a
@@ -743,7 +743,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the model provider received the provider key on every turn request
-      And the Sandbox's env holds no Stand-in, because its workspace() grants no secret
+      And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
       And the provider key is nowhere in the Workspace's Harness container or its Sandbox
       And the provider key is nowhere in the Instance Harness's Harness container
       And the Custodian's log names "JR2_PROVIDER_API_KEY" and never the key
