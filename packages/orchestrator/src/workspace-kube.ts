@@ -704,8 +704,8 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       }
       const body: AttachRequest = {
         slots: req.repos.map((r) => {
-          const { identity, key } = repoIdentity(r.url);
-          return { slot: r.slot, url: r.url, identity, key, ...(r.ref !== undefined ? { ref: r.ref } : {}) };
+          const { identity } = repoIdentity(r.url);
+          return { slot: r.slot, url: r.url, identity, ...(r.ref !== undefined ? { ref: r.ref } : {}) };
         }),
       };
       const out = await postAttach(

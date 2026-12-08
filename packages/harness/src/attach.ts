@@ -493,7 +493,7 @@ async function placedOrCheckedOut(dflt: string, env: Env): Promise<boolean> {
 /**
  * Why a body is not an `AttachRequest`, or undefined when it is. The slot becomes a folder name
  * under `/work`, so it may not be a path out of it, and it cannot start with `.`, so that it cannot
- * reach `/work/.jr2/`. The key is a plain name too.
+ * reach `/work/.jr2/`.
  */
 export function attachFault(body: unknown): string | undefined {
   const b = body as Partial<AttachRequest> | undefined;
@@ -503,7 +503,7 @@ export function attachFault(body: unknown): string | undefined {
   }
   const seen = new Set<string>();
   for (const s of b.slots as Array<Partial<Record<keyof AttachSlot, unknown>>>) {
-    if (s === null || typeof s !== "object") return "each attach slot must be { slot, url, identity, key, ref? }";
+    if (s === null || typeof s !== "object") return "each attach slot must be { slot, url, identity, ref? }";
     if (!isName(s.slot)) return `attach slot ${JSON.stringify(s.slot)}: the slot must be a plain directory name`;
     if (s.slot.startsWith(".")) {
       return `attach slot "${s.slot}": a Repo Slot name cannot start with ".", because /work/.jr2/ is reserved for jr2 (ADR-0075)`;
@@ -513,7 +513,6 @@ export function attachFault(body: unknown): string | undefined {
     for (const field of ["url", "identity"] as const) {
       if (typeof s[field] !== "string" || s[field] === "") return `attach slot "${s.slot}" has no ${field}`;
     }
-    if (!isName(s.key)) return `attach slot "${s.slot}": the key must be a plain directory name`;
     if (s.ref !== undefined && (typeof s.ref !== "string" || s.ref === "")) {
       return `attach slot "${s.slot}": ref must be a non-empty string`;
     }

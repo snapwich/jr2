@@ -680,7 +680,7 @@ test("hierarchical iids travel URL-encoded as one segment", async () => {
 
 // ---- POST /attach (ADR-0063) -------------------------------------------------------------------
 
-const SLOT = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app", key: "k" };
+const SLOT = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app" };
 const attachInit = (body: unknown): RequestInit => ({
   method: "POST",
   body: JSON.stringify(body),
