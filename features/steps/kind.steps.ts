@@ -2357,7 +2357,7 @@ export async function kindNodes(): Promise<string[]> {
 }
 
 /** containerd normalizes a local tag; every root spells it the short way (the CLI's `normalizeRef`).
- * A ref pinned by digest (the Custodian's, a Pinned image) is held as `repo@digest`: a pull that
+ * A ref pinned by digest (a Pinned image) is held as `repo@digest`: a pull that
  * names a digest records no tag, so the tag is dropped on both sides. */
 const shortRef = (ref: string): string =>
   ref.replace(/^docker\.io\/library\//, "").replace(/:[^/@]+(@sha256:[0-9a-f]{64})$/, "$1");
@@ -2396,8 +2396,8 @@ async function imageMapRefs(world: E2EWorld): Promise<string[]> {
   const out = await kubectl(world, ["get", "configmap", IMAGES_CONFIGMAP, "-o", "json"]);
   const raw = (JSON.parse(out) as { data?: Record<string, string> }).data?.[IMAGES_KEY];
   assert.ok(raw, `the ${IMAGES_CONFIGMAP} ConfigMap carries ${IMAGES_KEY} (ADR-0038)`);
-  const parsed = JSON.parse(raw) as { harness?: string; custodian?: string; sandbox?: Record<string, string> };
-  return [parsed.harness, parsed.custodian, ...Object.values(parsed.sandbox ?? {})].filter(
+  const parsed = JSON.parse(raw) as { harness?: string; proxy?: string; sandbox?: Record<string, string> };
+  return [parsed.harness, parsed.proxy, ...Object.values(parsed.sandbox ?? {})].filter(
     (n): n is string => typeof n === "string" && n !== "",
   );
 }

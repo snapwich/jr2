@@ -506,7 +506,7 @@ export function instanceObjects(opts: {
   instanceEffector?: { address: string; key: string };
   /** The pods whose `jr2-held-secrets-<pod>` Secret the converged facts write (converged.ts): it has one writer. */
   convergedPods?: ReadonlySet<string>;
-  /** Every image ref THIS converge resolved (ADR-0037/0038/0049): `{ harness, custodian, operator?,
+  /** Every image ref THIS converge resolved (ADR-0037/0038/0049): `{ harness, proxy, operator?,
    * sandbox: { <key>: ref }, sandboxUser: { <key>: user } }`, where a key is a build context's
    * content digest or the reserved `default`. It lands twice, deliberately as one JSON so the
    * record `up` diffs and the map pods read can never disagree: as the `jr2-images` ConfigMap the

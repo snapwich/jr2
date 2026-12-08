@@ -342,16 +342,16 @@ Then("the cluster pulled its Kit images from the local registry", async function
   const map = await kubectlOut(["--namespace", this.namespace, "get", "configmap", IMAGES_CONFIGMAP, "-o", "json"]);
   const raw = (JSON.parse(map) as { data?: Record<string, string> }).data?.[IMAGES_KEY];
   assert.ok(raw, `the ${IMAGES_CONFIGMAP} ConfigMap carries ${IMAGES_KEY} (ADR-0038)`);
-  const refs = JSON.parse(raw) as { harness?: string; custodian?: string };
+  const refs = JSON.parse(raw) as { harness?: string; proxy?: string };
   assert.ok(
     refs.harness?.startsWith(`${kitRegistry}/jr2-harness:`),
     `the harness ref is ${refs.harness} — an installed kit pointed at a mirror deploys ${kitRegistry}/jr2-harness:<ver>`,
   );
-  // The image map's `custodian` key holds the Custodian's `proxy` image, a Kit image that the mirror
-  // re-homes as the others (ADR-0044, ADR-0059). No pod pulls it in a `ping` scenario.
+  // `jr2-proxy` is a Kit image that the mirror re-homes as the others (ADR-0044, ADR-0059). No pod pulls it in a
+  // `ping` scenario.
   assert.ok(
-    refs.custodian?.startsWith(`${kitRegistry}/jr2-proxy:`),
-    `the custodian ref is ${refs.custodian} — an installed kit pointed at a mirror deploys ${kitRegistry}/jr2-proxy:<ver>`,
+    refs.proxy?.startsWith(`${kitRegistry}/jr2-proxy:`),
+    `the proxy ref is ${refs.proxy} — an installed kit pointed at a mirror deploys ${kitRegistry}/jr2-proxy:<ver>`,
   );
 
   await pulledFromRegistry(kitRegistry, {

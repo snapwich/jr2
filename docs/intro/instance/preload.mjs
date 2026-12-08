@@ -56,7 +56,7 @@ export async function kitImages() {
   return [
     ...deploy.spec.template.spec.containers.map((c) => c.image),
     record.harness,
-    record.custodian,
+    record.proxy,
     record.operator,
     ...Object.values(record.sandbox ?? {}),
     ...Object.values(record.sandboxUser ?? {}),

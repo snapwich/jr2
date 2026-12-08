@@ -170,7 +170,7 @@ async function listSandboxes(kube: KubeAdmin, ctx: { context?: string }): Promis
 }
 
 /** Every ref one instance's image map names: the kit's own at the top level (`harness`,
- * `custodian`, and the `operator` that rides the same JSON), and each Sandbox Image under `sandbox`. An
+ * `proxy`, and the `operator` that rides the same JSON), and each Sandbox Image under `sandbox`. An
  * unreadable map is a FAILED root, not an empty one — a hand-edited ConfigMap must not be read as
  * "that instance needs nothing". */
 function imageMapRefs(cm: ConfigMapObject): string[] {

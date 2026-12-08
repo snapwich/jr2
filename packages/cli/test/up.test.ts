@@ -1430,8 +1430,7 @@ test("a kit checkout builds each Kit image that a pod of the Instance runs; inst
   assert.equal(imagesOf(installed).harness, `ghcr.io/snapwich/jr2-harness:${KIT_VERSION}`);
   assert.equal(imagesOf(installed).orchestrator, `ghcr.io/snapwich/jr2-orchestrator:${KIT_VERSION}`);
   assert.match(installed.err.join("\n"), /the published v\S+ Kit images orchestrator, operator, pulled from ghcr\.io/);
-  // The map's `custodian` key names the proxy image, the network container of a Custodian (ADR-0059).
-  assert.equal(imagesOf(installed).custodian, `ghcr.io/snapwich/jr2-proxy:${KIT_VERSION}`);
+  assert.equal(imagesOf(installed).proxy, `ghcr.io/snapwich/jr2-proxy:${KIT_VERSION}`);
 });
 
 test("installed, kitRegistry re-homes every deployed Kit ref; absent, they come from the home (ADR-0044)", async () => {
@@ -1443,8 +1442,7 @@ test("installed, kitRegistry re-homes every deployed Kit ref; absent, they come 
   assert.equal(await up(["--yes"], w.io), 0);
   const images = imagesOf(w);
   assert.equal(images.harness, `zot.example.test/jr2-harness:${KIT_VERSION}`);
-  // The map's `custodian` key names the proxy image (ADR-0059), re-homed as every Kit ref is.
-  assert.equal(images.custodian, `zot.example.test/jr2-proxy:${KIT_VERSION}`);
+  assert.equal(images.proxy, `zot.example.test/jr2-proxy:${KIT_VERSION}`);
   assert.equal(images.operator, `zot.example.test/jr2-operator:${KIT_VERSION}`);
   assert.equal(
     images.orchestrator,
