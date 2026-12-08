@@ -2339,8 +2339,8 @@ test("up prints who may send what, per state, and the load warnings — a warnin
   assert.match(err, /converged/, "a warning converges on");
 });
 
-test("a bound Repo is narrated as the repo cache's to clone; each token git.credentials names goes into its entry's clone Secret, never the Orchestrator's (ADR-0068)", async () => {
-  // `jr2 up` clones nothing (ADR-0051): the repo cache clones a Repo the first time that a Sandbox needs it. What the
+test("a bound Repo is narrated as the Repo cache's to clone; each token git.credentials names goes into its entry's clone Secret, never the Orchestrator's (ADR-0068)", async () => {
+  // `jr2 up` clones nothing (ADR-0051): the Repo cache clones a Repo the first time that a Sandbox needs it. What the
   // converge does hold is the credential: each entry's token, when set, lands in that entry's own
   // clone Secret (`jr2-git-<hash>`, Flux's key names), and the Orchestrator's Secret and env hold no git token
   // (ADR-0068).
@@ -2355,7 +2355,7 @@ test("a bound Repo is narrated as the repo cache's to clone; each token git.cred
   assert.equal(await up(["--yes"], w.io), 0);
   assert.match(
     w.err.join("\n"),
-    /repos: 1 bound Repo\(s\) — the repo cache clones each one the first time that a Sandbox needs it/,
+    /repos: 1 bound Repo\(s\) — the Repo cache clones each one the first time that a Sandbox needs it/,
   );
 
   const list = w.kube.applied.find(isInstanceList)!;
@@ -2393,7 +2393,7 @@ test("a bound Repo is narrated as the repo cache's to clone; each token git.cred
     .spec.template.spec.containers[0].envFrom.map((e: { secretRef?: { name: string } }) => e.secretRef?.name);
   assert.deepEqual(orchSecrets, ["jr2-instance"], "the Orchestrator's env reads the instance Secret alone");
   // The Orchestrator neither clones nor holds a key: its one claim is its state, its mounts are
-  // state, the image map, the held-secret manifest (names and hosts, never a value — ADR-0059) and
+  // state, the image map, the clone manifest of `jr2-held` (Secret names, never a value — ADR-0068) and
   // the named Caller tokens' and the token Hooks' digests (never a value — ADR-0078), and its env is its namespace — the credential rides the Secret above and is
   // read only by the Repo cache. The one addition is the API server's trust, for its own client
   // (ADR-0063).
@@ -3096,7 +3096,7 @@ test("a publish waits until the Orchestrator reads the mounted ConfigMaps this c
   MAP_PROPAGATION.stepMs = 1;
   try {
     const w = mkWorld(root);
-    // The first two reads see the old held manifests; the third sees this converge's.
+    // The first two reads see an earlier digest of `jr2-held`; the third sees this converge's.
     w.orchestrator.mounts = (n) => (n < 2 ? { ...appliedMounts(w), "jr2-held": "0ld" } : appliedMounts(w));
     assert.equal(await up(["--yes"], w.io), 0);
     assert.deepEqual(
@@ -4133,7 +4133,6 @@ test("the Orchestrator's readiness probe sets a period — a ~1s boot must not b
   // rollout with the stall tolerance: one knob sets both, and these pods are single-replica, so
   // dropping the only endpoint is an outage rather than a failover. 15 × 2s holds the 30s that the
   // default 3 × 10s gave. A future edit that shortens the period must move this too.
-  // The Instance Harness's probe went with it (the Instance Custodian is part 2).
   for (const probe of [orchestrator.spec.template.spec.containers[0].readinessProbe]) {
     assert.equal(probe.periodSeconds, 2);
     assert.equal(probe.periodSeconds * probe.failureThreshold, 30, "the stall tolerance the default period gave");

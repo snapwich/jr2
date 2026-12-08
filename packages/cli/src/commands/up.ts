@@ -654,9 +654,9 @@ export async function up(args: string[], io: Io): Promise<number> {
   const previous = previousImages(orch);
   const converged: ConvergedImages = {
     harness: refs.harness,
-    // The door reads the image map with a `custodian` ref (ADR-0069's check of a `file:` digest): the network
-    // container of a Custodian is now `proxy` (ADR-0059), so the key names its ref. The operator takes every Kit ref
-    // from the converged ConfigMap (part 2), never from this map.
+    // The door reads the image map with a `custodian` ref (ADR-0069's check of a `file:` digest): the key names the
+    // ref of `proxy`, the network container of a Custodian (ADR-0059). The operator takes every Kit ref from the
+    // converged ConfigMap, never from this map.
     custodian: refs.proxy,
     orchestrator: refs.orchestrator,
     sandbox: {},
@@ -2365,18 +2365,14 @@ async function awaitRollout(kube: KubeAdmin, target: RolloutTarget): Promise<voi
 async function verifyRunningImage(
   io: Io,
   kube: KubeAdmin,
-  opts: { layer: string; namespace: string; selector: string; image: string; container?: string; context?: string },
+  opts: { layer: string; namespace: string; selector: string; image: string; context?: string },
 ): Promise<void> {
-  const { layer, image, container, ...q } = opts;
+  const { layer, image, ...q } = opts;
   const pods = await kube.listJson<PodObject>({ kind: "pod", ...q });
   // Mid-termination pods from the outgoing ReplicaSet still carry the old image and are not the
   // thing serving — the question is what the cluster runs now, not what it is done running.
   const live = pods.filter((p) => !p.metadata.deletionTimestamp);
-  // `container` narrows a multi-container pod to the one this layer's image claim is about
-  // (a pod of the Instance Custodian has three containers, and one of them is the layer's).
-  const stale = live.filter((p) =>
-    p.spec.containers.some((c) => (container === undefined || c.name === container) && c.image !== image),
-  );
+  const stale = live.filter((p) => p.spec.containers.some((c) => c.image !== image));
   if (stale.length > 0) {
     const carried = stale[0]!.spec.containers.map((c) => c.image).join(", ");
     throw new Error(
@@ -2499,7 +2495,7 @@ async function resolveGitPush(
     if (entry.push.length === 0) continue;
     // The token itself is `password` (ADR-0068): the Effector of the Custodian mounts the push Secret at
     // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret, and no token
-    // Secret of its own is written: the Effector is no longer behind a Custodian that swaps it.
+    // Secret of its own is written: no Custodian swaps a token toward the Effector.
     if (plan.token !== undefined) data[GIT_PUSH_KEYS.password] = Buffer.from(plan.token).toString("base64");
     out.secrets.push({ name: entry.secret, data });
     out.manifest.entries.push(entry);
@@ -3704,7 +3700,7 @@ function noteDeferred(io: Io, repos: CarriedRepo[]): void {
   if (repos.length) {
     activity(
       io,
-      `repos: ${repos.length} bound Repo(s) — the repo cache clones each one the first time that a Sandbox needs it ` +
+      `repos: ${repos.length} bound Repo(s) — the Repo cache clones each one the first time that a Sandbox needs it ` +
         "(`jr2 status` prints each Repo that the cache knows) (ADR-0051)",
     );
   }

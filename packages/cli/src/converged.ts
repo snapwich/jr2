@@ -405,9 +405,8 @@ function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): Secr
     );
   };
   for (const s of plan.secrets) add(s.name, s.source);
-  // A secret of a file-body `http` that the old design held in the Custodian toward the Effect's
-  // target: the Effector is a container of the Custodian now, and calls the target itself, so it
-  // holds the value (ADR-0068).
+  // A secret of a file-body `http`: the Effector, a container of the Custodian, calls the Effect's
+  // target itself, so it holds the value (ADR-0068).
   for (const c of plan.custodian) add(c.name, c.binding.source);
   return out;
 }

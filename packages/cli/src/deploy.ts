@@ -533,7 +533,7 @@ export function instanceObjects(opts: {
   priorityClasses?: PriorityClasses;
   /** Each `git.credentials` entry's push Secret (ADR-0051). */
   gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }> };
-  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the repo cache spends. The
+  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the Repo cache spends. The
    * Orchestrator never holds it. */
   gitClone?: readonly GitCloneSecret[];
   /** The Isolation case of the Instance (ADR-0085): the case that this converge found, or else the case that the
@@ -613,7 +613,7 @@ export function instanceObjects(opts: {
           : {}),
       },
     },
-    // Each entry's clone Secret (ADR-0068), in Flux's key names: the repo cache reads the one that its config names
+    // Each entry's clone Secret (ADR-0068), in Flux's key names: the Repo cache reads the one that its config names
     // for the entry. The Orchestrator neither writes nor reads it.
     ...(opts.gitClone ?? []).map(
       (s): KubeManifest => ({
@@ -912,8 +912,8 @@ export function trustObject(opts: {
 
 /** What the Instance can REACH (ADR-0018), as the `harness` container of each Custodian reads it: the custom provider
  * without its key, the catalog gateways, and the MCP servers (ADR-0079) — a remote one's url and the NAME of its
- * secret, never a value. The converged facts carry it to a Workspace's Custodian, and the Instance Custodian and the
- * check pod carry it in their own ConfigMaps (ADR-0019). */
+ * secret, never a value. The converged facts carry it to a Workspace's Custodian, the Instance Custodian's `harness`
+ * container gets it as the value of `JR2_HARNESS_JSON`, and the check pod reads it from its own ConfigMap (ADR-0019). */
 export function harnessConfigJson(harness: HarnessConfig | undefined, mcp?: JR2Config["mcp"]): string {
   return JSON.stringify(
     {
