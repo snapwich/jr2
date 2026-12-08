@@ -675,6 +675,9 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 		if err := save(); err != nil {
 			return nil, ctrl.Result{}, err
 		}
+		// The write decodes the API server's answer into obj, which gives it a new status: what
+		// this pass records after the create goes there, not into the status that it read.
+		cs = obj.Status.Custodian
 		if err := r.Create(ctx, want); err != nil {
 			if !notMade(err) {
 				return nil, ctrl.Result{}, err
