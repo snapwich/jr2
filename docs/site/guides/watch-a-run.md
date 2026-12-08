@@ -274,10 +274,11 @@ container, `harness`. The lines have the form that `jr2 logs` prints. Read them 
 them. A cluster that sends its pod logs to a log store keeps them there for as long as that store keeps them.
 
 For a [Menu](../reference/glossary.md#menu)-only Agent, an Agent with `workspace: "none"`, read the log of the
-[Instance Harness](../reference/glossary.md#instance-harness):
+[Instance Harness](../reference/glossary.md#instance-harness). It is the `harness` container of the
+[Instance Custodian](../reference/glossary.md#instance-custodian), the StatefulSet `jr2-instance-custodian`:
 
 ```sh
-kubectl -n <namespace> logs -f statefulset/jr2-instance-harness -c harness
+kubectl -n <namespace> logs -f statefulset/jr2-instance-custodian -c harness
 ```
 
 The Instance Harness runs the Turns of all the Menu-only Agents of the Instance. Thus its log can hold the lines of more
@@ -285,20 +286,23 @@ than one run. Each line of a conversation holds its [Instance ID](../reference/g
 with the run id. To read the lines of one run, keep the lines that hold `[<run id>/`:
 
 ```sh
-kubectl -n <namespace> logs statefulset/jr2-instance-harness -c harness | grep -F '[<run id>/'
+kubectl -n <namespace> logs statefulset/jr2-instance-custodian -c harness | grep -F '[<run id>/'
 ```
 
-For an Agent that works in a Workspace, read the log of its Sandbox. Find the Sandbox with
-[`jr2 workspace ls`](../reference/cli.md#workspace-ls), as [Look inside a Sandbox](look-inside-a-sandbox.md) shows. The
-pod has the name of the Sandbox, in the `SANDBOX` column:
+For an Agent that works in a Workspace, read the log of the Harness of its [Sandbox](../reference/glossary.md#sandbox).
+That Harness is the `harness` container of the [Custodian](../reference/glossary.md#custodian) pod of the Sandbox, not a
+container of the Sandbox. Find the Workspace with [`jr2 workspace ls`](../reference/cli.md#workspace-ls), as
+[Look inside a Sandbox](look-inside-a-sandbox.md) shows. Its name is in the `NAME` column. The Workspace object gives
+the name of its Custodian pod:
 
 ```sh
 jr2 workspace ls <run id>
-kubectl -n <namespace> logs -f <sandbox> -c harness
+kubectl -n <namespace> get workspaces.jr2.dev <name> -o jsonpath='{.status.custodian.pod.name}'
+kubectl -n <namespace> logs -f <custodian pod> -c harness
 ```
 
-The log of a Sandbox also tells the story of its run, in lines that start with `[run]`. `jr2 logs` does not print these
-lines:
+The log of the Harness of a Sandbox also tells the story of its run, in lines that start with `[run]`. `jr2 logs` does
+not print these lines:
 
 ```text
 jr2 harness serving on :8080
@@ -316,9 +320,10 @@ an Emit. A Turn that runs in a different Harness shows only as `[<agent>] [admit
 `[<agent>] [pick] <pick> <input>`. `<input>` is the JSON of the input of the pick, and it is absent for a pick with no
 input. The lines of the story of the run have no Instance ID.
 
-The log of a Sandbox goes away with its pod. The Workspace deletes its Sandbox when its body gets to its final state,
-and when a [Failure](../reference/glossary.md#failure) goes up through it. `jr2 send <run id> --event CANCEL` without
-`--keep` also deletes it. `jr2 logs` still reads the conversations after that.
+The log of the Harness of a Sandbox goes away with its Custodian pod. The Workspace deletes its Sandbox and its
+Custodian when its body gets to its final state, and when a [Failure](../reference/glossary.md#failure) goes up through
+it. `jr2 send <run id> --event CANCEL` without `--keep` also deletes it. `jr2 logs` still reads the conversations after
+that.
 
 ::: warning
 

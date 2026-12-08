@@ -76,7 +76,8 @@ jr2 logs <run id> planner | grep -F '[run_chart answer]'
 
 [Read a conversation](read-a-conversation.md) tells more. The log of the Instance Harness has the same lines, for each
 run of a Menu-only Agent:
-`kubectl -n <namespace> logs statefulset/jr2-instance-harness -c harness | grep -F '[<run id>/'`, with the full run id.
+`kubectl -n <namespace> logs statefulset/jr2-instance-custodian -c harness | grep -F '[<run id>/'`, with the full run
+id.
 
 For example, in one run with the model of each tab, the first Chart of the planner gave a prompt to the Gate. The door
 refused it:
