@@ -121,15 +121,15 @@ export type HeldPodPlan = {
  * One Workspace's Egress list, parsed, and the hosts that need no entry (ADR-0084):
  *
  * - `list`: the entries it may reach. A Workspace's own `egress`, else the Instance's. The Instance
- *   Harness has no entry of the author's: it gets the Instance's entries for the hosts that `jr2 up`
- *   requires, narrowed to each one.
+ *   Custodian has no Sandbox, so its list is empty ({@link NO_EGRESS}).
  * - `effector`: the hosts to which the Workspace's Effector sends a secret: each `http` Effect's target
  *   that names one, and the host of each HTTPS push. Each is an Intercepted host and needs no entry.
  * - `repos`: the host and port of each SSH Repo that its Workspace binds, a Tunneled host.
  */
 export type PodEgress = { list: EgressItem[]; effector: HostPort[]; repos: HostPort[] };
 
-/** The Egress parts of a pod in `refuseEffectSecrets`, which does not derive them. */
+/** The Egress parts of the Instance Custodian, which has no Sandbox, and of each pod in
+ * `refuseEffectSecrets`, which does not derive them. */
 const NO_EGRESS: PodEgress = { list: [], effector: [], repos: [] };
 /** The config path of the Instance's Egress list, as a refusal and a warning name it. */
 const INSTANCE_EGRESS_AT = "jr2.config.ts at egress";

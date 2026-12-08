@@ -39,19 +39,16 @@ import type { PlacementRoute } from "./parts.ts";
 import { sign } from "./tokens.ts";
 import type { EgressRule } from "./egress.ts";
 
-/** The kit's Secrets no Harness container may read (R13): the Instance token and signing key, each
- * pod's literal held values, the leaves, the CA, and every Effector's (ADR-0068) — the Instance
- * Effector's Effect secrets and key, each Workspace's Sandbox Effector Secret (`jr2-effector-<pod>`),
- * each Sandbox's Effector key (`<sandbox>-effector`), and each `git.credentials` entry's clone and
- * push Secrets (`jr2-git-<hash>`, `jr2-git-push-<hash>`, ADR-0051) — and each pod's own credentials
- * (ADR-0076) on the Fence (ADR-0084): its slot Secret (`jr2-custodian-slot-<i>`), which holds its real
- * tokens, its control Stand-in and its leaf keys, and its Stand-in Secret (`<sandbox>-standins`, the
- * Instance Harness's `jr2-instance-harness-standins`), and a pod's credentials Secret of before the
- * Fence (`jr2-instance-harness-token`, which `jr2 up` deletes, and `<sandbox>-token`, which goes with
- * its CR), each of which holds a live control token — and the Instance's
- * dial token (`jr2-custodian-dial`). Every Secret of the Custodian starts `jr2-custodian-`. Neither tier
- * of the user's env reads one of them. operator/testdata/kit-secrets.json is the one table of these
- * names, which the operator refuses in each tier at converge too; a test compares the two. */
+/** The kit's Secret names (R13), which neither tier of the user's env may read: the Instance token
+ * and signing key (`jr2-instance`), each pod's literal held values (`jr2-held-secrets-<pod>`), the
+ * Instance Effector's Effect secrets and key, the Instance Custodian's Harness key, the literals of
+ * each tier of the user's env, the literal Effect secrets of each Workspace's Effector
+ * (`jr2-effector-<pod>`, ADR-0068), each `git.credentials` entry's clone and push Secrets
+ * (`jr2-git-<hash>`, `jr2-git-push-<hash>`, ADR-0051), and each Secret of a Custodian
+ * (`jr2-custodian-<…>`). The list also reserves `jr2-held-tls`, `jr2-held-ca`,
+ * `jr2-instance-harness-token` and `jr2-instance-harness-standins`: no jr2 object has one of these
+ * names, and the user's env cannot take them. operator/testdata/kit-secrets.json is the one table
+ * of these names, which the operator refuses in each tier at converge too; a test compares the two. */
 export const KIT_SECRETS: readonly string[] = [
   INSTANCE_SECRET,
   HELD_SECRETS_SECRET,
@@ -72,8 +69,8 @@ export const KIT_SECRET_PREFIXES: readonly string[] = [
   "jr2-git-",
   `${CUSTODIAN_SERVICE}-`,
 ];
-/** A Sandbox's own Effector key and its Stand-ins: every Sandbox's name starts `ws-`
- * (`workspaceName`). `-token` is a Sandbox's credentials Secret of before the Fence (above). */
+/** The suffixes that the kit reserves for a Secret whose name starts `ws-`, as each Sandbox's name
+ * does (`workspaceName`). No jr2 object has such a name, and the user's env cannot take one. */
 export const KIT_SANDBOX_SECRET_SUFFIXES: readonly string[] = ["-effector", "-standins", "-token"];
 /** True for a Secret of the kit's: {@link KIT_SECRETS}, a name with a prefix of
  * {@link KIT_SECRET_PREFIXES}, or a Sandbox's own ({@link KIT_SANDBOX_SECRET_SUFFIXES}). */

@@ -552,8 +552,8 @@ test("R13: the kit's Secrets never reach the Harness, by env or envFrom, whateve
     "jr2-held-tls",
     "jr2-held-ca",
     "jr2-instance-effector",
-    // Each Workspace's Sandbox Effector Secret, each git.credentials entry's clone and push Secrets,
-    // and each Sandbox's Effector key: as R13 guards the Instance Effector's.
+    // The literal Effect secrets of each Workspace's Effector, each git.credentials entry's clone and
+    // push Secrets, and a reserved suffix of a Sandbox's name: as R13 guards the Instance Effector's.
     "jr2-effector-ws-0123456789abcdef",
     "jr2-git-0a1b2c3d",
     "jr2-git-push-0a1b2c3d",
@@ -584,7 +584,8 @@ test("R11: harness.env may not set a proxy or a trust variable, whether or not a
     refusal(held({}, { env: [{ name: "HTTPS_PROXY", value: "http://corp-proxy:3128" }] })),
     /harness\.env\[0\] sets HTTPS_PROXY, a proxy variable, and the Harness has no proxy/,
   );
-  // Nothing held: a Harness pod is on the Fence all the same, so no proxy, and jr2 sets the trust.
+  // Nothing held: each call of the Harness goes to the Custodian's `proxy` all the same, so no
+  // proxy variable, and jr2 sets the trust.
   for (const name of ["HTTPS_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"]) {
     assert.throws(
       () => rules({ harness: { env: [{ name, value: "http://p" }] } }),

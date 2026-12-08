@@ -36,28 +36,16 @@ export const INSTANCE_CUSTODIAN_HARNESS_SECRET = "jr2-instance-custodian-harness
  * the Custodian, which no Sandbox mounts. */
 export const CONVERSATIONS_DIR = "/run/jr2/conversations";
 
-/**
- * The Harness folder of a Sandbox (ADR-0005, ADR-0085): one emptyDir mounted into the Harness
- * container alone, under `/run/jr2`, with a folder for each thing that the Harness holds alone —
- * its conversations, the socket of a person's shell, and the whole output of a long `bash` call.
- * One volume, not one for each folder: in the Kata case each emptyDir on disk is a block device of
- * the guest, and each costs ext4 metadata on the node's disk in proportion to that disk. The
- * Harness makes the folders at its start; no container mounts a folder of it with `subPath`, which
- * on jr2's RuntimeClass would be a folder of the node, not of the guest's block device.
- */
+/** The Harness's own folder under `/run/jr2`, which the Harness makes at its start. No pod mounts
+ * it. A test of `@jr2/harness` holds the Harness's own paths equal to this one and to the three
+ * below. */
 export const HARNESS_DIR = "/run/jr2/harness";
-/** Where the Harness of a Sandbox listens for a person's shell (`jr2 workspace shell`, ADR-0076):
- * a folder of the Harness folder. No process that the Harness confines can make a file there, so
- * none can listen in the Harness's place. */
+/** The folder of the Harness folder for the socket of a person's shell (ADR-0076). */
 export const SHELL_DIR = `${HARNESS_DIR}/shell`;
-/** The Harness's own folder for the whole output of a long `bash` call (ADR-0076): a folder of the
- * Harness folder. The Harness's TMPDIR is this folder. Its confined processes read a file there, by
- * the path that the model is given, and make, change, move and remove nothing there. */
+/** The folder of the Harness folder for the whole output of a long `bash` call (ADR-0076). */
 export const OUTPUT_DIR = `${HARNESS_DIR}/output`;
 
-/** Where the pod mounts the same folder of the image a second time, read-only (ADR-0062): under
- * `/run/jr2`, where no process that the Harness confines moves a folder, so none can put a folder of
- * its own in its place. The Harness reads the user context here alone. */
+/** The path from which the Harness reads the user context (ADR-0062). No pod mounts it. */
 export const USER_CONTEXT_DIR = "/run/jr2/user-context";
 
 /** The key of the harness config (ADR-0018): what this instance can REACH — the custom model
@@ -120,9 +108,8 @@ export const SANDBOX_ENV_SECRET = "jr2-sandbox-env";
  * nothing else. It exists only while a `caBundle` is set. Public data by nature. */
 export const CA_CONFIGMAP = "jr2-ca";
 
-/** A Secret of the older design that held a CA of the Instance for the Held secrets' hosts. Each
- * Custodian's `proxy` now has a CA of its own (ADR-0059, ADR-0084), so no pod reads it: `jr2 up`
- * deletes it where it finds it. */
+/** A Secret name that the kit reserves (`KIT_SECRETS`): no jr2 object has it, and neither tier
+ * of the user's env can name it. Each Custodian's `proxy` has a CA of its own (ADR-0059, ADR-0084). */
 export const HELD_CA_SECRET = "jr2-held-ca";
 /** The prefix of each pod's literal held values (`heldSecretsSecret`): one Secret per pod, one key
  * per name it holds — which only the Custodian reads. */
@@ -131,17 +118,17 @@ export const HELD_SECRETS_SECRET = "jr2-held-secrets";
 export function heldSecretsSecret(pod: string): string {
   return `${HELD_SECRETS_SECRET}-${pod}`;
 }
-/** A Secret of the older design that held a leaf for each bound host under {@link HELD_CA_SECRET}.
- * No pod reads it: `jr2 up` deletes it where it finds it. */
+/** A Secret name that the kit reserves (`KIT_SECRETS`): no jr2 object has it, and neither tier
+ * of the user's env can name it. */
 export const HELD_TLS_SECRET = "jr2-held-tls";
 /** The ConfigMap of what `jr2 up` declares about held secrets (names, never a value). Always
  * applied, possibly holding no secret. */
 export const HELD_CONFIGMAP = "jr2-held";
 /** Where the Orchestrator mounts {@link HELD_CONFIGMAP}. */
 export const HELD_MOUNT = "/etc/jr2/held";
-/** The Custodian of an Instance (ADR-0084): the name of its DaemonSet (one pod on each Sandbox node),
- * of the headless Service whose EndpointSlices name each pod and its node, and of its
- * ServiceAccount, Role, ConfigMap and NetworkPolicy. */
+/** The stem of the names of a Workspace's Custodian (ADR-0084): the operator names its pod, its
+ * Service and its NetworkPolicy `jr2-custodian-<pair>`. Each Secret name that starts
+ * `jr2-custodian-` is the kit's (`KIT_SECRET_PREFIXES`). */
 export const CUSTODIAN_SERVICE = "jr2-custodian";
 /** The Instance Custodian's placement, as its held objects are keyed. A Workspace's is
  * `ws-<digest>` (`workspaceHeldPod`), so the two cannot collide. */
