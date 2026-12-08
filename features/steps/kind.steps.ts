@@ -4968,7 +4968,8 @@ const KILL_MARK = "/work/app/default/.git/killed-in-add";
  * the window is seconds, and it marks the file `armed` first, so that the step sends the cut only
  * after the watch is in place. For `cut` it kills each git process of the Sandbox, which an Agent's
  * process at the same uid can do; the Agent is idle at the Gate, so each git is the cut's. The cut
- * runs one git at a time, so the watch looks again until it finds one or the window closes. For
+ * runs one git at a time, so the watch looks again until it finds one that still runs or the window
+ * closes. For
  * `harness` it prints `window`, and the step kills the Harness in the Custodian.
  */
 const KILL_AT_CUT = (what: "cut" | "harness") => `
@@ -4986,10 +4987,13 @@ while [ "$killed" -eq 0 ] && [ ! -e "$admin/index" ]; do
   [ "$(date +%s)" -lt "$deadline" ] || break
   for p in /proc/[0-9]*; do
     [ "$(cat "$p/comm" 2>/dev/null)" = git ] || continue
-    kill -9 "\${p#/proc/}" 2>/dev/null && killed=$((killed + 1))
+    # A git that ended and waits for its parent (state Z) takes the signal with no effect.
+    [ "$(sed -n 's/^State:[[:space:]]*\\([A-Z]\\).*/\\1/p' "$p/status" 2>/dev/null)" = Z ] && continue
+    cmd=$(tr '\\0' ' ' < "$p/cmdline" 2>/dev/null)
+    kill -9 "\${p#/proc/}" 2>/dev/null && { killed=$((killed + 1)); echo "killed: $cmd"; }
   done
 done
-[ "$killed" -gt 0 ] && { echo killed; exit 0; }
+[ "$killed" -gt 0 ] && exit 0
 echo no-process
 exit 4`
     : `echo window`
@@ -5006,7 +5010,7 @@ const KILL_HARNESS =
   `console.log("no-harness");process.exit(5)`;
 
 /** Arm the watch, send the cut, and kill the cut's git or the Harness in the window. */
-async function killDuringCut(world: E2EWorld, what: "cut" | "harness"): Promise<void> {
+async function killDuringCut(world: E2EWorld, what: "cut" | "harness"): Promise<string> {
   const pod = await sandboxPodOf(world);
   const watching = sandboxExec(world, ["sh", "-c", KILL_AT_CUT(what)], pod);
   for (let i = 0; ; i++) {
@@ -5017,8 +5021,8 @@ async function killDuringCut(world: E2EWorld, what: "cut" | "harness"): Promise<
   await sendGate(world, "go");
   const said = (await watching).trim();
   if (what === "cut") {
-    assert.equal(said, "killed", "the cut's git was killed in the middle");
-    return;
+    assert.match(said, /^killed: /, "the cut's git was killed in the middle");
+    return said;
   }
   assert.equal(said, "window", "the watch saw the cut in its window");
   const { pod: custodian } = await workspaceHarness(world);
@@ -5034,6 +5038,7 @@ async function killDuringCut(world: E2EWorld, what: "cut" | "harness"): Promise<
     KILL_HARNESS,
   ]).catch((err: Error) => `exec ended: ${err.message}`);
   assert.doesNotMatch(killed, /no-harness/, `the Harness process was found by its title: ${killed}`);
+  return said;
 }
 
 /** How many times the Workspace's Harness restarted: the `harness` container of its Custodian pod. */
@@ -5056,13 +5061,17 @@ async function killedCut(w: E2EWorld, m: string, what: "cut" | "harness"): Promi
   const url = await ownSeedRepo(repo, 20_000);
   await startWt(w, "wt-kill", { repo: url, branch });
   await openGate(w);
-  await killDuringCut(w, what);
+  const said = await killDuringCut(w, what);
   await openGate(w);
   assert.match(await shell(w, `ls ${KILL_MARK}`), /killed-in-add/, "the kill came in the middle of the cut");
   if (what === "cut") {
     // A cut writes a record before it changes git, so a cut that cannot finish is `refused` and
     // changes nothing (ADR-0075): the step ran the record backward, and no trace is in the clone.
-    assert.equal((await cutTraces(w, "run", branch)).trim(), "", "the refused cut left no trace in the clone");
+    assert.equal(
+      (await cutTraces(w, "run", branch)).trim(),
+      "",
+      `the refused cut left no trace in the clone (the watch: ${said})`,
+    );
   } else {
     assert.ok((await restartsOf(w)) > 0, "the Harness container restarted");
   }
