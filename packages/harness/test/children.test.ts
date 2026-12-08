@@ -30,6 +30,8 @@ import {
   runIn,
   useOutputDir,
   makeOutputDir,
+  isProxyEnv,
+  isReservedEnv,
   PROXY_ENV,
   RESERVED_ENV,
 } from "../src/children.ts";
@@ -71,6 +73,9 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
       https_proxy: "http://corp-proxy:3128",
       HTTP_PROXY: "http://elsewhere:3128",
       ALL_PROXY: "socks5://elsewhere:1080",
+      // In any ASCII case: Python's urllib reads `Https_Proxy` too.
+      Https_Proxy: "http://corp-proxy:3128",
+      all_proxy: "socks5://elsewhere:1080",
       NO_PROXY: "localhost",
       NODE_USE_ENV_PROXY: "1",
       NODE_EXTRA_CA_CERTS: "/etc/jr2/ca/extra.crt",
@@ -114,9 +119,9 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
     GIT_CONFIG_VALUE_0: "explicit",
   });
   assert.deepEqual(lines, [
-    "the start env's HTTPS_PROXY, https_proxy, HTTP_PROXY, ALL_PROXY, NO_PROXY, NODE_USE_ENV_PROXY: no process of the " +
-      "domain gets them, because each connection of a Sandbox goes through the Fence to the Custodian, so a program " +
-      "needs no proxy setting (ADR-0084)",
+    "the start env's HTTPS_PROXY, https_proxy, HTTP_PROXY, ALL_PROXY, Https_Proxy, all_proxy, NO_PROXY, NODE_USE_ENV_PROXY: no " +
+      "process of the domain gets them, because each connection of a Sandbox goes through the Fence to the Custodian, " +
+      "so a program needs no proxy setting (ADR-0084)",
   ]);
   assert.throws(
     () => childEnv({}, new Map(), ["JIRA_TOKEN"], undefined, { home: "/h", tmp: "/t" }),
@@ -399,7 +404,7 @@ test("the Harness's name for the Custodian is the one its resolver answers and i
 // operator/testdata/reserved-env.json is the one table of jr2's own env names: the operator's
 // converge and `jr2 up` refuse a Held secret's name from it too, so the Harness cannot let a Stand-in
 // take a name that the domain's env, the trust or the proxy owns (ADR-0059, ADR-0084).
-test("RESERVED_ENV is each name of the table, and PROXY_ENV is its proxy names", async () => {
+test("RESERVED_ENV is each name of the table, PROXY_ENV is its proxy names, and a proxy name is reserved in any ASCII case", async () => {
   const table = JSON.parse(
     await readFile(new URL("../../../operator/testdata/reserved-env.json", import.meta.url), "utf8"),
   ) as { names: Array<{ name: string; role: string }> };
@@ -410,4 +415,16 @@ test("RESERVED_ENV is each name of the table, and PROXY_ENV is its proxy names",
       .sort();
   assert.deepEqual([...RESERVED_ENV].sort(), of("trust", "proxy", "loader", "container", "domain"));
   assert.deepEqual([...PROXY_ENV].sort(), of("proxy"));
+  for (const name of RESERVED_ENV) assert.equal(isReservedEnv(name), true, name);
+  for (const name of of("proxy")) {
+    const mixed = name[0] + name.slice(1).toLowerCase();
+    for (const form of [name, name.toLowerCase(), mixed]) {
+      assert.equal(isProxyEnv(form), true, form);
+      assert.equal(isReservedEnv(form), true, form);
+    }
+  }
+  // The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
+  for (const name of ["path", "Ssl_Cert_File", "HTTPS_PROXY_2", "HTTPſ_PROXY", "MY_HTTPS_PROXY", ""]) {
+    assert.equal(isReservedEnv(name), false, name);
+  }
 });

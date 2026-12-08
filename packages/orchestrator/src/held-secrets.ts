@@ -190,25 +190,31 @@ export const MECHANISM_ENV: readonly string[] = [
 /** The proxy variables (ADR-0084): a Harness pod's only network is the Fence, and jr2 sets none of
  * them. Neither a held secret (R2) nor `harness.env` (R11) may choose them: a proxy would send the
  * Harness's requests to a host that the Custodian carries as one more Tunneled host, never through
- * its swap, and the Harness removes each one from a confined child's env. */
+ * its swap, and the Harness removes each one from a confined child's env. The list holds the
+ * upper-case form of each one; {@link isProxyEnv} is the check, in any ASCII case. */
 export const PROXY_ENV: readonly string[] = [
   "HTTPS_PROXY",
-  "https_proxy",
   "HTTP_PROXY",
-  "http_proxy",
   "NO_PROXY",
-  "no_proxy",
   "ALL_PROXY",
-  "all_proxy",
   "NODE_USE_ENV_PROXY",
 ];
+
+/** True for a proxy variable in any ASCII case (`https_proxy`, `Https_Proxy`): programs read these
+ * names in more than one case (curl the lower-case form, Python's urllib each case), so a check of
+ * two cases would let a third through. */
+export function isProxyEnv(name: string): boolean {
+  return PROXY_ENV.includes(name.replace(/[a-z]/g, (c) => c.toUpperCase()));
+}
 
 /** The names that no held secret may take (R2): its Stand-in is an env value of that name in the
  * Agent's domain (ADR-0059). They are the trust and the proxy variables, a variable that loads code
  * (`LD_PRELOAD`), the ones jr2 sets in a Sandbox's container (`PATH`, `HOME`, the CPU hints), and
  * the ones the Harness sets in the domain's env. A `JR2_` name is the kit's too. They are each name
  * of operator/testdata/reserved-env.json, which the operator's converge and the Harness refuse as
- * well; a test compares the two. `harness.env` may set the others on purpose (R11). */
+ * well; a test compares the two. A held secret's name has no lower-case letter, so the upper-case
+ * form of a proxy variable is each form that it can take. `harness.env` may set the others on
+ * purpose (R11). */
 export const RESERVED_HELD_ENV: readonly string[] = [
   ...MECHANISM_ENV,
   ...PROXY_ENV,
@@ -546,7 +552,7 @@ export function heldSecretsOf(
           "leaves the Custodian shows. Drop the entry; put a private CA in harness.caBundle (ADR-0059).",
       );
     }
-    if (PROXY_ENV.includes(v.name)) {
+    if (isProxyEnv(v.name)) {
       throw new Error(
         `harness.env[${i}] sets ${v.name}, and a Harness pod has no proxy: each connection goes through the ` +
           "Fence to the Custodian, which sends nothing on to a proxy. Drop the entry; give each host the " +

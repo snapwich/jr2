@@ -389,19 +389,46 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 // whom it trusts or what code it loads (ADR-0059). testdata/reserved-env.json is the one table of
 // these names: the roles `trust`, `proxy`, `loader` and `container` (a test compares the two).
 // Each trust variable comes from trustEnv too, so a variable that jr2 adds there is reserved at
-// once.
+// once. The map holds the upper-case form of each proxy variable; isReservedEnv is the check.
 var reservedEnv = func() map[string]bool {
 	m := map[string]bool{
 		envHome: true, "PATH": true, "SSL_CERT_DIR": true, "GIT_SSL_CAPATH": true,
-		"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true,
-		"http_proxy": true, "https_proxy": true, "no_proxy": true, "all_proxy": true, "NODE_USE_ENV_PROXY": true,
 		"OMP_NUM_THREADS": true, "PYTHON_CPU_COUNT": true, "GOMAXPROCS": true, "LD_PRELOAD": true,
+	}
+	for n := range proxyEnv {
+		m[n] = true
 	}
 	for _, e := range trustEnv() {
 		m[e.Name] = true
 	}
 	return m
 }()
+
+// proxyEnv are the proxy variables, in upper case (the role `proxy` of
+// testdata/reserved-env.json). jr2 sets none of them: each connection of a pod goes through the
+// Fence to the Custodian (ADR-0084).
+var proxyEnv = map[string]bool{
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "NO_PROXY": true, "ALL_PROXY": true, "NODE_USE_ENV_PROXY": true,
+}
+
+// isProxyEnv is true for a proxy variable in any ASCII case (`https_proxy`, `Https_Proxy`).
+// Programs read these names in more than one case (curl the lower-case form, Python's urllib each
+// case), so a check of two cases would let a third through.
+func isProxyEnv(name string) bool {
+	b := []byte(name)
+	for i, c := range b {
+		if c >= 'a' && c <= 'z' {
+			b[i] = c - 'a' + 'A'
+		}
+	}
+	return proxyEnv[string(b)]
+}
+
+// isReservedEnv is true for a name of reservedEnv, and for a proxy variable in any ASCII case.
+func isReservedEnv(name string) bool { return reservedEnv[name] || isProxyEnv(name) }
+
+// isReservedHeld is true for a name of reservedHeld, and for a proxy variable in any ASCII case.
+func isReservedHeld(name string) bool { return reservedHeld[name] || isProxyEnv(name) }
 
 // reservedHeld are the names that no Held secret takes: its Stand-in is an env value of that name
 // in the Agent's domain (ADR-0059). They are reservedEnv and the names that the Harness sets in
@@ -627,7 +654,7 @@ func checkEnv(field string, env []EnvVar) error {
 		if !envName.MatchString(e.Name) {
 			return fmt.Errorf("%s[%d].name %q is not a variable name", field, i, e.Name)
 		}
-		if strings.HasPrefix(e.Name, "JR2_") || reservedEnv[e.Name] {
+		if strings.HasPrefix(e.Name, "JR2_") || isReservedEnv(e.Name) {
 			return fmt.Errorf("%s[%d].name %s is jr2's own", field, i, e.Name)
 		}
 		if seen[e.Name] {

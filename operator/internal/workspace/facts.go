@@ -225,7 +225,7 @@ func (p *ProxyFacts) checkHeld() (map[string]bool, error) {
 		}
 		// A Held secret's name is the env name of its Stand-in (ADR-0059): it cannot
 		// be a variable that jr2 sets there, or a `JR2_` name that jr2 does not hold itself.
-		if reservedHeld[h.Name] || (strings.HasPrefix(h.Name, "JR2_") && !kitHeld[h.Name]) {
+		if isReservedHeld(h.Name) || (strings.HasPrefix(h.Name, "JR2_") && !kitHeld[h.Name]) {
 			return nil, fmt.Errorf("held[%d].name %s is jr2's own", i, h.Name)
 		}
 		if held[h.Name] {

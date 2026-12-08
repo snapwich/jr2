@@ -93,3 +93,49 @@ func TestAHeldSecretTakesNoNameOfJr2(t *testing.T) {
 		}
 	}
 }
+
+// A proxy variable is refused in any ASCII case, in a Workspace's env, a Command's env and a Held
+// secret's name: programs read these names in more than one case (ADR-0059, ADR-0084).
+func TestAProxyVariableIsRefusedInAnyCase(t *testing.T) {
+	tab := readReservedEnvTable(t)
+	cases := func(name string) map[string]func(m map[string]any) {
+		return map[string]func(m map[string]any){
+			"a Workspace's env": func(m map[string]any) {
+				coder(m)["env"] = []any{map[string]any{"name": name, "value": "x"}}
+			},
+			"a Command's env": func(m map[string]any) {
+				coder(m)["commands"].(map[string]any)["deploy"].(map[string]any)["env"] =
+					[]any{map[string]any{"name": name, "value": "x"}}
+			},
+			"a Held secret's name": func(m map[string]any) {
+				p := coder(m)["proxy"].(map[string]any)
+				p["held"] = append(p["held"].([]any), map[string]any{"name": name, "secret": "s", "key": "k"})
+			},
+		}
+	}
+	for _, name := range tab.names("proxy") {
+		mixed := name[:1] + strings.ToLower(name[1:])
+		for _, form := range []string{name, strings.ToLower(name), mixed} {
+			for where, f := range cases(form) {
+				_, err := ParseConverged(edit(t, f), "0123456789ab")
+				if err == nil || !strings.Contains(err.Error(), "jr2's own") || !strings.Contains(err.Error(), form) {
+					t.Errorf("%s in %s: %v", form, where, err)
+				}
+			}
+		}
+	}
+	// The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
+	for _, name := range []string{"path", "Ssl_Cert_File", "HTTPS_PROXY_2", "MY_HTTPS_PROXY", "HTTPſ_PROXY"} {
+		if isReservedEnv(name) || isReservedHeld(name) {
+			t.Errorf("%s is reserved", name)
+		}
+	}
+	for where, f := range cases("Ssl_Cert_File") {
+		if where == "a Held secret's name" {
+			continue
+		}
+		if _, err := ParseConverged(edit(t, f), "0123456789ab"); err != nil {
+			t.Errorf("Ssl_Cert_File in %s: %v", where, err)
+		}
+	}
+}

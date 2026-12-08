@@ -178,19 +178,29 @@ const KEPT_JR2 = "JR2_CUSTODIAN_URL";
 /**
  * The proxy variables (ADR-0084): no process of the domain gets one, whatever the start env holds.
  * In a Sandbox each connection goes through the Fence to the Custodian, so a proxy variable could
- * only send a program's requests to another host.
+ * only send a program's requests to another host. The list holds the upper-case form of each one;
+ * {@link isProxyEnv} is the check, in any ASCII case.
  */
 export const PROXY_ENV: readonly string[] = [
   "HTTPS_PROXY",
-  "https_proxy",
   "HTTP_PROXY",
-  "http_proxy",
   "ALL_PROXY",
-  "all_proxy",
   "NO_PROXY",
-  "no_proxy",
   "NODE_USE_ENV_PROXY",
 ];
+
+/** True for a proxy variable in any ASCII case (`https_proxy`, `Https_Proxy`): programs read these
+ * names in more than one case (curl the lower-case form, Python's urllib each case), so a check of
+ * two cases would let a third through. */
+export function isProxyEnv(name: string): boolean {
+  return PROXY_ENV.includes(name.replace(/[a-z]/g, (c) => c.toUpperCase()));
+}
+
+/** True for a name that no held secret may take: a name of {@link RESERVED_ENV}, or a proxy
+ * variable in any ASCII case. */
+export function isReservedEnv(name: string): boolean {
+  return RESERVED_ENV.includes(name) || isProxyEnv(name);
+}
 
 /** Names that no held secret may take: its Stand-in is an env value of that name in the domain
  * (ADR-0059). The domain's env is made of some (PATH, HOME, TMPDIR, git's system config, the CPU
@@ -322,7 +332,7 @@ export function withGitConfig(
 /**
  * The domain's env (ADR-0076): `start` — the container's env at the start, with startup.ts's PATH,
  * HOME and git identity — without `JR2_*` but `JR2_CUSTODIAN_URL`, and without each name of
- * {@link PROXY_ENV}, said once in `log`; then HOME and TMPDIR; then the
+ * {@link PROXY_ENV} in any ASCII case, said once in `log`; then HOME and TMPDIR; then the
  * Stand-in of each granted secret under its own name; then {@link AGENT_GIT_CONFIG} after the start
  * env's own git config entries. A granted name with no Stand-in is a fault of the pod's maker, said
  * loudly. A value equal to the control Stand-in, or to the Stand-in of a held secret that no grant
@@ -341,7 +351,7 @@ export function childEnv(
   for (const [name, value] of Object.entries(start)) {
     if (value === undefined) continue;
     if (name.startsWith("JR2_") && name !== KEPT_JR2) continue;
-    if (PROXY_ENV.includes(name)) {
+    if (isProxyEnv(name)) {
       dropped.push(name);
       continue;
     }

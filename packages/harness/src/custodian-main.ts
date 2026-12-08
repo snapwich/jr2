@@ -31,7 +31,7 @@ import {
   grantedOf,
   guestChildPolicy,
   makeOutputDir,
-  RESERVED_ENV,
+  isReservedEnv,
   useOutputDir,
   type ChildPolicy,
 } from "./children.ts";
@@ -121,7 +121,7 @@ try {
   refuse(err instanceof Error ? err.message : String(err));
 }
 for (const [name, value] of standIns) {
-  if (RESERVED_ENV.includes(name)) {
+  if (isReservedEnv(name)) {
     refuse(
       `the held secret ${name} names a variable that is jr2's own (the domain's env, the trust, the proxy, LD_PRELOAD) — rename it (ADR-0059)`,
     );

@@ -15,6 +15,7 @@ import {
   MECHANISM_ENV,
   parseTarget,
   PROVIDER_KEY_NAME,
+  isProxyEnv,
   PROXY_ENV,
   RESERVED_HELD_ENV,
   standIn,
@@ -291,9 +292,7 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
   assert.deepEqual([...RESERVED_HELD_ENV].sort(), table.of("trust", "proxy", "loader", "container", "domain"));
   assert.deepEqual(table.kitHeld, [PROVIDER_KEY_NAME]);
   for (const { name } of table.names) {
-    // A lower-case name is not a held secret's name at all ([A-Z_][A-Z0-9_]*).
-    const want = /[a-z]/.test(name) ? `"${name}" is not an env var name` : `${name} is the kit's`;
-    assert.match(refusal(held({ name })), new RegExp(`^secrets\\[0\\]\\.name ${want}`), name);
+    assert.match(refusal(held({ name })), new RegExp(`^secrets\\[0\\]\\.name ${name} is the kit's`), name);
   }
   for (const name of table.of("trust", "proxy")) {
     assert.match(
@@ -302,6 +301,23 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
       name,
     );
   }
+  // A proxy name is refused in any ASCII case: programs read these names in more than one case.
+  for (const name of table.of("proxy")) {
+    const mixed = name[0] + name.slice(1).toLowerCase();
+    for (const form of [name.toLowerCase(), mixed]) {
+      assert.equal(isProxyEnv(form), true, form);
+      assert.match(
+        refusal({ harness: { env: [{ name: form, value: "http://p" }] } }),
+        new RegExp(`^harness\\.env\\[0\\] sets ${form}, and a Harness pod has no proxy`),
+        form,
+      );
+      // A held secret's name has no lower-case letter at all ([A-Z_][A-Z0-9_]*).
+      assert.match(refusal(held({ name: form })), /is not an env var name/, form);
+    }
+  }
+  // The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
+  for (const name of ["HTTPS_PROXY_2", "MY_HTTPS_PROXY", "HTTPſ_PROXY"]) assert.equal(isProxyEnv(name), false, name);
+  rules({ harness: { env: [{ name: "Ssl_Cert_File", value: "/x" }] } });
   // harness.env may set PATH and a loader variable: the Agent's programs get it, and the Harness
   // process drops it (config.ts, harness.env).
   for (const name of table.of("loader", "container", "domain").filter((n) => !n.startsWith("JR2_"))) {
