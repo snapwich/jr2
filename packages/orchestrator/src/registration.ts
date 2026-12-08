@@ -634,7 +634,7 @@ export type RunBinding = {
    * The Harness bearer for a placement (ADR-0058): `harnessToken(signingKey, placement)`, closed
    * over the key by the host. The Agent's Actor asks it for the pod its Turn resolved to; the echo
    * attach asks it for the Workspace's. Absent (bare unit-test bindings, the stub path), no bearer
-   * is sent — which only a Harness that checks nothing accepts.
+   * is sent. No Harness checks the bearer: a Harness in a Custodian is reached over the mutual TLS.
    */
   harnessBearer?: (placement: string) => string;
   /**

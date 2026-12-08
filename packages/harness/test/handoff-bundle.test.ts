@@ -562,7 +562,6 @@ test("POST /handoff streams the step's frames; a malformed body is 400 and runs 
       },
     });
   const deps = {
-    checkBearer: () => true,
     runSubmissionFor: () => () => new Promise<void>(() => {}),
   };
   const app = harnessApp({ ...deps, handoff: (req) => (seen.push(req), stream()) });

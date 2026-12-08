@@ -46,7 +46,6 @@ function counted() {
   let runs = 0;
   const app = harnessApp({
     longPollMs: 25,
-    checkBearer: () => true,
     runSubmissionFor: () => () => {
       runs++;
       return new Promise<void>(() => {});

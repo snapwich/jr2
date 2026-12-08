@@ -2012,7 +2012,6 @@ test("a kill after the wait stopped and before the abort landed reaches the next
   let fire: ((kill: { peak: string; limit: string }) => void) | undefined;
   const app = harnessApp({
     longPollMs: 25,
-    checkBearer: () => true,
     memoryKills: (listener) => ((fire = listener), () => {}),
     runSubmissionFor: () => (_submission, signal) =>
       new Promise<void>((_resolve, reject) => {

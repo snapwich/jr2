@@ -231,8 +231,7 @@ const harnessWire = harnessServer({
   frameExists: frameExistsIn(children),
   ...(menuOnly ? { menuOnly: true } : {}),
   // The gate is the TLS of 8443 (ADR-0058): a request reaches this app only on a connection that
-  // proved the Orchestrator's key, so the app checks no bearer.
-  checkBearer: () => true,
+  // proved the Orchestrator's key.
   keepSend: keepSendOver(menu),
   ...(conversationsDir !== "" ? { conversationsDir } : {}),
 });

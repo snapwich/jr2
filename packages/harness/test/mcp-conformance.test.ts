@@ -92,7 +92,6 @@ before(async () => {
     conversationsDir: mkdtempSync(join(tmpdir(), "jr2-mcp-conf-")),
     longPollMs: 250,
     sweepWaitMs: 50,
-    checkBearer: () => true,
     checkAdmission: (resolved) => admissionFault(models, resolved),
     conversationFreed: (agent, iid) => void host.end(key(agent, iid)),
     runSubmissionFor: (seat) =>

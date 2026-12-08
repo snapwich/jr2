@@ -337,7 +337,6 @@ test("a kill of the guest agent's guard ends the Agent's process, empties its sh
   assert.ok(kills, "a guest agent's domain has the guest agent's kills");
   const app = harnessApp({
     longPollMs: 25,
-    checkBearer: () => true,
     runSubmissionFor: () => () => new Promise<void>(() => {}),
     conversationsDir: root,
     memoryKills: (listener) => kills.onKill(listener),

@@ -3,10 +3,6 @@
 // Harness or the Effector of the Workspace's Custodian. The guest agent opens the connection. The
 // peer asks it to start each process that a model drives and to do each file tool's I/O.
 //
-// `effector spawner` (Main) serves the same frames on its stdin and stdout, which must be sockets,
-// in the Landlock domain of `effector confine <harness-rules>` (ADR-0076). It refuses to start on
-// any other kind of file, and it is not dumpable (PR_SET_DUMPABLE 0).
-//
 // A child holds no fd of the channel: every fd that the serving process opens is close-on-exec, and
 // a child's 0, 1 and 2 are its own pipes (or /dev/null).
 //
@@ -148,7 +144,6 @@
 // `env` answers the env that the serving process started with, as data, less each name that starts
 // with `JR2_GUEST_` (the guest agent's own config). On the guest agent's connection it is the Sandbox
 // container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env.
-// `effector spawner` starts with an empty env, and answers `{}`.
 //
 // `secretEnv` is for the guest agent of a Command pod alone (ADR-0068): a spawner whose Options
 // name no SecretsDir answers it EINVAL. Each NAME gets the value of the secret file S in SecretsDir
@@ -165,7 +160,7 @@
 //
 // `stdin`, `stdin-end`, `signal`, `resize`, `pause` and `resume` have no answer when they succeed;
 // a signal to a group that has ended does nothing. A frame that is not JSON, or has no string ID,
-// ends the spawner (exit 2): the Harness and the spawner no longer agree on the channel. A frame
+// ends the channel (ServeWith gives 2): the Harness and the spawner no longer agree on the channel. A frame
 // with an ID and an unknown op or wrong fields answers `error` with code EINVAL.
 //
 // When the channel ends, the spawner ends. The processes that it started run on, each in its own
@@ -176,7 +171,7 @@
 // dials again, so the next step of that clone, which needs the next connection, never runs beside
 // it (ADR-0076).
 //
-// The guest agent serves the frames on each TLS connection that it opens, with ServeWith: one Serve
+// The guest agent serves the frames on each TLS connection that it opens, with ServeWith: one call
 // for each connection.
 package spawner
 
@@ -222,8 +217,6 @@ const maxFrame = 1 << 30
 // keepExited is how long a spawn's process group stays signallable by its ID after its exit
 // frame: the Harness ends the group of a `command` Effect when its top process exits (exec.ts).
 const keepExited = 5 * time.Minute
-
-const prSetDumpable = 4
 
 // The ops that the spawner names in more than one place.
 const (
@@ -291,63 +284,6 @@ type ttySize struct {
 	Cols int `json:"cols"`
 }
 
-// Main is `effector spawner`. It returns the exit code: 0 when the channel ended, 1 when the
-// spawner cannot start, 2 on a frame that breaks the channel.
-func Main(args []string, stdin, stdout *os.File, stderr io.Writer) int {
-	if len(args) != 0 {
-		_, _ = fmt.Fprintln(stderr, "spawner: usage: effector spawner (no arguments; the channel is stdin and stdout)")
-		return 1
-	}
-	if err := prepare(stdin, stdout); err != nil {
-		_, _ = fmt.Fprintf(stderr, "spawner: %v\n", err)
-		return 1
-	}
-	return Serve(stdin, stdout, stderr)
-}
-
-// prepare makes the process safe to hold the channel: both ends are sockets, every other fd is
-// close-on-exec, and the process is not dumpable.
-func prepare(stdin, stdout *os.File) error {
-	for _, f := range []*os.File{stdin, stdout} {
-		var st syscall.Stat_t
-		if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
-			return fmt.Errorf("fd %d: %w", f.Fd(), err)
-		}
-		if st.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
-			return fmt.Errorf("fd %d is not a socket: a pipe can be opened again through /proc/<pid>/fd, "+
-				"so a process of the domain could put a frame on the channel (ADR-0076)", f.Fd())
-		}
-	}
-	if err := closeOnExecAbove(2); err != nil {
-		return err
-	}
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetDumpable, 0, 0); errno != 0 {
-		return fmt.Errorf("prctl(PR_SET_DUMPABLE, 0): %w", errno)
-	}
-	return nil
-}
-
-// closeOnExecAbove marks every open fd above n close-on-exec: one the parent left open by mistake
-// does not reach a child.
-func closeOnExecAbove(n int) error {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return fmt.Errorf("list the open fds: %w", err)
-	}
-	for _, e := range entries {
-		var fd int
-		if _, err := fmt.Sscan(e.Name(), &fd); err != nil || fd <= n {
-			continue
-		}
-		// The fd that read the folder is closed already, and answers EBADF.
-		_, _, errno := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, syscall.FD_CLOEXEC)
-		if errno != 0 && errno != syscall.EBADF {
-			return fmt.Errorf("fd %d: close-on-exec: %w", fd, errno)
-		}
-	}
-	return nil
-}
-
 // Options are the seams of a spawner that another program runs: the guest agent (ADR-0084).
 type Options struct {
 	// Start starts a child. Nil: cmd.Start. The guest agent as PID 1 starts each child under the
@@ -404,13 +340,8 @@ type proc struct {
 	reaped chan struct{}
 }
 
-// Serve runs the channel until it ends, with the zero Options. It is Main without the checks of
-// the files.
-func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
-	return ServeWith(in, out, stderr, Options{})
-}
-
-// ServeWith is Serve with the seams of opts.
+// ServeWith runs the channel on in and out until it ends, with the seams of opts. It gives 0 when
+// the channel ended, and 2 on a frame that breaks the channel.
 func ServeWith(in io.Reader, out io.Writer, stderr io.Writer, opts Options) int {
 	if opts.Env == nil {
 		opts.Env = os.Environ()
