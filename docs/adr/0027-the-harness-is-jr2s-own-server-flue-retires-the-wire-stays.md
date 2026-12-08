@@ -224,11 +224,11 @@ jr2's engine part ([ADR-0036](0036-a-turn-compacts-its-own-context-mid-flight.md
     moves inside the turn: the Harness states 2 retries, and pi-ai runs them (`maxRetries`) — the seat ADR-0016
     delegated to flue's `durability{}`.
   - **[ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md)'s enabling fact is reproduced
-    as explicit code.** Each Submission reads `$JR2_CUSTODIAN_URL/agents/<iid>/surface` afresh and presents it to pi as
-    the Menu, so the menu is per-turn with no push channel, no turn index, no second port. Menu tools keep the
-    `mcp__jr2__<name>` naming — shipped instructions and the printer's prefix-stripping depend on it — though no MCP
-    carries them ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). The
-    retire-the-previous idiom and ADR-0023's 404-chase existed to work around flue API gaps that are gone.
+    as explicit code.** Each Submission reads `/agents/<iid>/surface` afresh, on the Orchestrator's listener for
+    Harnesses, and presents it to pi as the Menu, so the menu is per-turn with no push channel, no turn index, no second
+    port. Menu tools keep the `mcp__jr2__<name>` naming — shipped instructions and the printer's prefix-stripping depend
+    on it — though no MCP carries them ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
+    The retire-the-previous idiom and ADR-0023's 404-chase existed to work around flue API gaps that are gone.
 - **The Orchestrator side shrinks.** `harness-client.ts` replaces `flue-client.ts`: a fetch client for the three verbs,
   with `wait` as a long-poll loop from the admitted offset (capped backoff, indefinite reconnect — pod death is
   `workspace.lost`'s job) that resolves on `completed` alone and raises a typed `SettlementFault` on
