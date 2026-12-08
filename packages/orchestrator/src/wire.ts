@@ -353,13 +353,13 @@ export type AttachPending = { attaching: true };
 
 // --- the exec (a `command` Effect, ADR-0067) ----------------------------------------------------
 // A `command` Effect runs in the Harness container of its Workspace's Sandbox, named by its
-// Effect's id: one id runs once, whoever asks again. Same bearer as every Harness route (ADR-0058).
+// Effect's id: one id runs once, whoever asks again. On the same wire as every Harness route: its mutual TLS (ADR-0058).
 
 // --- the sync (ADR-0067) ------------------------------------------------------------------------
 // After a push whose published commit is not the Agent's own — signed copies of its commits, or
 // one squashed commit, signed or not — the sync moves the Agent's branch to it, here, in the
 // Harness container, with one `update-ref` (files, index, HEAD and stash do not change). The
-// bundle of the published commits travels through the Orchestrator. Same bearer as every Harness route (ADR-0058).
+// bundle of the published commits travels through the Orchestrator. On the same wire as every Harness route: its mutual TLS (ADR-0058).
 
 /** What `POST /sync` accepts: the branch Worktree (absolute, under `/work`), the branch, the pair
  * the push published (`published`, the published tip; `source`, the Agent's commit it re-creates) and,

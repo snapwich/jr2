@@ -31,8 +31,7 @@
 //
 // The other way, the Orchestrator sends no bearer to a Harness (ADR-0058): the Harness of a
 // Custodian is reached over its mutual TLS, which proves the Orchestrator's placement key, and the
-// stub Harness checks nothing. `harnessToken` signs a name in the `harness:` domain, and no
-// principal here takes it.
+// stub Harness checks nothing.
 //
 // A control token is a SIGNED NAME, not a random string in a table: `agent:<pod>.<hmac(key, name)>`,
 // verified by recomputing. So the Orchestrator holds no state per pod, and a token minted before a
@@ -291,18 +290,6 @@ const CONTROL_PREFIX = "agent:";
 export function controlToken(key: Buffer, pod: string): string {
   const name = `${CONTROL_PREFIX}${pod}`;
   return `${name}.${sign(key, name)}`;
-}
-
-/**
- * A signed name of one placement in the `harness:` domain (ADR-0058). No live path mints it, and
- * no principal takes it: the Orchestrator reaches a Harness over the mutual TLS, or over plain
- * HTTP with no credential.
- *
- * Domain-separated from `controlToken` by the `harness:` prefix, so it never doubles as a control
- * token.
- */
-export function harnessToken(key: Buffer, placement: string): string {
-  return sign(key, `harness:${placement}`);
 }
 
 /** Mint the per-boot Instance token (opaque and random — it names nothing, it just IS the trust).

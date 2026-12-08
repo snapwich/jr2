@@ -495,7 +495,7 @@ export function kubeWorkspaces(opts: KubeWorkspacesOptions): KubeWorkspacesPort 
       try {
         res = await wire.fetch(url, {
           method: "POST",
-          headers: { "content-type": "application/json", ...wire.auth },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
           ...(signal ? { signal } : {}),
         });

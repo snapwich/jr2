@@ -35,17 +35,15 @@ const noBearer = (requests: Array<{ authorization?: string }>) =>
     "the key is the credential: no bearer",
   );
 
-test("the transport: a pinned config takes the TLS port; with none, the plain path; neither sends a bearer", () => {
+test("the transport: a pinned config takes the TLS port; with none, the plain path", () => {
   const { pinned } = rig(() => {});
   const wire = harnessTransport(ENDPOINT, { pinned }, () => {
     throw new Error("not the plain path");
   });
   assert.equal(wire.baseUrl, "https://ws-1.ns.svc:8443/");
-  assert.deepEqual(wire.auth, {});
   const plain = harnessTransport(ENDPOINT, {}, fetch);
   assert.equal(plain.baseUrl, ENDPOINT);
   assert.equal(plain.fetch, fetch);
-  assert.deepEqual(plain.auth, {});
 });
 
 test("the echo reaches a Harness in a Custodian on its mutual TLS, with no bearer", async () => {

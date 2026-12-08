@@ -20,7 +20,6 @@ import { createApp } from "../src/http.ts";
 import {
   controlToken,
   createAuthenticator,
-  harnessToken,
   instanceCaller,
   mayDeliverToAgent,
   mintInstanceToken,
@@ -135,9 +134,7 @@ test("each verifier accepts its own domain alone: a key's other signed names are
   assert.equal(await auth(controlToken(KEY, "ws-1")), undefined);
   // A pod's name signed bare, or another domain's name: the HMACs exist, and still open nothing.
   assert.equal(await auth(`ws-1.${sign(KEY, "ws-1")}`, "root/coder"), undefined);
-  assert.equal(await auth(`harness:ws-1.${harnessToken(KEY, "ws-1")}`, "root/coder"), undefined);
-  // A Harness bearer, sent straight here, is no token either.
-  assert.equal(await auth(harnessToken(KEY, "ws-1"), "root/coder"), undefined);
+  assert.equal(await auth(`harness:ws-1.${sign(KEY, "harness:ws-1")}`, "root/coder"), undefined);
 });
 
 test("a control token cannot read run state, or cancel a run", async () => {

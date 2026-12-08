@@ -54,7 +54,7 @@ export type HarnessWire = {
   fetch?: typeof globalThis.fetch;
 };
 
-/** The base URL, the `fetch` and the headers of authentication for one client of the Harness's
+/** The base URL and the `fetch` for one client of the Harness's
  * wire. `plainFetch` is the `fetch` of the plain path. Neither path sends an `authorization`
  * header: on the mutual TLS the key is the credential, and the plain path has no credential. */
 export function harnessTransport(
@@ -63,11 +63,11 @@ export function harnessTransport(
   plainFetch: typeof globalThis.fetch,
   /** The idle bound of the mutual TLS: a Handoff's stream may be paused longer than the default. */
   pinnedOpts: { idleMs?: number } = {},
-): { baseUrl: string; fetch: typeof globalThis.fetch; auth: Record<string, string> } {
+): { baseUrl: string; fetch: typeof globalThis.fetch } {
   if (wire.pinned) {
-    return { baseUrl: harnessTlsUrl(baseUrl), fetch: wire.fetch ?? harnessFetch(wire.pinned, pinnedOpts), auth: {} };
+    return { baseUrl: harnessTlsUrl(baseUrl), fetch: wire.fetch ?? harnessFetch(wire.pinned, pinnedOpts) };
   }
-  return { baseUrl, fetch: wire.fetch ?? plainFetch, auth: {} };
+  return { baseUrl, fetch: wire.fetch ?? plainFetch };
 }
 
 /** The wire of a placement as its options: the mutual TLS when the seam has a pinned config for it,
