@@ -1,19 +1,34 @@
-// The `jr2.config.ts` page (ADR-0072): every field of `JR2Config`, nested, in declared order — its
+// The `jr2.config.ts` pages (ADR-0072): every field of `JR2Config`, nested, in declared order — its
 // path, its type, whether it is required, its default where the TSDoc states one, and its TSDoc.
 // The walk follows the declared types: an object, a list of objects, a map of objects, and a type
 // alias the config module declares are opened; a type on the Authoring surface (`Size`) is linked.
+//
+// One page of all the fields is more than one read of a file tool, so the page is split, as the
+// Authoring surface is. `reference/config.md` is the contents page: each field, with its anchor and
+// the first sentence of its TSDoc, and a link to its page. Each top-level field has a page of its
+// own, `reference/config/<field>.md`, with its nested fields in full. Each field keeps its anchor on
+// the contents page, so a link to `config.md#<field>` still finds it.
 
 import ts from "typescript";
 import { anchor, code, maskCode } from "../markdown.ts";
 import { docOf, renderInline, sourceFile, typeText, isKitSource, type Doc } from "../tsdoc.ts";
+import { relativeHref } from "../links.ts";
 import { anchorOf, checkVoice, linkAdrMentions, linker, renderProse, seeAlso, type RefContext } from "./context.ts";
+import { firstSentence, type EntryPage } from "./surface.ts";
 
 export const CONFIG_PAGE = "reference/config.md";
+/** What the AGENTS.md block says that the folder of the config's field pages holds. */
+export const CONFIG_FOLDER_NOTE = "one file per top-level field";
 const CONFIG_FILE = "packages/orchestrator/src/config.ts";
+
+/** The page of a top-level field, which also holds each field nested in it. */
+const fieldPage = (top: string) => `reference/config/${anchorOf(top)}.md`;
 
 type Field = {
   path: string;
   anchor: string;
+  /** The page that holds the field in full: the page of its top-level field. */
+  page: string;
   type: string;
   optional: boolean;
   doc?: Doc;
@@ -83,34 +98,42 @@ function namedTypes(node: ts.TypeNode): string[] {
   return out;
 }
 
-function walk(ctx: RefContext, members: readonly ts.TypeElement[], prefix: string, depth: number, out: Field[]) {
+function walk(
+  ctx: RefContext,
+  members: readonly ts.TypeElement[],
+  prefix: string,
+  depth: number,
+  out: Field[],
+  page?: string,
+) {
   for (const m of members) {
     if (!ts.isPropertySignature(m) || !m.type) continue;
     const name = m.name.getText();
     const path = prefix ? `${prefix}.${name}` : name;
+    const home = page ?? fieldPage(path);
     const opened = open(ctx, m.type);
     const doc = docOf(ctx.program, m);
     const literal = ts.isTypeLiteralNode(m.type);
     const field: Field = {
       path,
       anchor: anchorOf(path.replace(/\[\]/g, "").replace(/<name>/g, "name")),
+      page: home,
       type: literal || (opened && "forms" in opened) ? "object" : typeText(m.type),
       optional: !!m.questionToken,
       ...(doc ? { doc } : {}),
       depth,
     };
     for (const t of namedTypes(m.type))
-      if (!ctx.names.has(t) && !/^(Readonly|Record)$/.test(t))
-        ctx.names.set(t, { page: CONFIG_PAGE, anchor: field.anchor });
+      if (!ctx.names.has(t) && !/^(Readonly|Record)$/.test(t)) ctx.names.set(t, { page: home, anchor: field.anchor });
     if (opened && "forms" in opened) {
       field.forms = opened.forms.map((form) => {
         const sub: Field[] = [];
-        walk(ctx, form, "", depth + 1, sub);
+        walk(ctx, form, "", depth + 1, sub, home);
         return sub;
       });
     }
     out.push(field);
-    if (opened && "members" in opened) walk(ctx, opened.members, path + opened.suffix, depth + 1, out);
+    if (opened && "members" in opened) walk(ctx, opened.members, path + opened.suffix, depth + 1, out, home);
   }
 }
 
@@ -147,15 +170,15 @@ export function splitDefault(summary: string): { def?: string; rest: string } {
   return { def, rest: rest.trim() };
 }
 
-/** A TSDoc text as the field's prose, where a `{@link}` to the field's own section is plain code:
- * a link to the section the reader is in leads nowhere. */
-function fieldProse(ctx: RefContext, text: string, self: string): string {
-  const link = linker(ctx, CONFIG_PAGE);
+/** A TSDoc text as the field's prose on its page, where a `{@link}` to the field's own section is
+ * plain code: a link to the section the reader is in leads nowhere. */
+function fieldProse(ctx: RefContext, text: string, f: Field): string {
+  const link = linker(ctx, f.page);
   const to = (name: string) => {
     const at = ctx.names.get(name);
-    return at && at.page === CONFIG_PAGE && at.anchor === self ? undefined : link(name);
+    return at && at.page === f.page && at.anchor === f.anchor ? undefined : link(name);
   };
-  return linkAdrMentions(ctx, renderInline(text, to), CONFIG_PAGE);
+  return linkAdrMentions(ctx, renderInline(text, to), f.page);
 }
 
 function renderForms(ctx: RefContext, forms: Field[][]): string {
@@ -164,7 +187,7 @@ function renderForms(ctx: RefContext, forms: Field[][]): string {
       const keys = form.map((f) => code(f.path)).join(", ");
       const items = form.map((f) => {
         checkVoice(ctx, f.doc);
-        const doc = f.doc?.summary ? `: ${fieldProse(ctx, f.doc.summary.replace(/\s*\n\s*/g, " "), f.anchor)}` : "";
+        const doc = f.doc?.summary ? `: ${fieldProse(ctx, f.doc.summary.replace(/\s*\n\s*/g, " "), f)}` : "";
         return `  - ${code(f.path)}${f.optional ? " (optional)" : ""}, ${code(f.type)}${doc}`;
       });
       return `- Form ${i + 1}: ${keys}\n${items.join("\n")}`;
@@ -172,25 +195,32 @@ function renderForms(ctx: RefContext, forms: Field[][]): string {
     .join("\n");
 }
 
+/** One field on its page. The top-level field is the page's own subject, under its H1, so it has
+ * no heading; each field nested in it has an H2. */
 function renderField(ctx: RefContext, f: Field): string {
-  const link = linker(ctx, CONFIG_PAGE);
+  const link = linker(ctx, f.page);
   const { def, rest: summary } = splitDefault(f.doc?.summary ?? "");
   const named = ctx.names.get(f.type);
-  const type = named && named.page !== CONFIG_PAGE ? `[${code(f.type)}](${link(f.type)})` : code(f.type);
+  const type = named && named.page !== f.page ? `[${code(f.type)}](${link(f.type)})` : code(f.type);
   const facts = [
     `- Type: ${type}`,
     `- Required: ${f.optional ? "no" : "yes"}`,
     ...(def ? [`- Default: ${renderInline(def, link)}`] : []),
   ];
-  const parts = [`${anchor(f.anchor)}\n\n${f.depth === 0 ? "##" : "###"} ${code(f.path)}`, facts.join("\n")];
+  const head = f.depth === 0 ? anchor(f.anchor) : `${anchor(f.anchor)}\n\n## ${code(f.path)}`;
+  const parts = [head, facts.join("\n")];
   checkVoice(ctx, f.doc);
-  if (summary) parts.push(fieldProse(ctx, summary, f.anchor));
+  if (summary) parts.push(fieldProse(ctx, summary, f));
   if (f.forms) parts.push(`It is one of these objects:\n\n${renderForms(ctx, f.forms)}`);
   return parts.join("\n\n");
 }
 
-/** The page body. The intro is `JR2Config`'s own TSDoc, its example and its `@see` links. */
-export function renderConfig(ctx: RefContext, fields: Field[]): string {
+/** The first sentence of a field's TSDoc, without its default, as one line. */
+const summaryOf = (f: Field) => firstSentence(splitDefault(f.doc?.summary ?? "").rest);
+
+/** The contents page and the page of each top-level field. The contents page's intro is
+ * `JR2Config`'s own TSDoc, its example and its `@see` links. */
+export function renderConfig(ctx: RefContext, fields: Field[]): { body: string; entries: EntryPage[] } {
   const sf = sourceFile(ctx.program, CONFIG_FILE);
   const decl = sf.statements.find((s) => ts.isTypeAliasDeclaration(s) && s.name.text === "JR2Config")!;
   const doc = docOf(ctx.program, decl);
@@ -202,6 +232,37 @@ export function renderConfig(ctx: RefContext, fields: Field[]): string {
   for (const t of doc?.tags.filter((t) => t.name === "example") ?? []) intro.push(`**Example**\n\n${t.text.trim()}`);
   const see = seeAlso(ctx, doc, CONFIG_PAGE);
   if (see) intro.push(see);
-  const index = fields.filter((f) => f.depth === 0).map((f) => `[${code(f.path)}](#${f.anchor})`);
-  return [...intro, `Fields: ${index.join(", ")}.`, ...fields.map((f) => renderField(ctx, f))].join("\n\n") + "\n";
+  intro.push(
+    `This page lists each field with the first sentence of its TSDoc. Each top-level field has a page of its own, in ${code("config/")}, which gives each field in it its type, whether it is required, its default, and its full TSDoc.`,
+  );
+
+  const tops: Field[][] = [];
+  for (const f of fields) {
+    if (f.depth === 0) tops.push([f]);
+    else tops[tops.length - 1]!.push(f);
+  }
+  const index = tops.map(([top]) => `[${code(top!.path)}](#${top!.anchor})`);
+  const entries: EntryPage[] = [];
+  const sections = tops.map((group) => {
+    const top = group[0]!;
+    const href = relativeHref(CONFIG_PAGE, top.page);
+    const line = (f: Field) => {
+      const summary = summaryOf(f);
+      return `- ${anchor(f.anchor)}[${code(f.path)}](${href}#${f.anchor})${summary ? `: ${summary}` : ""}`;
+    };
+    const back = `This page is one field of ${code("jr2.config.ts")}. The [${code("jr2.config.ts")}](${relativeHref(top.page, CONFIG_PAGE)}) page lists each field.`;
+    entries.push({
+      slug: top.page.replace(/\.md$/, ""),
+      title: `jr2.config.ts: ${top.path}`,
+      heading: `${code(top.path)} in ${code("jr2.config.ts")}`,
+      description: summaryOf(top) ?? `The field ${top.path} of jr2.config.ts.`,
+      body: [back, ...group.map((f) => renderField(ctx, f))].join("\n\n") + "\n",
+    });
+    const nested = group.slice(1).map(line);
+    return [
+      `${anchor(top.anchor)}\n\n## ${code(top.path)}`,
+      [`- Page: [${code(top.path)}](${href})${summaryOf(top) ? `: ${summaryOf(top)}` : ""}`, ...nested].join("\n"),
+    ].join("\n\n");
+  });
+  return { body: [...intro, `Fields: ${index.join(", ")}.`, ...sections].join("\n\n") + "\n", entries };
 }

@@ -23,6 +23,7 @@ const ctx = referenceContext(REPO, allPages(await readSitemap()));
 const { pages, entries } = generateReference(ctx);
 const page = (slug: string) => pages.get(slug) ?? assert.fail(`no page ${slug}`);
 const SURFACE = "reference/authoring-surface";
+const CONFIG = "reference/config";
 /** The Authoring surface's own page of a name: `type-<name>` for a type, the name for a value. */
 const pageOf = (name: string, type = false) => page(`${SURFACE}/${type ? "type-" : ""}${name.toLowerCase()}`);
 /** The Authoring surface's page of a group: `group-<title>`. */
@@ -89,7 +90,11 @@ test("each other generated Reference page is one read of a file tool, and the HT
   // ADR-0072: one read of a file tool shows about 30 KB. The HTTP API page is more, but its routes
   // come first and are less than that; the types after them are read by heading.
   const ONE_READ = 30 * 1024;
-  assert.deepEqual([...entries.keys()], [SURFACE], "only the Authoring surface has entry pages");
+  assert.deepEqual(
+    [...entries.keys()],
+    [SURFACE, CONFIG, "reference/cli"],
+    "only the Authoring surface, the config and the CLI have entry pages",
+  );
   const split = new Set((entries.get(SURFACE) ?? []).map((e) => e.slug));
   for (const [slug, text] of pages) {
     if (slug === SURFACE || split.has(slug)) continue;
@@ -265,11 +270,13 @@ test("outside @jr2/orchestrator, a @see names the bundle by its package, and a d
   assert.equal(tail.join("\n").split("](cli.md)").length, 3);
 });
 
-test("each command-table row is on the CLI page, with its anchor and each of its flags", () => {
+test("each command-table row is on the CLI page with its anchor, and on its own page with each of its flags", () => {
   const text = page("reference/cli");
   for (const c of COMMANDS) {
     assert.ok(text.includes(`<a id="${commandAnchor(c)}"></a>\n\n### \`jr2 ${nameOf(c)}\``), nameOf(c));
-    for (const f of c.flags) assert.ok(text.includes(`--${f.name}`), `${nameOf(c)} --${f.name}`);
+    const own = page(`reference/cli/${commandAnchor(c)}`);
+    assert.ok(own.includes(`<a id="${commandAnchor(c)}"></a>`), `reference/cli/${commandAnchor(c)}.md`);
+    for (const f of c.flags) assert.ok(own.includes(`--${f.name}`), `${nameOf(c)} --${f.name}`);
   }
 });
 
@@ -286,13 +293,14 @@ test("each HTTP_ROUTES row is on the HTTP page, and each type it names is define
     assert.ok(text.includes(`\n### \`${name}\`\n`), name);
 });
 
-test("each JR2Config field, nested, is on the config page", () => {
+test("each JR2Config field, nested, is on a config page, and keeps its anchor on the contents page", () => {
   const { checker } = ctx.program;
   const config = sourceFile(ctx.program, "packages/orchestrator/src/config.ts");
   const decl = config.statements.find(
     (s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && s.name.text === "JR2Config",
   )!;
-  const text = page("reference/config");
+  // The contents page holds each top-level field; the page of each top-level field holds its fields.
+  const text = [page(CONFIG), ...(entries.get(CONFIG) ?? []).map((e) => page(e.slug))].join("\n");
   const opened = new Set<string>();
   const visit = (type: ts.Type, path: string, depth: number) => {
     if (depth > 6) return;
@@ -319,7 +327,7 @@ test("each JR2Config field, nested, is on the config page", () => {
     if (depth > 0 && home !== "" && foreign) return;
     // A config type that two fields use (Scopes) is opened at the first and linked at the next.
     const alias = type.aliasSymbol?.name;
-    if (depth > 0 && alias !== undefined && ctx.names.get(alias)?.page === "reference/config.md") {
+    if (depth > 0 && alias !== undefined && ctx.names.get(alias)?.page.startsWith(`${CONFIG}/`)) {
       if (opened.has(alias)) return;
       opened.add(alias);
     }
@@ -330,6 +338,13 @@ test("each JR2Config field, nested, is on the config page", () => {
     }
   };
   visit(checker.getTypeAtLocation(decl.name), "", 0);
+  // A link to `config.md#<field>` finds each field, on the contents page, with a link to its page.
+  const contents = page(CONFIG);
+  for (const e of entries.get(CONFIG) ?? [])
+    for (const m of page(e.slug).matchAll(/<a id="([^"]+)"><\/a>/g)) {
+      const at = `<a id="${m[1]}"></a>`;
+      assert.ok(contents.includes(at), `#${m[1]} of ${e.slug}.md is not on the contents page`);
+    }
 });
 
 test("each kit type that a signature or a field on a surface page shows has an anchor on a Reference page", () => {
