@@ -2366,21 +2366,16 @@ When(
  * refreshed on its interval would answer the same fetch with the objects it happened to hold and
  * pass a polling version of this test five minutes later.
  *
- * Read from the HARNESS seat whichever seat did the fetching: `/work` is one volume, so the refs
- * the User Container updated are the Agent's refs too — one worktree, two seats (ADR-0005).
+ * Read from the Agent's seat, the `sandbox` container, whichever seat did the fetching: `/work` is
+ * one volume, so the refs the User Container updated are the Agent's refs too — one worktree, two
+ * seats (ADR-0005).
  */
 Then(
   "the pushed commit is the head of that branch in repo {string}",
   async function (this: E2EWorld, slot: string): Promise<void> {
     assert.ok(this.pushedBranch && this.pushedSha, "a commit was pushed to the seed in a prior step");
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const head = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      "git",
+    const head = await sandboxExec(this, [
+      ...SANDBOX_GIT,
       "-C",
       clonePath(slot),
       "rev-parse",
@@ -2501,13 +2496,13 @@ Then(
 );
 
 /**
- * The seat's half of ADR-0053: `/opt/jr2` is there, holding the program, and it is READ-ONLY —
- * ADR-0005's `/repos` argument applied once more, not a second exception. Presence is asserted
- * first and for a reason: a seat with no mount at all would also refuse the write, and would then
- * pass a test that only watched the write fail.
+ * The seat's half of ADR-0053: the clone's LFS filter names git-lfs on `/opt/jr2` by its absolute
+ * path, and the User Container mounts that folder read-only, so the filter works in this seat too.
+ * Presence is asserted first and for a reason: a seat with no mount at all would also refuse the
+ * write, and would then pass a test that only watched the write fail.
  */
 Then(
-  "the User Container holds the program, on a read-only {string}",
+  "the User Container holds git-lfs, on a read-only {string}",
   async function (this: E2EWorld, mount: string): Promise<void> {
     const pod = (await waitForReadySandbox(this)).metadata.name;
     const out = await kubectl(this, [
@@ -2518,9 +2513,9 @@ Then(
       "--",
       "sh",
       "-c",
-      `[ -x /opt/jr2/bin/jr2-upload-pack ] && echo program=present; touch '${mount}/.jr2-ro-probe' 2>/dev/null && echo wrote=yes || echo wrote=no`,
+      `[ -x '${mount}/bin/git-lfs' ] && echo program=present; touch '${mount}/.jr2-ro-probe' 2>/dev/null && echo wrote=yes || echo wrote=no`,
     ]);
-    assert.match(out, /program=present/, `the runtime volume reached the User Container (said: ${out.trim()})`);
+    assert.match(out, /program=present/, `the /opt/jr2 volume reached the User Container (said: ${out.trim()})`);
     assert.match(out, /wrote=no/, `${mount} is mounted read-only in the User Container (said: ${out.trim()})`);
   },
 );

@@ -107,18 +107,18 @@ Feature: a workspace() run drives a real Sandbox on kind
 
     Scenario: the human's seat fetches the same way, from a read-only runtime
       Given the kind instance is serving
-      # The one kind workflow that composes the third seat: a musl image with git, no jr2 knowledge,
-      # and nothing injected into its process (ADR-0005).
+      # The one kind workflow that composes the third seat: a musl image with git, a numeric
+      # non-root USER, no jr2 knowledge, and nothing injected into its process (ADR-0005).
       When I start the "seated" workflow detached
       Then the run's Sandbox becomes Ready
       And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
       When a commit is pushed to the seed on a branch of its own
-      # The fetch url lives in the SHARED `default/.git/config`, so this seat runs the same program
-      # the Agent's does — a static binary, because the libc here is not jr2's (ADR-0037) — and
-      # lands the refs in the one worktree both seats mount.
+      # The fetch url and the trust bundle live in the SHARED `default/.git/config` and `/work`, so
+      # this seat's git asks the Repo's own url through the Fence as the Agent's does (ADR-0053),
+      # and lands the refs in the one worktree both seats mount.
       And the User Container fetches "origin" in repo "app"
       Then the pushed commit is the head of that branch in repo "app"
-      And the User Container holds the program, on a read-only "/opt/jr2"
+      And the User Container holds git-lfs, on a read-only "/opt/jr2"
 
   Rule: a live Sandbox survives an orchestrator restart, and the run re-attaches to it
 
