@@ -1,4 +1,4 @@
-// Package gitclean is the one procedure by which the Sandbox Effector touches the Agent's
+// Package gitclean is the one procedure by which the Workspace's Effector touches the Agent's
 // repository (ADR-0067, ADR-0068): git NEVER runs with the Agent's repository as its repository.
 // Each call gets a new bare repository in the Effector's own scratch, configured by jr2 alone
 // under a cleared environment, and the Agent's objects are imported into it as DATA — one

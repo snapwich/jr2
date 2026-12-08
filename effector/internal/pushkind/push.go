@@ -1,4 +1,4 @@
-// Package pushkind runs the `push` kind in the Sandbox Effector (ADR-0067, ADR-0051): the branch
+// Package pushkind runs the `push` kind in the Effector of a Sandbox's Custodian (ADR-0067, ADR-0051): the branch
 // of the cut's settled row (ADR-0075) to its Repo Slot's Binding, with the push credential of the
 // `git.credentials` entry the url falls under — and, with `sign`, as signed copies of the Agent's
 // commits.
@@ -62,7 +62,7 @@ import (
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
 
-// Runner runs pushes for one Sandbox Effector.
+// Runner runs pushes for the Effector of one Sandbox's Custodian.
 type Runner struct {
 	Config *secrets.Config
 	// WorkRoot is the Agent's work volume, read-only here (/work); ReposRoot the node caches

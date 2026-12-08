@@ -1,9 +1,10 @@
-# The Effector (ADR-0068): one static binary, `effector`, that the jr2-harness image carries at
-# /opt/jr2/bin/effector. A second static binary, `jr2-guest`, is the guest agent of a Sandbox
-# (ADR-0084): it links the spawner, the reaper and the memory guard alone, none of the Effector's kinds. A third,
-# `jr2-proxy`, is the `proxy` container of a Custodian (ADR-0059, ADR-0084): it links the dial guard and package proxy
-# alone. The same toolchain and lint as operator/. It imports the standard library
-# alone, so nothing is downloaded and the Harness image's Go stage copies this directory only.
+# The Go programs of jr2 (ADR-0068, ADR-0084), each a static binary that links the standard library
+# alone, so nothing is downloaded. `effector` is the `effector` container of a Custodian
+# (deploy/effector). `jr2-guest` is the guest agent of a Sandbox and of a Command pod: it links the
+# spawner, the reaper and the memory guard alone, none of the Effector's kinds. `jr2-proxy` is the
+# `proxy` container of a Custodian (ADR-0059, ADR-0084): it links the dial guard and package proxy
+# alone. `jr2-install` and `jr2-probe` are the guest's installer and the exec probe of jr2's
+# containers. The same toolchain and lint as operator/.
 
 # Pin the Go toolchain to the version go.mod declares, as operator/ does, so a build matches CI.
 GOTOOLCHAIN ?= go$(shell sed -n 's/^go //p' go.mod)
