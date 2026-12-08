@@ -723,6 +723,26 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Agent in the Sandbox calls "finish" with summary "read the rules"
       Then the run's Sandbox is destroyed
 
+  Rule: the user's env has two tiers, and neither reaches the other's containers
+    ADR-0059, ADR-0076. `harness.env` and `harness.envFrom` reach the `harness` container of each
+    Custodian, each Workspace's and the Instance Custodian's, and the check container of the
+    provider check pod, and no other container: never the Sandbox. `sandbox.env` and
+    `sandbox.envFrom` reach the `sandbox` container of each Sandbox, so each program that an Agent
+    starts there gets them, and no other container: never a Custodian. The Harness holds Stand-ins
+    only, and the Agent reads each value of the Sandbox. The kind instance sets one entry of each,
+    each value a mark of the scenario's, so a scan finds a mark wherever it is. The containers are
+    scanned before the Agent's bash prints its env, because the Harness keeps each tool result.
+
+    Scenario: harness.env reaches each Harness container alone, and sandbox.env the Sandbox container alone
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      And the Workspace's Harness container has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier
+      And the Instance Harness's Harness container has the values of harness.env and harness.envFrom, and no value of the Sandbox's tier
+      And the Sandbox container has the values of sandbox.env and sandbox.envFrom and no value of the Harness's tier, and no other container of the pair holds a value of either tier
+      When the Agent's bash prints the env of both tiers
+      Then the Agent's bash had the values of sandbox.env and sandbox.envFrom, and no value of the Harness's tier
+
   Rule: a Harness holds stand-ins, and only the Custodian puts the key on the wire
     ADR-0059, ADR-0076, ADR-0084. `proxy`, one container of each Custodian, holds each Held secret.
     The Harness, another container of the same pod, holds the Stand-in `jr2-held-<NAME>`, and it
