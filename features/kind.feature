@@ -659,11 +659,13 @@ Feature: a workspace() run drives a real Sandbox on kind
     puts the text in pi's frame. The image user's `~/.pi/agent` in the Agents' HOME, jr2's fallback
     HOME too (ADR-0037), comes first, under each bound. A command writes the files before the
     reader's first Turn (`_contexted.ts`): the Worktree's CLAUDE.md and a skill, an AGENTS.md beside
-    it that links to a path that is not in the Sandbox, and files in the slot's folder, in `/work`
-    and in the fallback HOME. Each step reads the system prompt of the reader's first request, as
-    the scripted model received it.
+    it that links to a file in the fallback HOME, and files in the slot's folder, in `/work` and in
+    the fallback HOME. A file in a linked folder is judged at the real path that the link names,
+    and a file outside the Worktree's top is left out, so the linked file's text never reaches the
+    model, and the Worktree's CLAUDE.md, the next name in pi's order, loads in its place. Each step
+    reads the system prompt of the reader's first request, as the scripted model received it.
 
-    Scenario: under the default bound, the image user's context and the Worktree's context file and skill reach the model, and nothing of /work, the slot's folder or a link to /run/jr2 does
+    Scenario: under the default bound, the image user's context and the Worktree's context file and skill reach the model, and nothing of /work, the slot's folder or a link to a file outside the Worktree's top does
       Given the kind instance is serving
       When I start the "contexted" workflow detached
       Then the run's Sandbox becomes Ready
@@ -672,6 +674,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the reader's system prompt holds "CTX-HOME-RULE" before "CTX-WORKTREE-RULE"
       And the reader's system prompt lists the skill "ctx-skill" with "CTX-SKILL-DESC"
       And the reader's system prompt names no context file "/work/app/ctx/AGENTS.md"
+      And the reader's system prompt holds no text of "CTX-LINKED-RULE"
       And the reader's system prompt holds no text of "CTX-WORK-RULE"
       And the reader's system prompt holds no text of "CTX-SLOT-RULE"
       And the Harness logged no failure to load a project context
@@ -688,6 +691,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the reader's system prompt holds "CTX-HOME-RULE" before "CTX-WORK-RULE"
       And the reader's system prompt lists the skill "ctx-skill" with "CTX-SKILL-DESC"
       And the reader's system prompt names no context file "/work/app/ctx/AGENTS.md"
+      And the reader's system prompt holds no text of "CTX-LINKED-RULE"
       And the Harness logged no failure to load a project context
       When the Agent in the Sandbox calls "finish" with summary "read the rules"
       Then the run's Sandbox is destroyed
