@@ -470,7 +470,9 @@ export class E2EWorld {
     }
     const list = { apiVersion: "v1", kind: "List", items };
     await new Promise<void>((resolve, reject) => {
-      const child = execFile("kubectl", ["apply", "-f", "-"], (err, _out, stderr) =>
+      // A server-side apply: a client-side one copies each Secret's value into its
+      // `last-applied-configuration` annotation, which no Secret of a namespace of the tier has (ADR-0059).
+      const child = execFile("kubectl", ["apply", "--server-side", "-f", "-"], (err, _out, stderr) =>
         err ? reject(new Error(`kubectl apply of the model Service: ${stderr || err.message}`)) : resolve(),
       );
       child.stdin?.end(JSON.stringify(list));
