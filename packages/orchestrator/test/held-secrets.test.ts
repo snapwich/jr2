@@ -281,7 +281,7 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
       assert.equal(isProxyEnv(form), true, form);
       assert.match(
         refusal({ harness: { env: [{ name: form, value: "http://p" }] } }),
-        new RegExp(`^harness\\.env\\[0\\] sets ${form}, a proxy variable, and a Harness pod has no proxy`),
+        new RegExp(`^harness\\.env\\[0\\] sets ${form}, a proxy variable, and the Harness has no proxy`),
         form,
       );
       // A held secret's name has no lower-case letter at all ([A-Z_][A-Z0-9_]*).
@@ -582,13 +582,13 @@ test("R13: the kit's Secrets never reach the Harness, by env or envFrom, whateve
 test("R11: harness.env may not set a proxy or a trust variable, whether or not a secret is held (ADR-0084)", () => {
   assert.match(
     refusal(held({}, { env: [{ name: "HTTPS_PROXY", value: "http://corp-proxy:3128" }] })),
-    /harness\.env\[0\] sets HTTPS_PROXY, a proxy variable, and a Harness pod has no proxy/,
+    /harness\.env\[0\] sets HTTPS_PROXY, a proxy variable, and the Harness has no proxy/,
   );
   // Nothing held: a Harness pod is on the Fence all the same, so no proxy, and jr2 sets the trust.
   for (const name of ["HTTPS_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"]) {
     assert.throws(
       () => rules({ harness: { env: [{ name, value: "http://p" }] } }),
-      new RegExp(`harness\\.env\\[0\\] sets ${name}, a proxy variable, and a Harness pod has no proxy`),
+      new RegExp(`harness\\.env\\[0\\] sets ${name}, a proxy variable, and the Harness has no proxy`),
     );
   }
   assert.throws(
