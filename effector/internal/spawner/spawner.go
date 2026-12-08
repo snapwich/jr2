@@ -1,19 +1,12 @@
-// Package spawner is `effector spawner` (ADR-0076): the one process of the Harness's Landlock
-// domain that the Harness talks to. The Harness starts it once, confined
-// (`effector confine <harness-rules> -- effector spawner`), and asks it to start each process that a
-// model drives and to do each file tool's I/O. A process inherits its parent's domain, so every
-// program of every Agent of the Sandbox is in the one domain: they see, signal and trace each
-// other, as one user's processes do on a machine. The spawner adds no Landlock layer of its own.
+// Package spawner is the protocol that the guest agent serves (package guest, ADR-0084): the frames
+// on one connection from the Harness in a Custodian, or from the Effector of that Custodian, to the
+// guest agent of a Sandbox or of a Command pod. The peer asks it to start each process that a model
+// drives and to do each file tool's I/O.
 //
-// The channel is the spawner's stdin (frames from the Harness) and stdout (frames to the Harness).
-// Both must be sockets, which the Harness makes (Node's `stdio: "pipe"` is a socketpair): a socket
-// cannot be opened again through `/proc/<spawner>/fd/N` (ENXIO), so a process of the domain cannot
-// put a frame on the channel by that path. The spawner refuses to start on any other kind of file.
-// It is also not dumpable (PR_SET_DUMPABLE 0), so a process of the domain cannot ptrace it or open
-// its `/proc/<pid>/fd`. A child holds no fd of the channel: every fd of the spawner is close-on-exec,
-// and a child's 0, 1 and 2 are its own pipes (or /dev/null).
+// A child holds no fd of the channel: every fd that the serving process opens is close-on-exec, and
+// a child's 0, 1 and 2 are its own pipes (or /dev/null).
 //
-// A frame is one JSON object on one line. Bytes travel as base64. From the Harness:
+// A frame is one JSON object on one line. Bytes travel as base64. From the peer:
 //
 //	{"op":"spawn","id":ID,"argv":[...],"env":{NAME:VALUE},"cwd":PATH,"stdin":BOOL}
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
@@ -72,8 +65,8 @@
 //	{"id":ID,"op":"ok"}                                            mkdir, rename, remove, default-acl
 //	{"id":ID,"op":"ok","more":true}                                remove with `max`: names are left
 //
-// And one frame that answers no call, an event, with no ID. Only the guest agent sends it
-// (package guest, ADR-0061), so the confined spawner's channel never carries one:
+// And one frame that answers no call, an event, with no ID. The guest agent sends it on its
+// connection to the Harness (package guest, ADR-0061):
 //
 //	{"op":"memory-kill","limitBytes":N,"peakBytes":N,"ageMs":N,"dropped":N}            a kill of the guard
 //	{"op":"memory-kill","limitBytes":N,"processes":N,"cause":"limit"|"sandbox","ageMs":N,"dropped":N}  a kernel kill
@@ -137,7 +130,7 @@
 //
 // A spawn with `tty` gets a pseudo-terminal that the spawner opens (/dev/ptmx), as its stdin, stdout
 // and stderr and its controlling terminal, in a session of its own: the shell of a person (`jr2
-// workspace shell`, ADR-0076), in the one domain like each other process that the spawner starts.
+// workspace shell`, ADR-0076), like each other process that the spawner starts.
 // Its output comes as `out` frames on `stdout`, and `stdin` frames go to the terminal; `stdin-end`
 // closes nothing that the process reads. The terminal ends with the spawn: when the spawner sends
 // `exit`, it closes the terminal, and the kernel hangs up the session.
@@ -150,8 +143,7 @@
 //
 // `env` answers the env that the serving process started with, as data, less each name that starts
 // with `JR2_GUEST_` (the guest agent's own config). On the guest agent's connection it is the Sandbox
-// container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env;
-// the confined spawner starts with an empty env, and answers `{}`.
+// container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env.
 //
 // `secretEnv` is for the guest agent of a Command pod alone (ADR-0068): a spawner whose Options
 // name no SecretsDir answers it EINVAL. Each NAME gets the value of the secret file S in SecretsDir
@@ -179,8 +171,8 @@
 // dials again, so the next step of that clone, which needs the next connection, never runs beside
 // it (ADR-0076).
 //
-// The guest agent (package guest, ADR-0084) serves the same frames on a TLS connection that it
-// opens to the Harness, with ServeWith: one Serve for each connection.
+// The guest agent serves the frames on each TLS connection that it opens, with ServeWith: one Serve
+// for each connection.
 package spawner
 
 import (
@@ -225,8 +217,6 @@ const maxFrame = 1 << 30
 // keepExited is how long a spawn's process group stays signallable by its ID after its exit
 // frame: the Harness ends the group of a `command` Effect when its top process exits (exec.ts).
 const keepExited = 5 * time.Minute
-
-const prSetDumpable = 4
 
 // The ops that the spawner names in more than one place.
 const (
@@ -294,63 +284,6 @@ type ttySize struct {
 	Cols int `json:"cols"`
 }
 
-// Main is `effector spawner`. It returns the exit code: 0 when the channel ended, 1 when the
-// spawner cannot start, 2 on a frame that breaks the channel.
-func Main(args []string, stdin, stdout *os.File, stderr io.Writer) int {
-	if len(args) != 0 {
-		_, _ = fmt.Fprintln(stderr, "spawner: usage: effector spawner (no arguments; the channel is stdin and stdout)")
-		return 1
-	}
-	if err := prepare(stdin, stdout); err != nil {
-		_, _ = fmt.Fprintf(stderr, "spawner: %v\n", err)
-		return 1
-	}
-	return Serve(stdin, stdout, stderr)
-}
-
-// prepare makes the process safe to hold the channel: both ends are sockets, every other fd is
-// close-on-exec, and the process is not dumpable.
-func prepare(stdin, stdout *os.File) error {
-	for _, f := range []*os.File{stdin, stdout} {
-		var st syscall.Stat_t
-		if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
-			return fmt.Errorf("fd %d: %w", f.Fd(), err)
-		}
-		if st.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
-			return fmt.Errorf("fd %d is not a socket: a pipe can be opened again through /proc/<pid>/fd, "+
-				"so a process of the domain could put a frame on the channel (ADR-0076)", f.Fd())
-		}
-	}
-	if err := closeOnExecAbove(2); err != nil {
-		return err
-	}
-	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetDumpable, 0, 0); errno != 0 {
-		return fmt.Errorf("prctl(PR_SET_DUMPABLE, 0): %w", errno)
-	}
-	return nil
-}
-
-// closeOnExecAbove marks every open fd above n close-on-exec: one the parent left open by mistake
-// does not reach a child.
-func closeOnExecAbove(n int) error {
-	entries, err := os.ReadDir("/proc/self/fd")
-	if err != nil {
-		return fmt.Errorf("list the open fds: %w", err)
-	}
-	for _, e := range entries {
-		var fd int
-		if _, err := fmt.Sscan(e.Name(), &fd); err != nil || fd <= n {
-			continue
-		}
-		// The fd that read the folder is closed already, and answers EBADF.
-		_, _, errno := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, syscall.FD_CLOEXEC)
-		if errno != 0 && errno != syscall.EBADF {
-			return fmt.Errorf("fd %d: close-on-exec: %w", fd, errno)
-		}
-	}
-	return nil
-}
-
 // Options are the seams of a spawner that another program runs: the guest agent (ADR-0084).
 type Options struct {
 	// Start starts a child. Nil: cmd.Start. The guest agent as PID 1 starts each child under the
@@ -407,7 +340,7 @@ type proc struct {
 	reaped chan struct{}
 }
 
-// Serve runs the channel until it ends. It is Main without the checks of the files, for a test.
+// Serve runs the channel until it ends, with the zero Options.
 func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
 	return ServeWith(in, out, stderr, Options{})
 }
@@ -1294,7 +1227,7 @@ func lookPath(file, path, cwd string) (string, error) {
 	return "", &os.PathError{Op: opSpawn, Path: file, Err: syscall.ENOENT}
 }
 
-// fileOp does one file tool's I/O, in this process, so the domain's rules apply to it.
+// fileOp does one file tool's I/O, in this process.
 func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 	switch op {
 	case opRead:

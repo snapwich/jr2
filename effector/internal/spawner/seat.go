@@ -10,7 +10,7 @@ import (
 // files arrive in the user's image at pod time, on the `/opt/jr2` volume, so no `ENV` line of the
 // image can carry these: only the process that starts each program can.
 //
-// The zero Seat changes nothing: the spawner of the Harness's old confined child, and each test.
+// The zero Seat changes nothing: each test that sets none.
 type Seat struct {
 	// Bin is appended to PATH, never prepended, so the image's own programs win and jr2's
 	// (`rg`, `git-lfs`) are the fallback (ADR-0037). Empty: PATH stays as the frame gives it.
