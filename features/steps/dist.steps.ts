@@ -128,8 +128,8 @@ When("I check it with the installed jr2", async function (this: E2EWorld): Promi
   assert.match(r.stderr, /^check: passed — 1 workflow\(s\): ping;/m);
 });
 
-// The converge, in installed mode: no kit sources resolve, so the Harness, the operator and the
-// Orchestrator come from the published `<kitRegistry>/jr2-<x>:<kitversion>` tags the suite fixture
+// The converge, in installed mode: no kit sources resolve, so each Kit image that the converge
+// deploys comes from the published `<kitRegistry>/jr2-<x>:<kitversion>` tags the suite fixture
 // PUSHED, pulled by the nodes themselves (ADR-0038/0044/0069). Nothing is built: the Instance's
 // Workflows are staged from the lockfile above as an Assembly and published to the running
 // Orchestrator through `PUT /assembly` (ADR-0069) — the strip of the Kit closure, the Kit version
@@ -139,7 +139,7 @@ When("I converge it onto the cluster", { timeout: 900_000 }, async function (thi
   assert.equal(r.code, 0, `jr2 up failed: ${r.stderr}`);
   assert.match(
     r.stderr,
-    /images: installed kit — the published v\S+ Harness, operator and Orchestrator/,
+    /images: installed kit — the published v\S+ Kit images orchestrator, operator.*, pulled from \S+ \(kitRegistry\)/,
     "the installed CLI took installed mode, not checkout mode",
   );
   const staged = /assembly: ([0-9a-f]{12}) \(kit v/.exec(r.stderr)?.[1];
