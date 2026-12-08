@@ -249,13 +249,6 @@ Instance needs these parts of the cluster:
 When no Sandbox node has KVM, `jr2 up` refuses each Machine with Docker access.
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#the-cluster) tells more.
 
-### An optional route
-
-One setting of a node is optional. jr2 does not need it, does not make it and does not check it. Make it at boot (a
-unit, or the provisioning of the node), because a restart loses it: an `unreachable` route for the segment
-(`198.19.0.0/20`, or `segment` of [`fence`](../reference/config.md#fence)). Then a connection from the node, or from a
-pod on the network of the cluster, to the address of a Sandbox fails at once, not after a timeout.
-
 ## Set the registry
 
 On kind, `jr2 up` loads each image that it builds into the nodes with `kind load`. A shared cluster is not kind, so
