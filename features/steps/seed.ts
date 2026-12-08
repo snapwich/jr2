@@ -1,5 +1,5 @@
 // The seed Repo the @kind tier's workflows bind (ADR-0051): a bare git repository served over
-// HTTP from INSIDE the cluster, so the cache agent on every node can clone it the way it clones
+// HTTP from INSIDE the cluster, so the Instance's Repo cache can clone it the way it clones
 // anything — by url, with no file baked into an image and no path pinned to a node. The tier's
 // instance names it by that url (`http://seed.jr2-e2e-seed.svc.cluster.local/app.git`), which is
 // its identity; nothing else about it is configured anywhere. Each name of the seed is the
@@ -472,7 +472,7 @@ function kubectl(args: string[], stdin?: string, tolerate?: RegExp): Promise<voi
  *
  * Everything happens inside the write seat: a throwaway clone of the bare repository over the
  * container's own filesystem, one commit, a push back, and `update-server-info` — which is what
- * the DUMB HTTP protocol reads, so a push nobody re-indexed is a push no cache agent can see.
+ * the DUMB HTTP protocol reads, so a push nobody re-indexed is a push the Repo cache cannot see.
  * The branch is the caller's, never `main`: parallel workers share this one repository, and a
  * scenario that moved a branch a live Sandbox already cloned would be changing another scenario's
  * remote under it.

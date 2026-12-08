@@ -606,12 +606,12 @@ Then("the push is pushed, and the LFS server got no upload", async function (thi
 });
 
 Then(
-  "the attach got the base's large file, and the cache agent, the upload and the check after it spoke git-lfs-transfer",
+  "the attach got the base's large file, and the Repo cache, the upload and the check after it spoke git-lfs-transfer",
   async function (this: E2EWorld): Promise<void> {
     const s = lfsOf(this);
     assert.equal(s.read?.base, s.base!.object.oid, `the Worktree's ${s.base!.path} holds the object's bytes`);
     const sessions = await lfsTransferSessions(s.name);
-    // The cache agent's download (the attach), the push's check before its upload, the upload,
+    // The Repo cache's download (the attach), the push's check before its upload, the upload,
     // and the check after it. Two download sessions before the first upload are the attach's and
     // the check's before it; a download session after the last upload is the check's after it.
     const first = sessions.indexOf("upload");

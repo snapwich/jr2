@@ -56,7 +56,7 @@ Feature: Git LFS in a real pod
     The push checks with a download batch that the server holds each object. It takes an object that
     the server holds with no local copy. It does so also when the server gives an upload action for an
     object that it holds. The batch API lets a server do this. An LFS server that speaks only the
-    pure SSH protocol (git-lfs-transfer) serves both ways: the cache agent downloads from it, and the
+    pure SSH protocol (git-lfs-transfer) serves both ways: the Repo cache downloads from it, and the
     push checks it, uploads to it and checks it again.
 
     Scenario: a push of a commit with a new large file uploads it, and the LFS server then holds it
@@ -79,7 +79,7 @@ Feature: Git LFS in a real pod
       And an LFS repository over ssh whose LFS server speaks only the pure SSH protocol, with a large file on main
       When the Agent commits a new large file and the Machine pushes it
       Then the push is pushed, the remote holds the branch, and the LFS server holds the object
-      And the attach got the base's large file, and the cache agent, the upload and the check after it spoke git-lfs-transfer
+      And the attach got the base's large file, and the Repo cache, the upload and the check after it spoke git-lfs-transfer
 
   Rule: the measurements
 
