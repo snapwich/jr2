@@ -10,7 +10,7 @@
 // This module is the pure half, shared by every seat that needs it:
 //
 //   heldStandIn(...)     a held secret's Stand-in, minted per pod by the pod's maker — secret
-//   standIn(name)        the fetch Stand-in's form — deterministic and public, for that one alone
+//   standIn(name)        the readable prefix of each Stand-in — deterministic and public
 //   heldSecretsOf(...)   `jr2 up`'s normalization of the claimed entries: every refusal (R1–R13),
 //                        every warning, and the engine-neutral bindings that the converged facts
 //                        of each Custodian take their own from
@@ -108,9 +108,8 @@ export function providerClaims(config: JR2Config, models: readonly string[]): st
 }
 
 /**
- * The PUBLIC Stand-in form, `jr2-held-<NAME>`. Since ADR-0076 one Stand-in alone takes it: the fetch
- * Stand-in, `standIn("JR2_SANDBOX_TOKEN")`, which `jr2-upload-pack` holds as a constant and the
- * Custodian swaps on the fetch route alone. Every other Stand-in is secret ({@link heldStandIn}).
+ * The readable prefix of a Stand-in, `jr2-held-<NAME>`: deterministic and public. A Stand-in that
+ * jr2 mints is this prefix and a signature ({@link heldStandIn}).
  */
 export function standIn(name: string): string {
   return `jr2-held-${name}`;
@@ -159,15 +158,6 @@ export const CREDENTIAL_HEADERS: readonly string[] = [...DEFAULT_CREDENTIAL_HEAD
 
 /** The env var the custom provider's key rides as (ADR-0018) — held since ADR-0059, and the kit's. */
 export const PROVIDER_KEY_NAME = "JR2_PROVIDER_API_KEY";
-
-/** The fetch token's held name (ADR-0013, ADR-0076) — a held secret of the kit's own, bound to the
- * Orchestrator's fetch route (ADR-0059). Its Stand-in is the public `jr2-held-JR2_SANDBOX_TOKEN`,
- * which `jr2-upload-pack` holds; the Custodian holds the token. */
-export const SANDBOX_TOKEN_NAME = "JR2_SANDBOX_TOKEN";
-
-/** The control token's held name (ADR-0076) — the kit's own, bound to the agent routes. Its Stand-in
- * is secret: the Harness process alone holds it, as `/run/jr2/control/standin`. */
-export const CONTROL_TOKEN_NAME = "JR2_CONTROL_TOKEN";
 
 /** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust. jr2 sets
  * each one in a Sandbox's container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may

@@ -15,9 +15,6 @@ A Sandbox is agent-sandbox's `Sandbox` (`agents.x-k8s.io`), not a kind of this m
 template from a Workspace object, agent-sandbox makes the pod, and the operator judges the pod and writes the verdict
 into the Workspace object's status, which the Orchestrator watches (ADR-0001, ADR-0063).
 
-The module also holds `cmd/jr2-upload-pack` and `cmd/jr2-lfs` (`internal/uploadpack`, `internal/lfstransfer`). No
-image of jr2 builds them: the tests of the Harness's cut build them from this module.
-
 ## The Workspace object (ADR-0001)
 
 A `Workspace` (`jr2.dev/v1alpha1`, `workspaces.jr2.dev`) is the Orchestrator's ask for one Sandbox and its Custodian.
