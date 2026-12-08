@@ -120,7 +120,7 @@ func TestTheConvergedRefusals(t *testing.T) {
 		}, "is not { scheme"},
 		"no orchestrator labels":    {func(m map[string]any) { m["orchestrator"].(map[string]any)["podLabels"] = map[string]any{} }, "podLabels is empty"},
 		"a relative probe":          {func(m map[string]any) { m["kit"].(map[string]any)["proxy"].(map[string]any)["probe"] = []any{"probe"} }, "absolute path"},
-		"an unknown isolation case": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "wasm"} }, "not node, vm or gvisor"},
+		"an unknown isolation case": {func(m map[string]any) { m["isolation"] = map[string]any{"case": "wasm"} }, "not node or vm"},
 		"a size below the floor":    {func(m map[string]any) { coder(m)["size"] = map[string]any{"cpu": "1", "memory": "100Mi"} }, "below the floor"},
 	}
 	for name, tc := range cases {

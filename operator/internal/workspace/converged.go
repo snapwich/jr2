@@ -195,41 +195,26 @@ type Orchestrator struct {
 // Isolation is the Instance's Isolation case (ADR-0085). It is a fact of the Instance, never of one
 // Workspace, so it is here once, and not in WorkspaceFacts.
 type Isolation struct {
-	// Case is `vm`, `gvisor` or `node` (the node's-kernel case). Each other value, and an absent
-	// one, is refused: the operator never takes a case that it does not know for the node's
-	// kernel.
+	// Case is `vm` or `node` (the node's-kernel case). Each other value, and an absent one, is
+	// refused: the operator never takes a case that it does not know for the node's kernel.
 	Case string `json:"case"`
 	// RuntimeClass is the RuntimeClass of the case, which each pod that runs Workspace code (a
-	// Sandbox's pod and a Command pod) names, and no other pod: `kata-jr2` in the VM case,
-	// `gvisor` in the gVisor case, and absent in the node's-kernel case (ADR-0085). Each other
-	// value is refused. The operator also refuses a Workspace object, or a Command object, while
-	// the cluster has no RuntimeClass of that name, or one whose handler is not the case's:
-	// `kata-jr2` in the VM case, one of HandlersGVisor in the gVisor case.
+	// Sandbox's pod and a Command pod) names, and no other pod: `kata-jr2` in the VM case, and
+	// absent in the node's-kernel case (ADR-0085). Each other value is refused. The operator also
+	// refuses a Workspace object, or a Command object, while the cluster has no RuntimeClass of
+	// that name, or one whose handler is not jr2's Kata `kata-jr2`.
 	// +optional
 	RuntimeClass string `json:"runtimeClass,omitempty"`
 }
 
-// The Isolation cases, and the RuntimeClass and handler of each case that has one (ADR-0085).
+// The Isolation cases, and the RuntimeClass and handler of the VM case (ADR-0085).
 const (
-	CaseVM           = "vm"
-	CaseGVisor       = "gvisor"
-	CaseNode         = "node"
-	RuntimeClassVM   = "kata-jr2"
-	RuntimeClassGVis = "gvisor"
+	CaseVM         = "vm"
+	CaseNode       = "node"
+	RuntimeClassVM = "kata-jr2"
 	// HandlerVM is the handler of jr2's Kata: a custom runtime of kata-deploy (ADR-0085).
 	HandlerVM = "kata-jr2"
 )
-
-// HandlersGVisor are the handlers that run gVisor's kernel: `runsc` is the name that gVisor's
-// own containerd shim documents, and `gvisor` is the name that GKE Sandbox gives it. A
-// RuntimeClass `gvisor` with any other handler (`runc`, `crun`, none) can run its pods on the
-// node's kernel, so the operator refuses it (ADR-0085). A handler name is only a key of the
-// node's runtime config, so this check cannot see what a node maps it to: `jr2 up`'s trial pod
-// is the first guard, and this is the second.
-var HandlersGVisor = []string{"runsc", "gvisor"}
-
-// IsGVisorHandler says whether h is one of HandlersGVisor.
-func IsGVisorHandler(h string) bool { return slices.Contains(HandlersGVisor, h) }
 
 // RuntimeClassOf is the RuntimeClass of an Isolation case: "" for the node's-kernel case. An
 // unknown case is an error, never the node's kernel.
@@ -237,12 +222,10 @@ func RuntimeClassOf(c string) (string, error) {
 	switch c {
 	case CaseVM:
 		return RuntimeClassVM, nil
-	case CaseGVisor:
-		return RuntimeClassGVis, nil
 	case CaseNode:
 		return "", nil
 	}
-	return "", fmt.Errorf("isolation.case %q is not node, vm or gvisor", c)
+	return "", fmt.Errorf("isolation.case %q is not node or vm", c)
 }
 
 // Placement is where a Sandbox may land (ADR-0052), in the pod spec's own shapes.

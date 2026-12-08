@@ -232,33 +232,20 @@ var _ = Describe("Command Controller", func() {
 		Expect(commandPods()).To(HaveLen(1), "the API server admitted the Command pod")
 	})
 
-	It("puts a Command pod on the RuntimeClass of the gVisor case, and refuses a Command while that RuntimeClass is gone", func() {
-		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns}})).To(Succeed())
-		b, err := os.ReadFile("../../testdata/converged.json")
-		Expect(err).NotTo(HaveOccurred())
-		data := strings.Replace(string(b), `"isolation": { "case": "vm", "runtimeClass": "kata-jr2" }`, `"isolation": { "case": "gvisor", "runtimeClass": "gvisor" }`, 1)
-		Expect(k8sClient.Create(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: ws.ConvergedName(assembly), Namespace: ns},
-			Immutable:  ptr.To(true),
-			Data:       map[string]string{ws.ConvergedKey: data},
-		})).To(Succeed())
-		gv := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassGVis}, Handler: "runsc"}
-		if err := k8sClient.Create(ctx, gv); err != nil && !apierrors.IsAlreadyExists(err) {
-			Expect(err).NotTo(HaveOccurred())
-		}
-		readyWS("ws-cmd-gvisor")
-		Expect(k8sClient.Create(ctx, newCommand("cmd-gvisor", "ws-cmd-gvisor", "deploy"))).To(Succeed())
-		settle("cmd-gvisor")
+	It("refuses a Command while the RuntimeClass of the VM case is gone, and runs no pod on the node's kernel in its place", func() {
+		readyWS("ws-cmd-class")
+		Expect(k8sClient.Create(ctx, newCommand("cmd-class", "ws-cmd-class", "deploy"))).To(Succeed())
+		settle("cmd-class")
 		pods := commandPods()
 		Expect(pods).To(HaveLen(1))
-		Expect(*pods[0].Spec.RuntimeClassName).To(Equal("gvisor"))
+		Expect(*pods[0].Spec.RuntimeClassName).To(Equal(ws.RuntimeClassVM))
 
 		By("the RuntimeClass is gone: the next Command is refused, and no pod runs on the node's kernel in its place")
-		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassGVis}})).To(Succeed())
-		Expect(k8sClient.Create(ctx, newCommand("cmd-gvisor-2", "ws-cmd-gvisor", "deploy"))).To(Succeed())
-		c := settle("cmd-gvisor-2")
+		Expect(k8sClient.Delete(ctx, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: ws.RuntimeClassVM}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, newCommand("cmd-class-2", "ws-cmd-class", "deploy"))).To(Succeed())
+		c := settle("cmd-class-2")
 		Expect(c.Status.Phase).To(Equal(jr2v1alpha1.CommandRefused))
-		Expect(c.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass gvisor"))
+		Expect(c.Status.Message).To(ContainSubstring("the cluster has no RuntimeClass kata-jr2"))
 		Expect(commandPods()).To(HaveLen(1))
 	})
 
