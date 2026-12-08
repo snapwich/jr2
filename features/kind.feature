@@ -875,7 +875,9 @@ Feature: a workspace() run drives a real Sandbox on kind
     template, records the first pod's UID with the label that jr2-sandbox-created-once reads, and judges each pod of the
     pair, the Sandbox pod and the Custodian pod, by the UID that it recorded. A pod that is gone or ended makes the
     Workspace object Lost, with the pod's own reason and message, also when the pod went while no Orchestrator ran: the
-    Orchestrator reads the verdict when it starts. The Lease moves the shutdown time of the Workspace object, and the
+    Orchestrator reads the verdict when it starts. A pod that ended with no reason of its own (an evicted pod whose
+    containers exit 0 ends Succeeded with none) gets the reason and message of the kubelet's Evicted Event of it, which
+    the operator waits for until 30 seconds after the pod's last container ended. The Lease moves the shutdown time of the Workspace object, and the
     operator copies it to the Sandbox: agent-sandbox deletes the Sandbox at that time, the operator then deletes the
     Workspace object, and the garbage collector deletes what it owns. A quota's refusal of the pod is a wait, in the API
     server's words. The eviction check fills the Harness's `/tmp`, an emptyDir with a sizeLimit, so the kubelet evicts
@@ -883,7 +885,8 @@ Feature: a workspace() run drives a real Sandbox on kind
     memory volumes are tmpfs of a fixed size) and no container with a limit of the node's disk, so no check makes the
     kubelet evict a Sandbox pod. The verdict checks read the Workspace object while no Orchestrator runs. With an
     Orchestrator that runs, the loss of either pod of the pair reaches the body as the one `workspace.lost` event, also
-    when the pod is lost during a Turn (ADR-0021).
+    when the pod is lost during a Turn: the Harness settles the Turn as its pod ends, before the verdict, so the Turn's
+    fault waits up to 15 seconds for the verdict (ADR-0021).
 
     Scenario: the run's Sandbox is agent-sandbox's, and a deleted pod is Lost with no second pod
       Given the kind instance is serving
