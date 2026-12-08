@@ -173,8 +173,7 @@ export const SANDBOX_TOKEN_NAME = "JR2_SANDBOX_TOKEN";
 export const CONTROL_TOKEN_NAME = "JR2_CONTROL_TOKEN";
 
 /** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust. jr2 sets
- * some of them on each Harness pod (the pod's CA, `fenceComposition`) and each one in a Sandbox's
- * container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
+ * each one in a Sandbox's container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
  * choose them. operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
  * compares this list with its role `trust`. */
 export const MECHANISM_ENV: readonly string[] = [
@@ -322,9 +321,8 @@ export type HeldBinding = {
   /** The one scheme that the Custodian swaps for it, in place of the token schemes and the bare
    * Stand-in (ADR-0059). Absent: the token schemes and the bare Stand-in. */
   scheme?: string;
-  /** A secret of the pod's Sandbox Effector (ADR-0068), which the Custodian holds for it: its Stand-in
-   * is a file of the Effector's container, never of the Harness's. Absent: a Held secret of the
-   * Harness. Its name is {@link effectorBindingName} or {@link pushBindingName}. */
+  /** A secret that the Workspace's Effector spends (ADR-0068), and the Harness never does.
+   * Absent: a Held secret of the Harness. Its name is {@link effectorBindingName} or {@link pushBindingName}. */
   holder?: "effector";
   /** It rides a Basic pair (an http Effect's `basic` auth, a token push): a request to its host with
    * no credential gets 401 with `WWW-Authenticate: Basic`, so git sends its helper's pair. */
@@ -336,7 +334,7 @@ export type HeldBinding = {
 };
 
 /**
- * The binding name of an Effect secret that the Custodian holds for a Sandbox Effector (ADR-0068):
+ * The binding name of an Effect secret of the Workspace's Effector (ADR-0068):
  * `effector_` and the secret's name, each character outside `[A-Za-z0-9]` written `_` and its two
  * hex digits. A Held secret's name is upper case, so no Held name takes this form, and the form is
  * one to one. It is an env name, as the Custodian's files of values need.
@@ -352,7 +350,7 @@ export function pushBindingName(pushSecret: string): string {
 
 /**
  * The Stand-in of an entry's push token (ADR-0068): what `jr2 up` writes as `password` in the
- * entry's push Secret, which the pod template projects into each Sandbox Effector that pushes with the
+ * entry's push Secret, which the operator mounts in each Workspace's Effector that pushes with the
  * entry, and what the Custodian swaps for the token (the `token` key of the entry's token Secret). One for each entry, minted
  * with the signing key, so no process can guess it.
  */
@@ -819,7 +817,7 @@ export function heldSecretsOf(
     });
   }
 
-  // R13: a held value the Harness container is also handed, under any name, is not held — `env`
+  // R13: a held value the `harness` container is also handed, under any name, is not held — `env`
   // wins only a same-name collision (R3), so the Stand-in cannot cover it under another name. The
   // value of each entry of `secrets` is held, by a Custodian's `proxy` or an Effector (ADR-0068),
   // whether or not a Harness claims it. The kit's own Secrets are never the Harness's.

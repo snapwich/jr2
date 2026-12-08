@@ -34,8 +34,7 @@ export function gitPushSecretName(match: string): string {
 
 /** An entry's token Secret: the push token alone, under `GIT_PUSH_TOKEN_KEY`. Only the
  * Custodian reads it, toward the push's host (ADR-0068). The entry's push Secret holds the ssh push
- * key and the signing key, so the Custodian's Role never names that one, and no Sandbox Effector
- * mounts this one. */
+ * key and the signing key, so the Custodian's Role never names that one. */
 export function gitPushTokenSecretName(pushSecret: string): string {
   return `${pushSecret}-token`;
 }
