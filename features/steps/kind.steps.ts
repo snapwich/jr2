@@ -2522,8 +2522,9 @@ Then(
     await waitForAttached(this);
     const out = await sandboxExec(this, [...SANDBOX_GIT, "-C", clonePath(slot), "remote", "-v"]);
     const lines = out.trim().split("\n");
+    // git adds the clone's partial-clone filter to the fetch line, as `[blob:limit=…]` (ADR-0051).
     assert.deepEqual(
-      lines.map((l) => l.replace(/\s+/g, " ")),
+      lines.map((l) => l.replace(/\s+/g, " ").replace(/ \[blob:limit=\d+\]$/, "")),
       [`origin ${https} (fetch)`, `origin ${https} (push)`],
       `origin is the Repo's https url, for fetch and for push (ADR-0053)`,
     );
