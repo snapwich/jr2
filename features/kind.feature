@@ -791,19 +791,20 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   Rule: a Harness answers the Orchestrator alone
     ADR-0058. The Harness wire drives conversations — admit a Turn, read its history, abort it — and
-    its iids are derivable (ADR-0013/0057), so a caller that can reach a Harness must also prove the
-    key that the Orchestrator derives for that placement, over mutual TLS, which no pod holds. And
-    a Sandbox reaches no other pod at all: its only network is the Fence (ADR-0084), so the Instance
-    Custodian's name gets the resolver's refusal, and its address no answer. The key is the
-    control; the Fence bounds where a Sandbox may talk.
+    its iids are derivable (ADR-0013/0057). The Harness is a container of a Custodian, outside every
+    Sandbox, and two controls stand before it. The Custodian's policy admits the Orchestrator alone
+    to the Harness's ports, so the Fence drops a connection from the Custodian's own Sandbox there,
+    and a Sandbox reaches no other pod at all (ADR-0084): the Instance Custodian's name gets the
+    resolver's refusal, and its address no answer. And a caller that the policy admits must prove
+    the key that the Orchestrator derives for that placement, over mutual TLS, which no pod holds:
+    the Harness ends the handshake of a caller with no key before it reads a request.
 
     Scenario: the Agent cannot drive its own Harness's wire
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      # Loopback: the same pod, so no NetworkPolicy is between them — the bearer alone refuses.
-      When the Harness container admits a Turn to its own Harness
-      Then the Harness refuses it as unauthorized
+      When the Sandbox dials its own Harness, and the Orchestrator's pod dials it with no key
+      Then the Sandbox got no connection to its Harness, and the Harness gave no byte of HTTP to a peer with no key
       And the run has not settled
 
     Scenario: a Sandbox cannot reach the Instance Harness

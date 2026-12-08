@@ -1351,29 +1351,61 @@ Then("the model provider received no request without the key", function (this: E
 });
 
 /**
- * The Agent's own Harness, driven the way a bash Working tool would (ADR-0058): `node` in the
- * Harness container, over loopback — no NetworkPolicy stands between a pod and itself, so the
- * refusal under test is the bearer's alone. It even knows the address of a live conversation (the
- * iids are derivable); what it lacks is the bearer, whose digest is all its env carries.
+ * A Harness answers the Orchestrator alone (ADR-0058). The Harness is the `harness` container of
+ * the Workspace's Custodian pod, so no loopback is between an Agent's program and its Harness. Two
+ * controls stand between them, and the tier proves each one:
+ *
+ *   - the network: the Custodian's policy admits its Sandbox to the ports of `proxy` and of the
+ *     guest agent's connections, and not to the Harness's ports 8443 and 8444, so the Fence drops
+ *     a connection from the Sandbox there. A connection to a port of `proxy` at the same address
+ *     is the control: the address is the Custodian's, and the network is not dead;
+ *   - the key: the Orchestrator's pod, which the policy admits, opens TLS to 8443 and proves no
+ *     key. The Harness ends the handshake before it reads a request, so no byte of HTTP comes back.
  */
-When("the Harness container admits a Turn to its own Harness", async function (this: E2EWorld): Promise<void> {
-  const pod = (await waitForReadySandbox(this)).metadata.name;
-  const iid = continuedIid(this.runId!, "body", "coder");
-  const probe =
-    `fetch(${JSON.stringify(`http://127.0.0.1:8080/agents/coder/${encodeURIComponent(iid)}`)},{method:"POST",` +
-    `headers:{"content-type":"application/json"},` +
-    `body:${JSON.stringify(JSON.stringify({ message: "call finish", definition: { model: "x/y", instructions: "i" } }))}})` +
-    `.then(r=>console.log("HTTP",r.status)).catch(e=>console.log("ERR",e.message))`;
-  this.podSays = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", "node", "-e", probe]);
-});
+When(
+  "the Sandbox dials its own Harness, and the Orchestrator's pod dials it with no key",
+  async function (this: E2EWorld): Promise<void> {
+    const { pod: custodian } = await workspaceHarness(this);
+    const address = (await kubectl(this, ["get", "pod", custodian, "-o", "jsonpath={.status.podIP}"])).trim();
+    assert.ok(address, `the Custodian ${custodian} has a pod address`);
+    const ports = [HARNESS_TLS_PORT, 8444, 443];
+    const fromSandbox =
+      CONNECT_PROBE +
+      `(async()=>{const out={};for(const p of ${JSON.stringify(ports)})out[p]=await probe(${JSON.stringify(address)},p);` +
+      `console.log("OWN-HARNESS "+JSON.stringify(out))})()`;
+    const sandboxSays = await sandboxExec(this, [SANDBOX_NODE, "-e", fromSandbox]);
+    const noKey =
+      `const tls=require("tls");const out={tcp:false,secure:false,got:"",end:""};` +
+      `const s=tls.connect({host:${JSON.stringify(address)},port:${HARNESS_TLS_PORT},rejectUnauthorized:false,servername:"harness"});` +
+      `s.on("connect",()=>{out.tcp=true});` +
+      `s.on("secureConnect",()=>{out.secure=true;s.write("GET /agents HTTP/1.1\\r\\nhost: harness\\r\\nconnection: close\\r\\n\\r\\n")});` +
+      `s.on("data",(d)=>{out.got+=d.toString("latin1")});` +
+      `const done=(why)=>{if(!out.end){out.end=why;console.log("NO-KEY "+JSON.stringify(out));s.destroy()}};` +
+      `s.on("error",(e)=>done("ERR "+(e.code||e.message)));s.on("close",()=>done("closed"));` +
+      `setTimeout(()=>done("timeout"),10000);`;
+    const orchestratorSays = await kubectl(this, ["exec", "deployment/jr2-orchestrator", "--", "node", "-e", noKey]);
+    this.podSays = `${sandboxSays}\n${orchestratorSays}`;
+  },
+);
 
-Then("the Harness refuses it as unauthorized", function (this: E2EWorld): void {
-  assert.match(
-    this.podSays ?? "",
-    /HTTP 401/,
-    `the Harness must refuse a caller bearing no placement bearer (pod said: ${this.podSays?.trim()})`,
-  );
-});
+Then(
+  "the Sandbox got no connection to its Harness, and the Harness gave no byte of HTTP to a peer with no key",
+  function (this: E2EWorld): void {
+    const sandbox = probeJson<Record<string, string>>(this.podSays ?? "", "OWN-HARNESS ");
+    assert.equal(sandbox["443"], "connected", `the Sandbox reaches its Custodian's proxy (${JSON.stringify(sandbox)})`);
+    for (const port of [String(HARNESS_TLS_PORT), "8444"]) {
+      assert.match(
+        sandbox[port] ?? "",
+        /^(timeout|EHOSTUNREACH)$/,
+        `the Fence dropped the Sandbox's connection to the Harness on ${port} (${JSON.stringify(sandbox)})`,
+      );
+    }
+    const peer = probeJson<{ tcp: boolean; secure: boolean; got: string; end: string }>(this.podSays ?? "", "NO-KEY ");
+    assert.equal(peer.tcp, true, `the policy admits the Orchestrator's pod to the Harness (${JSON.stringify(peer)})`);
+    assert.equal(peer.got, "", `the Harness gave no byte to a peer with no key (${JSON.stringify(peer)})`);
+    assert.match(peer.end, /^(ERR \S+|closed)$/, `the Harness ended the connection (${JSON.stringify(peer)})`);
+  },
+);
 
 /**
  * Lateral reach (ADR-0058, ADR-0084): from the Sandbox to the Instance Harness, which holds every
