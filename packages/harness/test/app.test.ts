@@ -37,7 +37,8 @@ function scripted(overrides?: Partial<HarnessAppDeps>) {
   const runs: ScriptedRun[] = [];
   const app = harnessApp({
     longPollMs: 25,
-    // Routing alone is under test here; the gate is `auth.test.ts`'s (ADR-0058).
+    // Routing alone is under test here; the mutual TLS of the Custodian's listener is the gate
+    // (ADR-0058), and `custodian-wire.test.ts` tests it.
     runSubmissionFor: () => (submission, signal) =>
       new Promise<void>((resolve, reject) => {
         runs.push({ message: submission.message, submission, resolve, reject });

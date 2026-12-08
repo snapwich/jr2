@@ -33,9 +33,9 @@
 // checks it:
 //
 //   Harness bearer  what the Orchestrator presents to a Harness that has no key — admit, stream,
-//                   abort, echo. Derived per placement (`harnessToken`). The Harness of a
-//                   Custodian checks no bearer: its mutual TLS proves the Orchestrator's
-//                   placement key (ADR-0058).
+//                   abort, echo. Derived per placement (`harnessToken`). No Harness checks it:
+//                   the Harness of a Custodian is reached over its mutual TLS, which proves the
+//                   Orchestrator's placement key (ADR-0058), and the stub Harness checks nothing.
 //
 // A control token is a SIGNED NAME, not a random string in a table: `agent:<pod>.<hmac(key, name)>`,
 // verified by recomputing. So the Orchestrator holds no state per pod, and a token minted before a

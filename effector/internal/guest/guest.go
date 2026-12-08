@@ -325,8 +325,8 @@ func (p prefixed) Write(b []byte) (int, error) {
 
 const prSetDumpable = 4
 
-// NotDumpable makes this process not dumpable (PR_SET_DUMPABLE 0), as the spawner is: no process
-// of the Sandbox can ptrace it or open its /proc/<pid>/fd and write on the connection.
+// NotDumpable makes this process not dumpable (PR_SET_DUMPABLE 0): no process of the Sandbox can
+// ptrace it or open its /proc/<pid>/fd and write on the connection.
 func NotDumpable() error {
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prSetDumpable, 0, 0); errno != 0 {
 		return fmt.Errorf("prctl(PR_SET_DUMPABLE, 0): %w", errno)

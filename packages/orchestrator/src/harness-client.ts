@@ -165,9 +165,9 @@ export type HarnessClient = {
 export type HarnessClientOptions = {
   /** The Harness base URL — what a workspace publishes, or a stub's `url`. */
   baseUrl: string;
-  /** The Harness bearer for this placement (ADR-0058; `harnessToken` in tokens.ts) — sent on
-   * every call, the long-poll included. Absent only where no placement exists: an explicit-
-   * `endpoint` run against the stub Harness, which checks nothing. */
+  /** The bearer of the old path (`harnessToken` in tokens.ts), sent on every call when `pinned` is
+   * absent. No Harness checks it: a Harness in a Custodian is reached only over the mutual TLS
+   * (ADR-0058), and the stub Harness checks nothing. */
   token?: string;
   /** The mutual TLS of ADR-0058, for a Harness in a Custodian: this placement's key, and the key that
    * the Harness must prove. Given, every call goes over it (`harnessFetch`), and a key refusal is a
@@ -516,8 +516,8 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
               { lost: true },
             );
           }
-          // Refused, not unreachable: the bearer is derived, so a Harness that rejects it now
-          // rejects it on every retry — reconnecting would park the Turn forever, silently.
+          // Refused, not unreachable: a Harness that refuses the read now refuses it on every
+          // retry — reconnecting would park the Turn forever, silently.
           if (res.status === 401 || res.status === 403) {
             throw new SettlementFault(
               `harness refused the stream read (${res.status}) for submission "${admission.submissionId}": ` +
@@ -766,8 +766,7 @@ export function createHarnessAgentRunClient(options: HarnessClientOptions): Agen
 
 /**
  * The run-narrative echo push (ADR-0023): `POST /echo { events }` against one Workspace Harness,
- * bearing that placement's Harness bearer (ADR-0058 — the Harness verifies it against a sha-256,
- * never holding it at rest). The payload is the
+ * over that placement's wire (ADR-0058: the mutual TLS of its Custodian). The payload is the
  * STRUCTURED feed events; the Harness renders. A non-OK answer rejects, and the CALLER treats
  * that as log-and-continue — fire-and-forget lives in the tee (run-host.ts), not here, so a test
  * can still assert a push failed.
@@ -777,8 +776,8 @@ export function createEchoPush(
     baseUrl: string;
   } & HarnessWire,
 ): (events: EchoEvent[]) => Promise<void> {
-  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
-  // only against the stub Harness). The default `fetch` of the old path is the global one.
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the old path, which no Harness
+  // checks. The default `fetch` of the old path is the global one.
   const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
   return async (events) => {

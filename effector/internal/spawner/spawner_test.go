@@ -562,7 +562,7 @@ func TestAnInvalidFrame(t *testing.T) {
 
 // A child holds no fd of the channel: its open fds are its own pipes and /dev/null, and none is a
 // socket.
-func TestAChildHoldsNoFdOfTheChannelAndCannotOpenIt(t *testing.T) {
+func TestAChildHoldsNoFdOfTheChannel(t *testing.T) {
 	h := start(t)
 	h.send(spawnFrame("fds", "sh", "-c", `for f in /proc/$$/fd/*; do echo "$f $(readlink "$f")"; done`))
 	r := h.collect("fds")

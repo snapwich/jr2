@@ -1123,7 +1123,7 @@ export type RunHostOptions = {
   orchestratorName?: string;
   /** The Harness bearer for a placement (ADR-0058) — `startInstance` closes `harnessToken` over the
    * signing key. Handed to every run's binding, and to the echo pusher below. Absent, no Harness
-   * call bears one: only the stub Harness answers such a host. */
+   * call bears one. No Harness checks it: a Harness in a Custodian is reached over the mutual TLS. */
   harnessBearer?: (placement: string) => string;
   /** How a Harness in a Custodian is dialed, with mutual TLS (ADR-0058) — `startInstance` closes
    * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding.
