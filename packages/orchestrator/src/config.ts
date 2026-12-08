@@ -11,7 +11,7 @@
 // NOT generic: the parameter is `JR2Config` itself, so the literal an author writes gets
 // excess-property checking at every depth. A generic `<T extends JR2Config>` would infer `T` as
 // the literal's own type and check nothing an extra key could break — a `tokn` on a
-// `git.credentials` entry would compile, and that entry would admit its prefix through the fence
+// `git.credentials` entry would compile, and that entry would admit its prefix
 // anonymously (ADR-0051). Nothing reads the literal's type back, so the generic buys nothing.
 
 import { createHash } from "node:crypto";
@@ -28,21 +28,21 @@ import { periodMs } from "./duration.ts";
 import type { EgressEntry } from "./egress.ts";
 
 // ------------------------------------------------------------------------------------------------
-// `git.credentials` (ADR-0051): how the cluster authenticates to a Repo, and the fence.
+// `git.credentials` (ADR-0051): how the cluster authenticates to a Repo, and the match.
 //
 // A Repo is identified by its url and nothing in this file names one (GLOSSARY.md "Repo"). What
 // the config declares is CREDENTIALS, matched by prefix on the identity — the Argo and Flux shape.
-// The Orchestrator resolves the entry when it creates a Repo CR and writes a `secretRef`; the
-// cache agent reads only that. The list is also the fence: a per-run url (run input, a ticket
-// field) that matches no entry is refused at attach, so nothing can spend this cluster's
+// `jr2 up` gives the Repo cache the list, names only, and the cache resolves the entry for each Repo
+// itself and reads only that entry's Secret. The list is also the match: a per-run url (run input, a
+// ticket field) that matches no entry is refused at attach, so nothing can spend this cluster's
 // credential against an arbitrary host. A bound url is code the Instance typechecked and deployed
 // — admitted without a match, cloned anonymously.
 
 // One credentials entry. An entry may carry neither `token` nor `sshKey`: it then admits its
-// prefix through the fence and the clone is anonymous.
+// prefix and the clone is anonymous.
 /** One entry of `git.credentials`: the credential that the cluster uses for the Repos whose
- * identity starts with `match`. An entry with neither `token` nor `sshKey` admits its Repos
- * through the fence, and they clone with no credential. */
+ * identity starts with `match`. An entry with neither `token` nor `sshKey` admits its Repos,
+ * and they clone with no credential. */
 export type GitCredential = {
   /** The Repos this entry is for: a prefix of a Repo's identity, such as `github.com/ourorg/`, or
    * `*` for every Repo. The identity of a Repo is its host and path with no scheme, user or `.git`.
@@ -122,7 +122,7 @@ export type GitConfig = {
    * `github.com/org-evil/repo` or `github.com:2222/org/repo`. The longest `match` wins; on a tie, the
    * first entry in the list wins.
    *
-   * The list is also a fence. A per-run url, which comes from the run input, must match an entry,
+   * The list is also the match. A per-run url, which comes from the run input, must match an entry,
    * or the Sandbox refuses it when it attaches the Repo:
    * `Sandbox "<name>" refuses the per-run repo <url> for slot "<slot>": no git.credentials entry matches "<identity>"`.
    * Thus a run cannot spend this cluster's credentials against any host. A url that a Machine
@@ -144,7 +144,7 @@ function covers(identity: string, match: string): boolean {
 
 /** The entry for an identity: `*` matches everything at length 0, else a match that covers it
  * (`covers`); the longest `match` wins, and a tie goes to the first in the list. `undefined` when
- * none matches — which the fence reads as "refuse a per-run url". */
+ * none matches, and then a per-run url is refused. */
 export function matchCredential(identity: string, list: readonly GitCredential[]): GitCredential | undefined {
   let best: { entry: GitCredential; length: number } | undefined;
   for (const entry of list) {
@@ -155,7 +155,7 @@ export function matchCredential(identity: string, list: readonly GitCredential[]
   return best?.entry;
 }
 
-/** The Secret a Repo CR's `secretRef` names for `url` under `entry`, picked by the url's scheme:
+/** The clone Secret of `entry` for `url`, picked by the url's scheme:
  * https/http spend a token (the clone Secret `jr2 up` writes from the env var), ssh spends the
  * named deploy-key Secret. `undefined` when no entry, no applicable field, or a scheme that carries
  * no credential (`git://`, a local path) — the clone is anonymous. */
@@ -840,7 +840,7 @@ export type JR2Config = {
   secrets?: readonly SecretEntry[];
   // NOT a list of Repos (ADR-0051): a Machine names those itself, through its `workspace()`'s Repo
   // Slots, and whether the instance has a data plane at all is read off the registered Machines.
-  /** How the cluster authenticates to Repos, and the fence that a per-run url must pass. It is not
+  /** How the cluster authenticates to Repos, and the match that a per-run url must pass. It is not
    * a list of Repos: a Machine names its Repos in the Repo Slots of its `workspace()`. See
    * {@link GitConfig}. */
   git?: GitConfig;
