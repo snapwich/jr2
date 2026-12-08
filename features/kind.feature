@@ -23,10 +23,11 @@ Feature: a workspace() run drives a real Sandbox on kind
     just e2e-kind
   Bring-up is the product's own path (ADR-0010/0019/0038): each scenario runs `jr2 up` into a fresh
   namespace of the shared cluster, and that converge builds and loads every image it builds — the
-  Kit images (Harness, operator, Orchestrator) and the instance's own Sandbox Images
+  Kit images (the Orchestrator, the operator, the guest agent, the Repo cache, and the Custodian's
+  `harness`, `proxy` and `effector`, among others) and the instance's own Sandbox Images
   (`images/default`, and `images/user` for the one workflow that seats a human) — then publishes the
-  instance's Assembly to the running Orchestrator (ADR-0069). The one image it deploys and never
-  builds, the Custodian's pinned Envoy, a node pulls itself. Nothing is instance-bound to the
+  instance's Assembly to the running Orchestrator (ADR-0069). The pinned images that it deploys and
+  never builds, agent-sandbox's among them, a node pulls itself. Nothing is instance-bound to the
   cluster itself.
 
   Rule: the wrapper provisions a real Sandbox, attaches the worktree, and destroys it on final
@@ -438,7 +439,7 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   Rule: a Workspace with no Repo Slot has only /work, and its steps share it
     ADR-0051. The `shared` workflow leaves `repos` out, as a GitHub Actions job has one folder its
-    steps share. The Sandbox names no Repo, so no cache is mounted and the attach is skipped. A
+    steps share. The Sandbox names no Repo, so nothing is cloned and the attach is skipped. A
     command with no Effect secret writes data.txt in `/work`, which the start names, never the
     Sandbox Image's WORKDIR. The writer's Turn frames no `cwd`, so its `write` lands notes.md in
     `/work`; the editor, a second Agent, joins both into report.txt; and a file-body `http` sends

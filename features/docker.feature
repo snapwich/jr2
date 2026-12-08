@@ -13,7 +13,7 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
     The pod is Ready only when the daemon answers. Root in a container of the daemon is root in the guest, so a file
     that it writes in a Worktree is root's, with the work group and the default ACL of the Repo Slot's folder, and the
     Agent changes it. A published port is reached at the loopback. The daemon has no TCP listener. A pull and each name a container resolves go through the Fence: a registry is a
-    Tunneled host on the Egress list, and a name off the list is refused in a container as in the domain. A Sandbox's
+    Tunneled host on the Egress list, and a name off the list is refused in a container as in the container of the Sandbox Image. A Sandbox's
     clone holds its own objects (ADR-0051), so git in a container with `/work` mounted reads the Worktree.
 
     Scenario: a container writes into the Worktree as root of the guest, the Agent changes the file, and a published port answers
