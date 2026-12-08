@@ -30,8 +30,8 @@ test("a kubelet mount reads as the digest of the data applied", async () => {
     assert.equal(await readMountDigest(dir), configMapDigest(data));
     assert.notEqual(await readMountDigest(dir), configMapDigest({ ...data, "held-b.json": "{}" }));
     assert.equal(await readMountDigest(join(dir, "absent")), undefined);
-    assert.deepEqual(await readMountDigests({ "jr2-held": dir, "jr2-images": join(dir, "absent") }), {
-      "jr2-held": configMapDigest(data),
+    assert.deepEqual(await readMountDigests({ "jr2-images": dir, "jr2-other": join(dir, "absent") }), {
+      "jr2-images": configMapDigest(data),
     });
   } finally {
     await rm(dir, { recursive: true, force: true });

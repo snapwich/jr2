@@ -3,8 +3,7 @@
   "command": {
     "repo": {
       "gitDir": "app/default/.git",
-      "worktree": "app/jr2-run-1",
-      "cache": "app-14189a29"
+      "worktree": "app/jr2-run-1"
     },
     "branch": "jr2/run-1",
     "argv": ["terraform", "apply", "-auto-approve"],

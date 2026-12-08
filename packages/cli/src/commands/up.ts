@@ -86,7 +86,6 @@ import {
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
   gitPushPlansOf,
-  GIT_PUSH_KEYS,
   repoIdentity,
   type GitPushManifest,
   type SandboxEffectorPlan,
@@ -1469,15 +1468,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // --- push credentials (ADR-0051): one Secret per git.credentials entry, never per pod ----
   // After the deploy keys exist (a generated one included), before anything else is applied: a
   // static Binding whose entry cannot push is refused here.
-  const gitPush = await resolveGitPush(
-    io,
-    kube,
-    config,
-    placements.sandbox,
-    namespace,
-    ctx,
-    Buffer.from(signingKey, "base64"),
-  );
+  const gitPush = await resolveGitPush(io, kube, config, placements.sandbox, namespace, ctx);
 
   // --- dispatch preflight (ADR-0071): each foreign target's door, from the host ------------------
   await preflightDispatch(io, carried.effects);
@@ -1696,6 +1687,9 @@ export async function up(args: string[], io: Io): Promise<number> {
     image: refs.orchestrator,
     ...ctx,
   });
+  // No pod mounts a `jr2-held` ConfigMap: one that an earlier converge applied goes, after the rollout, so that no
+  // pod of the Orchestrator waits for it.
+  await kube.deleteObject({ kind: "configmap", name: "jr2-held", namespace, ...ctx });
 
   // --- the Repo cache (ADR-0051, ADR-0084) -----------------------------------------------------------------------
   // The Instance's cache, one pod with a volume (`jr2-repo-cache`), for an Instance whose Machines compose a Sandbox.
@@ -1818,7 +1812,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     } else {
       activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
     }
-    activity(io, `instance custodian: needed (${why.join("; ")})`);
+    activity(io, `Instance Custodian: needed (${why.join("; ")})`);
     const part = heldPartOf(
       { config, placements, heldManifest: held.manifest, heldValues: held.values },
       {
@@ -1891,7 +1885,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
     activity(
       io,
-      `instance custodian: applying ${INSTANCE_CUSTODIAN} (proxy holds ${part.held.map((h) => h.name).join(", ") || "nothing"})`,
+      `Instance Custodian: applying ${INSTANCE_CUSTODIAN} (proxy holds ${part.held.map((h) => h.name).join(", ") || "nothing"})`,
     );
     await kube.apply({
       manifest: instanceCustodianObjects({ ...custodianInput, digest }),
@@ -2079,7 +2073,7 @@ async function publishAssembly(
     const current = first.current ?? null;
     const skip = !force && current?.hash === assembly.hash && current.kitVersion === assembly.kitVersion;
     // The mounts first (ADR-0069): the door checks a `file:` digest against `jr2-images`, and a
-    // provision after the converge reads `jr2-held`. With no publish, only the digests Secrets
+    // provision after the converge reads it. With no publish, only the digests Secrets
     // (ADR-0078): a token that this converge wrote works only when the Orchestrator holds its digest.
     const waited = await awaitMounts(io, {
       seen: first,
@@ -2398,7 +2392,7 @@ type PodObject = {
 type GitSshNotice = { secret: string; publicKey: string; urls: string[] };
 
 /** What `jr2 up` writes for the push credentials (ADR-0051): each entry's Secret, its data base64, and
- * the manifest the provision reads. */
+ * the list of the entries, which the converged facts read. */
 export type GitPushObjects = {
   secrets: Array<{ name: string; data: Record<string, string> }>;
   manifest: GitPushManifest;
@@ -2413,8 +2407,8 @@ export type GitPushObjects = {
  * and says why. A push on a slot the Machine binds to an https url whose entry's token is unset is
  * refused, with its fix. A key's Secret that is absent, or a signing key's, is a warning, not a
  * refusal: the Secret may be written after `jr2 up` (ADR-0047's prompt, a scenario, a human), and
- * the entry's Secret is written without that key, so the provision refuses the push that needs it
- * until the Secret exists and `jr2 up` runs again.
+ * the entry's Secret is written without that key, so the Workspace's Effector refuses the push that
+ * needs it until the Secret exists and `jr2 up` runs again.
  */
 async function resolveGitPush(
   io: Io,
@@ -2423,11 +2417,10 @@ async function resolveGitPush(
   sandbox: readonly SandboxEffectorPlan[],
   namespace: string,
   ctx: { context?: string },
-  signingKey: Buffer,
 ): Promise<GitPushObjects> {
   const none: GitPushObjects = { secrets: [], manifest: { version: 1, entries: [] } };
   if (!sandbox.some((p) => p.pushes.length > 0)) return none;
-  const { plans, skipped } = gitPushPlansOf(config.git?.credentials ?? [], (n) => io.env[n], signingKey);
+  const { plans, skipped } = gitPushPlansOf(config.git?.credentials ?? [], (n) => io.env[n]);
   const read = new Map<string, Record<string, string> | undefined>();
   const dataOf = async (secret: string) => {
     if (!read.has(secret)) {
@@ -2469,10 +2462,11 @@ async function resolveGitPush(
       if (warned.has(why)) continue;
       warned.add(why);
       // Not a refusal: the Secret may be written later (a scenario writes it, a human creates it).
-      // A push under the entry that needs it is refused at provision until `jr2 up` runs again.
+      // The Effector of the Workspace's Custodian refuses a push under the entry that needs it, because
+      // its config does not hold the credential, until `jr2 up` runs again.
       activity(
         io,
-        `warning: git.credentials "${plan.entry.match}": ${why} — a push that needs it is refused at provision ` +
+        `warning: git.credentials "${plan.entry.match}": ${why} — a push that needs it is refused ` +
           "until it exists and jr2 up runs again (ADR-0051)",
       );
     }
@@ -2491,11 +2485,9 @@ async function resolveGitPush(
       const json = JSON.parse(Buffer.from(data["entry.json"]!, "base64").toString("utf8")) as Record<string, unknown>;
       data["entry.json"] = Buffer.from(JSON.stringify({ ...json, push: entry.push })).toString("base64");
     }
-    if (entry.push.length === 0) continue;
     // The token itself is `password` (ADR-0068): the Effector of the Custodian mounts the push Secret at
-    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret, and no token
-    // Secret of its own is written: no Custodian swaps a token toward the Effector.
-    if (plan.token !== undefined) data[GIT_PUSH_KEYS.password] = Buffer.from(plan.token).toString("base64");
+    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret.
+    if (entry.push.length === 0) continue;
     out.secrets.push({ name: entry.secret, data });
     out.manifest.entries.push(entry);
     activity(
@@ -3190,12 +3182,12 @@ async function preflightProviders(
               label: "the check pod",
               names,
               byProvider: [],
-              egress: { list: [], effector: [], repos: [] },
+              egress: { list: [] },
             },
           ],
         },
         // The check pod's `proxy` has the role `instance`, with no Egress list (ADR-0084).
-        heldManifest: { version: 1, secrets: checkPod.secrets, egress: [] },
+        heldManifest: { version: 1, secrets: checkPod.secrets },
         heldValues: opts.heldValues,
       },
       { pod: object, where: "the check pod", granted: [], models, mcp: servers },

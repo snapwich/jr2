@@ -138,7 +138,7 @@ seats: workflow "fix" — who may send what, per state (ADR-0015)
   fix.working agent:coder: [finish]
   fix.review gate: [approve, request_changes]
 …
-warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace my-instance — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)
+warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace my-instance — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)
 git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
 …
 ```

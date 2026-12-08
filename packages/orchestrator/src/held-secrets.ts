@@ -9,8 +9,7 @@
 //
 // This module is the pure half, shared by every seat that needs it:
 //
-//   heldStandIn(...)     a held secret's Stand-in, minted per pod by the pod's maker — secret
-//   standIn(name)        the fetch Stand-in's form — deterministic and public, for that one alone
+//   standIn(name)        a held secret's Stand-in — deterministic and public
 //   heldSecretsOf(...)   `jr2 up`'s normalization of the claimed entries: every refusal (R1–R13),
 //                        every warning, and the engine-neutral bindings that the converged facts
 //                        of each Custodian take their own from
@@ -36,8 +35,6 @@ import {
   SANDBOX_ENV_SECRET,
 } from "./names.ts";
 import type { PlacementRoute } from "./parts.ts";
-import { sign } from "./tokens.ts";
-import type { EgressRule } from "./egress.ts";
 
 /** The kit's Secret names (R13), which neither tier of the user's env may read: the Instance token
  * and signing key (`jr2-instance`), each pod's literal held values (`jr2-held-secrets-<pod>`), the
@@ -107,35 +104,10 @@ export function providerClaims(config: JR2Config, models: readonly string[]): st
   return claims;
 }
 
-/**
- * The PUBLIC Stand-in form, `jr2-held-<NAME>`. Since ADR-0076 one Stand-in alone takes it: the fetch
- * Stand-in, `standIn("JR2_SANDBOX_TOKEN")`, which `jr2-upload-pack` holds as a constant and the
- * Custodian swaps on the fetch route alone. Every other Stand-in is secret ({@link heldStandIn}).
- */
+/** The Stand-in of a Held secret, `jr2-held-<NAME>` (ADR-0059): public, and the same in each pod. The Custodian's
+ * `proxy` swaps it for the value toward the secret's hosts alone. */
 export function standIn(name: string): string {
   return `jr2-held-${name}`;
-}
-
-/** What a Stand-in must never contain (ADR-0059): pi reads a key with it as an Anthropic OAuth
- * token, and answers with different auth headers. */
-const OAUTH_MARK = "sk-ant-oat";
-
-/**
- * The SECRET Stand-in of one held secret in one pod (ADR-0059, ADR-0076): what the Harness process
- * holds for it, as the file `/run/jr2/standins/<NAME>`, and what the Custodian of that pod swaps for
- * the value. `jr2-held-<NAME>.<hmac>` — the readable prefix keeps a log scrub's pattern, and the
- * HMAC under the signing key makes it unguessable, so Workspace code can spend only the secrets its
- * `workspace()` grants. `pod` is the Sandbox's name, or `instance` for the Instance Harness. The
- * pod's maker mints it: the Orchestrator for a Sandbox, `jr2 up` for the Instance Harness and a
- * check pod. ASCII letters, digits, `-`, `_` and `.` only, so it is a valid header and env value,
- * and it never contains `sk-ant-oat`: a signature that would is signed again under a counter.
- */
-export function heldStandIn(key: Buffer, pod: string, name: string): string {
-  for (let n = 0; ; n++) {
-    const domain = `held-standin:${pod}/${name}${n === 0 ? "" : `#${n}`}`;
-    const value = `${standIn(name)}.${sign(key, domain)}`;
-    if (!value.includes(OAUTH_MARK)) return value;
-  }
 }
 
 /** An auth scheme: a token of RFC 7235, which `proxy` checks too (effector/internal/proxy). */
@@ -300,9 +272,8 @@ export const RESERVED_HELD_ENV: readonly string[] = [
 ];
 
 /** The Held secrets that `jr2 up` resolved (`heldSecretsOf`): the converged facts of each Custodian
- * read their bindings from it. `egress` is empty: `proxy` reads the Egress list from the converged
- * facts (ADR-0084). Values never appear here. */
-export type HeldManifest = { version: 1; secrets: HeldBinding[]; egress: EgressRule[] };
+ * read their bindings from it. Values never appear here. */
+export type HeldManifest = { version: 1; secrets: HeldBinding[] };
 
 /** One held secret, normalized. */
 export type HeldBinding = {
@@ -318,34 +289,12 @@ export type HeldBinding = {
   /** The one scheme that the Custodian swaps for it, in place of the token schemes and the bare
    * Stand-in (ADR-0059). Absent: the token schemes and the bare Stand-in. */
   scheme?: string;
-  /** It rides a Basic pair (an http Effect's `basic` auth, a token push): a request to its host with
+  /** It rides a Basic pair (an http Effect's `basic` auth): a request to its host with
    * no credential gets 401 with `WWW-Authenticate: Basic`, so git sends its helper's pair. */
   basic?: true;
-  /** A push token (ADR-0051): the name of the entry's push Secret. The value is the `token` key of
-   * the entry's token Secret (`gitPushTokenSecretName`), and the Stand-in is the entry's own
-   * ({@link gitPushStandIn}, minted from this name), which the push Secret holds as `password`. */
-  push?: string;
 };
 
-/** The binding name of the token of an entry's push Secret (`jr2-git-push-<hash>`): `push_<hash>`. */
-export function pushBindingName(pushSecret: string): string {
-  return `push_${pushSecret.replace(/^jr2-git-push-/, "").replace(/[^A-Za-z0-9]/g, "_")}`;
-}
-
-/**
- * The Stand-in of an entry's push token (ADR-0068): what `jr2 up` writes as `password` in the
- * entry's push Secret, which the operator mounts in each Workspace's Effector that pushes with the
- * entry, and what the Custodian swaps for the token (the `token` key of the entry's token Secret). One for each entry, minted
- * with the signing key, so no process can guess it.
- */
-export function gitPushStandIn(key: Buffer, pushSecret: string): string {
-  return heldStandIn(key, `@git/${pushSecret}`, "password");
-}
-
 export type HeldHost = { host: string; port: number; leaf: string };
-
-/** The manifest with nothing held. */
-export const EMPTY_HELD: HeldManifest = { version: 1, secrets: [], egress: [] };
 
 /**
  * The file stem of one bound `host:port`'s leaf certificate: 16 hex characters of its sha-256.
@@ -901,8 +850,7 @@ export function heldSecretsOf(
     }
   }
 
-  // `proxy` reads the Egress list from the converged facts (ADR-0084), so the manifest has no rule.
-  return { manifest: { version: 1, secrets, egress: [] }, values, warnings };
+  return { manifest: { version: 1, secrets }, values, warnings };
 }
 
 /** R4 and R10: exactly one source, and a literal that can ride a header. */

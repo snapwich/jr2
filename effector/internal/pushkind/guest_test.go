@@ -45,8 +45,6 @@ func sandboxFixture(t *testing.T, sb func(*fixture) Sandbox) *fixture {
 	t.Helper()
 	f := newFixture(t, "")
 	f.runner.SandboxRoot = f.pod.Work
-	f.runner.WorkRoot = filepath.Join(t.TempDir(), "no-such-mount")
-	f.runner.ReposRoot = filepath.Join(t.TempDir(), "no-such-mount")
 	f.runner.Sandbox = sb(f)
 	return f
 }
@@ -54,7 +52,7 @@ func sandboxFixture(t *testing.T, sb func(*fixture) Sandbox) *fixture {
 func (f *fixture) sandboxPush(t *testing.T) wire.Output {
 	t.Helper()
 	spec := &wire.PushSpec{
-		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work"},
 		URL:  f.pod.Remote, Branch: f.pod.Branch, Credential: "*",
 	}
 	req := &wire.StartRequest{Kind: wire.KindPush, Push: spec, TimeoutMs: 60_000}
@@ -335,7 +333,7 @@ func TestALyingGuestAgentPushesNothingItShouldNot(t *testing.T) {
 func (f *fixture) sandboxRequest(t *testing.T, set func(*wire.PushSpec)) *wire.StartRequest {
 	t.Helper()
 	spec := &wire.PushSpec{
-		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work", Cache: "app-key"},
+		Repo: wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/jr2-work"},
 		URL:  f.pod.Remote, Branch: f.pod.Branch, Credential: "*",
 	}
 	if set != nil {
@@ -362,8 +360,6 @@ func sandboxLFSFixture(t *testing.T, sign string) (*fixture, *lfsServer) {
 	t.Helper()
 	f := lfsFixture(t, sign)
 	f.runner.SandboxRoot = f.pod.Work
-	f.runner.WorkRoot = filepath.Join(t.TempDir(), "no-such-mount")
-	f.runner.ReposRoot = filepath.Join(t.TempDir(), "no-such-mount")
 	f.runner.Sandbox = realSandbox(t)
 	lfs := newLFSServer(t, f)
 	srv := httptest.NewServer(lfs)
@@ -697,8 +693,6 @@ func TestASHA256RepoPushesPlainAndSigned(t *testing.T) {
 		t.Run(fmt.Sprint("sign=", sign), func(t *testing.T) {
 			f := newFixtureFormat(t, "ssh", "sha256")
 			f.runner.SandboxRoot = f.pod.Work
-			f.runner.WorkRoot = filepath.Join(t.TempDir(), "no-such-mount")
-			f.runner.ReposRoot = filepath.Join(t.TempDir(), "no-such-mount")
 			f.runner.Sandbox = realSandbox(t)
 			sha := f.pod.Commit("work", map[string]string{"a.txt": "a\n"})
 			if len(sha) != 64 {

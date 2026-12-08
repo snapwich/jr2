@@ -119,7 +119,6 @@ function mkKube(
     execIn: async () => assert.fail("down runs no exec") as never,
     serverVersion: async () => assert.fail("down reads no version") as never,
     dryRunCreate: async () => assert.fail("down dry-runs nothing") as never,
-    dryRunPatchStatus: async () => assert.fail("down dry-runs no status write") as never,
     create: async () => assert.fail("down creates nothing") as never,
     replace: async () => assert.fail("down replaces nothing") as never,
     // No VLAN range of the Fence is claimed, so none is given back.
@@ -154,8 +153,6 @@ function mkSweep(
     build: async () => assert.fail("down builds nothing"),
     imageUser: async () => assert.fail("down inspects nothing") as never,
     imageEnv: async () => assert.fail("down inspects nothing") as never,
-    imageFiles: async () => assert.fail("down inspects nothing") as never,
-    imageUserContext: async () => assert.fail("down inspects nothing") as never,
     buildablePlatforms: async () => assert.fail("down builds nothing, so it asks no platform") as never,
     push: async () => assert.fail("down pushes nothing"),
     kindLoad: async () => assert.fail("down loads nothing"),

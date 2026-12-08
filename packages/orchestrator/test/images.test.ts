@@ -79,13 +79,12 @@ test("readImageRefs: unparseable or malformed content is loud, never a partial m
   // Each Custodian runs `proxy`, so its ref is required.
   await rejects({ harness: "h", sandbox: {} }, /no `custodian` ref/);
   await rejects({ harness: "h", custodian: "jr2-proxy:c00", sandbox: { x: 7 } }, /`sandbox\.x` is not a ref/);
-  await rejects({ harness: "h", custodian: "jr2-proxy:c00", sandboxUser: { x: 7 } }, /`sandboxUser\.x` is not a USER/);
 });
 
 test("readImageRefs: a map with no Sandbox Images reads as an empty set, not an error", async () => {
   // The scaffolded, workspace-less instance: `jr2 up` builds no Sandbox Image when `repos` is empty.
   const map = await readImageRefs(await mkMap(JSON.stringify({ harness: "h", custodian: "jr2-proxy:c00" })));
-  assert.deepEqual(map, { harness: "h", custodian: "jr2-proxy:c00", sandbox: {}, sandboxUser: {} });
+  assert.deepEqual(map, { harness: "h", custodian: "jr2-proxy:c00", sandbox: {} });
 });
 
 /** A build context on disk: a directory whose FULL content is the image's address. */

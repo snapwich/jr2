@@ -11,7 +11,6 @@ import type { JR2Config } from "../src/config.ts";
 import { MODEL_KEYS } from "../src/model-keys.ts";
 import {
   heldSecretsOf,
-  heldStandIn,
   leafStem,
   MECHANISM_ENV,
   parseTarget,
@@ -75,7 +74,6 @@ test("a literal is normalized: hosts parsed, the leaf stem derived, default head
   const { manifest, values, warnings } = rules(held({ paths: ["/v1/messages"] }));
   assert.deepEqual(manifest, {
     version: 1,
-    egress: [],
     secrets: [
       {
         name: "GATEWAY_KEY",
@@ -634,19 +632,6 @@ test("a stated scheme is an RFC 7235 token of at most 64 characters, not Basic, 
         "make from a Held secret — drop scheme, or name the scheme that the host takes (ADR-0059)",
     );
   }
-});
-
-test("a held secret's Stand-in is secret, its own pod's, a valid header value, and never holds sk-ant-oat (ADR-0059, ADR-0076)", () => {
-  const key = Buffer.alloc(32, 3);
-  const a = heldStandIn(key, "ws-a", "ANTHROPIC_API_KEY");
-  assert.match(a, /^jr2-held-ANTHROPIC_API_KEY\.[A-Za-z0-9_-]{43}$/, "the readable prefix, then an HMAC");
-  assert.equal(heldStandIn(key, "ws-a", "ANTHROPIC_API_KEY"), a, "deterministic: a re-provision mints the same");
-  assert.notEqual(heldStandIn(key, "ws-b", "ANTHROPIC_API_KEY"), a, "one pod's opens no other pod's swap");
-  assert.notEqual(heldStandIn(key, "ws-a", "OPENAI_API_KEY"), a, "unique per name");
-  assert.notEqual(heldStandIn(Buffer.alloc(32, 4), "ws-a", "ANTHROPIC_API_KEY"), a, "unguessable without the key");
-  assert.notEqual(a, standIn("ANTHROPIC_API_KEY"), "not the public form");
-  // Over many pods, none carries the OAuth mark pi reads (a signature that would is signed again).
-  for (let i = 0; i < 2000; i++) assert.ok(!heldStandIn(key, `ws-${i}`, "ANTHROPIC_API_KEY").includes("sk-ant-oat"));
 });
 
 // An MCP server's secret (ADR-0079): bound to the host of the url of each server that names it, in

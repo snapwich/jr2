@@ -426,7 +426,7 @@ func TestAPureSSHServerThatHoldsAnObjectNeedsNoLocalCopy(t *testing.T) {
 				return
 			}
 			if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "held.bin") ||
-				!strings.Contains(out.Reason, "in neither") || remoteRef(f) != before {
+				!strings.Contains(out.Reason, "is not in the Agent's repository") || remoteRef(f) != before {
 				t.Fatalf("got %+v %+v", out, out.Push)
 			}
 		})

@@ -267,7 +267,6 @@ function instanceWorld(opts: {
     awaitPodEnd: refuse("runs no pod"),
     serverVersion: refuse("reads no version"),
     dryRunCreate: refuse("dry-runs nothing"),
-    dryRunPatchStatus: refuse("dry-runs nothing"),
   };
   const io: Io = {
     stdout: (x) => out.push(x),

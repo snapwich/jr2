@@ -6,11 +6,9 @@
 //     `jr2-git-push-<hash of match>`, never per Workspace: Flux's key names where Flux has them
 //     (`username`/`password` for a token, `identity`/`identity.pub`/`known_hosts` for an ssh key),
 //     `sign.identity` or `sign.private.asc` for the signing key, and `entry.json` — what the entry
-//     is, names only. A token's `password` is its Stand-in (`gitPushStandIn`). The `.env` value goes
-//     into the entry's token Secret, `jr2-git-push-<hash>-token`, alone: the Custodian holds it and
-//     swaps it into the push's Basic pair, and its Role names that Secret and never the push Secret,
-//     which holds the keys (ADR-0068). A key is copied as data from the Secret the entry names, never
-//     decoded. Its list of the entries that it wrote (`GitPushManifest`, names only) gives the
+//     is, names only. A token's `password` is its value, from `.env`: the Effector of the
+//     Workspace's Custodian spends it on the push, and no Stand-in of it exists (ADR-0068). A key is
+//     copied as data from the Secret the entry names, never decoded. Its list of the entries that it wrote (`GitPushManifest`, names only) gives the
 //     converged facts the push Secret of each Repo of a Workspace: the operator mounts that Secret
 //     in the `effector` container of the Workspace's Custodian, which runs the push (ADR-0068).
 //
@@ -19,31 +17,20 @@
 
 import { createHash } from "node:crypto";
 import { matchCredential, type GitCredential } from "./config.ts";
-import { gitPushStandIn } from "./held-secrets.ts";
 import { repoIdentity } from "./repo-identity.ts";
 
-/** The label every entry's push Secret and token Secret carries, so a stale one is found. */
+/** The label every entry's push Secret carries, so a stale one is found. */
 export const LABEL_GIT_PUSH = "jr2.dev/git-push";
 
 /** One entry's push Secret: deterministic in `match`, so a redeploy finds its own and two entries
- * never share one. Apart from the clone token's Secret (`jr2-git-<hash>`), which the Orchestrator
- * writes for the cache agent. */
+ * never share one. Apart from the clone token's Secret (`jr2-git-<hash>`), which `jr2 up` writes
+ * for the Repo cache. */
 export function gitPushSecretName(match: string): string {
   return `jr2-git-push-${createHash("sha256").update(match).digest("hex").slice(0, 8)}`;
 }
 
-/** An entry's token Secret: the push token alone, under `GIT_PUSH_TOKEN_KEY`. Only the
- * Custodian reads it, toward the push's host (ADR-0068). The entry's push Secret holds the ssh push
- * key and the signing key, so the Custodian's Role never names that one. */
-export function gitPushTokenSecretName(pushSecret: string): string {
-  return `${pushSecret}-token`;
-}
-
-/** The one key of an entry's token Secret (`gitPushTokenSecretName`). */
-export const GIT_PUSH_TOKEN_KEY = "token";
-
-/** The keys of an entry's push Secret — the pod template projects each when present. The token is not
- * one: it is in the entry's token Secret (`gitPushTokenSecretName`, ADR-0068). */
+/** The keys of an entry's push Secret — the pod template projects each when present. A token is
+ * `password` (ADR-0068). */
 export const GIT_PUSH_KEYS = {
   entry: "entry.json",
   username: "username",
@@ -90,9 +77,8 @@ export type PushNeed = {
 
 /**
  * Why a push of `need.url` cannot be spent, with the fix that works, or undefined. `kinds` says
- * what an entry can push with — as written (`jr2 up`, `declaredPushKinds`) or as placed (the
- * provision, the manifest; undefined when `jr2 up` placed nothing for it); `signs` whether it holds
- * a signing key. Refused: a local path and `git://` (jr2 never pushes there), `http://` (a
+ * what an entry can push with, as written (`declaredPushKinds`); `signs` whether it holds a
+ * signing key. Refused: a local path and `git://` (jr2 never pushes there), `http://` (a
  * credential over cleartext http is the credential in the clear: a token goes over https only and
  * an ssh key over ssh only), a url no entry matches, an entry whose credentials the url's scheme
  * cannot spend, `sign: true` on an entry with no `sign` field, and an unsigned squash on an entry
@@ -214,55 +200,16 @@ function addLine(entry: GitCredential, kind: PushKind): string {
   return `push: { ${value} }`;
 }
 
-/** The refusal against the manifest `jr2 up` wrote: what the provision checks for any url. An entry
- * whose config holds what the push needs, and whose Secret `jr2 up` wrote without it — a token
- * unset, a key's Secret absent at the last `jr2 up` — is refused as that, never as a field to add. */
-export function placedPushRefusal(
-  need: PushNeed,
-  list: readonly GitCredential[],
-  manifest: GitPushManifest,
-): { refusal: string } | { entry: GitPushEntry } {
-  const placed = (entry: GitCredential) => manifest.entries.find((e) => e.match === entry.match);
-  const out = pushRefusal(
-    need,
-    list,
-    (entry) => placed(entry)?.push,
-    (entry) => placed(entry)?.sign !== undefined,
-  );
-  if (!("refusal" in out)) return { entry: placed(out.entry)! };
-  const written = pushRefusal(need, list, declaredPushKinds, (entry) => entry.sign !== undefined);
-  // An http:// url is never pushed: the url to bind instead is read from the entry as written, so
-  // a token whose variable was unset is named as the entry's, and the https url then says so.
-  if (repoIdentity(need.url).scheme === "http" && "refusal" in written) return written;
-  // As written, would the entry push? Then what is missing is what `jr2 up` could not place.
-  if ("refusal" in written) return out;
-  const entry = written.entry;
-  const what =
-    placed(entry) === undefined
-      ? "no push credential"
-      : need.sign && placed(entry)!.sign === undefined
-        ? "no signing key"
-        : "no credential for this url's scheme";
-  return {
-    refusal:
-      `${need.at}, and jr2 up placed ${what} for git.credentials entry "${entry.match}" — its token's variable was ` +
-      "not set, or a Secret it names did not exist, when jr2 up last ran; set it or create it, and run jr2 up again " +
-      "(ADR-0051)",
-  };
-}
-
 /** One key of an entry's push Secret, and where its value comes from: a token's value, or a key of
  * the Secret the entry names, copied as data. */
 export type GitPushSource =
   | { key: string; literal: string }
   | { key: string; from: { secret: string; key: string }; optional?: boolean };
 
-/** One entry's push Secret, as `jr2 up` plans it before it reads the cluster. `token`: the value
- * of its push token, which goes into the entry's token Secret (`gitPushTokenSecretName`). */
+/** One entry's push Secret, as `jr2 up` plans it before it reads the cluster. */
 export type GitPushPlan = {
   entry: GitPushEntry;
   sources: GitPushSource[];
-  token?: string;
 };
 
 /**
@@ -273,14 +220,12 @@ export type GitPushPlan = {
 export function gitPushPlansOf(
   list: readonly GitCredential[],
   env: (name: string) => string | undefined,
-  signingKey: Buffer,
 ): { plans: GitPushPlan[]; skipped: Map<string, string> } {
   const plans: GitPushPlan[] = [];
   const skipped = new Map<string, string>();
   list.forEach((entry, order) => {
     const sources: GitPushSource[] = [];
     const push: PushKind[] = [];
-    let tokenValue: string | undefined;
     const token = entry.push ? ("token" in entry.push ? entry.push.token : undefined) : entry.token;
     const sshKey = entry.push ? ("sshKey" in entry.push ? entry.push.sshKey : undefined) : entry.sshKey;
     if (sshKey !== undefined) {
@@ -295,13 +240,11 @@ export function gitPushPlansOf(
       const value = env(token);
       if (value) {
         push.push("token");
-        // The Effector's helper answers the Stand-in; the Custodian swaps the token in from the
-        // entry's token Secret (ADR-0068).
+        // The Effector's helper answers the token itself (ADR-0068).
         sources.push(
           { key: GIT_PUSH_KEYS.username, literal: "x-access-token" },
-          { key: GIT_PUSH_KEYS.password, literal: gitPushStandIn(signingKey, gitPushSecretName(entry.match)) },
+          { key: GIT_PUSH_KEYS.password, literal: value },
         );
-        tokenValue = value;
       } else {
         skipped.set(entry.match, `its token's variable ${token} is not set — set it in .env`);
       }
@@ -330,7 +273,7 @@ export function gitPushPlansOf(
       ...(entry.committer ? { committer: { name: entry.committer.name, email: entry.committer.email } } : {}),
     };
     sources.unshift({ key: GIT_PUSH_KEYS.entry, literal: JSON.stringify(entryJson) });
-    plans.push({ entry: placed, sources, ...(tokenValue !== undefined ? { token: tokenValue } : {}) });
+    plans.push({ entry: placed, sources });
   });
   return { plans, skipped };
 }

@@ -21,7 +21,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   KIT_VERSION,
-  credentialSecretFor,
   defineConfig,
   gitTokenSecretName,
   isSshUrl,
@@ -98,31 +97,6 @@ test("matchCredential: a tie goes to the first entry in the list", () => {
     { match: "github.com/", sshKey: "second" },
   ];
   assert.equal(matchCredential("github.com/a/b", list), list[0]);
-});
-
-test("credentialSecretFor: the url's scheme picks the field — https spends the token Secret, ssh the deploy key", () => {
-  const entry = { match: "github.com/", token: "JR2_GIT_TOKEN", sshKey: "jr2-git-ssh" };
-  assert.deepEqual(credentialSecretFor("https://github.com/a/b.git", entry), {
-    kind: "token",
-    env: "JR2_GIT_TOKEN",
-    secret: gitTokenSecretName("github.com/"),
-  });
-  assert.deepEqual(credentialSecretFor("http://github.com/a/b.git", entry), {
-    kind: "token",
-    env: "JR2_GIT_TOKEN",
-    secret: gitTokenSecretName("github.com/"),
-  });
-  assert.deepEqual(credentialSecretFor("git@github.com:a/b.git", entry), { kind: "ssh", secret: "jr2-git-ssh" });
-  assert.deepEqual(credentialSecretFor("ssh://git@github.com/a/b", entry), { kind: "ssh", secret: "jr2-git-ssh" });
-});
-
-test("credentialSecretFor: no entry, no applicable field, git:// or a local path → no Secret, an anonymous clone", () => {
-  assert.equal(credentialSecretFor("https://github.com/a/b", undefined), undefined);
-  assert.equal(credentialSecretFor("https://github.com/a/b", { match: "*", sshKey: "k" }), undefined);
-  assert.equal(credentialSecretFor("git@github.com:a/b", { match: "*", token: "T" }), undefined);
-  assert.equal(credentialSecretFor("https://github.com/a/b", { match: "*" }), undefined, "admits, carries nothing");
-  assert.equal(credentialSecretFor("git://github.com/a/b", { match: "*", token: "T", sshKey: "k" }), undefined);
-  assert.equal(credentialSecretFor("/srv/x.git", { match: "*", token: "T", sshKey: "k" }), undefined);
 });
 
 test("gitTokenSecretName is deterministic in `match` — a redeploy finds its own Secret, two entries never share one", () => {

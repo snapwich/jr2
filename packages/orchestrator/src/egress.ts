@@ -57,28 +57,6 @@ export type EgressMatch = "name" | "below" | "any";
  * `below`, `*` for `any`), its ports, and whether it is intercepted. */
 export type EgressItem = { at: string; host: string; match: EgressMatch; ports: number[]; intercept: boolean };
 
-/** Why a rule of a held manifest's `egress` is there: an entry of the list (`entry`), a Held secret
- * (`held`), a secret of the Workspace's Effector (`effector`), or an SSH Repo (`repo`). */
-export type EgressSource = "entry" | "held" | "effector" | "repo";
-
-/**
- * One rule of the `egress` of a held manifest: one host and one port. `intercept` makes it an
- * Intercepted host; otherwise it is a Tunneled host. `tlsHttpOnly` marks a `below` or `any` rule.
- * No code writes a rule: `proxy` reads the Egress list from the converged facts
- * (`egressFactsOf`). Values never appear here.
- */
-export type EgressRule = {
-  host: string;
-  port: number;
-  match: EgressMatch;
-  intercept: boolean;
-  tlsHttpOnly?: true;
-  from: EgressSource[];
-};
-
-/** A host and a port. */
-export type HostPort = { host: string; port: number };
-
 /** The ports an entry with no port permits: TLS, then HTTP. */
 export const DEFAULT_EGRESS_PORTS: readonly number[] = [443, 80];
 
@@ -208,44 +186,6 @@ export function egressWarnings(items: readonly EgressItem[]): string[] {
     }
   }
   return out;
-}
-
-/**
- * The host and port of an SSH Repo url — scp-style `git@host:path` (an IPv6 host in brackets,
- * `git@[fd00::1]:path`), `ssh://`, `git+ssh://` or `ssh+git://` — or undefined for any other url.
- * The port of `ssh://host:2222/…` is kept; else 22.
- */
-export function sshHostOf(url: string): HostPort | undefined {
-  const raw = url.trim();
-  if (!raw.includes("://")) {
-    const scp = /^(?:[^@/:[\]]+@)?(\[[^\]/@]+\]|[^:/@[\]]+):(?!\/\/)(.+)$/.exec(raw);
-    return scp ? { host: scp[1]!.toLowerCase().replace(/^\[|\]$/g, ""), port: 22 } : undefined;
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return undefined;
-  }
-  if (!["ssh:", "git+ssh:", "ssh+git:"].includes(parsed.protocol)) return undefined;
-  if (parsed.hostname === "") return undefined;
-  return { host: parsed.hostname.toLowerCase().replace(/^\[|\]$/g, ""), port: parsed.port ? Number(parsed.port) : 22 };
-}
-
-/** The host and port of an `http://` or `https://` url (80 and 443 by default), or undefined. */
-export function httpHostOf(url: string): HostPort | undefined {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return undefined;
-  }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.hostname === "") return undefined;
-  const host = parsed.hostname
-    .toLowerCase()
-    .replace(/^\[|\]$/g, "")
-    .replace(/\.$/, "");
-  return { host, port: parsed.port ? Number(parsed.port) : parsed.protocol === "http:" ? 80 : 443 };
 }
 
 // --- names ----------------------------------------------------------------------------------------

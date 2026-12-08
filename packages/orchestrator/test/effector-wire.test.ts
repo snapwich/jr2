@@ -247,7 +247,7 @@ function mcpParts(logic: unknown): McpParts {
 
 /** A Repo Slot's repositories as the request fixtures name them. */
 function repo(url: string) {
-  return { gitDir: "app/default/.git", worktree: "app/jr2-run-1", cache: "app-14189a29", url };
+  return { gitDir: "app/default/.git", worktree: "app/jr2-run-1", url };
 }
 
 /** A credentialed command's parts, as `command(argv, { env })` builds them. */

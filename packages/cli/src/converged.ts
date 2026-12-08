@@ -413,7 +413,7 @@ export function heldPartOf(
   const { config } = input;
   const { pod: id, where } = pod;
   const names = input.placements.held.find((p) => p.pod === id)?.names ?? [];
-  const bindings = input.heldManifest.secrets.filter((b) => names.includes(b.name) && b.push === undefined);
+  const bindings = input.heldManifest.secrets.filter((b) => names.includes(b.name));
   const granted = new Set(pod.granted);
   const held: HeldFact[] = bindings.map((b) => ({
     name: b.name,

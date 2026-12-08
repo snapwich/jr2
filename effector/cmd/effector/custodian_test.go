@@ -171,8 +171,8 @@ func TestTheEffectorOfACustodianPushesThroughTheSandboxsGuestAgent(t *testing.T)
 	if _, err := os.Stat(filepath.Join(e.keyDir, custodian.KeyFile)); err != nil {
 		t.Fatalf("the key was not kept: %v", err)
 	}
-	body := fmt.Sprintf(`{"kind":"push","push":{"repo":{"gitDir":"app/default/.git","worktree":"app/work",`+
-		`"cache":"app-key"},"url":%q,"branch":"work"},"timeoutMs":30000}`, p.Remote)
+	body := fmt.Sprintf(`{"kind":"push","push":{"repo":{"gitDir":"app/default/.git","worktree":"app/work"},`+
+		`"url":%q,"branch":"work"},"timeoutMs":30000}`, p.Remote)
 
 	// No key, and another key: the handshake ends; no Effect starts.
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
@@ -247,7 +247,7 @@ func TestTheEffectorOfACustodianRunsACredentialedCommandInItsCommandPod(t *testi
 	go guest.RunEffector(ctx, guest.Config{Effector: addr, EffectorKey: e.pub, EffectorValue: commandValue},
 		spawner.Options{Env: []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, SecretsDir: secrets}, io.Discard)
 
-	body := `{"kind":"command","command":{"repo":{"gitDir":"app/default/.git","worktree":"app/work","cache":"app-key"},` +
+	body := `{"kind":"command","command":{"repo":{"gitDir":"app/default/.git","worktree":"app/work"},` +
 		`"url":"https://github.com/ourorg/app.git",` +
 		`"branch":"work","argv":["sh","-c","echo \"$TOKEN\"; git rev-parse HEAD"],"env":{"TOKEN":{"secret":"token"}},` +
 		`"tail":4096,"value":"` + commandValue + `"},"timeoutMs":30000}`

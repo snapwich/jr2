@@ -12,8 +12,8 @@ package pushkind
 //     An object that the server holds is not uploaded, and needs no local copy. An object that the
 //     answer leaves out is `rejected` at once.
 //  3. It reads each object that the server lacks as DATA: from the Agent's
-//     `<git dir>/lfs/objects`, opened beneath the git dir with no symlink (package beneath), else
-//     from the node cache's `lfs/objects`. It checks each one against its oid (sha256) and its
+//     `<git dir>/lfs/objects`, by the safe stream read of the Sandbox's guest agent (guest.go),
+//     else from the Instance's Repo cache. It checks each one against its oid (sha256) and its
 //     size, and copies it into the call's own scratch repository. git never runs with the
 //     Agent's repository as its repository, and nothing of the Agent's config is read.
 //  4. It uploads them: an upload batch, then, for each object that the answer gives an `upload`
@@ -24,7 +24,7 @@ package pushkind
 //     was uploaded. A PUT and a verify that answer 200 do not prove that the server stored it.
 //
 // The LFS server is the first of `lfs.pushurl`, `lfs.url`, `remote.origin.lfspushurl` and
-// `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base in the node cache, as git-lfs
+// `remote.origin.lfsurl` of `.lfsconfig` at the Binding's base, as git-lfs
 // chooses for an upload; else the one that git-lfs derives from the push url.
 //
 // The credential is the push's own: an https token goes, after a 401, only to the push url's own
@@ -35,20 +35,15 @@ package pushkind
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/snapwich/jr2/effector/internal/beneath"
 	"github.com/snapwich/jr2/effector/internal/gitclean"
 	"github.com/snapwich/jr2/effector/internal/wire"
 )
@@ -118,19 +113,13 @@ func (c *call) uploadLFS(ctx context.Context, published string, held []string) *
 	if len(need) == 0 {
 		return nil
 	}
-	if c.r.Sandbox != nil {
-		// The size in a pointer is the Sandbox's word: refused before any byte is read, when one
-		// object or all of them together are past the bound of what a push reads from the Sandbox.
-		if why := c.lfsPastBound(need); why != "" {
-			return ptr(rejected(stageUpload, why+"; nothing was pushed", ""))
-		}
+	// The size in a pointer is the Sandbox's word: refused before any byte is read, when one object
+	// or all of them together are past the bound of what a push reads from the Sandbox.
+	if why := c.lfsPastBound(need); why != "" {
+		return ptr(rejected(stageUpload, why+"; nothing was pushed", ""))
 	}
 	for _, o := range need {
-		stage := func() error { return c.stageLFS(o) }
-		if c.r.Sandbox != nil {
-			stage = func() error { return c.stageLFSFromSandbox(ctx, o) }
-		}
-		if err := stage(); err != nil {
+		if err := c.stageLFSFromSandbox(ctx, o); err != nil {
 			return ptr(rejected(stageUpload, err.Error()+"; nothing was pushed", ""))
 		}
 	}
@@ -294,130 +283,23 @@ func lfsRel(oid string) string {
 	return filepath.Join("lfs", "objects", oid[0:2], oid[2:4], oid)
 }
 
-// stageLFS copies one object that the server lacks into the scratch repository's own store:
-// from the Agent's store, else from the node cache's, each checked against its oid and size. An
-// object that neither holds whole names its file and the cause: a file whose bytes are not the
-// pointer's, the opener's refusal of the Agent's file, or the error that the read gave.
-func (c *call) stageLFS(o lfsObject) error {
-	dst := filepath.Join(c.repo.Dir, lfsRel(o.oid))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return fmt.Errorf("the LFS object of %s could not be staged: %w", o.name(), err)
-	}
-	agentErr := c.copyLFS(c.r.WorkRoot, c.spec.Repo.GitDir, o, dst)
-	if agentErr == nil {
-		return nil
-	}
-	// Each cache is its own mount (/repos/<key>), so the cache's folder is the root that is opened:
-	// the opener crosses no mount.
-	cacheErr := c.copyLFS(filepath.Join(c.r.ReposRoot, c.spec.Repo.Cache), ".", o, dst)
-	if cacheErr == nil {
-		return nil
-	}
-	var mismatch *lfsMismatch
-	switch {
-	case errors.As(agentErr, &mismatch), errors.As(cacheErr, &mismatch):
-		return fmt.Errorf("the LFS object of %s does not match its oid: %s, and the server lacks it", o.name(),
-			mismatch.why)
-	}
-	var causes []string
-	if why := readCause(agentErr); why != "" {
-		causes = append(causes, "the Agent's file: "+why)
-	}
-	if why := readCause(cacheErr); why != "" {
-		causes = append(causes, "the node cache's file: "+why)
-	}
-	if len(causes) > 0 {
-		return fmt.Errorf("the LFS object of %s could not be read (%s), and the server lacks it, so it cannot be "+
-			"uploaded", o.name(), strings.Join(causes, "; "))
-	}
-	return fmt.Errorf("the LFS object of %s is in neither the Agent's repository nor the node cache, and the "+
-		"server lacks it, so it cannot be uploaded", o.name())
-}
-
-// readCause is why a store's object file could not be read, or "" when the file is not there: the
-// opener's refusal (a symlink, a FIFO, a file with more than one hard link), or an I/O error such
-// as a permission or a full disk.
-func readCause(err error) string {
-	var refused *beneath.Refused
-	switch {
-	case err == nil, errors.Is(err, os.ErrNotExist):
-		return ""
-	case errors.As(err, &refused):
-		if strings.Contains(refused.Reason, "does not exist") {
-			return ""
-		}
-		return "refused: " + refused.Reason
-	}
-	return err.Error()
-}
-
 // lfsMismatch is an object file whose bytes are not the pointer's.
 type lfsMismatch struct{ why string }
 
 func (m *lfsMismatch) Error() string { return m.why }
 
-// copyLFS reads the object of o under root/rel, as data, and writes it to dst when its bytes
-// hash to the oid and have the size.
-func (c *call) copyLFS(root, rel string, o lfsObject, dst string) error {
-	dir, err := beneath.Dir(root, rel)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	src, err := beneath.Open(dir, lfsRel(o.oid))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = src.Close() }()
-	if src.Size != o.size {
-		return &lfsMismatch{why: fmt.Sprintf("its file holds %d bytes, and the pointer says %d", src.Size, o.size)}
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".in-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	sum := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, sum), io.LimitReader(src, o.size+1))
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	if n != o.size {
-		return &lfsMismatch{why: fmt.Sprintf("its file holds %d bytes, and the pointer says %d", n, o.size)}
-	}
-	if got := hex.EncodeToString(sum.Sum(nil)); got != o.oid {
-		return &lfsMismatch{why: "its bytes hash to " + short(got)}
-	}
-	return os.Rename(tmp.Name(), dst)
-}
-
-// lfsEndpoint is the LFS server that `.lfsconfig` at the Binding's base names in the node cache,
-// as git-lfs chooses the server of an upload: `lfs.pushurl`, `lfs.url`,
-// `remote.origin.lfspushurl`, then `remote.origin.lfsurl`. A push url is honored because a
-// repository that names one reads from a server that may take no upload, a mirror. "" is none:
-// git-lfs derives the server from the push url. The base is resolved after `--end-of-options`,
-// and the cache is the scratch repository's alternate, so its blob is read there. A named server
+// lfsEndpoint is the LFS server that `.lfsconfig` at the Binding's base names, as git-lfs chooses
+// the server of an upload: `lfs.pushurl`, `lfs.url`, `remote.origin.lfspushurl`, then
+// `remote.origin.lfsurl`. A push url is honored because a repository that names one reads from a
+// server that may take no upload, a mirror. "" is none: git-lfs derives the server from the push
+// url. The base is the one that the push fetched (`refs/jr2/base`), from the Instance's Repo cache
+// or from the remote, so its blob is read in the scratch repository. A named server
 // must use https or http, or ssh on the host of an ssh push url (ADR-0051's LFS rule): a base
 // cannot send the upload to a file in the Effector's pod, and the push's ssh key goes to no other
 // host.
 func (c *call) lfsEndpoint(ctx context.Context) (string, error) {
-	name := c.spec.Base
-	if name == "" {
-		name = "HEAD"
-	}
-	var out []byte
-	var err error
-	if c.r.Sandbox != nil {
-		// The base that the push fetched from the Instance's Repo cache, or from the remote (guest.go).
-		out, err = c.repo.Git(ctx, nil, "rev-parse", "--verify", "--quiet", "refs/jr2/base^{commit}")
-	} else {
-		cache := filepath.Join(c.r.ReposRoot, c.spec.Repo.Cache)
-		out, err = gitclean.Exec(ctx, c.repo, nil, "git", "--git-dir="+cache, "rev-parse", "--verify", "--quiet",
-			"--end-of-options", name+"^{commit}")
-	}
+	// The base that the push fetched from the Instance's Repo cache, or from the remote (guest.go).
+	out, err := c.repo.Git(ctx, nil, "rev-parse", "--verify", "--quiet", "refs/jr2/base^{commit}")
 	commit := strings.TrimSpace(string(out))
 	if err != nil || !gitclean.IsSha(commit) {
 		if c.spec.Base == "" {

@@ -23,7 +23,7 @@ func dispatchStart() *wire.StartRequest {
 // A dispatch runs in the Instance Effector alone (ADR-0071): a placement with no dispatch runner
 // names that, a defect the server refuses before the Effect starts.
 func TestADispatchWhereNoneRunsNamesThePlacement(t *testing.T) {
-	sandbox := &Runner{HTTP: &httpkind.Runner{WorkRoot: "/work"}}
+	sandbox := &Runner{HTTP: &httpkind.Runner{}}
 	if got := sandbox.Missing(dispatchStart()); !strings.Contains(got, "runs in the Instance Effector") {
 		t.Fatalf("got %q", got)
 	}
@@ -48,7 +48,7 @@ func TestADispatchWhereNoneRunsNamesThePlacement(t *testing.T) {
 func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
 	start := &wire.StartRequest{Kind: wire.KindMcp, MaxBody: 1024,
 		Mcp: &wire.McpSpec{Server: "notes", Read: &wire.McpRead{URI: "file:///a.md"}}}
-	sandbox := &Runner{HTTP: &httpkind.Runner{WorkRoot: "/work"}}
+	sandbox := &Runner{HTTP: &httpkind.Runner{}}
 	if got := sandbox.Missing(start); !strings.Contains(got, "runs in the Instance Effector") {
 		t.Fatalf("got %q", got)
 	}
@@ -66,7 +66,7 @@ func TestAnMcpRequestWhereNoneRunsNamesThePlacement(t *testing.T) {
 func TestACommandPodStartNamesItsValue(t *testing.T) {
 	r := &Runner{HTTP: &httpkind.Runner{}, CommandPod: &commandkind.PodRunner{Secrets: map[string]string{"aws": "v"}}}
 	req := &wire.StartRequest{Kind: wire.KindCommand, TimeoutMs: 1000, Command: &wire.CommandSpec{
-		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w", Cache: "app-key"},
+		Repo:   wire.RepoRef{GitDir: "app/default/.git", Worktree: "app/w"},
 		URL:    "https://github.com/ourorg/app.git",
 		Branch: "w", Argv: []string{"true"}, Tail: 10, Pin: strings.Repeat("a", 40),
 		Env: map[string]wire.EnvRef{"AWS": {Secret: "aws"}}}}

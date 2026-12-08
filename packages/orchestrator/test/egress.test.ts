@@ -8,7 +8,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type JR2Config } from "../src/config.ts";
-import { egressWarnings, parseEgressList, sshHostOf } from "../src/egress.ts";
+import { egressWarnings, parseEgressList } from "../src/egress.ts";
 import { bearer, file, http, secret, text } from "../src/http-effect.ts";
 import { placementWalkOf } from "../src/assembly-checks.ts";
 import { workspaceHeldPod } from "../src/held-secrets.ts";
@@ -166,8 +166,8 @@ test("the config load checks only that egress is a list; jr2 up refuses a bad en
   const unset = await fromEnv();
   assert.deepEqual(unset.egress, ["", undefined]);
   const w = walk({ workspaces: [ws()] });
-  assert.doesNotThrow(() => refuseEffectSecrets(unset, w, { egress: false }), "the door");
-  // `jr2 up` and `jr2 check` refuse it in the converged facts' refusals (`egressFactsOf`).
+  // The door, `jr2 up` and `jr2 check` run it; the last two refuse the entry in the converged facts' refusals
+  // (`egressFactsOf`).
   assert.doesNotThrow(() => refuseEffectSecrets(unset, w), "it reads no Egress list");
   assert.throws(
     () => secretPlacementsOf(unset, w),
@@ -302,15 +302,4 @@ test("an http Effect whose secret sits in its url and in its auth is accepted: t
     secretPlacementsOf(config, same).sandbox[0]!.secrets.map((s) => s.name),
     ["tg"],
   );
-});
-
-test("the host and port of an SSH Repo url: 22 by default", () => {
-  assert.deepEqual(sshHostOf("git@github.com:acme/app.git"), { host: "github.com", port: 22 });
-  assert.deepEqual(sshHostOf("ssh://git@git.example.com:2222/acme/lib.git"), { host: "git.example.com", port: 2222 });
-  assert.equal(sshHostOf("https://github.com/acme/app.git"), undefined);
-  assert.deepEqual(sshHostOf("git+ssh://GitHub.com/acme/app"), { host: "github.com", port: 22 });
-  // git accepts `ssh+git://` beside `git+ssh://`.
-  assert.deepEqual(sshHostOf("ssh+git://git.example.com/x"), { host: "git.example.com", port: 22 });
-  // git's scp form with a host in brackets.
-  assert.deepEqual(sshHostOf("git@[fd00::1]:acme/app.git"), { host: "fd00::1", port: 22 });
 });
