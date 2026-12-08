@@ -697,7 +697,7 @@ function fakeBuild(
     /** What `docker inspect` says a Sandbox Image declares as its `USER` — `""` (the default) is
      * the interesting case: no USER, so the pod's uid-1000 fallback applies (ADR-0037). */
     imageUser?: string;
-    /** What a Sandbox Effector's image holds (ADR-0068), by image ref: which paths, and /etc/passwd.
+    /** What an image holds (ADR-0068), by image ref: which paths, and /etc/passwd.
      * Default: every path asked for, and a passwd entry for uid 1000 — an image a push can use. */
     imageFiles?: (image: string, paths: readonly string[]) => { present: string[]; passwd: string };
     /** A Sandbox Image's own `ENV` lines (ADR-0080). Default: none. */
@@ -1406,7 +1406,7 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
 
 test("a kit checkout builds each Kit image that a pod of the Instance runs; installed from npm builds none; no Envoy (ADR-0038, ADR-0084)", async () => {
   const kit = await mkKit();
-  // An Instance with no Harness pod runs two Kit images: the Orchestrator and the operator.
+  // An Instance with no Custodian runs two Kit images: the Orchestrator and the operator.
   const bare = await mkInstance(`export default { name: "myinst" };\n`);
   // An Instance with a Workspace runs eight: also the three containers of a Custodian (harness, proxy, effector),
   // the guest agent, the stock Sandbox Image and the Repo cache. The Docker daemon is the ninth (its own test).
@@ -1449,11 +1449,8 @@ test("a kit checkout builds each Kit image that a pod of the Instance runs; inst
       checkout.built.some((b) => b.startsWith(`build-with -f ${kit}/`)),
       "…from its committed Dockerfile",
     );
-    // No image of the old design: no Envoy, no fence node, no cache agent of the operator's image.
-    assert.ok(
-      !checkout.built.some((b) => /envoy|fence|custodian/.test(b)),
-      "nothing builds an image of the old design",
-    );
+    // Only the Kit images above: no Envoy, no fence node and no other image of the operator.
+    assert.ok(!checkout.built.some((b) => /envoy|fence|custodian/.test(b)), "nothing builds another image");
   }
 
   const installed = mkWorld(bare);
@@ -1468,8 +1465,7 @@ test("a kit checkout builds each Kit image that a pod of the Instance runs; inst
   assert.equal(imagesOf(installed).harness, `ghcr.io/snapwich/jr2-harness:${KIT_VERSION}`);
   assert.equal(imagesOf(installed).orchestrator, `ghcr.io/snapwich/jr2-orchestrator:${KIT_VERSION}`);
   assert.match(installed.err.join("\n"), /the published v\S+ Kit images orchestrator, operator, pulled from ghcr\.io/);
-  // The map's `custodian` key names the proxy image, the network container of a Custodian (ADR-0059), never the
-  // pinned Envoy of the old design.
+  // The map's `custodian` key names the proxy image, the network container of a Custodian (ADR-0059).
   assert.equal(imagesOf(installed).custodian, `ghcr.io/snapwich/jr2-proxy:${KIT_VERSION}`);
 });
 
@@ -1482,7 +1478,7 @@ test("installed, kitRegistry re-homes every deployed Kit ref; absent, they come 
   assert.equal(await up(["--yes"], w.io), 0);
   const images = imagesOf(w);
   assert.equal(images.harness, `zot.example.test/jr2-harness:${KIT_VERSION}`);
-  // The map's `custodian` key names the proxy image now (ADR-0059), re-homed as every Kit ref is; no pinned Envoy.
+  // The map's `custodian` key names the proxy image (ADR-0059), re-homed as every Kit ref is.
   assert.equal(images.custodian, `zot.example.test/jr2-proxy:${KIT_VERSION}`);
   assert.equal(images.operator, `zot.example.test/jr2-operator:${KIT_VERSION}`);
   assert.equal(
@@ -2407,7 +2403,7 @@ test("a bound Repo is narrated as the repo cache's to clone; each token git.cred
   // The Orchestrator neither clones nor holds a key: its one claim is its state, its mounts are
   // state, the image map, the held-secret manifest (names and hosts, never a value — ADR-0059) and
   // the named Caller tokens' and the token Hooks' digests (never a value — ADR-0078), and its env is its namespace — the credential rides the Secret above and is
-  // read only by the cache agent. The one addition is the API server's trust, for its own client
+  // read only by the Repo cache. The one addition is the API server's trust, for its own client
   // (ADR-0063).
   assert.deepEqual(
     items.filter((i) => i.kind === "PersistentVolumeClaim").map((i) => i.metadata.name),
@@ -2445,8 +2441,7 @@ test("a bound Repo is narrated as the repo cache's to clone; each token git.cred
 });
 
 // --- the Sandbox nodes (ADR-0052): the placement that `jr2 up` reads and reports --------------------------------------
-// The cache agent DaemonSet that rode this placement is gone (`jr2 up` writes nothing on a node, ADR-0084); the
-// placement reaches the operator in the converged ConfigMap (part 2).
+// `jr2 up` writes nothing on a node (ADR-0084): the placement reaches the operator in the converged ConfigMap.
 
 test("`sandbox.nodeSelector`/`tolerations` choose the Sandbox nodes, and the Sandbox nodes are reported (ADR-0052)", async () => {
   const root = await withWorkspace(
@@ -2574,7 +2569,7 @@ test("a first converge with a Workspace installs agent-sandbox and its policy un
   assert.match(said, new RegExp(`agent-sandbox ${AGENT_SANDBOX_VERSION}, from the core manifest that the CLI ships`));
   assert.match(said, /The controller can make pods in each namespace of the cluster/);
   assert.match(said, /the ValidatingAdmissionPolicy jr2-sandbox-created-once/);
-  assert.doesNotMatch(said, /jr2-repo-gate/, "no policy of the node cache agent, which is not deployed");
+  assert.doesNotMatch(said, /jr2-repo-gate/, "no policy of a node cache");
   // The core manifest only, each object marked as jr2's, applied server-side, the controller pinned by digest
   // with the cache scoped to agent-sandbox's own label, and waited on.
   const items = agentSandboxApplied(w)!;
@@ -2609,7 +2604,7 @@ test("a first converge with a Workspace installs agent-sandbox and its policy un
   const instanceList = w.kube.applied.findIndex(isInstanceList);
   const policyApply = w.kube.applied.indexOf(policies);
   assert.ok(policyApply < instanceList, `the policy, then the instance List: ${[policyApply, instanceList]}`);
-  assert.deepEqual(w.kube.statusDryRuns, [], "no proof of a status write: no cache agent has that right");
+  assert.deepEqual(w.kube.statusDryRuns, [], "no proof of a status write: no pod of jr2's has that right");
 });
 
 test("the question names the install of agent-sandbox, and of its policies, only when the converge installs it", () => {
@@ -3703,7 +3698,7 @@ function walkOf(workspace: string[] | undefined, instance: string[] | undefined)
 
 const WS_POD = workspaceHeldPod({ workflow: "w", route: [] });
 
-test("checkPodsOf: every model a Harness pod runs, in one check pod with no Sandbox placement, with the keys a pod holds (ADR-0019, ADR-0052)", () => {
+test("checkPodsOf: every model a Custodian runs, in one check pod with no Sandbox placement, with the keys a pod holds (ADR-0019, ADR-0052)", () => {
   const config = {
     sandbox: { nodeSelector: { pool: "sandbox" } },
     harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1" } },
@@ -3842,7 +3837,7 @@ test("tlsCauses: nothing for a fault that names no failed TLS handshake", () => 
   assert.equal(tlsCauses("502 litellm: upstream error: the TLS handshake failed: bad record mac"), "");
 });
 
-test("checkPodsOf: one check pod stands for every Harness pod and holds only the keys that its check uses (ADR-0019, ADR-0059)", () => {
+test("checkPodsOf: one check pod stands for every Custodian and holds only the keys that its check uses (ADR-0019, ADR-0059)", () => {
   // A Workspace that holds a workspace() secret, and an Instance Harness that holds nothing: each
   // reaches a provider through a `proxy`, so whether a pod holds a secret does not split them.
   const pods = [heldPod(WS_POD, ["JIRA_TOKEN"], { JIRA_TOKEN: "jira.example" }), heldPod("instance", [])];
@@ -4074,7 +4069,7 @@ test("git ssh: declining every source bails; an existing Secret is never offered
   const { home } = await mkSshHome();
   const decline = mkWorld(await sshInstance("decl"), { env: { HOME: home } }); // → none of these
   decline.io.sshKeygen = async () => assert.fail("declined — no key may be generated");
-  // The bail spells the scripted escape, and it must name the key the cache agent reads — `identity`
+  // The bail spells the scripted escape, and it must name the key the Repo cache reads — `identity`
   // (Flux's names, ADR-0051). A Secret under any other key is refused by every clone.
   await assert.rejects(() => up([], decline.io), /jr2-git-ssh.*--from-file=identity=<path>/s);
   assert.equal(gitSshSecret(decline), undefined);
@@ -4086,12 +4081,12 @@ test("git ssh: declining every source bails; an existing Secret is never offered
   assert.equal(has.choices.length, 0);
 });
 
-test("git ssh: every documented kubectl escape names a Secret key the cache agent accepts", async () => {
+test("git ssh: every documented kubectl escape names a Secret key the Repo cache accepts", async () => {
   // The scripted path (ADR-0047) hands the user a `kubectl create secret generic` line, and the
-  // cache agent reads Flux's key names only (ADR-0051) — a line naming any other key builds a
+  // Repo cache reads Flux's key names only (ADR-0051) — a line naming any other key builds a
   // Secret every clone refuses, reported as a credential error that never blames the key name. So
   // the prose and the agent are held to one list: whatever creds.go keys.
-  // The Instance's Repo cache reads them (operator/internal/instancecache, config.go); the cache agent is gone.
+  // The Instance's Repo cache reads them (operator/internal/instancecache, config.go).
   const creds = await readFile(join(REPO_ROOT, "operator/internal/instancecache/config.go"), "utf8");
   const accepted = [...creds.matchAll(/secretKey\w+ += +"([^"]+)"/g)].map((m) => m[1]!);
   assert.ok(accepted.includes("identity") && accepted.includes("password"), "config.go still keys both shapes");
@@ -4503,8 +4498,7 @@ test("jr2's own pods are kit-sized: memory request = limit, a cpu request, no cp
     ["jr2.dev/secret-digest"],
     "a restarted Orchestrator re-attaches — no disruption opt-out",
   );
-  // No cache agent DaemonSet: the node cache is not deployed (ADR-0084), so its exception to request = limit went
-  // with it.
+  // The Repo cache is a StatefulSet (ADR-0051): no DaemonSet of that name.
   assert.equal(objects.get("DaemonSet/jr2-repo-cache"), undefined);
 });
 
@@ -5194,8 +5188,7 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
   assert.equal(data.password, "ghp_0123456789abcdef");
   assert.equal(data.token, undefined, "the token is under `password` alone");
   assert.equal(objects.get(`Secret/${gitPushTokenSecretName(name)}`), undefined, "no token Secret of its own");
-  // The Role jr2-custodian, which named the token Secret, went with the Envoy Custodian (ADR-0084); what a
-  // Workspace's Custodian reads is the Workspace Secret that the operator mounts (part 2).
+  // No Role names the push Secret: a Workspace's Custodian reads the Workspace Secret that the operator mounts.
   assert.equal(
     [...objects.values()].find((o) => o.kind === "Role" && o.metadata.name === "jr2-custodian"),
     undefined,
@@ -5305,7 +5298,7 @@ test("the Effector of a Workspace's Custodian has one Secret, which the converge
   assert.deepEqual(
     items.filter((i) => i.metadata?.labels?.["jr2.dev/effector-pod"] !== undefined).map((i) => i.metadata.name),
     [],
-    "no Secret of the old Sandbox Effector",
+    "no Secret of another writer",
   );
   assert.ok(
     !items.some((i) => JSON.stringify(i).includes("aws-secret-value-0123")),
@@ -5390,7 +5383,7 @@ test("a Chart wrapper is narrated with what it lends, its allowed models and its
   const err = w.err.join("\n");
   assert.match(err, /chart wrapper "charted": lends coder, tests, ready; allows 2 model\(s\); 1 Chart file\(s\)/);
   // An Open body that allows "none" needs the Instance Custodian, as a "none" Agent does (ADR-0031); the line names
-  // why. The Instance Custodian is applied; no Instance Harness of the old design is.
+  // why. The Instance Custodian is applied, and no other pod of a Harness is.
   assert.match(err, /instance custodian: needed \(chart wrapper "charted" allows workspace: "none"\)/);
   assert.equal(findInstanceHarness(w).statefulSet, undefined);
   assert.ok(appliedObjects(w).get("StatefulSet/jr2-instance-custodian"), "the Instance Custodian");
@@ -5792,17 +5785,17 @@ test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothin
     kvm.err.join(""),
     /\nisolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node kind-test-control-plane\n/,
   );
-  // The Orchestrator Deployment records the case it found (ADR-0085). The Custodian DaemonSet, the cache agent and
-  // the Fence's probe pod, which selected the nodes of jr2's Kata, are not deployed (ADR-0084).
+  // The Orchestrator Deployment records the case it found (ADR-0085). No DaemonSet and no probe pod selects the nodes
+  // of jr2's Kata (ADR-0084).
   assert.deepEqual(isolationOf(kvm), { case: "kata", runtimeClass: "kata-jr2" });
-  // The Instance's Repo cache is a StatefulSet of the same name (repo-cache.ts); the cache agent was a DaemonSet.
+  // The Instance's Repo cache is a StatefulSet (repo-cache.ts).
   assert.ok(
     !kvm.kube.applied.some((m) => /"name":"jr2-custodian"|"app":"jr2-fence-probe"/.test(m)),
-    "no Custodian DaemonSet, no probe pod",
+    "no DaemonSet of jr2-custodian, no probe pod",
   );
   assert.ok(
     !appliedItems(kvm).some(({ item }) => item.kind === "DaemonSet" && item.metadata.name === "jr2-repo-cache"),
-    "no cache agent",
+    "no DaemonSet of the Repo cache",
   );
 
   // With no KVM: no install, no check, the warning, and the Orchestrator learns the case.
@@ -5815,7 +5808,7 @@ test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothin
     none.err.join(""),
     /\nwarning: isolation: the node's kernel — no Sandbox node has Kata with jr2's handler, so each Sandbox is a pod of regular containers that shares the kernel of its node, with no kernel boundary; the Fence still holds\. `jr2 cluster init` gives each Sandbox a kernel of its own on a node with KVM \(ADR-0085\):\n {2}kind-test-control-plane: the node has no \/dev\/kvm\n/,
   );
-  // The node's-kernel case, with no RuntimeClass. No Landlock probe of the node (ADR-0084: no cache agent).
+  // The node's-kernel case, with no RuntimeClass. No probe of the node.
   assert.deepEqual(isolationOf(none), { case: "node" });
   // jr2 recorded the node with no KVM, so a later converge does not ask again for it.
   const record = none.kube.applied.find((m) => m.includes('"name":"jr2-kata-nodes"'))!;
@@ -6141,7 +6134,7 @@ test("the Orchestrator's Role is exactly the Workspace and Command kinds: create
         .map((i) => `${i.kind}/${i.metadata.name}`)
         .sort(),
       ["Role/jr2-orchestrator", "RoleBinding/jr2-orchestrator"],
-      "no other Role of the Instance: no Custodian Role, no cache agent Role, no proof of a policy",
+      "no other Role of the Instance: no Custodian Role, no Repo cache Role, no proof of a policy",
     );
   }
 });
@@ -6257,7 +6250,7 @@ test("the Orchestrator's listener for Harnesses: port 9443 on its container and 
       ["harnesses", 9443, 9443],
     ],
   );
-  // No env of the old design: no VLAN range, no Fence mount.
+  // The Fence is NetworkPolicy (ADR-0084): no range, no segment and no case in the env.
   for (const name of ["JR2_FENCE_RANGE", "JR2_FENCE_SEGMENT", "JR2_ISOLATION_CASE"]) {
     assert.ok(!container.env.some((e: { name: string }) => e.name === name), `${name} is not set`);
   }
