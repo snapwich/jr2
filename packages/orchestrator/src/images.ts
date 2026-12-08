@@ -132,12 +132,6 @@ export async function readImageRefs(path: string): Promise<ImageRefs> {
   };
 }
 
-/** An absolute path with no `.`, `..` or empty part and no `/` at its end, and not `/` itself: a
- * folder in its normal form. */
-export function isMountFolder(path: string): boolean {
-  return /^(\/[^/\0]+)+$/.test(path) && !path.split("/").some((part) => part === "." || part === "..");
-}
-
 /**
  * Which of ADR-0037's two origins an image string names, told apart by SHAPE alone: a `file:` URL
  * is a docker CONTEXT the Machine's module ships (`import.meta.resolve("./image")` — the only way

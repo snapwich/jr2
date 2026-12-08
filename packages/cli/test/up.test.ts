@@ -688,9 +688,6 @@ function fakeBuild(
     /** What `docker inspect` says a Sandbox Image declares as its `USER` — `""` (the default) is
      * the interesting case: no USER, so the pod's uid-1000 fallback applies (ADR-0037). */
     imageUser?: string;
-    /** What an image holds (ADR-0068), by image ref: which paths, and /etc/passwd.
-     * Default: every path asked for, and a passwd entry for uid 1000 — an image a push can use. */
-    imageFiles?: (image: string, paths: readonly string[]) => { present: string[]; passwd: string };
     /** A Sandbox Image's own `ENV` lines (ADR-0080). Default: none. */
     imageEnv?: string[];
     /** What the two stores hold when the post-converge sweep looks (ADR-0039). Empty by default,
@@ -744,16 +741,6 @@ function fakeBuild(
       return opts.imageUser ?? "";
     },
     imageEnv: async () => opts.imageEnv ?? [],
-    imageUserContext: async () => assert.fail("`jr2 up` reads no user context from an image (ADR-0062)"),
-    imageFiles: async (image, _platforms, paths) => {
-      record.push(`inspect-files ${image}`);
-      return (
-        opts.imageFiles?.(image, paths) ?? {
-          present: [...paths],
-          passwd: "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000::/home/user:/bin/sh\n",
-        }
-      );
-    },
     push: async (tag) => void record.push(`push ${tag}`),
     kindLoad: async (tag, cluster) => void record.push(`kind-load ${tag} → ${cluster}`),
     hostImages: async () => {
@@ -1051,7 +1038,6 @@ function mkWorld(
      * none of them detect the real repo the suite happens to run inside. */
     kitDir?: string;
     imageUser?: string;
-    imageFiles?: (image: string, paths: readonly string[]) => { present: string[]; passwd: string };
     imageEnv?: string[];
     /** What the Instance typecheck says (ADR-0050). Default: it passes. */
     typecheck?: Io["typecheck"];
@@ -1080,7 +1066,6 @@ function mkWorld(
     build: fakeBuild(built, {
       files: over.bundleFiles,
       imageUser: over.imageUser,
-      imageFiles: over.imageFiles,
       imageEnv: over.imageEnv,
       hostImages: over.hostImages,
       nodeImages: over.nodeImages,
@@ -3284,7 +3269,6 @@ test("an installed Instance with no workspace() needs no docker and no registry 
     kindLoad: docker("kind load"),
     hostImages: docker("image ls"),
     imageUser: docker("inspect"),
-    imageFiles: docker("create"),
     buildablePlatforms: docker("buildx"),
   };
   w.kube.ctx = "gke-prod";
