@@ -19,10 +19,11 @@ Workspaces for the Instance (R4), and concurrent Turns per model provider (R5)?
   wants a bound puts `after` on the state that holds the Workspace; stopping it is the body's policy, as for
   `workspace.lost` (ADR-0021).
 - **A quota refusal is the same wait.** A ResourceQuota (or Kueue) is the cluster owner's tool; jr2 neither writes one
-  nor replaces it. agent-sandbox keeps trying the pod create with its own back-off, and the Sandbox CR's `Ready`
-  condition carries the refusal, with the reason `ReconcilerError` and the API server's words: no pod exists to carry
-  it, so the Orchestrator reads a message with `exceeded quota` there as this wait
-  ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
+  nor replaces it. For the Sandbox pod, agent-sandbox keeps trying the pod create with its own back-off, and the Sandbox
+  CR's `Ready` condition carries the refusal, with the reason `ReconcilerError` and the API server's words: no pod
+  exists to carry it. For the Custodian pod, which the operator makes first, the operator keeps trying its own create
+  and records the API server's words in the status of the Workspace object. The Orchestrator reads a message with
+  `exceeded quota` in either place as this wait ([ADR-0063](0063-the-orchestrator-watches-the-cluster.md)).
 - **The Workspace Machine has a state for the wait: `placing`**, before `provisioning`. `placing` writes the CR and
   waits for the pod to be scheduled, with no deadline. `provisioning` waits for `Ready` under the 120-second budget,
   which now measures only what jr2 controls: the image pull, the Harness start and the Repos. A restart re-enters
