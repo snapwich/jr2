@@ -268,13 +268,15 @@ function assertOrdinary(s: HandoffState, view: View, handoff: Handoff, round: nu
   assert.equal(view.branch, s.branch, `the branch has the parent's name: ${at}`);
   assert.equal(view.head, handoff.head, `the Worktree is at the Handoff's commit: ${at}`);
   assert.equal(view.remotes, "origin", `origin is the only remote: ${at}`);
-  // origin is the real remote: it fetches through the node cache, by the Binding's identity, and pushes to the url.
+  // origin is the real remote, at the Repo's own https url, which the Custodian's `proxy` sends to the Instance's Repo
+  // cache by the Binding's identity (ADR-0051, ADR-0053, ADR-0080). The attach sets no push url of its own: a push
+  // from the Sandbox goes to that url, which `proxy` refuses, and a Machine's push leaves the Custodian's Effector.
   assert.equal(
     view.fetchUrl,
-    `ext::/opt/jr2/bin/jr2-upload-pack %S ${repoIdentity(s.url).identity}`,
-    `origin fetches through the node cache: ${at}`,
+    `https://${repoIdentity(s.url).identity}.git`,
+    `origin fetches at the Repo's own https url, through the cache: ${at}`,
   );
-  assert.equal(view.pushUrl, s.url, `origin pushes to the remote: ${at}`);
+  assert.equal(view.pushUrl, view.fetchUrl, `origin has no push url of its own: ${at}`);
   assert.equal(view.status, "0", `the Worktree is clean: ${at}`);
   const allowed = new RegExp(`^refs/(heads/(main|${s.branch})|remotes/origin/(HEAD|main|${s.branch})|tags/.+)$`);
   const stray = view.refs.filter((r) => !allowed.test(r));
