@@ -19,6 +19,13 @@
 // `effector git-credential get` is git's credential helper for a token push (package pushkind).
 // `effector ssh-dial` is ssh's ProxyCommand for an ssh push: ssh dials through the dial guard
 // (package pushkind, ADR-0068).
+// `effector confine <rules> -- <path> <argv...>` restricts itself with Landlock and execs argv
+// (package confine). `effector harness-rules --deny <path> [--deny <path>]...` writes the rules of
+// the Harness's domain (confine.ForHarness), each argument ended by NUL. `effector probe` says the
+// Landlock ABI and exits 0, or says why the kernel offers none and exits 1. `effector spawner`
+// serves the spawner's frames on its stdin and stdout, which must be sockets (package spawner).
+// The Harness's children.ts starts `effector confine <harness-rules> -- effector spawner`
+// (ADR-0076).
 //
 // The Effector is the child subreaper of its container (PR_SET_CHILD_SUBREAPER): every process an
 // Effect starts is ended before the Effect settles, a `setsid` escapee included (package reaper,
@@ -32,10 +39,12 @@ import (
 	"log"
 	"os"
 
+	"github.com/snapwich/jr2/effector/internal/confine"
 	"github.com/snapwich/jr2/effector/internal/custodian"
 	"github.com/snapwich/jr2/effector/internal/dialguard"
 	"github.com/snapwich/jr2/effector/internal/pushkind"
 	"github.com/snapwich/jr2/effector/internal/reaper"
+	"github.com/snapwich/jr2/effector/internal/spawner"
 )
 
 // allowLocalRemotes lets a push go to a local path. Only this binary's own tests set it (a local
@@ -63,6 +72,18 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == pushkind.SSHDialCommand {
 		// ssh's ProxyCommand: ssh dials through the dial guard (ADR-0068).
 		os.Exit(pushkind.SSHDial(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "confine" {
+		os.Exit(confine.Main(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "probe" {
+		os.Exit(confine.ProbeMain(os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "harness-rules" {
+		os.Exit(confine.HarnessRulesMain(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "spawner" {
+		os.Exit(spawner.Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
 	if err := run(logger); err != nil {

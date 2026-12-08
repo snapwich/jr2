@@ -80,7 +80,7 @@ func readStreamAll(t *testing.T, h *harness, id, root, rel string, maxBytes, win
 }
 
 func TestAStreamReadSendsTheFileInPartsWithinItsCredit(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	data := bytes.Repeat([]byte("0123456789abcdef"), 20_000) // 320000 bytes: five parts and more.
 	if err := os.WriteFile(filepath.Join(dir, "f"), data, 0o644); err != nil {
@@ -120,7 +120,7 @@ func TestAStreamReadSendsTheFileInPartsWithinItsCredit(t *testing.T) {
 }
 
 func TestAStreamReadWaitsForCreditAndStopsAtCancel(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	if err := os.WriteFile(filepath.Join(dir, "f"), bytes.Repeat([]byte("x"), 100), 0o644); err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestAStreamReadWaitsForCreditAndStopsAtCancel(t *testing.T) {
 }
 
 func TestAStreamReadKeepsToItsMax(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	file := filepath.Join(dir, "f")
 	if err := os.WriteFile(file, []byte("0123456789"), 0o644); err != nil {
@@ -220,7 +220,7 @@ func refused(t *testing.T, h *harness, id, root, rel, code, words string) {
 }
 
 func TestAStreamReadRefusesEveryHostilePath(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	outside := realTemp(t)
 	secret := filepath.Join(outside, "secret")
@@ -289,7 +289,7 @@ func TestAStreamReadRefusesEveryHostilePath(t *testing.T) {
 // A link that a process swaps in while the guest agent opens the path: each read is the file of
 // the real folder or a refusal, and never the file that the link names.
 func TestAStreamReadRefusesALinkSwappedInDuringTheWalk(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	outside := realTemp(t)
 	if err := os.WriteFile(filepath.Join(outside, "f"), []byte("SECRET"), 0o644); err != nil {
@@ -357,7 +357,7 @@ func streamWriteAll(t *testing.T, h *harness, id, root, rel string, chunks ...st
 }
 
 func TestAStreamWriteMakesANewFileAndAnswersEachCount(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatal(err)
@@ -423,7 +423,7 @@ func TestAStreamWriteMakesANewFileAndAnswersEachCount(t *testing.T) {
 }
 
 func TestAStreamWriteRefusesACallerPastItsWindow(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	// A FIFO with no reader would hold a write: the write stream makes a new file, so a chunk cannot
 	// wait on one. Many chunks sent at once without waiting for the counts: the guest agent either
@@ -467,7 +467,7 @@ func TestAStreamWriteRefusesACallerPastItsWindow(t *testing.T) {
 
 // The end of the channel stops each stream: a write removes the file that it made.
 func TestTheEndOfTheChannelRemovesAnUnclosedWrite(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	h.send(map[string]any{"op": "stream-write", "id": "w", "root": dir, "path": "half"})
 	if f := h.next("w"); f["op"] != "opened" {
@@ -487,7 +487,7 @@ func TestTheEndOfTheChannelRemovesAnUnclosedWrite(t *testing.T) {
 }
 
 func TestMkdirRenameAndRemoveStayBeneathTheRoot(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	outside := realTemp(t)
 	must := func(err error) {
@@ -584,7 +584,7 @@ func TestNoOpenat2IsARefusalInWords(t *testing.T) {
 
 // `readdir` with `max`: a folder with more names answers ETOOLARGE and sends none of them.
 func TestReaddirWithMax(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	for _, n := range []string{"a", "b", "c"} {
 		if err := os.WriteFile(filepath.Join(dir, n), nil, 0o644); err != nil {
@@ -605,7 +605,7 @@ func TestReaddirWithMax(t *testing.T) {
 // left, so a large tree goes in calls that each end in a short time; each call takes at least one
 // name, even with a deep tree and a `max` of 1 (ADR-0076).
 func TestARemoveWithMaxGoesInBoundedCalls(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	deep := filepath.Join(dir, "tree", "a", "b", "c")
 	if err := os.MkdirAll(deep, 0o755); err != nil {
@@ -667,7 +667,7 @@ func TestARemoveWithMaxGoesInBoundedCalls(t *testing.T) {
 // The default ACL of ADR-0005 on a Repo Slot's folder: the guest agent sets it itself, with no
 // program of the image, so each file made beneath the folder is group-writable whatever the umask.
 func TestDefaultACLMakesEachNewFileGroupWritable(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := realTemp(t)
 	outside := realTemp(t)
 	op := func(frame map[string]any) map[string]any {

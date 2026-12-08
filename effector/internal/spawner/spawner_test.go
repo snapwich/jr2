@@ -18,13 +18,17 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/snapwich/jr2/effector/internal/confine"
 )
 
-// The test binary doubles as a process that serves the frames on its stdin and stdout, as the guest
-// agent serves them on its connection.
+// The test binary doubles as the confiner and the spawner, as /opt/jr2/bin/effector does in a pod.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "confine" {
+		syscall.Exit(confine.Main(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "spawner" {
-		syscall.Exit(Serve(os.Stdin, os.Stdout, os.Stderr))
+		syscall.Exit(Main(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	// A run under nohup starts with SIGHUP ignored, and an ignored signal stays ignored across exec,
 	// so no spawn would get its terminal's hang-up. A handler of the test's own is reset to the
@@ -85,10 +89,13 @@ func socketPair(t *testing.T) (mine, theirs *os.File) {
 	return os.NewFile(uintptr(fds[0]), "mine"), os.NewFile(uintptr(fds[1]), "theirs")
 }
 
-// start runs the spawner in a process of its own.
-func start(t *testing.T) *harness {
+// start runs the spawner, confined by rules when rules has any.
+func start(t *testing.T, rules *confine.Rules) *harness {
 	t.Helper()
 	args := []string{"spawner"}
+	if rules != nil {
+		args = append([]string{"confine"}, rules.Args(os.Args[0], []string{os.Args[0], "spawner"})...)
+	}
 	inMine, inTheirs := socketPair(t)
 	outMine, outTheirs := socketPair(t)
 	h := &harness{t: t, in: inMine, stderr: &lockedBuffer{}, frames: make(chan map[string]any, 1024),
@@ -236,7 +243,7 @@ func gone(pid int) bool {
 // A spawn runs argv with exactly the env it names, in its cwd, and answers started, its output on
 // each stream, and its exit code.
 func TestASpawnRunsArgvWithItsEnvAndCwdAndAnswersItsOutputAndExit(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := t.TempDir()
 	h.send(map[string]any{"op": "spawn", "id": "1", "argv": []string{"sh", "-c", "env | sort; pwd; echo err >&2; exit 3"},
 		"env": map[string]string{"PATH": path, "A_NAME": "a value"}, "cwd": dir})
@@ -259,7 +266,7 @@ func TestASpawnRunsArgvWithItsEnvAndCwdAndAnswersItsOutputAndExit(t *testing.T) 
 // read, no reader can know the order; the spawner sends stdout first.) Many spawns at once load
 // the host, as a loaded test run does.
 func TestOutFramesKeepTheOrderOfTheTwoStreams(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	const n = 30
 	for i := range n {
 		h.send(spawnFrame(strconv.Itoa(i), "sh", "-c", "echo out; echo err >&2"))
@@ -287,7 +294,7 @@ func TestOutFramesKeepTheOrderOfTheTwoStreams(t *testing.T) {
 // stdin: a spawn with stdin true reads what the stdin frames send, and ends at stdin-end; one with
 // stdin false reads /dev/null.
 func TestStdinFramesReachTheChild(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	f := spawnFrame("cat", "cat")
 	f["stdin"] = true
 	h.send(f)
@@ -306,7 +313,7 @@ func TestStdinFramesReachTheChild(t *testing.T) {
 // Each spawn leads its own process group, and a signal frame reaches the whole group: the shell and
 // the process that it started.
 func TestASignalReachesTheSpawnsProcessGroup(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	h.send(spawnFrame("g", "sh", "-c", "sleep 100 & echo $!; wait"))
 	started := h.next("g")
 	pid := int(started["pid"].(float64))
@@ -331,7 +338,7 @@ func TestASignalReachesTheSpawnsProcessGroup(t *testing.T) {
 // A process that the spawn leaves running holds the pipes open; exit still comes, and the group can
 // be signalled by the spawn's id after it.
 func TestExitComesWhileABackgroundProcessHoldsThePipes(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	h.send(spawnFrame("bg", "sh", "-c", "sleep 100 & echo $!"))
 	began := time.Now()
 	r := h.collect("bg")
@@ -353,7 +360,7 @@ func TestExitComesWhileABackgroundProcessHoldsThePipes(t *testing.T) {
 
 // What cannot start answers error with its errno, and the spawner goes on.
 func TestASpawnThatCannotStartAnswersItsErrno(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	h.send(spawnFrame("missing", "no-such-program-jr2"))
 	if f := h.next("missing"); f["op"] != "error" || f["code"] != "ENOENT" {
 		t.Fatalf("%v", f)
@@ -375,7 +382,7 @@ func TestASpawnThatCannotStartAnswersItsErrno(t *testing.T) {
 // unlink removes a link's own name and not what it names, and removes no folder; a failure answers
 // the errno.
 func TestFileOps(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -452,7 +459,7 @@ func TestFileOps(t *testing.T) {
 // sends none of its bytes; so does a file that stat gives as 0 bytes and that reads longer (a file of
 // /proc). A `max` below 0 is EINVAL.
 func TestReadWithMax(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
 	if err := os.WriteFile(file, []byte("0123456789"), 0o644); err != nil {
@@ -484,7 +491,7 @@ func TestReadWithMax(t *testing.T) {
 // `lstat` does not follow a link: a link answers the kind `link` and the text it holds, a link
 // that names nothing too; a file and a folder answer as `stat` does, with no realpath.
 func TestLstat(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
 	if err := os.WriteFile(file, []byte("abc"), 0o644); err != nil {
@@ -526,7 +533,7 @@ func TestLstat(t *testing.T) {
 // with an id in use is refused. A frame that is not JSON, or has no id, ends the spawner: the two
 // sides no longer agree.
 func TestAnInvalidFrame(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	for id, frame := range map[string]map[string]any{
 		"op":     {"op": "fly"},
 		"argv":   {"op": "spawn", "argv": []string{}},
@@ -547,7 +554,7 @@ func TestAnInvalidFrame(t *testing.T) {
 	}
 	for _, bad := range []any{"this is not json", map[string]any{"op": "read", "path": "/x"},
 		map[string]any{"op": "read", "id": 7, "path": "/x"}} {
-		h := start(t)
+		h := start(t, nil)
 		h.send(bad)
 		err, ok := h.wait(5 * time.Second)
 		if !ok {
@@ -561,9 +568,9 @@ func TestAnInvalidFrame(t *testing.T) {
 }
 
 // A child holds no fd of the channel: its open fds are its own pipes and /dev/null, and none is a
-// socket.
-func TestAChildHoldsNoFdOfTheChannel(t *testing.T) {
-	h := start(t)
+// socket. And a process of the domain cannot open the spawner's channel through /proc.
+func TestAChildHoldsNoFdOfTheChannelAndCannotOpenIt(t *testing.T) {
+	h := start(t, nil)
 	h.send(spawnFrame("fds", "sh", "-c", `for f in /proc/$$/fd/*; do echo "$f $(readlink "$f")"; done`))
 	r := h.collect("fds")
 	if strings.Contains(r.stdout, "socket:") || r.exit["code"] != float64(0) {
@@ -573,11 +580,39 @@ func TestAChildHoldsNoFdOfTheChannel(t *testing.T) {
 		// 0, 1, 2 and the one the glob read, at most.
 		t.Fatalf("the child holds more fds than its own: %q", r.stdout)
 	}
+	spawner := h.cmd.Process.Pid
+	for _, fd := range []string{"0", "1"} {
+		p := "/proc/" + strconv.Itoa(spawner) + "/fd/" + fd
+		id := "open-" + fd
+		h.send(spawnFrame(id, "sh", "-c", "echo injected > "+p+" || exit 7; cat "+p))
+		if r := h.collect(id); r.exit["code"] == float64(0) {
+			t.Fatalf("a child opened %s: %+v", p, r)
+		}
+	}
+}
+
+// The spawner refuses a channel that is a pipe, which a process of the domain could open again
+// through /proc/<pid>/fd and so put a frame on.
+func TestTheSpawnerRefusesAPipe(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "spawner")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	cmd.Stdin = r
+	var out bytes.Buffer
+	cmd.Stderr = &out
+	err = cmd.Run()
+	_ = r.Close()
+	if err == nil || !strings.Contains(out.String(), "is not a socket") {
+		t.Fatalf("%v: %q", err, out.String())
+	}
 }
 
 // When the channel ends, the spawner ends with 0, and what it started runs on.
 func TestWhatTheSpawnerStartedRunsOnAfterIt(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	h.send(spawnFrame("long", "sleep", "100"))
 	pid := int(h.next("long")["pid"].(float64))
 	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
@@ -598,7 +633,7 @@ func TestWhatTheSpawnerStartedRunsOnAfterIt(t *testing.T) {
 // the spawner ends, so nothing that it started writes on after the end (a step's git, ADR-0075). An
 // untied spawn runs on.
 func TestATiedSpawnEndsWithTheChannelAndIsReapedFirst(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	tied := spawnFrame("tied", "sh", "-c", "sleep 100 & sleep 100")
 	tied["tied"] = true
 	h.send(tied)
@@ -624,11 +659,107 @@ func TestATiedSpawnEndsWithTheChannelAndIsReapedFirst(t *testing.T) {
 	}
 }
 
+// In the Harness's domain (ADR-0076): two spawns are one domain, so a later call reads the /proc
+// of a process that an earlier call started and ends it; the file ops and the children reach
+// nothing under the denied path, by its name or through a link.
+func TestInTheDomainSpawnsShareItAndReachNothingDenied(t *testing.T) {
+	if _, err := confine.Probe(); err != nil {
+		t.Fatalf("these tests need Landlock on the host: %v", err)
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := filepath.Join(root, "run-jr2")
+	work := filepath.Join(root, "work")
+	for _, d := range []string{filepath.Join(denied, "control"), work} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	standin := filepath.Join(denied, "control", "standin")
+	if err := os.WriteFile(standin, []byte("control-stand-in-value"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(standin, filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := confine.ForHarness("/", []string{denied}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, &rules)
+
+	server := spawnFrame("server", "sleep", "100")
+	server["env"] = map[string]string{"PATH": path, "JR2_TEST_MARK": "the server"}
+	h.send(server)
+	pid := int(h.next("server")["pid"].(float64))
+	h.send(spawnFrame("later", "sh", "-c", fmt.Sprintf(
+		"tr '\\0' '\\n' < /proc/%d/environ | grep -x 'JR2_TEST_MARK=the server' && readlink /proc/%d/cwd && kill %d",
+		pid, pid, pid)))
+	if r := h.collect("later"); r.exit["code"] != float64(0) || !strings.Contains(r.stdout, "JR2_TEST_MARK=the server\n/\n") {
+		t.Fatalf("a later call cannot reach an earlier call's process: %+v", r)
+	}
+	if exit := h.next("server"); exit["op"] != "exit" || exit["signal"] != "SIGTERM" {
+		t.Fatalf("the server: %v", exit)
+	}
+
+	h.send(spawnFrame("cat", "cat", standin))
+	if r := h.collect("cat"); r.exit["code"] == float64(0) || strings.Contains(r.stdout, "stand-in") {
+		t.Fatalf("a child read the Stand-in: %+v", r)
+	}
+	for id, frame := range map[string]map[string]any{
+		"read":         {"op": "read", "path": standin},
+		"read-link":    {"op": "read", "path": filepath.Join(work, "link")},
+		"write":        {"op": "write", "path": filepath.Join(denied, "control", "new"), "data": ""},
+		"write-link":   {"op": "write", "path": filepath.Join(work, "link"), "data": "eA=="},
+		"write-folder": {"op": "write", "path": filepath.Join(denied, "made", "f"), "data": ""},
+		"unlink":       {"op": "unlink", "path": standin},
+	} {
+		frame["id"] = id
+		h.send(frame)
+		if f := h.next(id); f["op"] != "error" || f["code"] != "EACCES" {
+			t.Errorf("%s: %v", id, f)
+		}
+	}
+	h.send(map[string]any{"op": "write", "id": "ok", "path": filepath.Join(work, "deep", "f"), "data": "eA=="})
+	if f := h.next("ok"); f["op"] != "ok" {
+		t.Fatalf("a write in the Worktree: %v", f)
+	}
+	// The domain lists the names under the denied path (READ_DIR on the root), and no more.
+	h.send(map[string]any{"op": "readdir", "id": "ls-denied", "path": filepath.Join(denied, "control")})
+	if f := h.next("ls-denied"); f["op"] != "ok" || fmt.Sprint(f["names"]) != "[standin]" {
+		t.Fatalf("a readdir of the denied path: %v", f)
+	}
+	h.send(map[string]any{"op": "unlink", "id": "rm-ok", "path": filepath.Join(work, "deep", "f")})
+	if f := h.next("rm-ok"); f["op"] != "ok" {
+		t.Fatalf("an unlink in the Worktree: %v", f)
+	}
+	if b, _ := os.ReadFile(standin); string(b) != "control-stand-in-value" {
+		t.Fatalf("the Stand-in changed: %q", b)
+	}
+
+	// A person's shell (a spawn with a tty) is in the one domain: it signals an Agent's process, and
+	// it cannot read the denied path (ADR-0076).
+	h.send(spawnFrame("server2", "sleep", "100"))
+	pid2 := int(h.next("server2")["pid"].(float64))
+	shell := spawnFrame("shell", "sh", "-c", fmt.Sprintf("cat %s; kill %d; echo killed", standin, pid2))
+	shell["tty"] = map[string]int{"rows": 24, "cols": 80}
+	h.send(shell)
+	r := h.collect("shell")
+	if strings.Contains(r.stdout, "control-stand-in-value") || !strings.Contains(r.stdout, "killed") {
+		t.Fatalf("the shell: %+v", r)
+	}
+	if exit := h.next("server2"); exit["op"] != "exit" || exit["signal"] != "SIGTERM" {
+		t.Fatalf("the shell did not end an Agent's process: %v", exit)
+	}
+}
+
 // A spawn with a tty runs on a pseudo-terminal of its own: its controlling terminal, at the size
 // that the spawn and each resize name. Its stdin frames are typed on it, and its output comes on
 // stdout, the terminal's echo included.
 func TestATtySpawnRunsOnATerminalOfItsOwn(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	f := spawnFrame("tty", "sh", "-c", `tty; stty size; read a; stty size; echo "got $a"; echo $$ $(cut -d" " -f6 /proc/$$/stat)`)
 	f["tty"] = map[string]int{"rows": 24, "cols": 80}
 	h.send(f)
@@ -684,7 +815,7 @@ func TestATtySpawnRunsOnATerminalOfItsOwn(t *testing.T) {
 // The terminal ends with the spawn: a job that the shell left in the background gets the hang-up,
 // and the exit frame does not wait for it.
 func TestATtySpawnsTerminalHangsUpAtItsExit(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	f := spawnFrame("tty", "sh", "-c", "sleep 100 & echo $!")
 	f["tty"] = map[string]int{"rows": 24, "cols": 80}
 	h.send(f)
@@ -705,7 +836,7 @@ func TestATtySpawnsTerminalHangsUpAtItsExit(t *testing.T) {
 // Many spawns at once each answer their own output and exit, and the frames of one never carry
 // another's bytes.
 func TestConcurrentSpawnsKeepTheirOwnFrames(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	const n = 20
 	for i := range n {
 		h.send(spawnFrame("c"+strconv.Itoa(i), "sh", "-c", fmt.Sprintf("for j in 1 2 3; do echo %d-$j; done", i)))
@@ -743,7 +874,7 @@ func TestConcurrentSpawnsKeepTheirOwnFrames(t *testing.T) {
 // A paused spawn's output is not read: its pipe fills, its writes block, and no exit comes while it
 // is paused, even after the grace. At the resume, all of its output comes, then its exit.
 func TestAPausedSpawnsOutputWaitsForTheResume(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	const size = 8 << 20
 	f := spawnFrame("big", "sh", "-c", fmt.Sprintf("read go; head -c %d /dev/zero", size))
 	f["stdin"] = true
@@ -806,7 +937,7 @@ func TestOomScoreAdjMarksTheChild(t *testing.T) {
 	if _, err := os.Stat("/proc/self/oom_score_adj"); err != nil {
 		t.Skip("no /proc/self/oom_score_adj on this host")
 	}
-	h := start(t)
+	h := start(t, nil)
 	frame := spawnFrame("1", "sh", "-c", "sleep 0.2; cat /proc/self/oom_score_adj; sh -c 'cat /proc/$$/oom_score_adj'")
 	frame["oomScoreAdj"] = 1000
 	h.send(frame)
@@ -862,7 +993,7 @@ func TestEnvAnswersTheStartEnvWithoutTheGuestConfig(t *testing.T) {
 // A program is found on the child's PATH, and never by an empty or relative entry: the current
 // folder is the Agent's. (The Harness asks the spawner to find a shell, ADR-0084.)
 func TestAProgramIsFoundOnPathNeverByARelativeEntry(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\necho found\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -885,7 +1016,7 @@ func TestAProgramIsFoundOnPathNeverByARelativeEntry(t *testing.T) {
 // that names the kind, and no thread of the guest agent stays in an open (ADR-0076). A write to a
 // regular file that does not exist yet still makes it.
 func TestReadAndWriteRefuseAFileThatIsNotRegular(t *testing.T) {
-	h := start(t)
+	h := start(t, nil)
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "fifo")
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {

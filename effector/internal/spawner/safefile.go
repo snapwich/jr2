@@ -186,7 +186,7 @@ func (s *spawner) streamOf(id string) stream {
 }
 
 // stopStreams ends each open stream: the channel has ended. It waits, at most 5 s, for each to
-// finish, so a write removes its file before Serve returns.
+// finish, so a write removes its file before the process of `effector spawner` exits.
 func (s *spawner) stopStreams() {
 	s.mu.Lock()
 	open := make([]stream, 0, len(s.streams))
