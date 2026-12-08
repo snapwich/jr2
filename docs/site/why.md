@@ -22,16 +22,17 @@ the parts of jr2, from you to the world outside your cluster.
       - review → code: `changes`
       - approval → code: `changes`
   - ↓ `review` gives the reviewer a Turn and its Menu · ↑ the reviewer picks `approved`
-  - **Sandbox**: one pod for each Workspace
-    - **Harness**: runs each Turn, with a shell
+  - **Custodian**: one pod for each Workspace, outside its Sandbox
+    - **Harness**: runs each Turn
       - **coder** (Agent): edits and commits
       - **reviewer** (Agent): its Menu: `approved` `changes`
-      - **Worktree**: your code
     - **Effector**: keys that only your Effects use, such as a git credential
-  - ↓ Harness → Custodian: all traffic, through the Fence · Effector → Custodian
-  - **Custodian**: the only way out of each Sandbox
     - **Held secrets**: keys that the Agents can use but not read, such as the model key
-    - **Egress list**: the names that each Sandbox can reach
+    - **Egress list**: the names that the Sandbox can reach
+  - ↓ Harness → Sandbox: runs each program of an Agent · ↑ Sandbox → Egress list: all traffic, through the Fence
+  - **Sandbox**: one pod for each Workspace
+    - **Worktree**: your code
+    - **shell**: the tools of your image
 - ↓ Held secrets → Outside · Egress list → Outside
 - **Outside**: what the work uses
   - model provider
@@ -114,32 +115,32 @@ runs after the work stops.
 
 The Sandbox band of the diagram is one pod. An Agent that works on a [Repo](reference/glossary.md#repo) works in a
 [Sandbox](reference/glossary.md#sandbox): a pod with its own filesystem, network and processes. There is one Sandbox for
-each Workspace, and the Agents of one Workspace share it. The [Harness](reference/glossary.md#harness) runs each Turn.
-It talks to the model, and it runs the tools of the Agent. The Agent can run each command in the Harness container. An
-Agent that needs only its Menu has no Sandbox. Its Turns run on the
+each Workspace, and the Agents of one Workspace share it. Each program of an Agent, such as a shell command or a test,
+runs in the Sandbox. An Agent that needs only its Menu has no Sandbox. Its Turns run on the
 [Instance Harness](reference/glossary.md#instance-harness).
 
-A Sandbox has one network, its [Fence](reference/glossary.md#fence). All that the Sandbox sends arrives at the
-[Custodian](reference/glossary.md#custodian), which is outside every Sandbox. The Custodian carries a connection only to
-a name that the [Egress list](reference/glossary.md#egress-list) of the Workspace permits. It refuses all else, with a
-reason. The Sandbox cannot reach another Sandbox, a node or the cluster. The Instance Harness is behind a Fence too.
-Where a node has KVM, each Sandbox also runs on a kernel of its own, in a Kata Containers VM. Thus code in a Sandbox
-that finds a bug in a kernel gets that VM, not the node.
+The Custodian band is one pod too, beside each Sandbox and outside it. The [Harness](reference/glossary.md#harness) in
+it runs each Turn: it talks to the model, and it runs each program of the Agent in the Sandbox. jr2 keeps no program and
+no key of its own in the Sandbox. Thus code in the Sandbox can be root there, and still get nothing of jr2's.
 
-The Harness runs each command of an Agent confined with Landlock, so the command cannot read a credential, and it cannot
-send a pick for a different Agent. jr2 keeps each credential in one of two places in which the Agent executes nothing
-(with rootful Docker access, the Effector of the Sandbox is not such a place: see
-[Secrets and trust](concepts/secrets-and-trust.md#docker-access)):
+A Sandbox has one network, its [Fence](reference/glossary.md#fence). The Sandbox can send to its
+[Custodian](reference/glossary.md#custodian) and to nothing else. The Custodian carries a connection only to a name that
+the [Egress list](reference/glossary.md#egress-list) of the Workspace permits. It refuses all else, with a reason. The
+Sandbox cannot reach another Sandbox, a node or the cluster. Where a node has KVM, each Sandbox also runs on a kernel of
+its own, in a Kata Containers VM. Thus code in a Sandbox that finds a bug in a kernel gets that VM, not the node.
+
+jr2 keeps each credential in the Custodian, where no code of an Agent runs:
 
 - The Custodian holds each [Held secret](reference/glossary.md#held-secret): a key that the Agents can use, but cannot
   read. The Harness holds only a [Stand-in](reference/glossary.md#stand-in) for it. The Custodian puts the real key in
   place of the Stand-in, in each request to the host of that key. A Stand-in has no value to a different host. The model
   key is a Held secret. A token for an API that the Agents call can be one too.
-- The [Effector](reference/glossary.md#effector) uses each [Effect secret](reference/glossary.md#effect-secret): a key
-  that only an [Effect](reference/glossary.md#effect) of your Machine uses, such as a push or a call to an API. The
-  Agents cannot use it, except in a Sandbox with rootful Docker access (above). The Effector of the Instance holds the
-  value. The Effector of a Sandbox holds a Stand-in for a key that goes in a header, such as the token of a push over
-  `https://`, and the Custodian holds its value. It holds the value of each other key, such as a signing key.
+- The [Effector](reference/glossary.md#effector) of the Custodian holds each
+  [Effect secret](reference/glossary.md#effect-secret): a key that only an [Effect](reference/glossary.md#effect) of
+  your Machine uses, such as a push or a call to an API. The Agents cannot use it.
+
+The Harness sends each pick to the Orchestrator itself, with a key of its own. The Sandbox holds no key, so code in the
+Sandbox cannot send a pick for an Agent.
 
 Make a key a Held secret when the Agents can use it as they decide. Make it an Effect secret when only your Machine
 decides when to use it. One key can be both.
@@ -168,9 +169,9 @@ when the laptop stops.
 
 In the diagram, the bracket is your cluster, and the compute is in it. For each Agent, the Orchestrator holds only an
 [Actor](reference/glossary.md#actor): a local handle. The Harness that runs the Turns of the Agent runs where the
-cluster puts it. A Sandbox can go on each node that has the parts of the Fence. The Orchestrator keeps a snapshot of
-each run on its volume, so a run continues after a restart of the Orchestrator. On a shared cluster, a run continues
-when your computer is off.
+cluster puts it. A Sandbox lands where an ordinary pod lands. The Orchestrator keeps a snapshot of each run on its
+volume, so a run continues after a restart of the Orchestrator. On a shared cluster, a run continues when your computer
+is off.
 
 Read [Architecture](concepts/architecture.md).
 
@@ -180,11 +181,11 @@ A workflow that runs on a laptop must also run on a shared cluster, without a se
 
 The bracket of the diagram has the label `jr2 up`. [`jr2 up`](reference/cli.md#up) converges an
 [Instance](reference/glossary.md#instance) folder into the cluster of the current kubectl context. It builds the images
-that the folder needs, and it puts the Orchestrator, the Custodian, jr2's operator and agent-sandbox in the cluster. It
-does not start a Sandbox: during a run, the Orchestrator asks agent-sandbox for one Sandbox for each Workspace. The same
-folder converges into kind on a laptop or into a shared cluster. You select the cluster with the kubectl context. A
-shared cluster also needs a container registry, which `.env` gives to [`registry`](reference/config.md#registry). You
-can run `jr2 up` again at any time.
+that the folder needs, and it puts the Orchestrator, the Fence, jr2's operator and agent-sandbox in the cluster. It does
+not start a Sandbox: during a run, the Orchestrator asks for each Workspace, and the operator makes its Custodian and
+its Sandbox. The same folder converges into kind on a laptop or into a shared cluster. You select the cluster with the
+kubectl context. A shared cluster also needs a container registry, which `.env` gives to
+[`registry`](reference/config.md#registry). You can run `jr2 up` again at any time.
 
 Read [Converge](concepts/converge.md).
 
@@ -219,7 +220,7 @@ These steps follow one run of the example Machine in the diagram. You write a Ma
    goes back to `code`, and the coder continues its work.
 5. **The run waits for you.** In `approval`, a Gate holds the run until you answer. You approve the work, or you ask for
    changes. You answer in the Console, with `jr2 send`, or from your own app.
-6. **The run ends.** The Machine gets to `done`. The Workspace ends, and its Sandbox pod stops with it.
+6. **The run ends.** The Machine gets to `done`. The Workspace ends, and its Sandbox and its Custodian stop with it.
 
 :::
 
