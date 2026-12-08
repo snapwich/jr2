@@ -176,11 +176,6 @@ export type InstanceOptions = {
    * plain path, with no credential (the stub Harness, a unit test's Harness).
    */
   harnessKeys?: HarnessKeys;
-  /** Whether the Instance Harness is in an Instance Custodian, whose key `harnessKeys("instance")`
-   * gives (ADR-0058): then its wire is the mutual TLS too. Default true when `harnessKeys` is
-   * given. False: the Instance Harness is dialed on the plain path, and each Sandbox's Harness goes on
-   * the mutual TLS. */
-  instanceHarnessPinned?: boolean;
   /** The port of the listener for Harnesses (ADR-0058): `HARNESS_LISTENER_PORT`, 9443, in a pod.
    * Only with `harnessKeys`. Default 0, a port the kernel gives. */
   harnessListenerPort?: number;
@@ -390,7 +385,6 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
           harnessPinned: (recorded: string) => {
             const placement = recorded === INSTANCE_HARNESS_SERVICE ? INSTANCE_PLACEMENT : recorded;
             if (!isPlacement(placement)) return undefined;
-            if (placement === INSTANCE_PLACEMENT && opts.instanceHarnessPinned === false) return undefined;
             const keys = opts.harnessKeys!;
             return {
               own: placementKey(signingKey, placement),

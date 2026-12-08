@@ -2,8 +2,7 @@
 // Harness's wire. A Harness in a Custodian is dialed with mutual TLS on `HARNESS_TLS_PORT`: the
 // placement's key proves this side, the Harness's key alone is accepted, and no bearer is sent.
 // A placement with no pinned config is dialed over plain HTTP with no credential: the stub Harness
-// of the default e2e profile, a unit test's Harness, and an Instance Harness that `jr2 up` gives no
-// key. No Harness checks a credential on that path.
+// of the default e2e profile and a unit test's Harness. No Harness checks a credential on that path.
 // ADR-0058 names the calls that this wire carries: admit, each long-poll, abort, echo, attach and
 // each leg of a Handoff; the live set, an exec of a `command` Effect and the sync go on it too.
 

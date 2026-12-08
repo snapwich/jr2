@@ -37,7 +37,7 @@
 //                       with JR2_INSTANCE_HARNESS_KEY when a Menu-only Agent's Turn runs there.
 //   JR2_INSTANCE_HARNESS_KEY  the Instance Harness's public key (ADR-0058), when `jr2 up` runs it in
 //                      an Instance Custodian: the base64 of its raw Ed25519 key. Then its wire is the
-//                      mutual TLS. Absent: the Instance Harness is dialed on plain HTTP.
+//                      mutual TLS. Absent: a call to the Instance Harness faults (KeyRefusal).
 //   JR2_HARNESS_LISTENER_PORT  the port of the listener for Harnesses (ADR-0058). Default 9443 in a
 //                      pod (KUBERNETES_SERVICE_HOST set), else a port the kernel gives.
 //   JR2_NAMESPACE       the pod's own namespace (Deployment fieldRef) — presence = "deployed":
@@ -174,7 +174,7 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   let sandbox: KubeWorkspacesPort | undefined;
   let commandPods: CommandPods | undefined;
   // The Instance Harness's public key (ADR-0058), when `jr2 up` runs it in an Instance Custodian:
-  // then its wire is the mutual TLS too. Absent: plain HTTP, with no credential.
+  // then its wire is the mutual TLS too. Absent: a call to it faults, as no key is known.
   const instanceHarnessKey = env.JR2_INSTANCE_HARNESS_KEY;
   if (namespace !== undefined) {
     /** The config that applies now, or a pointed refusal while no current Assembly binds one.
@@ -282,7 +282,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     ...(sandbox
       ? {
           harnessKeys: sandbox.harnessKeys,
-          instanceHarnessPinned: instanceHarnessKey !== undefined,
           // Port 9443 in a pod (ADR-0058); `JR2_HARNESS_LISTENER_PORT` moves it, and a process that
           // is not in a pod (a test's fixture) takes a port that the kernel gives.
           harnessListenerPort:
