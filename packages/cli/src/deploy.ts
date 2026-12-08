@@ -27,8 +27,6 @@ import {
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
   IMAGES_MOUNT,
-  HARNESS_CONFIGMAP,
-  HARNESS_CONFIG_KEY,
   INSTANCE_HARNESS_PODS_SERVICE,
   INSTANCE_HARNESS_SERVICE,
   HARNESS_LISTENER_PORT,
@@ -60,7 +58,6 @@ import {
 export {
   INSTANCE_HARNESS_PODS_SERVICE,
   GIT_SSH_SECRET,
-  HARNESS_CONFIGMAP,
   HARNESS_ENV_SECRET,
   INSTANCE_HARNESS_SERVICE,
   KIT_VERSION,
@@ -513,10 +510,8 @@ export function instanceObjects(opts: {
   harness?: HarnessConfig;
   /** The config's `sandbox` block: the literals of `sandbox.env` go into `jr2-sandbox-env`. */
   sandbox?: SandboxConfig;
-  /** The config's `mcp` block (ADR-0079), for the `jr2-harness` ConfigMap. */
-  mcp?: JR2Config["mcp"];
-  /** Held secrets (ADR-0059): the Custodian's objects. The `jr2-held` ConfigMap is applied always —
-   * every Harness pod runs a Custodian — and the rest only while a secret is held. */
+  /** Held secrets (ADR-0059): the Custodians' objects. The `jr2-held` ConfigMap is applied always, and the rest only
+   * while a secret is held. */
   held: HeldObjects;
   /** The Instance Custodian's Harness (instance-custodian.ts, ADR-0031, ADR-0058): its address, `host:8443`, and its
    * public key, raw 32 bytes in base64, which the Orchestrator pins. Absent: no Menu-only Agent, no Harness. */
@@ -588,18 +583,6 @@ export function instanceObjects(opts: {
       metadata: meta(ORCHESTRATOR_SA),
       roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: ORCHESTRATOR_SA },
       subjects: [{ kind: "ServiceAccount", name: ORCHESTRATOR_SA, namespace: opts.namespace }],
-    },
-    {
-      // What this instance can REACH (ADR-0018), consumed by every Harness container at pod boot.
-      // Deployment fact, so it is config (ADR-0050) — and it carries NO Agents: a Machine carries
-      // its own and the definition rides each admission (ADR-0049), so a provider edit is the only
-      // thing this ConfigMap + a pod restart still delivers.
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: meta(HARNESS_CONFIGMAP),
-      data: {
-        [HARNESS_CONFIG_KEY]: harnessConfigJson(opts.harness, opts.mcp),
-      },
     },
     {
       // The resolved image map (ADR-0037/0038): what a Sandbox is made of, read PER PROVISION
@@ -929,10 +912,10 @@ export function trustObject(opts: {
   });
 }
 
-/** What the Instance can REACH (ADR-0018), as the `jr2-harness` ConfigMap carries it to every
- * Harness container: the custom provider without its key, the catalog gateways, and the MCP servers
- * (ADR-0079) — a remote one's url and the NAME of its secret, never a value. The check pod carries
- * the same text in its own ConfigMap (ADR-0019). */
+/** What the Instance can REACH (ADR-0018), as the `harness` container of each Custodian reads it: the custom provider
+ * without its key, the catalog gateways, and the MCP servers (ADR-0079) — a remote one's url and the NAME of its
+ * secret, never a value. The converged facts carry it to a Workspace's Custodian, and the Instance Custodian and the
+ * check pod carry it in their own ConfigMaps (ADR-0019). */
 export function harnessConfigJson(harness: HarnessConfig | undefined, mcp?: JR2Config["mcp"]): string {
   return JSON.stringify(
     {

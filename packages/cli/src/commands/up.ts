@@ -1519,7 +1519,6 @@ export async function up(args: string[], io: Io): Promise<number> {
     hookDigests,
     harness: config.harness,
     ...(config.sandbox ? { sandbox: config.sandbox } : {}),
-    ...(config.mcp ? { mcp: config.mcp } : {}),
     held: held.objects,
     // The Secret of each Workspace's `proxy` is the converged facts' (below), and the Instance Custodian's is its
     // own: each one has one writer.
