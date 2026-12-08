@@ -52,7 +52,7 @@ export type CheckedInstance = {
   workflows: Awaited<ReturnType<typeof loadWorkflows>>;
   /** The parts that the registered Machines carry. */
   carried: ReturnType<typeof partsOf>;
-  /** The placement walk: what names each secret, and where each Harness pod goes. */
+  /** The placement walk: what names each secret, and where each Custodian goes. */
   placementWalk: PlacementWalk;
   /** The Size of each `workspace()`, resolved and split as the provision does it. */
   sizes: Array<{ workflow: string; size: ResolvedSize; carried: CarriedSize }>;
@@ -186,8 +186,9 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
       const where = e.path?.length ? ` (on ${e.path.map((k) => `"${k}"`).join(" → ")})` : "";
       if (e.kind === "http") {
         const names = e.secrets.length ? `, secrets ${e.secrets.map((n) => `"${n}"`).join(", ")}` : "";
-        // Its body decides where it runs (ADR-0067): a Worktree file needs its Workspace's Sandbox Effector.
-        const where2 = e.file ? "in the Sandbox Effector, a Worktree file as its body" : "in the Instance Effector";
+        // Its body decides where it runs (ADR-0067, ADR-0068): a Worktree file needs the Effector of its Workspace's
+        // Custodian.
+        const where2 = e.file ? "in the Workspace's Effector, a Worktree file as its body" : "in the Instance Effector";
         activity(
           io,
           `  ${e.name}${where}: http ${e.method} ${e.target ? targetText({ target: e.target }) : "<open>"} — ${e.timeoutMs / 1000}s, ` +
@@ -225,19 +226,22 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
         activity(
           io,
           `  ${e.name}${where}: push${opts.length ? ` (${opts.join(", ")})` : ""} — ${e.timeoutMs / 1000}s, ` +
-            `in the Sandbox Effector${slot}`,
+            `in the Workspace's Effector${slot}`,
         );
         continue;
       }
       if (!("argv" in e)) continue;
       if (e.cut) {
-        // A cut is a kit program: its argv is the kit's business, and its one choice is `expect`.
+        // A cut is a kit program: its argv is the kit's business, and its one choice is `expect`. The Harness runs its
+        // git in the Sandbox, through the guest agent (ADR-0075).
         const expect = e.cut.expect ? ` (expect ${e.cut.expect})` : "";
-        activity(io, `  ${e.name}${where}: worktree${expect} — ${e.timeoutMs / 1000}s, in the Harness`);
+        activity(io, `  ${e.name}${where}: worktree${expect} — ${e.timeoutMs / 1000}s, in the Sandbox`);
         continue;
       }
       const names = e.secrets?.length ? `, secrets ${e.secrets.map((n) => `"${n}"`).join(", ")}` : "";
-      const seat = e.secrets?.length ? `the Sandbox Effector${e.pin ? ", pinned" : ""}` : "the Harness";
+      // A command that names an Effect secret runs in a Command pod; one that names none runs in the Sandbox, through
+      // the guest agent (ADR-0068).
+      const seat = e.secrets?.length ? `a Command pod${e.pin ? ", pinned" : ""}` : "the Sandbox";
       activity(
         io,
         `  ${e.name}${where}: ${e.kind} ${JSON.stringify(e.argv)} — ${e.timeoutMs / 1000}s, in ${seat}${names}`,
@@ -296,7 +300,7 @@ export async function checkInstance(io: Io, root: string, config: JR2Config): Pr
   }
   // The Size (ADR-0060): every `workspace()` a registered Machine composes, resolved down its chain
   // (the Machine's, then `sandbox.resources`, then the kit's) and split inside the pod, exactly as
-  // the provision will. A split that leaves the Harness below its floor is refused HERE, naming the
+  // the provision will. A split that leaves the `sandbox` container below its floor is refused HERE, naming the
   // Machine and the number to change, rather than at the first provision of a run. The check
   // returns the resolved Sizes, and `jr2 up` uses them for its Sandbox-node warning.
   const sizes: CheckedInstance["sizes"] = [];
