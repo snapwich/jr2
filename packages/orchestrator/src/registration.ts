@@ -631,16 +631,10 @@ export type RunBinding = {
    */
   instanceHarness?: string;
   /**
-   * The Harness bearer for a placement (ADR-0058): `harnessToken(signingKey, placement)`, closed
-   * over the key by the host. The Agent's Actor asks it for the pod its Turn resolved to; the echo
-   * attach asks it for the Workspace's. Absent (bare unit-test bindings, the stub path), no bearer
-   * is sent. No Harness checks the bearer: a Harness in a Custodian is reached over the mutual TLS.
-   */
-  harnessBearer?: (placement: string) => string;
-  /**
    * How the Orchestrator dials the Harness of a placement in a Custodian (ADR-0058): the
    * placement's derived key and the Harness's public key. Given for a placement, the Agent's wire
-   * goes over mutual TLS and sends no bearer. Absent, or undefined for a placement, the old path.
+   * goes over mutual TLS. Absent, or undefined for a placement, the plain path, with no credential
+   * (bare unit-test bindings, the stub Harness).
    * `placement` is the name the registration records (`jr2-instance-harness` for the Instance).
    */
   harnessPinned?: (placement: string) => HarnessPinned | undefined;
@@ -762,7 +756,7 @@ export type RunBinding = {
   /**
    * Attach the run-narrative echo to a Workspace's Harness (ADR-0023): the host replays the
    * run's feed-so-far to `endpoint` — the Harness in `placement`'s pod, pushed with that
-   * placement's bearer (ADR-0058) — then tees live; returns the detach. Called by `workspace()`'s
+   * placement's mutual TLS (ADR-0058) — then tees live; returns the detach. Called by `workspace()`'s
    * registrar — the same restore-safe seat the ambient handles ride — and scoped to the OWNING
    * run by construction: the binding is per-run, so a sibling run's feed is unreachable.
    * Host-supplied; absent = no echo.

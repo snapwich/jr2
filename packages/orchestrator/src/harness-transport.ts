@@ -1,7 +1,9 @@
 // How the Orchestrator reaches one placement's Harness (ADR-0058): one seam for every call of the
 // Harness's wire. A Harness in a Custodian is dialed with mutual TLS on `HARNESS_TLS_PORT`: the
 // placement's key proves this side, the Harness's key alone is accepted, and no bearer is sent.
-// A placement with no pinned config takes the old path: the bearer, through the old Custodian.
+// A placement with no pinned config is dialed over plain HTTP with no credential: the stub Harness
+// of the default e2e profile, a unit test's Harness, and an Instance Harness that `jr2 up` gives no
+// key. No Harness checks a credential on that path.
 // ADR-0058 names the calls that this wire carries: admit, each long-poll, abort, echo, attach and
 // each leg of a Handoff; the live set, an exec of a `command` Effect and the sync go on it too.
 
@@ -45,10 +47,8 @@ export function harnessTlsUrl(baseUrl: string): string {
 }
 
 /** How one client of the Harness's wire reaches its Harness: the mutual TLS when `pinned` is given,
- * otherwise the bearer. */
+ * otherwise plain HTTP. */
 export type HarnessWire = {
-  /** The Harness bearer of the old path (ADR-0058). Never sent when `pinned` is given. */
-  token?: string;
   /** The mutual TLS of ADR-0058, for a Harness in a Custodian. */
   pinned?: HarnessPinned;
   /** Injectable for socket-free tests: it carries each call, on either path. */
@@ -56,27 +56,23 @@ export type HarnessWire = {
 };
 
 /** The base URL, the `fetch` and the headers of authentication for one client of the Harness's
- * wire. `oldFetch` is the `fetch` of the old path. On the mutual TLS the key is the credential, so
- * no `authorization` header is sent. */
+ * wire. `plainFetch` is the `fetch` of the plain path. Neither path sends an `authorization`
+ * header: on the mutual TLS the key is the credential, and the plain path has no credential. */
 export function harnessTransport(
   baseUrl: string,
   wire: HarnessWire,
-  oldFetch: typeof globalThis.fetch,
+  plainFetch: typeof globalThis.fetch,
   /** The idle bound of the mutual TLS: a Handoff's stream may be paused longer than the default. */
   pinnedOpts: { idleMs?: number } = {},
 ): { baseUrl: string; fetch: typeof globalThis.fetch; auth: Record<string, string> } {
   if (wire.pinned) {
     return { baseUrl: harnessTlsUrl(baseUrl), fetch: wire.fetch ?? harnessFetch(wire.pinned, pinnedOpts), auth: {} };
   }
-  return {
-    baseUrl,
-    fetch: wire.fetch ?? oldFetch,
-    auth: wire.token ? { authorization: `Bearer ${wire.token}` } : {},
-  };
+  return { baseUrl, fetch: wire.fetch ?? plainFetch, auth: {} };
 }
 
 /** The wire of a placement as its options: the mutual TLS when the seam has a pinned config for it,
- * otherwise its bearer, otherwise nothing (the stub Harness). */
-export function harnessWireOf(bearer: string | undefined, pinned: HarnessPinned | undefined): HarnessWire {
-  return pinned ? { pinned } : bearer ? { token: bearer } : {};
+ * otherwise plain HTTP. */
+export function harnessWireOf(pinned: HarnessPinned | undefined): HarnessWire {
+  return pinned ? { pinned } : {};
 }

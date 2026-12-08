@@ -289,7 +289,7 @@ export function worktreeWith(
  */
 export function worktree(options: WorktreeOptions = {}): EffectLogic<WorktreeInput, WorktreeOutput> {
   return worktreeWith(
-    (endpoint, bearer, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
+    (endpoint, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     options,
     handoffCarrier(),
   );

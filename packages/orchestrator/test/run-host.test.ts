@@ -1697,9 +1697,9 @@ test("a restart of the Sandbox's container that is not OOMKilled (on Kata, a kil
 
 /** A fake Instance Harness's `PUT /agents` (ADR-0031): every live set stated to it, in order. */
 function liveSetRecorder(opts: { fail?: boolean } = {}) {
-  const stated: Array<{ endpoint: string; bearer: string | undefined; live: unknown[] }> = [];
-  const liveSet = (endpoint: string, bearer: string | undefined) => async (live: unknown[]) => {
-    stated.push({ endpoint, bearer, live });
+  const stated: Array<{ endpoint: string; live: unknown[] }> = [];
+  const liveSet = (endpoint: string) => async (live: unknown[]) => {
+    stated.push({ endpoint, live });
     if (opts.fail) throw new Error("connect ECONNREFUSED");
     return { freed: 0 };
   };
@@ -1729,12 +1729,11 @@ test("after restore, the live set names the conversations live runs hold on the 
   const { runId, iid } = await ledgeredRun(store);
 
   // The coding fixture admits at `http://harness.invalid`: as the Instance Harness, its
-  // conversation is stated, under the bearer of the placement (ADR-0058).
+  // conversation is stated.
   const onIt = liveSetRecorder();
   const host = new RunHost({
     store,
     instanceHarness: "http://harness.invalid",
-    harnessBearer: (placement) => `bearer-for-${placement}`,
     liveSet: onIt.liveSet,
   });
   host.register(codingDef(new Map()));
@@ -1742,7 +1741,6 @@ test("after restore, the live set names the conversations live runs hold on the 
   assert.deepEqual(onIt.stated, [
     {
       endpoint: "http://harness.invalid",
-      bearer: "bearer-for-jr2-instance-harness",
       live: [{ agent: "coder", instanceId: iid }],
     },
   ]);
@@ -1767,15 +1765,14 @@ test("after restore, the live set names the conversations live runs hold on the 
 });
 
 test("the live set goes on the Instance Harness's mutual TLS when the host has a pinned config for it (ADR-0058)", async () => {
-  const given: Array<{ bearer: string | undefined; pinned: unknown }> = [];
+  const given: Array<{ pinned: unknown }> = [];
   const pinned = { own: placementKey(Buffer.alloc(32, 1), "instance"), harnessKey: "" };
   const host = new RunHost({
     store: await mkStore(),
     instanceHarness: "http://harness.invalid",
-    harnessBearer: (placement) => `bearer-for-${placement}`,
     harnessPinned: (placement) => (placement === "jr2-instance-harness" ? pinned : undefined),
-    liveSet: (_endpoint, bearer, p) => {
-      given.push({ bearer, pinned: p });
+    liveSet: (_endpoint, p) => {
+      given.push({ pinned: p });
       return async () => ({ freed: 0 });
     },
   });

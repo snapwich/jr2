@@ -139,11 +139,11 @@ const pushed = (published: string) => ({
 
 /** The Workspace's Harness sync, in-process: what each call asked, and the answer it gives. */
 class FakeSync {
-  readonly calls: Array<{ endpoint: string; bearer?: string; req: SyncRequest }> = [];
+  readonly calls: Array<{ endpoint: string; req: SyncRequest }> = [];
   answer: SyncAnswer = { sync: "synced", from: "a".repeat(40), to: "b".repeat(40), replayed: 0, tries: 1 };
-  factory: SyncPortFactory = (endpoint, bearer) => ({
+  factory: SyncPortFactory = (endpoint) => ({
     sync: async (req) => {
-      this.calls.push({ endpoint, ...(bearer ? { bearer } : {}), req });
+      this.calls.push({ endpoint, req });
       return this.answer;
     },
   });
@@ -153,9 +153,9 @@ test("a push's sync goes on its Workspace Harness's mutual TLS when the host has
   const fake = new FakeEffector(["sandbox"]);
   const given: unknown[] = [];
   const syncs = new FakeSync();
-  const factory: SyncPortFactory = (endpoint, bearer, pinned) => {
+  const factory: SyncPortFactory = (endpoint, pinned) => {
     given.push(pinned);
-    return syncs.factory(endpoint, bearer);
+    return syncs.factory(endpoint);
   };
   const pinned = { own: placementKey(Buffer.alloc(32, 1), "ws-1"), harnessKey: "" };
   const host = new RunHost({
@@ -646,12 +646,11 @@ test("an unsigned squash is built (ADR-0067); an env that sets PATH, HOME or TMP
   assert.deepEqual(secret("aws").path, { secret: "aws", path: true });
 });
 
-test("the sync's client: POST /sync with the Workspace's bearer; a Harness that refuses or cannot be reached is not-synced, never a fault", async () => {
+test("the sync's client: POST /sync on the plain path sends no authorization; a Harness that refuses or cannot be reached is not-synced, never a fault", async () => {
   const req = { worktree: "/work/app/b", branch: "b", published: "2".repeat(40), source: "1".repeat(40) };
   const sent: Array<{ url: string; init: RequestInit }> = [];
   const ok = createSyncPort({
     baseUrl: "http://ws-1.default.svc:8080",
-    token: "bearer-1",
     fetch: (async (url: string, init: RequestInit) => {
       sent.push({ url, init });
       return new Response(JSON.stringify({ sync: "already" }), { status: 200 });
@@ -659,7 +658,7 @@ test("the sync's client: POST /sync with the Workspace's bearer; a Harness that 
   });
   assert.deepEqual(await ok.sync(req, new AbortController().signal), { sync: "already" });
   assert.equal(sent[0]!.url, "http://ws-1.default.svc:8080/sync");
-  assert.equal((sent[0]!.init.headers as Record<string, string>).authorization, "Bearer bearer-1");
+  assert.equal((sent[0]!.init.headers as Record<string, string>).authorization, undefined);
   const refused = createSyncPort({
     baseUrl: "http://ws-1:8080",
     fetch: (async () => new Response('{"error":"no"}', { status: 400 })) as unknown as typeof fetch,

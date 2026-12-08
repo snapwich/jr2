@@ -165,13 +165,9 @@ export type HarnessClient = {
 export type HarnessClientOptions = {
   /** The Harness base URL — what a workspace publishes, or a stub's `url`. */
   baseUrl: string;
-  /** The bearer of the old path (`harnessToken` in tokens.ts), sent on every call when `pinned` is
-   * absent. No Harness checks it: a Harness in a Custodian is reached only over the mutual TLS
-   * (ADR-0058), and the stub Harness checks nothing. */
-  token?: string;
   /** The mutual TLS of ADR-0058, for a Harness in a Custodian: this placement's key, and the key that
    * the Harness must prove. Given, every call goes over it (`harnessFetch`), and a key refusal is a
-   * `SettlementFault`, never a retry. Absent, the old path: the bearer. */
+   * `SettlementFault`, never a retry. Absent, plain HTTP: the stub Harness and a test's Harness. */
   pinned?: HarnessPinned;
   /** Injectable for socket-free tests. Default: the global `fetch`, and `dialFetch()` for the
    * admission, whose connect is bounded (ADR-0042) because it can be the first call to reach a
@@ -333,14 +329,14 @@ function isTimeout(reason: unknown): boolean {
   return reason instanceof DOMException && reason.name === "TimeoutError";
 }
 
-/** The global `fetch`, read at each call: the `fetch` of the old path, which sends the bearer. */
+/** The global `fetch`, read at each call: the `fetch` of the plain path. */
 const globalFetch: typeof fetch = (input, init) => fetch(input, init);
 
 /** Build the real wire client from connection options. */
 export function createHarnessClient(options: HarnessClientOptions): HarnessClient {
   const pinned = options.pinned;
-  // The new path dials the Harness itself, with its key and no bearer (ADR-0058); the old one sends
-  // the bearer on the global `fetch`.
+  // The mutual TLS dials the Harness itself, with its key (ADR-0058); the plain path is the global
+  // `fetch`.
   const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const baseUrl = wire.baseUrl;
   const fetchImpl = wire.fetch;
@@ -349,7 +345,6 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
   const backoffMaxMs = options.backoffMaxMs ?? 5_000;
   const admitWindowMs = options.admitWindowMs ?? 90_000;
   const log = options.log ?? ((line: string) => console.warn(line));
-  const authorization: Record<string, string> = wire.auth;
 
   const conversationUrl = (agentName: string, instanceId: string) =>
     new URL(`/agents/${encodeURIComponent(agentName)}/${encodeURIComponent(instanceId)}`, baseUrl).toString();
@@ -440,7 +435,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         url,
         {
           method: "POST",
-          headers: { "content-type": "application/json", ...authorization },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify({
             message: sendOptions.message,
             // The other half of the Frame (ADR-0057): where this Turn works. Omitted only when
@@ -507,21 +502,13 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         let events: StreamEvent[];
         let nextOffset: string | null;
         try {
-          const res = await fetchImpl(url.toString(), { headers: authorization, signal });
+          const res = await fetchImpl(url.toString(), { signal });
           if (res.status === 404) {
             throw new SettlementFault(
               `conversation lost: the harness answered 404 for submission "${admission.submissionId}" — ` +
                 `the Harness no longer holds this conversation (ADR-0027, ADR-0031)`,
               undefined,
               { lost: true },
-            );
-          }
-          // Refused, not unreachable: a Harness that refuses the read now refuses it on every
-          // retry — reconnecting would park the Turn forever, silently.
-          if (res.status === 401 || res.status === 403) {
-            throw new SettlementFault(
-              `harness refused the stream read (${res.status}) for submission "${admission.submissionId}": ` +
-                `${await errorDetail(res)} — the bearer is not this placement's (ADR-0058)`,
             );
           }
           if (!res.ok && res.status !== 204) {
@@ -583,7 +570,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       for (;;) {
         let again = false;
         try {
-          const res = await fetchImpl(url.toString(), { headers: authorization, signal: opts?.signal });
+          const res = await fetchImpl(url.toString(), { signal: opts?.signal });
           // Drain the body so the socket is released; the snapshot itself is not the question.
           await res.body?.cancel().catch(() => undefined);
           if (res.status !== DRAINING) return res.status !== 404;
@@ -613,7 +600,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
       for (;;) {
         let again = false;
         try {
-          const res = await fetchImpl(url, { headers: authorization, signal: opts?.signal });
+          const res = await fetchImpl(url, { signal: opts?.signal });
           if (res.status === 200 && Number(res.headers.get("content-length") ?? 0) > MAX_KILLS_BODY) {
             await res.body?.cancel().catch(() => undefined);
             why = `the answer is larger than ${MAX_KILLS_BODY} bytes`;
@@ -676,7 +663,7 @@ export function createHarnessClient(options: HarnessClientOptions): HarnessClien
         : undefined;
       const res = await fetchImpl(`${conversationUrl(agentName, instanceId)}/abort`, {
         method: "POST",
-        headers: body ? { ...authorization, "content-type": "application/json" } : authorization,
+        ...(body ? { headers: { "content-type": "application/json" } } : {}),
         ...(body ? { body: JSON.stringify(body) } : {}),
         signal: opts?.signal,
       });
@@ -776,8 +763,7 @@ export function createEchoPush(
     baseUrl: string;
   } & HarnessWire,
 ): (events: EchoEvent[]) => Promise<void> {
-  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the old path, which no Harness
-  // checks. The default `fetch` of the old path is the global one.
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
   const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
   return async (events) => {
@@ -788,7 +774,7 @@ export function createEchoPush(
     // `fetch failed` in the pod log is what let that condition hide.
     const res = await fetchImpl(url, {
       method: "POST",
-      headers: { "content-type": "application/json", ...wire.auth },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ events }),
     }).catch((err: unknown) => {
       throw new Error(`harness echo to ${url} failed: ${transportDetail(err)}`, { cause: err });
@@ -812,15 +798,14 @@ export function createLiveSetPush(
     baseUrl: string;
   } & HarnessWire,
 ): (live: LiveConversation[]) => Promise<LiveSetResponse> {
-  // The Instance Harness's wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
-  // only against the stub Harness). The default `fetch` of the old path is the global one.
+  // The Instance Harness's wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
   const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
   return async (live) => {
     const url = new URL("/agents", wire.baseUrl).toString();
     const res = await fetchImpl(url, {
       method: "PUT",
-      headers: { "content-type": "application/json", ...wire.auth },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ live } satisfies LiveSetRequest),
     }).catch((err: unknown) => {
       throw new Error(`live-set statement to ${url} failed: ${transportDetail(err)}`, { cause: err });
@@ -981,12 +966,7 @@ export function agent(declaration: AgentDeclaration): AgentLogic {
   // and leave the one part it cannot honestly fill to whoever registers it. What rides the Turn
   // is still an `AgentDefinition`: the actor narrows on start and refuses an Open one there.
   return agentActorWith(
-    (endpoint, bearer, pinned) =>
-      createHarnessAgentRunClient({
-        baseUrl: endpoint,
-        // The mutual TLS of ADR-0058 carries no bearer; the old path carries one.
-        ...harnessWireOf(bearer, pinned),
-      }),
+    (endpoint, pinned) => createHarnessAgentRunClient({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     declaration,
   );
 }
@@ -1005,11 +985,10 @@ export function createExecPort(
     baseUrl: string;
   } & HarnessWire,
 ): ExecPort {
-  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path (absent
-  // only against a Harness that checks nothing). The default `fetch` of the old path is the global one.
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
   const wire = harnessTransport(options.baseUrl, options, globalFetch);
   const fetchImpl = wire.fetch;
-  const headers = { "content-type": "application/json", ...wire.auth };
+  const headers = { "content-type": "application/json" };
   const url = (id: string, suffix = "") => new URL(`/exec/${encodeURIComponent(id)}${suffix}`, wire.baseUrl);
   const call = async (target: URL, init: RequestInit): Promise<Response> =>
     fetchImpl(target.toString(), { ...init, headers }).catch((err: unknown) => {
@@ -1245,7 +1224,7 @@ export function command(
   //
   // An Open argv (ADR-0054) is the composer's to bind with `customize()`; see open-effect.ts.
   return commandWith(
-    (endpoint, bearer, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
+    (endpoint, pinned) => createExecPort({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     argv as readonly (string | Arg)[],
     options,
   );

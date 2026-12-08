@@ -128,7 +128,6 @@ const argsOf = (signal = new AbortController().signal): Parameters<HandoffCarrie
   source: SOURCE,
   from: { endpoint: "http://ws-parent.invalid", sandbox: "ws-parent" },
   target: { endpoint: "http://ws-child.invalid", sandbox: "ws-child" },
-  bearer: (sandbox) => `tok-${sandbox}`,
   signal,
 });
 
@@ -155,11 +154,11 @@ test("a whole answer is carried: the source is asked for the ledger's path and h
   const [ask, put] = r.calls;
   assert.equal(ask!.url, "http://ws-parent.invalid/handoff", "the source's Harness where it runs now");
   assert.equal(ask!.method, "POST");
-  assert.equal(ask!.headers.authorization, "Bearer tok-ws-parent");
+  assert.equal(ask!.headers.authorization, undefined, "the plain path has no credential");
   assert.deepEqual(JSON.parse(ask!.body!), { path: "/work/app/coder", head: H });
   assert.equal(put!.url, "http://ws-child.invalid/handoffs/eff-1");
   assert.equal(put!.method, "PUT");
-  assert.equal(put!.headers.authorization, "Bearer tok-ws-child");
+  assert.equal(put!.headers.authorization, undefined);
   assert.equal(put!.headers["content-type"], HANDOFF_CONTENT_TYPE);
   assert.ok(r.landed[0]!.bytes.equals(whole), "the child got each part and the end");
 });
@@ -641,7 +640,7 @@ test("over real HTTP: 4 MiB of parts go through the two legs, every byte in orde
   try {
     const out = await handoffCarrier({ fetch: dialFetch({ connect: net.connect as never }) })(argsOf());
     assert.deepEqual(out, { outcome: "carried" });
-    assert.equal(asked.auth, "Bearer tok-ws-parent");
+    assert.equal(asked.auth, undefined);
     assert.deepEqual(JSON.parse(asked.body!), { path: "/work/app/coder", head: H });
     assert.equal(path, "PUT /handoffs/eff-1");
     assert.ok(got.equals(sent), "every byte, in order");
