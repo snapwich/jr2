@@ -851,15 +851,17 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Sandbox's pod template carries the label jr2.dev/pod-created and its pod is deleted
       Then agent-sandbox makes no second pod for the Sandbox, and its Ready names jr2's refusal
 
-  Rule: the Orchestrator judges a Sandbox's one pod, and writes its verdict on the Sandbox
-    ADR-0001, ADR-0021, ADR-0063, ADR-0064. The Orchestrator writes agent-sandbox's Sandbox with the whole pod in its
-    template, records the first pod's UID with the label that jr2-sandbox-created-once reads, and judges the pod from
-    its Pod watch. A pod that is gone or ended makes the Sandbox Lost, with the pod's own reason, written on the
-    Sandbox, also when the pod went while no Orchestrator ran. The Lease moves the shutdown time of the Workspace
-    object, and the operator copies it to the Sandbox: agent-sandbox deletes the Sandbox at that time, the operator
-    then deletes the Workspace object, and the garbage collector deletes what it owns. A quota's refusal of the pod is a wait, in the API
-    server's words. The eviction check is a stand-in Sandbox with the run label, which the Orchestrator judges as its
-    own.
+  Rule: the operator judges each pod of a Workspace's pair, and writes its verdict in the Workspace object
+    ADR-0001, ADR-0021, ADR-0063, ADR-0064. The operator writes agent-sandbox's Sandbox with the whole pod in its
+    template, records the first pod's UID with the label that jr2-sandbox-created-once reads, and judges each pod of the
+    pair, the Sandbox pod and the Custodian pod, by the UID that it recorded. A pod that is gone or ended makes the
+    Workspace object Lost, with the pod's own reason and message, also when the pod went while no Orchestrator ran: the
+    Orchestrator reads the verdict when it starts. The Lease moves the shutdown time of the Workspace object, and the
+    operator copies it to the Sandbox: agent-sandbox deletes the Sandbox at that time, the operator then deletes the
+    Workspace object, and the garbage collector deletes what it owns. A quota's refusal of the pod is a wait, in the API
+    server's words. The eviction check fills the Harness's `/tmp`, an emptyDir with a sizeLimit, so the kubelet evicts
+    the Custodian pod: a Sandbox pod has no volume and no container with a limit of the node's disk. No Orchestrator
+    runs then, so the run's teardown, which deletes the Workspace object, cannot come before the verdict.
 
     Scenario: the run's Sandbox is agent-sandbox's, and a deleted pod is Lost with no second pod
       Given the kind instance is serving
@@ -869,17 +871,16 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the run's attached Sandbox pod is deleted
       Then the run failed with reason "the Sandbox was lost"
 
-    Scenario: a pod deleted while the orchestrator is down gets its verdict when the orchestrator is back
+    Scenario: a pod deleted while the orchestrator is down is Lost by the operator's verdict, and the run fails when the orchestrator is back
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       When the orchestrator stops
-      And the run's Sandbox pod is deleted
+      And the run's Sandbox pod is deleted at once
       Then agent-sandbox makes no second pod for the run's Sandbox, and the Sandbox's Ready names jr2's refusal
-      When I watch the run's Sandbox
-      And the orchestrator starts again
-      Then the run's Sandbox carried jr2's verdict "PodDeleted"
-      And the run failed with reason "the Sandbox was lost"
+      And the run's Workspace object is Lost with the reason "PodDeleted", for the Sandbox pod that it recorded, while no orchestrator runs
+      When the orchestrator starts again
+      Then the run failed with reason "the Sandbox was lost"
 
     Scenario: a Sandbox whose Lease stopped is deleted at its shutdown time, with what it owns
       Given the kind instance is serving
@@ -891,10 +892,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the orchestrator starts again
       Then the run failed with reason "the Sandbox was lost"
 
-    Scenario: a pod that the kubelet evicts is Lost with the kubelet's reason
+    Scenario: a pod of the pair that the kubelet evicts makes the Workspace Lost with the kubelet's reason and words
       Given the kind instance is serving
-      When a Sandbox of the run label fills an emptyDir past its size limit
-      Then the Sandbox's verdict is the kubelet's eviction, in the kubelet's words
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the orchestrator stops
+      And the Harness writes its /tmp past the size limit of its volume
+      Then the run's Workspace object is Lost with the kubelet's eviction of the Custodian pod, in the kubelet's words
 
     Scenario: a quota that refuses the pod is a wait in the API server's words, and the pod comes when it goes
       Given the kind instance is serving
