@@ -173,6 +173,11 @@ func (r *WorkspaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return r.writeStatus(ctx, &obj, &before)
 	}
 	res, err := r.compose(ctx, &obj, save)
+	if errors.Is(err, errStaleRead) {
+		// The pass read an object older than its live status: it writes nothing from that read,
+		// and the next pass reads again.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 	if serr := save(); serr != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(serr)
 	}
@@ -657,6 +662,11 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 			return nil, ctrl.Result{Requeue: true}, nil
 		}
 		if cs.Pod != nil {
+			if err := r.intentLive(ctx, obj, func(st *jr2v1alpha1.WorkspaceStatus) bool {
+				return st.Custodian != nil && st.Custodian.Pod != nil && st.Custodian.Pod.Name == name && st.Custodian.Pod.UID == ""
+			}); err != nil {
+				return nil, ctrl.Result{}, err
+			}
 			lost := ws.Judge(ws.RoleCustodian, name, "", nil, nil, r.now())
 			lost.Message = "the custodian pod " + name + " is not there after its create: it is gone, or its create had no answer"
 			lose(obj, lost)
@@ -705,6 +715,26 @@ func (r *WorkspaceReconciler) custodian(ctx context.Context, obj *jr2v1alpha1.Wo
 	return pod, ctrl.Result{}, nil
 }
 
+// errStaleRead stops a pass whose read of the Workspace object is older than the object's live
+// status.
+var errStaleRead = errors.New("the read of the Workspace object is older than its live status")
+
+// intentLive reads the Workspace object past the cache before the operator judges a pair Lost from
+// an intent with no object. The cache can show the intent after the pass that wrote it also cleared
+// it, because the API server refused the create (a quota's refusal is a wait, ADR-0064): the clear
+// is a second write, and the cache can get the first write before the second. holds is true when
+// the live status still holds the intent. When it does not, intentLive returns errStaleRead.
+func (r *WorkspaceReconciler) intentLive(ctx context.Context, obj *jr2v1alpha1.Workspace, holds func(*jr2v1alpha1.WorkspaceStatus) bool) error {
+	var live jr2v1alpha1.Workspace
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(obj), &live); err != nil {
+		return err
+	}
+	if !holds(&live.Status) {
+		return errStaleRead
+	}
+	return nil
+}
+
 func (r *WorkspaceReconciler) getSandbox(ctx context.Context, obj *jr2v1alpha1.Workspace) (*unstructured.Unstructured, error) {
 	cr := SandboxObject()
 	key := types.NamespacedName{Namespace: obj.Namespace, Name: obj.Name}
@@ -745,6 +775,11 @@ func (r *WorkspaceReconciler) sandbox(ctx context.Context, obj *jr2v1alpha1.Work
 			return ctrl.Result{Requeue: true}, nil
 		}
 		if obj.Status.Sandbox != nil {
+			if err := r.intentLive(ctx, obj, func(st *jr2v1alpha1.WorkspaceStatus) bool {
+				return st.Sandbox != nil && st.Sandbox.UID == ""
+			}); err != nil {
+				return ctrl.Result{}, err
+			}
 			lose(obj, &jr2v1alpha1.LostState{Pod: ws.RoleSandbox, Name: obj.Name, Reason: "SandboxGone",
 				Message: "the Sandbox CR " + obj.Name + " is not there after its create: it is gone, or its create had no answer", At: r.now()})
 			return ctrl.Result{}, nil

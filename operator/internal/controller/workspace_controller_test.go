@@ -880,6 +880,49 @@ var _ = Describe("Workspace Controller", func() {
 		quotaWait(name, quota)
 	})
 
+	It("waits while a quota refuses the Custodian pod, when the next pass reads the object as it was before the refusal", func() {
+		const name = "ws-quota-cache"
+		quota := noPods()
+		// The operator's cache can get the write of the intent before the write that clears it
+		// after the refusal. This client gives the next read of the object as the cache shows it
+		// then: with the intent.
+		var stale *jr2v1alpha1.Workspace
+		staleReads := 0
+		wc, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		c := interceptor.NewClient(wc, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if w, ok := obj.(*jr2v1alpha1.Workspace); ok && stale != nil && key.Name == name {
+					stale.DeepCopyInto(w)
+					stale = nil
+					staleReads++
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if err := c.SubResource(sub).Patch(ctx, obj, patch, opts...); err != nil {
+					return err
+				}
+				if w, ok := obj.(*jr2v1alpha1.Workspace); ok && staleReads == 0 && w.Status.Custodian != nil &&
+					w.Status.Custodian.Pod != nil && w.Status.Custodian.Pod.UID == "" {
+					stale = w.DeepCopy()
+				}
+				return nil
+			},
+		})
+		cached := &WorkspaceReconciler{Client: c, APIReader: k8sClient, Scheme: k8sClient.Scheme(), Keys: keys, Operator: r.Operator, Now: r.Now,
+			CapabilityKey: r.CapabilityKey}
+
+		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
+		for range 8 {
+			_, err := cached.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(staleReads).To(Equal(1), "a pass after the refusal read the object with the intent")
+		quotaWait(name, quota)
+	})
+
 	It("refuses a status pair id that it did not write", func() {
 		const name = "ws-forged-pair"
 		Expect(k8sClient.Create(ctx, newWorkspace(name, nil))).To(Succeed())
