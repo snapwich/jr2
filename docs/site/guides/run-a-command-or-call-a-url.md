@@ -191,11 +191,13 @@ where. It also shows where each Effect secret goes:
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 effects: workflow "fix-and-report" — what it runs outside itself (ADR-0067)
-  cut: worktree — 600s, in the Harness
-  test: command ["node","--test","<file>"] — 300s, in the Harness
+  cut: worktree — 600s, in the Sandbox
+  test: command ["node","--test","<file>"] — 300s, in the Sandbox
   report: http POST https://hooks.example.com — 30s, in the Instance Effector, secrets "hook-token"
 …
 failures: workflow "fix-and-report" — the states that fail the run (ADR-0073)

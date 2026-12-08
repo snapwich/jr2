@@ -56,11 +56,13 @@ Effect by its slot key (see [Composition](composition.md)).
 Workflow, it lists each Effect with its kind, its argv or its method and host, its timeout, and where it runs. For the
 example above, `jr2 up` prints these lines:
 
+<!-- output: not run -->
+
 ```text
 effects: workflow "test-and-push" — what it runs outside itself (ADR-0067)
-  cut: worktree — 600s, in the Harness
-  tests: command ["node","--test"] — 300s, in the Harness
-  publish: push — 300s, in the Sandbox Effector
+  cut: worktree — 600s, in the Sandbox
+  tests: command ["node","--test"] — 300s, in the Sandbox
+  publish: push — 300s, in the Workspace's Effector
 ```
 
 The first line gives the name of the Workflow. Each next line gives the slot of one Effect.

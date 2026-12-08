@@ -126,9 +126,9 @@ can differ when your Assistant used other names. Other Workflows of the Instance
 …
 typecheck: tsc --noEmit (the instance's own compiler)
 effects: workflow "fix" — what it runs outside itself (ADR-0067)
-  cut: worktree — 600s, in the Harness
-  tests: command ["node","--test","docs/site/tutorial/greet/test/*.test.js"] — 300s, in the Harness
-  publish: push — 300s, in the Sandbox Effector
+  cut: worktree — 600s, in the Sandbox
+  tests: command ["node","--test","docs/site/tutorial/greet/test/*.test.js"] — 300s, in the Sandbox
+  publish: push — 300s, in the Workspace's Effector
 …
 failures: workflow "fix" — the states that fail the run (ADR-0073)
   fix.notCut: invokes fail
