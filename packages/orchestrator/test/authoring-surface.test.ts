@@ -69,7 +69,6 @@ const SURFACE_TYPES = [
   "EffectBinding",
   "EgressEntry",
   "EgressHost",
-  "FenceConfig",
   "FramePath",
   "GateLook",
   "GateOutcome",

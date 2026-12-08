@@ -31,7 +31,9 @@ import {
   repoIdentity,
   type CarriedEffect,
   type CarriedSize,
+  parseEgressList,
   type EgressEntry as ConfigEgressEntry,
+  type EgressItem,
   type ContainerEnvEntry,
   type ContainerEnvFromEntry,
   type HeldManifest,
@@ -228,47 +230,35 @@ export class ConvergedRefusal extends Error {}
 // --- the Egress list (ADR-0084) --------------------------------------------------------------------
 
 /**
- * One Workspace's Egress list in `proxy`'s format, or a refusal: an entry that is an address, an
- * entry whose port is a port of the Custodian, an `intercept` that is not an exact name, and two
- * hosts that speak neither TLS nor HTTP on one port (ADR-0084). The config's form states no protocol,
- * so an exact name on a port other than 443 and 80, with no `intercept`, is the one host of its port
- * that speaks neither TLS nor HTTP (`raw`): two of them on one port are refused, and each is named.
+ * One Workspace's Egress list in `proxy`'s format, or a refusal: each refusal of `parseEgressList`
+ * (an address, a range, a URL, an `intercept` that is not an exact name), an entry whose port is a
+ * port of the Custodian, and two hosts that speak neither TLS nor HTTP on one port (ADR-0084). The
+ * config's form states no protocol, so an exact name on a port other than 443 and 80, with no
+ * `intercept`, is the one host of its port that speaks neither TLS nor HTTP (`raw`): two of them on
+ * one port are refused, and each is named.
  */
 export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: string): EgressFact[] {
+  let items: EgressItem[];
+  try {
+    items = parseEgressList(`${where} at egress`, entries);
+  } catch (err) {
+    throw new ConvergedRefusal((err as Error).message);
+  }
   const out: EgressFact[] = [];
   const raw = new Map<number, string>();
-  for (const [i, entry] of entries.entries()) {
+  for (const [i, item] of items.entries()) {
     const at = `${where} at egress[${i}]`;
-    let host: string;
-    let port: number | undefined;
-    let intercept = false;
-    if (typeof entry === "string") {
-      const m = /^(.+?)(?::(\d{1,5}))?$/.exec(entry.trim());
-      host = (m?.[1] ?? entry).toLowerCase().replace(/\.$/, "");
-      port = m?.[2] !== undefined ? Number(m[2]) : undefined;
-    } else {
-      host = entry.host.toLowerCase().replace(/\.$/, "");
-      port = entry.port;
-      intercept = entry.intercept === true;
-    }
-    if (host === "" || /[\s/@[\]]/.test(host) || isIP(host) !== 0) {
-      throw new ConvergedRefusal(
-        `${at}: "${host}" is an address or not a host name — an address is never an entry: a Sandbox reaches a host by its name alone (ADR-0084)`,
-      );
-    }
-    if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
-      throw new ConvergedRefusal(`${at}: the port ${port} is not 1 to 65535 (ADR-0084)`);
-    }
+    const host = item.match === "below" ? `*.${item.host}` : item.host;
+    // One port is the entry's own; the two default ports (443 and 80) are an entry with no port.
+    const port = item.ports.length === 1 ? item.ports[0] : undefined;
+    const intercept = item.intercept;
     if (port !== undefined && CUSTODIAN_PORTS.includes(port)) {
       throw new ConvergedRefusal(
         `${at}: the port ${port} is a port of the Custodian (${CUSTODIAN_PORTS.join(", ")}), so no host of the ` +
           "Egress list can be reached on it (ADR-0084)",
       );
     }
-    const wildcard = host === "*" || host.startsWith("*.");
-    if (intercept && wildcard) {
-      throw new ConvergedRefusal(`${at}: "${host}" has intercept: true, which takes an exact name (ADR-0084)`);
-    }
+    const wildcard = item.match !== "name";
     const isRaw = !wildcard && !intercept && port !== undefined && port !== 443 && port !== 80;
     if (isRaw) {
       const other = raw.get(port!);

@@ -1,8 +1,6 @@
-// The Egress list (ADR-0084): what a Harness pod may reach through the Fence. The author's two
-// forms, the defaults (no port: 443 and 80), the wildcards (TLS and HTTP only, each with a
-// warning), the refusals of an address, the Fence's own ranges, and the per-pod derivation: a
-// `workspace()` list replaces the Instance's, a bound host needs no entry and is Intercepted, a
-// host jr2 uses with no secret needs an entry, and an SSH Repo gets its port.
+// The Egress list (ADR-0084): the names that a Sandbox may reach. The author's two forms, the
+// defaults (no port: 443 and 80), the wildcards (TLS and HTTP only, each with a warning), the
+// refusal of an address, and a `workspace()` list that replaces the Instance's.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,27 +8,17 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type JR2Config } from "../src/config.ts";
-import {
-  checkFence,
-  egressRulesOf,
-  egressWarnings,
-  parseEgressList,
-  permits,
-  sshHostOf,
-  uncarriedHosts,
-  type EgressRule,
-} from "../src/egress.ts";
+import { egressWarnings, parseEgressList, sshHostOf } from "../src/egress.ts";
 import { bearer, file, http, secret, text } from "../src/http-effect.ts";
 import { placementWalkOf } from "../src/assembly-checks.ts";
-import { heldSecretsOf, readHeldManifest, workspaceHeldPod } from "../src/held-secrets.ts";
+import { workspaceHeldPod } from "../src/held-secrets.ts";
 import { refuseEffectSecrets, secretPlacementsOf, type PlacementWalk } from "../src/secret-placement.ts";
 import { workspacePodsOf, type CarriedEffect, type WorkspacePod } from "../src/parts.ts";
 import { jr2Setup } from "../src/setup.ts";
 import { workspace } from "../src/workspace.ts";
 import { customize } from "../src/customize.ts";
 
-const FORMS =
-  'an entry is "host", "host:port", "*.domain", "*", "a.b.c.d:port", or { host, port?, intercept: true } (ADR-0084)';
+const FORMS = 'an entry is "host", "host:port", "*.domain", "*", or { host, port?, intercept: true } (ADR-0084)';
 
 const ws = (pod: Partial<WorkspacePod> = {}, workflow = "ticket") => ({
   workflow,
@@ -39,29 +27,12 @@ const ws = (pod: Partial<WorkspacePod> = {}, workflow = "ticket") => ({
 const walk = (w: Partial<PlacementWalk>): PlacementWalk => ({ effects: [], workspaces: [], ...w });
 const ROOT = workspaceHeldPod({ workflow: "ticket", route: [] });
 
-/** What `jr2 up` writes for each pod: the placement, the Held secrets, then the rules. */
-function rulesOf(config: JR2Config, w: PlacementWalk): Record<string, EgressRule[]> {
-  const placements = secretPlacementsOf(config, w);
-  const { manifest } = heldSecretsOf(config, placements.claimed);
+/** The parsed list of each Workspace, by its pod key: `[host, ports]` of each item. */
+function listsOf(config: JR2Config, w: PlacementWalk): Record<string, Array<[string, number[]]>> {
   return Object.fromEntries(
-    placements.held.map((p) => [
-      p.pod,
-      egressRulesOf({
-        ...p.egress,
-        held: manifest.secrets.filter((b) => p.names.includes(b.name)).flatMap((b) => b.hosts),
-      }),
-    ]),
+    secretPlacementsOf(config, w).held.map((p) => [p.pod, p.egress.list.map((i) => [i.host, i.ports])]),
   );
 }
-
-const rule = (host: string, port: number, extra: Partial<EgressRule> = {}): EgressRule => ({
-  host,
-  port,
-  match: "name",
-  intercept: false,
-  from: ["entry"],
-  ...extra,
-});
 
 test("both entry forms parse; an entry with no port permits 443 and 80", () => {
   assert.deepEqual(
@@ -72,16 +43,9 @@ test("both entry forms parse; an entry with no port permits 443 and 80", () => {
       { at: "egress[2]", host: "pypi.org", match: "name", ports: [443, 80], intercept: true },
     ],
   );
-  assert.deepEqual(parseEgressList("egress", [{ host: "10.0.0.5", port: 8000, intercept: true }]), [
-    { at: "egress[0]", host: "10.0.0.5", match: "address", ports: [8000], intercept: true },
-  ]);
-  assert.deepEqual(
-    egressRulesOf({ list: parseEgressList("egress", ["github.com"]), held: [], effector: [], repos: [] }),
-    [rule("github.com", 80), rule("github.com", 443)],
-  );
 });
 
-test("a `*.` entry and `*` are marked TLS and HTTP only, and permit names alone", () => {
+test("a `*.` entry and `*` parse as wildcards, and a wildcard is never intercepted", () => {
   const list = parseEgressList("egress", ["*.example.com", "*"]);
   assert.deepEqual(
     list.map((i) => [i.match, i.host]),
@@ -90,19 +54,9 @@ test("a `*.` entry and `*` are marked TLS and HTTP only, and permit names alone"
       ["any", "*"],
     ],
   );
-  const rules = egressRulesOf({ list, held: [], effector: [], repos: [] });
-  assert.ok(
-    rules.every((r) => r.tlsHttpOnly === true),
-    "each wildcard rule is TLS and HTTP only",
-  );
-  assert.ok(permits(list[0]!, "api.example.com", 443));
-  assert.ok(!permits(list[0]!, "example.com", 443), "a `*.` entry permits the names below the domain");
-  assert.ok(!permits(list[0]!, "api.example.com", 22), "and only its ports");
-  assert.ok(permits(list[1]!, "anything.test", 80));
-  assert.ok(!permits(list[1]!, "10.0.0.5", 443), "no wildcard permits an address");
   assert.throws(
     () => parseEgressList("egress", [{ host: "*.example.com", intercept: true }]),
-    /intercepts a wildcard; the Custodian intercepts an exact name or address/,
+    /intercepts a wildcard; the Custodian intercepts an exact name,/,
   );
 });
 
@@ -126,13 +80,9 @@ test('"*." is a `*.` entry with no domain and is refused, not read as "*"; a `*.
     ],
   );
   assert.throws(() => parseEgressList("egress", ["*.localhost"]), /is a loopback name/);
-  assert.throws(
-    () => parseEgressList("egress", ["*.1"]),
-    /is not an IPv4 address a\.b\.c\.d, and a name whose last label is a number/,
-  );
-  assert.throws(() => parseEgressList("egress", ["*.127.0.0.1"]), /a name whose last label is a number/);
-  // A label of more than 63 characters: no name has one (RFC 1035), and a Sandbox's CA could not
-  // state it in a name constraint, so each provision with it would fail.
+  assert.throws(() => parseEgressList("egress", ["*.1"]), /is read as an address, because its last label is a number/);
+  assert.throws(() => parseEgressList("egress", ["*.127.0.0.1"]), /its last label is a number/);
+  // A label of more than 63 characters: no name has one (RFC 1035).
   const long = `${"a".repeat(64)}.example.com`;
   assert.throws(() => parseEgressList("egress", [{ host: long, intercept: true }]), /is not a DNS name/);
   assert.throws(() => parseEgressList("egress", [`*.${long}`]), /is not \* and then a DNS name/);
@@ -158,7 +108,7 @@ test("jr2 up warns for `*` and for each `*.` entry, by its config path", () => {
   );
 });
 
-test("an address entry needs its port; IPv6, a range, multicast, and the addresses of the guard and the Fence are refused", () => {
+test("an address is never an entry: IPv4, IPv6 and a range are refused, with the same words", () => {
   const refused = (entry: unknown, why: RegExp) =>
     assert.throws(
       () => parseEgressList("egress", [entry]),
@@ -169,30 +119,22 @@ test("an address entry needs its port; IPv6, a range, multicast, and the address
         return true;
       },
     );
-  refused("10.0.0.5", /is an address with no port; an address entry names its one port: a\.b\.c\.d:port/);
-  refused({ host: "10.0.0.5" }, /is an address with no port/);
-  refused("[2001:db8::1]:443", /is an IPv6 address; the Fence carries IPv4 alone/);
-  refused("2001:db8::1", /is an IPv6 address/);
-  refused({ host: "2001:db8::1", port: 443 }, /is an IPv6 address/);
-  refused("10.0.0.0/8", /is a range; an entry is one address, with its port/);
-  refused("0.0.0.0:80", /is the unspecified address/);
-  refused("127.0.0.1:8000", /is in 127\.0\.0\.0\/8, which the Custodian never dials/);
-  refused("169.254.169.254:80", /is in 169\.254\.0\.0\/16, which the Custodian never dials/);
-  refused("198.19.0.7:443", /is in 198\.19\.0\.0\/20, the Fence's segment/);
-  refused("198.18.0.2:443", /is in 198\.18\.0\.0\/16, the Fence's placeholder range/);
-  refused("198.19.200.1:443", /is in 198\.18\.0\.0\/15, the Fence's default ranges/);
-  // No unicast TCP connection has a multicast or a reserved address.
-  refused("224.0.0.1:80", /is in 224\.0\.0\.0\/4, which is multicast or reserved/);
-  refused("255.255.255.255:80", /is in 240\.0\.0\.0\/4, which is multicast or reserved/);
-  assert.equal(parseEgressList("egress", ["223.255.255.255:80"]).length, 1, "the last unicast /4 below them");
+  const address = /is an address, and an address is never an entry: a Sandbox reaches a host by its name alone/;
+  refused("10.0.0.5", address);
+  refused("10.0.0.5:8000", address);
+  refused({ host: "10.0.0.5", port: 8000, intercept: true }, address);
+  refused("[2001:db8::1]:443", address);
+  refused("2001:db8::1", address);
+  refused({ host: "2001:db8::1", port: 443 }, address);
+  refused("10.0.0.0/8", /is a range, and an address is never an entry/);
   refused("https://github.com", /is a URL/);
   refused("github.com/acme", /has a path/);
   refused("localhost:8000", /is a loopback name/);
   // A name whose last label is a number is an address to a URL parser and to inet_aton.
-  refused("0x7f000001:80", /is not an IPv4 address a\.b\.c\.d, and a name whose last label is a number/);
-  refused("0x7f.1:80", /is not an IPv4 address a\.b\.c\.d/);
-  refused("127.1:80", /is not an IPv4 address a\.b\.c\.d/);
-  refused({ host: "0177.0.0.1", port: 80 }, /is not an IPv4 address a\.b\.c\.d/);
+  refused("0x7f000001:80", /is read as an address, because its last label is a number/);
+  refused("0x7f.1:80", /its last label is a number/);
+  refused("127.1:80", /its last label is a number/);
+  refused({ host: "0177.0.0.1", port: 80 }, /its last label is a number/);
   assert.equal(parseEgressList("egress", ["0x7f.example.com", "a1.example"]).length, 2, "a hex label inside a name");
   refused("custodian.jr2.internal", /names jr2\.internal, the domain of jr2's own names/);
   refused("*.jr2.internal", /names jr2\.internal/);
@@ -201,15 +143,9 @@ test("an address entry needs its port; IPv6, a range, multicast, and the address
   refused({ host: "github.com", port: 70000 }, /has a port outside 1–65535/);
   refused({ host: "github.com:22" }, /put the port in port/);
   refused({ host: "github.com", tls: true }, /has the field tls/);
-  // With `fence`, the Instance's own ranges are refused too, and 198.18.0.0/15 still is.
-  const ranges = { segment: "10.250.0.0/20", placeholders: "10.251.0.0/16" };
-  assert.throws(() => parseEgressList("egress", ["10.250.0.9:80"], ranges), /the Fence's segment/);
-  assert.throws(() => parseEgressList("egress", ["10.251.3.3:80"], ranges), /the Fence's placeholder range/);
-  assert.throws(() => parseEgressList("egress", ["198.18.0.2:80"], ranges), /the Fence's default ranges/);
-  assert.equal(parseEgressList("egress", ["198.20.0.1:80"], ranges).length, 1);
 });
 
-test("the config load checks only that egress is a list; jr2 up refuses a bad entry by its path, and the load checks `fence`", async () => {
+test("the config load checks only that egress is a list; jr2 up refuses a bad entry by its path", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jr2-egress-"));
   const file = join(dir, "jr2.config.ts");
   await writeFile(file, `export default { egress: "github.com" };\n`);
@@ -238,60 +174,33 @@ test("the config load checks only that egress is a list; jr2 up refuses a bad en
       check.name,
     );
   }
-  process.env[env] = "192.168.1.20:8000";
+  process.env[env] = "llm.example.com:8000";
   try {
     const set = await fromEnv();
-    assert.deepEqual(set.egress, ["192.168.1.20:8000", "192.168.1.20:8000"]);
+    assert.deepEqual(set.egress, ["llm.example.com:8000", "llm.example.com:8000"]);
     assert.doesNotThrow(() => refuseEffectSecrets(set, w));
-    assert.deepEqual(rulesOf(set, w)[ROOT], [rule("192.168.1.20", 8000, { match: "address" })]);
+    assert.deepEqual(listsOf(set, w)[ROOT], [
+      ["llm.example.com", [8000]],
+      ["llm.example.com", [8000]],
+    ]);
   } finally {
     delete process.env[env];
   }
-  const moved: JR2Config = { fence: { segment: "10.250.0.0/20" }, egress: ["10.250.0.9:80"] };
-  assert.throws(
-    () => secretPlacementsOf(moved, w),
-    /^Error: jr2\.config\.ts at egress\[0\] "10\.250\.0\.9:80" is in 10\.250\.0\.0\/20/,
-  );
-
-  const at = "jr2.config.ts";
-  assert.doesNotThrow(() => checkFence({ segment: "10.250.0.0/16", placeholders: "10.251.0.0/16" }, at));
-  assert.throws(() => checkFence({ segment: "10.250.0.0/24" }, at), /smaller than \/20/);
-  assert.throws(() => checkFence({ placeholders: "10.251.0.0/20" }, at), /smaller than \/16/);
-  assert.throws(
-    () => checkFence({ segment: "10.250.0.1/20" }, at),
-    /has host bits set — write the network address, such as "10\.250\.0\.0\/20"/,
-  );
-  assert.throws(() => checkFence({ segment: "fd00::/64" }, at), /is not an IPv4 prefix/);
-  assert.throws(
-    () => checkFence({ segment: "198.18.0.0/20" }, at),
-    /the segment 198\.18\.0\.0\/20 and the placeholders 198\.18\.0\.0\/16 overlap/,
-  );
-  assert.throws(() => checkFence({ segment: "169.254.0.0/16" }, at), /overlaps 169\.254\.0\.0\/16/);
-  // No unicast TCP connection has a multicast or a reserved address.
-  assert.throws(() => checkFence({ segment: "224.0.0.0/20" }, at), /overlaps 224\.0\.0\.0\/4, which is multicast/);
-  assert.throws(() => checkFence({ placeholders: "240.0.0.0/16" }, at), /overlaps 240\.0\.0\.0\/4/);
-  assert.throws(() => checkFence({ ranges: [] }, at), /at fence\.ranges: not a field/);
 });
 
 test("a workspace() list replaces the Instance's whole; with none, the Instance's applies", () => {
   const config: JR2Config = { egress: ["github.com", "registry.npmjs.org:443"] };
-  const rules = rulesOf(config, walk({ workspaces: [ws({ egress: ["pypi.org:443"] }), ws({}, "other")] }));
-  assert.deepEqual(rules[ROOT], [rule("pypi.org", 443)], "its own list, and nothing of the Instance's");
-  assert.deepEqual(rules[workspaceHeldPod({ workflow: "other", route: [] })], [
-    rule("github.com", 80),
-    rule("github.com", 443),
-    rule("registry.npmjs.org", 443),
+  const lists = listsOf(config, walk({ workspaces: [ws({ egress: ["pypi.org:443"] }), ws({}, "other")] }));
+  assert.deepEqual(lists[ROOT], [["pypi.org", [443]]], "its own list, and nothing of the Instance's");
+  assert.deepEqual(lists[workspaceHeldPod({ workflow: "other", route: [] })], [
+    ["github.com", [443, 80]],
+    ["registry.npmjs.org", [443]],
   ]);
   // An empty list is a list: it permits no entry.
-  assert.deepEqual(rulesOf(config, walk({ workspaces: [ws({ egress: [] })] }))[ROOT], []);
-  // A workspace()'s list is checked against the Instance's `fence` at `jr2 up`.
+  assert.deepEqual(listsOf(config, walk({ workspaces: [ws({ egress: [] })] }))[ROOT], []);
   assert.throws(
-    () =>
-      secretPlacementsOf(
-        { fence: { segment: "10.250.0.0/20" } },
-        walk({ workspaces: [ws({ egress: ["10.250.0.9:80"] })] }),
-      ),
-    /^Error: workflow "ticket": workspace\(\) egress\[0\] "10\.250\.0\.9:80" is in 10\.250\.0\.0\/20/,
+    () => secretPlacementsOf({}, walk({ workspaces: [ws({ egress: ["10.250.0.9:80"] })] })),
+    /^Error: workflow "ticket": workspace\(\) egress\[0\] "10\.250\.0\.9:80" is an address/,
   );
 });
 
@@ -305,7 +214,7 @@ test("workspace() carries its list to the walk, refuses a bad entry when called,
   assert.deepEqual(workspacePodsOf(resized)[0]?.egress, ["github.com", { host: "pypi.org", intercept: true }]);
   assert.throws(
     () => workspace(body, { repos, egress: ["10.0.0.5"] }),
-    /^Error: workspace\(\): egress\[0\] "10\.0\.0\.5" is an address with no port/,
+    /^Error: workspace\(\): egress\[0\] "10\.0\.0\.5" is an address, and an address is never an entry/,
   );
   assert.throws(
     () => workspace(body, { repos, egress: "github.com" as never }),
@@ -313,41 +222,18 @@ test("workspace() carries its list to the walk, refuses a bad entry when called,
   );
 });
 
-test("a bound host needs no entry and is Intercepted; one the list also names keeps both marks", () => {
-  const config: JR2Config = {
-    secrets: [
-      { name: "ANTHROPIC_API_KEY", value: "a-long-enough-key" },
-      { name: "JIRA_TOKEN", value: "a-long-enough-key", hosts: ["jira.example.com"] },
-    ],
-    egress: ["jira.example.com:443", "github.com:443"],
-  };
-  const rules = rulesOf(
-    config,
-    walk({ workspaces: [ws({ secrets: ["JIRA_TOKEN"], models: ["anthropic/claude-sonnet-4-6"] })] }),
-  );
-  assert.deepEqual(rules[ROOT], [
-    rule("api.anthropic.com", 443, { intercept: true, from: ["held"] }),
-    rule("github.com", 443),
-    rule("jira.example.com", 443, { intercept: true, from: ["entry", "held"] }),
-  ]);
-});
-
-test("a host that jr2 itself calls with no secret needs no entry: a model endpoint with no key, at an address also, an MCP server with no secret, and an http Effect's target with no secret", () => {
+test("a host that jr2 itself calls needs no entry: a model endpoint with no key, at an address also, an MCP server with no secret, and an http Effect's target", () => {
   // The Egress list governs Workspace code alone (ADR-0084): the Custodian makes these calls, so the
-  // placement refuses none of them, and the list of the Workspace gets no rule for their hosts.
+  // placement refuses none of them.
   const provider = { id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1" } as const;
   const config: JR2Config = { harness: { provider } };
-  const keyless = walk({ workspaces: [ws({ models: ["vllm/qwen-x"] })] });
-  assert.deepEqual(rulesOf(config, keyless)[ROOT], []);
-  // A workspace()'s own list replaces the Instance's, and needs no entry for the endpoint either.
-  assert.deepEqual(
-    rulesOf(config, walk({ workspaces: [ws({ models: ["vllm/qwen-x"], egress: ["github.com:443"] })] }))[ROOT],
-    [rule("github.com", 443)],
+  assert.doesNotThrow(() => secretPlacementsOf(config, walk({ workspaces: [ws({ models: ["vllm/qwen-x"] })] })));
+  assert.doesNotThrow(() =>
+    secretPlacementsOf(config, walk({ workspaces: [ws({ models: ["vllm/qwen-x"], egress: ["github.com:443"] })] })),
   );
-  // The Instance Harness has no list: the Instance Custodian has no Sandbox.
-  const instance = walk({ instanceHarness: { models: ["vllm/qwen-x"] } });
-  assert.deepEqual(rulesOf({ ...config, egress: ["github.com"] }, instance).instance, []);
-  // A host that no entry could name is no refusal here: the dial guard of `proxy` judges the call.
+  assert.doesNotThrow(() =>
+    secretPlacementsOf({ ...config, egress: ["github.com"] }, walk({ instanceHarness: { models: ["vllm/qwen-x"] } })),
+  );
   for (const baseUrl of ["http://localhost:8000/v1", "http://[fd00::5]:8000/v1"]) {
     const local: JR2Config = { harness: { provider: { id: "vllm", api: "openai-completions", baseUrl } } };
     assert.doesNotThrow(() => secretPlacementsOf(local, walk({ workspaces: [ws({ models: ["vllm/q"] })] })), baseUrl);
@@ -359,15 +245,15 @@ test("a host that jr2 itself calls with no secret needs no entry: a model endpoi
       walk({ workspaces: [ws({ models: ["anthropic/claude-sonnet-4-6"] })] }),
     ),
   );
-
   // An MCP server with no secret, which an Agent there names.
   const mcp: JR2Config = { mcp: { orders: { url: "http://mcp.example.com:9000/mcp" } } };
-  const naming = walk({
-    workspaces: [ws({ mcp: [{ slot: "coder", path: [], entry: { server: "orders", tools: ["list"] } }] })],
-  });
-  assert.deepEqual(rulesOf(mcp, naming)[ROOT], []);
-
-  // An http Effect of the Workspace's Effector with no secret needs no entry; one that names a secret is bound.
+  assert.doesNotThrow(() =>
+    secretPlacementsOf(
+      mcp,
+      walk({ workspaces: [ws({ mcp: [{ slot: "coder", path: [], entry: { server: "orders", tools: ["list"] } }] })] }),
+    ),
+  );
+  // An http Effect of the Workspace's Effector, with a secret and with none.
   const effect = (name: string, host: string, secrets: string[]) =>
     ({
       name,
@@ -387,39 +273,10 @@ test("a host that jr2 itself calls with no secret needs no entry: a model endpoi
       ws({ effects: [effect("notify", "hooks.example.com", []), effect("upload", "s3.example.com", ["S3"])] }),
     ],
   });
-  assert.deepEqual(rulesOf({ secrets: [{ name: "S3", value: "a-long-enough-key" }] }, effector)[ROOT], [
-    rule("s3.example.com", 443, { intercept: true, from: ["effector"] }),
-  ]);
+  assert.doesNotThrow(() => secretPlacementsOf({ secrets: [{ name: "S3", value: "a-long-enough-key" }] }, effector));
 });
 
-test("a bound or SSH Repo host that the Fence cannot carry gets no rule, and a warning", () => {
-  const config: JR2Config = {
-    secrets: [{ name: "T", value: "a-long-enough-key", hosts: ["[fd00::7]:443"], headers: ["authorization"] }],
-  };
-  const w = walk({
-    workspaces: [ws({ secrets: ["T"], bindings: { app: "ssh://git@[fd00::1]:2222/x", lib: "git@github.com:a/b" } })],
-  });
-  const placements = secretPlacementsOf(config, w);
-  const { manifest } = heldSecretsOf(config, placements.claimed);
-  const plan = placements.held.find((p) => p.pod === ROOT)!;
-  const parts = { ...plan.egress, held: manifest.secrets.flatMap((b) => b.hosts) };
-  assert.deepEqual(egressRulesOf(parts), [rule("github.com", 22, { from: ["repo"] })]);
-  const warnings = uncarriedHosts(plan.label, parts);
-  assert.equal(warnings.length, 2, warnings.join("\n"));
-  assert.match(
-    warnings[0]!,
-    /reaches \[fd00::7\] \(a Held secret is bound to it\), but the Fence cannot carry that host: it is an IPv6/,
-  );
-  assert.match(
-    warnings[1]!,
-    /reaches \[fd00::1\]:2222 \(it binds an SSH Repo there\), but the Fence cannot carry that host/,
-  );
-  // A Sandbox Effector's bound host in a refused range.
-  const effector = uncarriedHosts("w", { held: [], effector: [{ host: "169.254.169.254", port: 80 }], repos: [] });
-  assert.match(effector[0]!, /\(its Sandbox Effector uses it with a secret\).*it is in 169\.254\.0\.0\/16/);
-});
-
-test("an http Effect whose secrets sit in its url alone binds no host, and its target needs no entry", () => {
+test("an http Effect whose secret sits in its url and in its auth is refused: one file cannot hold both", () => {
   const body = (actors: Record<string, unknown>) =>
     workspace(
       jr2Setup({ events: [], actors: actors as never }).createMachine({ on: { "workspace.lost": {} }, id: "b" }),
@@ -433,9 +290,7 @@ test("an http Effect whose secrets sit in its url alone binds no host, and its t
   });
   const w = placementWalkOf([{ name: "ticket", machine: body({ notify: inUrl }) }]);
   assert.deepEqual(w.workspaces[0]!.pod.effects[0], { ...w.workspaces[0]!.pod.effects[0], urlSecrets: ["tg"] });
-  assert.deepEqual(rulesOf(config, w)[ROOT], []);
-  // The same secret in its auth too: it is no url secret alone, but the Sandbox Effector would hold
-  // its value for the url and its Stand-in for the header in one file, so it is refused (ADR-0068).
+  assert.doesNotThrow(() => secretPlacementsOf(config, w));
   const both = http({
     method: "POST",
     url: text`https://api.telegram.org/bot${secret("tg")}/sendMessage`,
@@ -445,65 +300,15 @@ test("an http Effect whose secrets sit in its url alone binds no host, and its t
   const same = placementWalkOf([{ name: "ticket", machine: body({ notify: both }) }]);
   assert.equal((same.workspaces[0]!.pod.effects[0] as { urlSecrets?: string[] }).urlSecrets, undefined);
   assert.throws(() => secretPlacementsOf(config, same), /one file cannot hold both\. Name two secrets/);
-  // A second secret in its auth: the Custodian holds that one, so the host is bound and needs no entry.
-  const two = http({
-    method: "POST",
-    url: text`https://api.telegram.org/bot${secret("tg")}/sendMessage`,
-    body: file("m"),
-    auth: bearer(secret("tg-auth")),
-  });
-  const bound = placementWalkOf([{ name: "ticket", machine: body({ notify: two }) }]);
-  assert.deepEqual(
-    rulesOf({ secrets: [...config.secrets!, { name: "tg-auth", value: "another-long-key" }] }, bound)[ROOT],
-    [rule("api.telegram.org", 443, { intercept: true, from: ["effector"] })],
-  );
 });
 
-test("an SSH Repo that the Workspace binds gets its port, 22 by default, as a Tunneled host with no entry", () => {
-  const rules = rulesOf(
-    {},
-    walk({
-      workspaces: [
-        ws({
-          bindings: {
-            app: "git@github.com:acme/app.git",
-            lib: "ssh://git@git.example.com:2222/acme/lib.git",
-            docs: "https://github.com/acme/docs.git",
-            open: undefined,
-          },
-        }),
-      ],
-    }),
-  );
-  assert.deepEqual(rules[ROOT], [
-    rule("git.example.com", 2222, { from: ["repo"] }),
-    rule("github.com", 22, { from: ["repo"] }),
-  ]);
+test("the host and port of an SSH Repo url: 22 by default", () => {
+  assert.deepEqual(sshHostOf("git@github.com:acme/app.git"), { host: "github.com", port: 22 });
+  assert.deepEqual(sshHostOf("ssh://git@git.example.com:2222/acme/lib.git"), { host: "git.example.com", port: 2222 });
   assert.equal(sshHostOf("https://github.com/acme/app.git"), undefined);
   assert.deepEqual(sshHostOf("git+ssh://GitHub.com/acme/app"), { host: "github.com", port: 22 });
   // git accepts `ssh+git://` beside `git+ssh://`.
   assert.deepEqual(sshHostOf("ssh+git://git.example.com/x"), { host: "git.example.com", port: 22 });
-  // git's scp form with a host in brackets: one host, so the Fence's IPv6 reason applies to it.
+  // git's scp form with a host in brackets.
   assert.deepEqual(sshHostOf("git@[fd00::1]:acme/app.git"), { host: "fd00::1", port: 22 });
-  const v6 = uncarriedHosts("w", { held: [], effector: [], repos: [sshHostOf("git@[fd00::1]:x")!] });
-  assert.match(v6[0]!, /reaches \[fd00::1\]:22 \(it binds an SSH Repo there\).*it is an IPv6 address/);
-});
-
-test("a keyless model endpoint whose host a Held secret of the pod binds needs no entry", () => {
-  const config: JR2Config = {
-    secrets: [{ name: "VLLM_TOKEN", value: "a-long-enough-key", hosts: ["vllm.example.test"], headers: ["x-gw"] }],
-    harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "https://vllm.example.test/v1" } },
-  };
-  const w = walk({ workspaces: [ws({ secrets: ["VLLM_TOKEN"], models: ["vllm/q"] })] });
-  assert.deepEqual(rulesOf(config, w)[ROOT], [rule("vllm.example.test", 443, { intercept: true, from: ["held"] })]);
-});
-
-test("a held manifest carries its Egress list; one without it is malformed", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "jr2-egress-"));
-  const good = join(dir, "good.json");
-  await writeFile(good, JSON.stringify({ version: 1, secrets: [], egress: [rule("github.com", 443)] }));
-  assert.deepEqual((await readHeldManifest(good)).egress, [rule("github.com", 443)]);
-  const old = join(dir, "old.json");
-  await writeFile(old, JSON.stringify({ version: 1, secrets: [] }));
-  await assert.rejects(readHeldManifest(old), /expected \{ version: 1, secrets: \[\.\.\.\], egress: \[\.\.\.\] \}/);
 });

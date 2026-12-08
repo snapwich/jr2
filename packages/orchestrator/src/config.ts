@@ -25,7 +25,7 @@ import { hookParts, isHook, kindsById } from "./hook-kinds/door.ts";
 import { repoIdentity } from "./repo-identity.ts";
 import { assertSize, type Size } from "./size.ts";
 import { periodMs } from "./duration.ts";
-import { checkFence, type EgressEntry } from "./egress.ts";
+import type { EgressEntry } from "./egress.ts";
 
 // ------------------------------------------------------------------------------------------------
 // `git.credentials` (ADR-0051): how the cluster authenticates to a Repo, and the fence.
@@ -852,13 +852,6 @@ export type JR2Config = {
   /** The Egress list, what a Sandbox may reach: {@link EgressEntry}. A `workspace()` can replace
    * it. A host that jr2 uses with no secret needs an entry. */
   egress?: readonly EgressEntry[];
-  // The two ranges of the Fence (ADR-0084): a pod's address and a placeholder address are never an
-  // address of the cluster or of a host of the author's, so an Instance can move them. loadConfig
-  // checks `fence` in the Orchestrator too, where `.env` is absent: each value must be a literal,
-  // or jr2 up and the Orchestrator read different ranges ({@link FenceConfig}).
-  /** The two IPv4 ranges of the Fence. Default:
-   * `{ segment: "198.19.0.0/20", placeholders: "198.18.0.0/16" }`. */
-  fence?: FenceConfig;
   // See `SandboxPlacement` (ADR-0052) and `SandboxConfig` (ADR-0060).
   /** Which nodes are Sandbox nodes, and the Size of a Workspace that states none. Default: a
    * Sandbox runs wherever an ordinary pod runs, at the kit's Size. See {@link SandboxConfig}. */
@@ -1022,27 +1015,9 @@ export async function loadConfig(dir: string): Promise<JR2Config | undefined> {
   if (mod.default.hooks !== undefined) checkHooks(mod.default.hooks, file);
   if (mod.default.mcp !== undefined) checkMcp(mod.default.mcp, mod.default.secrets ?? [], file);
   if (mod.default.runs !== undefined) checkRuns(mod.default.runs, file);
-  if (mod.default.fence !== undefined) checkFence(mod.default.fence, file);
   if (mod.default.egress !== undefined) checkEgress(mod.default.egress, file);
   return mod.default;
 }
-
-/**
- * The two IPv4 ranges of the Fence (`fence` in `jr2.config.ts`). Change one only when an address of
- * your network is in it. Each is a network address with its prefix, at least as large as its
- * default, outside loopback, link-local and `0.0.0.0/8`, which the Custodian never dials, and
- * outside multicast and reserved IPv4 (`224.0.0.0/4`, `240.0.0.0/4`), and the two do not overlap.
- * The config load refuses another value: `<file> at fence.<key>: <problem>`. When you give a
- * Sandbox node the optional `unreachable` route of the Fence, make it for the same segment. The load
- * runs in the Orchestrator too, where `.env` is absent: write each value as a literal.
- */
-export type FenceConfig = {
-  /** The segment, where each Harness pod has its address. Default `"198.19.0.0/20"`; at least a /20. */
-  segment?: string;
-  /** The range from which the resolver gives each name an address in each Sandbox. Default
-   * `"198.18.0.0/16"`; at least a /16. */
-  placeholders?: string;
-};
 
 /** `egress`' SHAPE (ADR-0084): a list. Its entries are not checked here: in-cluster an entry that
  * reads `.env` (the address of a local model) is `""` or `undefined`, because `.env` is absent, so
