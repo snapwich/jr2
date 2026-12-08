@@ -184,7 +184,7 @@ const cutHere = (req: Omit<CutRequest, "id">, id = `cut-${Math.random()}`): Prom
   cut({ id, ...req }, paths(), guestStepIO(children));
 
 test("the attach clones the Repo's own url over the network, filtered, and places default/ on the base", async () => {
-  const slot = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app" };
+  const slot = { slot: "app", url: "https://example.test/app.git" };
   const res = await attach()({ slots: [slot] });
   const dflt = join(a.work, "app", "default");
   assert.deepEqual(res, { repos: { app: join(a.work, "app") }, bases: { app: "main" } });
@@ -222,7 +222,7 @@ test("the attach clones the Repo's own url over the network, filtered, and place
 
 test("the guest agent sets the default ACL on the slot's folder, so a file made there under umask 077 is group-writable, with no program of the image (ADR-0005)", async () => {
   const lines: string[] = [];
-  const slot = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app" };
+  const slot = { slot: "app", url: "https://example.test/app.git" };
   await attacher({
     children,
     paths: { workRoot: a.work, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
@@ -246,7 +246,7 @@ test("the guest agent sets the default ACL on the slot's folder, so a file made 
 
 test("the attach gets the base's large files through the cache before the checkout, and a second attach asks for none", async () => {
   const req = {
-    slots: [{ slot: "media", url: "https://example.test/media.git", identity: "example.test/media" }],
+    slots: [{ slot: "media", url: "https://example.test/media.git" }],
   };
   const lfsFetches = () => seen.filter(({ argv }) => argv[0] === GIT_LFS && argv[1] === "fetch").length;
   const before = lfsFetches();
@@ -264,7 +264,7 @@ test("the attach gets the base's large files through the cache before the checko
 test("an attach whose base names a large file that the cache cannot get fails, naming the file", async () => {
   await assert.rejects(
     attach()({
-      slots: [{ slot: "broken", url: "https://example.test/broken.git", identity: "example.test/broken" }],
+      slots: [{ slot: "broken", url: "https://example.test/broken.git" }],
     }),
     (err: unknown) =>
       err instanceof AttachFault &&
@@ -275,7 +275,7 @@ test("an attach whose base names a large file that the cache cannot get fails, n
 });
 
 test("an attach whose clone the cache served stale goes on, and names the slot with the cache's word (ADR-0051, ADR-0053)", async () => {
-  const slot = { slot: "late", url: "https://example.test/late.git", identity: "example.test/late" };
+  const slot = { slot: "late", url: "https://example.test/late.git" };
   fake.mode = "stale";
   try {
     const res = await attach()({ slots: [slot] });
@@ -304,7 +304,7 @@ test("an attach whose clone the cache served stale goes on, and names the slot w
 test("an attach of a url that the cache would refuse fails before any clone, naming the slot", async () => {
   await assert.rejects(
     attacher({ children, paths: { workRoot: a.work }, log: () => {} })({
-      slots: [{ slot: "odd", url: "file:///etc", identity: "x/y" }],
+      slots: [{ slot: "odd", url: "file:///etc" }],
     }),
     (err: unknown) => err instanceof AttachFault && err.slot === "odd" && /no https form/.test(err.message),
   );

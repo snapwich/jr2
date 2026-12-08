@@ -19,7 +19,6 @@ import { lfsHookText } from "../src/repo-network.ts";
 import { testChildren } from "./support/children.ts";
 
 const URL_ = "https://example.test/acme/app.git";
-const IDENTITY = "example.test/acme/app";
 /** The bare repository in `remotes/` that each slot clones; a slot not named here clones `<slot>.git`. */
 const REMOTE_OF: Record<string, string> = { e: "empty", infra: "missing-repo" };
 /** jr2's git-lfs by its path. No file of these Repos is an LFS file, so git never starts it. */
@@ -68,7 +67,7 @@ async function layout() {
 
 test("attach clones each slot from its url, keeps gc off, and cuts no Worktree", async () => {
   const l = await layout();
-  const res = await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY }] });
+  const res = await l.attach({ slots: [{ slot: "app", url: URL_ }] });
   const dflt = join(l.workRoot, "app", "default");
   assert.deepEqual(res, { repos: { app: join(l.workRoot, "app") }, bases: { app: "main" } });
   assert.equal(l.git(dflt, "branch", "--show-current"), "main", "default/ stays on the real default branch");
@@ -84,7 +83,7 @@ test("attach clones each slot from its url, keeps gc off, and cuts no Worktree",
 
 test("a ref that IS the default branch keeps the branch attached", async () => {
   const l = await layout();
-  const res = await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY, ref: "main" }] });
+  const res = await l.attach({ slots: [{ slot: "app", url: URL_, ref: "main" }] });
   const dflt = join(l.workRoot, "app", "default");
   assert.equal(l.git(dflt, "symbolic-ref", "--short", "HEAD"), "main");
   assert.equal(res.bases.app, "main");
@@ -92,7 +91,7 @@ test("a ref that IS the default branch keeps the branch attached", async () => {
 
 test("a ref to another branch: default/ holds it, tracked, and the frozen default branch goes", async () => {
   const l = await layout();
-  const res = await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY, ref: "develop" }] });
+  const res = await l.attach({ slots: [{ slot: "app", url: URL_, ref: "develop" }] });
   const dflt = join(l.workRoot, "app", "default");
   assert.equal(l.git(dflt, "symbolic-ref", "--short", "HEAD"), "develop");
   assert.equal(l.git(dflt, "rev-parse", "HEAD"), l.git(l.src, "rev-parse", "develop"));
@@ -104,7 +103,7 @@ test("a ref to a tag or a commit: default/ is detached there, and it is the base
   const l = await layout();
   l.git(l.src, "tag", "v3", "develop");
   l.git(l.bare, "fetch", "-q", l.src, "refs/tags/v3:refs/tags/v3");
-  const res = await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY, ref: "v3" }] });
+  const res = await l.attach({ slots: [{ slot: "app", url: URL_, ref: "v3" }] });
   const dflt = join(l.workRoot, "app", "default");
   assert.equal(l.git(dflt, "rev-parse", "HEAD"), l.git(l.src, "rev-parse", "v3"));
   assert.equal(l.git(dflt, "branch", "--show-current"), "");
@@ -113,7 +112,7 @@ test("a ref to a tag or a commit: default/ is detached there, and it is the base
 
 test("a re-attach changes nothing: an Agent's edit, and a moved remote-tracking ref", async () => {
   const l = await layout();
-  const req = { slots: [{ slot: "app", url: URL_, identity: IDENTITY, ref: "develop" }] };
+  const req = { slots: [{ slot: "app", url: URL_, ref: "develop" }] };
   const first = await l.attach(req);
   const dflt = join(l.workRoot, "app", "default");
   l.git(dflt, "update-ref", "refs/remotes/origin/develop", l.git(l.src, "rev-parse", "main"));
@@ -126,7 +125,7 @@ test("a re-attach changes nothing: an Agent's edit, and a moved remote-tracking 
 
 test("attach is idempotent: a second attach finds everything present and answers the same paths", async () => {
   const l = await layout();
-  const req = { slots: [{ slot: "app", url: URL_, identity: IDENTITY }] };
+  const req = { slots: [{ slot: "app", url: URL_ }] };
   const first = await l.attach(req);
   const dflt = join(l.workRoot, "app", "default");
   await writeFile(join(dflt, "work-in-progress"), "kept");
@@ -140,8 +139,8 @@ test("a failed step names its slot and carries git's own stderr", async () => {
   const err = await l
     .attach({
       slots: [
-        { slot: "app", url: URL_, identity: IDENTITY },
-        { slot: "infra", url: "https://example.test/infra.git", identity: "example.test/infra" },
+        { slot: "app", url: URL_ },
+        { slot: "infra", url: "https://example.test/infra.git" },
       ],
     })
     .then(
@@ -156,7 +155,7 @@ test("a failed step names its slot and carries git's own stderr", async () => {
 });
 
 test("attachFault refuses a slot that starts with a dot, and keeps a dot inside a name", () => {
-  const slot = { slot: "app", url: "u", identity: "i" };
+  const slot = { slot: "app", url: "u" };
   for (const name of [".jr2", ".hidden"]) {
     assert.match(
       attachFault({ slots: [{ ...slot, slot: name }] }) ?? "",
@@ -167,12 +166,12 @@ test("attachFault refuses a slot that starts with a dot, and keeps a dot inside 
 });
 
 test("attachFault refuses a body that is not an AttachRequest, naming what is wrong", () => {
-  const slot = { slot: "app", url: URL_, identity: IDENTITY };
+  const slot = { slot: "app", url: URL_ };
   assert.equal(attachFault({ slots: [slot] }), undefined);
   assert.equal(attachFault({ slots: [{ ...slot, ref: "main" }] }), undefined);
   assert.match(attachFault(undefined) ?? "", /AttachRequest/);
   assert.match(attachFault({ slots: [] }) ?? "", /names no Repo Slot/);
-  assert.match(attachFault({ slots: [{ ...slot, identity: undefined }] }) ?? "", /identity/);
+  assert.match(attachFault({ slots: [{ ...slot, url: undefined }] }) ?? "", /has no url/);
   assert.match(attachFault({ slots: [{ ...slot, ref: 3 }] }) ?? "", /ref/);
   // The slot is a directory name under /work: never a path out of it.
   for (const bad of ["..", ".", "a/b", ""]) {
@@ -189,11 +188,11 @@ test("the attach writes git-lfs's four hooks by absolute path, and only where th
   const l = await layout();
   const dflt = join(l.workRoot, "app", "default");
   const mine = "#!/bin/sh\necho mine\n";
-  await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY }] });
+  await l.attach({ slots: [{ slot: "app", url: URL_ }] });
   const hooks = join(dflt, ".git", "hooks");
   // A hook that a user wrote after the first attach.
   await writeFile(join(hooks, "post-commit"), mine, { mode: 0o755 });
-  await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY }] });
+  await l.attach({ slots: [{ slot: "app", url: URL_ }] });
   assert.equal(await readFile(join(hooks, "post-commit"), "utf8"), mine, "a hook that a user wrote stays");
   for (const hook of LFS_HOOKS.filter((h) => h !== "post-commit")) {
     assert.equal(await readFile(join(hooks, hook), "utf8"), lfsHookText(hook, GIT_LFS), hook);
@@ -210,7 +209,7 @@ test("a kill between the clone and the checkout: the next attach clones again an
   const l = await layout();
   const dflt = join(l.workRoot, "app", "default");
   await l.cloneOnly(dflt);
-  const res = await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY, ref: "develop" }] });
+  const res = await l.attach({ slots: [{ slot: "app", url: URL_, ref: "develop" }] });
   assert.equal(res.bases.app, "develop");
   assert.equal(l.git(dflt, "symbolic-ref", "--short", "HEAD"), "develop");
   assert.equal(l.git(dflt, "rev-parse", "HEAD"), l.git(l.src, "rev-parse", "develop"));
@@ -236,7 +235,7 @@ test("a kill inside the checkout: the next attach clones again and places defaul
   await writeFile(join(dflt, ".git", "index.lock"), "");
   await writeFile(join(dflt, ".git", "HEAD.lock"), "");
   await writeFile(join(dflt, ".git", "refs", "heads", "main.lock"), "");
-  const res = await l.attach({ slots: [{ slot: "app", url: URL_, identity: IDENTITY }] });
+  const res = await l.attach({ slots: [{ slot: "app", url: URL_ }] });
   assert.equal(res.bases.app, "main");
   assert.equal(l.git(dflt, "rev-parse", "HEAD"), l.git(l.src, "rev-parse", "main"));
   assert.equal(l.git(dflt, "status", "--porcelain"), "", "default/ holds the base's files");
@@ -247,14 +246,14 @@ test("a kill inside the checkout: the next attach clones again and places defaul
 test("an empty Repo attaches: no checkout, and an empty base", async () => {
   const l = await layout();
   l.git(l.root, "init", "-q", "--bare", join(l.remotes, "empty.git"));
-  const req = { slots: [{ slot: "e", url: URL_, identity: IDENTITY }] };
+  const req = { slots: [{ slot: "e", url: URL_ }] };
   assert.deepEqual((await l.attach(req)).bases, { e: "" });
   assert.deepEqual((await l.attach(req)).bases, { e: "" }, "a second attach also works");
 });
 
 test("a key that an Agent gave a second value: a second attach sets one value again", async () => {
   const l = await layout();
-  const req = { slots: [{ slot: "app", url: URL_, identity: IDENTITY }] };
+  const req = { slots: [{ slot: "app", url: URL_ }] };
   await l.attach(req);
   const dflt = join(l.workRoot, "app", "default");
   l.git(dflt, "config", "--add", "filter.lfs.required", "false");
@@ -268,7 +267,7 @@ test("an empty Repo, then an Agent's work in default/ and the remote's first com
   const l = await layout();
   const bare = join(l.remotes, "empty.git");
   l.git(l.root, "init", "-q", "--bare", bare);
-  const req = { slots: [{ slot: "e", url: URL_, identity: IDENTITY }] };
+  const req = { slots: [{ slot: "e", url: URL_ }] };
   assert.deepEqual((await l.attach(req)).bases, { e: "" });
   const dflt = join(l.workRoot, "e", "default");
   // An Agent's commit, and an edit that it did not commit yet.
@@ -293,7 +292,7 @@ test("an empty Repo, then an Agent's work in default/ and the remote's first com
 test("a clone whose jr2.base someone removed: a re-attach forces nothing, keeps the work, and records the base", async () => {
   const l = await layout();
   withFiles(l);
-  const req = { slots: [{ slot: "app", url: URL_, identity: IDENTITY, ref: "develop" }] };
+  const req = { slots: [{ slot: "app", url: URL_, ref: "develop" }] };
   await l.attach(req);
   const dflt = join(l.workRoot, "app", "default");
   l.git(dflt, "config", "--unset", "jr2.base");
@@ -309,7 +308,7 @@ test("a clone whose jr2.base someone removed: a re-attach forces nothing, keeps 
 
 test("a re-attach writes no key that holds its value, and removes only a config.lock that a kill left", async () => {
   const l = await layout();
-  const req = { slots: [{ slot: "app", url: URL_, identity: IDENTITY }] };
+  const req = { slots: [{ slot: "app", url: URL_ }] };
   await l.attach(req);
   const dflt = join(l.workRoot, "app", "default");
   const lock = join(dflt, ".git", "config.lock");

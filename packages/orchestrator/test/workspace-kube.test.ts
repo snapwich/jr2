@@ -781,13 +781,8 @@ test("the Harness's key of the status reaches the mutual TLS of the attach: no b
     assert.equal(harness.requests.length, 1);
     assert.equal(harness.requests[0]!.url, "/attach");
     assert.equal(harness.requests[0]!.authorization, undefined, "the key is the credential, not a bearer");
-    const sent = JSON.parse(harness.requests[0]!.body.toString()) as {
-      slots: Array<{ slot: string; identity: string }>;
-    };
-    assert.deepEqual(
-      sent.slots.map((s) => [s.slot, s.identity]),
-      [["app", "github.com/acme/app"]],
-    );
+    const sent = JSON.parse(harness.requests[0]!.body.toString()) as unknown;
+    assert.deepEqual(sent, { slots: [{ slot: "app", url: "https://github.com/acme/app.git" }] });
 
     // A Harness that proves another key than the status gives: refused on its key, a fault.
     const other = pinnedHarness(makeKeyCert(), pins, (_r, res) => json(res, 200, { repos: {}, bases: {} }));

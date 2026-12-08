@@ -386,14 +386,12 @@ export type EchoRequest = { events: EchoEvent[] };
 // (ADR-0058). Idempotent: a second attach with the same body finds every clone present and answers
 // the same paths.
 
-/** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` (repo-identity.ts).
- * `url` is the Binding's own spelling, which the attach clones over the Sandbox's network (ADR-0051);
- * `ref` is the base that `default/` stays on and a new branch starts from, omitted for the Repo's
- * default branch. */
+/** One Repo Slot to attach. `url` is the Binding's own spelling, which the attach clones over the
+ * Sandbox's network (ADR-0051); `ref` is the base that `default/` stays on and a new branch starts
+ * from, omitted for the Repo's default branch. */
 export type AttachSlot = {
   slot: string;
   url: string;
-  identity: string;
   ref?: string;
   /** `"full"`: the clone takes every blob, not only those up to 1 MiB (ADR-0051). */
   clone?: "full";

@@ -503,16 +503,14 @@ export function attachFault(body: unknown): string | undefined {
   }
   const seen = new Set<string>();
   for (const s of b.slots as Array<Partial<Record<keyof AttachSlot, unknown>>>) {
-    if (s === null || typeof s !== "object") return "each attach slot must be { slot, url, identity, ref? }";
+    if (s === null || typeof s !== "object") return "each attach slot must be { slot, url, ref? }";
     if (!isName(s.slot)) return `attach slot ${JSON.stringify(s.slot)}: the slot must be a plain directory name`;
     if (s.slot.startsWith(".")) {
       return `attach slot "${s.slot}": a Repo Slot name cannot start with ".", because /work/.jr2/ is reserved for jr2 (ADR-0075)`;
     }
     if (seen.has(s.slot)) return `attach slot "${s.slot}" is named twice`;
     seen.add(s.slot);
-    for (const field of ["url", "identity"] as const) {
-      if (typeof s[field] !== "string" || s[field] === "") return `attach slot "${s.slot}" has no ${field}`;
-    }
+    if (typeof s.url !== "string" || s.url === "") return `attach slot "${s.slot}" has no url`;
     if (s.ref !== undefined && (typeof s.ref !== "string" || s.ref === "")) {
       return `attach slot "${s.slot}": ref must be a non-empty string`;
     }
