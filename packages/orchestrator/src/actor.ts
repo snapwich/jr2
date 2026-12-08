@@ -437,9 +437,12 @@ const HOLDS_READ_MS = 30_000;
 /** How long a Turn's fault that can be the loss of its Workspace's pods waits for the operator's
  * verdict (ADR-0021). The Harness settles the Turn as its pod ends, so the fault comes before the
  * verdict: 0.28 s and 0.38 s before it when the kubelet evicted a Custodian pod on the `@kind`
- * tier (2026-12-08). The bound is far above that, for a loaded node whose kubelet writes the pod's
- * end late, and it is the time that a fault which is not a loss waits in vain. */
-const LOSS_VERDICT_MS = 15_000;
+ * tier (2026-12-08). The bound must be longer than the operator's longest wait for a verdict: for a
+ * pod that ended with no reason of its own, it waits for the kubelet's Evicted Event until 10 s
+ * after the pod's last container ended (`EvictedEventWait` in the operator), and reads again each
+ * 2 s. 20 s is that wait, plus its read, plus a margin for the watch. A model error settles as a
+ * cut stream does, so it waits this long in vain. */
+const LOSS_VERDICT_MS = 20_000;
 
 /** How long, after a Lost verdict, the actor waits for the wrapper's `workspace.lost` to stop it
  * before it faults: the lease delivers the loss on the same watch event, so the stop is at once. */
@@ -500,7 +503,7 @@ export type AgentRunOptions = {
   holdsReadMs?: number;
   /**
    * How long a Turn's fault that can be the loss of its Workspace's pods waits for the operator's
-   * verdict before it goes to the Machine (ADR-0021). Default 15 s; a seam for tests, never an
+   * verdict before it goes to the Machine (ADR-0021). Default 20 s; a seam for tests, never an
    * author dial.
    */
   lossVerdictMs?: number;

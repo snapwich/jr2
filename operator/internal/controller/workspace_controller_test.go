@@ -635,7 +635,7 @@ var _ = Describe("Workspace Controller", func() {
 		Expect(w.Status.Phase).To(Equal(jr2v1alpha1.PhaseLost))
 		Expect(w.Status.Lost.Pod).To(Equal(ws.RoleSandbox))
 		Expect(w.Status.Lost.Reason).To(Equal("PodSucceeded"))
-		Expect(w.Status.Lost.Message).To(Equal("the sandbox pod " + name + " ended Succeeded with no reason of its own, and no Evicted Event of it came in 30s"))
+		Expect(w.Status.Lost.Message).To(Equal("the sandbox pod " + name + " ended Succeeded with no reason of its own, and no Evicted Event of it came in 10s"))
 	})
 
 	It("does not take a pod that another controller owns as the Sandbox's pod", func() {

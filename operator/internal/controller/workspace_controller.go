@@ -47,8 +47,12 @@ const keyReadBudget = 5 * time.Second
 // EvictedEventWait bounds how long the operator waits for the kubelet's Evicted Event of a pod of
 // the pair that ended with no reason of its own, from the time that its last container ended
 // (ADR-0021). The kubelet writes the Event before it kills the pod, but the write goes through its
-// event broadcaster, so the Event can come after the pod's phase.
-const EvictedEventWait = 30 * time.Second
+// event broadcaster, so the Event can come after the pod's phase (on the `@kind` tier it came 2 s
+// before the pod ended). It must be shorter than the Orchestrator's hold of a Turn's fault for the
+// verdict (LOSS_VERDICT_MS, 20 s, in packages/orchestrator/src/actor.ts), less the 2 s between two
+// reads: else the fault of a Turn goes on before the verdict, and the body does not get
+// `workspace.lost`.
+const EvictedEventWait = 10 * time.Second
 
 // Finalizer holds the delete of a Workspace object until its pods are gone, because a retry can
 // take the name of a pod that is still going away (ADR-0021).
