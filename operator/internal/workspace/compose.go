@@ -464,6 +464,8 @@ func CustodianPod(in Input, pushSecrets []string) (*corev1.Pod, error) {
 		Name:  "harness",
 		Image: in.C.Kit.Harness.Image,
 		Env:   harnessEnv(in, shareCPU, shareMem),
+		// `harness.envFrom` (ADR-0059, ADR-0076): each `env` entry wins over a key of the same name.
+		EnvFrom: in.C.HarnessEnv.EnvFrom,
 		Ports: []corev1.ContainerPort{
 			tcp("guest-harness", PortGuestHarness), tcp("orch-harness", PortOrchHarness), tcp("harness-keys", PortHarnessKeys),
 		},
@@ -639,7 +641,8 @@ func PushSecrets(f *WorkspaceFacts, creds []GitCredential, repos []RepoEntry) []
 	return out
 }
 
-// harnessEnv is the env of the `harness` container (ADR-0058, ADR-0059, ADR-0062): its placement,
+// harnessEnv is the env of the `harness` container (ADR-0058, ADR-0059, ADR-0062): first the
+// Instance's `harness.env` (ADR-0076), then jr2's own, so a name of both is jr2's: its placement,
 // the Orchestrator's key and address, the value that its listener for the guest agent accepts, its key folder, the Sandbox's CPUs
 // and memory, the harness config, the names of the Held secrets whose Stand-ins it holds, those
 // that the `workspace()` grants, the project context, and `proxy`'s loopback listener.
@@ -648,7 +651,8 @@ func harnessEnv(in Input, shareCPU, shareMem resource.Quantity) []corev1.EnvVar 
 	// Custodian's, so it reads them from here: the `sandbox` container's share, the CPUs rounded
 	// up as the Downward API rounds `JR2_CPUS`, the memory in bytes.
 	harnessValue, _ := GuestValues(in.WS.Spec.Value)
-	env := []corev1.EnvVar{
+	env := append([]corev1.EnvVar{}, in.C.HarnessEnv.Env...)
+	env = append(env, []corev1.EnvVar{
 		{Name: EnvPlacement, Value: in.WS.Name},
 		{Name: EnvOrchestratorKey, Value: in.WS.Spec.PublicKey},
 		{Name: EnvOrchestratorAddr, Value: in.C.Orchestrator.Address},
@@ -662,7 +666,7 @@ func harnessEnv(in Input, shareCPU, shareMem resource.Quantity) []corev1.EnvVar 
 		// The emptyDir of its conversations (ADR-0005): the Harness's default is a folder of the
 		// Sandbox placement, which this container does not have.
 		{Name: EnvConversations, Value: ConversationsDir},
-	}
+	}...)
 	if len(in.C.HarnessConfig) > 0 {
 		env = append(env, corev1.EnvVar{Name: EnvHarnessJSON, Value: string(in.C.HarnessConfig)})
 	}

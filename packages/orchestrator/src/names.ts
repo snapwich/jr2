@@ -128,8 +128,10 @@ export function callerTokenSecret(name: string): string {
   return `jr2-caller-${name}`;
 }
 
-/** A Secret of the older design that held the literal `harness.env` values. No pod reads it: `jr2 up`
- * deletes it where it finds it. */
+/** The Secret of the literal values of `harness.env` (ADR-0013, ADR-0059): the `harness` container of
+ * each Custodian reads each one by a `secretKeyRef` (`harnessEnvOf`). `jr2 up` writes it while
+ * `harness.env` has a literal value, and deletes it when none is left. The operator's
+ * `HarnessEnvSecret` is the same name. */
 export const HARNESS_ENV_SECRET = "jr2-harness-env";
 
 /** The instance's trust ConfigMap (ADR-0020): the user's `harness.caBundle` as `ca.crt`, and

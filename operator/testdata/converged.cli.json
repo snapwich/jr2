@@ -101,6 +101,35 @@
       }
     }
   },
+  "harnessEnv": {
+    "env": [
+      {
+        "name": "TEAM_REGION",
+        "valueFrom": {
+          "secretKeyRef": {
+            "name": "jr2-harness-env",
+            "key": "TEAM_REGION"
+          }
+        }
+      },
+      {
+        "name": "TEAM_ZONE",
+        "valueFrom": {
+          "configMapKeyRef": {
+            "name": "team",
+            "key": "zone"
+          }
+        }
+      }
+    ],
+    "envFrom": [
+      {
+        "secretRef": {
+          "name": "team-env"
+        }
+      }
+    ]
+  },
   "workspaces": {
     "ws-eb64aeeb48406af4": {
       "image": "registry.local/jr2-demo/sandbox-default@sha256:4444444444444444444444444444444444444444444444444444444444444444",

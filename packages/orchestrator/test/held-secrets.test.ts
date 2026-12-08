@@ -17,6 +17,7 @@ import {
   PROVIDER_KEY_NAME,
   isProxyEnv,
   PROXY_ENV,
+  LOADER_ENV,
   RESERVED_HELD_ENV,
   standIn,
   type HeldLookups,
@@ -198,7 +199,7 @@ test("a JR2_ name in harness.env, or a JR2_ key that harness.envFrom loads, is r
       { harness: { envFrom: [{ prefix: "JR2_", configMapRef: { name: "c" } }] } },
       { envFromKeys: new Map([["configmap/c", ["X"]]]) },
     ),
-    /carries JR2_X/,
+    /^harness\.envFrom\[0\]\.prefix JR2_ makes names of jr2's own/,
   );
 });
 
@@ -207,39 +208,6 @@ test("warn, never refuse: a signing credential in harness.env names the gateway 
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /AWS_SECRET_ACCESS_KEY.*cannot be held.*gateway/);
   assert.ok(!warnings[0]!.includes(SECRET));
-});
-
-// ADR-0076: the Harness process reads a credential file that harness.env names. A path in a folder
-// that the domain writes is refused; any other path is a warning, since the image decides whether the
-// Sandbox's user can write it.
-test("a credential file in harness.env: refused in a folder the Agent's code writes, else a warning (ADR-0076)", () => {
-  for (const value of [
-    "/work/app/.aws/config",
-    "/tmp/creds.json",
-    "/home/jr2/.aws/config",
-    "relative/aws",
-    "/etc/../tmp/x",
-  ]) {
-    assert.match(
-      refusal({ harness: { env: [{ name: "AWS_CONFIG_FILE", value }] } }),
-      /harness\.env\[0\] sets AWS_CONFIG_FILE .*the Harness process reads that file/,
-      value,
-    );
-  }
-  const { warnings } = rules({
-    harness: { env: [{ name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/etc/gcp/key.json" }] },
-  });
-  assert.ok(
-    warnings.some((w) => /GOOGLE_APPLICATION_CREDENTIALS: the Harness process reads "\/etc\/gcp\/key\.json"/.test(w)),
-  );
-  const fromEnvFrom = rules(
-    { harness: { envFrom: [{ configMapRef: { name: "aws" } }] } },
-    { envFromKeys: new Map([["configmap/aws", ["AWS_CONFIG_FILE"]]]) },
-  ).warnings;
-  assert.ok(
-    fromEnvFrom.some((w) => /harness\.envFrom\[0\] sets AWS_CONFIG_FILE/.test(w)),
-    fromEnvFrom.join("\n"),
-  );
 });
 
 test("R2: the kit's names are not a held secret's to take", () => {
@@ -308,7 +276,7 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
       assert.equal(isProxyEnv(form), true, form);
       assert.match(
         refusal({ harness: { env: [{ name: form, value: "http://p" }] } }),
-        new RegExp(`^harness\\.env\\[0\\] sets ${form}, and a Harness pod has no proxy`),
+        new RegExp(`^harness\\.env\\[0\\] sets ${form}, a proxy variable, and a Harness pod has no proxy`),
         form,
       );
       // A held secret's name has no lower-case letter at all ([A-Z_][A-Z0-9_]*).
@@ -318,11 +286,47 @@ test("the lists of the kit's env names are the table's: R2 refuses each name, ha
   // The fold is of the proxy names alone, and of ASCII alone: `ſ` (U+017F) is not `S`.
   for (const name of ["HTTPS_PROXY_2", "MY_HTTPS_PROXY", "HTTPſ_PROXY"]) assert.equal(isProxyEnv(name), false, name);
   rules({ harness: { env: [{ name: "Ssl_Cert_File", value: "/x" }] } });
-  // harness.env may set PATH and a loader variable: the Agent's programs get it, and the Harness
-  // process drops it (config.ts, harness.env).
-  for (const name of table.of("loader", "container", "domain").filter((n) => !n.startsWith("JR2_"))) {
+  // harness.env reaches the Harness alone (ADR-0076): it refuses a loader variable and HOME, and
+  // may set the Sandbox's own names, such as PATH and TMPDIR, which it never reaches.
+  assert.deepEqual([...LOADER_ENV].sort(), table.of("loader"));
+  for (const name of [...table.of("loader"), "HOME"]) {
+    assert.match(
+      refusal({ harness: { env: [{ name, value: "/x" }] } }),
+      new RegExp(`^harness\\.env\\[0\\] sets ${name},`),
+      name,
+    );
+  }
+  for (const name of table.of("container", "domain").filter((n) => !n.startsWith("JR2_") && n !== "HOME")) {
     rules({ harness: { env: [{ name, value: "/x" }] } });
   }
+});
+
+// ADR-0059, ADR-0076: a key of a Secret or a ConfigMap that harness.envFrom loads is an env name of
+// the Harness container, so it takes the name rules of harness.env, as the kubelet writes it
+// (`prefix` first). A prefix that starts with JR2_ makes each key a name of jr2's.
+test("each key that harness.envFrom loads takes the name rules of harness.env (ADR-0059, ADR-0076)", async () => {
+  const table = await reservedEnvTable();
+  for (const key of [...table.of("trust", "proxy", "loader"), "HOME", "https_proxy"]) {
+    assert.match(
+      refusal(
+        { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
+        { envFromKeys: new Map([["configmap/c", ["LOG_LEVEL", key]]]) },
+      ),
+      new RegExp(`^harness\\.envFrom\\[0\\] loads ConfigMap "c", which carries ${key},`),
+      key,
+    );
+  }
+  assert.match(
+    refusal({ harness: { envFrom: [{ prefix: "JR2_", secretRef: { name: "empty" } }] } }, { envFromKeys: new Map() }),
+    /^harness\.envFrom\[0\]\.prefix JR2_ makes names of jr2's own/,
+  );
+  assert.equal(
+    rules(
+      { harness: { envFrom: [{ configMapRef: { name: "c" } }] } },
+      { envFromKeys: new Map([["configmap/c", ["PATH", "TMPDIR", "LOG_LEVEL"]]]) },
+    ).manifest.secrets.length,
+    0,
+  );
 });
 
 test("R3: one name held twice, or held and set by harness.env", () => {
@@ -497,6 +501,37 @@ test("R13: a held Secret key that harness.env or harness.envFrom also hands the 
   );
 });
 
+// ADR-0059, ADR-0068: the value of each entry of `secrets` is held — by a Custodian's `proxy` or
+// an Effector — wherever it is placed, so harness.env never reads it, also when no Harness claims it.
+test("R13: a Secret key that an entry of secrets reads, held or not by a Harness, never reaches harness.env", () => {
+  // No Harness claims `slack`: an Effector holds it (ADR-0068).
+  const refusal = (config: JR2Config): string => {
+    assert.throws(() => heldSecretsOf(config, new Set()));
+    try {
+      heldSecretsOf(config, new Set());
+    } catch (err) {
+      return (err as Error).message;
+    }
+    return "";
+  };
+  const config = (extra: JR2Config["harness"]): JR2Config => ({
+    secrets: [{ name: "slack", valueFrom: { secretKeyRef: { name: "user-slack", key: "webhook" } } }],
+    harness: { ...extra },
+  });
+  assert.match(
+    refusal(config({ env: [{ name: "HOOK", valueFrom: { secretKeyRef: { name: "user-slack", key: "webhook" } } }] })),
+    /^harness\.env\[0\] reads key "webhook" of Secret "user-slack", which slack holds/,
+  );
+  assert.match(
+    refusal(config({ envFrom: [{ secretRef: { name: "user-slack" } }] })),
+    /^harness\.envFrom\[0\] loads Secret "user-slack", which slack holds/,
+  );
+  assert.match(
+    refusal({ secrets: [{ name: "slack", value: SECRET }], harness: { env: [{ name: "COPY", value: SECRET }] } }),
+    /^harness\.env\[0\] \(COPY\) is set to the value slack holds/,
+  );
+});
+
 test("R13: a harness.env literal equal to a held literal", () => {
   assert.match(
     refusal(held({}, { env: [{ name: "COPY", value: SECRET }] })),
@@ -542,13 +577,13 @@ test("R13: the kit's Secrets never reach the Harness, by env or envFrom, whateve
 test("R11: harness.env may not set a proxy or a trust variable, whether or not a secret is held (ADR-0084)", () => {
   assert.match(
     refusal(held({}, { env: [{ name: "HTTPS_PROXY", value: "http://corp-proxy:3128" }] })),
-    /harness\.env\[0\] sets HTTPS_PROXY, and a Harness pod has no proxy/,
+    /harness\.env\[0\] sets HTTPS_PROXY, a proxy variable, and a Harness pod has no proxy/,
   );
   // Nothing held: a Harness pod is on the Fence all the same, so no proxy, and jr2 sets the trust.
   for (const name of ["HTTPS_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"]) {
     assert.throws(
       () => rules({ harness: { env: [{ name, value: "http://p" }] } }),
-      new RegExp(`harness\\.env\\[0\\] sets ${name}, and a Harness pod has no proxy`),
+      new RegExp(`harness\\.env\\[0\\] sets ${name}, a proxy variable, and a Harness pod has no proxy`),
     );
   }
   assert.throws(

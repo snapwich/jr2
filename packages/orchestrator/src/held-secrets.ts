@@ -24,13 +24,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { isStdioServer, type JR2Config, type HarnessEnvVar } from "./config.ts";
-import {
-  CREDENTIAL_FILES,
-  DOMAIN_WRITABLE_ROOTS,
-  MODEL_KEYS,
-  MODEL_KEY_PROVIDERS,
-  SIGNING_CREDENTIALS,
-} from "./model-keys.ts";
+import { MODEL_KEYS, MODEL_KEY_PROVIDERS, SIGNING_CREDENTIALS } from "./model-keys.ts";
 import {
   CUSTODIAN_SERVICE,
   HELD_CA_SECRET,
@@ -207,18 +201,64 @@ export function isProxyEnv(name: string): boolean {
   return PROXY_ENV.includes(name.replace(/[a-z]/g, (c) => c.toUpperCase()));
 }
 
+/** The variables that make node, OpenSSL, glibc or ld.so load code from a path (ADR-0076). No held
+ * secret (R2) and no name of `harness.env` (R11) takes one: the Harness process loads no code from a
+ * path that its env names. operator/testdata/reserved-env.json is the one table of jr2's own env
+ * names; a test compares this list with its role `loader`. */
+export const LOADER_ENV: readonly string[] = [
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_COMPILE_CACHE",
+  "NODE_REPL_EXTERNAL_MODULE",
+  "OPENSSL_CONF",
+  "OPENSSL_CONF_INCLUDE",
+  "OPENSSL_MODULES",
+  "OPENSSL_ENGINES",
+  "GCONV_PATH",
+];
+
+/**
+ * Why a name of the Harness container's env from the user — a name of `harness.env`, or a key that
+ * `harness.envFrom` loads, with its prefix — is jr2's (R11, ADR-0059, ADR-0076), or undefined when
+ * the user may set it. These names reach the `harness` container of each Custodian and the check
+ * container of the provider check pod, and never the Sandbox. A known model key is R1's.
+ */
+export function harnessEnvNameFault(name: string): string | undefined {
+  if (name.startsWith("JR2_")) return "JR2_ names are jr2's own, and the Harness takes them from jr2 alone (ADR-0076)";
+  if (MECHANISM_ENV.includes(name)) {
+    return (
+      "a trust variable, which is jr2's own: the Harness trusts no CA, because each of its calls goes to the " +
+      "Custodian's proxy on the pod's loopback. Put a private CA in harness.caBundle (ADR-0059)"
+    );
+  }
+  if (isProxyEnv(name)) {
+    return (
+      "a proxy variable, and a Harness pod has no proxy: each call goes to the Custodian's proxy, which sends nothing " +
+      "on to another proxy. " +
+      "Give each host the pod calls an Egress entry (ADR-0059, ADR-0084)"
+    );
+  }
+  if (LOADER_ENV.includes(name)) {
+    return "a variable that loads code from a path into the Harness process, which loads none (ADR-0076)";
+  }
+  if (name === "HOME") return "which the Harness process keeps as its own (ADR-0076)";
+  return undefined;
+}
+
 /** The names that no held secret may take (R2): its Stand-in is an env value of that name in the
- * Agent's domain (ADR-0059). They are the trust and the proxy variables, a variable that loads code
- * (`LD_PRELOAD`), the ones jr2 sets in a Sandbox's container (`PATH`, `HOME`, the CPU hints), and
- * the ones the Harness sets in the domain's env. A `JR2_` name is the kit's too. They are each name
- * of operator/testdata/reserved-env.json, which the operator's converge and the Harness refuse as
- * well; a test compares the two. A held secret's name has no lower-case letter, so the upper-case
- * form of a proxy variable is each form that it can take. `harness.env` may set the others on
- * purpose (R11). */
+ * Agent's domain (ADR-0059). They are the trust and the proxy variables, the variables that load
+ * code (`LOADER_ENV`), the ones jr2 sets in a Sandbox's container (`PATH`, `HOME`, the CPU hints),
+ * and the ones the Harness sets in the domain's env. A `JR2_` name is the kit's too. They are each
+ * name of operator/testdata/reserved-env.json, which the operator's converge and the Harness refuse
+ * as well; a test compares the two. A held secret's name has no lower-case letter, so the upper-case
+ * form of a proxy variable is each form that it can take. */
 export const RESERVED_HELD_ENV: readonly string[] = [
   ...MECHANISM_ENV,
   ...PROXY_ENV,
-  "LD_PRELOAD",
+  ...LOADER_ENV,
   "PATH",
   "HOME",
   "OMP_NUM_THREADS",
@@ -304,7 +344,8 @@ export function leafStem(host: string, port: number): string {
 /** The inputs `heldSecretsOf` cannot compute: what the cluster holds, read by `jr2 up`. */
 export type HeldLookups = {
   /** The key NAMES (never the values) of each Secret and ConfigMap `harness.envFrom` names, by
-   * `secret/<name>` or `configmap/<name>` — R1 refuses a known model key among them. */
+   * `secret/<name>` or `configmap/<name>` — R1 refuses a known model key among them, and R11 a name
+   * of jr2's. */
   envFromKeys?: ReadonlyMap<string, readonly string[]>;
   /** The key names of a Secret a `valueFrom.secretKeyRef` names, or undefined when it does not
    * exist in the namespace (R10). */
@@ -399,40 +440,44 @@ export function heldSecretsOf(
     serverHosts.set(declared.secret, [...(serverHosts.get(declared.secret) ?? []), { server, ...target, path }]);
   }
 
-  // jr2's own names (ADR-0076): the Harness's start takes a `JR2_` name from jr2's composition alone,
-  // and refuses to start on an envFrom key that starts with `JR2_` (`effector nocore --harness-env`).
-  // A user's `JR2_MENU_ONLY` or `JR2_START_ENV` would turn the domain off or replace its env.
+  // jr2's own names first (ADR-0076): a `JR2_` name of `harness.env`, and each name of jr2's among
+  // the keys that `harness.envFrom` loads, as the kubelet writes them (`prefix` first). The other
+  // names of `harness.env` are R11's, below.
   for (const [i, v] of env.entries()) {
     if (v.name.startsWith("JR2_")) {
       throw new Error(
-        `harness.env[${i}] sets ${v.name}: JR2_ names are jr2's own, and the Harness takes them from jr2 alone ` +
-          "(ADR-0076). Name the env var your program reads.",
+        `harness.env[${i}] sets ${v.name}: ${harnessEnvNameFault(v.name)}. Name the env var your program reads.`,
       );
     }
   }
   for (const [i, ref] of (harness.envFrom ?? []).entries()) {
+    if (ref.prefix !== undefined && ref.prefix.startsWith("JR2_")) {
+      throw new Error(
+        `harness.envFrom[${i}].prefix ${ref.prefix} makes names of jr2's own: JR2_ names are jr2's, and the Harness ` +
+          "takes them from jr2 alone (ADR-0076). Give the source another prefix.",
+      );
+    }
     const lookup = ref.secretRef
       ? `secret/${ref.secretRef.name}`
       : ref.configMapRef
         ? `configmap/${ref.configMapRef.name}`
         : "";
-    const own = (lookups.envFromKeys?.get(lookup) ?? [])
-      .map((key) => (ref.prefix ?? "") + key)
-      .find((key) => key.startsWith("JR2_"));
-    if (own !== undefined) {
+    for (const key of (lookups.envFromKeys?.get(lookup) ?? []).map((k) => (ref.prefix ?? "") + k)) {
+      const fault = harnessEnvNameFault(key);
+      if (fault === undefined) continue;
       const where = ref.secretRef ? `Secret "${ref.secretRef.name}"` : `ConfigMap "${ref.configMapRef?.name}"`;
       throw new Error(
-        `harness.envFrom[${i}] loads ${where}, which carries ${own}: JR2_ names are jr2's own, and the Harness ` +
-          "does not start with one from envFrom (ADR-0076). Drop the key, or give the source a prefix.",
+        `harness.envFrom[${i}] loads ${where}, which carries ${key}, ${fault}. ` +
+          "Drop the key, or give the source a prefix.",
       );
     }
   }
 
-  // R1: a known model key the Agent could read.
+  // R1: a known model key. The Harness holds Stand-ins only, and the key is held instead (ADR-0059).
   for (const [i, v] of env.entries()) {
     if (!(v.name in MODEL_KEYS)) continue;
     throw new Error(
-      `harness.env[${i}] sets ${v.name}, a model key the Agent could read and take out of the pod — hold it ` +
+      `harness.env[${i}] sets ${v.name}, a model key, and the Harness holds Stand-ins only — hold it ` +
         `instead: secrets: [${heldLine(v)}] (ADR-0059)`,
     );
   }
@@ -448,7 +493,8 @@ export function heldSecretsOf(
     if (known === undefined) continue;
     const where = ref.secretRef ? `Secret "${ref.secretRef.name}"` : `ConfigMap "${ref.configMapRef?.name}"`;
     throw new Error(
-      `harness.envFrom[${i}] loads ${where}, which carries ${known} — a model key the Agent could read. Hold it ` +
+      `harness.envFrom[${i}] loads ${where}, which carries ${known} — a model key, and the Harness holds Stand-ins ` +
+        "only. Hold it " +
         `instead: secrets: [{ name: "${known}", valueFrom: { secretKeyRef: { name: "${ref.secretRef?.name ?? "<secret>"}", key: "${known}" } } }], ` +
         `and drop the key from that ${ref.secretRef ? "Secret" : "ConfigMap"} (ADR-0059)`,
     );
@@ -457,41 +503,8 @@ export function heldSecretsOf(
     if (SIGNING_CREDENTIALS.includes(v.name)) {
       warnings.push(
         `harness.env sets ${v.name}: a signing credential cannot be held (a Stand-in cannot be swapped into a ` +
-          "signature), so the Agent can read it — route the provider through a gateway that holds it, and hold " +
-          "the gateway's key instead (ADR-0059)",
-      );
-    }
-  }
-
-  // A credential file that the Harness process reads (ADR-0076): never one that the domain writes.
-  for (const [i, v] of env.entries()) {
-    if (!CREDENTIAL_FILES.includes(v.name)) continue;
-    const path = v.value;
-    if (path !== undefined) {
-      const writable = DOMAIN_WRITABLE_ROOTS.find((root) => path === root || path.startsWith(`${root}/`));
-      if (!path.startsWith("/") || writable !== undefined || path.split("/").includes("..")) {
-        throw new Error(
-          `harness.env[${i}] sets ${v.name} to "${path}", ${writable !== undefined ? `which is in ${writable}, a folder the Agent's code writes` : "which is not an absolute path"}: the Harness process reads that file, and code that writes it acts outside the Agent's confinement (ADR-0076). Point it at a file of the image that the Sandbox's user cannot write.`,
-        );
-      }
-    }
-    warnings.push(
-      `harness.env sets ${v.name}: the Harness process reads ${path !== undefined ? `"${path}"` : "the file it names"}, ` +
-        "so the Sandbox's user must not be able to write it — a folder of the image that the user owns is one the " +
-        "Agent's code writes (ADR-0076)",
-    );
-  }
-  for (const [i, ref] of (harness.envFrom ?? []).entries()) {
-    const lookup = ref.secretRef
-      ? `secret/${ref.secretRef.name}`
-      : ref.configMapRef
-        ? `configmap/${ref.configMapRef.name}`
-        : "";
-    for (const key of (lookups.envFromKeys?.get(lookup) ?? []).map((k) => (ref.prefix ?? "") + k)) {
-      if (!CREDENTIAL_FILES.includes(key)) continue;
-      warnings.push(
-        `harness.envFrom[${i}] sets ${key}: the Harness process reads the file it names, so the Sandbox's user must ` +
-          "not be able to write it — a folder of the image that the user owns is one the Agent's code writes (ADR-0076)",
+          "signature), so the Harness container holds the credential itself — route the provider through a gateway " +
+          "that holds it, and hold the gateway's key instead (ADR-0059)",
       );
     }
   }
@@ -544,21 +557,11 @@ export function heldSecretsOf(
     });
   }
 
-  // R11: the mechanism's names are the mechanism's, and no Harness pod has a proxy.
+  // R11: the trust, proxy and loader variables and HOME are jr2's: the Harness process takes no CA, no
+  // proxy, no code from a path and no HOME from the user (ADR-0059, ADR-0076).
   for (const [i, v] of env.entries()) {
-    if (MECHANISM_ENV.includes(v.name)) {
-      throw new Error(
-        `harness.env[${i}] sets ${v.name}, a trust variable, which is jr2's own: the pod trusts the CA whose ` +
-          "leaves the Custodian shows. Drop the entry; put a private CA in harness.caBundle (ADR-0059).",
-      );
-    }
-    if (isProxyEnv(v.name)) {
-      throw new Error(
-        `harness.env[${i}] sets ${v.name}, and a Harness pod has no proxy: each connection goes through the ` +
-          "Fence to the Custodian, which sends nothing on to a proxy. Drop the entry; give each host the " +
-          "pod calls an Egress entry (ADR-0059, ADR-0084).",
-      );
-    }
+    const fault = harnessEnvNameFault(v.name);
+    if (fault !== undefined) throw new Error(`harness.env[${i}] sets ${v.name}, ${fault}. Drop the entry.`);
   }
 
   const envNames = new Set(env.map((v) => v.name));
@@ -668,31 +671,40 @@ export function heldSecretsOf(
 
   // R13: a held value the Harness container is also handed, under any name, is not held — `env`
   // wins only a same-name collision (R3), so the Stand-in cannot cover it under another name. The
-  // kit's own Secrets are never the Harness's, whatever is held.
+  // value of each entry of `secrets` is held, by a Custodian's `proxy` or an Effector (ADR-0068),
+  // whether or not a Harness claims it. The kit's own Secrets are never the Harness's.
   const heldBy = (secret: string, key?: string): string | undefined =>
     secrets.find(
       (b) => b.source.kind === "secret" && b.source.secret === secret && (key === undefined || b.source.key === key),
+    )?.name ??
+    (config.secrets ?? []).find(
+      (e) => e.valueFrom?.secretKeyRef.name === secret && (key === undefined || e.valueFrom.secretKeyRef.key === key),
     )?.name;
+  // Each literal of `secrets`, by its name: the claimed ones (`values`), then the others.
+  const literals: Record<string, string> = { ...values };
+  for (const e of config.secrets ?? []) {
+    if (e.value !== undefined && e.value !== "" && literals[e.name] === undefined) literals[e.name] = e.value;
+  }
   for (const [i, v] of env.entries()) {
     const ref = (v.valueFrom as { secretKeyRef?: { name?: string; key?: string } } | undefined)?.secretKeyRef;
     if (ref?.name !== undefined && isKitSecret(ref.name)) {
       throw new Error(
-        `harness.env[${i}] (${v.name}) reads Secret "${ref.name}", which is the kit's and never the Harness's — the ` +
-          "Agent would read it. Drop the entry (ADR-0059)",
+        `harness.env[${i}] (${v.name}) reads Secret "${ref.name}", which is the kit's and never the Harness's. ` +
+          "Drop the entry (ADR-0059)",
       );
     }
     const by = ref?.name !== undefined ? heldBy(ref.name, ref.key) : undefined;
     if (by !== undefined) {
       throw new Error(
-        `harness.env[${i}] reads key "${ref!.key}" of Secret "${ref!.name}", which ${by} holds — the Agent would ` +
-          `read it as ${v.name}. Drop the entry; the Harness sees the Stand-in as ${by} (ADR-0059)`,
+        `harness.env[${i}] reads key "${ref!.key}" of Secret "${ref!.name}", which ${by} holds — the Harness ` +
+          `would hold the value as ${v.name}. Drop the entry; the Harness holds Stand-ins only (ADR-0059)`,
       );
     }
-    const same = v.value !== undefined ? Object.keys(values).find((n) => values[n] === v.value) : undefined;
+    const same = v.value !== undefined ? Object.keys(literals).find((n) => literals[n] === v.value) : undefined;
     if (same !== undefined) {
       throw new Error(
-        `harness.env[${i}] (${v.name}) is set to the value ${same} holds — the Agent would read it there. Drop the ` +
-          `entry; the Harness sees the Stand-in as ${same} (ADR-0059)`,
+        `harness.env[${i}] (${v.name}) is set to the value ${same} holds — the Harness would hold the value. Drop ` +
+          `the entry; the Harness holds Stand-ins only (ADR-0059)`,
       );
     }
   }
@@ -701,15 +713,15 @@ export function heldSecretsOf(
     if (secret === undefined) continue;
     if (isKitSecret(secret)) {
       throw new Error(
-        `harness.envFrom[${i}] loads Secret "${secret}", which is the kit's and never the Harness's — the Agent ` +
-          "would read every key of it. Drop the entry (ADR-0059)",
+        `harness.envFrom[${i}] loads Secret "${secret}", which is the kit's and never the Harness's. ` +
+          "Drop the entry (ADR-0059)",
       );
     }
     const by = heldBy(secret);
     if (by !== undefined) {
       throw new Error(
-        `harness.envFrom[${i}] loads Secret "${secret}", which ${by} holds — the Agent would read every key of it ` +
-          "from its env. Move the held key to a Secret harness.envFrom does not load (ADR-0059)",
+        `harness.envFrom[${i}] loads Secret "${secret}", which ${by} holds — the Harness would hold ` +
+          "the value. Move the held key to a Secret harness.envFrom does not load (ADR-0059)",
       );
     }
   }

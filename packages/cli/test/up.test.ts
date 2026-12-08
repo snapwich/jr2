@@ -3365,7 +3365,7 @@ test("secret: token + signing key persist across re-runs; harness.env literals m
   assert.equal(instance.stringData.API_KEY, undefined, "config env values are not beside the Instance token");
 });
 
-test("`jr2 up` writes no Secret that no pod reads (jr2-held-ca, jr2-held-tls, jr2-harness-env), and deletes each one that an earlier Kit wrote (ADR-0059, ADR-0084)", async () => {
+test("`jr2 up` writes no Secret that no pod reads (jr2-held-ca, jr2-held-tls, and jr2-harness-env with no literal of harness.env), and deletes each one that an earlier Kit wrote (ADR-0059, ADR-0084)", async () => {
   for (const root of [await mkInstance(`export default { name: "myinst" };\n`), await fullInstance()]) {
     const w = mkWorld(root);
     assert.equal(await up(["--yes"], w.io), 0, w.err.join(""));
@@ -3588,10 +3588,9 @@ test("a held secret's name that is a key of an envFrom Secret is refused, naming
   await assert.rejects(
     () => up(["--yes"], prefixed.io),
     (err: Error) => {
-      // A JR2_ name from envFrom is refused first: JR2_ names are jr2's own (ADR-0076). R14 for a
+      // A prefix that makes JR2_ names is refused first: JR2_ names are jr2's own (ADR-0076). R14 for a
       // held name of the user's own is the test below.
-      assert.match(err.message, /harness\.envFrom\[1\] loads Secret "keys", which carries JR2_PROVIDER_API_KEY/);
-      assert.match(err.message, /JR2_ names are jr2's own/);
+      assert.match(err.message, /harness\.envFrom\[1\]\.prefix JR2_PROVIDER_ makes names of jr2's own/);
       assert.doesNotMatch(err.message, /sk-provider-value/, "never a value");
       return true;
     },
@@ -3800,7 +3799,7 @@ test("the preflight says that a model with no held key is called with none, and 
     line ?? "",
     /with no held key \(no Harness holds a key of "openai", so pi finds none\), through the check pod's proxy, as a Turn calls it/,
   );
-  // No Harness container and no check container gets `harness.env`: nothing of it reaches the call.
+  // A model key in `harness.env` is refused (R1), so the check claims no credential from it.
   assert.doesNotMatch(line ?? "", /env/);
 });
 
@@ -3853,10 +3852,11 @@ test("podFault: the hint follows the kubelet's reason, and names the check pod's
   assert.match(pull, /where an ordinary pod of the Instance's namespace lands \(ADR-0052\)/);
   assert.doesNotMatch(pull, /Sandbox|Instance Harness/);
   assert.match(podFault(end({ stuck: "proxy: ImagePullBackOff" }), pod), /cannot pull ghcr\.io\/x\/jr2-proxy:1/);
-  // The check container gets no `harness.env` and no `harness.envFrom`: its env names only its own ConfigMap.
+  // The check container's env names its own ConfigMap, and each Secret and ConfigMap of `harness.env` and
+  // `harness.envFrom` (ADR-0076): the user's own objects, which `jr2 up` checks only in part.
   const config = podFault(end({ stuck: "check: CreateContainerConfigError" }), pod);
-  assert.doesNotMatch(config, /harness\.env/);
   assert.match(config, /ConfigMap jr2-provider-preflight-ab12cd34-0 .* a jr2 defect/);
+  assert.match(config, /harness\.env or harness\.envFrom names/);
   // Its volumes: its own ConfigMaps and the Secret of the held values, or a Secret that a `valueFrom` names. No
   // Stand-in is in a Secret.
   const mount = podFault(end({ stuck: 'FailedMount: MountVolume.SetUp failed for volume "held-secrets"' }), pod);
@@ -6839,6 +6839,79 @@ test("with operator.manage: false, each request of `jr2 up` that names jr2-syste
 });
 
 // --- the check pod of the provider preflight: made as a Custodian is made (ADR-0019, ADR-0059, ADR-0079) -----------
+
+// ADR-0059, ADR-0076: `harness.env` and `harness.envFrom` reach the `harness` container of each Custodian and the
+// check container of the check pod, and no other container. A literal value is in a Secret of its own, never in a
+// pod spec: `jr2-harness-env` for the Custodians, a Secret of the check pod's own for the check. jr2's own env comes
+// after the user's, so a name of both is jr2's, and an `env` entry wins over an `envFrom` key.
+test("harness.env and harness.envFrom reach the Harness containers and the check container alone (ADR-0059, ADR-0076)", async () => {
+  const root = await mkInstance(
+    `export default { name: "myinst", harness: { env: [{ name: "E2E_HARNESS_MARK", value: "harness-mark-1" }, ` +
+      `{ name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } }], ` +
+      `envFrom: [{ secretRef: { name: "team-env" } }] } };\n`,
+    "myinst",
+    { coder: { model: "openai/gpt-x", workspace: "none" } },
+  );
+  const w = mkWorld(root);
+  w.kube.set("myinst", "secret", "team-env", {
+    metadata: { name: "team-env" },
+    data: { REGION: Buffer.from("eu").toString("base64") },
+  });
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  const user = [
+    { name: "E2E_HARNESS_MARK", valueFrom: { secretKeyRef: { name: "jr2-harness-env", key: "E2E_HARNESS_MARK" } } },
+    { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+  ];
+  const envFrom = [{ secretRef: { name: "team-env" } }];
+  const userFirst = (container: Record<string, any>, where: string) => {
+    const env = container.env as Array<{ name: string }>;
+    assert.deepEqual(env.slice(0, 2), user, `${where}: the user's env first`);
+    assert.ok(
+      env.slice(2).every((e) => e.name.startsWith("JR2_") || e.name === "OPENAI_API_KEY"),
+      `${where}: jr2's own env after the user's: ${env.map((e) => e.name).join(", ")}`,
+    );
+    assert.deepEqual(container.envFrom, envFrom, `${where}: envFrom`);
+    assert.ok(!JSON.stringify(container).includes("harness-mark-1"), `${where}: no value in the pod spec`);
+  };
+  const none = (container: Record<string, any>, where: string) => {
+    assert.ok(!JSON.stringify(container.env ?? []).includes("E2E_HARNESS_MARK"), `${where} gets harness.env`);
+    assert.equal(container.envFrom, undefined, `${where} gets harness.envFrom`);
+  };
+
+  // The Instance Custodian: its `harness` container, and neither `proxy` nor `effector`.
+  const objects = appliedObjects(w);
+  const sts = objects.get("StatefulSet/jr2-instance-custodian")!;
+  for (const c of sts.spec.template.spec.containers as Array<Record<string, any>>) {
+    if (c.name === "harness") userFirst(c, "the Instance Custodian's harness");
+    else none(c, `the Instance Custodian's ${c.name}`);
+  }
+  // The Secret of the literal values: the literal alone, never a ref's value.
+  const secret = objects.get("Secret/jr2-harness-env")!;
+  assert.deepEqual(secret.stringData, { E2E_HARNESS_MARK: "harness-mark-1" });
+  assert.ok(!w.kube.deleted.includes("myinst/secret/jr2-harness-env"), "the Secret is kept");
+
+  // The check pod: its check container, and not its `proxy`. Its literal values are in a Secret of its own.
+  const seen = w.kube.checkPodsSeen[0]!;
+  const [check] = seen.pod.spec.containers as Array<Record<string, any>>;
+  const [proxy] = seen.pod.spec.initContainers as Array<Record<string, any>>;
+  const own = `${seen.pod.metadata.name}-harness-env`;
+  const checkUser = structuredClone(user);
+  checkUser[0]!.valueFrom.secretKeyRef!.name = own;
+  assert.deepEqual((check!.env as unknown[]).slice(0, 2), checkUser, "the check container: the user's env first");
+  assert.deepEqual(check!.envFrom, envFrom);
+  none(proxy!, "the check pod's proxy");
+  const list = (
+    JSON.parse(seen.appliedBefore.find((m) => m.includes(`"name":"${own}"`))!) as { items: Array<Record<string, any>> }
+  ).items;
+  const checkSecret = list.find((i) => i.kind === "Secret" && i.metadata.name === own)!;
+  assert.deepEqual(checkSecret.data, { E2E_HARNESS_MARK: Buffer.from("harness-mark-1").toString("base64") });
+
+  // With no literal value left, the Secret goes.
+  const w2 = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], w2.io), 0, w2.err.join("\n"));
+  assert.ok(w2.kube.deleted.includes("myinst/secret/jr2-harness-env"), "the Secret of no literal is deleted");
+  assert.ok(!appliedObjects(w2).has("Secret/jr2-harness-env"));
+});
 
 const CHECK_MCP_CONFIG =
   `export default { name: "myinst", secrets: [{ name: "SLACK_TOKEN", value: "xoxb-the-real-token" }], ` +

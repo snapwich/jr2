@@ -48,6 +48,11 @@ const config: JR2Config = {
     { name: "aws", value: VALUES.aws },
   ],
   harness: {
+    env: [
+      { name: "TEAM_REGION", value: "eu-fixture-region-0005" },
+      { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+    ],
+    envFrom: [{ secretRef: { name: "team-env" } }],
     provider: {
       id: "local",
       api: "openai-completions",
@@ -210,6 +215,28 @@ test("the writer's output for the fixture Instance is the golden file operator/t
     "the converged ConfigMap differs from operator/testdata/converged.cli.json; if the change is meant, write it " +
       "with JR2_UPDATE_GOLDEN=1, and run `go test ./internal/workspace/...` in operator/",
   );
+});
+
+// ADR-0059, ADR-0076: `harness.env` and `harness.envFrom` go to the operator once for the Instance,
+// for the `harness` container of each Custodian. A literal value is never in the ConfigMap: it is a
+// key of the Secret `jr2-harness-env`, by the entry's name.
+test("the converged facts carry harness.env as refs, and no value of it", () => {
+  const { converged, secrets } = convergedOf(fixtureInput());
+  assert.deepEqual(converged.harnessEnv, {
+    env: [
+      { name: "TEAM_REGION", valueFrom: { secretKeyRef: { name: "jr2-harness-env", key: "TEAM_REGION" } } },
+      { name: "TEAM_ZONE", valueFrom: { configMapKeyRef: { name: "team", key: "zone" } } },
+    ],
+    envFrom: [{ secretRef: { name: "team-env" } }],
+  });
+  const text = JSON.stringify(convergedConfigMap({ name: "demo", namespace: "jr2-demo", converged }));
+  assert.ok(!text.includes("eu-fixture-region-0005"), "a value of harness.env is in the ConfigMap");
+  assert.ok(!JSON.stringify(secrets).includes("eu-fixture-region-0005"), "a container's Secret holds harness.env");
+  // No harness.env: no field.
+  const none = convergedOf(
+    fixtureInput({ config: { ...config, harness: { ...config.harness, env: [], envFrom: [] } } }),
+  );
+  assert.equal(none.converged.harnessEnv, undefined);
 });
 
 test("the facts of a Workspace: its id is the Orchestrator's, and proxy, the Harness and the Effector each get their own part", () => {

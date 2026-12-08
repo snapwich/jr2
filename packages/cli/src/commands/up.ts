@@ -69,6 +69,8 @@ import {
   defaultImageContext,
   heldSecretsOf,
   HARNESS_ENV_SECRET,
+  harnessEnvLiterals,
+  harnessEnvOf,
   HELD_CA_SECRET,
   HELD_TLS_SECRET,
   INSTANCE_HARNESS_HELD_POD,
@@ -128,6 +130,7 @@ import {
   checkHeldSecret,
   checkPodObjectNames,
   checkPodObjects,
+  checkHarnessEnvSecret,
   LABEL_PROVIDER_PREFLIGHT,
   PROVIDER_PREFLIGHT,
 } from "../provider-check.ts";
@@ -1628,8 +1631,10 @@ export async function up(args: string[], io: Io): Promise<number> {
     await kube.deleteObject({ kind: "secret", name: secret.metadata.name, namespace, ...ctx });
   }
   // The Secrets of the older design that no pod reads (ADR-0059, ADR-0084): each Custodian's `proxy` has a CA of its
-  // own, and no Harness reads `jr2-harness-env`. A converge deletes each one that an earlier Kit wrote.
-  for (const stale of [HELD_CA_SECRET, HELD_TLS_SECRET, HARNESS_ENV_SECRET]) {
+  // own. A converge deletes each one that an earlier Kit wrote, and `jr2-harness-env` when `harness.env` has no
+  // literal value left (ADR-0076).
+  const noLiteral = Object.keys(harnessEnvLiterals(config.harness)).length === 0;
+  for (const stale of [HELD_CA_SECRET, HELD_TLS_SECRET, ...(noLiteral ? [HARNESS_ENV_SECRET] : [])]) {
     await kube.deleteObject({ kind: "secret", name: stale, namespace, ...ctx });
   }
 
@@ -1861,6 +1866,7 @@ export async function up(args: string[], io: Io): Promise<number> {
       keys: custodianKeys,
       proxy: { held: part.held, targets: part.targets, harnessHeld: part.harnessHeld },
       harnessJson,
+      harnessEnv: harnessEnvOf(config.harness, HARNESS_ENV_SECRET),
       ...(effectorPlan !== undefined
         ? {
             effector: effectorPlan,
@@ -1874,7 +1880,14 @@ export async function up(args: string[], io: Io): Promise<number> {
     };
     // The pod reads each input once at its start: a digest of them, keyed, so that a value changed rolls it and the
     // annotation tells nothing of a value.
-    const literalDigests = Object.entries({ ...(part.secret?.data ?? {}), ...(placements.instance?.values ?? {}) })
+    const literalDigests = Object.entries({
+      ...(part.secret?.data ?? {}),
+      ...(placements.instance?.values ?? {}),
+      // The literal values of `harness.env`, which its `harness` container reads at its start (ADR-0076).
+      ...Object.fromEntries(
+        Object.entries(harnessEnvLiterals(config.harness)).map(([k, v]) => [`harness.env/${k}`, v]),
+      ),
+    })
       .map(([k, v]) => `${k}=${createHmac("sha256", signing).update(v).digest("hex")}`)
       .sort();
     const refDigests = part.held
@@ -2274,9 +2287,8 @@ async function resolveHeld(
 
 /**
  * R14 (ADR-0059): a held secret's name that is also a key of a Secret `harness.envFrom` loads. The
- * Stand-ins are files, not env (ADR-0076), so no Stand-in hides that key: the Secret's real value
- * would reach the Harness container's env under the held secret's own name, and the Harness uses a
- * held secret but never holds it. The key is compared as the kubelet writes it, `prefix` first.
+ * Secret's real value would reach the Harness container's env under the held secret's own name,
+ * and the Harness uses a held secret but never holds it (ADR-0076). The key is compared as the kubelet writes it, `prefix` first.
  * The message names the Secret, the key and the held secret, and never a value. Exported for its
  * test.
  */
@@ -3007,8 +3019,9 @@ type Seat = {
  *
  * A provider's keys are the ones the first pod that runs one of its models holds (`MODEL_KEYS`, claimed by the
  * provider). The check pod holds that pod's bindings of them. A provider no pod holds a key for is checked all the
- * same, with no key: a Turn meets the same, and pi says so (`not configured`). The check container gets no
- * `harness.env`, as a Harness container in a Custodian gets none. Pure, for its test.
+ * same, with no key: a Turn meets the same, and pi says so (`not configured`). The check container gets `harness.env`,
+ * as each Harness container in a Custodian does, and R1 refuses a model key there (ADR-0059, ADR-0076). Pure, for its
+ * test.
  */
 export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readonly HeldPodObjects[]): CheckPod[] {
   const custom = config.harness?.provider;
@@ -3177,7 +3190,7 @@ async function preflightProviders(
     for (const p of checkPod.providers) {
       const why = p.custom
         ? "harness.provider has no apiKey"
-        : // No `harness.env` reaches a Harness container or the check container: pi finds no key (ADR-0019).
+        : // `harness.env` holds no model key (R1, ADR-0059): pi finds none (ADR-0019).
           `no Harness holds a key of "${p.id}", so pi finds none`;
       const holds = p.keys.length
         ? `through the check pod's proxy, which holds ${p.keys.join(", ")} for ${p.hosts.join(", ")}`
@@ -3242,6 +3255,8 @@ async function preflightProviders(
       proxy: { held, targets: part.targets, harnessHeld: part.harnessHeld },
       literals: part.secret?.data ?? {},
       harnessJson: opts.harnessJson,
+      harnessEnv: harnessEnvOf(opts.config.harness, checkHarnessEnvSecret(object)),
+      harnessEnvLiterals: harnessEnvLiterals(opts.config.harness),
       ...(opts.trust !== undefined ? { trust: opts.trust } : {}),
       clusterCidrs: opts.clusterCidrs,
       models,
@@ -3655,10 +3670,13 @@ export function podFault(end: PodEnd, pod: { object: string; images: { harness: 
     );
   }
   if (/CreateContainerConfigError/.test(stuck)) {
-    // The env of the check container names one key of one object: the harness config in its own ConfigMap.
+    // The env of the check container names the harness config in its own ConfigMap, and each Secret and ConfigMap of
+    // `harness.env` and `harness.envFrom` (ADR-0076).
     return (
-      `the check pod cannot start: ${stuck}${said} — the harness config in the ConfigMap ${o} is missing, which ` +
-      "`jr2 up` wrote before the pod; a jr2 defect, not a fault of the provider: run `jr2 up` again"
+      `the check pod cannot start: ${stuck}${said} — a Secret or a ConfigMap that harness.env or harness.envFrom names ` +
+      "is missing, or does not hold the key that harness.env names: make sure that it exists in the Instance's " +
+      `namespace. Else the harness config in the ConfigMap ${o} is missing, which \`jr2 up\` wrote before the pod; ` +
+      "a jr2 defect, not a fault of the provider: run `jr2 up` again"
     );
   }
   if (stuck.startsWith("FailedMount")) {

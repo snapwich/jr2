@@ -21,6 +21,8 @@ import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import {
   assemblyWorkspaceId,
+  HARNESS_ENV_SECRET,
+  harnessEnvOf,
   heldSecretsSecret,
   isStdioServer,
   matchCredential,
@@ -30,6 +32,8 @@ import {
   type CarriedEffect,
   type CarriedSize,
   type EgressEntry as ConfigEgressEntry,
+  type HarnessEnvEntry,
+  type HarnessEnvFromEntry,
   type HeldManifest,
   type JR2Config,
   type PlacementWalk,
@@ -128,6 +132,9 @@ export type Converged = {
   gitCredentials?: Array<{ match: string; push?: string }>;
   clusterCidrs: string[];
   harnessConfig?: Record<string, unknown>;
+  /** `harness.env` and `harness.envFrom` (`harnessEnvOf`), for the `harness` container of each
+   * Custodian alone (ADR-0059, ADR-0076). A literal value is a key of `jr2-harness-env`, never here. */
+  harnessEnv?: { env?: HarnessEnvEntry[]; envFrom?: HarnessEnvFromEntry[] };
   workspaces: Record<string, WorkspaceFacts>;
 };
 
@@ -482,6 +489,7 @@ export function heldPartOf(
  */
 export function convergedOf(input: ConvergedInput): { converged: Converged; secrets: ContainerSecret[] } {
   const { config } = input;
+  const harnessEnv = harnessEnvOf(config.harness, HARNESS_ENV_SECRET);
   const workspaces: Record<string, WorkspaceFacts> = {};
   const secrets: ContainerSecret[] = [];
   const credentials = config.git?.credentials ?? [];
@@ -671,6 +679,14 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
       : {}),
     clusterCidrs: [...input.clusterCidrs],
     ...(input.harnessConfig !== undefined ? { harnessConfig: input.harnessConfig } : {}),
+    ...(harnessEnv.env.length || harnessEnv.envFrom.length
+      ? {
+          harnessEnv: {
+            ...(harnessEnv.env.length ? { env: harnessEnv.env } : {}),
+            ...(harnessEnv.envFrom.length ? { envFrom: harnessEnv.envFrom } : {}),
+          },
+        }
+      : {}),
     workspaces,
   };
   return { converged, secrets };

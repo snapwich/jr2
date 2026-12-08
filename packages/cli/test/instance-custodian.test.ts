@@ -38,6 +38,7 @@ const input = (): InstanceCustodianInput => ({
     harnessHeld: ["ANTHROPIC_API_KEY"],
   },
   harnessJson: "{}",
+  harnessEnv: { env: [], envFrom: [] },
   clusterCidrs: ["10.244.0.0/16", "10.96.0.0/16"],
   trust: false,
   priorityClass: "jr2-control",

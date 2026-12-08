@@ -23,6 +23,7 @@ import {
   HELD_MOUNT,
   heldManifestKey,
   heldSecretsSecret,
+  harnessEnvLiterals,
   HARNESS_ENV_SECRET,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
@@ -698,6 +699,20 @@ export function instanceObjects(opts: {
     // one Secret the Orchestrator mounts below. Not in `jr2-instance`: that one is `envFrom`, which
     // a running pod reads once, and a new token or a rotation must roll no pod.
     ...callerTokenObjects(opts.callerTokens ?? {}, meta),
+    // The literal values of `harness.env` (ADR-0013, ADR-0059): a Secret of their own, never beside
+    // the Instance token. The `harness` container of each Custodian reads each one by its name
+    // (`harnessEnvOf`). `jr2 up` deletes it when no literal is left.
+    ...(Object.keys(harnessEnvLiterals(opts.harness)).length
+      ? [
+          {
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: meta(HARNESS_ENV_SECRET),
+            type: "Opaque",
+            stringData: harnessEnvLiterals(opts.harness),
+          },
+        ]
+      : []),
     // The `token` Hooks' digests (ADR-0078): a Secret of their own, as the door reads them, and
     // never `jr2-caller-digests`, which `jr2 caller rotate` writes whole. Never a value.
     hookDigestsObject(opts.hookDigests ?? {}, meta),

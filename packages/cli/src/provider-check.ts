@@ -1,8 +1,8 @@
 // The check pod of the provider preflight (ADR-0019, ADR-0059, ADR-0079): a pod made as a Custodian is made, with no
 // Harness in it. It has a `proxy` container, with the rules that `heldPartOf` and `instanceProxyFile` give each
 // Custodian's `proxy`, and a check container that runs the stock Harness image's `provider-preflight.ts` with the env
-// of a Harness container: the harness config, the names of the Held secrets whose Stand-ins it holds, their Stand-ins,
-// and `proxy`'s loopback. The check calls each model, and lists each remote MCP server's tools, on that loopback, as a
+// of a Harness container: `harness.env` and `harness.envFrom` (ADR-0076), the harness config, the names of the Held
+// secrets whose Stand-ins it holds, their Stand-ins, and `proxy`'s loopback. The check calls each model, and lists each remote MCP server's tools, on that loopback, as a
 // Harness in a Custodian does; `proxy` swaps each Stand-in for its value and dials through its guard. So the key never
 // enters the check container, its argv or its log.
 //
@@ -11,14 +11,15 @@
 // restarts always), with `jr2-proxy healthcheck` as its startup probe, so the check container starts when `proxy`
 // serves, and the pod ends when the check ends.
 //
-// The check pod reads no object that a pod of the Instance reads: `jr2 up` writes its own copies, named for this run
-// (`<object>`, `<object>-trust`, `<object>-held`), and deletes them after the check. Its labels are its own: no pair
-// policy admits a Sandbox to it, and neither the operator nor the Orchestrator reads it as a Custodian. Its own
-// NetworkPolicy admits nothing in; it gives the calls out what a Custodian's policies give them. It lands where an
-// ordinary pod lands (ADR-0052), with the priority class of the control tier (ADR-0060), and it meets the Pod Security
-// level `restricted`.
+// The check pod reads no object of jr2's that a pod of the Instance reads: `jr2 up` writes its own copies, named for
+// this run (`<object>`, `<object>-trust`, `<object>-held`, `<object>-harness-env`), and deletes them after the check.
+// The Secrets and ConfigMaps that `harness.env` and `harness.envFrom` name are the user's, as for the Harness
+// containers. Its labels are its own: no pair policy admits a Sandbox to it, and neither the operator nor the
+// Orchestrator reads it as a Custodian. Its own NetworkPolicy admits nothing in; it gives the calls out what a
+// Custodian's policies give them. It lands where an ordinary pod lands (ADR-0052), with the priority class of the
+// control tier (ADR-0060), and it meets the Pod Security level `restricted`.
 
-import { HARNESS_CONFIG_KEY } from "@jr2/orchestrator/internal";
+import { HARNESS_CONFIG_KEY, type HarnessEnvEntry, type HarnessEnvFromEntry } from "@jr2/orchestrator/internal";
 import type { HeldFact, ProxyTarget } from "./converged.ts";
 import { KIT_POD_SIZES, LABEL_INSTANCE, PREFLIGHT_MCP_ARG } from "./deploy.ts";
 import {
@@ -59,8 +60,12 @@ export function checkPodObjectNames(object: string): Array<{ kind: string; name:
     { kind: "configmap", name: object },
     { kind: "configmap", name: `${object}-trust` },
     { kind: "secret", name: `${object}-held` },
+    { kind: "secret", name: checkHarnessEnvSecret(object) },
   ];
 }
+
+/** The name of the check pod's own Secret of the literal values of `harness.env` (ADR-0076). */
+export const checkHarnessEnvSecret = (object: string): string => `${object}-harness-env`;
 
 /** The name of the check pod's own Secret of the literal values that its `proxy` holds. */
 export const checkHeldSecret = (object: string): string => `${object}-held`;
@@ -96,6 +101,10 @@ export function checkPodObjects(opts: {
   literals: Record<string, string>;
   /** The Instance's harness config (`harnessConfigJson`): names, never a value. */
   harnessJson: string;
+  /** `harness.env` and `harness.envFrom` (`harnessEnvOf`), a literal as a key of {@link checkHarnessEnvSecret}. */
+  harnessEnv: { env: HarnessEnvEntry[]; envFrom: HarnessEnvFromEntry[] };
+  /** The literal values of `harness.env`, by name (`harnessEnvLiterals`). */
+  harnessEnvLiterals: Record<string, string>;
   /** The roots and the user's `caBundle` (`trustObject`'s data), when there is a `caBundle`. */
   trust?: { "ca.crt": string; "roots.crt": string };
   clusterCidrs: readonly string[];
@@ -159,16 +168,19 @@ export function checkPodObjects(opts: {
       ...opts.models,
       ...(opts.servers.length ? [PREFLIGHT_MCP_ARG, ...opts.servers] : []),
     ],
-    // The env of a Harness container in a Custodian (the operator's `harnessEnv`, `instanceCustodianObjects`): the
-    // harness config, the names of the Held secrets whose Stand-ins it holds, and `proxy`'s loopback. Then each
-    // Stand-in by its name, where pi reads a provider's key: the Harness in a Custodian puts it there in its own
-    // process, and the check has no step of its own to do so. A Stand-in is no secret (ADR-0059).
+    // The env of a Harness container in a Custodian (the operator's `harnessEnv`, `instanceCustodianObjects`):
+    // `harness.env` first, then the harness config, the names of the Held secrets whose Stand-ins it holds, and
+    // `proxy`'s loopback. Then each Stand-in by its name, where pi reads a provider's key: the Harness in a Custodian
+    // puts it there in its own process, and the check has no step of its own to do so. A Stand-in is no secret
+    // (ADR-0059). A name of jr2's comes after the user's, and an `env` entry wins over an `envFrom` key (ADR-0076).
     env: [
+      ...opts.harnessEnv.env,
       { name: "JR2_HARNESS_JSON", valueFrom: { configMapKeyRef: { name: o, key: HARNESS_CONFIG_KEY } } },
       { name: "JR2_HELD_SECRETS", value: opts.proxy.harnessHeld.join(",") },
       { name: "JR2_PROXY_LOOPBACK", value: `http://${PROXY_LOOPBACK}` },
       ...opts.proxy.harnessHeld.map((name) => ({ name, value: standInOf(name) })),
     ],
+    ...(opts.harnessEnv.envFrom.length ? { envFrom: opts.harnessEnv.envFrom } : {}),
     volumeMounts: [{ name: "check-tmp", mountPath: "/tmp" }],
     resources: {
       requests: { ...KIT_POD_SIZES.checkContainer.requests },
@@ -225,6 +237,17 @@ export function checkPodObjects(opts: {
             metadata: meta(checkHeldSecret(o)),
             type: "Opaque",
             data: Object.fromEntries(Object.entries(opts.literals).map(([k, v]) => [k, b64(v)])),
+          },
+        ]
+      : []),
+    ...(Object.keys(opts.harnessEnvLiterals).length
+      ? [
+          {
+            apiVersion: "v1",
+            kind: "Secret",
+            metadata: meta(checkHarnessEnvSecret(o)),
+            type: "Opaque",
+            data: Object.fromEntries(Object.entries(opts.harnessEnvLiterals).map(([k, v]) => [k, b64(v)])),
           },
         ]
       : []),

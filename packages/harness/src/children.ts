@@ -17,8 +17,9 @@
 // call, which the model reads (`OUTPUT_DIR`). A confined process cannot ptrace one outside its domain, so
 // `/proc/<harness>/environ` and `/mem` stay closed.
 //
-// The domain's env is the env that the container STARTED with — the image's `ENV`, `harness.env`,
-// `envFrom`, the CA variables — with startup.ts's PATH, HOME and git identity, without jr2's own
+// The domain's env is the env that the container STARTED with — the image's `ENV`, the CA
+// variables; with the guest agent, the `sandbox` container's start env, which never holds
+// `harness.env` or `harness.envFrom` (ADR-0059, ADR-0076) — with startup.ts's PATH, HOME and git identity, without jr2's own
 // `JR2_*` names (except `JR2_CUSTODIAN_URL` and the CPU hint `JR2_CPUS`) and without a proxy variable (the Fence takes each
 // connection to the Custodian, ADR-0084), and with HOME, TMPDIR, the Stand-ins of
 // the secrets that the `workspace()` grants (`JR2_GRANTED_SECRETS`), and `safe.bareRepository=explicit`
@@ -208,7 +209,7 @@ export function isReservedEnv(name: string): boolean {
 /** Names that no held secret may take: its Stand-in is an env value of that name in the domain
  * (ADR-0059). The domain's env is made of some (PATH, HOME, TMPDIR, git's system config, the CPU
  * hints, `JR2_CUSTODIAN_URL`); the rest change whom a program trusts (the trust variables), where
- * it sends its traffic (the proxy variables) or what code it loads (`LD_PRELOAD`).
+ * it sends its traffic (the proxy variables) or what code it loads (`LD_PRELOAD`, `NODE_OPTIONS`).
  * operator/testdata/reserved-env.json is the one table of these names, which the operator's
  * converge and `jr2 up` refuse as a held secret's name too; a test compares the two. */
 export const RESERVED_ENV: readonly string[] = [
@@ -228,7 +229,19 @@ export const RESERVED_ENV: readonly string[] = [
   "DENO_CERT",
   "AWS_CA_BUNDLE",
   "UV_NATIVE_TLS",
+  // The variables that load code from a path (the role `loader`).
   "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "LD_AUDIT",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_COMPILE_CACHE",
+  "NODE_REPL_EXTERNAL_MODULE",
+  "OPENSSL_CONF",
+  "OPENSSL_CONF_INCLUDE",
+  "OPENSSL_MODULES",
+  "OPENSSL_ENGINES",
+  "GCONV_PATH",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
   "JR2_CUSTODIAN_URL",
