@@ -428,6 +428,24 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the state that runs the credentialed command exits
       Then the credentialed command's process is gone from its Command pod
 
+  Rule: no connection from the Sandbox reaches a Command pod
+    ADR-0068, ADR-0084. A Command pod is behind the Fence of its Workspace's Sandbox: its one peer is
+    the Workspace's Custodian, it admits no ingress, and the Sandbox's one peer is the same Custodian.
+    So Workspace code in the Sandbox cannot reach the pod that holds a command's secret. The
+    `listening` workflow's credentialed command listens on a port of its Command pod while the
+    Workspace's Agent works. A probe in the Command pod gets the listener's answer at the pod's own
+    address, so the port is open; the Agent's bash then dials the same address and port and gets no
+    connection.
+
+    Scenario: the Agent's bash gets no connection to a Command pod whose port answers in the pod
+      Given the kind instance is serving
+      When I start the "listening" workflow detached
+      Then the credentialed command listens in its Command pod, and a probe in that pod gets its answer at the pod's address
+      When the Agent's bash dials the Command pod's address and port
+      Then the Agent's bash made no connection to the Command pod, and the policy of the Command pods admits no ingress
+      When the Agent in the Sandbox calls "finish" with summary "probed"
+      Then the run's status shows "done"
+
   Rule: a Workspace with no Repo Slot has only /work, and its steps share it
     ADR-0051. The `shared` workflow leaves `repos` out, as a GitHub Actions job has one folder its
     steps share. The Sandbox names no Repo, so nothing is cloned and the attach is skipped. A

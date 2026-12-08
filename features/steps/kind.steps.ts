@@ -4294,7 +4294,7 @@ async function commandsOf(world: E2EWorld): Promise<CommandView[]> {
 }
 
 /** The pod of the run's Running Command object. */
-async function runningCommandPod(world: E2EWorld): Promise<string> {
+export async function runningCommandPod(world: E2EWorld): Promise<string> {
   let last: unknown;
   for (const deadline = Date.now() + 240_000; Date.now() < deadline; await sleep(1000)) {
     const commands = await commandsOf(world);
