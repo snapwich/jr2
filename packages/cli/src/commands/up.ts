@@ -1227,7 +1227,8 @@ export async function up(args: string[], io: Io): Promise<number> {
     const imageOf = (image: string | undefined): ResolvedImageRef => {
       const key = image === undefined ? "default" : builtKeyOf(image);
       if (key !== undefined && converged.sandbox[key] !== undefined) {
-        return { ref: converged.sandbox[key]!, fallbackUser: converged.sandboxUser[key] === "" };
+        const user = converged.sandboxUser[key];
+        return { ref: converged.sandbox[key]!, fallbackUser: user === "", ...(user !== undefined ? { user } : {}) };
       }
       // The stock Sandbox Image declares `USER 1000` (deploy/sandbox/Dockerfile); a registry ref's `USER` is not read
       // (ADR-0037).

@@ -342,3 +342,35 @@ test("the cluster's ranges: each node's pod range and each ServiceCIDR, many nod
   assert.throws(() => clusterCidrsOf([{ spec: {} }], svc), /pod range/);
   assert.throws(() => clusterCidrsOf([{ spec: { podCIDR: "10.244.0.0/24" } }], []), /ServiceCIDR/);
 });
+
+test("a built User Container image that runs as root, or whose USER the kubelet cannot prove non-root, is refused at jr2 up, naming the line (ADR-0005)", () => {
+  const userRef =
+    "registry.local/jr2-demo/user-sshd@sha256:5555555555555555555555555555555555555555555555555555555555555555";
+  const withUser = (user: string | undefined) =>
+    fixtureInput({
+      image: (image) =>
+        image === userRef
+          ? { ref: userRef, fallbackUser: user === "", ...(user !== undefined ? { user } : {}) }
+          : { ref: image ?? "registry.local/jr2-demo/sandbox-default@sha256:" + "4".repeat(64), fallbackUser: false },
+    });
+  for (const [user, words] of [
+    ["", /declares no USER, so it runs as root/],
+    ["root", /USER root runs as root/],
+    ["0:0", /USER 0:0 runs as root/],
+    ["dev", /USER dev is a name/],
+  ] as const) {
+    assert.throws(
+      () => convergedOf(withUser(user)),
+      (err: Error) =>
+        err instanceof ConvergedRefusal &&
+        words.test(err.message) &&
+        /User Container/.test(err.message) &&
+        /ADR-0005/.test(err.message),
+      `USER ${JSON.stringify(user)}`,
+    );
+  }
+  assert.doesNotThrow(() => convergedOf(withUser("1000")));
+  assert.doesNotThrow(() => convergedOf(withUser("1000:1000")));
+  // A ref was never inspected: its USER is unknown here, and the provision judges it (ADR-0037).
+  assert.doesNotThrow(() => convergedOf(withUser(undefined)));
+});
