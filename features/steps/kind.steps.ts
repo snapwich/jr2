@@ -1294,7 +1294,7 @@ Then(
 );
 
 Then(
-  "the provider key is nowhere in the Workspace's Harness container or its Sandbox",
+  "the provider key is nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
@@ -1303,7 +1303,7 @@ Then(
 );
 
 Then(
-  "the keys of {string} and {string} are nowhere in the Workspace's Harness container or its Sandbox",
+  "the keys of {string} and {string} are nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld, a: string, b: string): Promise<void> {
     for (const name of [a, b]) {
@@ -1315,7 +1315,7 @@ Then(
 );
 
 Then(
-  "the provider key is nowhere in the Instance Harness's Harness container",
+  "the provider key is nowhere in the harness container of the Instance Custodian",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.providerKey, "setupKind made the provider key");
@@ -3816,7 +3816,7 @@ Then(
  * `sandbox` container of the run's Sandbox, where Workspace code runs, and the `harness` container
  * of its Workspace's Custodian (ADR-0054, ADR-0076). */
 Then(
-  "the echo token is nowhere in the Workspace's Harness container or its Sandbox",
+  "the echo token is nowhere in the harness container of the Workspace's Custodian or in its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");
@@ -3828,7 +3828,7 @@ Then(
  * the `effector` container of the same pod, holds the token; the two share no volume and no process
  * namespace (ADR-0005, ADR-0068). */
 Then(
-  "the echo token is nowhere in the Instance Harness's Harness container",
+  "the echo token is nowhere in the harness container of the Instance Custodian",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     assert.ok(this.echoToken, "setupKind made this scenario's echo token");

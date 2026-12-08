@@ -1,6 +1,6 @@
 // Steps for kept conversations (ADR-0023): the steps play the Harness of the pod that the run's
-// admission ledger names, as it sends its conversation through its Custodian. The Custodian puts
-// the pod's control token in place of the control Stand-in (ADR-0076), and the Harness states the
+// admission ledger names, as it sends its conversation on the listener for Harnesses. That listener
+// proves the Harness's key and gives the pod's control token (ADR-0058), and the Harness states the
 // slot in a header: so these steps send that token and that header to the Orchestrator. The reads
 // are `GET /runs/:runId/conversations` and the real `jr2 logs`.
 
@@ -61,7 +61,7 @@ async function send(
   }
 }
 
-/** The control token of `pod`, signed with the scenario's key: what that pod's Custodian sends. */
+/** The control token of `pod`, signed with the scenario's key: what the listener for Harnesses gives that pod. */
 function podToken(world: E2EWorld, pod: string): string {
   const key = state(world).key;
   assert.ok(key, "the orchestrator signs with a key this scenario holds");
