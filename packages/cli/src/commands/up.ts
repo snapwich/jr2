@@ -3703,8 +3703,8 @@ function noteDeferred(io: Io, repos: CarriedRepo[]): void {
   if (repos.length) {
     activity(
       io,
-      `repos: ${repos.length} bound Repo(s) — the Orchestrator creates their Repo resources at boot and at each publish (ADR-0069); the cache ` +
-        "agent clones on first need (`jr2 status` reports sync state)",
+      `repos: ${repos.length} bound Repo(s) — the repo cache clones each one the first time that a Sandbox needs it ` +
+        "(`jr2 status` prints each Repo that the cache knows) (ADR-0051)",
     );
   }
 }

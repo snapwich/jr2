@@ -2351,12 +2351,11 @@ test("up prints who may send what, per state, and the load warnings — a warnin
   assert.match(err, /converged/, "a warning converges on");
 });
 
-test("a bound Repo is narrated as the boot's to create; each token git.credentials names goes into its entry's clone Secret, never the Orchestrator's (ADR-0068)", async () => {
-  // `jr2 up` clones nothing (ADR-0051): the Orchestrator creates a Repo resource per bound identity
-  // at boot and the cache agent clones on first need, on the node that needs it. What the
+test("a bound Repo is narrated as the repo cache's to clone; each token git.credentials names goes into its entry's clone Secret, never the Orchestrator's (ADR-0068)", async () => {
+  // `jr2 up` clones nothing (ADR-0051): the repo cache clones a Repo the first time that a Sandbox needs it. What the
   // converge does hold is the credential: each entry's token, when set, lands in that entry's own
-  // clone Secret (`jr2-git-<hash>`, Flux's key names) and `git-clone.json` names it — and the
-  // Orchestrator's Secret and env hold no git token (ADR-0068).
+  // clone Secret (`jr2-git-<hash>`, Flux's key names), and the Orchestrator's Secret and env hold no git token
+  // (ADR-0068).
   const root = await withWorkspace(
     await mkInstance(
       `export default { name: "myinst", git: { credentials: [` +
@@ -2368,9 +2367,8 @@ test("a bound Repo is narrated as the boot's to create; each token git.credentia
   assert.equal(await up(["--yes"], w.io), 0);
   assert.match(
     w.err.join("\n"),
-    /repos: 1 bound Repo\(s\) — the Orchestrator creates their Repo resources at boot and at each publish/,
+    /repos: 1 bound Repo\(s\) — the repo cache clones each one the first time that a Sandbox needs it/,
   );
-  assert.match(w.err.join("\n"), /cache agent clones on first need/);
 
   const list = w.kube.applied.find(isInstanceList)!;
   const items = (JSON.parse(list) as { items: Array<Record<string, any>> }).items;
@@ -5032,7 +5030,7 @@ test("hosts alone places nothing: an Effect secret with hosts that no workspace(
   }
 });
 
-test("each entry's push Secret is labeled, and jr2-held holds no push manifest (ADR-0051)", () => {
+test("each entry's push Secret is labeled, and no ConfigMap holds its value (ADR-0051)", () => {
   const list = JSON.parse(
     instanceObjects({
       name: "myinst",
@@ -5048,15 +5046,11 @@ test("each entry's push Secret is labeled, and jr2-held holds no push manifest (
             data: { "entry.json": "e30=", password: Buffer.from("ghp_token_value_0123").toString("base64") },
           },
         ],
-        manifest: {
-          version: 1,
-          entries: [{ match: "*", order: 0, secret: "jr2-git-push-0a1b2c3d", push: ["token"], sign: "ssh" }],
-        },
       },
     }),
   ) as { items: Array<Record<string, any>> };
-  const cm = list.items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-  assert.deepEqual(cm.data, {}, "no reader, so no manifest");
+  const maps = list.items.filter((i) => i.kind === "ConfigMap");
+  assert.ok(!JSON.stringify(maps).includes("ghp_token"), "no value");
   // The entry's own push Secret, labeled so a stale one is found.
   const push = list.items.find((i) => i.kind === "Secret" && i.metadata.name === "jr2-git-push-0a1b2c3d")!;
   assert.equal(push.metadata.labels["jr2.dev/git-push"], "true");

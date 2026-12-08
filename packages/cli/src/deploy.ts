@@ -49,7 +49,6 @@ import {
   GIT_CLONE_MANIFEST_KEY,
   LABEL_GIT_CLONE,
   type GitCloneSecret,
-  type GitPushManifest,
   type HarnessConfig,
   type JR2Config,
   isStdioServer,
@@ -559,10 +558,10 @@ export function instanceObjects(opts: {
   imageRefs: Record<string, unknown>;
   /** `priorityClasses` from jr2.config.ts (ADR-0060): the classes to name instead of jr2's own. */
   priorityClasses?: PriorityClasses;
-  /** Each `git.credentials` entry's push Secret and the manifest the provision reads (ADR-0051). */
-  gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }>; manifest: GitPushManifest };
-  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the cache agent spends. The
-   * Orchestrator names it from `git-clone.json` and never holds it. */
+  /** Each `git.credentials` entry's push Secret (ADR-0051). */
+  gitPush?: { secrets: ReadonlyArray<{ name: string; data: Record<string, string> }> };
+  /** Each `git.credentials` entry's clone Secret (ADR-0068): the token the repo cache spends. The
+   * Orchestrator never holds it. */
   gitClone?: readonly GitCloneSecret[];
   /** The Isolation case of the Instance (ADR-0085): the case that this converge found, or else the case that the
    * Orchestrator has from an earlier converge (`deployedIsolation`). In the Kata case, the name of jr2's RuntimeClass,
@@ -641,8 +640,7 @@ export function instanceObjects(opts: {
       kind: "ConfigMap",
       metadata: meta(HELD_CONFIGMAP),
       data: {
-        // The clone manifest (ADR-0068): which entries' clone Secrets exist, by name. The Orchestrator
-        // names one as a Repo's `secretRef` only when it is listed here.
+        // The clone manifest (ADR-0068): which entries' clone Secrets exist, by name.
         ...(opts.gitClone?.length
           ? {
               [GIT_CLONE_MANIFEST_KEY]: JSON.stringify(
@@ -654,8 +652,8 @@ export function instanceObjects(opts: {
           : {}),
       },
     },
-    // Each entry's clone Secret (ADR-0068), in Flux's key names: the operator's cache agent reads the
-    // one a Repo's `secretRef` names. The Orchestrator neither writes nor reads it.
+    // Each entry's clone Secret (ADR-0068), in Flux's key names: the repo cache reads the one that its config names
+    // for the entry. The Orchestrator neither writes nor reads it.
     ...(opts.gitClone ?? []).map(
       (s): KubeManifest => ({
         apiVersion: "v1",
@@ -666,9 +664,8 @@ export function instanceObjects(opts: {
       }),
     ),
     // Each entry's push Secret (ADR-0051): what it pushes and signs with, in Flux's key names where
-    // Flux has them. The Orchestrator's pod template projects one into the Sandbox Effector of a Sandbox whose push
-    // the entry's match covers; nothing else mounts it. And each entry's token Secret, which holds
-    // the push token alone: only the Custodian reads it (ADR-0068).
+    // Flux has them. The operator mounts it in the Effector of each Workspace's Custodian whose Repo's url the entry's
+    // match covers; nothing else mounts it (ADR-0068).
     ...(opts.gitPush?.secrets ?? []).map(
       (s): KubeManifest => ({
         apiVersion: "v1",
