@@ -120,6 +120,11 @@ The Agent's other programs run in the same Sandbox. They can trace the server an
 result of the server as much as the output of a command that the Agent runs, and no more.
 [Secrets and trust](../concepts/secrets-and-trust.md) tells what a Sandbox holds.
 
+A Menu-only Agent cannot use a stdio server: its Turns run on the
+[Instance Harness](../reference/glossary.md#instance-harness), and no Workspace code runs there. An `mcp` Effect cannot
+use one either: it runs in the [Instance Effector](../reference/glossary.md#instance-effector), which starts no program.
+To use a tool from those, run it as a remote server, and declare its `url`.
+
 ## Rules
 
 - At the first Turn of a conversation, the server must answer `initialize` and `tools/list`. When it fails, the Turn
@@ -146,5 +151,5 @@ result of the server as much as the output of a command that the Agent runs, and
   [`AgentMcpServer`](../reference/authoring-surface/type-agentmcpserver.md).
 - [ADR-0079](../reference/decisions/0079-an-agent-holds-mcp-tools-a-machine-calls-them-as-an-effect-and-the-machine-is-the-approval.md):
   MCP is the one contract for tools, and a stdio server is Workspace code.
-- [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): the
-  confinement of Workspace code.
+- [ADR-0076](../reference/decisions/0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md): why
+  the Harness is outside the Sandbox, where no Workspace code runs.

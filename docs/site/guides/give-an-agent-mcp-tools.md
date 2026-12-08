@@ -74,10 +74,11 @@ the [Stand-in](../reference/glossary.md#stand-in). The model and the
 the entry of the `secrets` list, jr2 binds the token to the host of the server's URL, in the header `authorization`.
 When you set them, they must let the Stand-in through to the URL.
 
-The call of a Harness goes through the Custodian, in a [Sandbox](../reference/glossary.md#sandbox) and on the Instance
-Harness alike. The host of a server with a `secret` needs no entry on the
-[Egress list](../reference/glossary.md#egress-list). A server with no `secret` needs an entry for its host, also for a
-Menu-only Agent. `jr2 up` refuses to converge while it has none, and it prints the entry to add. See
+The Harness is in the Custodian, outside the [Sandbox](../reference/glossary.md#sandbox), for the Agent of a Workspace
+and for a Menu-only Agent alike. The Custodian calls each remote server. The host of a server needs no entry on the
+[Egress list](../reference/glossary.md#egress-list), with a `secret` or with none: the Egress list governs only
+[Workspace code](../reference/glossary.md#workspace-code). The dial guard of the Custodian refuses a private address and
+an address of the pods and Services of the cluster, but for a URL that the config names exactly. See
 [Workspaces](../concepts/workspaces.md#the-network-of-a-sandbox).
 
 ## Name the servers in the Agent
