@@ -201,9 +201,9 @@ Then(
 // --- the chat Hook's follow-up -------------------------------------------------------------------
 
 /**
- * The follow-up host of the chat kind, `https://follow/`: a Service of the scenario's namespace with
+ * The follow-up host of the chat kind, `https://follow.<namespace>.svc.cluster.local/`: a Service of the scenario's namespace with
  * no selector, whose one endpoint is a server on this host (the address the pods reach the scripted
- * model at). The server holds a leaf of the tier's CA for the name `follow`, and the instance's
+ * model at). The server holds a leaf of the tier's CA for the Service's full name, and the instance's
  * `caBundle` is that CA, which the Instance Effector trusts (ADR-0020). It records each request but
  * the step's own probe.
  *
@@ -215,11 +215,15 @@ Then(
  */
 const FOLLOW_PROBE_PATH = "/jr2-e2e-probe";
 
+/** The follow-up host by its full name, as `workflows/_chat.ts` names it: the dial guard looks a name up
+ * with no search list of the cluster (ADR-0084). */
+const followHost = (namespace: string): string => `follow.${namespace}.svc.cluster.local`;
+
 Given("the chat kind's follow-up host answers in the scenario's namespace", async function (this: E2EWorld) {
   assert.ok(this.namespace, "a @kind scenario has its namespace");
   const s = seenOf(this);
   const address = await kindHostAddress();
-  const tls = issueLeaf(await fakeProviderCa(), "follow");
+  const tls = issueLeaf(await fakeProviderCa(), followHost(this.namespace));
   const server: Server = createServer({ cert: tls.cert, key: tls.key }, (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -323,7 +327,7 @@ When("the chat Hook sends a click on the run's marker", async function (this: E2
     trigger_id: `t-${randomBytes(6).toString("hex")}`,
     user: { id: "U1" },
     actions: [{ action_id: "approve", value: this.marker }],
-    response_url: `https://follow/actions/${this.marker}`,
+    response_url: `https://${followHost(this.namespace!)}/actions/${this.marker}`,
   };
   const raw = new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
   const ts = String(Math.floor(Date.now() / 1000));
