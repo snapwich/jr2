@@ -33,7 +33,7 @@ type layout struct {
 	root, key, secrets, git, work, scratch, effect string
 }
 
-// A Sandbox Effector's mount in miniature: its key, two secrets, a push key under @git, the
+// The mount of an Effector's container in miniature: its key, two secrets, a push key under @git, the
 // Agent's Worktree, and its scratch with one Effect's own directory.
 func newLayout(t *testing.T) layout {
 	t.Helper()
@@ -700,7 +700,7 @@ func TestRealPathFollowsALinkAboveAMissingPath(t *testing.T) {
 	}
 }
 
-// `effector probe` is the Harness's probe (ADR-0077): the ABI and 0, or the reason and 1.
+// `effector probe` is the Harness's probe: the ABI and 0, or the reason and 1.
 func TestProbeMainSaysTheABIOrWhyThereIsNone(t *testing.T) {
 	var out, errs bytes.Buffer
 	old := SetProbe(func() (int, error) { return 3, nil })
@@ -715,7 +715,7 @@ func TestProbeMainSaysTheABIOrWhyThereIsNone(t *testing.T) {
 	}
 }
 
-// ABI 3 is the minimum (ADR-0077): a kernel that offers ABI 1 or 2 is refused, with the ABI it
+// ABI 3 is the minimum: a kernel that offers ABI 1 or 2 is refused, with the ABI it
 // offers, by the probe and by the confiner, which then runs nothing. Under ABI 2 the domain could
 // truncate a file under /run/jr2.
 func TestTheProbeRefusesABI1And2WithTheABIItFound(t *testing.T) {

@@ -9,12 +9,9 @@ SPDX-License-Identifier: MIT
 //	jr2-upload-pack <service> <identity> [custodian-url]
 //
 // Git runs it through its built-in `ext::` transport and substitutes `%S` for
-// the service, so nothing here is typed by a human. It lives on the runtime
-// volume at /opt/jr2/bin/jr2-upload-pack, which every seat of a Workspace pod
-// mounts — the Harness container, the Sandbox Image's primary container, and
-// the User Container (ADR-0005) — because the fetch url lives in the shared
-// `default/.git/config` and a seat without the program has checkouts whose
-// `git fetch` dies.
+// the service, so nothing here is typed by a human. No image of jr2 builds it:
+// the tests of the Harness's cut (packages/harness/test/cut-ext.test.ts and
+// cut-lfs.test.ts) build it from this module.
 //
 // The logic is in internal/uploadpack; this file is the seat of os.Exit alone.
 package main

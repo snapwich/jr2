@@ -4,7 +4,7 @@ Copyright 2026 Rich Snapp.
 SPDX-License-Identifier: MIT
 */
 
-package repocache
+package instancecache
 
 import (
 	"os"
@@ -47,12 +47,11 @@ func readGitLFSPin(t *testing.T, path string) gitLFSPin {
 
 // TestEachKitImagePinsOneGitLFS: the Repo cache fetches the objects that the
 // git-lfs of each Sandbox reads (ADR-0053), so each Kit image that carries
-// git-lfs carries the same official release,
-// checked against the same sha256 for each arch.
+// git-lfs (the Repo cache's and the guest's) carries the same official
+// release, checked against the same sha256 for each arch.
 func TestEachKitImagePinsOneGitLFS(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	paths := []string{
-		filepath.Join(root, "operator", "Dockerfile"),
 		filepath.Join(root, "deploy", "repo-cache", "Dockerfile"),
 		filepath.Join(root, "deploy", "guest", "Dockerfile"),
 	}

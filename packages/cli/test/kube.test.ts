@@ -43,7 +43,7 @@ test("an apply that fails with AlreadyExists is made once more; any other failur
     if (calls === 1) {
       throw new Error(
         'Command failed: kubectl apply -f -\nError from server (AlreadyExists): error when creating "STDIN": ' +
-          'customresourcedefinitions.apiextensions.k8s.io "repos.core.jr2.dev" already exists',
+          'customresourcedefinitions.apiextensions.k8s.io "workspaces.jr2.dev" already exists',
       );
     }
     return "applied";

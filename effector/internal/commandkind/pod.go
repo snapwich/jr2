@@ -1,7 +1,6 @@
-package commandkind
-
-// A credentialed `command` of the Effector of a Sandbox's Custodian: it runs in a Command pod
-// (ADR-0068), and the Effector drives it. The Effector mounts nothing of the Sandbox or of the pod:
+// Package commandkind runs a credentialed `command` (ADR-0067): a command whose env names a secret.
+// It is a kind of the Effector of a Sandbox's Custodian: it runs in a Command pod (ADR-0068), and
+// the Effector drives it. The Effector mounts nothing of the Sandbox or of the pod:
 // it talks to the guest agent of each, on the connection that each one opened to the Effector's
 // listener for guest agents (port 7444, package guestwire). EVERY ANSWER OF EITHER GUEST AGENT IS
 // THAT POD'S WORD, and the Effector checks it:
@@ -52,6 +51,7 @@ package commandkind
 //
 // It never spawns a command in the Sandbox: a command that names no secret is the Harness's, in the
 // Sandbox (ADR-0067), and the wire refuses it here.
+package commandkind
 
 import (
 	"bytes"

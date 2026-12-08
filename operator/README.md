@@ -3,7 +3,8 @@
 jr2's operator: it composes a Sandbox and its Custodian from a Workspace object, and a Command pod from a Command
 object. The same binary is the Instance's Repo cache (`/manager instance-cache`, its own image
 `deploy/repo-cache/Dockerfile`) and `jr2 up`'s two short reads of a Sandbox node (`/manager node-read`,
-`/manager guest-read`). A standalone Go module (kubebuilder / controller-runtime). See
+`/manager guest-read`). The manager refuses a first argument that is not a flag and not one of these subcommands
+(exit 2), so a stale subcommand never starts a manager. A standalone Go module (kubebuilder / controller-runtime). See
 [ADR-0001](../docs/adr/0001-agent-sandbox-runs-a-sandboxs-pod-the-operator-composes-it-and-the-orchestrator-only-asks.md)
 and [ADR-0051](../docs/adr/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in-the-instance.md).
 
@@ -13,6 +14,9 @@ and [ADR-0051](../docs/adr/0051-a-repo-is-a-slot-on-the-workspace-and-a-cache-in
 A Sandbox is agent-sandbox's `Sandbox` (`agents.x-k8s.io`), not a kind of this module: the operator composes its pod
 template from a Workspace object, agent-sandbox makes the pod, and the operator judges the pod and writes the verdict
 into the Workspace object's status, which the Orchestrator watches (ADR-0001, ADR-0063).
+
+The module also holds `cmd/jr2-upload-pack` and `cmd/jr2-lfs` (`internal/uploadpack`, `internal/lfstransfer`). No
+image of jr2 builds them: the tests of the Harness's cut build them from this module.
 
 ## The Workspace object (ADR-0001)
 
@@ -41,16 +45,6 @@ pure code in `internal/workspace/compose.go`.
   `proxy`'s and the Effector's own readers.
 - `testdata/repo-cache.objects.json` is the cache's StatefulSet, Service and NetworkPolicy for one fixed Shape
   (`internal/instancecache`). `go test ./internal/... -args -update` writes the operator's golden files again.
-
-## The old design that stays for now
-
-`jr2 up` and the tests of `packages/cli`, `packages/harness` and `packages/orchestrator` still use parts of the old
-design, so they stay in this module until those packages stop using them: the `Repo` kind of `core.jr2.dev` and its
-controller, the node cache agent (`internal/repocache`, `/manager repo-cache`), its read-only view
-(`internal/repoview`, `/manager repo-view`), the Repo gate (`internal/repogate`), the Sandbox's fetch programs
-(`internal/uploadpack`, `internal/lfstransfer`, `cmd/jr2-upload-pack`, `cmd/jr2-lfs`), and the image's git, git-lfs,
-ssh, nft and CNI plugins (the DaemonSet `jr2-fence-node`). The manager refuses a first argument that is not a flag and
-not one of its subcommands (exit 2), so a stale subcommand never starts a manager.
 
 ## Local dev loop
 

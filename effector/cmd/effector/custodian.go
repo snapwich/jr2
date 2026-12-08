@@ -158,7 +158,6 @@ func runCustodian(logger *log.Logger, c *custodian.Env) error {
 		if err != nil {
 			return err
 		}
-		runner.Lock = &kinds.Lock{}
 		runner.Push = &pushkind.Runner{Config: config, GitRoot: gitDir, Scratch: filepath.Join(scratch, "push"),
 			Helper: self, CAFile: os.Getenv("JR2_CA_FILE"), Scrubber: scrubber, AllowLocal: allowLocalRemotes, Guard: guard,
 			Sandbox: sandbox, SandboxRoot: sandboxRoot, RepoCache: repoCache}

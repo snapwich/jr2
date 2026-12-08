@@ -3,6 +3,8 @@ package reaper
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -45,4 +47,23 @@ func TestOrphansAreReapedAndAStartedChildKeepsItsStatus(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// childrenOf is every process in proc whose parent is self, an exited one not yet reaped included.
+func childrenOf(proc string, self int) []int {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		return nil
+	}
+	var out []int
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		if ppid, _, ok := stat(filepath.Join(proc, e.Name(), "stat")); ok && ppid == self {
+			out = append(out, pid)
+		}
+	}
+	return out
 }

@@ -1,19 +1,16 @@
-// Package spawner is `effector spawner` (ADR-0076): the one process of the Harness's Landlock
-// domain that the Harness talks to. The Harness starts it once, confined
-// (`effector confine <harness-rules> -- effector spawner`), and asks it to start each process that a
-// model drives and to do each file tool's I/O. A process inherits its parent's domain, so every
-// program of every Agent of the Sandbox is in the one domain: they see, signal and trace each
-// other, as one user's processes do on a machine. The spawner adds no Landlock layer of its own.
+// Package spawner is the protocol that the guest agent serves (package guest, ADR-0084): the frames
+// on one connection between the guest agent of a Sandbox or of a Command pod and its peer, the
+// Harness or the Effector of the Workspace's Custodian. The guest agent opens the connection. The
+// peer asks it to start each process that a model drives and to do each file tool's I/O.
 //
-// The channel is the spawner's stdin (frames from the Harness) and stdout (frames to the Harness).
-// Both must be sockets, which the Harness makes (Node's `stdio: "pipe"` is a socketpair): a socket
-// cannot be opened again through `/proc/<spawner>/fd/N` (ENXIO), so a process of the domain cannot
-// put a frame on the channel by that path. The spawner refuses to start on any other kind of file.
-// It is also not dumpable (PR_SET_DUMPABLE 0), so a process of the domain cannot ptrace it or open
-// its `/proc/<pid>/fd`. A child holds no fd of the channel: every fd of the spawner is close-on-exec,
-// and a child's 0, 1 and 2 are its own pipes (or /dev/null).
+// `effector spawner` (Main) serves the same frames on its stdin and stdout, which must be sockets,
+// in the Landlock domain of `effector confine <harness-rules>` (ADR-0076). It refuses to start on
+// any other kind of file, and it is not dumpable (PR_SET_DUMPABLE 0).
 //
-// A frame is one JSON object on one line. Bytes travel as base64. From the Harness:
+// A child holds no fd of the channel: every fd that the serving process opens is close-on-exec, and
+// a child's 0, 1 and 2 are its own pipes (or /dev/null).
+//
+// A frame is one JSON object on one line. Bytes travel as base64. From the peer:
 //
 //	{"op":"spawn","id":ID,"argv":[...],"env":{NAME:VALUE},"cwd":PATH,"stdin":BOOL}
 //	{"op":"spawn",...,"tty":{"rows":N,"cols":N}}  on a pseudo-terminal (below)
@@ -72,8 +69,8 @@
 //	{"id":ID,"op":"ok"}                                            mkdir, rename, remove, default-acl
 //	{"id":ID,"op":"ok","more":true}                                remove with `max`: names are left
 //
-// And one frame that answers no call, an event, with no ID. Only the guest agent sends it
-// (package guest, ADR-0061), so the confined spawner's channel never carries one:
+// And one frame that answers no call, an event, with no ID. The guest agent sends it on its
+// connection to the Harness (package guest, ADR-0061):
 //
 //	{"op":"memory-kill","limitBytes":N,"peakBytes":N,"ageMs":N,"dropped":N}            a kill of the guard
 //	{"op":"memory-kill","limitBytes":N,"processes":N,"cause":"limit"|"sandbox","ageMs":N,"dropped":N}  a kernel kill
@@ -137,7 +134,7 @@
 //
 // A spawn with `tty` gets a pseudo-terminal that the spawner opens (/dev/ptmx), as its stdin, stdout
 // and stderr and its controlling terminal, in a session of its own: the shell of a person (`jr2
-// workspace shell`, ADR-0076), in the one domain like each other process that the spawner starts.
+// workspace shell`, ADR-0076), like each other process that the spawner starts.
 // Its output comes as `out` frames on `stdout`, and `stdin` frames go to the terminal; `stdin-end`
 // closes nothing that the process reads. The terminal ends with the spawn: when the spawner sends
 // `exit`, it closes the terminal, and the kernel hangs up the session.
@@ -150,8 +147,8 @@
 //
 // `env` answers the env that the serving process started with, as data, less each name that starts
 // with `JR2_GUEST_` (the guest agent's own config). On the guest agent's connection it is the Sandbox
-// container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env;
-// the confined spawner starts with an empty env, and answers `{}`.
+// container's start env (its image's `ENV`, ADR-0084), from which the Harness makes each Agent's env.
+// `effector spawner` starts with an empty env, and answers `{}`.
 //
 // `secretEnv` is for the guest agent of a Command pod alone (ADR-0068): a spawner whose Options
 // name no SecretsDir answers it EINVAL. Each NAME gets the value of the secret file S in SecretsDir
@@ -179,8 +176,8 @@
 // dials again, so the next step of that clone, which needs the next connection, never runs beside
 // it (ADR-0076).
 //
-// The guest agent (package guest, ADR-0084) serves the same frames on a TLS connection that it
-// opens to the Harness, with ServeWith: one Serve for each connection.
+// The guest agent serves the frames on each TLS connection that it opens, with ServeWith: one Serve
+// for each connection.
 package spawner
 
 import (
@@ -407,7 +404,8 @@ type proc struct {
 	reaped chan struct{}
 }
 
-// Serve runs the channel until it ends. It is Main without the checks of the files, for a test.
+// Serve runs the channel until it ends, with the zero Options. It is Main without the checks of
+// the files.
 func Serve(in io.Reader, out io.Writer, stderr io.Writer) int {
 	return ServeWith(in, out, stderr, Options{})
 }
@@ -1294,7 +1292,7 @@ func lookPath(file, path, cwd string) (string, error) {
 	return "", &os.PathError{Op: opSpawn, Path: file, Err: syscall.ENOENT}
 }
 
-// fileOp does one file tool's I/O, in this process, so the domain's rules apply to it.
+// fileOp does one file tool's I/O, in this process.
 func (s *spawner) fileOp(id, op, path string, data []byte, maxBytes int64) {
 	switch op {
 	case opRead:

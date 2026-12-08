@@ -19,8 +19,8 @@ import (
 
 // The kinds an Effector runs. The Instance Effector runs `http` with no Worktree file, a
 // `dispatch` to another Orchestrator (ADR-0071) and an `mcp` request to a remote MCP server
-// (ADR-0079); the Sandbox Effector runs `push`, `command` and an `http` whose body is a Worktree
-// file (ADR-0067, one kind, whose body decides the placement).
+// (ADR-0079); the Effector of a Sandbox's Custodian runs `push`, `command` and an `http` whose body
+// is a Worktree file (ADR-0067, one kind, whose body decides the placement).
 const (
 	KindHTTP     = "http"
 	KindPush     = "push"
