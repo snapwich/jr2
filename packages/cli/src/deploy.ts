@@ -18,8 +18,6 @@ import {
   HOOK_DIGESTS_MOUNT,
   HOOK_DIGESTS_SECRET,
   GIT_SSH_SECRET,
-  HELD_CONFIGMAP,
-  HELD_MOUNT,
   heldSecretsSecret,
   containerEnvLiterals,
   HARNESS_ENV_SECRET,
@@ -43,7 +41,6 @@ import {
   memoryBytes,
   type EffectorPlan,
   LABEL_GIT_PUSH,
-  GIT_CLONE_MANIFEST_KEY,
   LABEL_GIT_CLONE,
   type GitCloneSecret,
   type HarnessConfig,
@@ -510,8 +507,7 @@ export function instanceObjects(opts: {
   harness?: HarnessConfig;
   /** The config's `sandbox` block: the literals of `sandbox.env` go into `jr2-sandbox-env`. */
   sandbox?: SandboxConfig;
-  /** Held secrets (ADR-0059): the Custodians' objects. The `jr2-held` ConfigMap is applied always, and the rest only
-   * while a secret is held. */
+  /** Held secrets (ADR-0059): the Custodians' objects, applied while a secret is held. */
   held: HeldObjects;
   /** The Instance Custodian's Harness (instance-custodian.ts, ADR-0031, ADR-0058): its address, `host:8443`, and its
    * public key, raw 32 bytes in base64, which the Orchestrator pins. Absent: no Menu-only Agent, no Harness. */
@@ -594,24 +590,6 @@ export function instanceObjects(opts: {
       kind: "ConfigMap",
       metadata: meta(IMAGES_CONFIGMAP),
       data: { [IMAGES_KEY]: imagesJson },
-    },
-    // Names only: never a value.
-    {
-      apiVersion: "v1",
-      kind: "ConfigMap",
-      metadata: meta(HELD_CONFIGMAP),
-      data: {
-        // The clone manifest (ADR-0068): which entries' clone Secrets exist, by name.
-        ...(opts.gitClone?.length
-          ? {
-              [GIT_CLONE_MANIFEST_KEY]: JSON.stringify(
-                { version: 1, secrets: opts.gitClone.map((s) => s.name) },
-                null,
-                2,
-              ),
-            }
-          : {}),
-      },
     },
     // Each entry's clone Secret (ADR-0068), in Flux's key names: the Repo cache reads the one that its config names
     // for the entry. The Orchestrator neither writes nor reads it.
@@ -781,8 +759,6 @@ export function instanceObjects(opts: {
                   // The image map, read per provision (ADR-0038). A mount, so `jr2 up` rewriting
                   // it costs one kubelet propagation window instead of a rollout.
                   { name: "images", mountPath: IMAGES_MOUNT, readOnly: true },
-                  // The `jr2-held` ConfigMap (ADR-0059): names, never a value.
-                  { name: "held", mountPath: HELD_MOUNT, readOnly: true },
                   // The digests of the named Caller tokens (ADR-0078), read again when they
                   // change: a new token or a rotation costs one kubelet propagation window, about
                   // a minute, and no rollout. Never a value.
@@ -827,7 +803,6 @@ export function instanceObjects(opts: {
               { name: "state", persistentVolumeClaim: { claimName: STATE_PVC } },
               { name: "tmp", emptyDir: { sizeLimit: "256Mi" } },
               { name: "images", configMap: { name: IMAGES_CONFIGMAP } },
-              { name: "held", configMap: { name: HELD_CONFIGMAP } },
               { name: "callers", secret: { secretName: CALLER_DIGESTS_SECRET } },
               { name: "hooks", secret: { secretName: HOOK_DIGESTS_SECRET } },
             ],

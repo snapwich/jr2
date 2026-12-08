@@ -1,5 +1,5 @@
-// The wait for the kubelet (ADR-0069, ADR-0078). The Orchestrator reads `jr2-images`, `jr2-held`
-// and the two digests Secrets through mounts, and the kubelet refreshes a mount on its own period,
+// The wait for the kubelet (ADR-0069, ADR-0078). The Orchestrator reads `jr2-images` and the two
+// digests Secrets through mounts, and the kubelet refreshes a mount on its own period,
 // about a minute. A write to one of them rolls no pod. So `GET /assembly` reports a digest of what
 // the process reads from each, and a command that wrote one waits until the Orchestrator reports
 // the digest of what the command wrote. Then the door's checks and the next provision read the new

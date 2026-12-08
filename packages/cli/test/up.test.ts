@@ -2367,15 +2367,13 @@ test("a bound Repo is narrated as the Repo cache's to clone; each token git.cred
     username: "x-access-token",
     password: "gh-secret",
   });
-  const held = items.find((i) => i.kind === "ConfigMap" && i.metadata.name === "jr2-held")!;
-  assert.deepEqual(JSON.parse(held.data["git-clone.json"]).secrets.sort(), clone.map((s) => s.metadata.name).sort());
   const orchSecrets = items
     .find((i) => i.kind === "Deployment" && i.metadata.name === "jr2-orchestrator")!
     .spec.template.spec.containers[0].envFrom.map((e: { secretRef?: { name: string } }) => e.secretRef?.name);
   assert.deepEqual(orchSecrets, ["jr2-instance"], "the Orchestrator's env reads the instance Secret alone");
   // The Orchestrator neither clones nor holds a key: its one claim is its state, its mounts are
-  // state, the image map, the clone manifest of `jr2-held` (Secret names, never a value — ADR-0068) and
-  // the named Caller tokens' and the token Hooks' digests (never a value — ADR-0078), and its env is its namespace — the credential rides the Secret above and is
+  // state, the image map and the named Caller tokens' and the token Hooks' digests (never a value —
+  // ADR-0078), and its env is its namespace — the credential rides the Secret above and is
   // read only by the Repo cache. The one addition is the API server's trust, for its own client
   // (ADR-0063).
   assert.deepEqual(
@@ -2388,7 +2386,7 @@ test("a bound Repo is narrated as the Repo cache's to clone; each token git.cred
   // policies), and the Harnesses dial the Orchestrator's own listener (ADR-0058).
   assert.deepEqual(
     podSpec.volumes.map((v: { name: string }) => v.name),
-    ["state", "tmp", "images", "held", "callers", "hooks"],
+    ["state", "tmp", "images", "callers", "hooks"],
   );
   assert.deepEqual(
     podSpec.containers[0].env.map((e: { name: string }) => e.name),
@@ -3070,38 +3068,32 @@ test("a refused publish prints the door's report and fails the converge before t
 });
 
 test("a publish waits until the Orchestrator reads the mounted ConfigMaps this converge applied (ADR-0069)", async () => {
-  // A publish rolls no pod, so `jr2-images` and `jr2-held` reach the process on the kubelet's
-  // period. The PUT waits for the digests `GET /assembly` reports to be the applied ones.
+  // A publish rolls no pod, so `jr2-images` reaches the process on the kubelet's period. The PUT waits for the digests `GET /assembly` reports to be the applied ones.
   const root = await mkInstance(`export default { name: "myinst" };\n`);
   const saved = { ...MAP_PROPAGATION };
   MAP_PROPAGATION.stepMs = 1;
   try {
     const w = mkWorld(root);
-    // The first two reads see an earlier digest of `jr2-held`; the third sees this converge's.
-    w.orchestrator.mounts = (n) => (n < 2 ? { ...appliedMounts(w), "jr2-held": "0ld" } : appliedMounts(w));
+    // The first two reads see an earlier digest of `jr2-images`; the third sees this converge's.
+    w.orchestrator.mounts = (n) => (n < 2 ? { ...appliedMounts(w), "jr2-images": "0ld" } : appliedMounts(w));
     assert.equal(await up(["--yes"], w.io), 0);
     assert.deepEqual(
       w.orchestrator.requests.map((r) => r.method),
       ["GET", "GET", "GET", "PUT"],
       "the PUT waits for the mount",
     );
-    assert.match(w.err.join("\n"), /assembly: waiting for the kubelet to deliver jr2-held to the Orchestrator/);
-    assert.deepEqual(Object.keys(appliedMounts(w)).sort(), [
-      "jr2-caller-digests",
-      "jr2-held",
-      "jr2-hook-digests",
-      "jr2-images",
-    ]);
+    assert.match(w.err.join("\n"), /assembly: waiting for the kubelet to deliver jr2-images to the Orchestrator/);
+    assert.deepEqual(Object.keys(appliedMounts(w)).sort(), ["jr2-caller-digests", "jr2-hook-digests", "jr2-images"]);
 
     // A mount that never refreshes refuses the converge, and nothing is sent.
     MAP_PROPAGATION.budgetMs = 5;
     const never = mkWorld(root);
-    never.orchestrator.mounts = () => ({ ...appliedMounts(never), "jr2-images": "0ld", "jr2-held": "0ld" });
+    never.orchestrator.mounts = () => ({ ...appliedMounts(never), "jr2-images": "0ld" });
     assert.equal(await up(["--yes"], never.io), 1);
     assert.deepEqual(never.orchestrator.puts, []);
     assert.match(
       never.err.join("\n"),
-      /refusing: after 0s the Orchestrator still reads an older jr2-images, jr2-held from its mount — the kubelet has not refreshed it; nothing was published, and the previous Assembly is still current\. Run `jr2 up` again/,
+      /refusing: after 0s the Orchestrator still reads an older jr2-images from its mount — the kubelet has not refreshed it; nothing was published, and the previous Assembly is still current\. Run `jr2 up` again/,
     );
   } finally {
     Object.assign(MAP_PROPAGATION, saved);
@@ -3597,6 +3589,13 @@ test("no caBundle → no jr2-ca ConfigMap, and one that an earlier converge appl
   assert.equal(await up(["--yes"], w.io), 0);
   assert.ok(!w.kube.applied.some((m) => m.includes(`"name":"jr2-ca"`)));
   assert.ok(w.kube.deleted.includes("myinst/configmap/jr2-ca"));
+});
+
+test("no pod mounts a jr2-held ConfigMap: one that an earlier converge applied is deleted after the Orchestrator's rollout", async () => {
+  const w = mkWorld(await mkInstance(`export default { name: "myinst" };\n`));
+  assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
+  assert.ok(!w.kube.applied.some((m) => m.includes(`"name":"jr2-held"`)), "never applied");
+  assert.ok(w.kube.deleted.includes("myinst/configmap/jr2-held"), "deleted");
 });
 
 test("a referenced-but-missing Secret fails the converge naming it, with the creation hint", async () => {
@@ -5171,7 +5170,10 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
     push: ["ssh", "token"],
     sign: { format: "ssh", name: "jr2 bot", email: "bot@example.test" },
   });
-  assert.ok(!JSON.stringify(objects.get("ConfigMap/jr2-held")).includes("ghp_"), "no value in a ConfigMap");
+  assert.ok(
+    [...objects.values()].every((o) => o.kind !== "ConfigMap" || !JSON.stringify(o).includes("ghp_")),
+    "no value in a ConfigMap",
+  );
   const own = [...objects.values()].find(
     (o) => o.kind === "Secret" && String(o.metadata.name).startsWith("jr2-effector-"),
   );

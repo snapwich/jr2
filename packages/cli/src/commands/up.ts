@@ -1696,6 +1696,9 @@ export async function up(args: string[], io: Io): Promise<number> {
     image: refs.orchestrator,
     ...ctx,
   });
+  // No pod mounts a `jr2-held` ConfigMap: one that an earlier converge applied goes, after the rollout, so that no
+  // pod of the Orchestrator waits for it.
+  await kube.deleteObject({ kind: "configmap", name: "jr2-held", namespace, ...ctx });
 
   // --- the Repo cache (ADR-0051, ADR-0084) -----------------------------------------------------------------------
   // The Instance's cache, one pod with a volume (`jr2-repo-cache`), for an Instance whose Machines compose a Sandbox.
@@ -2079,7 +2082,7 @@ async function publishAssembly(
     const current = first.current ?? null;
     const skip = !force && current?.hash === assembly.hash && current.kitVersion === assembly.kitVersion;
     // The mounts first (ADR-0069): the door checks a `file:` digest against `jr2-images`, and a
-    // provision after the converge reads `jr2-held`. With no publish, only the digests Secrets
+    // provision after the converge reads it. With no publish, only the digests Secrets
     // (ADR-0078): a token that this converge wrote works only when the Orchestrator holds its digest.
     const waited = await awaitMounts(io, {
       seen: first,

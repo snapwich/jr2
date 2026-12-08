@@ -121,11 +121,6 @@ export function heldSecretsSecret(pod: string): string {
 /** A Secret name that the kit reserves (`KIT_SECRETS`): no jr2 object has it, and neither tier
  * of the user's env can name it. */
 export const HELD_TLS_SECRET = "jr2-held-tls";
-/** The ConfigMap of what `jr2 up` declares about held secrets (names, never a value). Always
- * applied, possibly holding no secret. */
-export const HELD_CONFIGMAP = "jr2-held";
-/** Where the Orchestrator mounts {@link HELD_CONFIGMAP}. */
-export const HELD_MOUNT = "/etc/jr2/held";
 /** The stem of the names of a Workspace's Custodian (ADR-0084): the operator names its pod, its
  * Service and its NetworkPolicy `jr2-custodian-<pair>`. Each Secret name that starts
  * `jr2-custodian-` is the kit's (`KIT_SECRET_PREFIXES`). */

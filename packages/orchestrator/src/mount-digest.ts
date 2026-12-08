@@ -1,6 +1,6 @@
 // What a mounted ConfigMap or digests Secret holds, as one digest (ADR-0038, ADR-0069, ADR-0078). A
-// write to one rolls no pod, so the Orchestrator reads `jr2-images`, `jr2-held` and the two digests
-// Secrets through mounts that the kubelet refreshes on its own period. `jr2 up` digests the data it
+// write to one rolls no pod, so the Orchestrator reads `jr2-images` and the two digests Secrets
+// through mounts that the kubelet refreshes on its own period. `jr2 up` digests the data it
 // applied, `GET /assembly` reports the digest of what the process reads, and `jr2 up` waits until
 // the two agree. Then the door's checks and the provisions after the converge read the data that
 // this converge wrote, and a Caller token or a Hook secret that it wrote works.
@@ -11,8 +11,6 @@ import { join } from "node:path";
 import {
   CALLER_DIGESTS_KEY,
   CALLER_DIGESTS_SECRET,
-  HELD_CONFIGMAP,
-  HELD_MOUNT,
   HOOK_DIGESTS_KEY,
   HOOK_DIGESTS_SECRET,
   IMAGES_CONFIGMAP,
@@ -22,7 +20,6 @@ import {
 /** The ConfigMaps the Orchestrator reads through a mount, by name, and where each is mounted. */
 export const MOUNTED_CONFIGMAPS: Readonly<Record<string, string>> = {
   [IMAGES_CONFIGMAP]: IMAGES_MOUNT,
-  [HELD_CONFIGMAP]: HELD_MOUNT,
 };
 
 /**
