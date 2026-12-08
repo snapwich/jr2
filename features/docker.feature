@@ -13,8 +13,8 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
     The pod is Ready only when the daemon answers. Root in a container of the daemon is root in the guest, so a file
     that it writes in a Worktree is root's, with the work group and the default ACL of the Repo Slot's folder, and the
     Agent changes it. A published port is reached at the loopback. The daemon has no TCP listener. A pull and each name a container resolves go through the Fence: a registry is a
-    Tunneled host on the Egress list, and a name off the list is refused in a container as in the domain. A Worktree
-    borrows its objects from the Repo cache, so git in a container needs `/repos` beside `/work`.
+    Tunneled host on the Egress list, and a name off the list is refused in a container as in the domain. A Sandbox's
+    clone holds its own objects (ADR-0051), so git in a container with `/work` mounted reads the Worktree.
 
     Scenario: a container writes into the Worktree as root of the guest, the Agent changes the file, and a published port answers
       Given the kind instance is serving
@@ -35,12 +35,12 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
       Then the pull and the two-stage build succeeded
       And in a container a name on the Egress list resolves, and a name off it does not
 
-    Scenario: git in a container reads a Worktree that it mounts with the Repo cache
+    Scenario: git in a container with /work mounted reads the Worktree's HEAD
       Given the kind instance is serving
       When I start the "dockered" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Agent's bash runs git in a container on its Worktree, with and without the Repo cache mounted
-      Then git in the container read the Worktree's HEAD only with the Repo cache mounted
+      When the Agent's bash runs git in a container on its Worktree, with /work mounted
+      Then git in the container read the Worktree's HEAD
 
   @kvm
   Rule: the resource flags of `docker run` hold, because the daemon is root in the Sandbox's kernel
@@ -63,13 +63,13 @@ Feature: a Workspace with Docker access uses a Docker daemon in its Sandbox
     daemon's container, so a container that grows past the share is killed there by the guest's kernel, and the daemon
     and the Agent's container live.
 
-    Scenario: a container that grows past the daemon's share is killed at it, and the daemon and the Harness live
+    Scenario: a container that grows past the daemon's share is killed at it, and the daemon and the Agent's container live
       Given the kind instance is serving
       When I start the "dockered-share" workflow detached
       Then the run's Sandbox becomes Ready
       And the daemon's container of the run's Sandbox has a memory limit of 512 MiB in the pod and in the guest
       When the Agent's bash runs a container that grows past the daemon's memory limit
-      Then the container was killed at the daemon's limit, and the daemon and the Harness live
+      Then the container was killed at the daemon's limit, and the daemon and the Agent's container live
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
 
