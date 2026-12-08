@@ -221,7 +221,9 @@ const evicted = new WeakMap<E2EWorld, { pod: string; uid?: string; seen: LostSee
  * The kubelet evicts a pod of the run's Workspace: the Harness's `/tmp` is an emptyDir with a sizeLimit, and a write
  * past it makes the kubelet evict the Custodian pod, as a node-pressure eviction ends a pod in place (ADR-0021). The
  * `harness` container has no shell: its own node writes the file, in steps of 16 MiB, past the limit. A Sandbox pod has
- * no volume and no container with a limit of the node's disk, so the tier has no way to make the kubelet evict it.
+ * no emptyDir on the node's disk with a sizeLimit (`/work` has none; its memory volumes are tmpfs of a fixed size, where
+ * a write past the size fails with ENOSPC) and no container with a limit of the node's disk, so the tier has no way to
+ * make the kubelet evict it.
  */
 When(
   "the Harness writes its \\/tmp past the size limit of its volume",
