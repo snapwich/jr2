@@ -23,12 +23,13 @@ ANTHROPIC_API_KEY=<your key>
 ```
 
 The `name` of the entry is the env var that the provider reads. When an Agent names a model of that provider, the key is
-a [Held secret](../reference/glossary.md#held-secret) for the pod of the Agent. The Harness container holds only its
-[Stand-in](../reference/glossary.md#stand-in). The [Custodian](../reference/glossary.md#custodian) puts the key into the
-requests to the provider. The host of the key needs no entry on the [Egress list](../reference/glossary.md#egress-list)
-of a Sandbox.
+a [Held secret](../reference/glossary.md#held-secret) of the [Custodian](../reference/glossary.md#custodian) whose
+[Harness](../reference/glossary.md#harness) runs the Agent's Turns. The `harness` container holds only its
+[Stand-in](../reference/glossary.md#stand-in). The `proxy` container of the Custodian holds the key, and puts it into
+the requests to the provider. The host of the key needs no entry on the
+[Egress list](../reference/glossary.md#egress-list) of a Sandbox.
 
-You do not say which pods get the key. jr2 finds them from the models that the Agents of each pod name.
+You do not say which Custodians get the key. jr2 finds them from the models that the Agents name.
 
 The name tells jr2 the provider and its host. For a key that goes to one host, `hosts` can stay out: the key then goes
 to that host only. Some of these names are:
@@ -57,14 +58,16 @@ jr2 up
 
 For an Instance whose Agent has only the [Menu](../reference/glossary.md#menu) and uses Anthropic, you see these lines:
 
+<!-- output: not run -->
+
 ```text
 …
 secret ANTHROPIC_API_KEY: Held in the Instance Harness
-the Instance Harness: Custodian holds ANTHROPIC_API_KEY (provider)
+…
 the Instance Harness: Egress list Intercepted api.anthropic.com:443
 held secret ANTHROPIC_API_KEY → api.anthropic.com (literal)
 …
-provider: checking anthropic/claude-haiku-5-5 on the Instance Harness, through the Custodian, which holds ANTHROPIC_API_KEY for api.anthropic.com
+provider: checking anthropic/claude-haiku-5-5, through the check pod's proxy, which holds ANTHROPIC_API_KEY for api.anthropic.com
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — check: ContainerCreating
 provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
@@ -75,8 +78,8 @@ For an Agent in a [Workspace](../reference/glossary.md#workspace), the line name
 [Workflow](../reference/glossary.md#workflow): `Workspace of workflow "<workflow>"`. For a Workspace inside a different
 Machine, the label continues with its route, such as ` → "<state>"`.
 
-Before `jr2 up` applies the operator and the Instance, it checks each catalog model that an Agent names. A pod in the
-cluster asks the provider for one tool call, through the Custodian, which holds the key, as a
+Before `jr2 up` applies the operator and the Instance, it checks each catalog model that an Agent names. A check pod in
+the cluster, which is made as a Custodian is made and holds the key, asks the provider for one tool call, as a
 [Turn](../reference/glossary.md#turn) asks. When the model id or the key is wrong, `jr2 up` stops with
 `error: provider preflight failed for model "<model>"`. The Instance, its Assembly and the operator do not change.
 [Fix a failed converge](fix-a-failed-converge.md#rules) gives the full error.
@@ -126,14 +129,16 @@ jr2 up
 
 The key now goes to the gateway:
 
+<!-- output: not run -->
+
 ```text
 …
 secret ANTHROPIC_API_KEY: Held in the Instance Harness
-the Instance Harness: Custodian holds ANTHROPIC_API_KEY (provider)
+…
 the Instance Harness: Egress list Intercepted <gateway>:443
 held secret ANTHROPIC_API_KEY → <gateway> (literal)
 …
-provider: checking anthropic/claude-haiku-5-5 on the Instance Harness, through the Custodian, which holds ANTHROPIC_API_KEY for <gateway>
+provider: checking anthropic/claude-haiku-5-5, through the check pod's proxy, which holds ANTHROPIC_API_KEY for <gateway>
 provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: the check pod is not running yet — check: ContainerCreating
 provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
@@ -158,11 +163,11 @@ custom provider, with `harness.provider` and `apiKey`. The guide
   `secrets[<i>].hosts is absent, and <NAME> has no single default host — name where the value may go: hosts: ["gateway.example.com"] (ADR-0059)`.
 - `jr2 up` refuses `hosts` that leave out the host to which an Agent's calls go:
   `secrets[<i>].hosts leaves out <host>, where pi sends every "<provider>/…" turn an Agent here names — each would arrive with the Stand-in and fail with 401. Add it, or drop hosts to take that default (ADR-0059)`.
-- `jr2 up` refuses a model key in `harness.env`, because the Agent can read that env:
-  `harness.env[<i>] sets <NAME>, a model key the Agent could read and take out of the pod — hold it instead: secrets: [<entry>] (ADR-0059)`.
+- `jr2 up` refuses a model key in `harness.env`, because the Harness holds only Stand-ins:
+  `harness.env[<i>] sets <NAME>, a model key, and the Harness holds Stand-ins only — hold it instead: secrets: [<entry>] (ADR-0059)`.
 - `jr2 up` refuses a Secret or a ConfigMap that `harness.envFrom` names, when it carries a model key. `<kind>` is
   `Secret` or `ConfigMap`:
-  `harness.envFrom[<i>] loads <kind> "<name>", which carries <NAME> — a model key the Agent could read. Hold it instead: secrets: [{ name: "<NAME>", valueFrom: { secretKeyRef: { name: "<secret>", key: "<NAME>" } } }], and drop the key from that <kind> (ADR-0059)`.
+  `harness.envFrom[<i>] loads <kind> "<name>", which carries <NAME> — a model key, and the Harness holds Stand-ins only. Hold it instead: secrets: [{ name: "<NAME>", valueFrom: { secretKeyRef: { name: "<secret>", key: "<NAME>" } } }], and drop the key from that <kind> (ADR-0059)`.
 - `jr2 up` refuses a `valueFrom` that names a Secret that does not exist:
   `secrets[<i>].valueFrom names Secret "<name>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <name> --from-literal=<key>=... (ADR-0019, ADR-0059)`.
 - `jr2 up` refuses a `harness.catalog` key that is not a catalog provider with a known key:
@@ -172,14 +177,9 @@ custom provider, with `harness.provider` and `apiKey`. The guide
 - `jr2 up` warns about a key that no pod gets:
   `warning: secrets[<i>] (<NAME>) is named by nothing; goes nowhere — no workspace() lists it, no Agent's provider reads it, and no Effect or Hook names it (ADR-0059, ADR-0068)`.
 - A credential that signs each request, such as `AWS_ACCESS_KEY_ID`, cannot be a Held secret. `jr2 up` warns when
-  `harness.env` sets one. Send the calls through a gateway that holds the credential, and hold the key of the gateway:
-  `warning: harness.env sets <NAME>: a signing credential cannot be held (a Stand-in cannot be swapped into a signature), so the Agent can read it — route the provider through a gateway that holds it, and hold the gateway's key instead (ADR-0059)`.
-- The Harness process reads the file that a credential-file name in `harness.env` names, such as `AWS_CONFIG_FILE` or
-  `GOOGLE_APPLICATION_CREDENTIALS`. `jr2 up` refuses a path in a folder that the Agent's code writes, or a path that is
-  not absolute:
-  `harness.env[<i>] sets <NAME> to "<path>", which is in <folder>, a folder the Agent's code writes: the Harness process reads that file, and code that writes it acts outside the Agent's confinement (ADR-0076). Point it at a file of the image that the Sandbox's user cannot write.`
-  For another path, it warns:
-  `warning: harness.env sets <NAME>: the Harness process reads "<path>", so the Sandbox's user must not be able to write it — a folder of the image that the user owns is one the Agent's code writes (ADR-0076)`.
+  `harness.env` sets one, because then the `harness` container holds the credential itself. Send the calls through a
+  gateway that holds the credential, and hold the key of the gateway:
+  `warning: harness.env sets <NAME>: a signing credential cannot be held (a Stand-in cannot be swapped into a signature), so the Harness container holds the credential itself — route the provider through a gateway that holds it, and hold the gateway's key instead (ADR-0059)`.
 - The Harness refuses a model that is not in the catalog when it admits the Turn:
   `harness admission failed (400): agent "<agent>": model "<provider>/<modelId>" resolves to nothing — not in pi's catalog, and no custom provider "<provider>" is configured (ADR-0018)`.
 
