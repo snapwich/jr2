@@ -75,7 +75,12 @@ as another, whatever it writes.
   the names in a folder. It answers its own Custodian alone (ADR-0058). It runs at the uid of the programs that it
   starts, so Workspace code can stop it, trace it or take its place. That gains nothing outside the Sandbox: the code
   can then give the Harness a false output or a false file, which it can also do when it changes the file. So all that
-  the Harness reads from a Sandbox is untrusted data, and each answer has a bound of size and of time.
+  the Harness reads from a Sandbox is untrusted data, and each answer has a bound of size and of time. The two values
+  that the guest agent gives to its Custodian's listeners (ADR-0084) are in the container's env, as
+  `JR2_GUEST_HARNESS_VALUE` and `JR2_GUEST_EFFECTOR_VALUE`, and Workspace code can read them. They tell a Custodian that
+  a connection comes from its own Sandbox's pod. They do not tell the guest agent from Workspace code at the same uid,
+  and nothing does: code that gives a value does what code that takes the guest agent's place does. So they are not
+  secrets that the Sandbox keeps from its code, and a scan of a Sandbox for jr2's keys does not look for them.
 - **A Sandbox is an ordinary Linux host to its programs.** No program there is confined by jr2: no path is hidden, and a
   program can do what the container's uid can do. Every program of every Agent of the Sandbox is in the one container.
   They see, signal and trace each other, as one user's processes do on a machine: a later `bash` call can `kill` or

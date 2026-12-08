@@ -53,12 +53,16 @@ own that holds the secrets of that one command, a clone of one commit, and nothi
   own scratch (ADR-0067).
 - **Each call out is the Effector's own dial.** The Effector is on the cluster's network, outside the Fence, so no host
   of an Effect needs an entry on an Egress list ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)).
-  Each connection that it opens goes through the dial guard (ADR-0059). `git` and `ssh` do not dial for themselves: git
-  connects through a connector that the Effector serves on the pod's loopback (`http.proxy`), and ssh through the
-  Effector's own binary as its `ProxyCommand`, so the guard judges those dials too. That `ProxyCommand` has no option
-  that exempts an address from the guard, so a process of the pod that runs the binary gains nothing by it. The LFS
-  upload of a push is the Effector's own HTTP client, with the guard in its dial (ADR-0067). No proxy is read from the
-  environment.
+  Each connection that it opens goes through the dial guard (ADR-0059). The guard looks a name up as it is written, with
+  no search list of the cluster, so an Effect that calls a Service of the cluster names it in full
+  (`<service>.<namespace>.svc.<domain>`). A short name (`hooks`, `hooks.tools.svc`) gets no address there, and the
+  Effect's outcome is `unreachable`. So `jr2 up` warns for each Effect url whose host is one label, or ends in `.svc`,
+  and names the full form; it does not refuse, because it cannot know each name that the cluster's DNS answers. `git`
+  and `ssh` do not dial for themselves: git connects through a connector that the Effector serves on the pod's loopback
+  (`http.proxy`), and ssh through the Effector's own binary as its `ProxyCommand`, so the guard judges those dials too.
+  That `ProxyCommand` has no option that exempts an address from the guard, so a process of the pod that runs the binary
+  gains nothing by it. The LFS upload of a push is the Effector's own HTTP client, with the guard in its dial
+  (ADR-0067). No proxy is read from the environment.
   - **The Instance's Repo cache is named exactly only for the fetch from the cache.** That fetch has a connector of its
     own, whose one host is the cache's, and the read of one LFS object there names the cache alone. A dial toward the
     remote (git's fetch and push, the LFS upload) gets no address for the cache's name. So a push url, an LFS href or a

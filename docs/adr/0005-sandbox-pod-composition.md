@@ -161,9 +161,11 @@ The seat is zero-contract, not zero-physics. What an image brought here must liv
 - **It does not run as root.** The Instance's namespace enforces the Pod Security level `restricted` (ADR-0085), so the
   operator states that level's `securityContext` on this container as on the `sandbox` container: no root, no
   capability, no privilege escalation, `RuntimeDefault` seccomp. That is the pod's business, as a budget is, and it puts
-  nothing in the process. An image whose `USER` is root is refused, at `jr2 up` for a built image and at provision for a
-  ref, as a Sandbox Image is (ADR-0037). So an sshd there runs as the image's user on a port above 1023, and each
-  session is that user.
+  nothing in the process. The image states a numeric `USER` above 0. `jr2 up` refuses a built image that states no
+  `USER` (it runs as root), whose `USER` is `root` or `0`, or whose `USER` is a name: with `runAsNonRoot`, the kubelet
+  starts no container whose user is a name, because it cannot prove that a name is not root. A ref is not inspected, so
+  one such fails at provision, with an error that names the line to add (`USER 1000`). So an sshd there runs as the
+  image's user on a port above 1023, and each session is that user.
 - **No port is taken.** jr2 listens on no port of the Sandbox pod: the guest agent dials out, and the Docker daemon has
   a socket and no port. The pod has one network namespace, so the image's listeners and the Agent's share the ports.
 
