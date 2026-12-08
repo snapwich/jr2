@@ -364,22 +364,22 @@ Sandbox hold Stand-ins.
   Secrets, and the converge goes on. The rule is in the apply seam (`kubectlAdmin.apply`), so a Secret that a later
   change adds is applied in the same way. The values go on stdin, never in argv. No ConfigMap holds a value.
 - **Objects.** `jr2 up` declares, and each `proxy` reads. The converged ConfigMap of an Assembly holds, for each
-  Workspace key and for `instance`, what that Custodian's `proxy` holds and serves: names, bindings, headers, paths and
-  the Egress list, never a value. `jr2-held-secrets-<key>` holds one placement's literal values, labeled
-  `jr2.dev/held-pod`, and `jr2 up` deletes the one that no kept Assembly names. Only `proxy` mounts it: no Harness, no
-  Effector and no container of a Sandbox does. A Workspace key is `ws-<digest>`, the digest of its registered workflow
-  and the placement route to its `workspace()`: the `actors` slot keys down to its `workspace()`, a wrapper's body
-  skipped, where a plain Machine invoked inline adds xstate's generated invoke src for that hop
-  (`xstate.invoke.<index>.<state id>`), held so it can never equal a slot key. `jr2 up` computes it from the state node,
-  and the Orchestrator reads it off the live actor tree and writes it into the Workspace object (ADR-0001), so both
-  derive one key. A Workspace that `jr2 up` never walked has no facts, and the operator refuses its object, naming
-  `jr2 up`. A wrapper's body adds no hop, so a `workspace()` reached through another `workspace()`'s body
-  (`workspace(workspace(...))`, `workspace(pool(workspace(...)))`) has the outer one's key: `jr2 up` refuses that
-  Machine, with or without a secret, since the secrets of the two could not be kept apart, and names the fix (the inner
-  `workspace()` under a key of a plain Machine's `actors`, which has a route of its own). A Workspace reached through a
-  Machine object handed to `spawnChild`, which no walk can see, fails at provision with the slot form. One function
-  builds, from a placement's facts, what its Sandbox gains and what its `proxy` holds. Each placement calls it, so they
-  cannot drift.
+  Workspace key, what that Custodian's `proxy` holds and serves: names, bindings, headers, paths and the Egress list,
+  never a value. The ConfigMap `jr2-instance-custodian` holds the same for the `proxy` of the Instance Custodian, whose
+  Egress list is empty. `jr2-held-secrets-<key>` holds one placement's literal values, labeled `jr2.dev/held-pod`, and
+  `jr2 up` deletes the one that no kept Assembly names. Only `proxy` mounts it: no Harness, no Effector and no container
+  of a Sandbox does. A Workspace key is `ws-<digest>`, the digest of its registered workflow and the placement route to
+  its `workspace()`: the `actors` slot keys down to its `workspace()`, a wrapper's body skipped, where a plain Machine
+  invoked inline adds xstate's generated invoke src for that hop (`xstate.invoke.<index>.<state id>`), held so it can
+  never equal a slot key. `jr2 up` computes it from the state node, and the Orchestrator reads it off the live actor
+  tree and writes it into the Workspace object (ADR-0001), so both derive one key. A Workspace that `jr2 up` never
+  walked has no facts, and the operator refuses its object, naming `jr2 up`. A wrapper's body adds no hop, so a
+  `workspace()` reached through another `workspace()`'s body (`workspace(workspace(...))`,
+  `workspace(pool(workspace(...)))`) has the outer one's key: `jr2 up` refuses that Machine, with or without a secret,
+  since the secrets of the two could not be kept apart, and names the fix (the inner `workspace()` under a key of a
+  plain Machine's `actors`, which has a route of its own). A Workspace reached through a Machine object handed to
+  `spawnChild`, which no walk can see, fails at provision with the slot form. One function builds, from a placement's
+  facts, what its Sandbox gains and what its `proxy` holds. Each placement calls it, so they cannot drift.
 
 ## Considered options
 
