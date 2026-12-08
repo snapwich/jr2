@@ -69,7 +69,9 @@ Layers, each a backstop for the one before:
   its limit, which the guard never sees.
 - **The node's-kernel case.** The kubelet sets `memory.oom.group`, so a kernel kill ends the whole container, and layer
   5 tells it. On a node whose owner set the kubelet's `singleProcessOOMKill: true`, the kernel ends one process there
-  too, and the guard's read of the count reports it.
+  too, and the guard's read of the count reports it. On a node whose kubelet runs on cgroup v1, the guard reads the
+  usage and the limit from the files of cgroup v1, and the kernel's count from `memory.oom_control`, which gives no
+  cause. No run has measured a kernel kill on such a node.
 
 **The guard's read of the kernel's count**, where the kernel ends one process:
 
