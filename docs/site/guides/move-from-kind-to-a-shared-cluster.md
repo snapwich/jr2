@@ -424,7 +424,6 @@ priority: the Instance's own — control "platform-critical", sandbox "batch-low
 sandbox nodes: jr2-control-plane
 sandbox image "default": building <registry>/jr2-sandbox-my-instance-default:5e601a543032-amd64
   no USER declared — the pod's uid-1000 fallback applies
-  user context: none (no USER, so the home is jr2's emptyDir)
   push → <registry>
 …
 agent-sandbox: v1.0.12 in place
