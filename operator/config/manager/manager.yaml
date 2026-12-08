@@ -97,8 +97,8 @@ spec:
           initialDelaySeconds: 5
           periodSeconds: 10
         # Kit-sized, with no config key (ADR-0060): memory request = limit (it
-        # caches the Repos of the cluster and no pod), a CPU request and no CPU
-        # limit.
+        # caches the Workspace and Command objects and the objects of each pair,
+        # by their label), a CPU request and no CPU limit.
         resources:
           limits:
             memory: 128Mi

@@ -26,7 +26,8 @@ func TestUnknownArgumentIsAUsageError(t *testing.T) {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	for _, args := range [][]string{
-		{"repo-cash"},
+		{"repo-cache"},
+		{"repo-view"},
 		{"no-such-subcommand", "--landlock=false"},
 		{"--leader-elect=false", "stray"},
 	} {
