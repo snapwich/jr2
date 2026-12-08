@@ -97,14 +97,14 @@ decision: **what a Machine says about a repository, and what the cluster does wi
   of a private one in seconds. A Custodian states the Repo's url, the cache derives the identity and the key from it,
   and it takes no key from a caller.
 - **The Instance keeps one bare cache of each Repo, in a pod of its own.** The cache is `jr2-repo-cache`: one pod with a
-  volume, which `jr2 up` deploys only when a registered Machine composes a Sandbox with a Repo Slot. It runs jr2's code
-  and git, with no privilege, and no Sandbox mounts it. Its NetworkPolicy admits the Custodians of its Instance and
-  nothing else ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and each request carries the
-  capability of its Custodian, which names the Repos that the Custodian may ask for (below). Its egress is open on the
-  network, as a Custodian's is and for the same reason: a policy cannot decide by name, so the cache's own dial guard
-  decides each address that its git reaches, and a remote that the config names at a private address stays reachable on
-  each CNI. The cache's NetworkPolicy admits ingress alone, so that guard is the only control of its egress. It has the
-  rules of the Custodian's guard, the refusal of the pod's own addresses included
+  volume, which `jr2 up` deploys only when a registered Machine composes a Sandbox. It runs jr2's code and git, with no
+  privilege, and no Sandbox mounts it. Its NetworkPolicy admits the Custodians of its Instance and nothing else
+  ([ADR-0084](0084-a-sandboxs-only-network-leads-to-the-custodian.md)), and each request carries the capability of its
+  Custodian, which names the Repos that the Custodian may ask for (below). Its egress is open on the network, as a
+  Custodian's is and for the same reason: a policy cannot decide by name, so the cache's own dial guard decides each
+  address that its git reaches, and a remote that the config names at a private address stays reachable on each CNI. The
+  cache's NetworkPolicy admits ingress alone, so that guard is the only control of its egress. It has the rules of the
+  Custodian's guard, the refusal of the pod's own addresses included
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)), in a copy of its own, because the
   operator's Go module cannot import the Effector's package, and one table of cases tests the two. It refuses each pod
   and Service range of the cluster, which `jr2 up` writes into the cache's config (`clusterCidrs`), unless the config

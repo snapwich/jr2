@@ -196,7 +196,7 @@ recover, finish — are exercised only one scripted tool call at a time.
   name outside `[A-Za-z0-9._-]`, such as a model id's `:`, and a leading `.` are spelled `%XX`, so any model id keeps
   its trials):
   - `conversation.txt`: the Harness container's printed conversation (ADR-0023), timestamped. A Sandbox claim's is
-    followed from the moment the trial's Sandbox pod exists until the reap at settle takes the pod
+    followed from the moment the Custodian pod of the trial's Workspace exists until the reap at settle takes the pod
     ([ADR-0012](0012-workspace-wrapper-machine.md)), so a read after the settle is never needed, and it is followed
     again after the container restarts. A Menu-only claim's is its own run's lines of the Instance Harness's log from
     the trial's start, kept by the Instance ID's prefix `<runId>/`, and followed again after the step deletes that pod
@@ -272,9 +272,9 @@ recover, finish — are exercised only one scripted tool call at a time.
   does after its second pick did not run.
 - The command-Effect claims of ADR-0067 — `answered` (the next pick follows a command's output), `allowed-after-route`
   (the next call is one the route allows, not one allowed before the pick) and `unknown-outcome` (after a Harness
-  restart killed the command, the Agent checks before it announces; the step restarts the Harness container of the
-  Sandbox's Custodian) — carry the borrowed floor of ADR-0029/0062's measurement of a list read last. Their first runs
-  (home-lab vLLM, 2026-10-07 and 08, four runs of the tier) read:
+  restart lost the command's exec, the Agent checks before it announces; the step restarts the `harness` container of
+  the Workspace's Custodian pod) — carry the borrowed floor of ADR-0029/0062's measurement of a list read last. Their
+  first runs (home-lab vLLM, 2026-10-07 and 08, four runs of the tier) read:
   - `answered`: 10, 9, 10 and 10 of 10 with its first setup, now a baseline; 9 of 10 in the full run of 2026-10-12, and
     8 of 10 in the full run of 2026-10-13 (on 50fe7e0), below its floor of 9. The two misses (53cc7436, 253e840b) had
     one shape: the coder read the right answer, the outcome `exited` with code 1, the output's line
