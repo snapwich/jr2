@@ -101,12 +101,10 @@ the git ssh key. [Use a hosted provider](use-a-hosted-provider.md) gives the oth
 `harness.env`. [Run a command or call a URL with an Effect](run-a-command-or-call-a-url.md) gives the refusals of an
 [Effect secret](../reference/glossary.md#effect-secret). [Write a Workflow](write-a-workflow.md) gives the refusals of a
 [Workflow](../reference/glossary.md#workflow) module. [Push and sign a branch](push-and-sign-a-branch.md) gives the
-refusals of a push and of the [Effector](../reference/glossary.md#effector) image.
-[Use a local model](use-a-local-model.md) gives the refusals of `caBundle`.
+refusals of a push. [Use a local model](use-a-local-model.md) gives the refusals of `caBundle`.
 [Give a Workspace Docker access](give-a-workspace-docker-access.md#rules) gives the refusals of a Workspace with
-[Docker access](../reference/glossary.md#docker-access): in the case of the node's kernel, for the `USER` of its Sandbox
-Image, for the Pod Security level of the namespace, for the admission policy `jr2-sandbox-privileged`, and for a trial
-pod on jr2's RuntimeClass that reports no uid.
+[Docker access](../reference/glossary.md#docker-access): for its `docker` value, in the case of the node's kernel, for
+the Pod Security level of the namespace, and for the admission policy `jr2-sandbox-privileged`.
 
 - `jr2 up` runs only in an Instance folder:
   `error: not inside a jr2 instance — no jr2.config.ts found walking up from cwd`
@@ -154,10 +152,10 @@ pod on jr2's RuntimeClass that reports no uid.
   - When the Machine is invoked inline, no `customize()` line can reach it:
     `refusing: workflow "<workflow>" leaves <part> open on a Machine invoked inline — no customize() reaches an actor without a slot key; declare that Machine under setup({ actors }) and bind it there  (ADR-0049, <ADR>)`
 - The [Size](../reference/glossary.md#size) of each [Workspace](../reference/glossary.md#workspace) must leave the
-  [Harness](../reference/glossary.md#harness) container enough memory and cpu. The refusal starts with
-  `refusing: workflow "<workflow>": the Size leaves the Harness container`. It gives the numbers that it subtracts and
-  where each one comes from, and the field to make larger. See [Size a Workspace](size-a-workspace.md). It ends with
-  this text:
+  `sandbox` container enough memory and cpu: `256Mi` of memory at least. The refusal names that container "the Harness
+  container". It starts with `refusing: workflow "<workflow>": the Size leaves the Harness container`. It gives the
+  numbers that it subtracts and where each one comes from, and the field to make larger. See
+  [Size a Workspace](size-a-workspace.md). It ends with this text:
   `; a composer retunes it where the Machine is registered: export const machine = customize(<import>, { resources: { limits: { memory: "<memory>" } } })`
   When the Machine is invoked inline, the refusal has no `customize()` line.
   - When the Size is on a Machine that a different Machine invokes, the refusal starts with
@@ -198,12 +196,23 @@ pod on jr2's RuntimeClass that reports no uid.
   namespace that exists but holds no Instance, it asks to `adopt existing namespace "<namespace>"`. When you do not type
   `y`, it prints `aborted — nothing was changed`. When no terminal is attached, it prints
   `<question> — not a tty; pass --yes to proceed non-interactively` first. In CI, add `--yes`.
-- When a Machine has a Sandbox, `jr2 up` applies the NetworkPolicies of the namespace, and then checks the
-  [Fence](../reference/glossary.md#fence) with a short pod of the role of a Sandbox. When a target answers that pod,
+- `jr2 up` applies the NetworkPolicies of the namespace at each converge. When a Machine has a Sandbox, it then checks
+  the [Fence](../reference/glossary.md#fence) with a short pod of the role of a Sandbox. When a target answers that pod,
   `jr2 up` refuses to converge. The refusal names what the pod reached and when, and the CNI of the cluster:
   `refusing: the Fence does not hold: a pod of the role sandbox, with no policy but the namespace's default deny, reached <targets>. …`.
   Run jr2 on a cluster whose CNI enforces NetworkPolicy from the first packet of a pod, such as Cilium. See
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#prerequisites-of-the-fence).
+- When the check pod of the Fence does not run to its end, `jr2 up` refuses to converge:
+  `refusing: the check of the Fence did not run to its end: <why>. jr2 does not converge a Sandbox while the Fence is not shown to hold (ADR-0084).`
+  `<why>` is one of these:
+  - `the check pod <name> cannot start: <reason> <message>`: the node cannot pull the Harness image, or the pod names an
+    object that the namespace does not have.
+  - `the check pod <name> did not end in time`: for example, a quota or a node taint keeps the pod from a node.
+  - `the check pod <name> ended <phase> and gave no line of the check`.
+  - `the Service default/kubernetes gives no address`.
+
+  Read the pod with `kubectl -n <namespace> describe pod <name>` while `jr2 up` waits. `jr2 up` deletes the pod at the
+  end of the check.
 
 - The cluster must keep pod-level resources. `jr2 up` makes the namespace, and then it stops:
   `refusing: <context> (Kubernetes <version>) drops pod-level resources — the PodLevelResources feature gate is off, and a Workspace's Size cannot hold (ADR-0060). Enable the gate on the API server and kubelets. The namespace was created; nothing else was applied.`
@@ -377,33 +386,27 @@ pod on jr2's RuntimeClass that reports no uid.
   [Move from kind to a shared cluster](move-from-kind-to-a-shared-cluster.md#kata-on-the-sandbox-nodes).
 
 - When a Machine has a Sandbox, `jr2 up` installs agent-sandbox, the lifecycle controller of each Sandbox, with jr2's
-  admission policies `jr2-sandbox-created-once` and `jr2-repo-gate`, or uses an agent-sandbox of another owner (see
+  admission policy `jr2-sandbox-created-once`, or uses an agent-sandbox of another owner (see
   [Converge](../concepts/converge.md#the-lifecycle-controller)). It refuses in these cases:
   - Before it applies anything, an agent-sandbox of another owner that does not serve what jr2 writes on each Sandbox:
     ``agent-sandbox: the cluster has the CRD sandboxes.agents.x-k8s.io of another owner (it has no annotation jr2.dev/agent-sandbox), and <reason>, which jr2 writes on each Sandbox (ADR-0001, ADR-0019). jr2 needs agent-sandbox <version> or newer. Ask the owner of the cluster to upgrade it, or remove it so that jr2 installs <version>; then run `jr2 up` again. Nothing was applied.``
     `<reason>` is `it does not serve agents.x-k8s.io/v1beta1`, or `its v1beta1 spec has no field <fields>`.
-  - After every check of the converge, when the cluster refuses the policies. The error starts with
-    `agent-sandbox: jr2 cannot apply its admission policies jr2-sandbox-created-once and jr2-repo-gate with their bindings (<reason>).`
+  - After every check of the converge, when the cluster refuses the policy. The error starts with
+    `agent-sandbox: jr2 cannot apply its admission policies jr2-sandbox-created-once with their bindings (<reason>). They refuse a second pod for a Sandbox (ADR-0021).`
     Give the user of your kubectl context the right to create and update ValidatingAdmissionPolicies and
     ValidatingAdmissionPolicyBindings, or ask the owner of the cluster to run `jr2 up` once. Then run `jr2 up` again.
-  - Before the Repo cache gets its right on the status of a pod, `jr2 up` proves `jr2-repo-gate` with a server-side dry
-    run, which makes nothing. When the cluster admits the dry run, the error starts with
-    `agent-sandbox: the cluster admits a write through pods/status, as system:serviceaccount:<namespace>:jr2-repo-gate-check, that sets a label on the pod jr2-repo-gate-check`.
-    Read `kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding jr2-repo-gate`. When something other
-    than the policy refuses the dry run, the error starts with
-    `agent-sandbox: jr2 cannot see its admission policy jr2-repo-gate in force:`, and names the refusal. The user of
-    your kubectl context needs the right to impersonate ServiceAccounts of the namespace of the Instance. In each case,
-    `jr2 up` removes the Role of the Repo cache, so that the Repo cache has no right with no limit. Fix the cause, then
-    run `jr2 up` again.
-- Each rollout must complete. The error starts with
+- The rollouts of the operator (`jr2-controller-manager`) and of the Orchestrator must complete. The error starts with
   `error: <part>: rollout did not complete in namespace <namespace> — the pods say:`. See
   [Fix a rollout that does not complete](#fix-a-rollout-that-does-not-complete). Every rollout comes after the provider
-  check, the rollout of the operator (`jr2-controller-manager`) too.
+  check.
 - When the rollout made no pod, the error says:
-  `no pod matches <selector> — the ReplicaSet made none (check quota, node taints, and the selector)`. For the Repo
-  cache and the Instance Harness, it names the DaemonSet or the StatefulSet.
-- After each rollout, the pods must run the image that `jr2 up` expected. `<layer>` is `operator`, `orchestrator`,
-  `repo cache`, `instance harness` or `instance effector`:
+  `no pod matches <selector> — the ReplicaSet made none (check quota, node taints, and the selector)`.
+- The rollouts of the StatefulSets of the Repo cache (`jr2-repo-cache`) and of the
+  [Instance Custodian](../reference/glossary.md#instance-custodian) (`jr2-instance-custodian`) must complete in 300
+  seconds. When one does not, the error is the error of `kubectl rollout status`. Read the pods of the StatefulSet with
+  `kubectl -n <namespace> describe pod <name>-0`.
+- After the rollouts of the operator and of the Orchestrator, the pods must run the image that `jr2 up` expected.
+  `<layer>` is `operator` or `orchestrator`:
   ``error: <layer>: rollout reported success, but the running pod carries <images> — expected <image>. The cluster is serving code this converge did not deploy; `kubectl -n <namespace> rollout restart deploy` and re-run `jr2 up` to resolve it.``
 - When the rollout completes but no pod matches, `jr2 up` cannot check the image. It continues:
   `<layer>: WARNING — rollout succeeded but no pod matched <selector> (nothing verified)`
