@@ -129,15 +129,16 @@ the [Egress list](reference/glossary.md#egress-list) of the Workspace permits. I
 Sandbox cannot reach another Sandbox, a node or the cluster. Where a node has KVM, each Sandbox also runs on a kernel of
 its own, in a Kata Containers VM. Thus code in a Sandbox that finds a bug in a kernel gets that VM, not the node.
 
-jr2 keeps each credential in the Custodian, where no code of an Agent runs:
+jr2 keeps each credential out of the Sandbox, where the code of the Agents runs:
 
 - The Custodian holds each [Held secret](reference/glossary.md#held-secret): a key that the Agents can use, but cannot
   read. The Harness holds only a [Stand-in](reference/glossary.md#stand-in) for it. The Custodian puts the real key in
   place of the Stand-in, in each request to the host of that key. A Stand-in has no value to a different host. The model
   key is a Held secret. A token for an API that the Agents call can be one too.
-- The [Effector](reference/glossary.md#effector) of the Custodian holds each
-  [Effect secret](reference/glossary.md#effect-secret): a key that only an [Effect](reference/glossary.md#effect) of
-  your Machine uses, such as a push or a call to an API. The Agents cannot use it.
+- An [Effector](reference/glossary.md#effector) holds each [Effect secret](reference/glossary.md#effect-secret): a key
+  that only an [Effect](reference/glossary.md#effect) of your Machine uses, such as a push or a call to an API. The
+  Agents cannot use it. A command of your Machine that names an Effect secret runs in a pod of its own, which holds only
+  the secrets that it names.
 
 The Harness sends each pick to the Orchestrator itself, with a key of its own. The Sandbox holds no key, so code in the
 Sandbox cannot send a pick for an Agent.

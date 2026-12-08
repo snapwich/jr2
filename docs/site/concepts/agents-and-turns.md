@@ -52,7 +52,7 @@ The [Working tools](../reference/glossary.md#working-tools) are the file and she
 bash, grep and find. The [Harness](../reference/glossary.md#harness) is outside the
 [Sandbox](../reference/glossary.md#sandbox), and runs each of them in the Sandbox, through the
 [guest agent](../reference/glossary.md#guest-agent). Each program that they start, and the file I/O of read, write and
-edit, runs at the user of the `sandbox` container. It can do all that this user can do, and it cannot reach what the
+edit, runs as the user of the `sandbox` container. It can do all that this user can do, and it cannot reach what the
 Harness holds, because the Harness is in a different pod. [Secrets and trust](secrets-and-trust.md) tells why, and what
 [Docker access](../reference/glossary.md#docker-access) changes. The `workspace` field selects the Working tools:
 
