@@ -5,12 +5,12 @@
 // identity made into a DNS-1123 label: the name of the Repo's folder in the cache, which the cache
 // derives from the url itself (operator/internal/instancecache/identity.go is a port of this file).
 //
-// Pure, no I/O. Shared by the Orchestrator (the Machine walk's bound urls, the identity that the
-// attach sends, the check that two urls name one Repo, and the git credential that a url matches),
-// the CLI (which groups the walk's bound ssh urls by the credential Secret each identity matches,
-// for the ADR-0047 prompt — it judges nothing — and finds a Repo in what the cache reports), and
-// the e2e steps (the Repo they find in the cache's report) — every side derives the same identity
-// and key from the same string, and nothing ever writes one down.
+// Pure, no I/O. Shared by the Orchestrator (the Machine walk's bound urls, the check that two urls
+// name one Repo, and the git credential that a url matches), the CLI (which groups the walk's
+// bound ssh urls by the credential Secret each identity matches, for the ADR-0047 prompt — it
+// judges nothing — and finds a Repo in what the cache reports), and the e2e steps (the Repo they
+// find in the cache's report) — every side derives the same identity and key from the same
+// string, and nothing ever writes one down.
 
 import { createHash } from "node:crypto";
 
@@ -129,8 +129,8 @@ function keyOf(identity: string): string {
       .replace(/^-+|-+$/g, "")
       .slice(0, 16)
       .replace(/-+$/, "") || "repo";
-  // 128 bits (ADR-0051): the key names the cache that a Sandbox mounts, and a per-run url is the
-  // Agent's text. With 32 bits a search found a url of another repository with the same key in
-  // seconds, and that url mounted the other repository's cache.
+  // 128 bits (ADR-0051): the key names the Repo's folder in the Instance's Repo cache, and a
+  // per-run url is the Agent's text. With 32 bits a search finds a url of another repository with
+  // the same key in seconds, and two identities with one key share one folder.
   return `${slug}-${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 }

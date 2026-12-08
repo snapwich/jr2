@@ -110,16 +110,13 @@ test("the key is <slug>-<32 hex of sha256(identity)>: a DNS-1123 label of at mos
   assert.match(long.key, /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "DNS-1123 label");
   assert.equal(long.key.length, 16 + 1 + 32, "a 16-character slug, a dash, 32 hex: 49 characters");
   assert.match(long.key, /^very-long-name-v-[0-9a-f]{32}$/);
-  // The limits the key must keep: the CRD's MaxLength (49), the volume name `repo-<key>` and the
-  // annotation key's name part `asked-<key>` (each at most 63, a DNS-1123 label).
-  assert.ok(`repo-${long.key}`.length <= 63 && `asked-${long.key}`.length <= 63);
 
   assert.match(repoIdentity("https://host/_-_").key, /^repo-[0-9a-f]{32}$/, "an empty slug reads `repo`");
   assert.match(repoKey("/srv/x.git"), /^x-[0-9a-f]{32}$/);
 });
 
-// ADR-0051, the gaps review's C1: with 8 hex digits (32 bits) a search found a url of another
-// repository with the same key in 12 s, and a per-run url then mounted the victim's cache.
+// ADR-0051: with 8 hex digits (32 bits) a search finds a url of another repository with the same
+// key in seconds, and the two identities then share one folder of the Instance's Repo cache.
 test("the demonstrated 32-bit collision is two keys now", () => {
   const victim = repoIdentity("https://github.com/victim-org/app");
   const attacker = repoIdentity("https://github.com/ourorg/t6437y/app");

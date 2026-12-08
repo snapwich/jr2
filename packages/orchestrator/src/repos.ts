@@ -10,8 +10,7 @@ export type RepoNodeState = {
   present: boolean;
   /** The last attempt — a probe, a clone, or a fetch — succeeded. */
   synced: boolean;
-  /** Which of the three the last attempt was. A failed Probe is `jr2 status`'s signal for a Repo
-   * no pod on the node mounts yet; only a failed Clone fails a Sandbox waiting on that node. */
+  /** Which of the three the last attempt was. */
   attempted?: "Probe" | "Clone" | "Fetch";
   lastAttempt?: string;
   /** The last successful clone or fetch. */
@@ -20,7 +19,7 @@ export type RepoNodeState = {
   lastError?: string;
 };
 
-/** One `Repo` resource as the instance reports it (`GET /repos`). */
+/** One Repo as `GET /repos` reports it. */
 export type RepoStatus = {
   // repo-identity.ts makes the key.
   /** The cache key: the name of the Repo's folder in the Instance's Repo cache. */

@@ -401,7 +401,7 @@ test("no Repo Slot: place with no Repo, no attach, the body gets { repos: {} } a
 
   // The Harness's attach refuses an empty list, and `/work` needs nothing from it.
   assert.deepEqual(lifecycle(sandbox), ["place", "provision", "destroy"]);
-  assert.deepEqual(sandbox.repos, [[]], "the Sandbox names no Repo, so no cache is mounted");
+  assert.deepEqual(sandbox.repos, [[]], "the Sandbox names no Repo, so the attach is skipped");
   const final = await host.read(runId);
   assert.equal(final?.status, "done");
   assert.deepEqual((final?.context as { output?: unknown }).output, { handles: { repos: {} } });
