@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { ANNOTATION_WORKSPACE_PATH, LABEL_SANDBOX_WORKSPACE, workspaceLabel } from "@jr2/orchestrator/internal";
-import { kubectl, SANDBOX_CONTAINER, waitForReadySandbox } from "./kind.steps.ts";
+import { kubectl, SANDBOX_CONTAINER, toolResultWith, waitForReadySandbox } from "./kind.steps.ts";
 import { E2EWorld } from "./world.ts";
 
 type Row = { handle: string; name: string; runId: string; path: string; hold: string };
@@ -166,6 +166,46 @@ Then(
     for (const { name, value } of config) {
       assert.ok(!env.includes(value!), `the value of ${name} is not in the shell's env`);
     }
+  },
+);
+
+/** The names that a shell sets in its own env, for itself: they are not the env that it was given. */
+const SHELL_OWN = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
+
+/** Each `NAME=value` line of `env`'s output, with no name that a shell sets itself, sorted. A line
+ * with no `=` continues the value of the line before it. */
+function envLines(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(line)) out.push(line);
+    else if (out.length > 0) out[out.length - 1] += `\n${line}`;
+  }
+  return out.filter((l) => !SHELL_OWN.has(l.slice(0, l.indexOf("=")))).sort();
+}
+
+/**
+ * ADR-0076: the guest agent's own program "sets the env as it does for an Agent's program". The
+ * shell's `env` (the step before last) and the `env` of the Agent's bash Working tool, which the
+ * Harness starts through the guest agent, are the same names with the same values, but for the
+ * names that each shell sets itself.
+ */
+Then(
+  "the shell's env is the env of the Agent's bash, but for the names that a shell sets itself",
+  async function (this: E2EWorld): Promise<void> {
+    const shell = envLines(this.last?.stdout ?? "");
+    const said = await toolResultWith(this, "AGENT-ENV");
+    const agent = envLines(said.slice(said.indexOf("AGENT-ENV") + "AGENT-ENV".length));
+    assert.ok(
+      agent.some((l) => l.startsWith("PATH=")),
+      `the Agent's bash printed its env: ${said}`,
+    );
+    const onlyShell = shell.filter((l) => !agent.includes(l));
+    const onlyAgent = agent.filter((l) => !shell.includes(l));
+    assert.deepEqual(
+      { onlyShell, onlyAgent },
+      { onlyShell: [], onlyAgent: [] },
+      "the shell's env and the Agent's bash's env differ (ADR-0076)",
+    );
   },
 );
 

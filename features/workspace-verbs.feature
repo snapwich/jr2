@@ -47,6 +47,8 @@ Feature: the jr2 workspace verbs and the kept conversation, against real Sandbox
       Then the shell's command exits 0 and prints "/work"
       When I run "env" in the run's Workspace with jr2 workspace shell
       Then the shell's command exits 0 and its env is an Agent's program's, with no value of the guest agent's config
+      When the Agent runs "echo AGENT-ENV; env" through its bash Working tool
+      Then the shell's env is the env of the Agent's bash, but for the names that a shell sets itself
       When I run "id" in the run's User Container with jr2 workspace shell --user
       Then the command exits 1
       And stderr names "has no User Container"
