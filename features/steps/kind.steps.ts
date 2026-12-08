@@ -48,12 +48,15 @@ import { kubectlKube } from "@jr2/cli";
 import {
   dropSeedRepo,
   ensureSeed,
+  gitHealthScript,
   gpgRemoteCommit,
   ownSeedRepo,
   pushRemoteBranch,
   pushRemoteTip,
   pushToSeed,
   seedKeys,
+  seedRepoHealth,
+  seedRepoTip,
   SEED_URL,
   verifyOnPushRemote,
 } from "./seed.ts";
@@ -4956,6 +4959,28 @@ async function cutTraces(world: E2EWorld, name: string, branch: string): Promise
   );
 }
 
+/** {@link gitHealthScript}'s answer for each repository that a cut writes: the Sandbox's clone, the
+ * Repo cache's bare repository of the url, and the remote, a repository of {@link ownSeedRepo}. */
+async function cutRepoHealth(world: E2EWorld, url: string, remote: string): Promise<Record<string, string>> {
+  const cached = await cacheRepoOf(world, url);
+  assert.ok(cached?.key, `the Repo cache holds the Repo of the cut: ${JSON.stringify(cached)}`);
+  const cache = await kubectl(world, [
+    "exec",
+    `statefulset/${REPO_CACHE}`,
+    "-c",
+    "cache",
+    "--",
+    "sh",
+    "-c",
+    gitHealthScript(`/cache/repos/${cached.key}`),
+  ]);
+  return {
+    "Sandbox's clone": (await shell(world, gitHealthScript("/work/app/default"))).trim(),
+    "Repo cache's repository": cache.trim(),
+    remote: await seedRepoHealth(remote),
+  };
+}
+
 /** The file that the kill writes in the clone, just before it kills. It outlives the Harness. */
 const KILL_MARK = "/work/app/default/.git/killed-in-add";
 
@@ -5072,6 +5097,11 @@ async function killedCut(w: E2EWorld, m: string, what: "cut" | "harness"): Promi
       "",
       `the refused cut left no trace in the clone (the watch: ${said})`,
     );
+    // No git of the killed cut left a lock file or a broken repository where a cut writes: the
+    // Sandbox's clone, the Repo cache's repository that the cut's fetch filled, and the remote.
+    for (const [where, health] of Object.entries(await cutRepoHealth(w, url, repo))) {
+      assert.equal(health, "fsck-ok", `the ${where} holds no lock file of git and passes git fsck`);
+    }
   } else {
     assert.ok((await restartsOf(w)) > 0, "the Harness container restarted");
   }
@@ -5087,13 +5117,18 @@ async function killedCut(w: E2EWorld, m: string, what: "cut" | "harness"): Promi
   await w.provider!.release("finished", {});
   const out = (await httpOutput(w)) as Record<
     string,
-    { outcome?: string; found?: string; reason?: string } | undefined
+    { outcome?: string; found?: string; reason?: string; head?: string } | undefined
   >;
   assert.equal(out.next?.outcome, "ready", JSON.stringify(out));
   assert.equal(out.again?.outcome, "ready", JSON.stringify(out));
   if (what === "cut") {
     assert.equal(out.first?.outcome, "refused", JSON.stringify(out));
     assert.equal(out.again?.found, "none", "the name of the refused cut is new again");
+    // The later cut of the same name is the cut that the killed one was: its branch starts at the
+    // Binding's base, the commit that the remote holds on `main` (ADR-0075).
+    const main = await seedRepoTip(repo, "main");
+    assert.match(main, /^[0-9a-f]{40}$/, "the remote holds main");
+    assert.equal(out.again?.head, main, JSON.stringify(out));
   } else {
     // The same Effect went again under its id, so it answers as a first cut.
     assert.equal(out.first?.outcome, "ready", JSON.stringify(out));
