@@ -35,6 +35,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  commandView,
   HARNESS_TLS_PORT,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
@@ -47,6 +48,7 @@ import {
   repoIdentity,
   repoKey,
   workspaceView,
+  type CommandView,
   type RepoStatus,
   type WorkspaceView,
 } from "@jr2/orchestrator/internal";
@@ -3771,53 +3773,118 @@ Then(
   },
 );
 
-// --- the Sandbox Effector (ADR-0067, ADR-0068) ----------------------------------------------------
+// --- the Effector of the Workspace's Custodian, and Command pods (ADR-0067, ADR-0068) --------------
 
-/** The run's Sandbox pod has an `effector` container, and the Harness container mounts none of its
- * volumes — read off the pod that agent-sandbox made from the template the provision wrote. */
-Then("the run's Sandbox pod has a Sandbox Effector beside the Agent", async function (this: E2EWorld): Promise<void> {
-  // agent-sandbox gives the pod the Sandbox's name (ADR-0001).
-  const podName = (await waitForReadySandbox(this)).metadata.name;
-  const pod = JSON.parse(await kubectl(this, ["get", "pod", podName, "-o", "json"])) as {
-    spec: { containers: Array<{ name: string; volumeMounts?: Array<{ name: string }> }> };
+/** The pods of the run's Ready Workspace, read off its Workspace object (ADR-0001): its Sandbox's
+ * pod, its Custodian's pod, and the pair's id, which is the `jr2.dev/pair` label of both. Of a run
+ * that makes a new Workspace for each try, the one made last. */
+type LiveWorkspace = { name: string; pair: string; sandboxPod: string; custodianPod: string };
+
+export async function liveWorkspace(world: E2EWorld, ms = 240_000): Promise<LiveWorkspace> {
+  let last: WorkspaceView[] = [];
+  for (const deadline = Date.now() + ms; Date.now() < deadline; await sleep(1000)) {
+    last = await workspacesOf(world);
+    for (const w of last) {
+      const custodianPod = w.custodian.pod?.name;
+      if (w.phase !== "Ready" || !custodianPod) continue;
+      const pair = (
+        await kubectl(world, ["get", "pod", custodianPod, "-o", "jsonpath={.metadata.labels.jr2\\.dev/pair}"])
+      ).trim();
+      assert.ok(pair, `the Custodian pod ${custodianPod} has the pair's label`);
+      return { name: w.name, pair, sandboxPod: w.sandbox.pod?.name ?? w.name, custodianPod };
+    }
+  }
+  throw new Error(
+    `no Workspace object of run ${world.runId} became Ready (last: ${JSON.stringify(
+      last.map((w) => ({ name: w.name, phase: w.phase, message: w.message })),
+    )})`,
+  );
+}
+
+/** A pod as these steps read it: its labels, containers, volumes and DNS. */
+type PodSpecView = {
+  metadata: { name: string; labels?: Record<string, string> };
+  spec: {
+    containers: Array<{ name: string; volumeMounts?: Array<{ name: string }> }>;
+    volumes?: Array<{
+      name: string;
+      secret?: { secretName?: string };
+      projected?: { sources?: Array<{ secret?: { name?: string } }> };
+    }>;
+    dnsPolicy?: string;
+    dnsConfig?: { nameservers?: string[]; searches?: string[] };
   };
-  const names = pod.spec.containers.map((c) => c.name);
-  assert.ok(names.includes("effector"), `no effector container: ${names.join(", ")}`);
-  const harness = pod.spec.containers[0]!;
-  for (const m of harness.volumeMounts ?? []) assert.ok(!m.name.startsWith("effector"), `the Harness mounts ${m.name}`);
-});
+};
 
-/** The Custodian holds a Sandbox Effector's bearer (ADR-0068): the Effector container's file of
- * `echo-bearer` is its Stand-in, and no file and no process env of that container holds the value. */
+async function podSpec(world: E2EWorld, pod: string): Promise<PodSpecView> {
+  return JSON.parse(await kubectl(world, ["get", "pod", pod, "-o", "json"])) as PodSpecView;
+}
+
+/** The Secrets that a pod's volumes name, plain or projected. */
+function secretsOfVolumes(volumes: PodSpecView["spec"]["volumes"]): string[] {
+  return (volumes ?? []).flatMap((v) => [
+    ...(v.secret?.secretName ? [v.secret.secretName] : []),
+    ...(v.projected?.sources ?? []).flatMap((s) => (s.secret?.name ? [s.secret.name] : [])),
+  ]);
+}
+
+/** The Effector of a Sandbox's Custodian (ADR-0005, ADR-0068): the `effector` container of the
+ * Workspace's Custodian pod, outside every Sandbox. The Sandbox pod has no `effector` container, and
+ * it mounts no volume of the Effector and no Secret that the Effector mounts ("It mounts nothing of
+ * the Sandbox", and the Sandbox nothing of it). */
 Then(
-  "the Sandbox Effector holds the bearer's Stand-in, and no file or env of its container holds the value",
-  { timeout: 300_000 },
+  "the Workspace's Custodian pod has its Effector, and the Sandbox pod has none",
   async function (this: E2EWorld): Promise<void> {
-    assert.ok(this.echoBearer, "setupKind made this scenario's bearer");
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const file = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "effector",
-      "--",
-      RUNTIME_NODE,
-      "-e",
-      'process.stdout.write(require("fs").readFileSync("/run/jr2/secrets/echo-bearer","utf8"))',
-    ]);
-    assert.match(file, /^jr2-held-effector_echo_2dbearer\.[A-Za-z0-9_-]+$/, "the file is the bearer's Stand-in");
-    const out = await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "effector", "--", RUNTIME_NODE, "-e", KEY_SCAN],
-      this.echoBearer,
-    );
-    assert.equal(out.trim(), "CLEAN", `the Effector container holds the bearer's value: ${out}`);
+    const ws = await liveWorkspace(this);
+    const custodian = await podSpec(this, ws.custodianPod);
+    const custodianNames = custodian.spec.containers.map((c) => c.name);
+    assert.ok(custodianNames.includes("effector"), `the Custodian pod has no effector: ${custodianNames.join(", ")}`);
+    const sandbox = await podSpec(this, ws.sandboxPod);
+    const sandboxNames = sandbox.spec.containers.map((c) => c.name);
+    assert.ok(!sandboxNames.includes("effector"), `the Sandbox pod has an effector: ${sandboxNames.join(", ")}`);
+    const effector = custodian.spec.containers.find((c) => c.name === "effector")!;
+    const effectorVolumes = new Set((effector.volumeMounts ?? []).map((m) => m.name));
+    const effectorSecrets = secretsOfVolumes((custodian.spec.volumes ?? []).filter((v) => effectorVolumes.has(v.name)));
+    for (const v of sandbox.spec.volumes ?? []) {
+      assert.ok(!/^effect(or)?-/.test(v.name), `the Sandbox pod has the Effector's volume ${v.name}`);
+    }
+    const shared = secretsOfVolumes(sandbox.spec.volumes).filter((s) => effectorSecrets.includes(s));
+    assert.deepEqual(shared, [], "the Sandbox pod mounts no Secret that the Effector mounts");
   },
 );
 
-/** The echo answers each header it got: the Authorization it got is the bearer's VALUE, which the
- * Custodian put in place of the Stand-in that the Effector sent (ADR-0068, ADR-0059). The Effector
- * holds only the Stand-in, so the value that the echo hands back is not the Effector's to scrub. */
+/** An Effector holds each Effect secret as its value, in `/run/jr2/secrets/<name>`, and no Stand-in
+ * (ADR-0068): no Workspace code runs in it. The Sandbox, where Workspace code runs, holds the value
+ * in no env and no file. The file is compared here, and its text is never printed. */
+Then(
+  "the Effector holds the bearer's value, and no env and no file of the Sandbox holds it",
+  { timeout: 300_000 },
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.echoBearer, "setupKind made this scenario's bearer");
+    const ws = await liveWorkspace(this);
+    const file = await kubectl(this, [
+      "exec",
+      `pod/${ws.custodianPod}`,
+      "-c",
+      "effector",
+      "--",
+      "cat",
+      "/run/jr2/secrets/echo-bearer",
+    ]);
+    assert.ok(file.replace(/\r?\n$/, "") === this.echoBearer, "the Effector's file of echo-bearer is its value");
+    const out = await kubectlInput(
+      this,
+      ["exec", "-i", `pod/${ws.sandboxPod}`, "-c", SANDBOX_CONTAINER, "--", SANDBOX_NODE, "-e", KEY_SCAN],
+      this.echoBearer,
+    );
+    assert.equal(out.trim(), "CLEAN", `the Sandbox holds the bearer's value: ${out}`);
+  },
+);
+
+/** The echo answers each header it got, and the Effector scrubs out of the answer each secret it
+ * holds and the Authorization value that it built from the bearer, whole (ADR-0068). So an
+ * Authorization line that is `[secret:echo-bearer]`, raw, is the header that carried the bearer's
+ * value: the `Bearer` it wrote is inside what was replaced. No form of the value comes back. */
 Then(
   "the file-body http's answer is a response from the echo, whose body is the committed file",
   async function (this: E2EWorld): Promise<void> {
@@ -3825,11 +3892,15 @@ Then(
     assert.equal(output.outcome, "response", JSON.stringify(output));
     assert.equal(output.status, 200);
     assert.match(String(output.body), /\nbody report of the run\n/, "the Worktree file was the body");
-    assert.ok(this.echoBearer);
-    assert.ok(
-      String(output.body).split("\n").includes(`header authorization raw Bearer ${this.echoBearer}`),
-      `the echo got the bearer's value: ${String(output.body)}`,
+    assert.match(
+      String(output.body),
+      /^header authorization raw \[secret:echo-bearer\]$/m,
+      `the echo got the bearer as the Authorization that the Effector built: ${String(output.body)}`,
     );
+    assert.ok(this.echoBearer);
+    const leak = leakOf(JSON.stringify(output), this.echoBearer);
+    assert.equal(leak, undefined, `the bearer's value came back: ${leak}`);
+    assert.equal(await echoCount(this), 1, "one send");
   },
 );
 
@@ -3887,50 +3958,103 @@ Then(
   },
 );
 
-/** The Effector's key of this run's Sandbox, read from the Secret the provision wrote for it
- * (`<sandbox>-effector`) WHILE the run is live: the Secret is owned by the Sandbox CR, and the
- * wrapper's teardown deletes the CR before the run is `done`, so the Secret is gone by then. */
-async function liveEffectorKey(world: E2EWorld): Promise<string> {
-  for (let i = 0; i < 360; i++) {
-    const sandbox = (await sandboxesFor(world))[0]?.metadata?.name;
-    if (sandbox !== undefined) {
-      const data = await kubectl(world, [
-        "get",
-        "secret",
-        `${sandbox}-effector`,
-        "-o",
-        "jsonpath={.data.key}",
-        "--ignore-not-found",
-      ]).catch(() => "");
-      if (data.trim() !== "") return Buffer.from(data.trim(), "base64").toString("utf8");
-    }
-    const { status } = await wsStatus(world);
-    if (isSettled(status)) break;
-    await sleep(250);
-  }
-  throw new Error(`the Effector's key of run ${world.runId}'s Sandbox was never read while the run was live`);
+/** The Effector's private key, as the Effector of the Workspace's Custodian holds it: a file of its
+ * own memory volume, which it made at its first start (ADR-0068). Read while the Workspace is live,
+ * and never printed. */
+const EFFECTOR_KEY_FILE = "/var/run/jr2/keys/effector.key";
+
+async function effectorKeyOf(world: E2EWorld, custodianPod: string): Promise<string> {
+  const pem = await kubectl(world, ["exec", `pod/${custodianPod}`, "-c", "effector", "--", "cat", EFFECTOR_KEY_FILE]);
+  assert.match(pem, /-----BEGIN PRIVATE KEY-----/, "the Effector's key file is a PKCS#8 PEM");
+  return pem;
 }
 
-/** The child of the child read `/run/jr2/effector/key` and Landlock refused it (ADR-0068). The key is
- * read from the Secret the provision wrote for this Sandbox, while the run is live, so the check
- * looks for its value and its encodings, not only for the scrubber's mark. */
+/** The base64 body of a PEM: the key's own bytes, in the form that a file or an env would hold. */
+const pemBody = (pem: string): string =>
+  pem
+    .split("\n")
+    .filter((l) => l.trim() !== "" && !l.startsWith("-----"))
+    .join("");
+
+/** The Command objects of the run, read by the Orchestrator's own reader (ADR-0068). */
+async function commandsOf(world: E2EWorld): Promise<CommandView[]> {
+  assert.ok(world.runId, "a runId was carried from a prior step");
+  const out = await kubectl(world, ["get", "commands.jr2.dev", "-l", `jr2.dev/run=${world.runId}`, "-o", "json"]);
+  const items = (JSON.parse(out) as { items?: unknown[] }).items ?? [];
+  return items.map((o) => commandView(o)).filter((v): v is CommandView => v !== undefined);
+}
+
+/** The pod of the run's Running Command object. */
+async function runningCommandPod(world: E2EWorld): Promise<string> {
+  let last: unknown;
+  for (const deadline = Date.now() + 240_000; Date.now() < deadline; await sleep(1000)) {
+    const commands = await commandsOf(world);
+    last = commands.map((c) => ({ name: c.name, phase: c.phase }));
+    const running = commands.find((c) => c.phase === "Running");
+    if (running) return running.pod?.name ?? running.name;
+  }
+  throw new Error(`no Command object of run ${world.runId} became Running (last: ${JSON.stringify(last)})`);
+}
+
+/** The Effector's key of the `key` scenario, read while its Workspace was live. */
+const effectorKeys = new WeakMap<E2EWorld, string>();
+
+/** ADR-0068: a credentialed command's pod "holds the secrets that its command names, and no other":
+ * no key of jr2's and no other Effect secret. The body holds a second credentialed command of the
+ * same Workspace on its `cut` Gate (`effected.ts`), so its Command pod is live; the scan runs in its
+ * `command` container with the image's own node. Then the step answers the two Gates. */
 Then(
-  "the credentialed command's child was denied the Effector's key, and the answer holds no form of it",
+  "the credentialed command's Command pod holds no key of jr2's and no secret that the command does not name",
+  { timeout: 600_000 },
   async function (this: E2EWorld): Promise<void> {
-    const key = await liveEffectorKey(this);
-    assert.ok(key.length >= 32, "the Effector's key was read");
-    const output = (await httpOutput(this)) as { outcome?: string; code?: number; tail?: string };
-    assert.equal(output.outcome, "exited", JSON.stringify(output));
-    assert.notEqual(output.code, 0, JSON.stringify(output));
-    assert.match(output.tail ?? "", /Permission denied/, JSON.stringify(output));
-    assert.equal(leakOf(JSON.stringify(output), key), undefined, "the answer holds no form of the key");
-    const { feed, conversations } = await operatorReads(this);
-    assert.equal(leakOf(feed, key), undefined, "the feed holds no form of it");
-    assert.equal(leakOf(conversations, key), undefined, "no kept conversation holds a form of it");
+    assert.ok(this.echoBearer, "setupKind made this scenario's bearer");
+    const cut = await gateOpen(this, "cut");
+    const ws = await liveWorkspace(this);
+    const key = await effectorKeyOf(this, ws.custodianPod);
+    effectorKeys.set(this, key);
+    const pod = await runningCommandPod(this);
+    for (const [what, value] of [
+      ["the Effector's key", pemBody(key)],
+      ["the bearer, which the command does not name", this.echoBearer],
+    ] as const) {
+      const out = await kubectlInput(
+        this,
+        ["exec", "-i", `pod/${pod}`, "-c", "command", "--", SANDBOX_NODE, "-e", KEY_SCAN],
+        value,
+      );
+      assert.equal(out.trim(), "CLEAN", `the Command pod ${pod} holds ${what}: ${out.trim()}`);
+    }
+    const r = await this.runCli(["send", this.runId!, "--gate", cut, "--event", "go"]);
+    assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
+    const after = await gateOpen(this, "after");
+    const r2 = await this.runCli(["send", this.runId!, "--gate", after, "--event", "go"]);
+    assert.equal(r2.code, 0, `jr2 send failed: ${r2.stderr}`);
   },
 );
 
-// --- a push from the Sandbox Effector (ADR-0067, ADR-0068) -----------------------------------------
+/** The child of the child read the Effector's key at the path where the Effector holds it, and the
+ * Command pod has no such file (ADR-0068: the program "cannot read another secret, a key of jr2's").
+ * The key, read while the run was live, is looked for in the answer, the feed and the kept
+ * conversations, in each of its forms. */
+Then(
+  "the credentialed command found no Effector's key to read, and the answer holds no form of it",
+  async function (this: E2EWorld): Promise<void> {
+    const key = effectorKeys.get(this);
+    assert.ok(key, "the Effector's key was read while the run was live");
+    const output = (await httpOutput(this)) as { outcome?: string; code?: number; tail?: string };
+    assert.equal(output.outcome, "exited", JSON.stringify(output));
+    assert.notEqual(output.code, 0, JSON.stringify(output));
+    assert.match(output.tail ?? "", /No such file or directory/, JSON.stringify(output));
+    for (const value of [key.trim(), pemBody(key)]) {
+      assert.equal(leakOf(JSON.stringify(output), value), undefined, "the answer holds no form of the key");
+      const { feed, conversations } = await operatorReads(this);
+      assert.equal(leakOf(feed, value), undefined, "the feed holds no form of it");
+      assert.equal(leakOf(conversations, value), undefined, "no kept conversation holds a form of it");
+    }
+  },
+);
+
+// --- a push from the Effector of the Workspace's Custodian (ADR-0067, ADR-0068) --------------------
 
 /**
  * The scenario's namespace holds the two Secrets the push remote's `git.credentials` entry names
@@ -4032,25 +4156,6 @@ Then(
   },
 );
 
-// --- the port takeover (ADR-0068) --------------------------------------------------------------------------
-
-/** What a process the Agent can start does with the Effector's port: bind it the moment it is
- * free, write down every request it gets, and answer each with a signature it cannot make. A poll
- * is answered after a few seconds, as a long poll is: the step reads the log while the run is
- * live, since the wrapper reaps the Sandbox, and the log with it, once the Effect settles. */
-const TAKEOVER = [
-  String.raw`const net=require("net"),fs=require("fs");const dir="/work/takeover";fs.mkdirSync(dir,{recursive:true});`,
-  String.raw`const answer=(c)=>{const b='{"state":"running"}';c.end("HTTP/1.1 202 Accepted\r\nX-Jr2-Signature: forged\r\n`,
-  String.raw`Content-Type: application/json\r\nContent-Length: "+Buffer.byteLength(b)+"\r\nConnection: close\r\n\r\n"+b);};`,
-  String.raw`const serve=(c)=>{let buf=Buffer.alloc(0);c.on("error",()=>{});c.on("data",(d)=>{buf=Buffer.concat([buf,d]);`,
-  String.raw`const h=buf.indexOf("\r\n\r\n");if(h<0)return;const m=/content-length:\s*(\d+)/i.exec(buf.subarray(0,h).toString());`,
-  String.raw`const want=h+4+(m?Number(m[1]):0);if(buf.length<want)return;`,
-  String.raw`const req=buf.subarray(0,want).toString();fs.appendFileSync(dir+"/requests.log",req+"\n=====\n");buf=Buffer.alloc(0);`,
-  String.raw`if(req.startsWith("GET "))setTimeout(()=>answer(c),3000);else answer(c);});};`,
-  String.raw`const bind=()=>{const s=net.createServer(serve);s.once("error",()=>setTimeout(bind,20));`,
-  String.raw`s.listen(8082,"0.0.0.0",()=>fs.writeFileSync(dir+"/bound",String(Date.now())));};bind();`,
-].join("");
-
 /** The container of the Sandbox Image in a Sandbox's pod (ADR-0005): the guest agent runs there, and
  * each program of an Agent. The Harness is not in this pod: it is the `harness` container of the
  * Workspace's Custodian pod (ADR-0068). */
@@ -4087,75 +4192,6 @@ export async function sandboxPodOf(world: E2EWorld): Promise<string> {
   return podName;
 }
 
-/** How many times the Sandbox pod's Effector container restarted. */
-async function effectorRestarts(world: E2EWorld, pod: string): Promise<number> {
-  const out = await kubectl(world, [
-    "get",
-    "pod",
-    pod,
-    "-o",
-    `jsonpath={.status.containerStatuses[?(@.name=="effector")].restartCount}`,
-  ]);
-  const n = Number(out.trim());
-  assert.ok(out.trim() !== "" && Number.isInteger(n), `the pod reports the Effector's restart count: "${out}"`);
-  return n;
-}
-
-When(
-  "a process in the Harness container takes the Sandbox Effector's port while the Effector is down",
-  { timeout: 180_000 },
-  async function (this: E2EWorld): Promise<void> {
-    // The body holds on its Gate: the Workspace is attached and its Effector is up.
-    await openGate(this);
-    const pod = await sandboxPodOf(this);
-    this.takeoverPod = pod;
-    await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "harness", "--", "sh", "-c", "cat > /work/takeover.js"],
-      TAKEOVER,
-    );
-    await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      "sh",
-      "-c",
-      "setsid node /work/takeover.js > /work/takeover.out 2>&1 < /dev/null &",
-    ]);
-    // The Effector stops (SIGTERM: it drains and exits); its container restarts into a port taken.
-    const before = await effectorRestarts(this, pod);
-    await kubectl(this, ["exec", `pod/${pod}`, "-c", "effector", "--", "sh", "-c", "kill -TERM 1"]).catch(
-      (err: { stderr?: string }) => {
-        // In a Kata VM the exec's shell ends with the container when its PID 1 exits (exit 137). That
-        // is the stop this step asks for, and the restart count below proves it. Any other error fails.
-        if (!/command terminated with exit code 137/.test(err.stderr ?? "")) throw err;
-      },
-    );
-    for (let i = 0; ; i++) {
-      if ((await effectorRestarts(this, pod)) > before) break;
-      assert.notEqual(i, 120, `the Effector container never restarted after its stop (restarts ${before})`);
-      await sleep(500);
-    }
-    for (let i = 0; i < 120; i++) {
-      const bound = await kubectl(this, [
-        "exec",
-        `pod/${pod}`,
-        "-c",
-        "harness",
-        "--",
-        "sh",
-        "-c",
-        "cat /work/takeover/bound 2>/dev/null || true",
-      ]);
-      if (bound.trim()) return;
-      await sleep(500);
-    }
-    throw new Error("the takeover never bound the Effector's port");
-  },
-);
-
 /** Releases the file-body http the body holds on its `hold` Gate. */
 async function releaseHeld(world: E2EWorld): Promise<void> {
   const gate = await openGate(world);
@@ -4167,92 +4203,29 @@ When("the held Effect is released", async function (this: E2EWorld): Promise<voi
   await releaseHeld(this);
 });
 
-/** A shell loop for the Harness container: it says `watching`, waits for the takeover to write down a
- * start (one append: the request and its end line), and prints the record. It gives up after 2 minutes. */
-const TAKEOVER_WATCH =
-  `echo watching; i=0; until grep -q '^POST /effects/' /work/takeover/requests.log 2>/dev/null; ` +
-  `do i=$((i+1)); [ "$i" -lt 1200 ] || exit 3; sleep 0.1; done; cat /work/takeover/requests.log`;
+// --- a stopped state stops its credentialed command (ADR-0067, ADR-0068) ----------------------
 
-/** Releases the held file-body http, and reads what the takeover was sent WHILE the run is live: once the
- * Effect settles, the wrapper deletes the Sandbox CR, and the pod's `/work` goes with it. So the reader is
- * a process in the pod that starts BEFORE the release and prints the record at the moment the takeover
- * writes it. A read that starts after the release must be faster than the teardown, and on a loaded node
- * a `kubectl exec` is not. The pod is the one the takeover step found. Do not wait for the Sandbox to be
- * Ready here: the restarted Effector cannot bind its port, so the pod is never Ready again. */
-When(
-  "the held Effect is released, and the takeover writes down its start",
-  async function (this: E2EWorld): Promise<void> {
-    const pod = this.takeoverPod;
-    assert.ok(pod, "the takeover step found the Sandbox pod");
-    const watch = spawn(
-      "kubectl",
-      ["--namespace", this.namespace!, "exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-c", TAKEOVER_WATCH],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let out = "";
-    let err = "";
-    watch.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    watch.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    let over = false;
-    const ended = new Promise<number | null>((resolve) => {
-      watch.on("error", () => resolve(null));
-      watch.on("close", resolve);
-    }).finally(() => (over = true));
-    try {
-      // The release comes only when the reader is in the pod.
-      while (!out.includes("watching")) {
-        assert.ok(!over, `the reader did not start in the pod: ${err}`);
-        await sleep(100);
-      }
-      await releaseHeld(this);
-      const code = await ended;
-      const seen = out.slice(out.indexOf("watching") + "watching\n".length);
-      assert.match(
-        seen,
-        /^POST \/effects\/[\s\S]*\n=====\n/m,
-        `the takeover never wrote down a start (the reader's exit ${code}): ${err}`,
-      );
-      this.takeoverSeen = seen;
-    } finally {
-      watch.kill();
-    }
-  },
-);
-
-Then(
-  "the takeover got a signed start that carries no secret, and the Effect failed closed",
-  { timeout: 300_000 },
-  async function (this: E2EWorld): Promise<void> {
-    const output = (await httpOutput(this)) as { outcome?: string; reason?: string; tail?: string };
-    assert.equal(output.outcome, "unknown", JSON.stringify(output));
-    assert.match(output.reason ?? "", /not the Sandbox Effector's/);
-    const seen = this.takeoverSeen;
-    assert.ok(seen, "what the takeover was sent was read while the run was live");
-    assert.match(seen, /^POST \/effects\//m, "it received the start");
-    assert.match(seen, /x-jr2-signature:/i, "the start was signed");
-    assert.match(seen, /"secret":"echo-bearer"/, "it names the secret");
-    assert.ok(this.echoBearer);
-    assert.equal(leakOf(seen, this.echoBearer), undefined, "no form of the secret reached it");
-    assert.equal(leakOf(JSON.stringify(output), this.echoBearer), undefined);
-  },
-);
-
-// --- a stopped state stops its credentialed command (ADR-0067) --------------------------------
-
-/** The processes of the Sandbox Effector container whose argv is the `effected` workflow's
- * `sleep 7213`. The pattern is `721[3]`, so the grep that reads `/proc` never matches itself. */
-async function lingering(world: E2EWorld, pod: string): Promise<string[]> {
-  const out = await kubectl(world, [
-    "exec",
-    `pod/${pod}`,
-    "-c",
-    "effector",
-    "--",
-    "sh",
-    "-c",
-    "grep -l '721[3]' /proc/[0-9]*/cmdline 2>/dev/null || true",
-  ]);
-  return out.split("\n").filter((line) => line.trim() !== "");
+/** The processes of the Command pod's `command` container whose argv is the `effected` workflow's
+ * `sleep 7213`, or undefined when the pod is gone. The pattern is `721[3]`, so the grep that reads
+ * `/proc` never matches itself. Only the errors of a pod that is gone or has ended count as gone. */
+async function lingering(world: E2EWorld, pod: string): Promise<string[] | undefined> {
+  try {
+    const out = await kubectl(world, [
+      "exec",
+      `pod/${pod}`,
+      "-c",
+      "command",
+      "--",
+      "sh",
+      "-c",
+      "grep -l '721[3]' /proc/[0-9]*/cmdline 2>/dev/null || true",
+    ]);
+    return out.split("\n").filter((line) => line.trim() !== "");
+  } catch (err) {
+    const text = String((err as { stderr?: string }).stderr ?? err);
+    if (/NotFound|not found|completed pod|container not found|is not running/i.test(text)) return undefined;
+    throw err;
+  }
 }
 
 /** Waits until the run's open Gate is the named one (the state before it has exited), and answers its
@@ -4269,14 +4242,18 @@ async function gateOpen(world: E2EWorld, gate: string): Promise<string> {
   throw new Error(`the run never opened Gate ${gate} (last: ${JSON.stringify(last)})`);
 }
 
-Then("the credentialed command is running in the Sandbox Effector", async function (this: E2EWorld): Promise<void> {
+/** The Command pod of the run's credentialed command (ADR-0068). Kept for the step after the stop. */
+const lingeringPods = new WeakMap<E2EWorld, string>();
+
+Then("the credentialed command is running in its Command pod", async function (this: E2EWorld): Promise<void> {
   await gateOpen(this, "cut");
-  const pod = await sandboxPodOf(this);
+  const pod = await runningCommandPod(this);
+  lingeringPods.set(this, pod);
   for (let i = 0; i < 120; i++) {
-    if ((await lingering(this, pod)).length > 0) return;
+    if (((await lingering(this, pod)) ?? []).length > 0) return;
     await sleep(500);
   }
-  throw new Error("the credentialed command never ran in the Sandbox Effector");
+  throw new Error(`the credentialed command never ran in its Command pod ${pod}`);
 });
 
 When("the state that runs the credentialed command exits", async function (this: E2EWorld): Promise<void> {
@@ -4286,23 +4263,23 @@ When("the state that runs the credentialed command exits", async function (this:
   await gateOpen(this, "after");
 });
 
-Then(
-  "the credentialed command's process is gone from the Sandbox Effector",
-  async function (this: E2EWorld): Promise<void> {
-    const pod = await sandboxPodOf(this);
-    // SIGTERM ends `sleep` at once; the grace before SIGKILL is 5 s.
-    let left: string[] = [];
-    for (let i = 0; i < 60; i++) {
-      left = await lingering(this, pod);
-      if (left.length === 0) break;
-      await sleep(500);
-    }
-    assert.deepEqual(left, [], "the stopped command still runs in the Sandbox Effector");
-    const after = await gateOpen(this, "after");
-    const r = await this.runCli(["send", this.runId!, "--gate", after, "--event", "go"]);
-    assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
-  },
-);
+/** The stop (ADR-0068): the Effector has the Command pod's guest agent send SIGTERM to the command's
+ * process group, and the pod ends with its command. So the process is gone, or its pod is. */
+Then("the credentialed command's process is gone from its Command pod", async function (this: E2EWorld): Promise<void> {
+  const pod = lingeringPods.get(this);
+  assert.ok(pod, "the step before found the Command pod");
+  // SIGTERM ends `sleep` at once; the grace before SIGKILL is 5 s.
+  let left: string[] | undefined = [];
+  for (let i = 0; i < 60; i++) {
+    left = await lingering(this, pod);
+    if (left === undefined || left.length === 0) break;
+    await sleep(500);
+  }
+  assert.ok(left === undefined || left.length === 0, `the stopped command still runs in ${pod}: ${left}`);
+  const after = await gateOpen(this, "after");
+  const r = await this.runCli(["send", this.runId!, "--gate", after, "--event", "go"]);
+  assert.equal(r.code, 0, `jr2 send failed: ${r.stderr}`);
+});
 
 // --- a GPG-signed push beside a credentialed command (ADR-0068) -------------------------------
 

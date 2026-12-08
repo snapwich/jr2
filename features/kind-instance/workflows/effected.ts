@@ -1,32 +1,31 @@
-// The kind tier's SANDBOX EFFECTOR workflow (ADR-0067, ADR-0068): Effects that run in the
-// Workspace's Sandbox Effector, with no Agent. The body's final output IS the Effect's output, and
-// the wrapper forwards it, so a scenario reads what the Machine routed on.
+// The kind tier's EFFECTOR workflow (ADR-0067, ADR-0068): Effects of a Workspace that run outside
+// its Sandbox, with no Agent. The body's final output IS the Effect's output, and the wrapper
+// forwards it, so a scenario reads what the Machine routed on.
 //
 //   file-body an `http` whose body is a file the body wrote and committed in the Worktree
-//             (`body: file(...)`, ADR-0067), PUT to the echo with `bearer(secret("echo-bearer"))`: the
-//             Sandbox Effector opens it beneath the Worktree and sends it with the bearer's Stand-in,
-//             and the Custodian puts the value in its place (ADR-0068). The body first waits on its
-//             `hold` Gate, so the step reads the pod while it is live
+//             (`body: file(...)`, ADR-0067), PUT to the echo with `bearer(secret("echo-bearer"))`:
+//             the Effector of the Workspace's Custodian reads the file through the Sandbox's guest
+//             agent and sends it with the bearer's value, which it holds (ADR-0068). The body first
+//             waits on its `hold` Gate, so the step reads the pods while they are live
 //   env       a credentialed command that prints its secret from env and from `.path`, then the
 //             files of the commit it runs against: the output names the secret and holds no form of it
 //   dirty     the body leaves an edit uncommitted, then the same command: the answer is `dirty`, and
 //             the command saw the commit, not the edit
 //   key       a credentialed command whose argv runs a committed script — the Agent's code — that
-//             reads the Effector's key from a child of its child: Landlock confines the child, so it
-//             ends with a permission error and the answer carries no key (ADR-0068)
-//   takeover  the body commits, then waits on its `hold` Gate while the step takes the Effector's
-//             port from the Harness container (ADR-0068: the Effector is down, a process the Agent could
-//             start binds :8082); the step's answer runs the same file-body http, whose start reaches that
-//             process signed and is answered by it unsigned: the Effect settles `unknown`
+//             reads the Effector's key from a child of its child, at the path where the Effector
+//             holds it. The command runs in a Command pod, which holds no key of jr2's, so the read
+//             finds no file and the answer carries no key (ADR-0068). Then the body runs the `stop`
+//             mode's command and Gates, so the step reads the Effector's key and a live Command pod
 //   stop      a credentialed command that sleeps, beside a `cut` Gate: the step's answer exits the
-//             state, the Orchestrator sends the Effector a signed DELETE, and the Effector ends the
-//             command's process group (ADR-0067). The body then waits on its `after` Gate, so the
-//             step reads the Effector container while the pod is live
+//             state, the Orchestrator sends the Effector a DELETE, and the Command pod's guest agent
+//             ends the command's process group (ADR-0067, ADR-0068). The body then waits on its
+//             `after` Gate, so the step reads the Command pod while the Workspace is live
 //
-// The echo is the suite's (`steps/seed.ts`). The commands name `echo-token`, whose value this
-// Workspace's Sandbox Effector holds (and the `called` workflow's in the Instance Effector); the
-// http names `echo-bearer`, whose value the Custodian holds for it. The setup commands run in the
-// Harness container as the Agent's user.
+// The echo is the suite's (`steps/seed.ts`). The commands name `echo-token`, whose value each
+// Command pod of this Workspace holds and the Effector of its Custodian holds to scrub it (and the
+// `called` workflow's in the Instance Effector); the http names `echo-bearer`, whose value that
+// Effector holds. The setup commands run in the Sandbox's `sandbox` container, through its guest
+// agent, as the Agent's programs do.
 
 import { z } from "zod";
 import { assign } from "xstate";
@@ -51,7 +50,7 @@ const SEED = { url: "http://seed.jr2-e2e-seed.svc.cluster.local/app.git", ref: "
 const ECHO = "http://echo.jr2-e2e-seed.svc.cluster.local";
 
 const door = z.object({
-  mode: z.enum(["file-body", "env", "dirty", "key", "takeover", "stop"]),
+  mode: z.enum(["file-body", "env", "dirty", "key", "stop"]),
   marker: z.string().regex(/^m-[a-z0-9]+$/),
 });
 type Door = z.infer<typeof door>;
@@ -70,16 +69,16 @@ const body = jr2Setup({
   actors: {
     cut: worktree(),
     fail: fail(),
-    // In the Harness container: the Agent's own work, committed.
+    // In the Sandbox: the Agent's own work, committed.
     commit: command([
       "sh",
       "-c",
-      `printf 'report of the run\\n' > report.txt && printf 'sh -c "cat /run/jr2/effector/key"\\n' > leak.sh && ` +
+      `printf 'report of the run\\n' > report.txt && printf 'sh -c "cat /var/run/jr2/keys/effector.key"\\n' > leak.sh && ` +
         `git add report.txt leak.sh && git ${GIT.join(" ")} commit -q -m report`,
     ]),
-    // In the Harness container: an edit left uncommitted.
+    // In the Sandbox: an edit left uncommitted.
     edit: command(["sh", "-c", "printf 'edited, not committed\\n' > report.txt"]),
-    // In the Sandbox Effector: its body is a Worktree file, which places it there (ADR-0067).
+    // In the Effector of the Workspace's Custodian: its body is a Worktree file, which places it there (ADR-0067).
     send: http({
       method: "PUT",
       url: `${ECHO}/file-body`,
@@ -93,7 +92,7 @@ const body = jr2Setup({
     // The author's argv runs the Agent's committed script.
     leak: command(["sh", "leak.sh"], { env: { TOKEN: token } }),
     // A credentialed command that runs until its state exits: `sleep 7213` is what the step looks
-    // for among the Effector container's processes.
+    // for among the processes of its Command pod.
     linger: command(["sleep", "7213"], { env: { TOKEN: token } }),
   },
 }).createMachine({
@@ -149,7 +148,7 @@ const body = jr2Setup({
       invoke: {
         src: "leak",
         input: ({ context }) => ({ worktree: `/work/app/effected-${context.marker}` }),
-        onDone: { target: "settled", actions: assign({ output: ({ event }) => event.output }) },
+        onDone: { target: "lingering", actions: assign({ output: ({ event }) => event.output }) },
       },
     },
     // The Gate's answer exits the state while the command runs: its stop (ADR-0067).

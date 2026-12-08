@@ -1,22 +1,24 @@
-// The kind tier's PUSH workflow (ADR-0067, ADR-0068): a signed push from the Workspace's Sandbox
-// Effector to the seed's push remote over ssh, with no Agent. The body's final output carries what
-// the Machine routed on, and the wrapper forwards it, so a scenario reads it off `jr2 status`.
+// The kind tier's PUSH workflow (ADR-0067, ADR-0068): a signed push from the Effector of the
+// Workspace's Custodian to the seed's push remote over ssh, with no Agent. The body's final output
+// carries what the Machine routed on, and the wrapper forwards it, so a scenario reads it off
+// `jr2 status`.
 //
-//   signed    the body commits in the Harness container, leaves an edit and an untracked file, and
-//             reads `git status` (`before`); then waits on its `hold` Gate, so the step reads the pod
-//             while it is live (the run's Sandbox goes once the run settles); then a signed push;
-//             then reads the Worktree again
-//             (`after`). The step verifies the published commit on the remote with the signing
-//             key as the one allowed signer, and that the sync moved the branch to it while the
-//             files, the index and HEAD did not change.
+//   signed    the body commits in the Sandbox, leaves an edit and an untracked file, and reads
+//             `git status` (`before`); then waits on its `hold` Gate, so the step reads the pods
+//             while they are live (the run's Workspace goes once the run settles); then a signed
+//             push; then reads the Worktree again (`after`). The step verifies the published commit
+//             on the remote with the signing key as the one allowed signer, and that the sync moved
+//             the branch to it while the files, the index and HEAD did not change.
 //   diverged  the body commits, pushes signed, then amends the commit it pushed (the history
 //             rewrite the paragraph after a signed push warns of) and pushes again: `diverged`,
 //             and the remote still holds the first push.
 //
 // Its one Repo Slot binds the seed's push remote (`steps/seed.ts`), whose `git.credentials` entry
 // names the deploy key that clones and pushes and the key the Effector signs with
-// (`jr2.config.ts`). The Effector runs in this module's own image (`images/effector`): the tier's
-// Sandbox Image has no ssh. The setup commands run in the Harness container as the Agent's user.
+// (`jr2.config.ts`). The push runs in the `effector` container of the Custodian pod, whose Kit image
+// holds git and ssh, and which reads the commit from the Sandbox's guest agent (ADR-0068). The
+// setup commands run in the Sandbox's `sandbox` container, through its guest agent, as the Agent's
+// programs do.
 
 import { z } from "zod";
 import { assign } from "xstate";
@@ -45,7 +47,7 @@ const unused = defineEvent({ name: "noop", input: z.object({}) });
 const go = defineEvent({ name: "go", input: z.object({}) });
 const AUTHOR = ["-c", "'user.name=jr2 e2e'", "-c", "user.email=e2e@jr2.test"].join(" ");
 
-/** What the Worktree looks like, read in the Harness container: status, the files, HEAD. */
+/** What the Worktree looks like, read in the Sandbox: status, the files, HEAD. */
 const LOOK =
   'git status --porcelain; echo "--"; cat work.txt notes.txt; echo "--"; git rev-parse HEAD; git symbolic-ref HEAD';
 
@@ -55,20 +57,20 @@ const body = jr2Setup({
   actors: {
     cut: worktree(),
     fail: fail(),
-    // In the Harness container: the Agent's own work, committed.
+    // In the Sandbox: the Agent's own work, committed.
     commit: command([
       "sh",
       "-c",
       `printf 'signed work\\n' > work.txt && git add work.txt && git ${AUTHOR} commit -q -m 'the work'`,
     ]),
-    // In the Harness container: an edit and an untracked file left as they are, then a look.
+    // In the Sandbox: an edit and an untracked file left as they are, then a look.
     edit: command([
       "sh",
       "-c",
       `printf 'not committed\\n' >> work.txt && printf 'untracked\\n' > notes.txt && ${LOOK}`,
     ]),
     look: command(["sh", "-c", LOOK]),
-    // In the Harness container: the pushed commit rewritten.
+    // In the Sandbox: the pushed commit rewritten.
     amend: command(["sh", "-c", `git ${AUTHOR} commit -q --amend -m 'the work, reworded'`]),
     // In the Sandbox Effector.
     publish: push({ sign: true }),

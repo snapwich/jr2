@@ -275,10 +275,6 @@ export class E2EWorld {
   /** @kind: the `self-token` the `dispatched` workflow's target names (ADR-0071), per scenario. The
    * dispatch scenario writes it as this Instance's token before `jr2 up`. */
   selfToken?: string;
-  /** @kind: every request the port takeover wrote down (ADR-0068), read while the run's Sandbox was live. */
-  takeoverSeen?: string;
-  /** @kind: the Sandbox pod whose Effector's port the takeover holds. That pod is never Ready again. */
-  takeoverPod?: string;
   /** @kvm: the Harness container's memory.events counts before and after a kernel kill (ADR-0061). */
   oomBefore?: { oom: number; oomKill: number };
   oomAfter?: { oom: number; oomKill: number };
