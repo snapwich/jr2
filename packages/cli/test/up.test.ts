@@ -279,20 +279,12 @@ class FakeCluster implements KubeAdmin {
       } as Partial<KubeObject>);
     }
   }
-  /** Whether the cluster has jr2's admission policies of agent-sandbox and their bindings (ADR-0021, ADR-0051); when
-   * it has them, the proof's dry run of jr2-repo-gate is denied by it. */
+  /** Whether the cluster has jr2's admission policies of agent-sandbox and their bindings (ADR-0021, ADR-0051). */
   sandboxPolicies = true;
   /** Each apply of jr2's agent-sandbox, by its kind of apply. */
   agentSandboxApplies: string[] = [];
-  /** Each dry run of a status write, as `<as> <namespace>/<pod> <patch>` (the proof of jr2-repo-gate). */
-  statusDryRuns: string[] = [];
-  async dryRunPatchStatus(opts: { namespace: string; name: string; patch: string; as: string }): Promise<void> {
-    this.statusDryRuns.push(`${opts.as} ${opts.namespace}/${opts.name} ${opts.patch}`);
-    if (this.sandboxPolicies) {
-      throw new Error(
-        "The pods \"x\" is invalid: : ValidatingAdmissionPolicy 'jr2-repo-gate' with binding 'jr2-repo-gate' denied request: no",
-      );
-    }
+  async dryRunPatchStatus(): Promise<void> {
+    assert.fail("`jr2 up` dry-runs no status write: no pod of jr2's has that right");
   }
   /** Whether the cluster has jr2's admission policy of Docker access and its binding (ADR-0085). */
   dockerGuard = false;
@@ -2604,7 +2596,6 @@ test("a first converge with a Workspace installs agent-sandbox and its policy un
   const instanceList = w.kube.applied.findIndex(isInstanceList);
   const policyApply = w.kube.applied.indexOf(policies);
   assert.ok(policyApply < instanceList, `the policy, then the instance List: ${[policyApply, instanceList]}`);
-  assert.deepEqual(w.kube.statusDryRuns, [], "no proof of a status write: no pod of jr2's has that right");
 });
 
 test("the question names the install of agent-sandbox, and of its policies, only when the converge installs it", () => {
@@ -2676,7 +2667,6 @@ test("an Instance with no Workspace installs nothing of agent-sandbox and makes 
   assert.equal(await up(["--yes"], w.io), 0);
   assert.equal(agentSandboxApplied(w), undefined);
   assert.ok(!w.kube.applied.some((a) => a.includes('"name":"jr2-sandbox-created-once"')));
-  assert.deepEqual(w.kube.statusDryRuns, []);
 });
 
 /** jr2's record of the nodes (ADR-0085), as a `jr2 cluster init` of the cluster's admin wrote it: an entry of each node
