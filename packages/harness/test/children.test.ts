@@ -303,7 +303,6 @@ test("the pod paths the Harness reads are the ones the Orchestrator mounts: @jr2
   assert.equal(harness.USER_CONTEXT_DIR, names.USER_CONTEXT_DIR);
   assert.equal(harness.OUTPUT_DIR, names.OUTPUT_DIR);
   assert.equal(harness.CONVERSATIONS_DIR, names.CONVERSATIONS_DIR);
-  assert.equal(join(harness.SHELL_SOCKET, ".."), names.SHELL_DIR);
 });
 
 test("the Harness's name for the Custodian is the one its resolver answers and its leaf names: @jr2/orchestrator's JR2_CUSTODIAN_NAME (ADR-0084)", async () => {

@@ -15,8 +15,8 @@
 //      `worktree()` (cut.ts).
 //
 // Every step is guarded or naturally idempotent, so a second attach (a restarted Orchestrator,
-// ADR-0012) finds everything present and answers the same paths. As a child of the Harness it
-// inherits the process's `umask 002` (startup.ts), which the exec'd script had to set itself.
+// ADR-0012) finds everything present and answers the same paths. Each of its processes gets the
+// `umask 002` that the guest agent sets for each program that it starts (ADR-0037).
 // Each step runs its program directly, so a hostile ref or url is an argument, never syntax (the
 // one shell, which writes a hook, gets the path and the text as arguments),
 // and a failure names its slot, its step, and git's own stderr. Each step runs in the domain, with

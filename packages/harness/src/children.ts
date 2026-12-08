@@ -113,9 +113,6 @@ export const OUTPUT_DIR = `${HARNESS_FOLDER}/output`;
  * is the mount's path; a test holds the two equal, as the other paths here that the pod mounts.
  */
 export const USER_CONTEXT_DIR = `${RUNTIME_SECRETS}/user-context`;
-/** Where the Harness of a Sandbox listens for a person's shell (`workspace-shell.ts`): in a folder
- * of its Harness folder under `/run/jr2`, where no process of the domain makes a file. */
-export const SHELL_SOCKET = `${HARNESS_FOLDER}/shell/shell.sock`;
 
 /**
  * The Harness process's own HOME (ADR-0076): not the domain's. The domain writes its HOME, and code
@@ -479,9 +476,6 @@ export type GuestPolicyInputs = {
   control: string | undefined;
   /** The held secrets that the `workspace()` grants (`JR2_GRANTED_SECRETS`, the Harness's env). */
   granted: readonly string[];
-  /** What the Harness adds to the Sandbox's start env before the domain's env is made from it:
-   * PATH and HOME (`conditionPathAndHome`, startup.ts). */
-  shape?: (env: Record<string, string | undefined>) => void;
   log?: (line: string) => void;
 };
 
@@ -506,7 +500,6 @@ export async function guestChildPolicy(inputs: GuestPolicyInputs): Promise<Child
     spawner.close();
     throw err;
   }
-  inputs.shape?.(start);
   const env = childEnv(
     start,
     inputs.standIns,

@@ -179,10 +179,6 @@ export type SpawnRequest = {
    * makes it the kernel's first choice at the memory limit. The Harness never writes a
    * `/proc/<pid>` path for a pid that a frame gave it (ADR-0084). -1000 to 1000. */
   oomScoreAdj?: number;
-  /** A pseudo-terminal of this size, in characters, as its stdin, stdout and stderr and its
-   * controlling terminal, in a session of its own: a person's shell (`workspace-shell.ts`). Its
-   * output comes to `onStdout`, and `write` types on it. */
-  tty?: { rows: number; cols: number };
   /** The process group ends with the connection: the guest agent kills it (SIGKILL) and reaps its
    * process before it dials again (the contract's `tied`). A step's git (step-io.ts) is tied, so
    * no git of a step runs on beside the next step of its clone (ADR-0075, ADR-0076). */
@@ -202,8 +198,6 @@ export interface Spawned {
   end(): void;
   /** A signal to its whole process group. Nothing when the group has ended. */
   signal(signal: NodeJS.Signals): void;
-  /** The size of its terminal (a spawn with `tty`). Nothing for a spawn without one, or that ended. */
-  resize(rows: number, cols: number): void;
   /** Stop reading its output until `resume`: its pipes or its terminal fill, and its writes block.
    * The output that the spawner read before the pause still comes. Nothing for a spawn that ended. */
   pause(): void;
@@ -432,13 +426,6 @@ class SpawnedProcess implements Spawned {
     this.#owner.sendOn(this.#live, { op: "stdin-end", id: this.#id });
   }
 
-  resize(rows: number, cols: number): void {
-    // The spawner answers a wrong size with an error frame, which for a spawn breaks the channel:
-    // a size that it refuses is not sent.
-    if (!isTermSize(rows) || !isTermSize(cols)) return;
-    this.#owner.sendOn(this.#live, { op: "resize", id: this.#id, rows, cols });
-  }
-
   pause(): void {
     this.#owner.sendOn(this.#live, { op: "pause", id: this.#id });
   }
@@ -514,10 +501,6 @@ export class Spawner implements FileOps {
       proc.fail(new SpawnerGoneError("the spawner is closed: this Harness starts no process"));
       return proc;
     }
-    if (req.tty && (!isTermSize(req.tty.rows) || !isTermSize(req.tty.cols))) {
-      proc.fail(new SpawnError(file, "EINVAL", `${req.tty.rows}x${req.tty.cols} is no terminal size`));
-      return proc;
-    }
     const adj = req.oomScoreAdj;
     if (adj !== undefined && !(Number.isInteger(adj) && adj >= -1000 && adj <= 1000)) {
       proc.fail(new SpawnError(file, "EINVAL", `oomScoreAdj ${adj} is not from -1000 to 1000`));
@@ -533,7 +516,6 @@ export class Spawner implements FileOps {
       cwd: req.cwd,
       stdin: req.stdin === true,
       ...(req.oomScoreAdj !== undefined ? { oomScoreAdj: req.oomScoreAdj } : {}),
-      ...(req.tty ? { tty: { rows: req.tty.rows, cols: req.tty.cols } } : {}),
       ...(req.tied === true ? { tied: true } : {}),
     });
     return proc;
@@ -1453,11 +1435,6 @@ class ChildChannel implements SpawnerChannel {
   end(): void {
     this.#child.stdin?.end();
   }
-}
-
-/** A terminal's rows or columns: what the spawner takes (1 to 65535). */
-function isTermSize(n: number): boolean {
-  return Number.isInteger(n) && n >= 1 && n <= 0xffff;
 }
 
 /** The bounds on a start env that a spawner answers (ADR-0084): the kernel's own for one string

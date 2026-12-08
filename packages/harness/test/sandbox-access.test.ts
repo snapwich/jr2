@@ -46,8 +46,6 @@ const ALLOWED: Readonly<Record<string, string>> = {
     "waits for step 2b: the confined child's bundle step, a Node program in the Sandbox; with a guest agent the Harness runs the step itself (handoff-guest.ts, ADR-0080)",
   "handoff-land-main.ts":
     "waits for step 2b: the confined child's land process, a Node program in the Sandbox; with a guest agent the Harness lands the files itself (handoff-guest.ts, ADR-0080)",
-  "workspace-shell.ts":
-    "waits for step 2b: a person's shell socket in the Harness folder, which the CLI reaches by `kubectl exec` into the Sandbox pod",
   "briefing.ts":
     "waits for step 2b: the Sandbox's Size from its cgroup's memory.max: move the data to the Harness's side",
 };
