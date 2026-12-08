@@ -1267,7 +1267,7 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the run's Sandbox is destroyed
       And the Instance's Repo cache still holds repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
       When I sweep Repos no run attached within "1m", once repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" is that old
-      Then jr2 status no longer lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
+      Then jr2 status no longer lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git", and the cache's volume holds no folder of it
       And jr2 status still lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" as bound
 
   Rule: a shipped Machine runs as a consumer registers it

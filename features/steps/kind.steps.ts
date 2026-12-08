@@ -2905,8 +2905,9 @@ Then(
 // Eviction is reachability plus age: `jr2 gc --repo-ttl` tells the Instance's Repo cache to remove
 // each Repo that no held Assembly binds and that no Custodian asked for within the TTL. The cache is
 // one StatefulSet of the Instance, with the bare repositories on its volume, and `jr2 status`
-// reports each Repo that it holds. A sweep whose narration says "removed 1" while the cache still
-// reports the Repo present is the defect this scenario exists to see. The TTL is one minute rather
+// reports each Repo that its state files name. A sweep whose narration says "removed 1" while the
+// cache still reports the Repo, or while its bare repository stays on the volume, is the defect
+// this scenario exists to see. The TTL is one minute rather
 // than `0`, and the sweep is repeated until the Repo is that old: the sweep is cluster-wide and the
 // tier runs `--parallel`, so a zero TTL would take another scenario's per-run Repo out from under its
 // live Sandbox.
@@ -2917,11 +2918,39 @@ async function cacheRepoOf(world: E2EWorld, url: string): Promise<CacheRepoRepor
   return (await cacheRepos(world)).find((r) => r.identity === identity || r.url === url);
 }
 
+/** The StatefulSet of the Instance's Repo cache, with its one pod (operator/internal/instancecache
+ * pod.go `Name`). */
+const REPO_CACHE = "jr2-repo-cache";
+
+/** The entries of the folder of bare repositories on the Repo cache's volume (`/cache/repos`,
+ * operator/internal/instancecache store.go), read in the cache's own container. */
+async function cacheRepoFolders(world: E2EWorld): Promise<string[]> {
+  const out = await kubectl(world, [
+    "exec",
+    `statefulset/${REPO_CACHE}`,
+    "-c",
+    "cache",
+    "--",
+    "ls",
+    "-A",
+    "/cache/repos",
+  ]);
+  return out.split("\n").filter(Boolean);
+}
+
+/** The key of the per-run Repo of a sweep scenario: the name of its folder on the cache's volume. */
+const sweptKey = new WeakMap<E2EWorld, string>();
+
 Then(
   "the Instance's Repo cache still holds repo {string}",
   async function (this: E2EWorld, url: string): Promise<void> {
     const repo = await cacheRepoOf(this, url);
     assert.equal(repo?.present, true, `the run's Repo outlives the run in the cache (got: ${JSON.stringify(repo)})`);
+    assert.ok(repo.key, `jr2 status names the Repo's key: ${JSON.stringify(repo)}`);
+    // The control of the sweep's check: the bare repository is a folder of the cache's volume now.
+    const folders = await cacheRepoFolders(this);
+    assert.ok(folders.includes(repo.key), `the cache's volume holds ${repo.key}: ${JSON.stringify(folders)}`);
+    sweptKey.set(this, repo.key);
   },
 );
 
@@ -2947,10 +2976,19 @@ When(
   },
 );
 
-Then("jr2 status no longer lists repo {string}", async function (this: E2EWorld, url: string): Promise<void> {
-  const repo = await cacheRepoOf(this, url);
-  assert.equal(repo, undefined, `the cache still reports the Repo after the sweep: ${JSON.stringify(repo)}`);
-});
+Then(
+  "jr2 status no longer lists repo {string}, and the cache's volume holds no folder of it",
+  async function (this: E2EWorld, url: string): Promise<void> {
+    const repo = await cacheRepoOf(this, url);
+    assert.equal(repo, undefined, `the cache still reports the Repo after the sweep: ${JSON.stringify(repo)}`);
+    // `jr2 status` reads the cache's state files, so the bytes are read on the volume itself: no
+    // folder of the Repo stays, not the bare repository, its `.removing` or its `.cloning` (ADR-0051).
+    const key = sweptKey.get(this);
+    assert.ok(key, "the scenario read the Repo's key before the sweep");
+    const left = (await cacheRepoFolders(this)).filter((f) => f === key || f.startsWith(`${key}.`));
+    assert.deepEqual(left, [], `the sweep removed the Repo's bare repository from the cache's volume`);
+  },
+);
 
 Then("jr2 status still lists repo {string} as bound", async function (this: E2EWorld, url: string): Promise<void> {
   const repo = await cacheRepoOf(this, url);
