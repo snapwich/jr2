@@ -3526,7 +3526,7 @@ test("checkPodsOf: a remote MCP server is listed by a check pod of the class who
     { server: "slack", url: "https://mcp.slack.example/mcp", secret: "SLACK_TOKEN" },
   ]);
   assert.deepEqual(
-    checkPod!.manifest.secrets.map((s) => s.name),
+    checkPod!.secrets.map((s) => s.name),
     ["SLACK_TOKEN"],
   );
 });
@@ -3656,23 +3656,6 @@ test("egress (ADR-0084): each pod's held manifest carries its Egress list, repor
   assert.deepEqual((JSON.parse(heldCm.data["held-instance.json"]) as HeldManifest).egress, [
     { host: "10.0.0.5", port: 8000, match: "address", intercept: false, from: ["entry"] },
   ]);
-  // A check pod reaches what each pod of its class reaches: the rules of both, once.
-  const rules = (pod: string, host: string) => ({
-    ...heldPod(pod, []),
-    manifest: {
-      version: 1 as const,
-      secrets: [],
-      egress: [{ host, port: 443, match: "name" as const, intercept: false, from: ["entry" as const] }],
-    },
-  });
-  const [check] = checkPodsOf({}, walkOf(["openai/gpt-x"], ["openai/gpt-x"]), [
-    rules(WS_POD, "github.com"),
-    rules("instance", "api.openai.com"),
-  ]);
-  assert.deepEqual(
-    check?.manifest.egress.map((r) => r.host),
-    ["github.com", "api.openai.com"],
-  );
 
   const bare = `export default { name: "myinst", harness: { ${provider} } };\n`;
   const refused = mkWorld(await mkInstance(bare, "myinst", { coder: { model: "vllm/qwen-x", workspace: "none" } }));
@@ -3764,7 +3747,7 @@ function walkOf(workspace: string[] | undefined, instance: string[] | undefined)
 
 const WS_POD = workspaceHeldPod({ workflow: "w", route: [] });
 
-test("checkPodsOf: every model a Harness pod runs, in one check pod with the Sandbox placement, with the keys a pod holds (ADR-0084)", () => {
+test("checkPodsOf: every model a Harness pod runs, in one check pod with no Sandbox placement, with the keys a pod holds (ADR-0019, ADR-0052)", () => {
   const config = {
     sandbox: { nodeSelector: { pool: "sandbox" } },
     harness: { provider: { id: "vllm", api: "openai-completions", baseUrl: "http://10.0.0.5:8000/v1" } },
@@ -3777,10 +3760,15 @@ test("checkPodsOf: every model a Harness pod runs, in one check pod with the San
     ),
     [heldPod(WS_POD, ["ANTHROPIC_API_KEY"]), heldPod("instance", ["ANTHROPIC_API_KEY"])],
   );
-  // Every Harness pod is on the Fence on a Sandbox node, the Instance Harness too: one check pod.
+  // Each Harness calls out from an ordinary pod through a `proxy`, a Sandbox's or the Instance's: one check pod, which
+  // lands where an ordinary pod lands, so it carries nothing of the Sandbox placement.
   assert.deepEqual(
-    listed.map((p) => [p.where, p.placement, p.manifest.secrets.map((b) => b.name)]),
-    [["the Sandbox nodes and the Instance Harness", { nodeSelector: { pool: "sandbox" } }, ["ANTHROPIC_API_KEY"]]],
+    listed.map((p) => Object.keys(p).sort()),
+    [["mcp", "providers", "secrets"]],
+  );
+  assert.deepEqual(
+    listed[0]!.secrets.map((b) => b.name),
+    ["ANTHROPIC_API_KEY"],
   );
   assert.deepEqual(
     listed[0]!.providers.map((v) => [v.id, v.models, v.keys, v.hosts]),
@@ -3801,14 +3789,13 @@ test("checkPodsOf: every model a Harness pod runs, in one check pod with the San
   );
 });
 
-test("checkPodsOf: one check pod when the Sandbox nodes have no predicate of their own, and a gateway is the host", () => {
+test("checkPodsOf: one check pod for a Workspace and the Instance Harness, and a gateway is the host", () => {
   const listed = checkPodsOf(
     { harness: { catalog: { anthropic: { baseUrl: "https://litellm.corp.example" } } } },
     walkOf(["anthropic/claude-sonnet-5-5"], ["anthropic/claude-haiku-5-5"]),
     [],
   );
   assert.equal(listed.length, 1);
-  assert.equal(listed[0]!.where, "the Sandbox nodes and the Instance Harness");
   const [p] = listed[0]!.providers;
   assert.deepEqual(p!.models, ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"]);
   assert.deepEqual([p!.keys, p!.hosts, p!.gateway], [[], ["litellm.corp.example"], "https://litellm.corp.example"]);
@@ -3883,22 +3870,15 @@ test("tlsCauses: nothing for a fault that names no failed TLS handshake", () => 
   assert.equal(tlsCauses("502 litellm: upstream error: the TLS handshake failed: bad record mac"), "");
 });
 
-test("checkPodsOf: on the Fence one check pod stands for every Harness pod, holds the keys its check uses alone, and reaches what each pod reaches (ADR-0084)", () => {
+test("checkPodsOf: one check pod stands for every Harness pod and holds only the keys that its check uses (ADR-0019, ADR-0059)", () => {
   // A Workspace that holds a workspace() secret, and an Instance Harness that holds nothing: each
-  // reaches a provider through the Custodian, so whether a pod holds a secret no longer splits them.
+  // reaches a provider through a `proxy`, so whether a pod holds a secret does not split them.
   const pods = [heldPod(WS_POD, ["JIRA_TOKEN"], { JIRA_TOKEN: "jira.example" }), heldPod("instance", [])];
-  pods[0]!.manifest.egress = [
-    { host: "jira.example", port: 443, match: "name", intercept: true, from: ["held"] },
-  ] as never;
-  pods[1]!.manifest.egress = [
-    { host: "10.0.0.5", port: 8000, match: "address", intercept: false, from: ["entry"] },
-  ] as never;
   const one = checkPodsOf({}, walkOf(["openai/gpt-x"], ["anthropic/claude-haiku-5-5"]), pods);
   assert.deepEqual(
-    one.map((p) => [p.where, p.manifest.secrets.map((b) => b.name), p.providers.map((v) => [v.id, v.keys])]),
+    one.map((p) => [p.secrets.map((b) => b.name), p.providers.map((v) => [v.id, v.keys])]),
     [
       [
-        "the Sandbox nodes and the Instance Harness",
         [],
         [
           ["openai", []],
@@ -3907,10 +3887,6 @@ test("checkPodsOf: on the Fence one check pod stands for every Harness pod, hold
       ],
     ],
     "no JIRA_TOKEN: the check uses no key of it",
-  );
-  assert.deepEqual(
-    one[0]!.manifest.egress.map((r) => `${r.host}:${r.port}`),
-    ["jira.example:443", "10.0.0.5:8000"],
   );
 });
 

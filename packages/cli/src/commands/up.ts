@@ -1342,7 +1342,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // operator, a deploy key, the trust, the held objects, the converged ConfigMap, the instance List. The check pod has
   // its own copies of what it reads, from the values on this host, so a check that fails leaves the Orchestrator, the
   // Instance's pods, its Assembly and the operator as they were.
-  const checkPods = checkPodsOf({ ...config, sandbox: sandboxPlacement }, placementWalk, held.objects.pods);
+  const checkPods = checkPodsOf(config, placementWalk, held.objects.pods);
   const custom = config.harness?.provider;
   if (custom && !checkPods.some((p) => p.providers.some((v) => v.id === custom.id))) {
     activity(
@@ -2952,11 +2952,11 @@ async function preflightDispatch(io: Io, effects: readonly CarriedEffect[]): Pro
 export type CheckedProvider = {
   /** The provider id, the specifier's part before the first `/`. */
   id: string;
-  /** Every carried model of it that a Harness pod of this placement runs: a typo, a retired model
-   * or a model the key has no access to is per model. */
+  /** Every carried model of it that a Harness pod runs: a typo, a retired model or a model the key has no access to
+   * is per model. */
   models: string[];
-  /** The held secrets that are its keys in the check pod's Custodian; none when no pod of this
-   * placement holds one, and the check then shows what a Turn there meets. */
+  /** The held secrets that are its keys in the check pod's `proxy`; none when no Harness pod holds one, and the check
+   * then shows what a Turn meets. */
   keys: string[];
   /** Where the calls go: the keys' bound hosts, else the provider's host as jr2 knows it. */
   hosts: string[];
@@ -2967,17 +2967,15 @@ export type CheckedProvider = {
   custom?: true;
 };
 
-/** The check pod: the providers that the Harness pods call (ADR-0019, ADR-0084). */
+/** The check pod: the providers that the Harness pods call, and the remote MCP servers that their Agents name
+ * (ADR-0019, ADR-0079). */
 export type CheckPod = {
-  /** For a human: `the Sandbox nodes`, `the Instance Harness`, or both. */
-  where: string;
-  /** The node predicate of those pods: the Sandbox placement (ADR-0052, ADR-0084). */
-  placement?: SandboxPlacement;
-  /** The bindings of the checked keys: each a part of a held pod's manifest. */
-  manifest: HeldManifest;
+  /** The bindings of the keys and of the MCP servers' secrets that the check uses, each one as a held pod binds it:
+   * the check pod's `proxy` holds these and nothing else. */
+  secrets: HeldManifest["secrets"];
   providers: CheckedProvider[];
-  /** The remote MCP servers that an Agent of this class names, by name, sorted (ADR-0079): the
-   * check lists each one's tools through the Custodian, with the Stand-in of its secret. */
+  /** The remote MCP servers that an Agent names, by name, sorted (ADR-0079): the check lists each one's tools through
+   * its `proxy`, with the Stand-in of its secret. */
   mcp: CheckedMcpServer[];
 };
 
@@ -2985,154 +2983,111 @@ export type CheckPod = {
 export type CheckedMcpServer = {
   server: string;
   url: string;
-  /** Its secret, which the check pod holds as a pod of the class holds it; absent: no credential. */
+  /** Its secret, which the check pod holds as a held pod holds it; absent: no credential. */
   secret?: string;
 };
 
-/** One Harness pod as the walk places it: its held pod key, its class, the models it runs, the
- * MCP servers its Agents name, and the bindings it holds (none: its HTTPS goes direct, with no
- * proxy). */
+/** One Harness pod as the walk places it: its held pod key, the models it runs, the MCP servers its Agents name, and
+ * the bindings it holds. */
 type Seat = {
   pod: string;
-  sandbox: boolean;
   models: readonly string[];
   servers: readonly string[];
   held: HeldManifest["secrets"];
-  egress: HeldManifest["egress"];
 };
 
-/** Each rule of the pods of one class, once, in the order of the pods (ADR-0084). A rule two pods
- * share with two marks is Intercepted when either intercepts it. */
-function egressOfClass(seats: readonly Seat[]): HeldManifest["egress"] {
-  const out: HeldManifest["egress"] = [];
-  for (const rule of seats.flatMap((s) => s.egress)) {
-    const known = out.find((r) => r.host === rule.host && r.port === rule.port && r.match === rule.match);
-    if (!known) {
-      out.push({ ...rule, from: [...rule.from] });
-      continue;
-    }
-    known.intercept ||= rule.intercept;
-    for (const f of rule.from) if (!known.from.includes(f)) known.from.push(f);
-  }
-  return out;
-}
-
 /**
- * Which providers the preflight checks, and in which pod (ADR-0019, ADR-0059, ADR-0084). Every
- * carried model that a Harness pod runs is checked, in one check pod: every Harness pod, a Sandbox or
- * the Instance Harness, is on the Fence on a Sandbox node and reaches a provider through the
- * Instance's Custodian, so one pod with the Sandbox placement stands for all of them, and a node class
- * whose egress is closed fails here. The custom provider (`harness.provider`) goes the same way: its
- * key is a held secret too (`JR2_PROVIDER_API_KEY`), so the key never enters a pod spec, an argv or a
- * script.
+ * Which providers and MCP servers the preflight checks (ADR-0019, ADR-0052, ADR-0059, ADR-0079). Each Harness, of a
+ * Sandbox's Custodian or of the Instance Custodian, calls out from an ordinary pod of the Instance's namespace through
+ * a `proxy` with the same guard, so one check pod stands for all of them: it lands where an ordinary pod lands, and
+ * calls out through its own `proxy`. Every carried model that a Harness runs is checked there. The custom provider
+ * (`harness.provider`) goes the same way: its key is a held secret too (`JR2_PROVIDER_API_KEY`), so the key never
+ * enters a pod spec, an argv or a script.
  *
- * A provider's keys are the ones the first pod that runs one of its models holds (`MODEL_KEYS`,
- * claimed by the provider). The check pod holds that pod's bindings of them, and the Custodian reads
- * their values where that pod's do. A provider no pod holds a key for is checked all the same, with
- * no key: a Turn meets the same, and pi says so (`not configured`); a signing credential in
- * `harness.env` reaches the check as it reaches a Turn. Its Egress list is each rule of each Harness
- * pod. Pure, for its test.
+ * A provider's keys are the ones the first pod that runs one of its models holds (`MODEL_KEYS`, claimed by the
+ * provider). The check pod holds that pod's bindings of them. A provider no pod holds a key for is checked all the
+ * same, with no key: a Turn meets the same, and pi says so (`not configured`). The check container gets no
+ * `harness.env`, as a Harness container in a Custodian gets none. Pure, for its test.
  */
 export function checkPodsOf(config: JR2Config, walk: PlacementWalk, pods: readonly HeldPodObjects[]): CheckPod[] {
   const custom = config.harness?.provider;
   const heldOf = (pod: string) => pods.find((p) => p.pod === pod)?.manifest.secrets ?? [];
-  const egressOf = (pod: string) => pods.find((p) => p.pod === pod)?.manifest.egress ?? [];
   const seats: Seat[] = [
     ...walk.workspaces.map((ws) => {
       const pod = workspaceHeldPod({ workflow: ws.workflow, route: ws.pod.route });
       const servers = (ws.pod.mcp ?? []).map((m) => m.entry.server);
-      return { pod, sandbox: true, models: ws.pod.models, servers, held: heldOf(pod), egress: egressOf(pod) };
+      return { pod, models: ws.pod.models, servers, held: heldOf(pod) };
     }),
     ...(walk.instanceHarness
       ? [
           {
             pod: INSTANCE_HARNESS_HELD_POD,
-            sandbox: false,
             models: walk.instanceHarness.models,
             servers: walk.instanceHarness.servers ?? [],
             held: heldOf(INSTANCE_HARNESS_HELD_POD),
-            egress: egressOf(INSTANCE_HARNESS_HELD_POD),
           },
         ]
       : []),
   ];
-  // Every Harness pod is on the Fence, on a Sandbox node (ADR-0084, ADR-0031): one class, so one
-  // check pod, on slot 1, with the Sandbox placement.
-  const sandbox = config.sandbox?.nodeSelector || config.sandbox?.tolerations?.length ? config.sandbox : undefined;
-  const groups = seats.length > 0 ? [{ seats, ...(sandbox ? { placement: sandbox } : {}) }] : [];
-  const checkPods: CheckPod[] = [];
-  for (const group of groups) {
-    const models: string[] = [];
-    for (const seat of group.seats) for (const m of seat.models) if (!models.includes(m)) models.push(m);
-    const checkPod: CheckPod = {
-      where: [
-        ...(group.seats.some((s) => s.sandbox) ? ["the Sandbox nodes"] : []),
-        ...(group.seats.some((s) => !s.sandbox) ? ["the Instance Harness"] : []),
-      ].join(" and "),
-      ...(group.placement ? { placement: group.placement } : {}),
-      // The keys and the MCP secrets that the check uses join it below, each with a pod's binding.
-      // The Egress list: each rule of a Harness pod, so the check reaches what a Turn reaches
-      // (ADR-0084).
-      manifest: { version: 1, secrets: [], egress: egressOfClass(group.seats) },
-      providers: [],
-      mcp: [],
-    };
-    for (const model of models) {
-      const slash = model.indexOf("/");
-      const id = slash > 0 ? model.slice(0, slash) : model;
-      const known = checkPod.providers.find((p) => p.id === id);
-      if (known) {
-        known.models.push(model);
-        continue;
-      }
-      const names =
-        id === custom?.id
-          ? [PROVIDER_KEY_NAME]
-          : Object.keys(MODEL_KEYS).filter((name) => MODEL_KEYS[name]!.providers.includes(id));
-      const runs = group.seats.filter((s) => s.models.some((m) => m.startsWith(`${id}/`)));
-      const holder = runs
-        .map((s) => pods.find((p) => p.pod === s.pod))
-        .find((p) => p?.manifest.secrets.some((b) => names.includes(b.name)));
-      const bindings = holder?.manifest.secrets.filter((b) => names.includes(b.name)) ?? [];
-      for (const b of bindings) {
-        if (checkPod.manifest.secrets.some((h) => h.name === b.name)) continue;
-        checkPod.manifest.secrets.push(b);
-      }
-      const gateway = config.harness?.catalog?.[id]?.baseUrl;
-      const fallback =
-        id === custom?.id
-          ? [new URL(custom.baseUrl).host]
-          : gateway
-            ? [new URL(gateway).host]
-            : names.flatMap((n) => (MODEL_KEYS[n]!.host ? [MODEL_KEYS[n]!.host!] : [])).slice(0, 1);
-      checkPod.providers.push({
-        id,
-        ...(id === custom?.id ? { custom: true } : {}),
-        models: [model],
-        keys: bindings.map((b) => b.name),
-        hosts: bindings.length ? [...new Set(bindings.flatMap((b) => b.hosts.map(hostText)))] : fallback,
-        ...(gateway ? { gateway } : {}),
-      });
+  // One check pod for every Harness pod, when any Harness runs.
+  if (seats.length === 0) return [];
+  const models: string[] = [];
+  for (const seat of seats) for (const m of seat.models) if (!models.includes(m)) models.push(m);
+  // The keys and the MCP secrets that the check uses join it below, each with a pod's binding.
+  const checkPod: CheckPod = { secrets: [], providers: [], mcp: [] };
+  for (const model of models) {
+    const slash = model.indexOf("/");
+    const id = slash > 0 ? model.slice(0, slash) : model;
+    const known = checkPod.providers.find((p) => p.id === id);
+    if (known) {
+      known.models.push(model);
+      continue;
     }
-    // Each remote MCP server that an Agent of the class names (ADR-0079), with its secret's binding
-    // from a pod of the class that holds it: the check reads the list as a Turn there reads it. A
-    // stdio server is Workspace code, and the check pod runs none.
-    const servers = [...new Set(group.seats.flatMap((s) => s.servers))].sort();
-    for (const name of servers) {
-      const declared = config.mcp?.[name];
-      if (declared === undefined || isStdioServer(declared)) continue;
-      const secret = declared.secret;
-      if (secret !== undefined) {
-        const binding = group.seats.map((s) => s.held.find((b) => b.name === secret)).find((b) => b !== undefined);
-        if (binding && !checkPod.manifest.secrets.some((h) => h.name === secret)) {
-          checkPod.manifest.secrets.push(binding);
-        }
-      }
-      checkPod.mcp.push({ server: name, url: declared.url, ...(secret !== undefined ? { secret } : {}) });
+    const names =
+      id === custom?.id
+        ? [PROVIDER_KEY_NAME]
+        : Object.keys(MODEL_KEYS).filter((name) => MODEL_KEYS[name]!.providers.includes(id));
+    const runs = seats.filter((s) => s.models.some((m) => m.startsWith(`${id}/`)));
+    const holder = runs
+      .map((s) => pods.find((p) => p.pod === s.pod))
+      .find((p) => p?.manifest.secrets.some((b) => names.includes(b.name)));
+    const bindings = holder?.manifest.secrets.filter((b) => names.includes(b.name)) ?? [];
+    for (const b of bindings) {
+      if (checkPod.secrets.some((h) => h.name === b.name)) continue;
+      checkPod.secrets.push(b);
     }
-    if (checkPod.providers.length || checkPod.mcp.length) checkPods.push(checkPod);
+    const gateway = config.harness?.catalog?.[id]?.baseUrl;
+    const fallback =
+      id === custom?.id
+        ? [new URL(custom.baseUrl).host]
+        : gateway
+          ? [new URL(gateway).host]
+          : names.flatMap((n) => (MODEL_KEYS[n]!.host ? [MODEL_KEYS[n]!.host!] : [])).slice(0, 1);
+    checkPod.providers.push({
+      id,
+      ...(id === custom?.id ? { custom: true } : {}),
+      models: [model],
+      keys: bindings.map((b) => b.name),
+      hosts: bindings.length ? [...new Set(bindings.flatMap((b) => b.hosts.map(hostText)))] : fallback,
+      ...(gateway ? { gateway } : {}),
+    });
   }
-  return checkPods;
+  // Each remote MCP server that an Agent names (ADR-0079), with its secret's binding from a Harness pod that holds
+  // it: the check reads the list as a Turn reads it. A stdio server is Workspace code, and the check pod runs none.
+  const servers = [...new Set(seats.flatMap((s) => s.servers))].sort();
+  for (const name of servers) {
+    const declared = config.mcp?.[name];
+    if (declared === undefined || isStdioServer(declared)) continue;
+    const secret = declared.secret;
+    if (secret !== undefined) {
+      const binding = seats.map((s) => s.held.find((b) => b.name === secret)).find((b) => b !== undefined);
+      if (binding && !checkPod.secrets.some((h) => h.name === secret)) {
+        checkPod.secrets.push(binding);
+      }
+    }
+    checkPod.mcp.push({ server: name, url: declared.url, ...(secret !== undefined ? { secret } : {}) });
+  }
+  return checkPod.providers.length || checkPod.mcp.length ? [checkPod] : [];
 }
 
 const hostText = (h: { host: string; port: number }): string => (h.port === 443 ? h.host : `${h.host}:${h.port}`);
@@ -3248,7 +3203,7 @@ async function preflightProviders(
       CHECK_MODEL_SECONDS * models.length + CHECK_MCP_SECONDS * servers.length + CHECK_RUN_MARGIN_SECONDS;
     // The function that gives each Custodian's `proxy` its rules (ADR-0019): the check pod holds the bindings of the
     // keys and of the MCP servers' secrets that its check uses, and a literal value is in its own Secret.
-    const names = checkPod.manifest.secrets.map((b) => b.name);
+    const names = checkPod.secrets.map((b) => b.name);
     const part = heldPartOf(
       {
         config: opts.config,
@@ -3264,7 +3219,8 @@ async function preflightProviders(
             },
           ],
         },
-        heldManifest: checkPod.manifest,
+        // The check pod's `proxy` has the role `instance`, with no Egress list (ADR-0084).
+        heldManifest: { version: 1, secrets: checkPod.secrets, egress: [] },
         heldValues: opts.heldValues,
       },
       { pod: object, where: "the check pod", granted: [], models, mcp: servers },
