@@ -198,7 +198,6 @@ export async function clusterInit(
   let recorded = false;
   if (kata.owner !== "foreign" && kata.noKvm.length > 0) {
     opts.log(NODE_READ_NOTICE);
-    await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
     await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     recorded = true;
     kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
@@ -216,7 +215,6 @@ export async function clusterInit(
     // each node's facts is fresh after each run, and `jr2 up` with operator.manage: false reads it alone (ADR-0085).
     if (!recorded) {
       opts.log(NODE_READ_NOTICE);
-      await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
       await recordNodes(kube, kata, { nodes, image, ...ctx, ...poll });
     }
     for (const line of plan.lines) opts.log(line);
@@ -233,7 +231,7 @@ export async function clusterInit(
     );
     return 1;
   }
-  // The node read and the trial pod are short pods in jr2's namespace.
+  // The trial pods are short pods in jr2's namespace; the node read makes it too (`readNodes`).
   await ensureNamespace(kube, OPERATOR_NAMESPACE, { ...ctx, ...poll });
   const found = await convergeKata(kube, kata, {
     manifest,

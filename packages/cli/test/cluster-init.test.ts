@@ -193,6 +193,8 @@ function readingKube(
       }
     },
     create: async (opts: { manifest: string }) => {
+      // Each namespace is there, as `getJson` says: the API answers AlreadyExists, and nothing is written.
+      if ((JSON.parse(opts.manifest) as { kind: string }).kind === "Namespace") return "exists";
       writes.push(`create ${opts.manifest}`);
       return "created";
     },

@@ -820,13 +820,22 @@ async function runShortPods(
 }
 
 /**
- * Read each node with the node read's pod. A node whose pod did not answer has `kvm: "unknown"`, with the cause:
- * never `no`.
+ * Read each node with the node read's pod in `jr2-system`. The read makes that namespace when the cluster has none: no
+ * `jr2 cluster init` ran there, and the first converge of `jr2 up` makes the read before it applies the operator
+ * (ADR-0085). It is a create that takes "exists" for done, with no label (the namespace is the cluster's, not an
+ * Instance's), and no read of a ServiceAccount: the apply of the pods is made again while the new namespace has no
+ * ServiceAccount `default`. A node whose pod did not answer has `kvm: "unknown"`, with the cause: never `no`.
  */
 export async function readNodes(
-  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
+  kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject">,
   opts: { nodes: readonly string[]; image: string; context?: string; pollMs?: number; now?: () => number },
 ): Promise<Map<string, NodeRead>> {
+  if (opts.nodes.length > 0) {
+    await kube.create({
+      manifest: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name: OPERATOR_NAMESPACE } }),
+      ...ctxOf(opts.context),
+    });
+  }
   const ended = await runShortPods(kube, {
     ...opts,
     prefix: NODE_READ_APP,
@@ -874,7 +883,7 @@ async function writeRecord(kube: Pick<KubeAdmin, "apply">, record: Record<string
  * (ADR-0085). The read changes no node, so `jr2 cluster init` makes it also when it has nothing to install.
  */
 export async function recordNodes(
-  kube: Pick<KubeAdmin, "apply" | "getJson" | "listJson" | "deleteObject">,
+  kube: Pick<KubeAdmin, "apply" | "create" | "getJson" | "listJson" | "deleteObject">,
   plan: Pick<KataPlan, "record">,
   opts: { nodes: readonly NodeObject[]; image: string; context?: string; pollMs?: number; now?: () => number },
 ): Promise<Map<string, NodeRead>> {
