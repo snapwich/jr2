@@ -1010,23 +1010,25 @@ Feature: a workspace() run drives a real Sandbox on kind
       And the run's Sandbox runs on a kernel of its own
 
   @kvm
-  Rule: in a Sandbox on a kernel of its own the memory guard ends the Agent's processes, and the Harness lives
-    ADR-0061, ADR-0085. The Harness container's cgroup and the kernel that kills are the guest's. The VM is sized from
-    the Size and jr2's handler's `overhead_memory`, so a process of the Agent that passes the Harness's limit is ended
-    by the guard, not by the guest's OOM killer: the bash call says so, the Harness container does not restart, and
-    the run goes on. In the guest the `sizeLimit` of the Harness container's `/dev/shm` does not hold: the mount is a
-    tmpfs in the guest with no size of its own, full at about half the guest's memory, so a write there ends with
-    ENOSPC at that size, a tool error, and the Harness lives. At the kit Size, 2Gi and 1 cpu (the `hogged` workflow).
+  Rule: in a Sandbox on a kernel of its own the memory guard ends the Agent's processes, and the guest agent lives
+    ADR-0061, ADR-0085. The guard is in the guest agent, PID 1 of the container of the Sandbox Image, and that
+    container's cgroup and the kernel that kills are the guest's. The Harness is in the Custodian pod, so no memory kill
+    in the Sandbox ends a conversation. The VM is sized from the Size and jr2's handler's `overhead_memory`, so a process
+    of the Agent that passes the container's limit is ended by the guard, not by the guest's OOM killer: the bash call
+    says so, the container does not restart, the Harness keeps the kill, and the run goes on. In the guest the
+    `sizeLimit` of the container's `/dev/shm` does not hold: the mount is a tmpfs in the guest with no size of its own,
+    full at about half the guest's memory, so a write there ends with ENOSPC at that size, a tool error, and the guest
+    agent lives. At the kit Size, 2Gi and 1 cpu (the `hogged` workflow).
 
     Scenario: a hog in the Agent's bash is ended by the guard, and the next call and the run go on
       Given the kind instance is serving
       When I start the "hogged" workflow detached
       Then the run's Sandbox becomes Ready
       When the Agent's bash allocates memory past its limit
-      Then the guard in the guest ended the hog, and the Harness lives
+      Then the guard in the guest ended the hog, and the guest agent lives
       And the Harness keeps one kill, the guard's, with its peak
       When the Agent's bash fills /dev/shm
-      Then a full /dev/shm in the guest is ENOSPC, and the Harness lives
+      Then a full /dev/shm in the guest is ENOSPC, and the guest agent lives
       When a later bash call of the Agent prints "after-the-hog"
       Then the Agent's bash printed "after-the-hog"
       When the Agent in the Sandbox calls "finish" with summary "ok"
@@ -1035,23 +1037,22 @@ Feature: a workspace() run drives a real Sandbox on kind
   @kvm
   Rule: in a Sandbox on a kernel of its own a kernel memory kill ends single processes of the Agent, and jr2 reports it
     ADR-0061, ADR-0062, ADR-0085. Kata's agent sets no `memory.oom.group` in the guest, so when the guest's kernel
-    kills for the Harness container's limit, it ends single processes: those with the highest mark, the Agent's
-    processes (layer 3), not the container. The spike here holds about half of its memory in page tables, which the
-    guard does not read (it reads anon + shmem), so the guard cannot act first and the kernel must. In each targeted
-    run the kernel killed one process, the spike, and the call's shell lived to print its exit code; in one run of the
-    whole tier (4 workers) it killed 3, the call's shell among them, and the call read `Command exited with code 137`.
-    So the Rule takes a count from 1 up, and asserts that the Harness reports as many processes as the kernel counted.
-    The Harness container does not restart, so the Sandbox publishes no last end `OOMKilled`; and the run goes on. The
-    guard reads the kernel's counts (`oom_kill` and `oom` in `memory.events`), so the Harness keeps the kills, with
-    their count, the cause "at the container's limit" (its `oom` rose) and no peak, and the open Turn hears the notice
-    at its next step boundary. At the kit Size (the `hogged` workflow).
+    kills for the limit of the container of the Sandbox Image, it ends single processes: those with the highest mark,
+    the Agent's processes (layer 3), not the container and not the guest agent. The spike here holds about half of its
+    memory in page tables, which the guard does not read (it reads anon + shmem), so the guard cannot act first and the
+    kernel must. The kernel can kill more than one process, the call's shell among them, so the Rule takes a count from
+    1 up, and asserts that the Harness keeps as many processes as the kernel counted. The container does not restart,
+    so it has no last end `OOMKilled`, and the Workspace is not Lost; the run goes on. The guard in the guest agent reads
+    the kernel's counts (`oom_kill` and `oom` in `memory.events`) and reports the kills to the Harness, which keeps
+    them, with their count, the cause "at the container's limit" (its `oom` rose) and no peak, and the open Turn hears
+    the notice at its next step boundary. At the kit Size (the `hogged` workflow).
 
-    Scenario: a spike that the guard cannot see is ended by the guest's kernel, reported, and the Harness lives
+    Scenario: a spike that the guard cannot see is ended by the guest's kernel, reported, and the guest agent lives
       Given the kind instance is serving
       When I start the "hogged" workflow detached
       Then the run's Sandbox becomes Ready
       When the Agent's bash passes its limit with memory that the guard does not read
-      Then the guest's kernel ended the spike, and the Harness lives
+      Then the guest's kernel ended the spike, and the guest agent lives
       And the Harness keeps the kernel's kills, as many processes as the kernel counted, at the container's limit
       When a later bash call of the Agent prints "after-the-kernel-kill"
       Then the Agent's bash printed "after-the-kernel-kill"
@@ -1062,14 +1063,14 @@ Feature: a workspace() run drives a real Sandbox on kind
   @kvm
   Rule: in a Sandbox on a kernel of its own a User Container with no split can use the guest's memory, and the kill of an Agent's process for it is told with that cause
     ADR-0061, ADR-0060, ADR-0005. In the guest a User Container with no split of the Size has the whole Size as its own
-    limit, as the Harness container has, so the two can use more memory than the guest has. Then the guest's kernel
-    kills for the guest's memory, not for a container's limit: the process with the highest mark, an Agent's (layer 3).
-    The Agent's server here holds 300 MiB, so the guest runs out before the User Container's hog reaches its own limit,
-    and the server is the process with the mark 1000. The Harness container's `oom_kill` rises and its `oom` does not, so
-    the Harness keeps the kill with the cause "the Sandbox ran out of memory", and the notice does not say that the
-    Agent's processes were at their limit. For the record only: a second hog, with no process of the Agent's mark left,
-    ends at the User Container's own limit; the Harness cannot read that container's count, and reports nothing. At the
-    Instance's default Size (1Gi; the `seated` workflow).
+    limit, as the container of the Sandbox Image has, so the two can use more memory than the guest has. Then the
+    guest's kernel kills for the guest's memory, not for a container's limit: the process with the highest mark, an
+    Agent's (layer 3). The Agent's server here holds 300 MiB, so the guest runs out before the User Container's hog
+    reaches its own limit, and the server is the process with the mark 1000. The `oom_kill` of the container of the
+    Sandbox Image rises and its `oom` does not, so the Harness keeps the kill with the cause "the Sandbox ran out of
+    memory", and the notice does not say that the Agent's processes were at their limit. For the record only: a second
+    hog, with no process of the Agent's mark left, ends at the User Container's own limit; the guest agent cannot read
+    that container's count, and reports nothing. At the Instance's default Size (1Gi; the `seated` workflow).
 
     Scenario: a User Container with no split fills the guest, the kernel kills the Agent's server, and the notice names the Sandbox's memory
       Given the kind instance is serving
@@ -1078,13 +1079,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Agent's bash starts a server that holds 300 MiB
       Then the server runs with the mark of an Agent's process
       When the User Container uses memory until the kernel kills
-      Then the guest's kernel killed the Agent's server for the Sandbox's memory, and the Harness lives
+      Then the guest's kernel killed the Agent's server for the Sandbox's memory, and the guest agent lives
       And the Harness keeps the kernel's kill, for the Sandbox's memory
       When a later bash call of the Agent prints "after-the-sandbox-kill"
       Then the Agent's bash printed "after-the-sandbox-kill"
       And the Agent was told in its Turn that the kernel killed its process because the Sandbox ran out of memory
       When the User Container uses memory until the kernel kills
-      Then what a kill in the User Container alone leaves is recorded, and the Harness lives
+      Then what a kill in the User Container alone leaves is recorded, and the guest agent lives
       When the Agent in the Sandbox calls "finish" with summary "ok"
       Then the run's status shows "done"
 
