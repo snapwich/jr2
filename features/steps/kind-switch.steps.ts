@@ -1,7 +1,7 @@
 // The Orchestrator's half of agent-sandbox (ADR-0001, ADR-0021, ADR-0063, ADR-0064): it writes the Sandbox CR with
 // the whole pod in its template, records the first pod's UID with the label that jr2's created-once policy reads, and
 // judges the pod from its Pod watch — Lost when the pod is gone or ended, with the pod's own reason, written on the CR
-// as jr2's verdict. A quota's refusal of the pod is a wait with the API server's words. The CR's shutdown time is the
+// as jr2's verdict. A quota's refusal of a pod of the pair is a wait with the API server's words. The CR's shutdown time is the
 // Lease's: agent-sandbox deletes a Sandbox whose Lease stopped, and the garbage collector what it owns.
 //
 // The eviction check is a stand-in Sandbox in the Instance's namespace with the run label, so the Orchestrator's watch
@@ -18,6 +18,7 @@ import type { E2EWorld } from "./world.ts";
 
 const EVICTED = "jr2-e2e-evicted";
 const QUOTA = "jr2-e2e-quota";
+const WORKSPACES = "workspaces.jr2.dev";
 
 function run(world: E2EWorld, args: string[], input?: string): Promise<{ ok: boolean; said: string }> {
   return new Promise((resolve) => {
@@ -277,26 +278,36 @@ When(
   },
 );
 
+// The quota admits the pods that live now, so the first pod of the run's pair is refused: the Custodian pod, which the
+// operator makes before the Sandbox CR (ADR-0001). The operator records the API server's answer to its create in
+// status.custodian.refusal, and the Orchestrator reads it as the wait (ADR-0063, ADR-0064).
 Then(
   "the run waits for quota in the API server's words",
   { timeout: 180_000 },
   async function (this: E2EWorld): Promise<void> {
-    for (let i = 0; ; i++) {
+    const deadline = Date.now() + 150_000;
+    for (;;) {
       const r = await this.runCli(["status", this.runId!]);
       const status = JSON.parse(r.stdout || "{}") as { waiting?: Array<{ on: string; message: string }> };
       const wait = status.waiting?.find((w) => w.on === "quota");
       if (wait) {
         assert.match(wait.message, /exceeded quota: jr2-e2e-quota/);
-        // No pod exists, and the CR's own condition carries the refusal.
-        const out = JSON.parse(
+        const ws = JSON.parse(
+          await kubectl(this, ["get", WORKSPACES, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
+        ) as { items: Array<{ status?: { phase?: string; custodian?: { refusal?: string; pod?: unknown } } }> };
+        assert.equal(ws.items.length, 1);
+        const st = ws.items[0]!.status;
+        assert.equal(st?.phase, "Pending");
+        assert.match(st?.custodian?.refusal ?? "", /exceeded quota: jr2-e2e-quota/);
+        assert.equal(st?.custodian?.pod, undefined, "the refused Custodian pod is recorded");
+        // No Sandbox CR before the Custodian pod is Ready (ADR-0001).
+        const crs = JSON.parse(
           await kubectl(this, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
         ) as { items: SandboxCR[] };
-        assert.equal(out.items.length, 1);
-        const ready = out.items[0]!.status?.conditions?.find((c) => c.type === "Ready");
-        assert.match(ready?.message ?? "", /exceeded quota/);
+        assert.equal(crs.items.length, 0);
         return;
       }
-      assert.ok(i < 150, `the run never waited for quota (last status: ${r.stdout.slice(0, 2000)})`);
+      assert.ok(Date.now() < deadline, `the run never waited for quota (last status: ${r.stdout.slice(0, 2000)})`);
       await sleep(1000);
     }
   },
@@ -307,18 +318,20 @@ When("the ResourceQuota goes", async function (this: E2EWorld): Promise<void> {
   assert.ok(r.ok, r.said);
 });
 
+// The operator tries the refused create of the Custodian pod again every 15 seconds; agent-sandbox then makes the
+// Sandbox's pod from the CR (ADR-0001, ADR-0064).
 Then(
-  "the run's Sandbox becomes Ready once agent-sandbox tries again",
-  { timeout: 420_000 },
+  "the run's Sandbox becomes Ready once the operator tries again",
+  { timeout: 300_000 },
   async function (this: E2EWorld) {
-    // agent-sandbox tries the refused create again with its own back-off, which grows while the quota refuses.
-    for (let i = 0; i < 400; i++) {
+    const deadline = Date.now() + 270_000;
+    while (Date.now() < deadline) {
       const out = JSON.parse(
         await kubectl(this, ["get", SANDBOX_KIND, "-l", `jr2.dev/run=${this.runId}`, "-o", "json"]),
       ) as { items: SandboxCR[] };
       if (out.items.some((s) => sandboxPhase(s) === "Ready")) return;
       await sleep(1000);
     }
-    assert.fail("the run's Sandbox did not become Ready in 400 s after the quota went");
+    assert.fail("the run's Sandbox did not become Ready in 270 s after the quota went");
   },
 );
