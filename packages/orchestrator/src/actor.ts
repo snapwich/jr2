@@ -97,7 +97,8 @@ export type AgentAdmission = {
    */
   turnId?: string;
   /**
-   * The Harness container's restart count when this admission was answered (ADR-0021) — stamped by
+   * The restart count of the `harness` container of the Workspace's Custodian when this admission
+   * was answered (ADR-0021) — stamped by
    * the ACTOR, for a Turn in a Sandbox Workspace whose watch had spoken. A count above it means
    * the process holding the conversation died; a restore holds the re-attached Turn to the same
    * mark.
@@ -423,7 +424,7 @@ export type ListedKill = Omit<PodMemoryKill, "peak" | "limit" | "processes" | "c
 const guardSource = (sandbox: string, id: string): string => `${sandbox}@guard:${id}`;
 
 /** The source a kernel kill's notice is raised with (ADR-0061, layer 5): the Workspace and when the
- * Harness container ended, which names that one end. Both paths use it — the fault of a Turn the
+ * `sandbox` container ended, which names that one end. Both paths use it — the fault of a Turn the
  * kill ended, and the read before an admission — so the ledger's `seen` makes them one notice. */
 const kernelSource = (sandbox: string, at: string): string => `${sandbox}@${at}`;
 
@@ -765,7 +766,7 @@ export function agentActorWith(
         throw new Error(
           `turn ${instanceId}: agent "${input.agentName}" has workspace: "none" — its Turn runs on ` +
             `the Instance Harness (ADR-0031), and this host knows no Instance Harness address (a deployed ` +
-            `Instance derives it from the VLAN range that \`jr2 up\` gave it, ADR-0084; tests pass an explicit \`endpoint\`)`,
+            `Instance reads it from \`JR2_INSTANCE_HARNESS\`, which \`jr2 up\` sets; tests pass an explicit \`endpoint\`)`,
         );
       }
       endpoint = binding.instanceHarness;

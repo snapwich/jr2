@@ -21,6 +21,7 @@ import { KIT_COMMANDS } from "../src/build.ts";
 import {
   containerSecretObject,
   convergedConfigMap,
+  convergedConfigRefusals,
   convergedOf,
   ConvergedRefusal,
   clusterCidrsOf,
@@ -334,6 +335,18 @@ test("each value is in the Secret of the one container that holds it, and in no 
   const parsed = JSON.parse(cm) as { immutable: boolean; metadata: { name: string } };
   assert.equal(parsed.immutable, true);
   assert.equal(parsed.metadata.name, "jr2-converged-0123456789ab");
+});
+
+test("`jr2 check` refuses a bad entry of the Instance's Egress list also when no Workspace reads the list (ADR-0084)", () => {
+  const refusals = convergedConfigRefusals(
+    { egress: ["a.example.com", "10.1.2.3:443"] },
+    { effects: [], workspaces: [] },
+  );
+  assert.equal(refusals.length, 1);
+  assert.match(
+    refusals[0]!,
+    /^jr2\.config\.ts at egress\[1\] "10\.1\.2\.3:443" is an address, and an address is never an entry/,
+  );
 });
 
 test("the Egress list's refusals (ADR-0084): an address, a port of the Custodian, two raw hosts on one port, a wildcard intercept", () => {

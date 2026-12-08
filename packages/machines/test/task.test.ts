@@ -411,7 +411,7 @@ test("a memory kill's reason reaches the retry Turn; another fault's does not (A
   // The kit's Machines pass a memory kill into their retry Turn as the example for authors: without
   // it, the re-briefed coder repeats the same work at the same size and dies the same way.
   const oom =
-    "memory limit (OOMKilled, limit 2Gi): the Workspace's processes passed the Harness container's memory limit. Use fewer workers, or give the Workspace a larger Size (ADR-0060, ADR-0061).";
+    "memory limit (OOMKilled, limit 2Gi): the Workspace's processes passed the sandbox container's memory limit. Use fewer workers, or give the Workspace a larger Size (ADR-0060, ADR-0061).";
   const { port, host, runId } = await startRun({ prompt: PROMPT, branch: "wip" });
   port.fail(0, `${oom}\n  conversation lost`);
   await waitFor(() => host.gates(runId).length === 1);

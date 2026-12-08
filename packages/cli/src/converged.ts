@@ -31,7 +31,9 @@ import {
   repoIdentity,
   type CarriedEffect,
   type CarriedSize,
+  parseEgressList,
   type EgressEntry as ConfigEgressEntry,
+  type EgressItem,
   type ContainerEnvEntry,
   type ContainerEnvFromEntry,
   type HeldManifest,
@@ -228,47 +230,35 @@ export class ConvergedRefusal extends Error {}
 // --- the Egress list (ADR-0084) --------------------------------------------------------------------
 
 /**
- * One Workspace's Egress list in `proxy`'s format, or a refusal: an entry that is an address, an
- * entry whose port is a port of the Custodian, an `intercept` that is not an exact name, and two
- * hosts that speak neither TLS nor HTTP on one port (ADR-0084). The config's form states no protocol,
- * so an exact name on a port other than 443 and 80, with no `intercept`, is the one host of its port
- * that speaks neither TLS nor HTTP (`raw`): two of them on one port are refused, and each is named.
+ * One Workspace's Egress list in `proxy`'s format, or a refusal: each refusal of `parseEgressList`
+ * (an address, a range, a URL, an `intercept` that is not an exact name), an entry whose port is a
+ * port of the Custodian, and two hosts that speak neither TLS nor HTTP on one port (ADR-0084). The
+ * config's form states no protocol, so an exact name on a port other than 443 and 80, with no
+ * `intercept`, is the one host of its port that speaks neither TLS nor HTTP (`raw`): two of them on
+ * one port are refused, and each is named.
  */
 export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: string): EgressFact[] {
+  let items: EgressItem[];
+  try {
+    items = parseEgressList(`${where} at egress`, entries);
+  } catch (err) {
+    throw new ConvergedRefusal((err as Error).message);
+  }
   const out: EgressFact[] = [];
   const raw = new Map<number, string>();
-  for (const [i, entry] of entries.entries()) {
+  for (const [i, item] of items.entries()) {
     const at = `${where} at egress[${i}]`;
-    let host: string;
-    let port: number | undefined;
-    let intercept = false;
-    if (typeof entry === "string") {
-      const m = /^(.+?)(?::(\d{1,5}))?$/.exec(entry.trim());
-      host = (m?.[1] ?? entry).toLowerCase().replace(/\.$/, "");
-      port = m?.[2] !== undefined ? Number(m[2]) : undefined;
-    } else {
-      host = entry.host.toLowerCase().replace(/\.$/, "");
-      port = entry.port;
-      intercept = entry.intercept === true;
-    }
-    if (host === "" || /[\s/@[\]]/.test(host) || isIP(host) !== 0) {
-      throw new ConvergedRefusal(
-        `${at}: "${host}" is an address or not a host name — an address is never an entry: a Sandbox reaches a host by its name alone (ADR-0084)`,
-      );
-    }
-    if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65535)) {
-      throw new ConvergedRefusal(`${at}: the port ${port} is not 1 to 65535 (ADR-0084)`);
-    }
+    const host = item.match === "below" ? `*.${item.host}` : item.host;
+    // One port is the entry's own; the two default ports (443 and 80) are an entry with no port.
+    const port = item.ports.length === 1 ? item.ports[0] : undefined;
+    const intercept = item.intercept;
     if (port !== undefined && CUSTODIAN_PORTS.includes(port)) {
       throw new ConvergedRefusal(
         `${at}: the port ${port} is a port of the Custodian (${CUSTODIAN_PORTS.join(", ")}), so no host of the ` +
           "Egress list can be reached on it (ADR-0084)",
       );
     }
-    const wildcard = host === "*" || host.startsWith("*.");
-    if (intercept && wildcard) {
-      throw new ConvergedRefusal(`${at}: "${host}" has intercept: true, which takes an exact name (ADR-0084)`);
-    }
+    const wildcard = item.match !== "name";
     const isRaw = !wildcard && !intercept && port !== undefined && port !== 443 && port !== 80;
     if (isRaw) {
       const other = raw.get(port!);
@@ -293,7 +283,7 @@ export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: stri
 
 /**
  * The refusals of the converged facts that need no fact of the cluster (ADR-0068, ADR-0084): an Egress entry that
- * the list refuses (`egressFactsOf`), two Workspaces of one id, and a credentialed command that names a secret that
+ * the list refuses (`egressFactsOf`; the Instance's list and each `workspace()`'s own list), two Workspaces of one id, and a credentialed command that names a secret that
  * the `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
  * anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
  */
@@ -309,6 +299,8 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
       out.push(err.message);
     }
   };
+  // The Instance's list, one time: `jr2 up` reads it for each Custodian, also when no Workspace reads it.
+  refused(() => egressFactsOf(config.egress ?? [], "jr2.config.ts"));
   for (const ws of walk.workspaces) {
     const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
     const where = `workflow "${ws.workflow}"`;
@@ -319,8 +311,8 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
       );
     }
     ids.add(id);
-    // The `workspace()`'s own list, else the Instance's, as `convergedOf` reads it.
-    refused(() => egressFactsOf(ws.pod.egress ?? config.egress ?? [], ws.pod.egress ? where : "jr2.config.ts"));
+    // The `workspace()`'s own list; the Instance's list is above.
+    if (ws.pod.egress) refused(() => egressFactsOf(ws.pod.egress ?? [], where));
     for (const effect of ws.pod.effects as readonly CarriedEffect[]) {
       if (effect.kind !== "command") continue;
       for (const name of new Set(effect.secrets ?? [])) {
@@ -405,9 +397,6 @@ function effectorFiles(plan: SandboxEffectorPlan | undefined, key: string): Secr
     );
   };
   for (const s of plan.secrets) add(s.name, s.source);
-  // A secret of a file-body `http`: the Effector, a container of the Custodian, calls the Effect's
-  // target itself, so it holds the value (ADR-0068).
-  for (const c of plan.custodian) add(c.name, c.binding.source);
   return out;
 }
 
@@ -424,9 +413,7 @@ export function heldPartOf(
   const { config } = input;
   const { pod: id, where } = pod;
   const names = input.placements.held.find((p) => p.pod === id)?.names ?? [];
-  const bindings = input.heldManifest.secrets.filter(
-    (b) => names.includes(b.name) && b.holder === undefined && b.push === undefined,
-  );
+  const bindings = input.heldManifest.secrets.filter((b) => names.includes(b.name) && b.push === undefined);
   const granted = new Set(pod.granted);
   const held: HeldFact[] = bindings.map((b) => ({
     name: b.name,
@@ -559,7 +546,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     const effectorLiterals: Record<string, string> = {};
     for (const f of files) {
       if (f.secret !== effectorSecretName(id)) continue;
-      const value = plan?.values[f.name] ?? plan?.custodianValues[f.name] ?? input.effectValues[f.name];
+      const value = plan?.values[f.name] ?? input.effectValues[f.name];
       if (value === undefined)
         throw new Error(`${where}: the literal value of the Effect secret ${f.name} is not known — a jr2 defect`);
       effectorLiterals[f.name] = value;

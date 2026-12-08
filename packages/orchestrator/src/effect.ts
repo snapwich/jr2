@@ -4,9 +4,10 @@
 // route on, the input kept in the persisted snapshot, a `src` typo as a compile error, and
 // `.provide()` as the unit-test seam.
 //
-// The kinds: `command`, run in the Harness container of the enclosing Workspace's Sandbox (the
-// Harness's `/exec/:id`, ADR-0067), here; `http`, run in the Instance Effector (http-effect.ts,
-// ADR-0068); `push`, in the Sandbox Effector (sandbox-effect.ts); and `dispatch`, which starts a run
+// The kinds: `command`, run in the enclosing Workspace's Sandbox through its guest agent (the
+// Harness's `/exec/:id`, ADR-0067), here, or in a Command pod when it names a secret; `http`, run in
+// the Instance Effector (http-effect.ts, ADR-0068); `push`, in the Effector of the Workspace's
+// Custodian (sandbox-effect.ts); and `dispatch`, which starts a run
 // of a registered Workflow, in the Orchestrator's own process or, toward another Orchestrator, in
 // the Instance Effector (dispatch-effect.ts, ADR-0071). What this module adds to xstate is what makes an Effect safe to
 // restart:
@@ -164,7 +165,7 @@ export type CommandParts = {
   readonly kind: "command";
   readonly argv: readonly (string | Arg)[];
   /** The env the author named (ADR-0067): each a secret's value, or its file's path. A command
-   * that names a secret runs in the Sandbox Effector; one with none in the Harness container. */
+   * that names a secret runs in a Command pod; one with none in the Sandbox. */
   readonly env?: Readonly<Record<string, { readonly secret: string; readonly path?: true }>>;
   /** The secrets `env` names, once each, sorted — what places them (ADR-0068). */
   readonly secrets?: readonly string[];
@@ -338,9 +339,10 @@ export const EFFECT_KINDS: ReadonlySet<string> = new Set(["command", "http", "pu
 
 /**
  * Where an Effect runs, derived from its kind and what it names, never authored (ADR-0067,
- * ADR-0068): a `command` that names no secret in the Harness container of its Workspace; an
- * `http` Effect with no Worktree file in the Instance Effector; an `http` whose body is a Worktree
- * file, a `push` and a `command` that names a secret in the Sandbox Effector of its Workspace; a
+ * ADR-0068): a `command` that names no secret in the Sandbox of its Workspace; an `http` Effect
+ * with no Worktree file in the Instance Effector; an `http` whose body is a Worktree file and a
+ * `push` in the Effector of its Workspace's Custodian, and a `command` that names a secret in a
+ * Command pod that this Effector makes; a
  * `dispatch` with no target in the Orchestrator's own process, and one with a target (an Open one
  * included: it has one once bound) in the Instance Effector (ADR-0071); an `mcp` Effect in the
  * Instance Effector, which calls remote servers only (ADR-0079).
@@ -438,8 +440,8 @@ export type Unknown = { outcome: "unknown"; reason: string };
  * the rest a last arm. */
 export type LaterOutcome = { outcome: "(a later outcome)"; reason?: string };
 
-// `dirty` is a credentialed command's alone (ADR-0067): it runs in the Sandbox Effector against
-// the pinned commit, never the live Worktree.
+// `dirty` is a credentialed command's alone (ADR-0067): it runs in a Command pod against the
+// pinned commit, never the live Worktree.
 /**
  * The output of a `command` Effect: what the `onDone` of its state gets as `event.output`. Every
  * outcome is output. A failed program is output too. Route on `outcome`:
@@ -579,7 +581,7 @@ export type EffectRow =
   /** An http Effect's intent names its placement and no replica (ADR-0068): a restore asks every
    * replica. `idempotent` is the author's mark, which the restore rule reads. */
   | { state: "intent"; kind: "http" | "mcp"; slot: string; placement: "instance"; idempotent: boolean; at: string }
-  /** An Effect of the Sandbox Effector (ADR-0067): its Sandbox, and — for a push or a credentialed
+  /** An Effect of the Workspace's Effector (ADR-0067): its Sandbox, and — for a push or a credentialed
    * command — the commit it runs against, written once the start's answer names it. A restore
    * re-attaches by id, or sends a push or a credentialed command again with only that commit, and
    * sends an http with a Worktree file body again only when it is marked idempotent. */
@@ -607,7 +609,7 @@ export type EffectRow =
       at: string;
     }
   /** `sandbox`, `repo` and `branch`: the Workspace, the Repo Slot and the branch an Effect of the
-   * Sandbox Effector ran on — every later push of its own (slot, branch) sends its pair, and the
+   * Workspace's Effector ran on — every later push of its own (slot, branch) sends its pair, and the
    * newest push's unfinished sync runs again in `worktree`. `cut`: a `worktree()` that settled
    * `ready`: its path, branch and head as fields, because a settled row drops its tail. A push, a
    * credentialed command and a file body read their branch here, and a cut at a Handoff its head
@@ -926,8 +928,8 @@ export type CommandOptions = {
   /**
    * The environment variables of the command, each an Effect secret. `secret("x")` gives the
    * value, and `secret("x").path` gives the path of a file that holds the value. When `env` names
-   * one, the command runs in the Sandbox Effector against one commit, not in the Worktree that the
-   * Agent changes. Without `env`, it runs in the Harness container, beside the Agent.
+   * one, the command runs in a Command pod against one commit, not in the Worktree that the Agent
+   * changes. Without `env`, it runs in the Sandbox, beside the Agent.
    *
    * It refuses a name that is not a variable name, and `PATH`, `HOME` and `TMPDIR`: ``command(argv,
    * { env }): "<name>" is not a variable the author sets — PATH, HOME and TMPDIR are the
@@ -941,7 +943,7 @@ export type CommandOptions = {
    *
    * It refuses `pin: true` on a command that names no Effect secret: ``command(argv, { pin: true
    * }) names no secret in its env: `pin` chooses the commit a credentialed command runs against in
-   * the Sandbox Effector, and a command that names no secret runs in the live Worktree (ADR-0067)
+   * a Command pod, and a command that names no secret runs in the live Worktree (ADR-0067)
    * — name its secret, command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin` ``.
    *
    * When it starts, it refuses an input `sha` that is not a full commit id: `command "<slot>"
@@ -1055,11 +1057,11 @@ export function commandWith(
     ...(cut !== undefined ? { cut, idempotent: true as const } : {}),
   };
   if (parts.pin && (parts.secrets?.length ?? 0) === 0 && !parts.openSecret) {
-    // A command that names no secret runs in the Harness container, in the live Worktree: there
+    // A command that names no secret runs in the Sandbox, in the live Worktree: there
     // is no pinned checkout for `pin` to choose (ADR-0067).
     throw new Error(
       "command(argv, { pin: true }) names no secret in its env: `pin` chooses the commit a credentialed command " +
-        "runs against in the Sandbox Effector, and a command that names no secret runs in the live Worktree " +
+        "runs against in a Command pod, and a command that names no secret runs in the live Worktree " +
         '(ADR-0067) — name its secret, command(argv, { env: { NAME: secret("x") }, pin: true }), or drop `pin`',
     );
   }
@@ -1071,7 +1073,7 @@ export function commandWith(
     });
   }
   if ((parts.secrets?.length ?? 0) > 0) {
-    // Naming a secret is the placement (ADR-0067): the Sandbox Effector runs it.
+    // Naming a secret is the placement (ADR-0067): a Command pod runs it.
     return credentialedCommandWith(
       effectorPorts,
       parts,

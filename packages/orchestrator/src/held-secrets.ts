@@ -1,27 +1,25 @@
 // Held secrets (ADR-0059): credentials the Harness uses and never holds — the entries of the
-// `secrets` list that a Harness pod claims: a `workspace()` lists it under `secrets`, or a provider
+// `secrets` list that a Custodian claims: a `workspace()` lists it under `secrets`, or a provider
 // an Agent there names reads it (secret-placement.ts places each one, ADR-0068).
 //
-// The Agent executes code in the Harness container (ADR-0005), so a key in that container's env is
-// a key it can take out of the pod. A held secret is not there: the Harness's env carries a
-// STAND-IN, and the Custodian — a container of the same pod that the Agent executes nothing in —
-// puts the value into requests toward the hosts the secret is bound to, and nowhere else.
+// A held secret is never in the Sandbox and never in the env of the `harness` container: the
+// Harness, and a Sandbox that the `workspace()` grants the secret to, carry a STAND-IN, and the
+// Custodian's `proxy` puts the value into requests toward the hosts the secret is bound to, and
+// nowhere else.
 //
 // This module is the pure half, shared by every seat that needs it:
 //
 //   heldStandIn(...)     a held secret's Stand-in, minted per pod by the pod's maker — secret
 //   standIn(name)        the fetch Stand-in's form — deterministic and public, for that one alone
 //   heldSecretsOf(...)   `jr2 up`'s normalization of the claimed entries: every refusal (R1–R13),
-//                        every warning, and the engine-neutral bindings each pod's manifest
-//                        (`held-<pod>.json`) takes its own from
+//                        every warning, and the engine-neutral bindings that the converged facts
+//                        of each Custodian take their own from
 //
 // It runs HOST-SIDE, in `jr2 up`, because only there does the config carry values: in-cluster,
 // `process.env` has no `.env`, so a `value` reads `undefined` and a `hosts` entry built from `.env`
-// reads `""`. The in-cluster Orchestrator never re-derives any of this. It reads the manifest
-// `jr2 up` wrote, per provision, from a mount (the `jr2-images` pattern, ADR-0038).
+// reads `""`. The in-cluster Orchestrator never re-derives any of this.
 
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { isStdioServer, type JR2Config, type HarnessEnvVar, type SandboxEnvVar } from "./config.ts";
 import { MODEL_KEYS, MODEL_KEY_PROVIDERS, SIGNING_CREDENTIALS } from "./model-keys.ts";
@@ -41,19 +39,16 @@ import type { PlacementRoute } from "./parts.ts";
 import { sign } from "./tokens.ts";
 import type { EgressRule } from "./egress.ts";
 
-/** The kit's Secrets no Harness container may read (R13): the Instance token and signing key, each
- * pod's literal held values, the leaves, the CA, and every Effector's (ADR-0068) — the Instance
- * Effector's Effect secrets and key, each Workspace's Sandbox Effector Secret (`jr2-effector-<pod>`),
- * each Sandbox's Effector key (`<sandbox>-effector`), and each `git.credentials` entry's clone and
- * push Secrets (`jr2-git-<hash>`, `jr2-git-push-<hash>`, ADR-0051) — and each pod's own credentials
- * (ADR-0076) on the Fence (ADR-0084): its slot Secret (`jr2-custodian-slot-<i>`), which holds its real
- * tokens, its control Stand-in and its leaf keys, and its Stand-in Secret (`<sandbox>-standins`, the
- * Instance Harness's `jr2-instance-harness-standins`), and a pod's credentials Secret of before the
- * Fence (`jr2-instance-harness-token`, which `jr2 up` deletes, and `<sandbox>-token`, which goes with
- * its CR), each of which holds a live control token — and the Instance's
- * dial token (`jr2-custodian-dial`). Every Secret of the Custodian starts `jr2-custodian-`. Neither tier
- * of the user's env reads one of them. operator/testdata/kit-secrets.json is the one table of these
- * names, which the operator refuses in each tier at converge too; a test compares the two. */
+/** The kit's Secret names (R13), which neither tier of the user's env may read: the Instance token
+ * and signing key (`jr2-instance`), each pod's literal held values (`jr2-held-secrets-<pod>`), the
+ * Instance Effector's Effect secrets and key, the Instance Custodian's Harness key, the literals of
+ * each tier of the user's env, the literal Effect secrets of each Workspace's Effector
+ * (`jr2-effector-<pod>`, ADR-0068), each `git.credentials` entry's clone and push Secrets
+ * (`jr2-git-<hash>`, `jr2-git-push-<hash>`, ADR-0051), and each Secret of a Custodian
+ * (`jr2-custodian-<…>`). The list also reserves `jr2-held-tls`, `jr2-held-ca`,
+ * `jr2-instance-harness-token` and `jr2-instance-harness-standins`: no jr2 object has one of these
+ * names, and the user's env cannot take them. operator/testdata/kit-secrets.json is the one table
+ * of these names, which the operator refuses in each tier at converge too; a test compares the two. */
 export const KIT_SECRETS: readonly string[] = [
   INSTANCE_SECRET,
   HELD_SECRETS_SECRET,
@@ -74,8 +69,8 @@ export const KIT_SECRET_PREFIXES: readonly string[] = [
   "jr2-git-",
   `${CUSTODIAN_SERVICE}-`,
 ];
-/** A Sandbox's own Effector key and its Stand-ins: every Sandbox's name starts `ws-`
- * (`workspaceName`). `-token` is a Sandbox's credentials Secret of before the Fence (above). */
+/** The suffixes that the kit reserves for a Secret whose name starts `ws-`, as each Sandbox's name
+ * does (`workspaceName`). No jr2 object has such a name, and the user's env cannot take one. */
 export const KIT_SANDBOX_SECRET_SUFFIXES: readonly string[] = ["-effector", "-standins", "-token"];
 /** True for a Secret of the kit's: {@link KIT_SECRETS}, a name with a prefix of
  * {@link KIT_SECRET_PREFIXES}, or a Sandbox's own ({@link KIT_SANDBOX_SECRET_SUFFIXES}). */
@@ -175,8 +170,7 @@ export const SANDBOX_TOKEN_NAME = "JR2_SANDBOX_TOKEN";
 export const CONTROL_TOKEN_NAME = "JR2_CONTROL_TOKEN";
 
 /** The trust variables (ADR-0059, ADR-0084): each one tells a program which CA to trust. jr2 sets
- * some of them on each Harness pod (the pod's CA, `fenceComposition`) and each one in a Sandbox's
- * container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
+ * each one in a Sandbox's container (the operator's `trustEnv`). Neither a held secret (R2) nor `harness.env` (R11) may
  * choose them. operator/testdata/reserved-env.json is the one table of jr2's own env names; a test
  * compares this list with its role `trust`. */
 export const MECHANISM_ENV: readonly string[] = [
@@ -194,8 +188,8 @@ export const MECHANISM_ENV: readonly string[] = [
   "UV_NATIVE_TLS",
 ];
 
-/** The proxy variables (ADR-0084): a Harness pod's only network is the Fence, and jr2 sets none of
- * them. Neither a held secret (R2) nor `harness.env` (R11) may choose them: a proxy would send the
+/** The proxy variables (ADR-0084): each call of the Harness goes to the Custodian's `proxy` on the
+ * pod's loopback, and jr2 sets none of them. Neither a held secret (R2) nor `harness.env` (R11) may choose them: a proxy would send the
  * Harness's requests to a host that the Custodian carries as one more Tunneled host, never through
  * its swap, and the Harness removes each one from a confined child's env. The list holds the
  * upper-case form of each one; {@link isProxyEnv} is the check, in any ASCII case. */
@@ -234,7 +228,7 @@ export const LOADER_ENV: readonly string[] = [
 ];
 
 /**
- * Why a name of the Harness container's env from the user — a name of `harness.env`, or a key that
+ * Why a name of the `harness` container's env from the user — a name of `harness.env`, or a key that
  * `harness.envFrom` loads, with its prefix — is jr2's (R11, ADR-0059, ADR-0076), or undefined when
  * the user may set it. These names reach the `harness` container of each Custodian and the check
  * container of the provider check pod, and never the Sandbox. A known model key is R1's.
@@ -249,9 +243,8 @@ export function harnessEnvNameFault(name: string): string | undefined {
   }
   if (isProxyEnv(name)) {
     return (
-      "a proxy variable, and a Harness pod has no proxy: each call goes to the Custodian's proxy, which sends nothing " +
-      "on to another proxy. " +
-      "Give each host the pod calls an Egress entry (ADR-0059, ADR-0084)"
+      "a proxy variable, and the Harness has no proxy: each call goes to the Custodian's proxy, which sends nothing " +
+      "on to another proxy (ADR-0059, ADR-0084)"
     );
   }
   if (LOADER_ENV.includes(name)) {
@@ -266,7 +259,7 @@ export function harnessEnvNameFault(name: string): string | undefined {
 export const CONTAINER_ENV: readonly string[] = ["PATH", "HOME", "OMP_NUM_THREADS", "PYTHON_CPU_COUNT", "GOMAXPROCS"];
 
 /**
- * Why a name of the Sandbox container's env from the user — a name of `sandbox.env`, or a key that
+ * Why a name of the `sandbox` container's env from the user — a name of `sandbox.env`, or a key that
  * `sandbox.envFrom` loads, with its prefix — is jr2's (ADR-0059, ADR-0076), or undefined when the
  * user may set it. They are the names that the operator refuses in a Workspace's env (its
  * `reservedEnv`): each `JR2_` name, and the roles trust, proxy, loader and container. A known model
@@ -306,9 +299,9 @@ export const RESERVED_HELD_ENV: readonly string[] = [
   "JR2_CUSTODIAN_URL",
 ];
 
-/** What `jr2 up` placed in one pod; what its composition reads (`held-<pod>.json` in the `jr2-held`
- * ConfigMap): its Held secrets, and its derived Egress list (ADR-0084), one rule per host and port.
- * Values never appear here. */
+/** The Held secrets that `jr2 up` resolved (`heldSecretsOf`): the converged facts of each Custodian
+ * read their bindings from it. `egress` is empty: `proxy` reads the Egress list from the converged
+ * facts (ADR-0084). Values never appear here. */
 export type HeldManifest = { version: 1; secrets: HeldBinding[]; egress: EgressRule[] };
 
 /** One held secret, normalized. */
@@ -325,10 +318,6 @@ export type HeldBinding = {
   /** The one scheme that the Custodian swaps for it, in place of the token schemes and the bare
    * Stand-in (ADR-0059). Absent: the token schemes and the bare Stand-in. */
   scheme?: string;
-  /** A secret of the pod's Sandbox Effector (ADR-0068), which the Custodian holds for it: its Stand-in
-   * is a file of the Effector's container, never of the Harness's. Absent: a Held secret of the
-   * Harness. Its name is {@link effectorBindingName} or {@link pushBindingName}. */
-  holder?: "effector";
   /** It rides a Basic pair (an http Effect's `basic` auth, a token push): a request to its host with
    * no credential gets 401 with `WWW-Authenticate: Basic`, so git sends its helper's pair. */
   basic?: true;
@@ -338,16 +327,6 @@ export type HeldBinding = {
   push?: string;
 };
 
-/**
- * The binding name of an Effect secret that the Custodian holds for a Sandbox Effector (ADR-0068):
- * `effector_` and the secret's name, each character outside `[A-Za-z0-9]` written `_` and its two
- * hex digits. A Held secret's name is upper case, so no Held name takes this form, and the form is
- * one to one. It is an env name, as the Custodian's files of values need.
- */
-export function effectorBindingName(secret: string): string {
-  return `effector_${secret.replace(/[^A-Za-z0-9]/g, (c) => `_${c.charCodeAt(0).toString(16).padStart(2, "0")}`)}`;
-}
-
 /** The binding name of the token of an entry's push Secret (`jr2-git-push-<hash>`): `push_<hash>`. */
 export function pushBindingName(pushSecret: string): string {
   return `push_${pushSecret.replace(/^jr2-git-push-/, "").replace(/[^A-Za-z0-9]/g, "_")}`;
@@ -355,7 +334,7 @@ export function pushBindingName(pushSecret: string): string {
 
 /**
  * The Stand-in of an entry's push token (ADR-0068): what `jr2 up` writes as `password` in the
- * entry's push Secret, which the pod template projects into each Sandbox Effector that pushes with the
+ * entry's push Secret, which the operator mounts in each Workspace's Effector that pushes with the
  * entry, and what the Custodian swaps for the token (the `token` key of the entry's token Secret). One for each entry, minted
  * with the signing key, so no process can guess it.
  */
@@ -365,7 +344,7 @@ export function gitPushStandIn(key: Buffer, pushSecret: string): string {
 
 export type HeldHost = { host: string; port: number; leaf: string };
 
-/** The manifest with nothing held — what `jr2 up` writes when the config holds no secret. */
+/** The manifest with nothing held. */
 export const EMPTY_HELD: HeldManifest = { version: 1, secrets: [], egress: [] };
 
 /**
@@ -638,7 +617,7 @@ export function heldSecretsOf(
     if (SIGNING_CREDENTIALS.includes(v.name)) {
       warnings.push(
         `harness.env sets ${v.name}: a signing credential cannot be held (a Stand-in cannot be swapped into a ` +
-          "signature), so the Harness container holds the credential itself — route the provider through a gateway " +
+          "signature), so the `harness` container of the Custodian holds the credential itself — route the provider through a gateway " +
           "that holds it, and hold the gateway's key instead (ADR-0059)",
       );
     }
@@ -822,7 +801,7 @@ export function heldSecretsOf(
     });
   }
 
-  // R13: a held value the Harness container is also handed, under any name, is not held — `env`
+  // R13: a held value the `harness` container is also handed, under any name, is not held — `env`
   // wins only a same-name collision (R3), so the Stand-in cannot cover it under another name. The
   // value of each entry of `secrets` is held, by a Custodian's `proxy` or an Effector (ADR-0068),
   // whether or not a Harness claims it. The kit's own Secrets are never the Harness's.
@@ -922,7 +901,7 @@ export function heldSecretsOf(
     }
   }
 
-  // The Egress list is each pod's own (`egressRulesOf`): the caller derives it per pod.
+  // `proxy` reads the Egress list from the converged facts (ADR-0084), so the manifest has no rule.
   return { manifest: { version: 1, secrets, egress: [] }, values, warnings };
 }
 
@@ -1106,48 +1085,4 @@ function heldLine(v: HarnessEnvVar | SandboxEnvVar): string {
     return `{ name: "${v.name}", valueFrom: { secretKeyRef: { name: "${ref.name}", key: "${ref.key}" } } }`;
   }
   return `{ name: "${v.name}", value: process.env.${v.name} }`;
-}
-
-/**
- * Read the manifest `jr2 up` wrote for one pod (`held-<pod>.json`, mounted from the `jr2-held`
- * ConfigMap), per call —
- * the `readImageRefs` stance (ADR-0038): no cache, so a `jr2 up` that changes a held secret reaches
- * the next provision without rolling the Orchestrator. Absent or malformed is a pointed error naming
- * `jr2 up`, never "nothing held": a Sandbox composed on a guess would put a key where the converge
- * did not, or leave out one it did.
- */
-export async function readHeldManifest(path: string): Promise<HeldManifest> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (err) {
-    throw new Error(
-      `no held-secret manifest at ${path} (${(err as NodeJS.ErrnoException).code ?? "read failed"}) — every ` +
-        "Harness pod's Custodian is composed from its own manifest in the `jr2-held` ConfigMap, which `jr2 up` " +
-        "writes for each Workspace it walked (ADR-0059). Converge this instance with `jr2 up`.",
-    );
-  }
-  const bad = (why: string): never => {
-    throw new Error(`the held-secret manifest at ${path} is malformed: ${why} — re-run \`jr2 up\` (ADR-0059).`);
-  };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    return bad(`not JSON (${err instanceof Error ? err.message : err})`);
-  }
-  const manifest = parsed as Partial<HeldManifest>;
-  if (manifest?.version !== 1 || !Array.isArray(manifest.secrets) || !Array.isArray(manifest.egress))
-    return bad("expected { version: 1, secrets: [...], egress: [...] }");
-  for (const s of manifest.secrets) {
-    if (typeof s?.name !== "string" || !Array.isArray(s.hosts) || !Array.isArray(s.headers)) {
-      bad(`an entry is not { name, source, hosts, headers } (got ${JSON.stringify(s)})`);
-    }
-  }
-  for (const r of manifest.egress) {
-    if (typeof r?.host !== "string" || typeof r.port !== "number" || typeof r.intercept !== "boolean") {
-      bad(`an egress rule is not { host, port, match, intercept, from } (got ${JSON.stringify(r)})`);
-    }
-  }
-  return manifest as HeldManifest;
 }
