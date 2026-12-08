@@ -80,7 +80,9 @@ func TestAnHrefThatTheGuardRefusesGetsNoConnection(t *testing.T) {
 			f.runner.Guard = &dialguard.Guard{TestExempt: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}}
 			tg := listenTarget(t, tc.listen)
 			if tc.cache {
-				f.runner.RepoCache = "jr2-repo-cache.test:" + tg.port()
+				// The cache's own port is closed, so that each connection that the listener counts is
+				// a dial of the href. The guard refuses the href by the cache's name.
+				f.runner.RepoCache = "jr2-repo-cache.test:1"
 				names(f, map[string]string{"jr2-repo-cache.test": "127.0.0.1"})
 			}
 			lfs := newLFSServer(t, f)

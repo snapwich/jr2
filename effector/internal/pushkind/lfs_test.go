@@ -274,8 +274,7 @@ func lfsConfigAtBase(t *testing.T, f *fixture, server string) {
 	lfsConfigRawAtBase(t, f, "[lfs]\n\turl = "+server+"\n")
 }
 
-// lfsConfigRawAtBase commits raw as `.lfsconfig` on the remote's main, and brings it into the
-// node cache.
+// lfsConfigRawAtBase commits raw as `.lfsconfig` on the remote's main, the base that the push fetches.
 func lfsConfigRawAtBase(t *testing.T, f *fixture, raw string) {
 	t.Helper()
 	seed := filepath.Join(f.pod.Root, "base-seed")
@@ -286,7 +285,6 @@ func lfsConfigRawAtBase(t *testing.T, f *fixture, raw string) {
 	gittest.Git(t, seed, "add", ".lfsconfig")
 	gittest.Git(t, seed, "commit", "-qm", "lfs server")
 	gittest.Git(t, seed, "push", "-q", "origin", "HEAD:main")
-	gittest.Git(t, f.pod.Cache, "fetch", "-q", "origin")
 }
 
 func (f *fixture) lfsRequest(sign bool) *wire.StartRequest {
@@ -355,22 +353,6 @@ func TestANewLargeFileIsUploadedBeforeTheBranchMoves(t *testing.T) {
 	}
 	if len(lfs.requests()) != n {
 		t.Fatalf("a push of no new pointer spoke to the LFS server: %+v", lfs.requests()[n:])
-	}
-}
-
-func TestAnObjectOnlyTheNodeCacheHoldsIsUploaded(t *testing.T) {
-	f := lfsFixture(t, "")
-	lfs := newLFSServer(t, f)
-	srv := httptest.NewServer(lfs)
-	t.Cleanup(srv.Close)
-	lfsConfigAtBase(t, f, srv.URL+"/lfs")
-	content := "held by the node cache\n"
-	sha, oid := largeFile(t, f, "big.bin", content, false)
-	putObject(t, f.pod.Cache, oid, []byte(content))
-
-	out := f.runner.Run(t.Context(), f.lfsRequest(false))
-	if out.Outcome != wire.OutcomePushed || out.Push.Published != sha || string(lfs.held(oid)) != content {
-		t.Fatalf("got %+v %+v, the server holds %q", out, out.Push, lfs.held(oid))
 	}
 }
 
@@ -506,12 +488,12 @@ func TestAnObjectFileThatIsASymlinkIsNotFollowed(t *testing.T) {
 	}
 	out := f.runner.Run(t.Context(), f.lfsRequest(false))
 	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || lfs.held(oid) != nil ||
-		!strings.Contains(out.Reason, "the Agent's file: refused") || !strings.Contains(out.Reason, "symlink") {
+		!strings.Contains(out.Reason, "the Agent's file") || !strings.Contains(out.Reason, "a link is in the path") {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
 }
 
-// A hard link may be a file outside the git dir: the opener refuses it, and the reason says why.
+// A hard link may be a file outside the git dir: the guest agent refuses it, and the reason says why.
 func TestAnObjectFileWithTwoLinksIsRefusedAndTheReasonSaysWhy(t *testing.T) {
 	f := lfsFixture(t, "")
 	lfs := newLFSServer(t, f)
@@ -525,7 +507,7 @@ func TestAnObjectFileWithTwoLinksIsRefusedAndTheReasonSaysWhy(t *testing.T) {
 	}
 	out := f.runner.Run(t.Context(), f.lfsRequest(false))
 	if out.Outcome != wire.OutcomeRejected || out.Push.Stage != "upload" || lfs.held(oid) != nil ||
-		!strings.Contains(out.Reason, "big.bin") || !strings.Contains(out.Reason, "hard links") {
+		!strings.Contains(out.Reason, "big.bin") || !strings.Contains(out.Reason, "more than one link") {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
 }
@@ -700,7 +682,7 @@ func TestABatchAnswerThatLeavesAnObjectOutIsRejectedAtOnce(t *testing.T) {
 	}
 }
 
-// A store's file that cannot be read names the real cause, not "in neither store".
+// A file that cannot be read names the real cause, not that the object is missing.
 func TestAnObjectFileThatCannotBeReadNamesTheCause(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a file of mode 000")
@@ -717,8 +699,8 @@ func TestAnObjectFileThatCannotBeReadNamesTheCause(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(file, 0o644) })
 	out := f.runner.Run(t.Context(), f.lfsRequest(false))
-	if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "cannot be read") ||
-		strings.Contains(out.Reason, "in neither") {
+	if out.Outcome != wire.OutcomeRejected || !strings.Contains(out.Reason, "could not be read") ||
+		!strings.Contains(out.Reason, "permission denied") {
 		t.Fatalf("got %+v %+v", out, out.Push)
 	}
 }

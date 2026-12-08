@@ -49,12 +49,9 @@ type Runner struct {
 	// Guard judges each address that a call dials (ADR-0059). nil is the zero Guard; a test sets
 	// its loopback as exempt.
 	Guard *dialguard.Guard
-	// WorkRoot is the Agent's work volume, read-only (/work), when it is mounted. Empty in the
-	// Instance Effector, which has no Worktree.
-	WorkRoot string
-	// Sandbox, when set, is the Sandbox's guest agent (the Effector of a Sandbox's Custodian,
-	// ADR-0068): a file body is read from it, as data, by the safe stream read, and WorkRoot is
-	// not read.
+	// Sandbox is the Sandbox's guest agent, in the Effector of a Workspace's Custodian (ADR-0068): a
+	// file body is read from it, as data, by the safe stream read. nil in the Instance Effector,
+	// which has no Worktree.
 	Sandbox func(ctx context.Context) (*guestwire.Conn, error)
 	// SandboxRoot is the work root in the Sandbox. Default guestwire.WorkRoot (/work); a test sets
 	// its own.
@@ -68,7 +65,7 @@ type Runner struct {
 const DefaultMaxFileBody = 1 << 30
 
 // FileBodies says whether this Runner can send a file body: it has a Worktree to read.
-func (r *Runner) FileBodies() bool { return r.WorkRoot != "" || r.Sandbox != nil }
+func (r *Runner) FileBodies() bool { return r.Sandbox != nil }
 
 // Missing names the first secret req names that the Effector does not hold — a defect, refused
 // before the Effect starts.
@@ -150,7 +147,7 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 		case req.Body.File != nil:
 			// A Worktree file (a file-body http, ADR-0067): opened beneath the Worktree with no
 			// symlink, one link, a regular file — anything else is output, with nothing sent.
-			f, size, err := r.openFile(ctx, req.Body.File)
+			f, size, err := r.openFromSandbox(ctx, req.Body.File)
 			if err != nil {
 				return refused(err.Error())
 			}
@@ -193,25 +190,16 @@ func (r *Runner) run(ctx context.Context, req *wire.StartRequest, built map[stri
 	return wire.Output{Outcome: wire.OutcomeResponse, Response: r.response(resp, req.MaxBody, built)}
 }
 
-// openFile opens the file of a file body: from the Sandbox's guest agent, or beneath the mounted
-// work root. An error is output: the request is `refused`, with nothing sent.
-func (r *Runner) openFile(ctx context.Context, ref *wire.FileRef) (io.ReadCloser, int64, error) {
-	if r.Sandbox == nil {
-		f, err := r.open(ref)
-		if err != nil {
-			return nil, 0, err
-		}
-		return f, f.Size, nil
-	}
-	return r.openFromSandbox(ctx, ref)
-}
-
 // openFromSandbox opens the file by the safe stream read of the Sandbox's guest agent (ADR-0076):
 // openat2 beneath the Worktree, with no link at any part, no `..`, no other mount; a regular file,
 // with one link, of at most MaxFileBody bytes. The guest agent's answer is the Sandbox's word: the
 // bytes that come are counted against the size that it said, and a stream that ends early, sends
 // more, or never ends fails the request (ADR-0067: the host may have acted, `unknown`).
 func (r *Runner) openFromSandbox(ctx context.Context, ref *wire.FileRef) (io.ReadCloser, int64, error) {
+	if r.Sandbox == nil {
+		// The Effector refuses a file body before it starts (kinds.Runner.Missing).
+		return nil, 0, errors.New("a file body, which runs in the Effector of a Sandbox's Custodian")
+	}
 	if err := beneath.Clean(ref.Path); err != nil {
 		return nil, 0, err
 	}
@@ -265,19 +253,6 @@ func (e *exactly) Read(p []byte) (int, error) {
 }
 
 func (e *exactly) Close() error { return e.s.Close() }
-
-// open opens a Worktree file beneath the work root: the Worktree first, then the file in it.
-func (r *Runner) open(ref *wire.FileRef) (*beneath.File, error) {
-	if r.WorkRoot == "" {
-		return nil, errors.New("this Effector has no Worktree: a file body runs in a Sandbox Effector")
-	}
-	dir, err := beneath.Dir(r.WorkRoot, ref.Worktree)
-	if err != nil {
-		return nil, fmt.Errorf("the Worktree could not be opened: %w", err)
-	}
-	defer func() { _ = dir.Close() }()
-	return beneath.Open(dir, ref.Path)
-}
 
 // target builds the url: the definition's, its secrets filled (percent-encoded), each path
 // segment encoded and appended. The host must be one an Effect placed here names.

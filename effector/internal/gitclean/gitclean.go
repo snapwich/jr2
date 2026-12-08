@@ -22,7 +22,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snapwich/jr2/effector/internal/beneath"
 	"github.com/snapwich/jr2/effector/internal/reaper"
 )
 
@@ -63,10 +62,6 @@ type Options struct {
 	// Scratch is the Effector's own writable directory ($HOME, an emptyDir). The repository and
 	// its home are made under it, and removed by Close.
 	Scratch string
-	// Caches are the trusted object stores (the node's Repo caches, /repos/<key>, ADR-0051): the
-	// clean repository borrows from them as alternates, and their refs are what the Agent's
-	// import need not carry.
-	Caches []string
 	// Protocols are the transports git may use (GIT_ALLOW_PROTOCOL). Default "https:ssh".
 	Protocols string
 	// Env is added to every git call: a credential file's path, an ssh command's — never a value.
@@ -228,27 +223,7 @@ func New(ctx context.Context, opts Options) (*Repo, error) {
 			return nil, fmt.Errorf("git config %s: %w", kv[0], err)
 		}
 	}
-	if len(opts.Caches) > 0 {
-		var alt strings.Builder
-		for _, c := range opts.Caches {
-			alt.WriteString(objectsOf(c) + "\n")
-		}
-		alternates := filepath.Join(r.Dir, "objects", "info", "alternates")
-		if err := os.WriteFile(alternates, []byte(alt.String()), 0o600); err != nil {
-			r.Close()
-			return nil, err
-		}
-	}
 	return r, nil
-}
-
-// objectsOf is a repository's object store: a bare repository's `objects`, or a non-bare one's
-// `.git/objects`.
-func objectsOf(repo string) string {
-	if st, err := os.Stat(filepath.Join(repo, "objects")); err == nil && st.IsDir() {
-		return filepath.Join(repo, "objects")
-	}
-	return filepath.Join(repo, ".git", "objects")
 }
 
 // Close removes the call's directory.
@@ -395,34 +370,6 @@ func (r *Repo) IsAncestor(ctx context.Context, a, b string) bool {
 	return err == nil
 }
 
-// CacheTips are the commits the trusted caches name: what the Agent's import need not carry.
-func (r *Repo) CacheTips(ctx context.Context, caches []string) ([]string, error) {
-	seen := map[string]bool{}
-	var tips []string
-	for _, c := range caches {
-		// The cache is the node's (ADR-0051), trusted: its refs are read, its config is not run —
-		// for-each-ref runs no program.
-		out, err := r.run(ctx, nil, nil, "--git-dir="+gitDirOf(c), "for-each-ref", "--format=%(objectname)")
-		if err != nil {
-			return nil, err
-		}
-		for _, t := range fields(string(out)) {
-			if !seen[t] {
-				seen[t] = true
-				tips = append(tips, t)
-			}
-		}
-	}
-	return tips, nil
-}
-
-func gitDirOf(repo string) string {
-	if st, err := os.Stat(filepath.Join(repo, "objects")); err == nil && st.IsDir() {
-		return repo
-	}
-	return filepath.Join(repo, ".git")
-}
-
 var fullID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // IsSha says whether s is a full object id: sha-1 (40 hex) or sha-256 (64 hex).
@@ -434,57 +381,6 @@ type ErrImport struct{ Reason string }
 
 func (e *ErrImport) Error() string { return e.Reason }
 
-// Import brings the commit sha and every object it reaches that `have` does not into this
-// repository, from the Agent's object store, as data: read with a deadline by one pack-objects,
-// re-hashed and fscked by `index-pack --strict`, then checked connected without the Agent's store.
-func (r *Repo) Import(ctx context.Context, agentObjects, sha string, have []string, deadline time.Duration) error {
-	if !IsSha(sha) {
-		return &ErrImport{Reason: fmt.Sprintf("%q is not a full commit id", sha)}
-	}
-	alt := []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + agentObjects}
-	read, cancel := context.WithTimeout(ctx, deadline)
-	defer cancel()
-	kind, err := r.GitEnv(read, nil, alt, "cat-file", "-t", sha)
-	if err != nil || strings.TrimSpace(string(kind)) != "commit" {
-		if errors.Is(read.Err(), context.DeadlineExceeded) {
-			return &ErrImport{Reason: "reading the Agent's objects passed its deadline"}
-		}
-		return &ErrImport{Reason: fmt.Sprintf("commit %s is not in the Agent's repository", sha)}
-	}
-	var revs strings.Builder
-	revs.WriteString(sha + "\n--not\n")
-	for _, h := range have {
-		revs.WriteString(h + "\n")
-	}
-	pack := filepath.Join(r.Work, "in.pack")
-	f, err := os.OpenFile(pack, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	err = r.GitTo(read, f, strings.NewReader(revs.String()), alt, "pack-objects", "-q", "--revs", "--stdout")
-	_ = f.Close()
-	if err != nil {
-		if errors.Is(read.Err(), context.DeadlineExceeded) {
-			return &ErrImport{Reason: "reading the Agent's objects passed its deadline"}
-		}
-		return &ErrImport{Reason: "the Agent's objects of " + sha + " could not be read: " + lastLine(err)}
-	}
-	in, err := os.Open(pack)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	if _, err := r.Git(ctx, in, "index-pack", "--strict", "--stdin"); err != nil {
-		return &ErrImport{Reason: "the Agent's objects were refused by `index-pack --strict`: " + lastLine(err)}
-	}
-	_ = os.Remove(pack)
-	args := append([]string{"rev-list", "--objects", sha, "--not"}, have...)
-	if _, err := r.Git(ctx, nil, args...); err != nil {
-		return &ErrImport{Reason: "the Agent's objects of " + sha + " are not connected"}
-	}
-	return nil
-}
-
 var branchName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
 // ValidBranch says whether branch is a name jr2 reads: of [A-Za-z0-9._/-], with no `..`, and not
@@ -492,44 +388,4 @@ var branchName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 func ValidBranch(branch string) bool {
 	return branchName.MatchString(branch) && !strings.Contains(branch, "..") && !strings.HasPrefix(branch, "/") &&
 		!strings.HasPrefix(branch, "-") && len(branch) <= 255
-}
-
-// ReadBranch reads refs/heads/<branch> of the Agent's repository as DATA, from its common git
-// dir: the loose ref, else packed-refs. Each file is opened beneath the git dir with no symlink,
-// bounded, and never by git. The value is only a claim: it is used once Import proved it names a
-// commit in the Agent's store.
-func ReadBranch(gitDir *os.File, branch string) (string, error) {
-	if !ValidBranch(branch) {
-		return "", &ErrImport{Reason: fmt.Sprintf("%q is not a branch name jr2 reads", branch)}
-	}
-	if raw, err := beneath.ReadSmall(gitDir, "refs/heads/"+branch, 128); err == nil {
-		sha := strings.TrimSpace(string(raw))
-		if IsSha(sha) {
-			return sha, nil
-		}
-		return "", &ErrImport{Reason: fmt.Sprintf("the Agent's branch %s does not hold a commit id", branch)}
-	}
-	raw, err := beneath.ReadSmall(gitDir, "packed-refs", 64<<20)
-	if err != nil {
-		return "", &ErrImport{Reason: fmt.Sprintf("the Agent's repository has no branch %s", branch)}
-	}
-	want := "refs/heads/" + branch
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		sha, ref, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if ok && ref == want && IsSha(sha) {
-			return sha, nil
-		}
-	}
-	return "", &ErrImport{Reason: fmt.Sprintf("the Agent's repository has no branch %s", branch)}
-}
-
-func lastLine(err error) string {
-	var ge *Error
-	if errors.As(err, &ge) {
-		lines := fields(ge.Stderr)
-		if len(lines) > 0 {
-			return lines[len(lines)-1]
-		}
-	}
-	return err.Error()
 }

@@ -80,12 +80,9 @@ func (r *Runner) Missing(req *wire.StartRequest) string {
 func (r *Runner) Pin(req *wire.StartRequest) string {
 	switch {
 	case req.Push != nil && r.Push != nil:
-		if req.Push.Pin == "" && r.Push.Sandbox != nil {
-			// The Effector of a Sandbox's Custodian asks the Sandbox's guest agent, bounded by
-			// pushkind.PinTimeout (ADR-0068).
+		if req.Push.Pin == "" {
+			// The Effector asks the Sandbox's guest agent, bounded by pushkind.PinTimeout (ADR-0068).
 			req.Push.Pin, _ = r.Push.PinFromSandbox(context.Background(), req.Push.Repo, req.Push.Branch)
-		} else if req.Push.Pin == "" {
-			req.Push.Pin, _ = pushkind.Pin(r.Push.WorkRoot, req.Push.Repo, req.Push.Branch)
 		}
 		return req.Push.Pin
 	case req.Command != nil && r.CommandPod != nil:

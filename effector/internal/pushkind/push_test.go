@@ -133,19 +133,19 @@ func newFixtureFormat(t *testing.T, sign, format string) *fixture {
 		entry.Sign = &secrets.GitSign{GPGKey: "sign", Name: signerName, Email: signerEmail}
 	}
 	f.runner = &Runner{
-		Config:    &secrets.Config{Version: 1, Placement: "sandbox", Git: []secrets.GitEntry{entry}},
-		WorkRoot:  p.Work,
-		ReposRoot: filepath.Dir(p.Cache),
-		GitRoot:   gitRoot,
-		Scratch:   filepath.Join(p.Root, "scratch"),
-		Helper:    exemptHelper(t, p.Root),
-		Scrubber:  scrub.New(nil),
+		Config:   &secrets.Config{Version: 1, Placement: "sandbox", Git: []secrets.GitEntry{entry}},
+		GitRoot:  gitRoot,
+		Scratch:  filepath.Join(p.Root, "scratch"),
+		Helper:   exemptHelper(t, p.Root),
+		Scrubber: scrub.New(nil),
 		// The tests' servers listen on loopback, which the guard always refuses.
 		Guard: &dialguard.Guard{TestExempt: loopback},
 		// The tests' remotes are local paths.
 		AllowLocal: true,
 		Now:        func() time.Time { return time.Unix(1800000000, 0) },
 	}
+	f.runner.SandboxRoot = p.Work
+	f.runner.Sandbox = realSandbox(t)
 	return f
 }
 
@@ -176,7 +176,7 @@ func (f *fixture) request(sign bool, pairs []wire.Pair) *wire.StartRequest {
 	if msg := f.runner.Check(req); msg != "" {
 		f.t.Fatal(msg)
 	}
-	pin, err := Pin(f.runner.WorkRoot, spec.Repo, spec.Branch)
+	pin, err := f.runner.PinFromSandbox(context.Background(), spec.Repo, spec.Branch)
 	if err != nil {
 		f.t.Fatal(err)
 	}
