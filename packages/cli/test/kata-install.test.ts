@@ -92,6 +92,11 @@ class FakeKata {
   /** The trial pods whose first sandbox failed, with the reads of the pod left before it passes. */
   late = new Map<string, number>();
   jobs = new Map<string, Json>();
+  /** The namespaces of the cluster. Unset, each namespace is there. Set, an apply of an object in another namespace
+   * throws as the API does, and `create` of a Namespace adds it. */
+  namespaces?: Set<string>;
+  /** Each Namespace that `create` was asked for, made or found. */
+  createdNamespaces: string[] = [];
   constructor(nodes: Array<string | NodeObject>) {
     this.nodes = nodes.map((n) => (typeof n === "string" ? { metadata: { name: n, labels: {} } } : n));
   }
@@ -100,6 +105,14 @@ class FakeKata {
     this.applied.push(opts.manifest);
     const doc = JSON.parse(opts.manifest) as Json;
     const items: Json[] = doc.kind === "List" ? doc.items : [doc];
+    for (const o of items) {
+      const ns = o.metadata?.namespace as string | undefined;
+      if (this.namespaces && ns !== undefined && !this.namespaces.has(ns)) {
+        throw new Error(
+          `kubectl apply -f - exited (1): Error from server (NotFound): error when creating "STDIN": namespaces "${ns}" not found`,
+        );
+      }
+    }
     for (const o of items) {
       if (o.kind === "ConfigMap" && o.metadata.name === KATA_RECORD) this.record = o.data;
       if (o.kind === "Pod") this.podRequests.push(`apply ${o.metadata.namespace}/${o.metadata.labels?.app}`);
@@ -206,9 +219,15 @@ class FakeKata {
     });
   }
   async create(opts: { manifest: string }): Promise<"created" | "exists"> {
+    const o = JSON.parse(opts.manifest) as Json;
+    if (o.kind === "Namespace") {
+      this.createdNamespaces.push(o.metadata.name);
+      if (this.namespaces === undefined || this.namespaces.has(o.metadata.name)) return "exists";
+      this.namespaces.add(o.metadata.name);
+      return "created";
+    }
     this.beforeCreate?.();
     this.created.push(opts.manifest);
-    const o = JSON.parse(opts.manifest) as Json;
     if (this.jobs.has(o.metadata.name)) return "exists";
     if (o.kind === "Job" && o.metadata.name === KATA_INSTALL_DISPATCHER) this.dispatch(o);
     return "created";
@@ -562,6 +581,25 @@ test("the node read's pod: the node's network and /dev read-only, no privilege; 
   assert.equal(check.spec.runtimeClassName, KATA_RUNTIME_CLASS);
   assert.equal(check.spec.nodeName, "a");
   assert.equal(check.spec.securityContext.seccompProfile.type, "RuntimeDefault");
+});
+
+test("the node read makes jr2-system on a cluster where no jr2 cluster init ran, and the converge finds the node's-kernel case (ADR-0085)", async () => {
+  const k = new FakeKata([{ metadata: { name: "a", uid: "ua" } } as NodeObject]);
+  k.namespaces = new Set(["default", "kube-system", "myinst"]);
+  k.reads.a = { kvm: "no", kvmWhy: "the node has no /dev/kvm", vsock: [], vsockOk: true };
+  const plan = await planKata(asKube(k), { nodes: k.nodes, manifest: m });
+  const found = await convergeKata(asKube(k), plan, {
+    manifest: m,
+    nodes: k.nodes,
+    image: "op",
+    log: () => {},
+    ...quiet,
+    trialNamespace: "myinst",
+  });
+  assert.deepEqual(found, { case: "node", nodes: [{ node: "a", why: "the node has no /dev/kvm" }] });
+  assert.ok(k.namespaces.has("jr2-system"), "the node read made the namespace of its pods");
+  assert.equal(JSON.parse(k.record!.a!).kvm, "no", "the record is written in jr2-system");
+  assert.deepEqual(k.createdNamespaces, ["jr2-system"]);
 });
 
 test("the converge: Kata goes on the node with KVM, the node with none is recorded and left out, and the case is printed", async () => {
