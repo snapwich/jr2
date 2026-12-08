@@ -57,10 +57,10 @@ becomes the owner of every build) and promotes incidental image properties into 
   `PATH="${PATH}:/opt/jr2/bin"`, so the image's `rg` and toolchain win where present and jr2's are the fallback;
   prepending would silently shadow a pinned toolchain inside the user's own image. The same process-level discipline
   carries `umask 002`, so even what a program writes _outside_ a repo tree stays group-writable for the pod's work
-  group. Inside the repo trees the umask stops mattering: the attach stamps a default ACL on each repo root and POSIX
-  ignores the umask where one exists (ADR-0005); this is the defence-in-depth layer, inert when no other uid ever
-  writes. `jr2 workspace shell` starts a person's shell through the guest agent's own program, so it has the same env
-  (ADR-0076).
+  group. Inside the repo trees the umask stops mattering: the guest agent sets a default ACL on each repo root, with no
+  program of the image, and POSIX ignores the umask where one exists (ADR-0005); this is the defence-in-depth layer,
+  inert when no other uid ever writes. `jr2 workspace shell` starts a person's shell through the guest agent's own
+  program, so it has the same env (ADR-0076).
 - **git's system level is jr2's default identity, at the lowest rung.** An image with no git identity made the Agent's
   first `git commit` fail ("Author identity unknown"), and a model then spent its Turn on `git config`; real Haiku 5.5
   runs lost trials to it. The image is the author's, and the author may set git config at any level, so jr2's identity
