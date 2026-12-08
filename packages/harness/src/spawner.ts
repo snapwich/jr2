@@ -1,11 +1,11 @@
-// The spawner's client (ADR-0076, ADR-0084): how the Harness of a Custodian starts each process
+// The client of the guest protocol (ADR-0076, ADR-0084): how the Harness of a Custodian starts each process
 // that a model drives, and does each file tool's I/O, in the Sandbox. The guest agent of the Sandbox
-// (`jr2-guest`) serves the spawner contract on one TLS connection that it opened to the Harness
+// (`jr2-guest`) serves the guest protocol on one TLS connection that it opened to the Harness
 // (`guest-listener.ts`, ADR-0058). Every process that it starts is in the Sandbox, which the
 // Harness is not in.
 //
-// A frame is one JSON object on one line, bytes in base64 (the spawner's package comment,
-// `effector/internal/spawner`, is the contract). Each frame that the guest agent sends is DATA OF
+// A frame is one JSON object on one line, bytes in base64 (the package comment of
+// `effector/internal/spawner` is the protocol). Each frame that the guest agent sends is DATA OF
 // THE SANDBOX. The client checks each one against what it asked: a frame that is not JSON, names no
 // call that is open, or has a wrong field ends that channel. Each open call then fails with a clear
 // error, and the client waits for the guest agent's next connection. A process that the guest

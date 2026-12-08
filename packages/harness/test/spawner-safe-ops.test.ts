@@ -1,4 +1,4 @@
-// The safe file ops of the spawner's contract (ADR-0076): a stream read and a stream write of one
+// The safe file ops of the guest protocol (ADR-0076): a stream read and a stream write of one
 // file, mkdir, rename and remove, each beneath a root that the call names. The first tests run the
 // real serving side (`testChildren`: a real guest agent) on real files, hostile ones among them. The last tests drive the client with
 // a transport whose frames the test writes: each frame is data of the Sandbox, and a frame that

@@ -7,7 +7,7 @@
 //   - `lock`: the cut's lock of one clone.
 //
 // `guestStepIO` is the Harness's: each process is a spawn of the guest agent, and each file op is one of the guest agent's safe ops, beneath a root with no link
-// in any part (`openat2`, the spawner's contract). The lock is in the Harness's memory, one for each
+// in any part (`openat2`, the guest protocol). The lock is in the Harness's memory, one for each
 // clone. No `node:fs` and no `node:child_process` here: the Harness touches no path of the Sandbox
 // itself.
 //

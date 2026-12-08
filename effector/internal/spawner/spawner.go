@@ -1,4 +1,4 @@
-// Package spawner is the protocol that the guest agent serves (package guest, ADR-0084): the frames
+// Package spawner is the guest protocol, which the guest agent serves (package guest, ADR-0084): the frames
 // on one connection between the guest agent of a Sandbox or of a Command pod and its peer, the
 // Harness or the Effector of the Workspace's Custodian. The guest agent opens the connection. The
 // peer asks it to start each process that a model drives and to do each file tool's I/O.

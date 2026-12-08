@@ -680,7 +680,7 @@ const PUBLISHER_ONLY = "the publish token publishes an Assembly (PUT /assembly) 
 
 /** Why a principal that is not a Caller is refused on a Caller's route (ADR-0014, ADR-0078). */
 const NOT_A_CALLER =
-  "this route needs a Caller, and a Harness's control token is not one: no Agent reaches run state, run control or a Gate";
+  "this route needs a Caller, and a Harness's control credential is not one: no Agent reaches run state, run control or a Gate";
 
 /** A Caller as a 403 names it: `token/ci`. */
 function callerLabel(caller: Caller): string {

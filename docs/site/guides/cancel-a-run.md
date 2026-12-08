@@ -138,9 +138,9 @@ curl -X POST http://localhost:4000/runs/<run id>/events \
 - [`POST /runs/:runId/events`](../reference/http-api.md#post-runs-runid-events) refuses a body with a different `type`
   with the status 400: `unknown event type "<type>" (accepts: CANCEL)`
 - It refuses a `keep` that is not `true` or `false` with the status 400: `"keep" must be a boolean`
-- It refuses a request with no valid token with the status 401: `unauthorized`. It refuses the control token of a
+- It refuses a request with no valid token with the status 401: `unauthorized`. It refuses the control credential of a
   Harness with the status 403:
-  `this route needs a Caller, and a Harness's control token is not one: no Agent reaches run state, run control or a Gate`
+  `this route needs a Caller, and a Harness's control credential is not one: no Agent reaches run state, run control or a Gate`
 - It refuses a Caller that does not have the `cancel` scope for the Workflow of the run with the status 403:
   `the Caller <via>/<name> needs the "cancel" scope for Workflow "<workflow>" (ADR-0078)`
 - A path with a prefix of the run id, or with an id of no run, gets `{"ok":true}` with the status 200. Nothing changes.

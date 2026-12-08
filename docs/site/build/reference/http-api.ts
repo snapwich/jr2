@@ -18,7 +18,7 @@ const BANDS: { band: HttpBand; title: string; text: string }[] = [
   {
     band: "authenticated",
     title: "Authenticated",
-    text: "Any token jr2 minted: the Instance token, or the control token that the listener for Harnesses gives a Harness. A control token reaches only the agent surface of its own pod.",
+    text: "The Instance token, or the control credential of a Harness: its key, which the listener for Harnesses proves. A control credential reaches only the agent surface of the Agents on that Harness.",
   },
   {
     band: "guarded",
@@ -28,7 +28,7 @@ const BANDS: { band: HttpBand; title: string; text: string }[] = [
   {
     band: "instanceOnly",
     title: "Instance token only",
-    text: "The Instance token alone: the routes that no scope opens. A named Caller token is refused, whatever its scopes, and so is a control token.",
+    text: "The Instance token alone: the routes that no scope opens. A named Caller token is refused, whatever its scopes, and so is a control credential.",
   },
   {
     band: "publishOnly",

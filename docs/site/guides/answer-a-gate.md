@@ -242,9 +242,9 @@ delivered approve to gate "review" on cad78069-0d8d-4c04-9cf4-3f771693274f
 - The Orchestrator refuses an event with no valid credential, with the status code `401`: `unauthorized`. A credential
   is the Instance token, or that of a [Caller](../reference/glossary.md#caller) with the `answer` scope.
   [Give a Caller a scope](give-a-caller-a-scope.md) makes one.
-- The Orchestrator refuses an event with the control token of a [Harness](../reference/glossary.md#harness), with the
-  status code `403`:
-  `this route needs a Caller, and a Harness's control token is not one: no Agent reaches run state, run control or a Gate`.
+- The Orchestrator refuses an event with the control credential of a [Harness](../reference/glossary.md#harness), with
+  the status code `403`:
+  `this route needs a Caller, and a Harness's control credential is not one: no Agent reaches run state, run control or a Gate`.
   Thus an Agent cannot answer a Gate.
 - The Orchestrator refuses an event from a Caller that has the `answer` scope for no Workflow, with the status code
   `403`, before it reads the run: `the Caller <via>/<name> has no "answer" scope for any Workflow (ADR-0078)`. The body
