@@ -179,7 +179,7 @@ custom provider, with `harness.provider` and `apiKey`. The guide
 - A credential that signs each request, such as `AWS_ACCESS_KEY_ID`, cannot be a Held secret. `jr2 up` warns when
   `harness.env` sets one, because then the `harness` container holds the credential itself. Send the calls through a
   gateway that holds the credential, and hold the key of the gateway:
-  `warning: harness.env sets <NAME>: a signing credential cannot be held (a Stand-in cannot be swapped into a signature), so the Harness container holds the credential itself — route the provider through a gateway that holds it, and hold the gateway's key instead (ADR-0059)`.
+  `warning: harness.env sets <NAME>: a signing credential cannot be held (a Stand-in cannot be swapped into a signature), so the `harness` container of the Custodian holds the credential itself — route the provider through a gateway that holds it, and hold the gateway's key instead (ADR-0059)`.
 - The Harness refuses a model that is not in the catalog when it admits the Turn:
   `harness admission failed (400): agent "<agent>": model "<provider>/<modelId>" resolves to nothing — not in pi's catalog, and no custom provider "<provider>" is configured (ADR-0018)`.
 
