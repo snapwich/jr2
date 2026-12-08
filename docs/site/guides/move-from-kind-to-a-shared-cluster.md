@@ -42,12 +42,12 @@ below explains one field. Set only the fields that your cluster needs.
   converge while it does not hold. See [Prerequisites of the Fence](#prerequisites-of-the-fence).
 - No node credential that a pod can get. At a cloud metadata address, the metadata service of a node can give the node's
   cloud credential to a pod. A Sandbox cannot dial such an address. A Sandbox reaches only its
-  [Custodian](../reference/glossary.md#custodian). The Custodian refuses each IP address that is not an entry of the
-  [Egress list](../reference/glossary.md#egress-list), and its dial guard refuses a permitted name that resolves to a
-  link-local address. The guard does not refuse Alibaba Cloud's `100.100.100.200`, because it is not link-local. The
-  egress of a Custodian, of the Repo cache and of the other pods of the Instance, such as the
-  [Orchestrator](../reference/glossary.md#orchestrator), is open on the network of the cluster. `jr2 up` does not check
-  these. Do these checks:
+  [Custodian](../reference/glossary.md#custodian). For Workspace code, the Custodian connects only to a name that is an
+  entry of the [Egress list](../reference/glossary.md#egress-list), never to an address. Its dial guard refuses a
+  permitted name that resolves to a link-local address. The guard does not refuse Alibaba Cloud's `100.100.100.200`,
+  because it is not link-local. The egress of a Custodian, of the Repo cache and of the other pods of the Instance, such
+  as the [Orchestrator](../reference/glossary.md#orchestrator), is open on the network of the cluster. `jr2 up` does not
+  check these. Do these checks:
   - Find the metadata address of your cloud provider. When the dial guard does not refuse it, put no name that resolves
     to it on an Egress list.
   - Give pods no node credential. On GKE, use Workload Identity. On AWS, use IMDSv2 with a hop limit of 1. Then a pod
