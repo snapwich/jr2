@@ -91,8 +91,9 @@ func ShellEnv(environ []string, seat spawner.Seat) []string {
 
 // ShellArgv is the program and the argv of `jr2-guest shell` with args (what follows `shell`): no
 // args is the person's shell, and `--` and a command is that command. The program is found on the
-// PATH of env. The shell is SHELL when it is an absolute path to a program, else `sh` on PATH.
-func ShellArgv(args, env []string) (string, []string, error) {
+// PATH of env; a name with a `/` that is relative is a path from dir, the folder where the program
+// starts. The shell is SHELL when it is an absolute path to a program, else `sh` on PATH.
+func ShellArgv(args, env []string, dir string) (string, []string, error) {
 	var argv []string
 	switch {
 	case len(args) == 0:
@@ -106,7 +107,7 @@ func ShellArgv(args, env []string) (string, []string, error) {
 	default:
 		return "", nil, errors.New("usage: jr2-guest shell [-- command [arg...]]")
 	}
-	path, err := lookPath(argv[0], lookupEnv(env, "PATH"))
+	path, err := lookPath(argv[0], lookupEnv(env, "PATH"), dir)
 	if err != nil {
 		return "", nil, err
 	}
@@ -123,7 +124,7 @@ func Shell(args []string) error {
 		}
 	}
 	env := ShellEnv(os.Environ(), SeatOf(start, RegularFile, ImageGit(start)))
-	path, argv, err := ShellArgv(args, env)
+	path, argv, err := ShellArgv(args, env, WorkDir)
 	if err != nil {
 		return err
 	}
@@ -151,10 +152,14 @@ func executable(path string) bool {
 	return err == nil && info.Mode().IsRegular() && syscall.Access(path, 1) == nil // X_OK
 }
 
-// lookPath finds file on path, as a shell does: a name with a `/` is taken as it is; an empty or
-// relative entry of path is skipped, because the current folder is the Workspace's (ADR-0037).
-func lookPath(file, path string) (string, error) {
+// lookPath finds file on path, as a shell does: a name with a `/` is a path, and a relative one is
+// from dir, where the program starts; an empty or relative entry of path is skipped, because the
+// current folder is the Workspace's (ADR-0037).
+func lookPath(file, path, dir string) (string, error) {
 	if strings.Contains(file, "/") {
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(dir, file)
+		}
 		if executable(file) {
 			return file, nil
 		}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -44,23 +46,41 @@ func TestShellEnvIsAnAgentProgramsEnv(t *testing.T) {
 
 func TestShellArgvIsTheShellOrTheCommandOnPath(t *testing.T) {
 	env := []string{"PATH=relative:/usr/bin:/bin"}
-	path, argv, err := ShellArgv([]string{"--", "sh", "-c", "pwd"}, env)
+	path, argv, err := ShellArgv([]string{"--", "sh", "-c", "pwd"}, env, "/")
 	if err != nil || !strings.HasSuffix(path, "/sh") || !slices.Equal(argv, []string{"sh", "-c", "pwd"}) {
 		t.Fatalf("%q %q %v", path, argv, err)
 	}
-	if path, argv, err = ShellArgv(nil, env); err != nil || !strings.HasSuffix(path, "/sh") || !slices.Equal(argv, []string{"sh"}) {
+	if path, argv, err = ShellArgv(nil, env, "/"); err != nil || !strings.HasSuffix(path, "/sh") || !slices.Equal(argv, []string{"sh"}) {
 		t.Fatalf("no SHELL: %q %q %v", path, argv, err)
 	}
-	if path, _, err = ShellArgv(nil, append(env, "SHELL="+path)); err != nil || !strings.HasSuffix(path, "/sh") {
+	if path, _, err = ShellArgv(nil, append(env, "SHELL="+path), "/"); err != nil || !strings.HasSuffix(path, "/sh") {
 		t.Fatalf("SHELL: %q %v", path, err)
 	}
 	for _, args := range [][]string{{"sh"}, {"--"}, {"-c", "x"}} {
-		if _, _, err := ShellArgv(args, env); err == nil {
+		if _, _, err := ShellArgv(args, env, "/"); err == nil {
 			t.Errorf("%q was taken", args)
 		}
 	}
-	if _, _, err := ShellArgv([]string{"--", "no-such-program-jr2"}, env); err == nil {
+	if _, _, err := ShellArgv([]string{"--", "no-such-program-jr2"}, env, "/"); err == nil {
 		t.Fatal("a program that is not on PATH was taken")
+	}
+}
+
+// ADR-0009: a relative command with a `/` is a path from the Workspace's folder, where the shell
+// starts, and not from the folder where the exec found the guest agent.
+func TestShellArgvFindsARelativeCommandInTheStartFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "build.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"PATH=/usr/bin:/bin"}
+	path, argv, err := ShellArgv([]string{"--", "./build.sh", "a"}, env, dir)
+	if err != nil || path != filepath.Join(dir, "build.sh") || !slices.Equal(argv, []string{"./build.sh", "a"}) {
+		t.Fatalf("%q %q %v", path, argv, err)
+	}
+	// A file of the current folder that is not in the start folder is not the command.
+	if _, _, err := ShellArgv([]string{"--", "./person_test.go"}, env, dir); err == nil {
+		t.Fatal("a file of the current folder was taken")
 	}
 }
 
