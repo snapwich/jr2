@@ -2462,10 +2462,11 @@ async function resolveGitPush(
       if (warned.has(why)) continue;
       warned.add(why);
       // Not a refusal: the Secret may be written later (a scenario writes it, a human creates it).
-      // A push under the entry that needs it is refused at provision until `jr2 up` runs again.
+      // The Effector of the Workspace's Custodian refuses a push under the entry that needs it, because
+      // its config does not hold the credential, until `jr2 up` runs again.
       activity(
         io,
-        `warning: git.credentials "${plan.entry.match}": ${why} — a push that needs it is refused at provision ` +
+        `warning: git.credentials "${plan.entry.match}": ${why} — a push that needs it is refused ` +
           "until it exists and jr2 up runs again (ADR-0051)",
       );
     }

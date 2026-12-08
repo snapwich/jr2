@@ -128,7 +128,7 @@ effects: workflow "publish" — what it runs outside itself (ADR-0067)
 Workspace of workflow "publish": the Workspace's Effector holds no Effect secret; pushes Repo Slot "app" with git.credentials "github.com/<you>/"
 …
 git.credentials "github.com/<you>/": push Secret jr2-git-push-<hash> — pushes over https; signs with ssh
-warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)
+warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace <namespace> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)
 git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
 …
 ```
@@ -281,9 +281,10 @@ but an object that went up stays on the server. See [Rules](#rules).
 gives.
 
 When the Secret of the signing key does not exist, `jr2 up` does not stop. It shows this warning:
-`warning: git.credentials "<match>": the Secret "<secret>" does not exist in namespace <namespace> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)`.
-Then the Orchestrator refuses the push when it makes the Sandbox:
-`Sandbox "<name>" refuses the push of Repo Slot "<slot>" (<url>), and jr2 up placed no signing key for git.credentials entry "<match>" — its token's variable was not set, or a Secret it names did not exist, when jr2 up last ran; set it or create it, and run jr2 up again (ADR-0051)`
+`warning: git.credentials "<match>": the Secret "<secret>" does not exist in namespace <namespace> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)`.
+Then the Effector of the Workspace's Custodian refuses the push when it starts, because its config holds no signing key
+for the entry, and the run faults. The refusal includes
+`the push signs, and git.credentials entry "<match>" holds no sign field`. Create the Secret and run `jr2 up` again.
 
 When a `push` starts, it refuses:
 

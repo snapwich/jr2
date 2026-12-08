@@ -196,9 +196,9 @@ default. When the server does not speak it, they use `git-lfs-authenticate`.
 - `jr2 up` refuses a key that has a passphrase:
   `refusing the key from <where>: it is passphrase-protected. The in-cluster clone runs unattended and cannot answer a passphrase, and jr2 will not store a decrypted copy — use an unencrypted key, or let jr2 generate a deploy key`.
 - When a [Workflow](../reference/glossary.md#workflow) pushes, `jr2 up` checks each push and signing Secret. It warns
-  when a Secret does not exist, or when it does not hold a key that it needs, such as `known_hosts`. The Orchestrator
-  then refuses a push under that entry until the Secret holds the key and you run `jr2 up` again:
-  `warning: git.credentials "<match>": <why> — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)`.
+  when a Secret does not exist, or when it does not hold a key that it needs, such as `known_hosts`. The Effector of the
+  Workspace's Custodian then refuses a push under that entry until the Secret holds the key and you run `jr2 up` again:
+  `warning: git.credentials "<match>": <why> — a push that needs it is refused until it exists and jr2 up runs again (ADR-0051)`.
   `<why>` is `the Secret "<name>" does not exist in namespace <namespace>` or `the Secret "<name>" holds no key <key>`.
 - `jr2 up` warns about an ssh url whose entry names no `sshKey`:
   `<url> is an ssh url and no git.credentials entry names a key for it — its cache clone will fail unless the host allows anonymous ssh`.

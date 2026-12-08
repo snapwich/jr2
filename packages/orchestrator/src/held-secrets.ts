@@ -289,7 +289,7 @@ export type HeldBinding = {
   /** The one scheme that the Custodian swaps for it, in place of the token schemes and the bare
    * Stand-in (ADR-0059). Absent: the token schemes and the bare Stand-in. */
   scheme?: string;
-  /** It rides a Basic pair (an http Effect's `basic` auth, a token push): a request to its host with
+  /** It rides a Basic pair (an http Effect's `basic` auth): a request to its host with
    * no credential gets 401 with `WWW-Authenticate: Basic`, so git sends its helper's pair. */
   basic?: true;
 };

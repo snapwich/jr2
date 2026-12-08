@@ -19,12 +19,12 @@ import { createHash } from "node:crypto";
 import { matchCredential, type GitCredential } from "./config.ts";
 import { repoIdentity } from "./repo-identity.ts";
 
-/** The label every entry's push Secret and token Secret carries, so a stale one is found. */
+/** The label every entry's push Secret carries, so a stale one is found. */
 export const LABEL_GIT_PUSH = "jr2.dev/git-push";
 
 /** One entry's push Secret: deterministic in `match`, so a redeploy finds its own and two entries
- * never share one. Apart from the clone token's Secret (`jr2-git-<hash>`), which the Orchestrator
- * writes for the cache agent. */
+ * never share one. Apart from the clone token's Secret (`jr2-git-<hash>`), which `jr2 up` writes
+ * for the Repo cache. */
 export function gitPushSecretName(match: string): string {
   return `jr2-git-push-${createHash("sha256").update(match).digest("hex").slice(0, 8)}`;
 }
