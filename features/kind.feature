@@ -773,20 +773,21 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the Custodian refuses it as missing the stand-in of "PROBE_KEY" in "x-probe-key"
       And the model provider received no request without the key
 
-  Rule: no Harness pod reaches a cloud metadata address
+  Rule: no Sandbox reaches a cloud metadata address
     ADR-0076, ADR-0084, ADR-0059. Where a node's metadata service answers pods, it gives the node's
-    cloud credential, which no workspace() grants. A Harness pod reaches no address but the
-    Custodian, and an address that no entry of the Egress list names is refused, so the metadata
-    address is refused like any other; and no entry can name it, because the Custodian's dial guard
-    never dials a link-local address. kind has no metadata service, so the step gives the address
-    to each node, and a pod on the cluster's network is the control: the node answers it.
+    cloud credential, which no workspace() grants. A Sandbox reaches no address but its Custodian,
+    and a connection that it makes to an address is dropped by the policy, so the metadata address
+    gets no answer; and no entry of the Egress list can name it, because an entry is never an address
+    and the Custodian's dial guard never dials a link-local address. kind has no metadata service, so
+    the step gives the address to each node, and a pod on the cluster's network is the control: the
+    node answers it.
 
-    Scenario: an Agent's bash gets the Custodian's refusal from the metadata address, and still reaches a host of its Egress list
+    Scenario: an Agent's bash gets no answer from the metadata address, and still reaches a host of its Egress list
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       When the Agent's bash asks the cloud metadata address and the unbound echo
-      Then the metadata address gave the Agent's bash the Custodian's refusal and no byte of the node's, and the echo answered it
+      Then the metadata address gave the Agent's bash no answer, and the echo answered it
 
   Rule: a Harness answers the Orchestrator alone
     ADR-0058. The Harness wire drives conversations — admit a Turn, read its history, abort it — and

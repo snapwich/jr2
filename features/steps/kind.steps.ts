@@ -1425,16 +1425,15 @@ Then(
   },
 );
 
-// --- no Harness pod reaches a cloud metadata address (ADR-0076, ADR-0084) --------------------------
+// --- no Sandbox reaches a cloud metadata address (ADR-0076, ADR-0084) -------------------------------
 //
-// kind has no metadata service, and a connect to 169.254.169.254 times out there, so a timeout
-// alone proves nothing. So the step gives the address to the loopback of each node: a connect to it
-// from a pod on the cluster's network then reaches that pod's node, which refuses a port that
-// nothing listens on. The Orchestrator's pod is that control. The Agent's bash is behind the Fence:
-// each of its connections goes to the Custodian, which answers a request to an address that no
-// entry names with its own refusal, and a byte of the node's would say that the Custodian dialed
-// it. The Agent's bash also asks the unbound echo, an address that an entry names, so the step
-// proves the refusal and not a dead network.
+// kind has no metadata service, so the step gives the address to the loopback of each node: a
+// connect to it from a pod on the cluster's network then reaches that pod's node, which answers it
+// (a listener of the node, or its refusal of a port that nothing listens on). The Orchestrator's pod
+// is that control. The Agent's bash is behind the Fence: a connection that the Sandbox makes to an
+// address is dropped by the policy, with no reason and no log line (ADR-0084), so it gets no answer
+// at all. The Agent's bash also asks the unbound echo, a name that an entry names, so the step proves
+// the drop and not a dead network.
 
 /** The address that each metadata service of AWS, GCP and Azure answers on. */
 const METADATA_ADDRESS = "169.254.169.254";
@@ -1468,7 +1467,7 @@ When(
       await exec("docker", ["exec", node, "ip", "addr", "replace", `${METADATA_ADDRESS}/32`, "dev", "lo"]);
     }
 
-    // The control: a pod on the cluster's network reaches the address, and its node refuses it.
+    // The control: a pod on the cluster's network reaches the address, and its node answers it.
     this.metadataControl = (
       await kubectl(this, [
         "exec",
@@ -1480,46 +1479,34 @@ When(
       ])
     ).trim();
 
+    // The Sandbox Image's own node (ADR-0037): jr2 brings no node into a Sandbox.
     const script =
-      `${GET_PROBE}(async()=>{const out={` +
-      `metadata:await get(${JSON.stringify(`http://${METADATA_ADDRESS}/latest/meta-data/`)}),` +
+      `${CONNECT_PROBE}${GET_PROBE}(async()=>{const out={` +
+      `metadata:await probe(${JSON.stringify(METADATA_ADDRESS)},80),` +
       `echo:await get(${JSON.stringify(this.echoUrl)})};` +
       `console.log("METADATA-PROBE "+JSON.stringify(out))})()`;
-    await this.provider.release("bash", { command: `${RUNTIME_NODE} -e '${script}'` });
+    await this.provider.release("bash", { command: `${SANDBOX_NODE} -e '${script}'` });
   },
 );
 
 Then(
-  "the metadata address gave the Agent's bash the Custodian's refusal and no byte of the node's, and the echo answered it",
+  "the metadata address gave the Agent's bash no answer, and the echo answered it",
   { timeout: 360_000 },
   async function (this: E2EWorld): Promise<void> {
     // Not vacuous: the node answers the address for a pod on the cluster's network.
-    assert.equal(
-      this.metadataControl,
-      "ECONNREFUSED",
-      `the node refuses a pod on the cluster's network at the metadata address (the Orchestrator's got: ${this.metadataControl})`,
+    assert.match(
+      this.metadataControl ?? "",
+      /^(connected|ECONNREFUSED)$/,
+      `the node answers a pod on the cluster's network at the metadata address (the Orchestrator's got: ${this.metadataControl})`,
     );
     type Got = { status?: number; body?: string; error?: string };
-    const seen = probeJson<{ metadata: Got; echo: Got }>(
+    const seen = probeJson<{ metadata: string; echo: Got }>(
       await toolResultWith(this, "METADATA-PROBE "),
       "METADATA-PROBE ",
     );
-    assert.equal(seen.metadata.status, 403, `the Custodian refused the metadata address (${JSON.stringify(seen)})`);
-    assert.match(
-      seen.metadata.body ?? "",
-      /^jr2 custodian: /,
-      `the refusal is the Custodian's (${JSON.stringify(seen)})`,
-    );
+    // The policy drops the connection: no answer, neither the node's nor a refusal (ADR-0084).
+    assert.equal(seen.metadata, "timeout", `the metadata address gave no answer (${JSON.stringify(seen)})`);
     assert.equal(seen.echo.status, 200, `the Agent's bash reaches a host of its Egress list (${JSON.stringify(seen)})`);
-    // The Custodian's log names the Sandbox, the address and the reason.
-    const sandbox = (await waitForReadySandbox(this)).metadata.name;
-    await custodianLine(
-      this,
-      "envoy",
-      new RegExp(
-        `sandbox=${sandbox} action=refuse target=${METADATA_ADDRESS.replace(/\./g, "\\.")}\\S* .*reason=no-entry`,
-      ),
-    );
   },
 );
 
