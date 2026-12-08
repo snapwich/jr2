@@ -318,10 +318,10 @@ const TABLE = [
     env: [],
     summary: "mirror the published kit images into a registry",
     lines: [
-      `the v${KIT_VERSION} kit images (orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, dockerd) and the pinned images of Envoy, kata-deploy and agent-sandbox, each from its own home`,
+      `the v${KIT_VERSION} kit images (orchestrator, operator, harness, proxy, effector, guest, sandbox, repo-cache, dockerd) and the pinned images of kata-deploy and agent-sandbox, each from its own home`,
     ],
     output: RESULT,
-    adrs: ["0044", "0059", "0069"],
+    adrs: ["0044", "0069", "0085"],
   },
   {
     verb: "run",

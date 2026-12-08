@@ -21,8 +21,8 @@ import {
   callerTokenDigest,
   createAuthenticator,
   mintCallerToken,
+  controlToken,
   mintInstanceToken,
-  sandboxToken,
 } from "../src/tokens.ts";
 import { gitlab } from "../src/hook-kinds/gitlab.ts";
 import { hookDoor } from "../src/hooks.ts";
@@ -103,11 +103,11 @@ test("every row names its decisions, and each one is an ADR that exists", async 
   }
 });
 
-/** The Sandbox the test's Sandbox token is minted for. */
+/** The pod the test's control token is minted for. */
 const SANDBOX = "ws-1";
 
 /** A concrete address for a row: each `:param{regex}` becomes a value it admits, and each plain
- * `:param` the token's own Sandbox name. So a per-Sandbox scope check lets the token through, and a
+ * `:param` the token's own pod name. So a per-Sandbox scope check lets the token through, and a
  * 403 can come only from the band. */
 function addressOf(row: HttpRoute): string {
   return row.path.replace(/:(\w+)(\{[^}]*\})?/g, (_, _name: string, pattern?: string) =>
@@ -115,11 +115,12 @@ function addressOf(row: HttpRoute): string {
   );
 }
 
-/** Ask once, and drop the body: an open SSE feed never ends on its own. */
+/** Ask once, and drop the body: an open SSE feed never ends on its own. Each bearer states a slot,
+ * as the Harness does: only a control token reads it (ADR-0076). */
 async function statusOf(app: Awaited<ReturnType<typeof mkApp>>, row: HttpRoute, token?: string) {
   const res = await app.request(addressOf(row), {
     method: row.method,
-    headers: token ? { authorization: `Bearer ${token}` } : {},
+    headers: token ? { authorization: `Bearer ${token}`, "x-jr2-slot": "root/coder" } : {},
     ...(row.method === "POST" || row.method === "PUT" ? { body: "{}" } : {}),
   });
   await res.body?.cancel();
@@ -128,11 +129,11 @@ async function statusOf(app: Awaited<ReturnType<typeof mkApp>>, row: HttpRoute, 
 
 test("each row's band is the band the route enforces", async () => {
   const app = await mkApp();
-  const sandbox = sandboxToken(KEY, SANDBOX);
+  const control = controlToken(KEY, SANDBOX);
   for (const row of HTTP_ROUTES) {
     const noToken = await statusOf(app, row);
     if (row.band === "hook") {
-      for (const token of [undefined, sandboxToken(KEY, SANDBOX), EVERY, INSTANCE]) {
+      for (const token of [undefined, control, EVERY, INSTANCE]) {
         assert.equal(await statusOf(app, row, token), 401, `${key(row)} is a Hook's door, but a bearer opens it`);
       }
       continue;
@@ -142,9 +143,14 @@ test("each row's band is the band the route enforces", async () => {
       continue;
     }
     assert.equal(noToken, 401, `${key(row)} is ${row.band}, but takes a caller with no token`);
-    const withSandbox = await statusOf(app, row, sandbox);
+    const withControl = await statusOf(app, row, control);
     if (row.band === "guarded" || row.band === "instanceOnly" || row.band === "publishOnly") {
-      assert.equal(withSandbox, 403, `${key(row)} is ${row.band}, but takes a Sandbox token`);
+      // The publish door reads no slot, so a control token is no principal there at all (ADR-0076).
+      assert.equal(
+        withControl,
+        row.band === "publishOnly" ? 401 : 403,
+        `${key(row)} is ${row.band}, but takes a control token`,
+      );
       const every = await statusOf(app, row, EVERY);
       const none = await statusOf(app, row, NONE);
       if (row.band === "guarded") {
@@ -159,8 +165,8 @@ test("each row's band is the band the route enforces", async () => {
       }
     } else {
       assert.ok(
-        withSandbox !== 401 && withSandbox !== 403,
-        `${key(row)} is authenticated, but refuses a Sandbox token (${withSandbox})`,
+        withControl !== 401 && withControl !== 403,
+        `${key(row)} is authenticated, but refuses a control token (${withControl})`,
       );
     }
   }

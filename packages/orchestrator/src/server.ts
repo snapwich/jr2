@@ -14,8 +14,9 @@
 //   JR2_PUBLISH_TOKEN   the publish credential (ADR-0069): `PUT /assembly` alone accepts it. From
 //                      the same Secret; minted per boot when absent, so no host-booted process has
 //                      a publish door anyone outside it can open.
-//   JR2_SIGNING_KEY     base64 key Sandbox tokens are signed with; from the Secret so live Sandboxes
-//                      survive a pod restart. Absent → minted into `<dir>/.jr2/secret` (dev-grade).
+//   JR2_SIGNING_KEY     base64 key that the Harness bearers, the Effector keys and the placement keys
+//                      derive from; from the Secret so that live Sandboxes survive a pod restart.
+//                      Absent → minted into `<dir>/.jr2/secret` (dev-grade).
 //   JR2_CALLER_DIGESTS  the file of the named Caller tokens' digests (ADR-0078). Default, deployed:
 //                      the `jr2-caller-digests` mount; host-booted: none. Read again when it
 //                      changes, so a rotation needs no restart.
@@ -69,8 +70,6 @@ import { parseRawKey } from "./key-cert.ts";
 import {
   IMAGES_KEY,
   IMAGES_MOUNT,
-  INSTANCE_HARNESS_PORT,
-  INSTANCE_HARNESS_PODS_SERVICE,
   INSTANCE_CUSTODIAN,
   CALLER_DIGESTS_KEY,
   CALLER_DIGESTS_MOUNT,
@@ -83,18 +82,7 @@ import { partsOf } from "./parts.ts";
 import { kubeClient, type KubeClient } from "./kube-client.ts";
 import { kubeWorkspaces, type KubeWorkspacesPort } from "./workspace-kube.ts";
 import { kubeCommands, type CommandPods } from "./command-kube.ts";
-import {
-  custodianClient,
-  type CustodianClient,
-  fenceSlotAddress,
-  governedPodNode,
-  installFenceRoute,
-  slotOfAddress,
-} from "./custodian-client.ts";
-import { INSTANCE_HARNESS_SLOT } from "./fence-slots.ts";
-import { slotVlan } from "./custodian-rules.ts";
-import { fenceRangesOf, type FenceRanges } from "./egress.ts";
-import { custodianDialToken, loadSigningKey, mintInstanceToken, watchCallerDigests } from "./tokens.ts";
+import { loadSigningKey, mintInstanceToken, watchCallerDigests } from "./tokens.ts";
 import { HARNESS_LISTENER_PORT } from "./harness-listener.ts";
 
 export type ServerMainOptions = {
@@ -185,7 +173,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
   const dataPlane = namespace !== undefined;
   let sandbox: KubeWorkspacesPort | undefined;
   let commandPods: CommandPods | undefined;
-  let fence: FenceWiring | undefined;
   // The Instance Harness's public key (ADR-0058), when `jr2 up` runs it in an Instance Custodian:
   // then its wire is the mutual TLS too. Absent: the old path, the bearer.
   const instanceHarnessKey = env.JR2_INSTANCE_HARNESS_KEY;
@@ -202,9 +189,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // ONE client for the process (ADR-0063): one write cap over every port that writes, and the
     // token read fresh on every request. Nothing is dialed until a port first asks.
     const client = opts.kube ?? kubeClient({ env });
-    // The Instance's Custodian (ADR-0084), when `jr2 up` installed one: the VLAN range it claimed for
-    // the Instance, the two ranges, and the trust texts in `jr2-fence`, read per provision.
-    fence = fenceWiring(env, namespace, signingKey, client);
     // The Sandbox port (ADR-0001): one Workspace object for each Sandbox, and its status alone is
     // read. The operator composes the pair from the object and the converged ConfigMap of the
     // Assembly, so this process names no image, no Secret and no Size. Its watch is its own, on the
@@ -224,18 +208,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     // The Command pods (ADR-0068): one Command object for each start of a credentialed command,
     // deleted when its outcome is read; the operator makes and deletes the pod.
     commandPods = kubeCommands({ namespace, client });
-    // The process's route to the Instance Harness behind the old Fence (ADR-0084): through the
-    // Custodian pod on its node. A Sandbox's Harness is in its own Custodian, at the address that
-    // the status of its Workspace object gives, and needs no route.
-    if (fence) {
-      const { ranges, range } = fence;
-      const harnessNode = governedPodNode({ kube: client, namespace, service: INSTANCE_HARNESS_PODS_SERVICE });
-      installFenceRoute({
-        custodian: fence.custodian,
-        slotOf: (host) => slotOfAddress(ranges, range, host),
-        nodeOf: (slot) => (slot === INSTANCE_HARNESS_SLOT ? harnessNode() : Promise.resolve(undefined)),
-      });
-    }
   }
 
   const inst = await startInstance({
@@ -289,17 +261,9 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
         }),
       );
     },
-    // Where a Menu-only Turn runs (ADR-0031, ADR-0084): the Instance Harness's address, slot 0 of
-    // the Instance's VLAN range, which the process's route dials through the Custodian pod on its
-    // node. `jr2 up` converges the StatefulSet whenever any definition declares `workspace: "none"`,
-    // and gives the Instance a range whenever it has a Harness pod, so deployed, the address exists
-    // exactly when it is needed.
-    // `JR2_INSTANCE_HARNESS` first: the Instance Custodian's Harness, which `jr2 up` names with its key (ADR-0058).
-    instanceHarness:
-      env.JR2_INSTANCE_HARNESS ??
-      (fence
-        ? `http://${fenceSlotAddress(fence.ranges, fence.range, INSTANCE_HARNESS_SLOT)}:${INSTANCE_HARNESS_PORT}`
-        : undefined),
+    // Where a Menu-only Turn runs (ADR-0031, ADR-0058): the Harness of the Instance Custodian, which
+    // `jr2 up` names with its key. Absent: a Menu-only Agent's Turn faults and names the cause.
+    instanceHarness: env.JR2_INSTANCE_HARNESS,
     // What a foreign dispatch names this Orchestrator by at the callee's door (ADR-0071): its
     // namespace, which is stable and not secret — never a run's Instance ID.
     ...(namespace ? { orchestratorName: namespace } : {}),
@@ -372,37 +336,6 @@ export async function serverMain(opts: ServerMainOptions): Promise<RunningInstan
     }),
   );
   return inst;
-}
-
-/** The old Fence of a deployed Orchestrator (ADR-0084), which the Instance Harness is still behind:
- * the Instance's VLAN range, its two ranges, and its Custodian. */
-export type FenceWiring = { range: number; ranges: FenceRanges; custodian: CustodianClient };
-
-/**
- * The Fence of a deployed Orchestrator (ADR-0084), from the env that `jr2 up` sets when it installs
- * the Instance's Custodian: `JR2_FENCE_RANGE` (the claimed VLAN range), and `JR2_FENCE_SEGMENT` and
- * `JR2_FENCE_PLACEHOLDERS` when the Instance's `fence` moves them. Undefined with no range: the
- * Instance has no Custodian. Only the route to the Instance Harness reads it: a Sandbox is behind
- * the Fence of its own pair, which the operator composes (ADR-0001).
- */
-export function fenceWiring(
-  env: Record<string, string | undefined>,
-  namespace: string,
-  signingKey: Buffer,
-  kube: KubeClient,
-): FenceWiring | undefined {
-  if (env.JR2_FENCE_RANGE === undefined) return undefined;
-  const range = Number(env.JR2_FENCE_RANGE);
-  // A range that gives no VLAN is a defect of the deploy: refused at boot, by name.
-  slotVlan(range, 0);
-  return {
-    range,
-    ranges: fenceRangesOf({
-      ...(env.JR2_FENCE_SEGMENT ? { segment: env.JR2_FENCE_SEGMENT } : {}),
-      ...(env.JR2_FENCE_PLACEHOLDERS ? { placeholders: env.JR2_FENCE_PLACEHOLDERS } : {}),
-    }),
-    custodian: custodianClient({ kube, namespace, dialToken: custodianDialToken(signingKey) }),
-  };
 }
 
 /** What a port that reads the config says while no current Assembly binds one (ADR-0069). */
