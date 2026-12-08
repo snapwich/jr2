@@ -1,13 +1,15 @@
 @kind @lfs
 Feature: Git LFS in a real pod
 
-  A Repo that stores files with Git LFS, in a real Sandbox with the stock Harness: the node cache gets
-  the objects that a pod asks for, by oid, from the LFS server that `.lfsconfig` names at the
-  Binding's base, never from what a pod names (ADR-0051, ADR-0053). The attach and a cut get their
-  commit's large files before they check out (ADR-0075), an Agent's own checkout asks through jr2's
-  transfer agent, and a push uploads its large files before it moves the branch (ADR-0067). The seed
-  serves an LFS server of its own, and its ssh seat speaks the pure SSH protocol (`steps/seed.ts`).
-  Each scenario makes its own LFS repository on the seed. Only the model is scripted.
+  A Repo that stores files with Git LFS, in a real Sandbox with the stock Harness: the Instance's Repo
+  cache gets the objects that a Sandbox asks for, by oid, from the LFS server that `.lfsconfig` names
+  at the Binding's base, never from what a Sandbox names (ADR-0051, ADR-0053). The attach and a cut get
+  their commit's large files before they check out (ADR-0075), an Agent's own checkout asks with the
+  Sandbox's git-lfs, through the Custodian's `proxy`, and a push from the Custodian's Effector uploads
+  its large files before it moves the branch (ADR-0067). The seed serves an LFS server of its own at
+  its host and the port of its ssh seat, and its ssh seat speaks the pure SSH protocol
+  (`steps/seed.ts`). Each scenario makes its own LFS repository on the seed. Only the model is
+  scripted.
 
   Rule: a cut gets its commit's large files, and is refused, naming the file, when one cannot be had
 
@@ -27,7 +29,7 @@ Feature: Git LFS in a real pod
   Rule: an Agent's own checkout of another commit smudges, by an ask for each object
 
     The attach and the cut ask for the large files of the base's commit only. The older commit's file
-    comes when git-lfs's smudge asks jr2's transfer agent for it.
+    comes when the smudge of the Sandbox's git-lfs asks the cache for it, through `proxy`.
 
     Scenario: an Agent checks out an older commit, and its large file holds that commit's bytes
       Given the kind instance is serving
@@ -37,16 +39,17 @@ Feature: Git LFS in a real pod
 
   Rule: the LFS server of an ask is the one that `.lfsconfig` names at the Binding's base, never one that the pod names
 
-    The Orchestrator puts the Binding's base in each mark, and ignores a base that the pod sends. An
-    Agent can send its own base in an ask, or check out a branch whose `.lfsconfig` names another LFS
-    server. In both cases, the cache agent asks the Binding's base's server and not the other server.
-    The base's server does not hold the object, so the checkout fails.
+    The base comes from the Workspace's facts: `proxy` sends the Binding's base to the cache with each
+    LFS request, and removes each `Jr2-` header that the Sandbox sends (ADR-0051, ADR-0053). An Agent can
+    send its own base in a batch request, or check out a branch whose `.lfsconfig` names another LFS
+    server. In both cases, the cache asks the Binding's base's server or no server, and never the other
+    server. The base's server does not hold the object, so the checkout fails.
 
     Scenario: an Agent that names another base in its own ask and checks out a branch whose .lfsconfig names another server gets nothing from that server
       Given the kind instance is serving
       And an LFS repository with two commits on main, and a branch whose .lfsconfig names another LFS server that holds its large file
       When the Agent names that branch as the base of its own ask to the Custodian, and checks the branch out in its Worktree
-      Then the cache agent asked the Binding's base's LFS server for the branch's object, and the other LFS server got no request
+      Then the cache asked the Binding's base's LFS server for the branch's object, and the other LFS server got no request
 
   Rule: a push uploads its large files before it moves the branch
 
