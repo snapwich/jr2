@@ -38,7 +38,6 @@ import {
   HARNESS_TLS_PORT,
   IMAGES_CONFIGMAP,
   IMAGES_KEY,
-  INSTANCE_HARNESS_SERVICE,
   INSTANCE_PLACEMENT,
   ORCHESTRATOR_PORT,
   ORCHESTRATOR_SERVICE,
@@ -1980,31 +1979,75 @@ Then(
   },
 );
 
-/** The Instance Harness on slot 0 of the Instance's range (ADR-0031, ADR-0084): `jr2 up` gives the
- * slot, and no Service routes to the pod. */
+/** A label selector of a NetworkPolicy, as the API gives it. */
+type LabelSelector = {
+  matchLabels?: Record<string, string>;
+  matchExpressions?: Array<{ key: string; operator: string; values?: string[] }>;
+};
+
+/** Does `sel` select a pod with `labels`? The four operators of a label selector. */
+function selects(sel: LabelSelector, labels: Record<string, string>): boolean {
+  for (const [k, v] of Object.entries(sel.matchLabels ?? {})) if (labels[k] !== v) return false;
+  for (const e of sel.matchExpressions ?? []) {
+    const has = Object.hasOwn(labels, e.key);
+    const inValues = has && (e.values ?? []).includes(labels[e.key]!);
+    if (e.operator === "In" && !inValues) return false;
+    if (e.operator === "NotIn" && inValues) return false;
+    if (e.operator === "Exists" && !has) return false;
+    if (e.operator === "DoesNotExist" && has) return false;
+  }
+  return true;
+}
+
+/**
+ * The Instance Custodian is behind no Fence (ADR-0084): it runs no Workspace code and has no
+ * Sandbox, and its own policy admits the Orchestrator alone. Its pod holds the Instance Harness, its
+ * `proxy` and the Instance Effector (ADR-0031, ADR-0068). Each policy of the namespace that selects
+ * the pod is read, and the union of their ingress rules is one rule: the Orchestrator's pods, on the
+ * Harness's port and the Effector's port (ADR-0058).
+ */
 Then(
-  "the Instance Harness is on slot 0 of the Fence, and its Custodian is outside the pod",
+  "the Instance Custodian runs the Instance Harness, its proxy and the Instance Effector, and its policy admits the Orchestrator alone",
   async function (this: E2EWorld): Promise<void> {
-    const name = `${INSTANCE_HARNESS_SERVICE}-0`;
-    const pod = JSON.parse(await kubectl(this, ["get", "pod", name, "-o", "json"])) as FencePod;
-    assert.ok(pod.spec.nodeName, `the Instance Harness pod ${name} is on a node`);
-    assert.equal(
-      pod.metadata.annotations?.["v1.multus-cni.io/default-network"],
-      `${this.namespace}/jr2-fence-0`,
-      "the pod asks Multus for slot 0's attachment",
+    const name = await instanceCustodianPod(this);
+    const pod = JSON.parse(await kubectl(this, ["get", "pod", name, "-o", "json"])) as {
+      metadata: { labels?: Record<string, string> };
+      spec: { containers: Array<{ name: string }> };
+    };
+    const containers = pod.spec.containers.map((c) => c.name).sort();
+    assert.deepEqual(containers, ["effector", "harness", "proxy"], `the containers of ${name}`);
+    const labels = pod.metadata.labels ?? {};
+    type Policy = {
+      metadata: { name: string };
+      spec: {
+        podSelector: LabelSelector;
+        policyTypes?: string[];
+        ingress?: Array<{
+          from?: Array<{ podSelector?: LabelSelector; namespaceSelector?: LabelSelector; ipBlock?: unknown }>;
+          ports?: Array<{ protocol?: string; port?: number | string }>;
+        }>;
+      };
+    };
+    const policies = (JSON.parse(await kubectl(this, ["get", "networkpolicies", "-o", "json"])) as { items: Policy[] })
+      .items;
+    const own = policies.filter((p) => selects(p.spec.podSelector, labels));
+    assert.ok(
+      own.some((p) => (p.spec.policyTypes ?? ["Ingress"]).includes("Ingress")),
+      `a policy limits the ingress of ${name} (policies that select it: ${own.map((p) => p.metadata.name)})`,
     );
-    await assertOnFence(
-      this,
-      { pod, node: pod.spec.nodeName, slot: 0, attachment: "jr2-fence-0" },
-      `pod=${INSTANCE_HARNESS_SERVICE}`,
+    const rules = own.flatMap((p) => p.spec.ingress ?? []);
+    assert.equal(rules.length, 1, `one ingress rule admits a peer of ${name}: ${JSON.stringify(rules)}`);
+    const [rule] = rules;
+    assert.deepEqual(
+      rule!.from,
+      [{ podSelector: { matchLabels: { app: "jr2-orchestrator" } } }],
+      `the one peer is the Orchestrator's pods: ${JSON.stringify(rule)}`,
     );
-    // No Service routes to it: the headless one that governs the StatefulSet alone.
-    const services = (await kubectl(this, ["get", "svc", "-o", "jsonpath={.items[*].metadata.name}"])).split(/\s+/);
-    assert.ok(!services.includes(INSTANCE_HARNESS_SERVICE), `no ClusterIP Service names it (got: ${services})`);
-    const governing = (
-      await kubectl(this, ["get", "svc", `${INSTANCE_HARNESS_SERVICE}-pods`, "-o", "jsonpath={.spec.clusterIP}"])
-    ).trim();
-    assert.equal(governing, "None", "its governing Service is headless");
+    assert.deepEqual(
+      (rule!.ports ?? []).map((p) => `${p.protocol ?? "TCP"}/${p.port}`).sort(),
+      [`TCP/${HARNESS_TLS_PORT}`, "TCP/8444"],
+      `on the Harness's port and the Effector's port: ${JSON.stringify(rule)}`,
+    );
   },
 );
 

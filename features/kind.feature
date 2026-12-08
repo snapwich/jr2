@@ -1202,19 +1202,18 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   Rule: a Menu-only Agent's Turn runs on the Instance Harness, and needs no Sandbox
     ADR-0031. An Agent whose definition declares `workspace: "none"` (ADR-0028) has no worktree to
-    run in, so `jr2 up` converges an Instance Harness — a pod with the Harness alone and no
-    Workspace — whenever a registered Machine carries such a definition, and the Turn is admitted
-    THERE. No config names or enables it: the kind instance's `advisor` definition is the whole
-    reason the StatefulSet exists in every scenario's namespace. It is behind the Fence as a
-    Sandbox is (ADR-0084): on slot 0 of the Instance's range, its model and its Menu through the
-    Instance's Custodian, and the Orchestrator dials it through the Custodian pod on its node, which
-    it finds in the EndpointSlices of the pod's headless Service. Placement is definition-wins: even
-    invoked inside a `workspace()`, the advisor's conversation lives on the Instance Harness and
-    never on the run's Sandbox, because a conversation is an Instance ID on ONE server.
+    run in, so `jr2 up` converges the Instance Custodian — a pod with the Instance Harness, its
+    `proxy` and the Instance Effector, and no Workspace — whenever a registered Machine carries such
+    a definition, and the Turn is admitted THERE. No config names or enables it: the kind instance's
+    `advisor` definition is the whole reason the StatefulSet exists in every scenario's namespace.
+    It runs no Workspace code and has no Sandbox, so it is behind no Fence, and its own policy
+    admits the Orchestrator alone (ADR-0084). Placement is definition-wins: even invoked inside a
+    `workspace()`, the advisor's conversation lives on the Instance Harness and never on the
+    Workspace's Harness, because a conversation is an Instance ID on ONE server.
 
     Scenario: a workflow with no Workspace runs its Agent on the Instance Harness
       Given the kind instance is serving
-      Then the Instance Harness is on slot 0 of the Fence, and its Custodian is outside the pod
+      Then the Instance Custodian runs the Instance Harness, its proxy and the Instance Effector, and its policy admits the Orchestrator alone
       When I start the "advised" workflow detached
       Then the model was offered "advise" from the Menu and no Working tools
       And the Instance Harness holds the "advisor" conversation of the run's root Machine
