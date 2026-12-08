@@ -4688,7 +4688,8 @@ const KILL_MARK = "/work/app/default/.git/killed-in-add";
  * window is the add and that checkout of the repo's files. The watcher waits in the Sandbox, because
  * the window is seconds, and it marks the file `armed` first, so that the step sends the cut only
  * after the watch is in place. For `cut` it kills each git process of the Sandbox, which an Agent's
- * process at the same uid can do; the Agent is idle at the Gate, so each git is the cut's. For
+ * process at the same uid can do; the Agent is idle at the Gate, so each git is the cut's. The cut
+ * runs one git at a time, so the watch looks again until it finds one or the window closes. For
  * `harness` it prints `window`, and the step kills the Harness in the Custodian.
  */
 const KILL_AT_CUT = (what: "cut" | "harness") => `
@@ -4702,9 +4703,12 @@ done
 ${
   what === "cut"
     ? `killed=0
-for p in /proc/[0-9]*; do
-  [ "$(cat "$p/comm" 2>/dev/null)" = git ] || continue
-  kill -9 "\${p#/proc/}" 2>/dev/null && killed=$((killed + 1))
+while [ "$killed" -eq 0 ] && [ ! -e "$admin/index" ]; do
+  [ "$(date +%s)" -lt "$deadline" ] || break
+  for p in /proc/[0-9]*; do
+    [ "$(cat "$p/comm" 2>/dev/null)" = git ] || continue
+    kill -9 "\${p#/proc/}" 2>/dev/null && killed=$((killed + 1))
+  done
 done
 [ "$killed" -gt 0 ] && { echo killed; exit 0; }
 echo no-process
