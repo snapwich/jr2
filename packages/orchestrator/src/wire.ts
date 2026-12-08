@@ -320,16 +320,13 @@ export type EchoEvent = EchoStatusEvent | EchoEmitEvent | EchoAdmissionEvent | E
 export type EchoRequest = { events: EchoEvent[] };
 
 // --- the attach (ADR-0063) ----------------------------------------------------------------------
-// The Workspace's Repos into `/work`, run by the Harness on `POST /attach` — the Orchestrator's
-// call where it once ran a script over `kubectl exec`. Same bearer as every Harness route
-// (ADR-0058); idempotent on the Harness's side.
+// The Workspace's Repos into `/work`, run by the Harness on `POST /attach`. Its gate is the mutual
+// TLS of every Harness route (ADR-0058); idempotent on the Harness's side.
 
-/** One Repo Slot to attach. The Orchestrator resolves the Repo's `identity` and cache `key`
- * (repo-identity.ts) — the Harness never re-derives them, so the cache it clones from and the node
- * cache that the pod template mounted agree by construction (ADR-0051). `url` is the Binding's own spelling,
- * the push url (ADR-0005); `ref` is the base that `default/` stays on and a new branch starts from,
- * omitted for the Repo's default branch. */
-export type AttachSlot = { slot: string; url: string; identity: string; key: string; ref?: string };
+/** One Repo Slot to attach. `url` is the Binding's own spelling, the push url (ADR-0005); `ref` is
+ * the base that `default/` stays on and a new branch starts from, omitted for the Repo's default
+ * branch. */
+export type AttachSlot = { slot: string; url: string; ref?: string };
 
 /** What `POST /attach` accepts: the slots in declaration order. The Workspace only clones, so the
  * request names no branch and no commit (ADR-0075). */

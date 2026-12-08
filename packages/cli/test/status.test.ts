@@ -338,7 +338,7 @@ test("bare `jr2 status` reports the Isolation case, the operator, the Instance C
   assert.match(out, /^assembly: bbbbbbbbbbbb \(kit v0\.9\.1, current\)/m);
   assert.match(out, /^isolation: a kernel of its own, on RuntimeClass jr2-kata/m);
   assert.match(out, /^operator: ready, v0\.9\.1$/m);
-  assert.match(out, /^instance custodian: not ready \(0\/1\)$/m);
+  assert.match(out, /^Instance Custodian: not ready \(0\/1\)$/m);
   assert.match(out, /^repo cache: 3 Repos$/m);
   assert.match(
     out,
@@ -362,7 +362,7 @@ test("bare `jr2 status` reports what is not there and what was not reached, and 
   assert.match(out, /^assembly: unknown — connect ECONNREFUSED$/m);
   assert.match(out, /^isolation: unknown/m);
   assert.match(out, /^operator: not installed in jr2-system/m);
-  assert.match(out, /^instance custodian: none/m);
+  assert.match(out, /^Instance Custodian: none/m);
   assert.match(out, /^repo cache: none/m);
 
   const broken = instanceWorld({ found: { "statefulset/inst/jr2-repo-cache": ready() }, cacheCode: 1 });

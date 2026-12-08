@@ -1,15 +1,16 @@
 // A Repo's identity and its cache key (ADR-0051). The url IS the identity — the string a Machine
 // writes on its Repo Slot. Two spellings of one repository — `https://`, `git@…:`, `ssh://`, with or without
 // `.git`, a trailing `/`, a default port, an upper-case host — resolve to ONE identity (host plus
-// path, scheme and user dropped) and therefore one node cache. The key is the identity made into a
-// DNS-1123 label: the Repo CR's `metadata.name`, the hostPath leaf, the in-pod mount `/repos/<key>`,
-// and the pod volume name `repo-<key>`.
+// path, scheme and user dropped) and therefore one Repo in the Instance's Repo cache. The key is the
+// identity made into a DNS-1123 label: the name of the Repo's folder in the cache, which the cache
+// derives from the url itself (operator/internal/instancecache/identity.go is a port of this file).
 //
-// Pure, no I/O. Shared by the Orchestrator (the Machine walk's bound urls, the CR it creates, the
-// cache it mounts, and the credentials fence a per-run url meets at provision), the CLI (which
-// groups the walk's bound ssh urls by the credential Secret each identity matches, for the
-// ADR-0047 prompt — it judges nothing), and the e2e steps (the mount path they assert) — every
-// side derives the same key from the same string, and nothing ever writes one down.
+// Pure, no I/O. Shared by the Orchestrator (the Machine walk's bound urls, the check that two urls
+// name one Repo, and the git credential that a url matches), the CLI (which groups the walk's
+// bound ssh urls by the credential Secret each identity matches, for the ADR-0047 prompt — it
+// judges nothing — and finds a Repo in what the cache reports), and the e2e steps (the Repo they
+// find in the cache's report) — every side derives the same identity and key from the same
+// string, and nothing ever writes one down.
 
 import { createHash } from "node:crypto";
 
@@ -58,20 +59,6 @@ export function repoIdentity(url: string): RepoIdentity {
 /** The cache key alone — `repoIdentity(url).key`. */
 export function repoKey(url: string): string {
   return repoIdentity(url).key;
-}
-
-/**
- * The cache key of an identity that is ALREADY resolved — what `repoIdentity` produced, carried as
- * a string and handed back later. The ask a pod makes names the Repo's IDENTITY (ADR-0053: a key
- * is a derived directory name, never the name a human reads in `git remote -v`), so the route that
- * answers it turns that identity into the key the Sandbox mounts. `repoKey` cannot: it takes a
- * URL, and `github.com/acme/app` is not one — no scheme, no colon, not absolute.
- *
- * Exact, never lenient: a spelling that is not the identity yields a key nothing mounts, which is
- * the caller's answer.
- */
-export function repoKeyOfIdentity(identity: string): string {
-  return keyOf(identity);
 }
 
 function resolveRemote(raw: string): Omit<RepoIdentity, "key"> | undefined {
@@ -142,8 +129,8 @@ function keyOf(identity: string): string {
       .replace(/^-+|-+$/g, "")
       .slice(0, 16)
       .replace(/-+$/, "") || "repo";
-  // 128 bits (ADR-0051): the key names the cache that a Sandbox mounts, and a per-run url is the
-  // Agent's text. With 32 bits a search found a url of another repository with the same key in
-  // seconds, and that url mounted the other repository's cache.
+  // 128 bits (ADR-0051): the key names the Repo's folder in the Instance's Repo cache, and a
+  // per-run url is the Agent's text. With 32 bits a search finds a url of another repository with
+  // the same key in seconds, and two identities with one key share one folder.
   return `${slug}-${createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
 }

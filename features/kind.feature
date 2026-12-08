@@ -460,7 +460,6 @@ Feature: a workspace() run drives a real Sandbox on kind
       Given the kind instance is serving
       When I start the "shared" workflow in mode "job" detached
       Then the run's Sandbox becomes Ready
-      And the run's Sandbox names no Repo
       And the run's Sandbox pod declares no readiness gate
       When the Agent writes "notes.md" through its write Working tool
       And the Agent in the Sandbox calls "drafted" with summary "wrote the notes"

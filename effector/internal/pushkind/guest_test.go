@@ -40,7 +40,7 @@ func realSandbox(t *testing.T) Sandbox {
 }
 
 // sandboxFixture is a push fixture whose runner reads the Agent's repository only from a guest
-// agent: no work root and no node cache is mounted (ADR-0068).
+// agent: the Effector's pod mounts no work root and no Repo (ADR-0068).
 func sandboxFixture(t *testing.T, sb func(*fixture) Sandbox) *fixture {
 	t.Helper()
 	f := newFixture(t, "")

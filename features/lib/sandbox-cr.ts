@@ -18,7 +18,6 @@ export type SandboxCR = {
     shutdownTime?: string;
     podTemplate?: {
       metadata?: { labels?: Record<string, string>; annotations?: Record<string, string> };
-      spec?: { volumes?: Array<{ name: string; hostPath?: unknown }> };
     };
   };
   /** agent-sandbox's own conditions: `Ready` is the pod's Ready with an address. */
@@ -33,16 +32,4 @@ export function sandboxPhase(cr: SandboxCR): "Lost" | "Terminating" | "Ready" | 
   if (cr.metadata.deletionTimestamp) return "Terminating";
   const ready = cr.status?.conditions?.some((c) => c.type === "Ready" && c.status === "True");
   return ready && notes["jr2.dev/pod-uid"] !== undefined ? "Ready" : "Pending";
-}
-
-/** The Repo keys whose node cache the pod mounts. */
-export function repoKeysOf(cr: SandboxCR): string[] {
-  return (cr.spec?.podTemplate?.spec?.volumes ?? []).flatMap((v) =>
-    v.name.startsWith("repo-") && v.hostPath !== undefined ? [v.name.slice("repo-".length)] : [],
-  );
-}
-
-/** The asks of a Sandbox (ADR-0053) ride its pod template's annotations. */
-export function templateAnnotations(cr: SandboxCR): Record<string, string> {
-  return cr.spec?.podTemplate?.metadata?.annotations ?? {};
 }

@@ -40,8 +40,8 @@ function mkKube(
     context: async () => opts.context ?? "kind-test",
     getJson: async <T = KubeObject>(o: { kind: string; name: string; namespace?: string }) =>
       store.get(`${o.namespace ?? ""}/${o.kind.toLowerCase()}/${o.name}`) as T | undefined,
-    // The one apply of `down`: kata-deploy's cleanup Job (`--all`, ADR-0085), which ends at once. No DaemonSet of the
-    // Fence or of the node cache: `jr2 up` deploys neither (ADR-0084), so `down` writes nothing on a node.
+    // The one apply of `down`: kata-deploy's cleanup Job (`--all`, ADR-0085), which ends at once. `down` writes
+    // nothing else on a node.
     apply: async (o: { manifest: string }) => {
       const doc = JSON.parse(o.manifest) as {
         kind: string;

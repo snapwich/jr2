@@ -259,7 +259,6 @@ export const RESERVED_HELD_ENV: readonly string[] = [
   "TMPDIR",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
-  "JR2_CUSTODIAN_URL",
 ];
 
 /** The Held secrets that `jr2 up` resolved (`heldSecretsOf`): the converged facts of each Custodian

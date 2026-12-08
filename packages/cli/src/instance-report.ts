@@ -178,7 +178,7 @@ export function renderClusterReport(r: ClusterReport): string {
         : "isolation: unknown — no converge recorded the case on the Orchestrator's Deployment\n";
   out += workloadLine("operator", r.operator, `not installed in ${OPERATOR_NAMESPACE} — jr2 up installs it`);
   out += workloadLine(
-    "instance custodian",
+    "Instance Custodian",
     r.instanceCustodian,
     "none — no Agent of this Instance runs with no Workspace (ADR-0031)",
   );
