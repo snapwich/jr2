@@ -1,9 +1,9 @@
 @kind @worktree
 Feature: Worktrees in a real pod
 
-  Each way that a Machine uses a Worktree (ADR-0075), in a real Sandbox with the stock Harness, the
-  real cut on the runtime volume, the real ext:: fetch through the node cache, and a real push remote.
-  Only the model is scripted.
+  Each way that a Machine uses a Worktree (ADR-0075), in a real Sandbox with the stock Harness in its
+  Custodian, the real cut through the guest agent, the real fetch through `proxy` and the
+  Instance's Repo cache (ADR-0053), and a real push remote. Only the model is scripted.
 
   Rule: each scenario runs to its end in a pod
 
@@ -30,7 +30,9 @@ Feature: Worktrees in a real pod
   Rule: a cut survives a kill and a dead remote
 
     A kill stops a cut in the middle: its folder and its admin entry exist, and the entry has no index yet.
-    A dead remote is a repository that is gone after the attach.
+    A kill of the cut's git in the Sandbox makes the cut `refused`, and a refused cut changes nothing. A kill
+    of the Harness in the Custodian sends the cut again under its id (ADR-0067, ADR-0075). A dead remote
+    is a repository that is gone after the attach.
 
     Scenario Outline: <what>
       Given the kind instance is serving
@@ -39,6 +41,6 @@ Feature: Worktrees in a real pod
 
       Examples:
         | id           | what                                                                        |
-        | kill-cut     | a kill of the cut's processes, then the next cut repairs it                 |
+        | kill-cut     | a kill of the cut's git, then the cut is refused and changes nothing        |
         | kill-harness | a kill of the Harness, then the cut goes again under its id                 |
         | dead         | a dead remote, then a held name is cut `stale` and a new name is `refused` |
