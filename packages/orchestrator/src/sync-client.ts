@@ -1,11 +1,10 @@
 // The sync's client (ADR-0067): after a push whose published commit is not the Agent's own, the
-// Orchestrator asks the Workspace's Harness to move the Agent's branch to it (`POST /sync`), carrying the bundle the Sandbox
-// Effector wrote. The bundle travels through here, never through a shared volume: the Worktree is
+// Orchestrator asks the Workspace's Harness to move the Agent's branch to it (`POST /sync`), carrying the bundle that the
+// Workspace's Effector wrote. The bundle travels through here, never through a shared volume: the Worktree is
 // read-only on the credentialed side, and nothing the Effector writes is a channel into the Agent's
 // container but this one call, which moves one ref. The Harness's answer is a report the next push
 // never trusts.
 
-import { routedFetch } from "./custodian-client.ts";
 import { harnessTransport, harnessWireOf, type HarnessPinned, type HarnessWire } from "./harness-transport.ts";
 import type { SyncAnswer, SyncRequest } from "./wire.ts";
 
@@ -20,9 +19,9 @@ export type SyncPortFactory = (endpoint: string, bearer?: string, pinned?: Harne
 const SYNC_TIMEOUT_MS = 5 * 60_000;
 
 export function createSyncPort(options: { baseUrl: string } & HarnessWire): SyncPort {
-  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path. The
-  // default `fetch` of the old path is `routedFetch` (through the Custodian to a slot address).
-  const wire = harnessTransport(options.baseUrl, options, routedFetch);
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path, on the
+  // global `fetch`.
+  const wire = harnessTransport(options.baseUrl, options, (input, init) => fetch(input, init));
   const fetchImpl = wire.fetch;
   return {
     sync: async (req, signal) => {
