@@ -69,7 +69,6 @@ import type { AnyStateMachine } from "xstate";
 import { createEchoPush, createLiveSetPush } from "./harness-client.ts";
 import { harnessWireOf } from "./harness-transport.ts";
 import { createApp } from "./http.ts";
-import type { RepoStatus } from "./repos.ts";
 import { RunHost } from "./run-host.ts";
 import type { RunRecord, WorkflowDef } from "./run-host.ts";
 import { SqliteSnapshotStore } from "./snapshot-store.ts";
@@ -146,12 +145,6 @@ export type InstanceOptions = {
    * whenever the process is deployed (ADR-0069); absent = an instance without a data plane, whose
    * `workspace()` runs fault pointedly. */
   sandbox?: SandboxPort;
-  /** Whether the instance has a data plane (ADR-0051) — what `GET /repos` reports beside the
-   * Repos, so `jr2 status` can say "no Workspace runs here" instead of listing nothing. */
-  dataPlane?: boolean;
-  /** The Repo resources as the cluster reports them (ADR-0051), read per request off the port the
-   * caller built. Absent = no data plane, which reports no Repos. */
-  repos?: () => Promise<RepoStatus[]>;
   /** The Instance Harness base URL (ADR-0031) — where a `workspace: "none"` Turn is admitted.
    * The entrypoint derives it from the pod's namespace (deterministic Service DNS); absent,
    * such a Turn without an explicit `endpoint` faults pointedly. */
@@ -719,13 +712,9 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     ...(hookMac ? { mac: hookMac } : {}),
     ...(hookPost ? { post: hookPost } : {}),
   });
-  // The Repos are read PER REQUEST, never snapshotted here: a cache the agent cloned minutes
-  // after boot must show as present the next time anyone asks (ADR-0048/0051).
   const app = createApp(host, auth, {
     charts,
     conversations,
-    dataPlane: opts.dataPlane,
-    repos: opts.repos,
     assembly: door,
     ...(opts.mounts ? { mounts: opts.mounts } : {}),
     cors: () => currentConfig?.cors ?? [],

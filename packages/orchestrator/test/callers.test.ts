@@ -341,8 +341,8 @@ test("cors: a listed origin gets the CORS headers and a preflight; any other ori
 test("a named token reaches no Instance-only route, whatever its scopes", async () => {
   const every = named("every", { start: "all", answer: "all", cancel: "all", read: "all", steer: "all" });
   const { app } = await mkApp([every.entry]);
-  assert.equal((await app.request("/repos", get(every.value))).status, 403);
-  assert.equal((await app.request("/repos", get(INSTANCE))).status, 200);
+  assert.equal((await app.request("/hooks/gl", get(every.value))).status, 403);
+  assert.equal((await app.request("/hooks/gl", get(INSTANCE))).status, 200);
 });
 
 test("namedTokens joins the config's names with the digests: no digest, no token; no name, nothing", () => {

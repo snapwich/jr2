@@ -74,7 +74,6 @@ export * from "./workspace-object.ts";
 export * from "./command-object.ts";
 export * from "./command-kube.ts";
 export * from "./workspace-watch.ts";
-export * from "./repos.ts";
 // Type-only: what a workflow event delivery looks like (the registration TABLE stays internal
 // even here — ADR-0011).
 export type {

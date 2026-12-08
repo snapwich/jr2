@@ -42,7 +42,7 @@
 //                 starting work, reading another feature's context, or cancelling a run is not on
 //                 the Agent's surface any more than a Gate is.
 //   instanceOnly  the Instance token's Caller ALONE: the routes no scope names (the runtime Chart
-//                 routes, `GET /repos`, a Hook's log).
+//                 routes, a Hook's log).
 //   hook          `POST /hooks/:name` (ADR-0011): no bearer token, and the Hook's own verifier.
 
 import { readFile, stat } from "node:fs/promises";
@@ -65,7 +65,6 @@ import {
   UnknownAddressError,
   type DispatchedBy,
 } from "./registration.ts";
-import type { RepoStatus } from "./repos.ts";
 import { parseRunListQuery } from "./run-list.ts";
 import { CONVERSATION_SWEPT, type ConversationEntry, type ConversationStore } from "./conversations.ts";
 import {
@@ -404,15 +403,6 @@ export const HTTP_ROUTES: readonly HttpRoute[] = [
     response: "{ runs: RunSummary[], next? }",
     stream: false,
     adrs: ["0009", "0014", "0078"],
-  },
-  {
-    method: "GET",
-    path: "/repos",
-    band: "instanceOnly",
-    summary: "The Repos as the cluster reports them.",
-    response: "{ dataPlane, repos: RepoStatus[] }",
-    stream: false,
-    adrs: ["0051"],
   },
   {
     method: "GET",
@@ -983,13 +973,6 @@ export type CreateAppOptions = {
    * ends (ADR-0023). Tests shorten it. */
   followGraceMs?: number;
   /**
-   * Whether this instance has a data plane at all (ADR-0051, ADR-0069): the process is deployed in
-   * a cluster, so it wires its kube client whatever the current Assembly composes. `false` is an
-   * answer — "this instance runs no Workspace" — and `jr2 status` says so rather than listing
-   * nothing.
-   */
-  dataPlane?: boolean;
-  /**
    * The publish door and the current Assembly (ADR-0069). Absent for the in-process tests that
    * build an app straight over a host: `GET /assembly` then answers no current Assembly, and
    * `PUT /assembly` answers 404.
@@ -1003,13 +986,6 @@ export type CreateAppOptions = {
    * not deployed: nothing is mounted.
    */
   mounts?: () => Promise<Record<string, string>>;
-  /**
-   * The Repo resources as the cluster currently reports them (ADR-0051), read per request off the
-   * port — a cache the agent cloned minutes after boot reads as present the next time anyone asks.
-   * Absent for an instance without a data plane and for the in-process tests that build an app
-   * straight over a host: both answer no Repos.
-   */
-  repos?: () => Promise<RepoStatus[]>;
   /** How long one poll of an outstanding pick waits for its answer before it answers `outstanding`
    * (ADR-0013, ADR-0024). Default 25 s: every request stays far below undici's 300 s and the
    * Custodian's idle limit. Tests shorten it. */
@@ -1149,7 +1125,7 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
 
   /**
    * Authenticate, AND require the Instance token's Caller (ADR-0014): the routes that no scope
-   * names — the runtime Chart routes and `GET /repos`. A named token is refused here, whatever its
+   * names — the runtime Chart routes and a Hook's log. A named token is refused here, whatever its
    * scopes, and so is every principal that is not a Caller.
    */
   const instanceOnly: MiddlewareHandler<JR2Env> = async (c, next) => {
@@ -1690,16 +1666,6 @@ export function createApp(host: RunHost, auth?: Authenticator, opts: CreateAppOp
       runs: page.runs.map((r) => (swept.has(r.runId) ? { ...r, swept: CONVERSATION_SWEPT } : r)),
     });
   });
-
-  // The Repos as the cluster currently reports them (ADR-0048/0051) — what `jr2 status` renders,
-  // and the place ADR-0047's "register the key, the cache agent retries" points at. Instance band,
-  // like every other state route: a row names a Repo and carries git's own error text, which is
-  // exactly the class of thing the open observation projections strip (ADR-0014). An instance
-  // without a data plane answers `{ dataPlane: false, repos: [] }` rather than 404 — "this
-  // instance runs no Workspace" is an answer, and it is the same answer next boot.
-  app.get("/repos", instanceOnly, async (c) =>
-    c.json({ dataPlane: opts.dataPlane ?? false, repos: (await opts.repos?.()) ?? [] }),
-  );
 
   // Abbreviated run ids (ADR-0009). Registered before `/runs/:runId` so "resolve" is never captured
   // as a run id. The prefix rides in the query string

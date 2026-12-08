@@ -186,10 +186,9 @@ test("a published Machine composing a Sandbox + JR2_NAMESPACE → the data plane
   const { api, kube } = fakeCluster();
   const { inst, dir } = await bootPublished(src, kube);
   try {
-    // No object names a Repo (ADR-0051): the Orchestrator has no way to the cache, and its route
-    // answers no Repos.
-    const repos = (await (await fetch(`${inst.url}/repos`, authed)).json()) as { dataPlane: boolean; repos: unknown[] };
-    assert.deepEqual(repos, { dataPlane: true, repos: [] });
+    // Deployed, `GET /assembly` reports the digests of the mounts (ADR-0069).
+    const view = (await (await fetch(`${inst.url}/assembly`)).json()) as Record<string, unknown>;
+    assert.ok("mounts" in view, "a deployed process reports its mounts");
     // The watch of the Workspace objects is up once the Assembly composes a Sandbox (ADR-0063): its
     // first list is the restore reconcile.
     await until(api, (c) => c.target === "workspaces" && c.query.watch === "true" && c.namespace === "ws");
@@ -223,8 +222,8 @@ test("the same Machine with NO namespace → no port, and a workspace() run faul
   const inst = await boot(dir);
   try {
     await publishTree(inst, dir, src);
-    const repos = (await (await fetch(`${inst.url}/repos`, authed)).json()) as { dataPlane: boolean };
-    assert.equal(repos.dataPlane, false);
+    const view = (await (await fetch(`${inst.url}/assembly`)).json()) as Record<string, unknown>;
+    assert.equal("mounts" in view, false, "a host-booted process has no mounts");
     const started = (await (
       await fetch(`${inst.url}/workflows/ws/runs`, {
         method: "POST",
@@ -256,8 +255,8 @@ test("deployed, the data plane is wired even when no registered Machine composes
   const inst = await boot(dir, { JR2_NAMESPACE: "echo" }, { kube });
   try {
     await publishTree(inst, dir, FIXTURE_ASSEMBLY);
-    const repos = (await (await fetch(`${inst.url}/repos`, authed)).json()) as { dataPlane: boolean; repos: unknown[] };
-    assert.deepEqual(repos, { dataPlane: true, repos: [] });
+    const view = (await (await fetch(`${inst.url}/assembly`)).json()) as Record<string, unknown>;
+    assert.ok("mounts" in view, "a deployed process reports its mounts");
     assert.deepEqual(
       api.calls.filter((c) => c.target.startsWith("repos")),
       [],
@@ -469,8 +468,8 @@ test("a run restored under a held Assembly provisions under the CURRENT config: 
 
 test("with no current Assembly, a held run waits, the read routes answer and `/agents/*` answers 503; the publish restores it inside its Assembly, and it provisions under the published config (ADR-0026, ADR-0069)", async () => {
   // The pointer names a tree that is gone, so no config is bound. R waits: no restore, no
-  // provision. `jr2 status` reads `GET /repos` and `GET /assembly` in this window, and both answer,
-  // and so does R's feed. A waiting Turn is not over, so the Agents' surface answers 503 (ask
+  // provision. `jr2 status` reads `GET /assembly` in this window, and it answers, and so does
+  // R's feed. A waiting Turn is not over, so the Agents' surface answers 503 (ask
   // again), never 404 (ADR-0026).
   // The publish of B, whose config admits the per-run url A's refused, restores R inside A (its
   // Machine), and R provisions under B's config (D3): it passes the fence and fails later, at the
@@ -491,8 +490,6 @@ test("with no current Assembly, a held run waits, the read routes answer and `/a
     assert.deepEqual(inst.restored.reattached, []);
     assert.equal(inst.host.status(runId), undefined, "not re-attached: no run runs in the window");
 
-    const repos = await fetch(`${inst.url}/repos`, authed);
-    assert.equal(repos.status, 200, await repos.clone().text());
     const view = await fetch(`${inst.url}/assembly`);
     assert.equal(view.status, 200, await view.clone().text());
     const a = await assemblyHash(fenced);

@@ -290,14 +290,14 @@ test("/runs/resolve is Instance-only — a prefix search is a run-id enumeration
   assert.equal((await app.request(`/runs/resolve?prefix=${prefix}`, get(INSTANCE_TOKEN))).status, 200);
 });
 
-test("the Repo report is Instance-band: a Repo's url plus git's error is state, not structure", async () => {
-  // ADR-0048/0051 put each Repo's per-node cache state on the status surface, and ADR-0014 says
-  // where that lands: the rows name this instance's Repos by url and carry git's own error text —
-  // the same class of thing the open observation projections strip out of a RunStatus.
+test("a Hook's log is Instance-band: a control token reads no Instance-only route (ADR-0014)", async () => {
+  // A Hook's log can hold a payload's fields and a handler's words: state, which the open
+  // observation projections strip out of a RunStatus. No scope names the route, so only the
+  // Instance token's Caller reads it.
   const { app } = await mkApp();
-  assert.equal((await app.request("/repos")).status, 401);
-  assert.equal((await app.request("/repos", get(AGENT, AGENT_SLOT))).status, 403);
-  assert.equal((await app.request("/repos", get(INSTANCE_TOKEN))).status, 200);
+  assert.equal((await app.request("/hooks/gl")).status, 401);
+  assert.equal((await app.request("/hooks/gl", get(AGENT, AGENT_SLOT))).status, 403);
+  assert.equal((await app.request("/hooks/gl", get(INSTANCE_TOKEN))).status, 200);
 });
 
 test("starting a run is Instance-band: a control token starts nothing", async () => {

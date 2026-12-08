@@ -23,13 +23,12 @@ export const OPERATOR_BOUNDARY = "jr2-operator-boundary";
 export const OPERATOR_SERVICE_ACCOUNT = "jr2-controller-manager";
 
 /** The kinds that the operator's ClusterRole can write, by API group (operator/config/rbac/role.yaml). Each is
- * namespaced. `repos` is the Repo kind of before the Repo cache, which the ClusterRole still names. */
+ * namespaced. */
 const WRITTEN: ReadonlyArray<[group: string, resources: readonly string[]]> = [
   ["", ["pods", "services", "configmaps"]],
   ["networking.k8s.io", ["networkpolicies"]],
   ["agents.x-k8s.io", ["sandboxes"]],
   ["jr2.dev", ["workspaces", "commands"]],
-  ["core.jr2.dev", ["repos"]],
 ];
 
 type Json = Record<string, unknown>;
