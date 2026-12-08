@@ -67,12 +67,6 @@ Layers, each a backstop for the one before:
   not act. The guard's read of the kernel's count reports the kill (below). The guest's own kernel and agent use memory
   of the VM, so the VM gets that memory on top of the Size (ADR-0060), else the guest kills before the container reaches
   its limit, which the guard never sees.
-- **The gVisor case.** gVisor's kernel shows the memory files of cgroup v1, so the guard reads the usage and the limit
-  there, and the trial pod of `jr2 up` checks that they are there (ADR-0085). The guard ends a hog that grows over some
-  polls. A spike that is faster than the poll meets the node's kernel, which ends the whole container, and layer 5 tells
-  it. Measured on kind (2026-12-05, a pod of 128 MiB and a process that took 240 MiB at once): the container ended
-  `OOMKilled` with exit 137 and started again in less than a second; a file in `/work` stayed, and the files in `/tmp`
-  and in the home folder of the image were gone.
 - **The node's-kernel case.** The kubelet sets `memory.oom.group`, so a kernel kill ends the whole container, and layer
   5 tells it. On a node whose owner set the kubelet's `singleProcessOOMKill: true`, the kernel ends one process there
   too, and the guard's read of the count reports it.
@@ -194,8 +188,8 @@ cgroup replaces layer 4's polling.
 - The Instance Custodian has no Sandbox, so it has no guard and no notice
   ([ADR-0031](0031-menu-only-agents-run-on-the-instance-harness.md)).
 - **Outside the VM case, a fast spike costs the Sandbox all but its volumes.** The guard catches growth over some polls.
-  The notice says what was lost, and the Agent installs a package again. This is one cost of the gVisor case and of the
-  node's-kernel case (ADR-0085).
+  The notice says what was lost, and the Agent installs a package again. This is one cost of the node's-kernel case
+  (ADR-0085).
 - A kernel kill of the container (layer 5) is read from the container's last end, which the status keeps until the
   container ends again. So two such kills before the next step boundary or admission are told as one, and a kernel kill
   that a later end of another kind replaces is told with no cause.

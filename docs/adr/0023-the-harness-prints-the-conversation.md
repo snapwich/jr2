@@ -113,11 +113,11 @@ Orchestrator also keeps each conversation for as long as it keeps its run.
   it. The Harness writes each entry locally first, and then sends the entries in batches to the Orchestrator while the
   Turn runs, on `POST /agents/<iid>/conversation`, on the Orchestrator's listener for Harnesses
   ([ADR-0013](0013-the-agent-reaches-its-machine-through-a-container-it-cannot-read.md),
-  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The listener proves the Harness's key and gives the
-  request the control token of that Harness's placement: a Workspace's Custodian, or the Instance Custodian. A bearer
-  that the Harness sent is dropped, and the Instance token is never a control token. The route takes entries only for an
-  iid that the run's admission ledger places in the token's placement, and only when the slot that the Harness states is
-  the ledger's ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It checks the
+  [ADR-0058](0058-a-harness-answers-the-orchestrator-alone.md)). The listener proves the Harness's key, which is its
+  control credential, and so knows the Harness's placement: a Sandbox's Custodian, or the Instance Custodian. A bearer
+  that the Harness sent is dropped, and the Instance token does not open this route. The route takes entries only for an
+  iid that the run's admission ledger places in that placement, and only when the slot that the Harness states is the
+  ledger's ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). It checks the
   ledger, not the live registration: the ledger outlives the Turn and the run's end, so a batch that comes after the
   Turn's sweep or after the run ended is still kept, and those are the entries that tell how a run ended. The Harness
   starts a send of its pending entries when the model's answer ends (before its picks run) and at a Turn's end, and does

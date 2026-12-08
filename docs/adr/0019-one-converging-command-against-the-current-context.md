@@ -111,22 +111,21 @@ The layers of `up`:
   personal key never enters a cluster silently: only by that explicit, warned choice.
 - **The Fence**: `up` writes NetworkPolicies in the Instance's namespace and nothing else: the policy that denies all
   traffic of each Sandbox and Command pod, before the first such pod, and the policies of the Instance's own pods
-  (ADR-0084). The operator writes the policy of each pair. Then `up` checks the Fence with a one-shot pair, a pod as a
-  Sandbox is and a Custodian for it, and refuses to converge while it does not hold: a cluster whose CNI enforces no
-  NetworkPolicy, or enforces it only some time after a pod starts, fails that check, and the refusal names the CNI as
-  the likely cause. `up` installs no CNI and no part of one. ADR-0084 states what the check proves and what it cannot
-  see.
+  (ADR-0084). The operator writes the policy of each pair. Then `up` checks the Fence with one short pod, made as a
+  Sandbox is, and refuses to converge while it does not hold: a cluster whose CNI enforces no NetworkPolicy, or enforces
+  it only some time after a pod starts, fails that check, and the refusal names the CNI as the likely cause. `up`
+  installs no CNI and no part of one. ADR-0084 states what the check proves and what it cannot see.
 - **The kernel boundary**: at each converge of an Instance whose Machines have a Workspace, `up` finds the Instance's
-  Isolation case and prints it: the VM case where a Sandbox node has Kata with jr2's handler, the gVisor case where one
-  serves gVisor, and the node's-kernel case otherwise (ADR-0085). It installs none of them. Outside the VM case the line
-  is a warning that names what the case lacks and that `jr2 cluster init` gives the VM case on a node with KVM. It
-  judges the case's runtime with a trial pod, a pod of the Instance's namespace, on each Sandbox node that serves it,
-  and refuses a node that fails, with the node and the fact. With `operator.manage: false` it reads the facts of each
-  Sandbox node from the record that `jr2 cluster init` writes, and makes no pod in `jr2-system`. In the VM case it
-  prints the vsock listeners of each Sandbox node's network namespace, and refuses a node whose `/dev/shm` cannot hold
-  one Sandbox's VM. For Docker access, it refuses each Machine whose `workspace()` asks for it outside the VM case, sets
-  the Pod Security level of the Instance's namespace, and applies and proves the admission policy
-  `jr2-sandbox-privileged`, which is a cluster-wide object under the first-contact confirmation (ADR-0085).
+  Isolation case and prints it: the VM case where a Sandbox node has Kata with jr2's handler, and the node's-kernel case
+  otherwise (ADR-0085). It installs no runtime. Outside the VM case the line is a warning that names what the case lacks
+  and that `jr2 cluster init` gives the VM case on a node with KVM. It judges the case's runtime with a trial pod, a pod
+  of the Instance's namespace, on each Sandbox node that serves it, and refuses a node that fails, with the node and the
+  fact. With `operator.manage: false` it reads the facts of each Sandbox node from the record that `jr2 cluster init`
+  writes, and makes no pod in `jr2-system`. In the VM case it prints the vsock listeners of each Sandbox node's network
+  namespace, and refuses a node whose `/dev/shm` cannot hold one Sandbox's VM. For Docker access, it refuses each
+  Machine whose `workspace()` asks for it outside the VM case, sets the Pod Security level of the Instance's namespace,
+  and applies and proves the admission policy `jr2-sandbox-privileged`, which is a cluster-wide object under the
+  first-contact confirmation (ADR-0085).
 - **The Kubernetes version**: `up` reads the server's version and refuses below 1.30, a Workspace or the Instance
   Custodian below 1.33, where the ServiceCIDR object states the Service range, and an Agent with a guest harness below
   1.35 (ADR-0037). It refuses a Workspace whose User Container or Docker daemon states no split of the Size on a server

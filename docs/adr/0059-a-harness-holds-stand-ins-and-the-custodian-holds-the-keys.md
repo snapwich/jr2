@@ -330,17 +330,17 @@ Sandbox hold Stand-ins.
     each reader refuses a name of this role in any ASCII case, such as `Https_Proxy`, because programs read these names
     in more than one case), `loader` (a variable that makes node, OpenSSL, glibc or ld.so load code from a path, such as
     `LD_PRELOAD`, `NODE_OPTIONS` and `OPENSSL_CONF`), `container` (what jr2 sets in the container of the Sandbox Image:
-    `PATH`, `HOME`, the CPU hints) and `domain` (what the Harness sets in the env of the Agent's domain alone: `TMPDIR`,
-    git's system config). The operator, `jr2 up` and the Harness each keep their lists, and a test of each compares them
-    with the table. No Held secret takes a name of any role, because its Stand-in is an env value of that name in the
-    Agent's domain: `jr2 up` refuses it (R2), the operator at converge, and the Harness at its start. A `JR2_` name is
-    jr2's too: `jr2 up` refuses it as a Held secret's name, and the operator refuses each but `JR2_PROVIDER_API_KEY`,
-    the Held secret that jr2 makes itself. The env of a Workspace and of a command refuses each role but `domain`, and
-    each `JR2_` name, because a name that they set would replace the trust, the route or the code that jr2 gives; a
-    command's container is not the Agent's domain. `sandbox.env` refuses what a Workspace's env refuses (R11).
-    `harness.env` refuses `trust`, `proxy`, `loader`, `HOME` and each `JR2_` name (R11): the Harness process takes no
-    CA, no proxy, no code from a path and no `HOME` but its own. The operator also takes the trust variables from the
-    list that sets them, so the two cannot differ.
+    `PATH`, `HOME`, the CPU hints) and `domain` (what the Harness sets in the env of each program that it starts in the
+    Sandbox: `TMPDIR`, git's system config). The operator, `jr2 up` and the Harness each keep their lists, and a test of
+    each compares them with the table. No Held secret takes a name of any role, because its Stand-in is an env value of
+    that name in each program of the Sandbox: `jr2 up` refuses it (R2), the operator at converge, and the Harness at its
+    start. A `JR2_` name is jr2's too: `jr2 up` refuses it as a Held secret's name, and the operator refuses each but
+    `JR2_PROVIDER_API_KEY`, the Held secret that jr2 makes itself. The env of a Workspace and of a command refuses each
+    role but `domain`, and each `JR2_` name, because a name that they set would replace the trust, the route or the code
+    that jr2 gives; the Harness starts no program in a command's container, so a `domain` name there replaces nothing.
+    `sandbox.env` refuses what a Workspace's env refuses (R11). `harness.env` refuses `trust`, `proxy`, `loader`, `HOME`
+    and each `JR2_` name (R11): the Harness process takes no CA, no proxy, no code from a path and no `HOME` but its
+    own. The operator also takes the trust variables from the list that sets them, so the two cannot differ.
 
   A copy of `bundle.crt` is in `/work`, for what has no env of jr2's: git in the User Container reads it through the
   checkout's own config (ADR-0005), and Workspace code mounts it into a container that Docker starts

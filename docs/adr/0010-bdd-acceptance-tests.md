@@ -53,16 +53,14 @@ Cucumber.js**, living in a top-level `./features/` workspace package (`@jr2/e2e`
   at a pinned version, which the tier's recipe installs: the kind config turns kind's own CNI off, because kindnet does
   not hold the Fence from a pod's first packet and `jr2 up` refuses it (ADR-0084). **The tier runs in the VM case, so it
   needs KVM on the host**: each Sandbox of the tier runs on a kernel of its own, as on a cluster whose nodes have KVM
-  and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. Each other Isolation case runs
-  as its own profile, on a kind cluster of its own, so a run in one case never stands in for a run in another: the
-  node's-kernel case on a cluster with no `jr2 cluster init` (`@nokvm`), and the gVisor case on a cluster whose node the
-  recipe gives gVisor's runtime and a RuntimeClass `gvisor` (`@gvisor`), because no command of jr2's installs gVisor.
-  The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not run Kata's path for the
-  systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no tier of this ADR does.
-  Namespace-as-identity makes the scenario the isolation unit here too, so nothing is instance-bound to the cluster.
-  **The host address behind the provider's name is discovered, not assumed.** The scripted provider runs host-side. A
-  Harness reaches it through the `proxy` of its Custodian, which dials it, and the dial guard permits its private
-  address because the Instance's config names the provider by that exact name or address
+  and Kata. The scenarios whose claim needs a kernel of its own are also tagged `@kvm`. The node's-kernel case runs as
+  its own profile, on a kind cluster of its own with no `jr2 cluster init` (`@nokvm`), so a run in one case never stands
+  in for a run in the other. The kind config that jr2 ships sets the cgroupfs driver on the node, so the tier does not
+  run Kata's path for the systemd cgroup driver; a cluster whose nodes use the systemd driver runs that path, and no
+  tier of this ADR does. Namespace-as-identity makes the scenario the isolation unit here too, so nothing is
+  instance-bound to the cluster. **The host address behind the provider's name is discovered, not assumed.** The
+  scripted provider runs host-side. A Harness reaches it through the `proxy` of its Custodian, which dials it, and the
+  dial guard permits its private address because the Instance's config names the provider by that exact name or address
   ([ADR-0059](0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)). So the tier needs the one address
   that routes from the cluster back to this process — and it is not the same on every machine. On Linux the daemon IS
   the host, so the kind bridge's gateway is the answer. Under a VM-backed daemon (colima, Docker Desktop) that gateway

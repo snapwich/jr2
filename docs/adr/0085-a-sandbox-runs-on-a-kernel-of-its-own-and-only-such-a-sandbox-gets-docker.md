@@ -19,24 +19,22 @@ cluster that cannot give that boundary.
   ([ADR-0005](0005-sandbox-pod-composition.md)). The Harness, the Effector and each secret are outside it, in the
   Sandbox's Custodian ([ADR-0076](0076-an-agents-control-credential-lives-only-where-no-workspace-code-runs.md)). A
   Command pod runs Workspace code too, so it runs as a Sandbox does, in each case.
-- **The Isolation case is a fact of the Instance, and it has three values.** An Instance has the first one that its
+- **The Isolation case is a fact of the Instance, and it has two values.** An Instance has the first one that its
   Sandbox nodes can give:
   1. **The VM case**: at least one Sandbox node has Kata with jr2's handler (below). Each Sandbox has a kernel of its
      own, in a virtual machine.
-  2. **The gVisor case**: no Sandbox node gives the VM case, and a Sandbox node serves a RuntimeClass `gvisor`. Each
-     Sandbox has gVisor's kernel, which is a process on the node.
-  3. **The node's-kernel case**: neither. Each Sandbox is a pod of regular containers that share the node's kernel.
+  2. **The node's-kernel case**: no Sandbox node gives the VM case. Each Sandbox is a pod of regular containers that
+     share the node's kernel.
 
   The case follows what the cluster has, not what its hardware could give: `jr2 up` installs no runtime and changes no
   node ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). It is not a fact of one Sandbox, and no
   Sandbox chooses it. No setting of the admin refuses a case.
 
 - **`jr2 up` finds the case at each converge and prints it.** It finds the case once at each converge of an Instance
-  whose Machines have a Workspace, and prints it each time. Outside the VM case the line is a warning. In the
-  node's-kernel case it says that a Sandbox there has no kernel boundary. In the gVisor case it says what that case
-  costs (below). In both it says that `jr2 cluster init` gives the VM case on a node with KVM. A converge that does not
-  find the case, because no Machine has a Workspace or because no Sandbox node is there now, keeps the case that the
-  last converge wrote, and when a Machine has a Workspace it says so in one line. A held run
+  whose Machines have a Workspace, and prints it each time. In the node's-kernel case the line is a warning: it says
+  that a Sandbox there has no kernel boundary, and that `jr2 cluster init` gives the VM case on a node with KVM. A
+  converge that does not find the case, because no Machine has a Workspace or because no Sandbox node is there now,
+  keeps the case that the last converge wrote, and when a Machine has a Workspace it says so in one line. A held run
   ([ADR-0069](0069-the-orchestrator-is-a-kit-image-and-an-instance-publishes-its-assembly.md)) can make a Sandbox after
   a converge whose Machines have none, and a Sandbox that waits for a node can land on a node that no converge read; so
   neither gets a lower case in silence. A read of a node's runtime that fails stops the converge, with the node and the
@@ -70,9 +68,7 @@ cluster that cannot give that boundary.
   each short pod of the same kind in that namespace that is older than 6 minutes, two times the 3 minutes that a command
   waits for its own pod: an interrupted command left it. `jr2 down` removes the Instance's namespace with the rest. In
   the VM case the pod must start, run on a kernel other than the node's (a node that reports no kernel version fails
-  it), have the seccomp mode 2, and see its emptyDir as a block device of the guest. In the gVisor case it must start,
-  run on a kernel other than the node's, and see the memory files that the guest agent's guard reads
-  ([ADR-0061](0061-a-memory-kill-ends-the-agents-processes-not-the-sandbox.md)). A wrong section of a handler's
+  it), have the seccomp mode 2, and see its emptyDir as a block device of the guest. A wrong section of a handler's
   configuration fails open, with no error, so the trial checks what the guest does, not the file. A node that fails the
   trial is a refusal, with the node and the fact. When the pod cannot start, the cause is the runtime's event for it,
   from the runtime's second failure: the kubelet makes the pod again after one, and one can be a guest that started late
@@ -187,14 +183,6 @@ cluster that cannot give that boundary.
   in the guest, which a Sandbox does not have. It is not measured with Docker work, which grows virtiofsd (257 MiB in an
   earlier measure), or on arm64. The scheduler and a ResourceQuota count it with no code of jr2's, and `jr2 up` adds it
   in its capacity lines.
-- **The gVisor case costs file speed, and a sudden use of memory there ends the whole container.** Measured on one kind
-  node (2026-12-05, gVisor's `systrap` platform with `directfs`), a storm of 5,000 small files (create, stat, read and
-  unlink) on `/work` took 2.14 to 2.20 s on gVisor, 0.14 s as a regular container and 0.13 s on jr2's Kata; the `stat`
-  part took 410 to 418 ms, against 7 ms and 4 to 5 ms. The git part of that measure failed on gVisor in both runs and as
-  a regular container in one, so it compares nothing. A process there that takes memory faster than the guest agent's
-  guard reads it meets the node's kernel, which ends the whole container: `/work` stays, and each process and each file
-  outside `/work` is lost (ADR-0061). So the gVisor case is for a cluster that has no VM runtime, and its warning says
-  both costs.
 - **A Sandbox can reach the node's vsock listeners, and `jr2 up` says so at each converge.** A process in a Kata guest
   can connect to each vsock listener of its node with no privilege, and no rule of the Fence sees vsock. In the VM case,
   at each converge, `jr2 up` prints, for each Sandbox node, the port of each vsock listener in the node's network
@@ -213,12 +201,12 @@ cluster that cannot give that boundary.
   ([ADR-0049](0049-a-machine-carries-its-parts-and-composes-by-invoke.md)). The object form holds the daemon's share of
   the Size (below). A customization can change the value, as it can change the Size: Docker access gives Workspace code
   nothing of jr2's (below).
-- **Only a Sandbox in the VM case can have Docker access.** In the gVisor case and the node's-kernel case, `jr2 up`
-  refuses each registered Machine whose `workspace()` asks for Docker access, and names the Machine, the Workspace and
-  the case. The operator refuses such a Workspace object too, with the same reason, as a second guard, as the admission
-  policy below is a third. jr2 never gives such a Workspace less in silence: a Docker daemon needs a privileged
-  container (below), which on the node's kernel is root on the node, and a Workspace that got no Docker would fail later
-  for a reason that it cannot see.
+- **Only a Sandbox in the VM case can have Docker access.** In the node's-kernel case, `jr2 up` refuses each registered
+  Machine whose `workspace()` asks for Docker access, and names the Machine, the Workspace and the case. The operator
+  refuses such a Workspace object too, with the same reason, as a second guard, as the admission policy below is a
+  third. jr2 never gives such a Workspace less in silence: a Docker daemon needs a privileged container (below), which
+  on the node's kernel is root on the node, and a Workspace that got no Docker would fail later for a reason that it
+  cannot see.
 - **The daemon is a container of the Sandbox pod, `dockerd`, from a Kit image of jr2's, `jr2-dockerd`.** The image holds
   Docker at a version that jr2 pins. The container is privileged in the guest, and the daemon runs as root there. The
   privilege is privilege in the guest: the node is held by the guest's kernel boundary (above). A privileged container
@@ -335,9 +323,16 @@ cluster that cannot give that boundary.
 
 ## Considered options
 
-- **gVisor as the first case.** Rejected: its file metadata is 16 times slower than a regular container's in the measure
-  above (10 to 35 times in an earlier one), and a sudden use of memory ends the whole container, where a Kata guest
-  loses one process (ADR-0061). It is the second case, for a cluster with no VM runtime.
+- **A gVisor case**, in which a Sandbox node that serves a RuntimeClass `gvisor` gives each Sandbox gVisor's kernel, a
+  process on the node. Rejected as the first case, for the two costs below. Deferred as a case between the two, for a
+  cluster with no VM runtime: v1 does not have it. Measured on one kind node (2026-12-05, gVisor's `systrap` platform
+  with `directfs`), a storm of 5,000 small files (create, stat, read and unlink) on `/work` took 2.14 to 2.20 s on
+  gVisor, 0.14 s as a regular container and 0.13 s on jr2's Kata; the `stat` part took 410 to 418 ms, against 7 ms and 4
+  to 5 ms. The git part of that measure failed on gVisor in both runs and as a regular container in one, so it compares
+  nothing. A sudden use of memory there ends the whole container, where a Kata guest loses one process (ADR-0061): a pod
+  of 128 MiB and a process that took 240 MiB at once ended `OOMKilled` with exit 137 and started again in less than a
+  second, a file in `/work` stayed, and the files in `/tmp` and in the home folder of the image were gone. No command of
+  jr2's installs gVisor.
 - **Agent Substrate and OpenShell.** Rejected: neither runs Docker inside a Sandbox. Substrate also has no exec, and it
   has an API of its own. The Egress list keeps a shape that is close to Substrate's policy, at low cost, so the door to
   it stays open.

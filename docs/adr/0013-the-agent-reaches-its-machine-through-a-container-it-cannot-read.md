@@ -88,17 +88,17 @@ is needed either (ADR-0006).
 
 - **A key, because the boundary is otherwise theater.** A network rule bounds where a pod may talk. Only a key bounds
   what a caller may do.
-  - **The key of a placement's Harness.** The Orchestrator reads a Harness's public key from the status of its Workspace
-    object, or from its config for the Instance Harness (ADR-0058). A call that it signs authorizes exactly: read and
-    deliver to agent registrations **whose placement is this one** and whose slot is the slot that the Harness states
-    for the conversation (ADR-0076). It opens no other route. It does not reach a Gate: a Gate refuses every principal
-    of an Agent. It does not reach a registration of another placement.
+  - **The control credential: the key of a placement's Harness.** The Orchestrator reads a Harness's public key from the
+    status of its Workspace object, or from its config for the Instance Harness (ADR-0058). A call that it signs
+    authorizes exactly: read and deliver to agent registrations **whose placement is this one** and whose slot is the
+    slot that the Harness states for the conversation (ADR-0076). It opens no other route. It does not reach a Gate: a
+    Gate refuses the control credential of each Harness. It does not reach a registration of another placement.
   - **Instance token**: the human/CLI credential for Gates and run control. Minted into an in-cluster Secret at
     `jr2 up`; the CLI reads it over the kube API (RBAC is the gate) while port-forwarding the Service
     ([ADR-0019](0019-one-converging-command-against-the-current-context.md)). It is one Caller among others: a named
     Caller token, a JWT and a Hook reach Gates within their scopes
-    ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)). No Caller is a
-    principal of an Agent.
+    ([ADR-0078](0078-a-caller-comes-from-one-authenticator-seam-and-acts-within-its-scopes.md)). No Caller holds a
+    control credential.
   - **The Instance-token door.** The Instance token may also read any Agent's surface and deliver to it
     (`GET /agents/:iid/surface`, `POST /agents/:iid/events`), because it is the operator. That is the operator speaking
     AS the Agent: it reads the Agent's Menu and Allowed picks and its picks are judged as the Agent's (they carry the
