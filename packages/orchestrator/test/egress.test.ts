@@ -167,13 +167,12 @@ test("the config load checks only that egress is a list; jr2 up refuses a bad en
   assert.deepEqual(unset.egress, ["", undefined]);
   const w = walk({ workspaces: [ws()] });
   assert.doesNotThrow(() => refuseEffectSecrets(unset, w, { egress: false }), "the door");
-  for (const check of [refuseEffectSecrets, secretPlacementsOf]) {
-    assert.throws(
-      () => check(unset, w),
-      (err: Error) => err.message.startsWith('jr2.config.ts at egress[0] "" is empty'),
-      check.name,
-    );
-  }
+  // `jr2 up` and `jr2 check` refuse it in the converged facts' refusals (`egressFactsOf`).
+  assert.doesNotThrow(() => refuseEffectSecrets(unset, w), "it reads no Egress list");
+  assert.throws(
+    () => secretPlacementsOf(unset, w),
+    (err: Error) => err.message.startsWith('jr2.config.ts at egress[0] "" is empty'),
+  );
   process.env[env] = "llm.example.com:8000";
   try {
     const set = await fromEnv();

@@ -131,7 +131,7 @@ export type HeldPodPlan = {
  */
 export type PodEgress = { list: EgressItem[]; effector: HostPort[]; repos: HostPort[] };
 
-/** The Egress parts of a pod in the door's walk, which does not derive them (`refuseEffectSecrets`). */
+/** The Egress parts of a pod in `refuseEffectSecrets`, which does not derive them. */
 const NO_EGRESS: PodEgress = { list: [], effector: [], repos: [] };
 /** The config path of the Instance's Egress list, as a refusal and a warning name it. */
 const INSTANCE_EGRESS_AT = "jr2.config.ts at egress";
@@ -200,19 +200,17 @@ export type SecretPlacements = {
 
 /**
  * The refusals that need only the config and the walk, never the cluster: a name listed twice, a
- * name an Effect or a `workspace()` names that the list does not hold, a literal Effect secret
- * shorter than 8 characters, and a host that a pod reaches with no secret and that its Egress list
- * does not permit (ADR-0084). `jr2 up` and `jr2 check` run it right after the walk, before anything
- * is built or applied.
+ * name an Effect or a `workspace()` names that the list does not hold, and a literal Effect secret
+ * shorter than 8 characters. `jr2 up`, `jr2 check` and the Orchestrator's door run it right after
+ * the walk, before anything is built or applied.
  *
- * The Orchestrator's door runs it with `egress: false`. The door loads `jr2.config.ts` with no
- * `.env`, so a key that the host reads from `.env` (a provider's `apiKey`) is absent there, and the
- * provider's host would read as one with no secret. The Egress refusals are the host's alone, as
- * the urls of the `mcp` block are.
+ * It reads no Egress list: the door loads `jr2.config.ts` with no `.env`, so an entry that reads
+ * `.env` is empty there. `jr2 up` and `jr2 check` refuse a bad entry in `convergedConfigRefusals`
+ * (`egressFactsOf`), host-side. `_opts` is read by nothing.
  */
-export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, opts: { egress?: boolean } = {}): void {
+export function refuseEffectSecrets(config: JR2Config, walk: PlacementWalk, _opts: { egress?: boolean } = {}): void {
   const { entries, namedBy } = namesOf(config, walk);
-  heldPodsOf(config, walk, new Set(entries.map((e) => e.name)), opts.egress ?? true);
+  heldPodsOf(config, walk, new Set(entries.map((e) => e.name)), false);
   for (const e of entries) {
     // An empty value is refused later with the list's own rule (`sourceOf`): it is an unset variable.
     if (namedBy.has(e.name) && e.value) shortRefusal(e, e.value.length);
@@ -701,8 +699,8 @@ function sharedPodKey(pod: string, label: string): Error {
  * Each Custodian and the Held secrets it gets: a Workspace's `secrets` plus its Agents' providers'
  * claims, the Instance Harness's `"none"` Agents' claims. A `workspace()` that lists a name the list
  * does not hold is refused with the line to add. Two pods of one key are refused
- * ({@link sharedPodKey}). With `egress` false, each pod's Egress list is empty and its refusals do
- * not run: the door's walk, which has no `.env` (`refuseEffectSecrets`).
+ * ({@link sharedPodKey}). With `egress` false, each pod's Egress list is empty and is not parsed
+ * (`refuseEffectSecrets`).
  */
 function heldPodsOf(
   config: JR2Config,
@@ -718,7 +716,7 @@ function heldPodsOf(
   const pods: HeldPodPlan[] = [];
   const redundant: Array<{ label: string; name: string }> = [];
   // Parsed here, host-side, and not at the config load: in-cluster an entry that reads `.env` is
-  // empty (ADR-0084). The door (`egress` false) does not parse it.
+  // empty (ADR-0084). `refuseEffectSecrets` (`egress` false) does not parse it.
   const instanceList = egress ? parseEgressList(INSTANCE_EGRESS_AT, config.egress ?? []) : [];
   // The secret of each remote MCP server that the pod's Agents name (ADR-0079), with the servers:
   // the Agent claims it by naming the server, as it claims a model key by naming a model. A name
