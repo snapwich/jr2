@@ -3833,9 +3833,11 @@ test("checkVerdicts reads every line provider-preflight.ts writes: the format is
   );
 });
 
-test("podFault: the hint follows the kubelet's reason", () => {
-  const images = { harnessImage: "ghcr.io/x/jr2-harness:1" };
-  const where = { where: "the Sandbox nodes" };
+test("podFault: the hint follows the kubelet's reason, and names the check pod's own place, image and objects (ADR-0019, ADR-0052)", () => {
+  const pod = {
+    object: "jr2-provider-preflight-ab12cd34-0",
+    images: { harness: "ghcr.io/x/jr2-harness:1", proxy: "ghcr.io/x/jr2-proxy:1" },
+  };
   const end = (over: Partial<PodEnd>): PodEnd => ({
     phase: "stuck",
     started: false,
@@ -3843,23 +3845,30 @@ test("podFault: the hint follows the kubelet's reason", () => {
     reasons: [],
     ...over,
   });
+  // The check pod has no Sandbox placement: it lands where an ordinary pod lands, so no hint names the Sandbox nodes.
+  const pull = podFault(end({ stuck: "check: ErrImagePull" }), pod);
+  assert.match(pull, /cannot pull ghcr\.io\/x\/jr2-harness:1/);
+  assert.match(pull, /where an ordinary pod of the Instance's namespace lands \(ADR-0052\)/);
+  assert.doesNotMatch(pull, /Sandbox|Instance Harness/);
+  assert.match(podFault(end({ stuck: "proxy: ImagePullBackOff" }), pod), /cannot pull ghcr\.io\/x\/jr2-proxy:1/);
+  // The check container gets no `harness.env` and no `harness.envFrom`: its env names only its own ConfigMap.
+  const config = podFault(end({ stuck: "check: CreateContainerConfigError" }), pod);
+  assert.doesNotMatch(config, /harness\.env/);
+  assert.match(config, /ConfigMap jr2-provider-preflight-ab12cd34-0 .* a jr2 defect/);
+  // Its volumes: its own ConfigMaps and the Secret of the held values, or a Secret that a `valueFrom` names. No
+  // Stand-in is in a Secret.
+  const mount = podFault(end({ stuck: 'FailedMount: MountVolume.SetUp failed for volume "held-secrets"' }), pod);
+  assert.doesNotMatch(mount, /Stand-in/);
+  assert.match(mount, /jr2-provider-preflight-ab12cd34-0-trust/);
+  assert.match(mount, /Secret jr2-provider-preflight-ab12cd34-0-held/);
+  assert.match(mount, /valueFrom/);
   assert.match(
-    podFault(end({ stuck: "check: ErrImagePull" }), where, images),
-    /cannot pull ghcr\.io\/x\/jr2-harness:1/,
-  );
-  assert.match(podFault(end({ stuck: "check: CreateContainerConfigError" }), where, images), /harness\.envFrom/);
-  assert.match(
-    podFault(end({ stuck: 'FailedMount: MountVolume.SetUp failed for volume "ca"' }), where, images),
-    /its trust ConfigMap or its Stand-in Secret is missing; a jr2 defect/,
-  );
-  assert.match(
-    podFault(end({ phase: "Failed", reasons: ["check: terminated OOMKilled"] }), where, images),
+    podFault(end({ phase: "Failed", reasons: ["check: terminated OOMKilled"] }), pod),
     /the check container's limit is 512Mi/,
   );
-  assert.match(
-    podFault(end({ phase: "timeout" }), where, images),
-    /did not start in 300s .*no node on the Sandbox nodes fits it/,
-  );
+  const late = podFault(end({ phase: "timeout" }), pod);
+  assert.match(late, /did not start in 300s .*no node fits it/);
+  assert.doesNotMatch(late, /Sandbox|Instance Harness/);
 });
 
 test("tlsCauses: nothing for a fault that names no failed TLS handshake", () => {

@@ -124,6 +124,7 @@ import { stageAssembly, stagedCopyOf } from "../assembly.ts";
 import { checkFence, fenceRefusal } from "../fence-check.ts";
 import {
   CHECK_CONTAINER,
+  CHECK_PROXY_CONTAINER,
   checkHeldSecret,
   checkPodObjectNames,
   checkPodObjects,
@@ -3328,7 +3329,7 @@ async function preflightProviders(
     const output = end?.output || lastLive;
     const verdicts = checkVerdicts(output);
     const started = checkStarts(output);
-    const images = { harnessImage: opts.images.harness };
+    const at = { object, images: opts.images };
     for (const p of checkPod.providers) {
       for (const model of p.models) {
         const verdict = verdicts.get(model) ?? live.get(model);
@@ -3336,7 +3337,7 @@ async function preflightProviders(
           if (!said.has(model)) sayVerdict(io, model, verdict);
           continue;
         }
-        const pod = () => podFault(end!, checkPod, images);
+        const pod = () => podFault(end!, at);
         const why =
           verdict?.reason ??
           refused ??
@@ -3357,8 +3358,8 @@ async function preflightProviders(
               `mcp: "${m.server}" at ${m.url} was not checked from ${CHECK_POD_WHERE}: ` +
                 (refused ??
                   (startedMcp.has(m.server)
-                    ? `the check pod stopped while it listed this server: ${podFault(end!, checkPod, images)}`
-                    : `the check pod stopped before it reached this server: ${podFault(end!, checkPod, images)}`)),
+                    ? `the check pod stopped while it listed this server: ${podFault(end!, at)}`
+                    : `the check pod stopped before it reached this server: ${podFault(end!, at)}`)),
             ],
             said: [],
           };
@@ -3678,31 +3679,37 @@ export function checkVerdicts(output: string): Map<string, CheckVerdict> {
 
 /**
  * Why a check pod said nothing of a model, from how it ended (`PodEnd`): the hint follows the reason
- * the kubelet gave. Exported for its test.
+ * the kubelet gave. The check pod has no Sandbox placement: it lands where an ordinary pod of the Instance's namespace
+ * lands (ADR-0052). Its env names only its own ConfigMap, and its volumes are its own objects (`checkPodObjects`) and
+ * the Secret that a Held secret's `valueFrom` names (ADR-0019). Exported for its test.
  */
-export function podFault(end: PodEnd, checkPod: Pick<CheckPod, "where">, images: { harnessImage: string }): string {
+export function podFault(end: PodEnd, pod: { object: string; images: { harness: string; proxy: string } }): string {
   const said = end.reasons.length ? ` (${end.reasons.join("; ")})` : "";
   const stuck = end.stuck ?? "";
+  const o = pod.object;
   if (/ErrImagePull|ImagePullBackOff|InvalidImageName/.test(stuck)) {
+    // `stuck` starts with the name of the container that cannot start.
+    const image = stuck.startsWith(`${CHECK_PROXY_CONTAINER}:`) ? pod.images.proxy : pod.images.harness;
     return (
-      `the check pod cannot start: ${stuck}${said} — a node on ${checkPod.where} cannot pull ` +
-      `${images.harnessImage}; check \`registry\` or ` +
-      "`kitRegistry`, and that those nodes can pull from it"
+      `the check pod cannot start: ${stuck}${said} — a node cannot pull ${image}; the check pod lands where an ` +
+      "ordinary pod of the Instance's namespace lands (ADR-0052): check `registry` or `kitRegistry`, and that the " +
+      "cluster's nodes can pull from it"
     );
   }
   if (/CreateContainerConfigError/.test(stuck)) {
-    // The env of the check container: what `harness.env` and `harness.envFrom` name.
+    // The env of the check container names one key of one object: the harness config in its own ConfigMap.
     return (
-      `the check pod cannot start: ${stuck}${said} — a Secret, a ConfigMap or a key that the Harness env names ` +
-      "is missing (a `harness.envFrom` Secret, or a `harness.env` valueFrom)"
+      `the check pod cannot start: ${stuck}${said} — the harness config in the ConfigMap ${o} is missing, which ` +
+      "`jr2 up` wrote before the pod; a jr2 defect, not a fault of the provider: run `jr2 up` again"
     );
   }
   if (stuck.startsWith("FailedMount")) {
-    // A volume of the check pod: its trust ConfigMap or its Stand-in Secret, which `jr2 up` wrote
-    // before the pod (ADR-0084).
+    // A volume of the check pod: an object that `jr2 up` wrote before the pod, or the user's Secret of a Held secret.
     return (
-      `the check pod cannot start: ${stuck} — its trust ConfigMap or its Stand-in Secret is missing; ` +
-      "a jr2 defect, not a fault of the provider: run `jr2 up` again"
+      `the check pod cannot start: ${stuck} — a volume of it is missing. The ConfigMaps ${o} and ${o}-trust and ` +
+      `the Secret ${checkHeldSecret(o)} (the literal values of the Held secrets) are jr2 up's own: when one is ` +
+      "missing, that is a jr2 defect, not a fault of the provider: run `jr2 up` again. A Secret that a Held " +
+      "secret's `valueFrom` names is the cluster's: make sure that it exists and holds that key"
     );
   }
   const oom = [stuck, ...end.reasons].find((r) => /OOMKilled/.test(r));
@@ -3715,7 +3722,8 @@ export function podFault(end: PodEnd, checkPod: Pick<CheckPod, "where">, images:
   if (end.phase === "timeout") {
     return end.started
       ? `the check did not end in time${said}`
-      : `the check pod did not start in ${CHECK_START_SECONDS}s${said} — no node on ${checkPod.where} fits it, or its image pulls are slow`;
+      : `the check pod did not start in ${CHECK_START_SECONDS}s${said} — no node fits it (it lands where an ordinary ` +
+          "pod of the Instance's namespace lands, ADR-0052), or its image pulls are slow";
   }
   if (!end.output.trim()) {
     return `the check pod ended ${end.phase}${said}, and jr2 up could not read its log — run \`jr2 up\` again`;
