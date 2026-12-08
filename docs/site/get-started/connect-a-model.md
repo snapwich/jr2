@@ -209,11 +209,12 @@ it converges. It is the first `jr2 up` that reaches the model.
 
 == Anthropic
 
-The API key is a [Held secret](../reference/glossary.md#held-secret). In this Instance, `jr2 up` gives its value only to
-the Custodian. The Custodian is a part of the Instance in which no Agent executes code. The
-[Harness](../reference/glossary.md#harness), where the Agent works, holds only a
-[Stand-in](../reference/glossary.md#stand-in): a value that is worth nothing to a different host. The Custodian puts the
-real key into each request to the Anthropic API. Thus the Agent never holds the key
+The API key is a [Held secret](../reference/glossary.md#held-secret). When an Agent names an Anthropic model, `jr2 up`
+gives its value only to `proxy`, a container of the [Custodian](../reference/glossary.md#custodian). The Custodian is a
+pod of jr2's own programs, in which no Agent executes code. The [Harness](../reference/glossary.md#harness), the
+container of the Custodian that calls the model for the Agent, holds only a
+[Stand-in](../reference/glossary.md#stand-in): a value that is worth nothing to a different host. `proxy` puts the real
+key into each request to the Anthropic API. Thus the Agent never holds the key
 ([ADR-0059](../reference/decisions/0059-a-harness-holds-stand-ins-and-the-custodian-holds-the-keys.md)).
 
 To use a gateway or a different hosted provider, read

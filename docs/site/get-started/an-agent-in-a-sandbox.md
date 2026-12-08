@@ -103,19 +103,21 @@ seats: workflow "task" — who may send what, per state (ADR-0015)
   task.working agent:coder: [finish]
   task.review gate: [approve, request_changes]
 …
-sandbox image "default": building jr2-sandbox-my-instance-default:5e601a543032-amd64
-  no USER declared — the pod's uid-1000 fallback applies
+agent-sandbox: this converge installs the lifecycle controller of each Sandbox (ADR-0001):
+…
+setup on context kind-jr2: install agent-sandbox and its admission policies in the list above? [y/N] y
 …
 isolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node jr2-control-plane
 …
-setup on context kind-jr2: … [y/N] y
+sandbox image "default": building jr2-sandbox-my-instance-default:5e601a543032-amd64
+  no USER declared — the pod's uid-1000 fallback applies
 …
 fence: applying the namespace's NetworkPolicies jr2-deny-workspace-code, jr2-deny-custodian-ingress, jr2-custodian-from-orchestrator and jr2-orchestrator
-fence: holds — a pod of the role sandbox reached none of …
+fence: holds — a pod of the role sandbox reached none of 9 targets (the metadata address, the API server, the cluster DNS, public IPv4 and IPv6 on TCP and UDP), from its first instant and for 5 s (ADR-0084)
 …
 agent-sandbox: applying v1.0.12 (registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103)
 …
-repo cache: applying jr2-repo-cache (image …)
+repo cache: applying jr2-repo-cache (image ghcr.io/snapwich/jr2-repo-cache:<version>)
 repo cache: https://github.com/<you>/jr2.git reaches
 …
 converged — `jr2 run <workflow>` when ready
@@ -340,9 +342,8 @@ The list has no row, because the run removed its Sandbox.
 - The `review` Gate kept the Sandbox while the run waited. `request_changes` sent the coder back to the same
   conversation. `approve` ended the run, and the end of the Workspace removed the Sandbox. See
   [Gates](../concepts/gates.md) and [ADR-0012](../reference/decisions/0012-workspace-wrapper-machine.md).
-- You used `jr2 workspace shell` to go into the Sandbox. The shell runs as the Agent runs, so it cannot read the
-  credential of the Agent. The guide [Look inside a Sandbox](../guides/look-inside-a-sandbox.md) gives the same
-  commands.
+- You used `jr2 workspace shell` to go into the Sandbox. The shell reaches no credential: the Sandbox holds no secret of
+  jr2's. The guide [Look inside a Sandbox](../guides/look-inside-a-sandbox.md) gives the same commands.
 - The only network of the Sandbox leads to its [Custodian](../reference/glossary.md#custodian). The Sandbox can reach
   only the names on its [Egress list](../reference/glossary.md#egress-list). This Instance has no list, so the Sandbox
   can reach only the routes of jr2: each fetch of your fork goes to the Repo cache. The Agent's model calls start in the

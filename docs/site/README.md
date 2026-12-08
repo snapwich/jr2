@@ -297,11 +297,11 @@ and at the end (`anchorOf` in `build/reference/context.ts`). The table gives the
 
 - `config.md` is the contents page of the config. Each field has its anchor there, with a link to the page of its
   top-level field, `reference/config/<anchor of the top-level field>.md`, which holds the field in full with the same
-  anchor. Link to the field's page, such as `../reference/config/harness.md#harness-provider-baseurl`. A link to the
-  contents page, such as `../reference/config.md#harness-provider-baseurl`, finds the field's line there.
+  anchor. Cite a field with a link to its anchor on the contents page, such as
+  `../reference/config.md#harness-provider-baseurl`. The field's line there links to the field's page.
 - `cli.md` is the contents page of the CLI. Each command has its anchor there, with its synopsis, and a page of its own,
-  `reference/cli/<anchor>.md`, with its flags, its env vars and its output. Link to the command's page, such as
-  `../reference/cli/kit-push.md`. A link to `../reference/cli.md#kit-push` finds the command's entry there.
+  `reference/cli/<anchor>.md`, with its flags, its env vars and its output. Cite a command with a link to its anchor on
+  the contents page, such as `../reference/cli.md#kit-push`. The command's entry there links to the command's page.
 - A flag has no anchor. Link to its command.
 - An anchor in an ADR is the slug that GitHub gives its heading.
 - `docs:build` fails on an anchor that is not in a Reference page, in the Glossary or in an ADR. It does not check an

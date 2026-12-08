@@ -106,7 +106,34 @@ Set kubectl context to "kind-jr2"
 ```
 
 The context of the cluster is `kind-jr2`. `jr2 up` converges into the current kubectl context, so the next pages use
-this cluster. The node is not `Ready` until the cluster has a network. The next step installs it.
+this cluster. The node is not `Ready` until the cluster has a network. [Install Cilium](#install-cilium) installs it.
+
+## Check the Kubernetes version
+
+Run:
+
+```sh
+kubectl version
+```
+
+The `Server Version` must be `v1.33` or later:
+
+```text
+Client Version: v1.35.7
+Kustomize Version: v5.7.1
+Server Version: v1.36.1
+```
+
+Your versions can be different. If the server version is earlier than `v1.33`, delete the cluster with
+`kind delete cluster --name jr2`. Then install a newer kind release. Make the cluster again. A
+[Workspace](../reference/glossary.md#workspace) and the
+[Instance Custodian](../reference/glossary.md#instance-custodian) need Kubernetes 1.33 or later. For an Instance that
+has one of them, `jr2 up` refuses an older cluster with this message, where `<server version>` is the `Server Version`
+of the cluster:
+
+```text
+refusing: kind-jr2 runs Kubernetes <server version>; a Workspace or the Instance Custodian needs Kubernetes 1.33 or newer, where the ServiceCIDR object states the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the Instance Custodian serves. Nothing was applied.
+```
 
 ## Install Cilium
 
@@ -156,33 +183,6 @@ When the node has no KVM, the command installs nothing. It prints the line
 with the reason for each node, and exits with the code 1. The tutorial continues. Each Sandbox then uses the kernel of
 the node.
 
-## Check the Kubernetes version
-
-Run:
-
-```sh
-kubectl version
-```
-
-The `Server Version` must be `v1.33` or later:
-
-```text
-Client Version: v1.35.7
-Kustomize Version: v5.7.1
-Server Version: v1.36.1
-```
-
-Your versions can be different. If the server version is earlier than `v1.33`, delete the cluster with
-`kind delete cluster --name jr2`. Then install a newer kind release. Make the cluster again. A
-[Workspace](../reference/glossary.md#workspace) and the
-[Instance Custodian](../reference/glossary.md#instance-custodian) need Kubernetes 1.33 or later. For an Instance that
-has one of them, `jr2 up` refuses an older cluster with this message, where `<server version>` is the `Server Version`
-of the cluster:
-
-```text
-refusing: kind-jr2 runs Kubernetes <server version>; a Workspace or the Instance Custodian needs Kubernetes 1.33 or newer, where the ServiceCIDR object states the cluster's Service range, which the dial guards of each Custodian and of the Repo cache refuse (ADR-0084, ADR-0037). Run this Instance on a newer cluster, or with no workspace() and no Effect or Agent that the Instance Custodian serves. Nothing was applied.
-```
-
 ## What happened
 
 You installed the jr2 CLI globally. It is the command that you use for each step of this tutorial. Each Instance also
@@ -196,12 +196,11 @@ runs Kubernetes 1.33 or later, which jr2 needs. `jr2 cluster init` is the only c
 
 `jr2 up` puts in the cluster the parts that an Instance needs, such as the
 [Orchestrator](../reference/glossary.md#orchestrator) and the [Custodian](../reference/glossary.md#custodian). It also
-installs parts that each Instance of the cluster shares: the operator of jr2, which makes the pods of each Sandbox and
-its Custodian, and agent-sandbox, the controller of the life of each Sandbox. The first install of such a part is in a
-list that `jr2 up` shows, and it asks you first. In this tutorial, that is the first `jr2 up` of
-[Create an Instance](create-an-instance.md) for the operator, and the `jr2 up` of
-[An Agent in a Sandbox](an-agent-in-a-sandbox.md) for agent-sandbox. The Fence is NetworkPolicies in the namespace of
-the Instance, which Cilium enforces. `jr2 up` installs no network and no Kata.
+installs parts that each Instance of the cluster shares: the operator of jr2, which composes the pod of each Sandbox and
+its Custodian, and agent-sandbox, which runs the pod of each Sandbox. `jr2 up` applies the operator at each converge.
+The first install of agent-sandbox is in a list that `jr2 up` shows, and it asks you first. In this tutorial, that is
+the `jr2 up` of [An Agent in a Sandbox](an-agent-in-a-sandbox.md). The Fence is NetworkPolicies in the namespace of the
+Instance, which Cilium enforces. `jr2 up` installs no network and no Kata.
 
 `jr2 up` does the same on a cluster that is not kind.
 [Move from kind to a shared cluster](../guides/move-from-kind-to-a-shared-cluster.md) gives each part.
