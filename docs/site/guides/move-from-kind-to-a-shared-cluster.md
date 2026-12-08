@@ -587,8 +587,9 @@ These things also change in a shared cluster:
   [Use a local model](use-a-local-model.md) and [Use a hosted provider or a gateway](use-a-hosted-provider.md).
 - The cluster needs the git credentials. See [Give the cluster git credentials](give-the-cluster-git-credentials.md).
 - The cluster needs your Secrets. `jr2.config.ts` can name a Secret in the namespace of the Instance, with `valueFrom`
-  in `secrets`, with `valueFrom` in `harness.env`, or with `harness.envFrom`. A Secret that you made on kind is not in
-  the shared cluster. Make each of these Secrets in the namespace of the shared cluster before you converge.
+  in `secrets`, with `valueFrom` in `harness.env` or `sandbox.env`, or with `harness.envFrom` or `sandbox.envFrom`. A
+  Secret that you made on kind is not in the shared cluster. Make each of these Secrets in the namespace of the shared
+  cluster before you converge.
 
 ## Rules
 
@@ -618,8 +619,8 @@ These things also change in a shared cluster:
   architectures of the missing platforms.
 - `jr2 up` refuses a Secret that `jr2.config.ts` names and that is not in the namespace. For `valueFrom` in `secrets`:
   `error: secrets[<i>].valueFrom names Secret "<name>", which does not exist in the instance's namespace — create it first: kubectl create secret generic <name> --from-literal=<key>=... (ADR-0019, ADR-0059)`.
-  For `harness.envFrom`:
-  `error: harness.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`.
+  For `harness.envFrom` or `sandbox.envFrom`, `<tier>` is `harness` or `sandbox`:
+  `error: <tier>.envFrom references Secret "<name>", which does not exist in namespace "<namespace>" — create it first: kubectl -n <namespace> create secret generic <name> --from-literal=KEY=...`.
 - `priorityClasses` has the keys `control` and `sandbox` only, and each is a name that is not empty:
   `error: <file> at priorityClasses<path>: <problem> — { control?, sandbox? }, each the name of an existing PriorityClass (ADR-0060)`
 
