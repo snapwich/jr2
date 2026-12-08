@@ -84,17 +84,16 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
       When a commit is pushed to the seed on a branch of its own
-      And the Harness container fetches "origin" in repo "app"
+      And the Sandbox fetches "origin" in repo "app"
       # NO polling: one fetch returned, and the ref is already there. A cache that only refreshed
       # on its interval would answer the same fetch with the objects it happened to hold, and pass
       # a polling version of this scenario five minutes later.
       Then the pushed commit is the head of that branch in repo "app"
       And the fetch cost seconds, not the cache's refresh interval
-      # The mark and the landing, read off the CR the way a human reads it: the Orchestrator wrote
-      # one annotation per Repo key, and the cache agent's entry for the pod's node in the Repo's status
-      # says which fetch answered it
-      # — a fetch that STARTED before the ask does not (ADR-0053).
-      And the Sandbox's ask for repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" is answered by the fetch its status reports
+      # The fetch is the ask, read the way a human reads it: the cache's last remote fetch of the
+      # Repo started no earlier than the fetch in the pod — a remote fetch that STARTED before the
+      # ask does not answer it (ADR-0053).
+      And the Instance's Repo cache fetched repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" from its remote for that fetch
 
     Scenario: origin is the Repo's https url, and a push from the Sandbox is refused with the reason
       Given the kind instance is serving

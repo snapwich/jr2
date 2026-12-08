@@ -16,14 +16,7 @@
 // under test would not be tested.
 
 import { After, AfterAll, Given, Then, When, type ITestCaseHookParameter } from "@cucumber/cucumber";
-import {
-  SANDBOX_KIND,
-  attachmentOf,
-  repoKeysOf,
-  sandboxPhase,
-  templateAnnotations,
-  type SandboxCR,
-} from "../lib/sandbox-cr.ts";
+import { SANDBOX_KIND, attachmentOf, repoKeysOf, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -66,12 +59,6 @@ import { isSettled } from "../lib/run-settled.ts";
 import { E2EWorld } from "./world.ts";
 
 const exec = promisify(execFile);
-
-/** One node's entry of a Repo's status (ADR-0053), which the cache agent writes: the last fetch of
- * that node's cache, the last attempt and its error. Spelled here rather than imported because it
- * is the cache agent's shape in Go — the Repo is what a user reads, so the tier reads it the same
- * way. */
-type RepoNodeStatus = { node: string; lastFetched?: string; lastAttempt?: string; lastError?: string };
 
 /** Run kubectl in the scenario's namespace (the isolation unit — ADR-0010/0019). */
 export async function kubectl(world: E2EWorld, args: string[]): Promise<string> {
@@ -2446,17 +2433,17 @@ Then("every node still holds the images this instance's map names", async functi
 
 // --- the fetch inside the pod (ADR-0053) -----------------------------------------------------------
 //
-// `origin`'s fetch url is a PROGRAM on the runtime volume, not a path: git runs it, it asks the
-// Custodian at `custodian.jr2.internal` (ADR-0084), the ask rides the Sandbox CR onto the pod, the
-// node's cache agent fetches the remote, and only then does `git upload-pack` serve the cache. Every
-// leg of that exists nowhere else — a static binary on a mounted volume, the Fence, an annotation of the pod template
-// that agent-sandbox copies onto the pod, a DaemonSet, and a real remote — so this is the one tier that can
-// watch a commit pushed a moment ago arrive on the next `git fetch`.
+// `origin` is the Repo's own https url, and the Sandbox's resolver answers its host with the
+// Custodian (ADR-0084). `proxy` sends a request for git's fetch service on the path of a Repo of its
+// Workspace to the Instance's Repo cache, which fetches the Repo from its remote first and only then
+// answers. Every leg of that exists nowhere else — the Fence, `proxy`, the cache's StatefulSet and a
+// real remote — so this is the one tier that can watch a commit pushed a moment ago arrive on the
+// next `git fetch`.
 
-/** How long a fetch inside the pod may take before it stops being evidence. The Orchestrator's own
- * wait is 60s plus slack, and the cache's refresh interval — the latency this decision deletes —
- * is 5 minutes; a fetch past this bound either fell through to the cache (which the ref assertion
- * catches first) or waited on something ADR-0053 budgeted for nobody. */
+/** How long a fetch inside the pod may take before it stops being evidence. The cache's refresh
+ * interval — the latency this decision deletes — was 5 minutes; a fetch past this bound either fell
+ * through to the cache's last objects (which the ref assertion catches first) or waited on
+ * something ADR-0053 budgeted for nobody. */
 const IN_POD_FETCH_BUDGET_MS = 120_000;
 
 /** The pod-local clone a Repo Slot's worktrees borrow from — where `origin` lives (ADR-0004). */
@@ -2465,17 +2452,25 @@ const clonePath = (slot: string): string => `/work/${slot}/default`;
 /**
  * Run one `git fetch` in a named seat of the Sandbox, and time it. Both seats mount the SAME
  * `/work`, so both drive the same `origin` out of the same config — which is the point of the
- * User Container variant: the program, not the seat, is what makes a fetch reach the remote.
+ * User Container variant: the Fence and `proxy`, not the seat, are what make a fetch reach the
+ * remote.
  *
  * The output is folded onto stdout and the exit code printed, rather than let `kubectl` throw:
- * ADR-0053's degrade path writes one warning line to stderr and STILL exits 0, so a fetch that
- * served stale objects looks exactly like a fresh one from the outside. Keeping both here puts
+ * ADR-0053's degrade path gives a warning line and STILL exits 0, so a fetch that served stale
+ * objects looks exactly like a fresh one from the outside. Keeping both here puts
  * that line in the failure message of whichever assertion catches it.
  */
-async function fetchInSeat(world: E2EWorld, seat: "harness" | "user", remote: string, slot: string): Promise<void> {
+/** When each scenario's fetch inside the pod started, for the cache's answer to it. */
+const fetchStarted = new WeakMap<E2EWorld, number>();
+
+async function fetchInSeat(world: E2EWorld, seat: "sandbox" | "user", remote: string, slot: string): Promise<void> {
   await waitForAttached(world); // the clone cannot be fetched before the attach made it
   const pod = (await waitForReadySandbox(world)).metadata.name;
   const started = Date.now();
+  fetchStarted.set(world, started);
+  // The exec's user may not own the clone's files, so git in the `sandbox` container needs
+  // `safe.directory`, as each exec of this file gives it.
+  const env = seat === "sandbox" ? `${SANDBOX_GIT_ENV}; ` : "";
   world.podSays = await kubectl(world, [
     "exec",
     `pod/${pod}`,
@@ -2484,14 +2479,14 @@ async function fetchInSeat(world: E2EWorld, seat: "harness" | "user", remote: st
     "--",
     "sh",
     "-c",
-    `git -C '${clonePath(slot)}' fetch ${remote} 2>&1; echo "jr2-fetch-exit=$?"`,
+    `${env}git -C '${clonePath(slot)}' fetch ${remote} 2>&1; echo "jr2-fetch-exit=$?"`,
   ]);
   world.fetchMs = Date.now() - started;
   assert.match(
     world.podSays,
     /jr2-fetch-exit=0\b/,
-    `\`git fetch ${remote}\` failed in the ${seat} seat — the program serves the cache even when the ` +
-      `remote fetch fails (ADR-0053), so a NON-zero exit means git never reached the program at all: ` +
+    `\`git fetch ${remote}\` failed in the ${seat} seat — the cache serves what it holds even when the ` +
+      `remote fetch fails (ADR-0053), so a NON-zero exit means git never reached the cache at all: ` +
       `${world.podSays.trim()}`,
   );
 }
@@ -2510,13 +2505,14 @@ When(
   },
 );
 
-/** The Agent's seat. `git fetch` is the verb — there is no jr2 verb for this, and nothing in the
- * Menu: a fetch is not something the Agent SAYS, it is something it does (ADR-0053). */
+/** The Agent's seat: the `sandbox` container, where each program of an Agent runs (ADR-0076).
+ * `git fetch` is the verb — there is no jr2 verb for this, and nothing in the Menu: a fetch is not
+ * something the Agent SAYS, it is something it does (ADR-0053). */
 When(
-  "the Harness container fetches {string} in repo {string}",
+  "the Sandbox fetches {string} in repo {string}",
   { timeout: 180_000 },
   async function (this: E2EWorld, remote: string, slot: string): Promise<void> {
-    await fetchInSeat(this, "harness", remote, slot);
+    await fetchInSeat(this, "sandbox", remote, slot);
   },
 );
 
@@ -2566,57 +2562,35 @@ Then(
   },
 );
 
-/** What the decision is FOR: the latency of a fetch is a round trip through the node agent, not
+/** What the decision is FOR: the latency of a fetch is a round trip through the cache, not
  * the interval that used to be the only path from a remote into a pod. */
 Then("the fetch cost seconds, not the cache's refresh interval", function (this: E2EWorld): void {
   assert.ok(this.fetchMs !== undefined, "a fetch inside the pod was timed in a prior step");
   assert.ok(
     this.fetchMs < IN_POD_FETCH_BUDGET_MS,
-    `the fetch took ${this.fetchMs}ms — an ask is one remote round trip through the node agent ` +
+    `the fetch took ${this.fetchMs}ms — an ask is one remote round trip through the cache ` +
       `(ADR-0053), and the 5-minute refresh interval is what it replaced`,
   );
 });
 
 /**
- * The trace the ask leaves, read off the CR the way a human would (ADR-0053). Two halves of one
- * mechanism: the Orchestrator's MARK — one annotation per Repo key, timestamp value, the Lease's
- * shape — and the Repo's status entry for the pod's node, which the cache agent writes. That entry
- * has no `asked`: its `lastFetched`, at or after the mark raised to the next whole second, is the
- * landing that the program waited for.
- *
- * The annotation is SPELLED here rather than imported, for the reason `ROUTABILITY_MARKER` gives
- * below: the Orchestrator writes it in TypeScript and the operator reads it in Go, so no import
- * can enforce the agreement — and a literal on this side is the third witness that the two spell
- * it the same.
+ * The fetch is the ask (ADR-0053): the cache fetches the Repo from its remote before it answers, so
+ * the last remote fetch that the cache reports for the Repo started no earlier than the fetch in
+ * the pod. Read the way a human reads it, from `jr2 status` (ADR-0051). The cache reports whole
+ * seconds, so the start is taken down to its second.
  */
 Then(
-  "the Sandbox's ask for repo {string} is answered by the fetch its status reports",
+  "the Instance's Repo cache fetched repo {string} from its remote for that fetch",
   async function (this: E2EWorld, url: string): Promise<void> {
-    const key = repoKey(url);
-    const name = (await waitForReadySandbox(this)).metadata.name;
-    const cr = JSON.parse(await kubectl(this, ["get", SANDBOX_KIND, name, "-o", "json"])) as SandboxCR;
-    const mark = templateAnnotations(cr)[`jr2.dev/asked-${key}`];
+    const started = fetchStarted.get(this);
+    assert.ok(started !== undefined, "a fetch inside the pod was made in a prior step");
+    const { identity } = repoIdentity(url);
+    const repo = (await cacheRepos(this)).find((r) => r.identity === identity || r.url === url);
+    assert.ok(repo, `the Repo cache reports ${identity}`);
     assert.ok(
-      mark,
-      `the Sandbox's pod template carries jr2.dev/asked-${key} (${JSON.stringify(templateAnnotations(cr))})`,
-    );
-    // agent-sandbox copies the mark onto the live pod, where the cache agent reads it.
-    const pod = JSON.parse(await kubectl(this, ["get", "pod", name, "-o", "json"])) as {
-      metadata: { annotations?: Record<string, string> };
-      spec: { nodeName?: string };
-    };
-    assert.equal(pod.metadata.annotations?.[`jr2.dev/asked-${key}`], mark, "the mark reached the live pod");
-    // The cache agent's report for the pod's node: a fetch that began at or after the ask, raised to
-    // the next whole second, as each side raises it (ADR-0053).
-    const repo = JSON.parse(await kubectl(this, ["get", "repos.core.jr2.dev", key, "-o", "json"])) as {
-      status?: { nodes?: RepoNodeStatus[] };
-    };
-    const entry = repo.status?.nodes?.find((n) => n.node === pod.spec.nodeName);
-    assert.ok(entry, `the Repo reports the pod's node ${pod.spec.nodeName} (status: ${JSON.stringify(repo.status)})`);
-    const askedAt = Math.ceil(Date.parse(mark) / 1000) * 1000;
-    assert.ok(
-      Date.parse(entry.lastFetched ?? "") >= askedAt,
-      `a fetch that started BEFORE the ask does not answer it (mark ${mark}, entry: ${JSON.stringify(entry)})`,
+      Date.parse(repo.lastFetched ?? "") >= Math.floor(started / 1000) * 1000,
+      `a remote fetch that started BEFORE the ask does not answer it (fetch started ${new Date(started).toISOString()}, ` +
+        `cache: ${JSON.stringify(repo)})`,
     );
   },
 );
