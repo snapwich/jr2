@@ -1668,34 +1668,17 @@ Then(
   "the run's Sandbox has repo {string} checked out on branch {string}",
   async function (this: E2EWorld, slot: string, branch: string): Promise<void> {
     await waitForAttached(this); // attach is post-Ready — the pod being up is not the worktree being there
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const workdir = `/work/${slot}/${branch}`;
-    // The attach contract (ADR-0004), read straight out of the pod: a worktree on the branch, whose
-    // objects are BORROWED from the node's Repo cache — mounted read-only at `/repos/<key>`, the key
-    // derived from the url exactly as the Orchestrator derives it — rather than copied.
-    const current = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      "git",
+    await waitForReadySandbox(this);
+    // The attach contract (ADR-0004, ADR-0051), read straight out of the Sandbox: a Worktree on the
+    // branch, in a clone that the Sandbox made over the network. No Sandbox mounts the Repo cache.
+    const current = await sandboxExec(this, [
+      ...SANDBOX_GIT,
       "-C",
-      workdir,
+      `/work/${slot}/${branch}`,
       "branch",
       "--show-current",
     ]);
     assert.equal(current.trim(), branch);
-    const alternates = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      "cat",
-      `/work/${slot}/default/.git/objects/info/alternates`,
-    ]);
-    assert.equal(alternates.trim(), `/repos/${repoKey(SEED_URL)}/objects`);
   },
 );
 
@@ -4090,6 +4073,20 @@ const TAKEOVER = [
   String.raw`s.listen(8082,"0.0.0.0",()=>fs.writeFileSync(dir+"/bound",String(Date.now())));};bind();`,
 ].join("");
 
+/** The container of the Sandbox Image in a Sandbox's pod (ADR-0005): the guest agent runs there, and
+ * each program of an Agent. The Harness is not in this pod: it is the `harness` container of the
+ * Workspace's Custodian pod (ADR-0068). */
+export const SANDBOX_CONTAINER = "sandbox";
+
+/** git as a `kubectl exec` runs it in the `sandbox` container: the exec's user may not own the
+ * Worktree's files, so git needs `safe.directory` (as proto.steps.ts does). */
+export const SANDBOX_GIT: readonly string[] = ["git", "-c", "safe.directory=*"];
+
+/** Run `argv` in the `sandbox` container of the run's Ready Sandbox, and give its stdout. */
+export async function sandboxExec(world: E2EWorld, argv: readonly string[], pod?: string): Promise<string> {
+  return kubectl(world, ["exec", `pod/${pod ?? (await sandboxPodOf(world))}`, "-c", SANDBOX_CONTAINER, "--", ...argv]);
+}
+
 export async function sandboxPodOf(world: E2EWorld): Promise<string> {
   let podName: string | undefined;
   for (let i = 0; i < 240 && podName === undefined; i++) {
@@ -4411,9 +4408,9 @@ Then(
 const commitIn = (name: string, where = ".") =>
   `cd ${where} && printf '${name}\n' > ${name}.txt && git add ${name}.txt && git -c user.name=e -c user.email=e@e commit -qm ${name} && echo committed-${name}`;
 
+/** A shell script in the `sandbox` container of the run's Sandbox, as a person's `kubectl exec`. */
 export async function shell(world: E2EWorld, script: string): Promise<string> {
-  const pod = await sandboxPodOf(world);
-  return kubectl(world, ["exec", pod, "-c", "harness", "--", "sh", "-c", script]);
+  return sandboxExec(world, ["sh", "-c", script]);
 }
 
 export async function sendGate(world: E2EWorld, event: string, input?: unknown): Promise<void> {
