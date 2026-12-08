@@ -38,8 +38,8 @@ const WORKTREE = "/work/app/run";
 function readyCut(): ExecPortFactory {
   const harness = new FakeHarnessExec();
   const row = { outcome: "ready", slot: "app", path: WORKTREE, branch: "b", head: "a".repeat(40), found: "none" };
-  return (endpoint, bearer) => {
-    const port = harness.port(endpoint, bearer);
+  return (endpoint) => {
+    const port = harness.port(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {

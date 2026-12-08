@@ -47,8 +47,8 @@ const worktreeOf = (named: Named) => (named === null ? {} : { worktree: named })
  * Worktree, so the start loses its `root`. */
 const hereIn =
   (execs: Execs): ExecPortFactory =>
-  (endpoint, bearer) => {
-    const port = execsPort(execs)(endpoint, bearer);
+  (endpoint) => {
+    const port = execsPort(execs)(endpoint);
     return {
       ...port,
       start: (id, { root: _root, ...req }, signal) => port.start(id, { ...req, cwd: process.cwd() }, signal),
@@ -157,15 +157,14 @@ test("a command runs in its Workspace's Harness: argv filled by name, one argume
 
 test("a command goes on its Workspace Harness's mutual TLS when the host has a pinned config for the placement (ADR-0058)", async () => {
   const fake = new FakeHarnessExec();
-  const given: Array<{ bearer?: string; pinned?: unknown }> = [];
-  const factory: ExecPortFactory = (endpoint, bearer, pinned) => {
-    given.push({ ...(bearer ? { bearer } : {}), ...(pinned ? { pinned } : {}) });
-    return fake.port(endpoint, bearer);
+  const given: Array<{ pinned?: unknown }> = [];
+  const factory: ExecPortFactory = (endpoint, pinned) => {
+    given.push(pinned ? { pinned } : {});
+    return fake.port(endpoint);
   };
   const pinned = { own: placementKey(Buffer.alloc(32, 1), "ws-1"), harnessKey: "" };
   const host = new RunHost({
     store: await mkStore(),
-    harnessBearer: (placement) => `bearer-for-${placement}`,
     harnessPinned: (placement) => (placement === "ws-1" ? pinned : undefined),
   });
   host.register(defOf(factory));
@@ -182,8 +181,8 @@ test("write-ahead: the intent row is on disk, with the snapshot that holds the E
   const store = await mkStore();
   const seen: Array<{ row?: EffectRow; child: boolean }> = [];
   // What the store holds at the moment the call leaves: read synchronously inside `start`.
-  const watching: ExecPortFactory = (endpoint, bearer) => {
-    const port = fake.port(endpoint, bearer);
+  const watching: ExecPortFactory = (endpoint) => {
+    const port = fake.port(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -556,8 +555,8 @@ test("D1 holds a fast exit through the real exec: a kill that overtakes its star
   const held = new Promise<void>((resolve) => (release = resolve));
   let kills = 0;
   // The start is on the wire, held; the state exits and the kill reaches the Harness first.
-  const racing: ExecPortFactory = (endpoint, bearer) => {
-    const port = hereIn(execs)(endpoint, bearer);
+  const racing: ExecPortFactory = (endpoint) => {
+    const port = hereIn(execs)(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -613,8 +612,8 @@ test("D1 holds a fast exit through the real exec: a kill that overtakes its star
 test("D1: a kill lost to a transport fault is sent again until the Harness keeps it", async () => {
   const fake = new FakeHarnessExec();
   let attempts = 0;
-  const flaky: ExecPortFactory = (endpoint, bearer) => {
-    const port = fake.port(endpoint, bearer);
+  const flaky: ExecPortFactory = (endpoint) => {
+    const port = fake.port(endpoint);
     return {
       ...port,
       kill: async (id) => {
@@ -731,8 +730,8 @@ test("no second fire: a start that reached a Harness which then restarted is nev
   let execs = new Execs({ children });
   let starts = 0;
   // The first start runs the command, then the Harness restarts before it answers.
-  const restarting: ExecPortFactory = (endpoint, bearer) => {
-    const live = () => hereIn(execs)(endpoint, bearer);
+  const restarting: ExecPortFactory = (endpoint) => {
+    const live = () => hereIn(execs)(endpoint);
     return {
       start: async (id, req, signal) => {
         starts++;
@@ -759,8 +758,8 @@ test("a start whose answer was lost while its Harness lives on: it is read by id
   const marks = join(work, "marks");
   const execs = new Execs({ children: testChildren({ work }) });
   let starts = 0;
-  const lossy: ExecPortFactory = (endpoint, bearer) => {
-    const port = hereIn(execs)(endpoint, bearer);
+  const lossy: ExecPortFactory = (endpoint) => {
+    const port = hereIn(execs)(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {
@@ -781,8 +780,8 @@ test("a start that never left (the connection was refused) is sent again until i
   const marks = join(work, "marks");
   const execs = new Execs({ children: testChildren({ work }) });
   let starts = 0;
-  const refusing: ExecPortFactory = (endpoint, bearer) => {
-    const port = hereIn(execs)(endpoint, bearer);
+  const refusing: ExecPortFactory = (endpoint) => {
+    const port = hereIn(execs)(endpoint);
     return {
       ...port,
       start: async (id, req, signal) => {

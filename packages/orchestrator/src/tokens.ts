@@ -29,13 +29,10 @@
 //                   the Work Source, so a merely run-scoped token would let one feature's coder
 //                   inject a verdict into another feature's reviewer).
 //
-// And one bearer the other way (ADR-0058), which is no principal here because this server never
-// checks it:
-//
-//   Harness bearer  what the Orchestrator presents to a Harness that has no key — admit, stream,
-//                   abort, echo. Derived per placement (`harnessToken`). No Harness checks it:
-//                   the Harness of a Custodian is reached over its mutual TLS, which proves the
-//                   Orchestrator's placement key (ADR-0058), and the stub Harness checks nothing.
+// The other way, the Orchestrator sends no bearer to a Harness (ADR-0058): the Harness of a
+// Custodian is reached over its mutual TLS, which proves the Orchestrator's placement key, and the
+// stub Harness checks nothing. `harnessToken` signs a name in the `harness:` domain, and no
+// principal here takes it.
 //
 // A control token is a SIGNED NAME, not a random string in a table: `agent:<pod>.<hmac(key, name)>`,
 // verified by recomputing. So the Orchestrator holds no state per pod, and a token minted before a
@@ -297,14 +294,12 @@ export function controlToken(key: Buffer, pod: string): string {
 }
 
 /**
- * The Harness bearer for one placement (ADR-0058): what the Orchestrator presents on a Harness
- * wire call — admit, stream, abort, echo — that is not mutual TLS. The Harness of a Custodian
- * checks no bearer, because its TLS proves the Orchestrator's placement key; a Harness that has
- * no key (the stub Harness of a test) can check this one. The same signed-name idea as the control
- * token, turned the other way: here the Orchestrator is the CALLER.
+ * A signed name of one placement in the `harness:` domain (ADR-0058). No live path mints it, and
+ * no principal takes it: the Orchestrator reaches a Harness over the mutual TLS, or over plain
+ * HTTP with no credential.
  *
- * Domain-separated from `controlToken` by the `harness:` prefix, so no control token ever doubles
- * as a Harness bearer or the reverse.
+ * Domain-separated from `controlToken` by the `harness:` prefix, so it never doubles as a control
+ * token.
  */
 export function harnessToken(key: Buffer, placement: string): string {
   return sign(key, `harness:${placement}`);

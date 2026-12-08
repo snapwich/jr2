@@ -2,9 +2,8 @@
 // pinned config for the placement: the echo, the live set, an exec of a `command` Effect, the sync
 // and both legs of a Handoff ("The Harness's wire carries admit, each long-poll, abort, echo,
 // attach and each leg of a Handoff"; "The echo uses the same wire"). The Harness here serves only
-// behind that TLS, as the Custodian composition does on 8443, so a call on the old path (plain
-// HTTP with a bearer) gets no answer. Each request must carry no bearer: the key is the
-// credential. Socket-free (ADR-0010). The admission and the stream are in
+// behind that TLS, as the Custodian composition does on 8443, so a call on plain HTTP gets no
+// answer. Each request must carry no bearer: the key is the credential. Socket-free (ADR-0010). The admission and the stream are in
 // `harness-client-pinned.test.ts`, and the attach in `sandbox-kube.test.ts`.
 
 import { test } from "node:test";
@@ -36,16 +35,17 @@ const noBearer = (requests: Array<{ authorization?: string }>) =>
     "the key is the credential: no bearer",
   );
 
-test("the transport: a pinned config takes the TLS port and sends no bearer, even when a bearer is given", () => {
+test("the transport: a pinned config takes the TLS port; with none, the plain path; neither sends a bearer", () => {
   const { pinned } = rig(() => {});
-  const wire = harnessTransport(ENDPOINT, { pinned, token: "old-bearer" }, () => {
-    throw new Error("not the old path");
+  const wire = harnessTransport(ENDPOINT, { pinned }, () => {
+    throw new Error("not the plain path");
   });
   assert.equal(wire.baseUrl, "https://ws-1.ns.svc:8443/");
   assert.deepEqual(wire.auth, {});
-  const old = harnessTransport(ENDPOINT, { token: "old-bearer" }, fetch);
-  assert.equal(old.baseUrl, ENDPOINT);
-  assert.deepEqual(old.auth, { authorization: "Bearer old-bearer" });
+  const plain = harnessTransport(ENDPOINT, {}, fetch);
+  assert.equal(plain.baseUrl, ENDPOINT);
+  assert.equal(plain.fetch, fetch);
+  assert.deepEqual(plain.auth, {});
 });
 
 test("the echo reaches a Harness in a Custodian on its mutual TLS, with no bearer", async () => {
@@ -133,7 +133,6 @@ test("each leg of a Handoff reaches its Harness on its own mutual TLS, with no b
     source,
     from: { endpoint: "http://ws-parent.ns.svc:8080", sandbox: "ws-parent" },
     target: { endpoint: "http://ws-child.ns.svc:8080", sandbox: "ws-child" },
-    bearer: (sandbox) => `old-bearer-${sandbox}`,
     pinned: (sandbox) => (sandbox === "ws-parent" ? parent.pinned : sandbox === "ws-child" ? child.pinned : undefined),
     signal: new AbortController().signal,
   });
@@ -157,7 +156,6 @@ test("a Handoff leg whose Harness proves another key is not carried, and no requ
     source: { sandbox: "ws-parent", path: "/w", head: "a".repeat(40) } as HandoffSource,
     from: { endpoint: "http://ws-parent.ns.svc:8080", sandbox: "ws-parent" },
     target: { endpoint: "http://ws-child.ns.svc:8080", sandbox: "ws-child" },
-    bearer: () => undefined,
     pinned: () => ({ ...parent.pinned, harnessKey: makeKeyCert().publicKey }),
     signal: new AbortController().signal,
   });

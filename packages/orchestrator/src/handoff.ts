@@ -216,10 +216,8 @@ export type HandoffCarrier = (args: {
   from: { endpoint: string; sandbox: string };
   /** The child's Harness. */
   target: { endpoint: string; sandbox: string };
-  /** The Harness bearer of a Workspace, by its Sandbox (ADR-0058): the old path. */
-  bearer: (sandbox: string) => string | undefined;
-  /** The mutual TLS of a Workspace's Harness in a Custodian, by its Sandbox (ADR-0058). Given for a
-   * Sandbox, its leg goes over it and sends no bearer. */
+  /** The mutual TLS of a Workspace's Harness in a Custodian, by its Sandbox (ADR-0058). Absent for a
+   * Sandbox, its leg goes on the plain path. */
   pinned?: (sandbox: string) => HarnessPinned | undefined;
   signal: AbortSignal;
 }) => Promise<{ outcome: "carried" | "nothing" | "started" } | { outcome: "refused" | "unknown"; reason: string }>;

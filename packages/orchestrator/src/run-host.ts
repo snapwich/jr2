@@ -1121,13 +1121,9 @@ export type RunHostOptions = {
   /** The name this Orchestrator gives itself at another Orchestrator's door, as a foreign
    * dispatch's `dispatchedBy.instance` (ADR-0071): stable and not secret. Deployed, its namespace. */
   orchestratorName?: string;
-  /** The Harness bearer for a placement (ADR-0058) — `startInstance` closes `harnessToken` over the
-   * signing key. Handed to every run's binding, and to the echo pusher below. Absent, no Harness
-   * call bears one. No Harness checks it: a Harness in a Custodian is reached over the mutual TLS. */
-  harnessBearer?: (placement: string) => string;
   /** How a Harness in a Custodian is dialed, with mutual TLS (ADR-0058) — `startInstance` closes
-   * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding.
-   * Absent, or undefined for a placement, the old path (the bearer). */
+   * `placementKey` and the Harness keys' seam over the signing key. Handed to every run's binding,
+   * and to the echo pusher below. Absent, or undefined for a placement, the plain path. */
   harnessPinned?: (placement: string) => HarnessPinned | undefined;
   /** Where an Effector placement is, and its key (ADR-0068) — `startInstance` derives both, the key
    * from the signing key. Handed to every run's binding; absent, an http Effect faults pointedly. */
@@ -1145,27 +1141,19 @@ export type RunHostOptions = {
   /**
    * Build the run-narrative echo pusher for one Workspace's Harness (ADR-0023) — the seam a fake
    * echo server rides in tests; `startInstance` binds the real wire push (harness-client.ts).
-   * `bearer` is that Workspace's Harness bearer (ADR-0058), when the host derives one; `pinned` is
-   * the mutual TLS of its Harness in a Custodian, which replaces the bearer when given. Absent = no
+   * `pinned` is the mutual TLS of its Harness in a Custodian (ADR-0058), when the host knows one;
+   * otherwise the plain path. Absent = no
    * echo: a host without it runs identically, because the echo is a courtesy view of the feed,
    * never a dependency of the run.
    */
-  echo?: (
-    endpoint: string,
-    bearer: string | undefined,
-    pinned?: HarnessPinned,
-  ) => (events: EchoEvent[]) => Promise<void>;
+  echo?: (endpoint: string, pinned?: HarnessPinned) => (events: EchoEvent[]) => Promise<void>;
   /**
    * Build the live-set statement to the Instance Harness (ADR-0031) — the seam a fake rides in
-   * tests; `startInstance` binds the real wire push (harness-client.ts). `bearer` is the Instance
-   * Harness's (ADR-0058), and `pinned` its mutual TLS, which replaces the bearer when given. Absent,
+   * tests; `startInstance` binds the real wire push (harness-client.ts). `pinned` is the Instance
+   * Harness's mutual TLS (ADR-0058), when the host knows one; otherwise the plain path. Absent,
    * or with no `instanceHarness`, nothing is stated.
    */
-  liveSet?: (
-    endpoint: string,
-    bearer: string | undefined,
-    pinned?: HarnessPinned,
-  ) => (live: LiveConversation[]) => Promise<unknown>;
+  liveSet?: (endpoint: string, pinned?: HarnessPinned) => (live: LiveConversation[]) => Promise<unknown>;
   /** How often the live set is stated, before jitter. Default: the Lease's cadence (ADR-0021).
    * Tests shrink it. */
   liveSetIntervalMs?: number;
@@ -1407,7 +1395,6 @@ export class RunHost {
   private readonly sandbox?: SandboxPort;
   private readonly instanceHarness?: string;
   private readonly orchestratorName?: string;
-  private readonly harnessBearer?: (placement: string) => string;
   private readonly harnessPinned?: (placement: string) => HarnessPinned | undefined;
   private readonly effector?: (placement: EffectorPlacement) => EffectorTarget | undefined;
   private readonly commandPods?: CommandPods;
@@ -1500,7 +1487,6 @@ export class RunHost {
     this.sandbox = opts.sandbox;
     this.instanceHarness = opts.instanceHarness;
     this.orchestratorName = opts.orchestratorName;
-    this.harnessBearer = opts.harnessBearer;
     this.harnessPinned = opts.harnessPinned;
     this.effector = opts.effector;
     this.commandPods = opts.commandPods;
@@ -1508,11 +1494,7 @@ export class RunHost {
     this.echoFactory = opts.echo;
     this.liveSetPush =
       opts.instanceHarness && opts.liveSet
-        ? opts.liveSet(
-            opts.instanceHarness,
-            opts.harnessBearer?.(INSTANCE_HARNESS_SERVICE),
-            opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE),
-          )
+        ? opts.liveSet(opts.instanceHarness, opts.harnessPinned?.(INSTANCE_HARNESS_SERVICE))
         : undefined;
     this.liveSetIntervalMs = opts.liveSetIntervalMs ?? DEFAULT_LEASE_INTERVAL_MS;
     this.now = opts.now ?? Date.now;
@@ -4114,7 +4096,7 @@ export class RunHost {
     const factory = this.echoFactory;
     if (!run || !factory) return () => {};
     let reported = false;
-    const push = factory(endpoint, this.harnessBearer?.(placement), this.harnessPinned?.(placement));
+    const push = factory(endpoint, this.harnessPinned?.(placement));
     const enqueue = echoOutbox(push, (err) => {
       // Log-and-continue, ONCE per attachment — an unreachable Harness must not turn every
       // transition into an error line, and must not surface anywhere a run could trip on.
@@ -4227,7 +4209,6 @@ export class RunHost {
       sandboxDeleting: (name) => this.deletes.get(deleteKey(record.runId, name)),
       deleteSandbox: (name, after) => this.deleteStopped(record.runId, name, { binding, after }),
       instanceHarness: this.instanceHarness,
-      ...(this.harnessBearer ? { harnessBearer: this.harnessBearer } : {}),
       ...(this.harnessPinned ? { harnessPinned: this.harnessPinned } : {}),
       ...(this.effector ? { effector: this.effector } : {}),
       ...(this.commandPods ? { commandPods: this.commandPods } : {}),

@@ -74,7 +74,7 @@ import { RunHost } from "./run-host.ts";
 import type { RunRecord, WorkflowDef } from "./run-host.ts";
 import { SqliteSnapshotStore } from "./snapshot-store.ts";
 import type { SnapshotStore } from "./snapshot-store.ts";
-import { createAuthenticator, harnessToken, loadSigningKey, mintInstanceToken, namedTokens } from "./tokens.ts";
+import { createAuthenticator, loadSigningKey, mintInstanceToken, namedTokens } from "./tokens.ts";
 import type { SandboxPort } from "./workspace.ts";
 import { jwtAuthenticator } from "./callers.ts";
 import type { EffectorPlacement, EffectorTarget } from "./http-effect.ts";
@@ -172,14 +172,10 @@ export type InstanceOptions = {
    * The public key of each placement's Harness in a Custodian (ADR-0058): a seam, read for each
    * connection. Later it reads the status of the Workspace object, and the Instance's config for
    * `instance`. Given, the Agent's wire to such a Harness is mutual TLS (`harness-client.ts`), and
-   * the listener for Harnesses serves (`harnessListenerPort`). Absent, the old path alone.
+   * the listener for Harnesses serves (`harnessListenerPort`). Absent, each Harness is dialed on the
+   * plain path, with no credential (the stub Harness, a unit test's Harness).
    */
   harnessKeys?: HarnessKeys;
-  /** Whether the Instance Harness is in an Instance Custodian, whose key `harnessKeys("instance")`
-   * gives (ADR-0058): then its wire is the mutual TLS too. Default true when `harnessKeys` is
-   * given. False: the Instance Harness keeps the old path, the bearer, and each Sandbox's Harness
-   * goes on the mutual TLS. */
-  instanceHarnessPinned?: boolean;
   /** The port of the listener for Harnesses (ADR-0058): `HARNESS_LISTENER_PORT`, 9443, in a pod.
    * Only with `harnessKeys`. Default 0, a port the kernel gives. */
   harnessListenerPort?: number;
@@ -309,10 +305,10 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     opts.conversations ?? new ConversationStore(onVolume ? join(stateDir, "conversations.db") : ":memory:");
   conversations.init();
 
-  // Resolved BEFORE the host, and the signing key with it: the host derives every Harness bearer
-  // from the key (ADR-0058) — admission, stream, abort, echo. The key is loaded from (or minted
-  // into) the instance folder, NOT generated per process: live Sandboxes outlive a restart, their
-  // Custodians still hold tokens this key signed, and their Harnesses still check bearers it derived.
+  // Resolved BEFORE the host, and the signing key with it: the host derives every placement key
+  // from the key (ADR-0058) — admission, stream, abort, echo go on the mutual TLS with it. The key is
+  // loaded from (or minted into) the instance folder, NOT generated per process: live Sandboxes
+  // outlive a restart, and their Custodians still pin the placement keys that it derived.
   // The Instance token is per-boot; the key is not. Both are served under in step 4 below.
   const instanceToken = opts.instanceToken ?? mintInstanceToken();
   const publishToken = opts.publishToken ?? mintInstanceToken();
@@ -381,7 +377,6 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
     sandbox: opts.sandbox,
     instanceHarness: opts.instanceHarness,
     ...(opts.orchestratorName !== undefined ? { orchestratorName: opts.orchestratorName } : {}),
-    harnessBearer: (placement) => harnessToken(signingKey, placement),
     // A Harness in a Custodian is dialed with mutual TLS (ADR-0058): the placement's derived key,
     // and the Harness's key that the seam gives. The registration records the Instance Harness's
     // Service name for `instance`.
@@ -390,7 +385,6 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
           harnessPinned: (recorded: string) => {
             const placement = recorded === INSTANCE_HARNESS_SERVICE ? INSTANCE_PLACEMENT : recorded;
             if (!isPlacement(placement)) return undefined;
-            if (placement === INSTANCE_PLACEMENT && opts.instanceHarnessPinned === false) return undefined;
             const keys = opts.harnessKeys!;
             return {
               own: placementKey(signingKey, placement),
@@ -407,14 +401,14 @@ export async function startInstance(opts: InstanceOptions): Promise<RunningInsta
       ? { effector: (placement: EffectorPlacement) => effectorTarget(placement, opts, signingKey) }
       : {}),
     ...(opts.commandPods ? { commandPods: opts.commandPods } : {}),
-    // The run-narrative echo (ADR-0023): tee a run's feed to its enclosing Workspace's Harness,
-    // bearing that Workspace's Harness bearer (ADR-0058) — never the Instance token, which would
-    // otherwise pass through a process the Agent executes code beside. The wire push is here and
+    // The run-narrative echo (ADR-0023): tee a run's feed to its enclosing Workspace's Harness, on
+    // that Workspace's mutual TLS (ADR-0058) — never with the Instance token, which would otherwise
+    // pass through a process the Agent executes code beside. The wire push is here and
     // the fire-and-forget is the host's, so a Harness that refuses (or is gone) costs a log line.
-    echo: (endpoint, bearer, pinned) => createEchoPush({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
+    echo: (endpoint, pinned) => createEchoPush({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     // The live-set statement (ADR-0031): the host tells the Instance Harness which conversations
     // its live runs hold, and the Harness frees the rest. Stated only when the host knows one.
-    liveSet: (endpoint, bearer, pinned) => createLiveSetPush({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) }),
+    liveSet: (endpoint, pinned) => createLiveSetPush({ baseUrl: endpoint, ...harnessWireOf(pinned) }),
     // A run left `live` to be retried is otherwise unexplained — the announce line names it, this
     // says why (ADR-0030). stderr, because it is a fault, not the boot's structured result.
     onRestoreError: (runId, err) =>

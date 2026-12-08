@@ -13,14 +13,13 @@ import type { SyncAnswer, SyncRequest } from "./wire.ts";
 export interface SyncPort {
   sync(req: SyncRequest, signal: AbortSignal): Promise<SyncAnswer>;
 }
-export type SyncPortFactory = (endpoint: string, bearer?: string, pinned?: HarnessPinned) => SyncPort;
+export type SyncPortFactory = (endpoint: string, pinned?: HarnessPinned) => SyncPort;
 
 /** How long a sync may take before it answers `not-synced`: its git steps are bounded at 120 s each. */
 const SYNC_TIMEOUT_MS = 5 * 60_000;
 
 export function createSyncPort(options: { baseUrl: string } & HarnessWire): SyncPort {
-  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the bearer of the old path, on the
-  // global `fetch`.
+  // The Workspace's Harness wire (ADR-0058): its mutual TLS, or the plain path on the global `fetch`.
   const wire = harnessTransport(options.baseUrl, options, (input, init) => fetch(input, init));
   const fetchImpl = wire.fetch;
   return {
@@ -29,7 +28,7 @@ export function createSyncPort(options: { baseUrl: string } & HarnessWire): Sync
       try {
         const res = await fetchImpl(url, {
           method: "POST",
-          headers: { "content-type": "application/json", ...wire.auth },
+          headers: { "content-type": "application/json" },
           body: JSON.stringify(req),
           // Bounded: a Harness that never answers is a sync that did not finish, never a push held open.
           signal: AbortSignal.any([signal, AbortSignal.timeout(SYNC_TIMEOUT_MS)]),
@@ -44,6 +43,6 @@ export function createSyncPort(options: { baseUrl: string } & HarnessWire): Sync
   };
 }
 
-/** The real factory: the Workspace's Harness, on its mutual TLS or with its bearer (ADR-0058). */
-export const harnessSyncPort: SyncPortFactory = (endpoint, bearer, pinned) =>
-  createSyncPort({ baseUrl: endpoint, ...harnessWireOf(bearer, pinned) });
+/** The real factory: the Workspace's Harness, on its mutual TLS or on the plain path (ADR-0058). */
+export const harnessSyncPort: SyncPortFactory = (endpoint, pinned) =>
+  createSyncPort({ baseUrl: endpoint, ...harnessWireOf(pinned) });

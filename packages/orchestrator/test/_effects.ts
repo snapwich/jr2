@@ -9,7 +9,7 @@ import type { ExecPort, ExecPortFactory } from "../src/effect.ts";
 import type { ExecOutcome, ExecRead, ExecRequest } from "../src/wire.ts";
 
 /** One exec the fake Harness was asked to start. */
-export type FakeExec = { id: string; req: ExecRequest; endpoint: string; bearer?: string; output?: ExecOutcome };
+export type FakeExec = { id: string; req: ExecRequest; endpoint: string; output?: ExecOutcome };
 
 /** A Harness that answers each cut at once: `ready`, with the path and the branch of its request. */
 export const readyCuts: ExecPortFactory = () => {
@@ -39,13 +39,13 @@ export class FakeHarnessExec {
   readonly reads: Array<{ id: string; offset: number | undefined }> = [];
   private readonly execs = new Map<string, FakeExec & { stream: string; waiters: Set<() => void> }>();
 
-  factory: ExecPortFactory = (endpoint, bearer) => this.port(endpoint, bearer);
+  factory: ExecPortFactory = (endpoint) => this.port(endpoint);
 
-  port(endpoint: string, bearer?: string): ExecPort {
+  port(endpoint: string): ExecPort {
     return {
       start: async (id, req) => {
         if (this.execs.has(id)) return;
-        const exec = { id, req, endpoint, ...(bearer ? { bearer } : {}), stream: "", waiters: new Set<() => void>() };
+        const exec = { id, req, endpoint, stream: "", waiters: new Set<() => void>() };
         this.execs.set(id, exec);
         this.starts.push(exec);
       },

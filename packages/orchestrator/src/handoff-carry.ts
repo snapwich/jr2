@@ -1,8 +1,8 @@
 // The carry of a Handoff (ADR-0080): the Orchestrator takes the files of a Handoff from the source
 // Workspace's Harness and gives them to the child's Harness, before the child's cut starts.
 //
-// Two legs of the Harness wire, each on its mutual TLS or behind the Harness bearer (ADR-0058), and no route that faces
-// a Sandbox. `POST /handoff` on the source asks for the bundle of the ledger row's head and its Git
+// Two legs of the Harness wire, each on its mutual TLS (ADR-0058), and no route that faces a
+// Sandbox. `POST /handoff` on the source asks for the bundle of the ledger row's head and its Git
 // LFS objects, as one stream of frames (`HandoffFrame`). `PUT /handoffs/<id>` on the child sends
 // them on, under the cut's Effect id, as frames that this module writes itself. The two legs are
 // one pipe: a chunk of the source is read only when the child's leg takes the last one, so the
@@ -103,20 +103,20 @@ type Carried = Awaited<ReturnType<HandoffCarrier>>;
 export function handoffCarrier(options: CarryOptions = {}): HandoffCarrier {
   const fetchImpl = options.fetch ?? (options.dial ?? dialFetch)(HANDOFF_DIAL);
   // Each leg on its Harness's wire (ADR-0058): the mutual TLS for a Harness in a Custodian, with the
-  // carry's idle bound; otherwise the bearer, on `fetchImpl`.
+  // carry's idle bound; otherwise the plain path, on `fetchImpl`.
   const legOf =
     (args: Parameters<HandoffCarrier>[0]): LegOf =>
     (side) => {
       const wire = harnessTransport(
         side.endpoint,
         {
-          ...harnessWireOf(args.bearer(side.sandbox), args.pinned?.(side.sandbox)),
+          ...harnessWireOf(args.pinned?.(side.sandbox)),
           ...(options.fetch ? { fetch: options.fetch } : {}),
         },
         fetchImpl,
         { idleMs: HANDOFF_IDLE_MS },
       );
-      return { base: wire.baseUrl.replace(/\/+$/, ""), fetch: wire.fetch, auth: wire.auth };
+      return { base: wire.baseUrl.replace(/\/+$/, ""), fetch: wire.fetch };
     };
   const bounds = {
     maxBytes: options.maxBytes ?? HANDOFF_MAX_BYTES,
@@ -162,12 +162,8 @@ const refusedFor = (source: HandoffSource, reason: string): Carried => ({
   reason: `the Handoff of ${source.path} at ${source.head}: ${reason}`,
 });
 
-/** How one leg reaches a Harness: its base URL with no trailing `/`, its `fetch`, its headers. */
-type LegOf = (side: { endpoint: string; sandbox: string }) => {
-  base: string;
-  fetch: typeof globalThis.fetch;
-  auth: Record<string, string>;
-};
+/** How one leg reaches a Harness: its base URL with no trailing `/` and its `fetch`. */
+type LegOf = (side: { endpoint: string; sandbox: string }) => { base: string; fetch: typeof globalThis.fetch };
 
 /** One carry. `retry`: no connection to a Harness opened, so nothing was read or sent. */
 async function carryOnce(
@@ -184,7 +180,7 @@ async function carryOnce(
   try {
     answer = await fromLeg.fetch(`${fromLeg.base}/handoff`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...fromLeg.auth },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(ask),
       signal,
     });
@@ -235,7 +231,7 @@ async function carryOnce(
     try {
       landed = await toLeg.fetch(`${toLeg.base}/handoffs/${encodeURIComponent(args.effect)}`, {
         method: "PUT",
-        headers: { "content-type": HANDOFF_CONTENT_TYPE, ...toLeg.auth },
+        headers: { "content-type": HANDOFF_CONTENT_TYPE },
         body,
         signal,
         // The global fetch needs it for a streamed body; `dialFetch` streams any ReadableStream.

@@ -561,7 +561,7 @@ export type DispatchOutput =
 
 /**
  * One Effect's row. `intent` names where the call went — the Harness's URL and the placement whose
- * bearer reaches it — so a restore re-attaches without the Workspace's handles. `settled` keeps the
+ * key reaches it — so a restore re-attaches without the Workspace's handles. `settled` keeps the
  * output: a restore whose transition was not saved delivers it; once that transition is saved, the
  * output less its tail is the record of what ran (`dropSavedTails`). `aborted`: its state exited
  * while it ran. A row replaces the one before it; none is dropped.
@@ -852,8 +852,8 @@ export interface ExecPort {
   forget(id: string): Promise<void>;
 }
 /** An exec port for one Workspace's Harness: on its mutual TLS when `pinned` is given, otherwise
- * with its bearer (ADR-0058). */
-export type ExecPortFactory = (endpoint: string, bearer?: string, pinned?: HarnessPinned) => ExecPort;
+ * on the plain path (ADR-0058). */
+export type ExecPortFactory = (endpoint: string, pinned?: HarnessPinned) => ExecPort;
 
 // --- The actor logic ----------------------------------------------------------------------------
 
@@ -1316,11 +1316,7 @@ async function drive<I, O>(
   if (row?.state === "intent" && row.kind === "command" && "endpoint" in row) {
     // In flight at an Orchestrator restart: re-attach by id, or settle `unknown`. Never run again,
     // unless the kit marked it: a cut goes on below, under the same id.
-    const port = portFactory(
-      row.endpoint,
-      binding?.harnessBearer?.(row.placement),
-      binding?.harnessPinned?.(row.placement),
-    );
+    const port = portFactory(row.endpoint, binding?.harnessPinned?.(row.placement));
     run.port = port;
     run.started = true;
     const first = await retrying(() => port.read(id, undefined, signal), signal);
@@ -1410,11 +1406,7 @@ async function drive<I, O>(
     timeoutMs: parts.timeoutMs,
     tail: parts.tail,
   };
-  const port = portFactory(
-    ambient.endpoint,
-    binding?.harnessBearer?.(ambient.sandbox),
-    binding?.harnessPinned?.(ambient.sandbox),
-  );
+  const port = portFactory(ambient.endpoint, binding?.harnessPinned?.(ambient.sandbox));
   run.port = port;
   // Write-ahead: the intent row is saved, with the snapshot that holds this child, BEFORE the
   // request leaves. A restart after this line re-attaches; before it, nothing was sent.
@@ -1453,7 +1445,6 @@ async function drive<I, O>(
         source,
         from: { endpoint: from.endpoint, sandbox: from.sandbox },
         target: { endpoint: ambient.endpoint, sandbox: ambient.sandbox },
-        bearer: (sandbox) => binding?.harnessBearer?.(sandbox),
         pinned: (sandbox) => binding?.harnessPinned?.(sandbox),
         signal,
       });

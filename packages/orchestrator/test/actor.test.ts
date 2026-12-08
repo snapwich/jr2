@@ -21,6 +21,7 @@ import { SUBMISSION_HARNESS_RESTARTED, SUBMISSION_RUNAWAY } from "../src/wire.ts
 import { harnessApp } from "@jr2/harness/app";
 import { createHarnessClient, harnessAgentRunPort } from "../src/harness-client.ts";
 import { NoticeLedger } from "../src/notices.ts";
+import type { HarnessPinned } from "../src/harness-transport.ts";
 import { MockFlueClient } from "./_fixtures.ts";
 
 const pingEvent = defineEvent({ name: "ping", input: z.object({}) });
@@ -48,12 +49,12 @@ function harness(
   const telemetry: RetryTelemetry[] = [];
   const table = new RegistrationTable();
   const endpoints: string[] = [];
-  const bearers: Array<string | undefined> = [];
+  const pinneds: Array<HarnessPinned | undefined> = [];
 
   const machine = setup({
     actors: {
       run: agentActorWith(
-        (endpoint: string, bearer?: string) => (endpoints.push(endpoint), bearers.push(bearer), client),
+        (endpoint: string, pinned?: HarnessPinned) => (endpoints.push(endpoint), pinneds.push(pinned), client),
         definition,
         options,
       ),
@@ -91,7 +92,7 @@ function harness(
   if (ambient) registerAmbientHandles(actor, ambient);
   actor.subscribe({ error: (err) => errors.push(err) }); // xstate reports invoke errors here, not out of start()
   actor.start();
-  return { actor, received, table, errors, ledger, endpoints, bearers, telemetry, binding };
+  return { actor, received, table, errors, ledger, endpoints, pinneds, telemetry, binding };
 }
 
 const baseInput: AgentRunInput = {
@@ -272,41 +273,45 @@ test("everyone else resolves the enclosing workspace(): ambient endpoint AND san
   assert.equal(table.lookup(agentAddress("inst-42"))?.sandbox, "ws-1", "the ADR-0013 token scope");
 });
 
-// --- The Harness bearer (ADR-0058): derived from the PLACEMENT the registration records ----------
+// --- The mutual TLS of a Harness (ADR-0058): keyed by the PLACEMENT the registration records ----
 
-/** The host's derivation, as a test can read it back: the placement's name, tagged. */
-const bearerFor = (placement: string) => `bearer-for:${placement}`;
+/** The host's seam, as a test can read it back: the placement's name, as the Harness's key. */
+const pinnedFor = (placement: string): HarnessPinned => ({
+  own: undefined as never,
+  harnessKey: `key-of:${placement}`,
+});
+const keysOf = (pinneds: Array<HarnessPinned | undefined>) => pinneds.map((p) => p?.harnessKey);
 
-test("the port is built with the bearer of the placement the Turn resolved — per placement arm (ADR-0058)", async () => {
+test("the port is built with the mutual TLS of the placement the Turn resolved — per placement arm (ADR-0058)", async () => {
   const none = harness(new MockFlueClient(), { ...baseInput, endpoint: undefined }, undefined, NONE, {
     instanceHarness: "http://jr2-instance-harness.ns.svc:8080",
-    harnessBearer: bearerFor,
+    harnessPinned: pinnedFor,
   });
   const ambient = harness(
     new MockFlueClient(),
     { ...baseInput, endpoint: undefined, cwd: "/work/app/fix" },
     undefined,
     READ,
-    { harnessBearer: bearerFor },
+    { harnessPinned: pinnedFor },
     AMBIENT,
   );
   const explicit = harness(new MockFlueClient(), { ...baseInput, sandbox: "stub-1" }, undefined, READ, {
-    harnessBearer: bearerFor,
+    harnessPinned: pinnedFor,
   });
   await tick();
 
-  // The bearer and the delivery scope are one name: the pod hosting the Turn.
-  assert.deepEqual(none.bearers, ["bearer-for:jr2-instance-harness"]);
-  assert.deepEqual(ambient.bearers, ["bearer-for:ws-1"]);
-  assert.deepEqual(explicit.bearers, ["bearer-for:stub-1"]);
+  // The key and the delivery scope are one name: the pod that hosts the Turn.
+  assert.deepEqual(keysOf(none.pinneds), ["key-of:jr2-instance-harness"]);
+  assert.deepEqual(keysOf(ambient.pinneds), ["key-of:ws-1"]);
+  assert.deepEqual(keysOf(explicit.pinneds), ["key-of:stub-1"]);
 });
 
-test("no placement name (the stub path) or no host derivation → no bearer, never a guessed one", async () => {
-  const stub = harness(new MockFlueClient(), baseInput, undefined, READ, { harnessBearer: bearerFor });
+test("no placement name (the stub path) or no host seam → the plain path, never a guessed key", async () => {
+  const stub = harness(new MockFlueClient(), baseInput, undefined, READ, { harnessPinned: pinnedFor });
   const bare = harness(new MockFlueClient(), { ...baseInput, sandbox: "stub-1" }, undefined, READ);
   await tick();
-  assert.deepEqual(stub.bearers, [undefined]);
-  assert.deepEqual(bare.bearers, [undefined]);
+  assert.deepEqual(stub.pinneds, [undefined]);
+  assert.deepEqual(bare.pinneds, [undefined]);
 });
 
 test('workspace "none" with no Instance Harness address → loud error at start, naming both', () => {

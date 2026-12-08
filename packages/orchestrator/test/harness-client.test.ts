@@ -572,9 +572,9 @@ test("abort POSTs the third verb and drops the answer (ADR-0024)", async () => {
   assert.equal(calls[0]!.init?.method, "POST");
 });
 
-test("createEchoPush POSTs the structured events to /echo, bearing the Workspace's Harness bearer (ADR-0023, ADR-0058)", async () => {
+test("createEchoPush POSTs the structured events to /echo, with no authorization header (ADR-0023, ADR-0058)", async () => {
   const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify({ printed: 2 }), { status: 200 })]);
-  const push = createEchoPush({ baseUrl: "http://ws.test", token: "placement-bearer", fetch });
+  const push = createEchoPush({ baseUrl: "http://ws.test", fetch });
 
   const events: EchoEvent[] = [
     { kind: "emit", event: { type: "note" } },
@@ -584,77 +584,58 @@ test("createEchoPush POSTs the structured events to /echo, bearing the Workspace
 
   assert.equal(calls[0]!.url.toString(), "http://ws.test/echo");
   assert.equal(calls[0]!.init?.method, "POST");
-  assert.equal((calls[0]!.init?.headers as Record<string, string>).authorization, "Bearer placement-bearer");
+  assert.equal((calls[0]!.init?.headers as Record<string, string>).authorization, undefined);
   assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), { events });
 });
 
 test("a refused echo rejects with the wire's detail — the TEE decides fire-and-forget, not this client", async () => {
-  const { fetch } = scriptedFetch([() => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })]);
-  const push = createEchoPush({ baseUrl: "http://ws.test", token: "stale", fetch });
+  const { fetch } = scriptedFetch([() => new Response(JSON.stringify({ error: "bad events" }), { status: 400 })]);
+  const push = createEchoPush({ baseUrl: "http://ws.test", fetch });
   await assert.rejects(
     () => push([{ kind: "emit", event: { type: "note" } }]),
-    (err: unknown) => err instanceof Error && /echo failed \(401\): unauthorized/.test(err.message),
+    (err: unknown) => err instanceof Error && /echo failed \(400\): bad events/.test(err.message),
   );
 });
 
-test("createLiveSetPush PUTs the whole live set to /agents, bearing the Instance Harness's bearer (ADR-0031, ADR-0058)", async () => {
+test("createLiveSetPush PUTs the whole live set to /agents, with no authorization header (ADR-0031, ADR-0058)", async () => {
   const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify({ freed: 3 }), { status: 200 })]);
-  const push = createLiveSetPush({ baseUrl: "http://ih.test:8080", token: "placement-bearer", fetch });
+  const push = createLiveSetPush({ baseUrl: "http://ih.test:8080", fetch });
 
   const live = [{ agent: "triager", instanceId: "run-1/root/triager" }];
   assert.deepEqual(await push(live), { freed: 3 });
 
   assert.equal(calls[0]!.url.toString(), "http://ih.test:8080/agents");
   assert.equal(calls[0]!.init?.method, "PUT");
-  assert.equal((calls[0]!.init?.headers as Record<string, string>).authorization, "Bearer placement-bearer");
+  assert.equal((calls[0]!.init?.headers as Record<string, string>).authorization, undefined);
   assert.deepEqual(JSON.parse(String(calls[0]!.init?.body)), { live });
 });
 
 test("a refused live-set statement rejects with the wire's detail — the host decides fire-and-forget", async () => {
-  const { fetch } = scriptedFetch([() => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })]);
-  const push = createLiveSetPush({ baseUrl: "http://ih.test", token: "stale", fetch });
+  const { fetch } = scriptedFetch([() => new Response(JSON.stringify({ error: "bad live set" }), { status: 400 })]);
+  const push = createLiveSetPush({ baseUrl: "http://ih.test", fetch });
   await assert.rejects(
     () => push([]),
-    (err: unknown) => err instanceof Error && /live-set statement failed \(401\): unauthorized/.test(err.message),
+    (err: unknown) => err instanceof Error && /live-set statement failed \(400\): bad live set/.test(err.message),
   );
 });
 
-test("a bearer rides every wire call — admit, each stream poll, and abort (ADR-0058)", async () => {
-  // The Harness gates all five routes on the bearer derived for its placement. A call that
-  // dropped it would 401 — on the stream, a reconnect loop that never settles — so every verb is
-  // asserted, the long-poll included.
+test("no wire call sends an authorization header — admit, each stream poll, and abort (ADR-0058)", async () => {
+  // A Harness in a Custodian is reached on its mutual TLS, where the key is the credential; the
+  // plain path has no credential. So no verb carries a bearer, the long-poll included.
   const { calls, fetch } = scriptedFetch([
     () => new Response(JSON.stringify(admission), { status: 200 }),
     () => parkedResponse("1"),
     () => streamResponse([settledChunk("sub-1", "completed")], "2"),
     () => new Response(JSON.stringify({ aborted: false }), { status: 200 }),
   ]);
-  const c = createHarnessClient({ baseUrl: "http://h.test", fetch, token: "placement-bearer" });
+  const c = createHarnessClient({ baseUrl: "http://h.test", fetch });
   const adm = await c.send("coder", "inst-1", { message: "go", definition: coder });
   await c.wait(adm);
   await c.abort("coder", "inst-1");
   assert.equal(calls.length, 4);
   for (const call of calls) {
-    assert.equal(new Headers(call.init?.headers).get("authorization"), "Bearer placement-bearer", call.url.toString());
+    assert.equal(new Headers(call.init?.headers).get("authorization"), null, call.url.toString());
   }
-});
-
-test("no bearer configured sends no authorization header — the stub Harness path", async () => {
-  const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify(admission), { status: 200 })]);
-  await client(fetch).send("coder", "inst-1", { message: "go", definition: coder });
-  assert.equal(new Headers(calls[0]!.init?.headers).get("authorization"), null);
-});
-
-test("a stream the Harness refuses (401) is a fault, not a reconnect — a wrong bearer never heals by retrying", async () => {
-  const { calls, fetch } = scriptedFetch([
-    () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }),
-  ]);
-  await assert.rejects(client(fetch).wait(admission), (err: unknown) => {
-    assert.ok(err instanceof SettlementFault);
-    assert.match(err.message, /401.*ADR-0058/s);
-    return true;
-  });
-  assert.equal(calls.length, 1);
 });
 
 // ---- Notices, the guard kill, and whether a conversation is still held (ADR-0061, ADR-0062) ----
@@ -749,15 +730,15 @@ test("a guard kill on the updates stream is handed to the settle's listener with
   assert.deepEqual(kills, [{ id: "k-4", peak: "1.8Gi", limit: "1920Mi" }]);
 });
 
-test("memoryKills: the pod's guard kills, read with the placement's bearer; any other answer is `undefined`, said once per Harness (ADR-0062)", async () => {
+test("memoryKills: the pod's guard kills, read with no authorization header; any other answer is `undefined`, said once per Harness (ADR-0062)", async () => {
   const kill = { id: "k-1", at: "2026-10-22T10:00:00.000Z", peak: "1.9Gi", limit: "2Gi", told: [] };
   const { calls, fetch } = scriptedFetch([() => new Response(JSON.stringify({ kills: [kill] }), { status: 200 })]);
   const port = harnessAgentRunPort(
-    createHarnessClient({ baseUrl: "http://h.test", token: "tok", fetch, backoffInitialMs: 1, backoffMaxMs: 4 }),
+    createHarnessClient({ baseUrl: "http://h.test", fetch, backoffInitialMs: 1, backoffMaxMs: 4 }),
   );
   assert.deepEqual(await port.memoryKills(), [kill]);
   assert.equal(calls[0]!.url.toString(), "http://h.test/memory-kills");
-  assert.equal(new Headers(calls[0]!.init?.headers).get("authorization"), "Bearer tok");
+  assert.equal(new Headers(calls[0]!.init?.headers).get("authorization"), null);
 
   // A Harness that keeps none (the Instance Harness's 403, an older Harness's 404), a body that is
   // not the list, or no answer at all: `undefined`, "could not tell" — never `[]`, which says the
