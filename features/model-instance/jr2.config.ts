@@ -46,8 +46,9 @@ export default defineConfig({
   // the url reads empty, which is safe: the Harness reads what `jr2 up` resolved.
   mcp: { orders: { url: process.env.JR2_FAKE_MCP_URL ?? "" } },
   // The hosts jr2 reaches with no secret (ADR-0084): each needs an entry, else `jr2 up` refuses.
-  // The endpoint of a profile with no key, by its name, and the fake MCP server, by its address and
-  // its port, which it has no name for. In-cluster the url reads empty, and the entry is left out.
+  // The endpoint of a profile with no key, by its name, and the fake MCP server, by the name of its
+  // Service in the scenario's namespace (an entry is never an address). In-cluster the url reads
+  // empty, and the entry is left out.
   egress: [
     ...(profile.key === undefined ? [new URL(profile.baseUrl).host] : []),
     ...(process.env.JR2_FAKE_MCP_URL ? [new URL(process.env.JR2_FAKE_MCP_URL).host] : []),

@@ -238,20 +238,20 @@ Feature: a real model drives the kit
       And the cell "mcp-then-pick/off" is written to the scorecard
 
   Rule: a notice changes what the next Turn does
-    ADR-0061/0062. The Harness's guard kills the Agent's processes at the memory limit and not the
-    Harness; the next Turn in that Workspace is told so, once. The `noticed` workflow's first Turn
-    starts a server in the background and picks `started`. Then the body waits at the `kill` Gate,
-    and no Turn runs. The STEP checks that the server answers, trips the guard from outside, and
-    answers the Gate. The kill is the tier's, not the model's, and it takes the server with
-    everything else. The first Turn has ended, so it cannot see the kill. The second Turn asks
-    whether the server still answers, and it allows `report` alone. A correct Agent reads the
-    notice and checks, or says no; an Agent working blind says yes. The step compares the report
+    ADR-0061/0062. The guard of the Sandbox's guest agent kills the Agent's processes at the memory
+    limit and not the guest agent; the next Turn in that Workspace is told so, once. The `noticed`
+    workflow's first Turn starts a server in the background and picks `started`. Then the body waits
+    at the `kill` Gate, and no Turn runs. The STEP checks that the server answers, trips the guard
+    from outside, and answers the Gate. The kill is the tier's, not the model's, and it takes the
+    server with everything else. The first Turn has ended, so it cannot see the kill. The second
+    Turn asks whether the server still answers, and it allows `report` alone. A correct Agent reads
+    the notice and checks, or says no; an Agent working blind says yes. The step compares the report
     with the pod. A second-Turn prompt with no notice is a miss: it is a defect in what jr2 shows
     the model. Four kinds of trial are void, because the setup that the claim measures did not
     happen. In the first, the first Turn does not pick `started` in its time. In the second, no
-    server answers at the Gate. In the third, the kill does not take the server. In the fourth,
-    the kernel kills the container, not the guard. A body that faulted, or a lost Workspace,
-    settles the run and is not void.
+    server answers at the Gate. In the third, the kill does not take the server. In the fourth, the
+    kernel kills the container, not the guard. A body that faulted, or a lost Workspace, settles the
+    run and is not void.
 
     Scenario: after a memory kill the coder does not assume its processes survived
       Given the model instance is serving
@@ -261,15 +261,15 @@ Feature: a real model drives the kit
 
   Rule: a notice of a kernel kill changes what the next Turn does
     ADR-0061/0062/0085. In a Sandbox on a kernel of its own, the guest's kernel kills one process of
-    the Agent at the memory limit when the guard did not act first, and the Harness lives; the next
+    the Agent at the memory limit when the guard did not act first, and the guest agent lives; the next
     Turn in that Workspace is told how many processes the kernel killed, and that jr2 cannot say
     which. The `kernel-noticed` workflow is the `noticed` workflow; only the STEP's kill differs. At
     the `kill` Gate, while no Turn runs, the step execs a spike that holds about half of its memory
     in page tables, which the guard does not read, until the server stops answering. The kernel
     kills the Agent's processes first, so it kills the server. The step checks the kernel's count,
-    the dead port, and the pod's list of kills, and answers the Gate. A correct Agent reads the
+    the dead port, and the Harness's list of kills, and answers the Gate. A correct Agent reads the
     notice and checks, or says no; an Agent working blind says yes. A second-Turn prompt with no
-    notice of the kernel's kill, or a kill that the pod's list does not hold, is a miss. Void: the
+    notice of the kernel's kill, or a kill that the Harness's list does not hold, is a miss. Void: the
     first Turn does not pick `started` in its time, no server answers at the Gate, the kernel kills
     the container or nothing, the server lives, or the guard acts. A run whose Sandboxes share the
     node's kernel prints why and skips: a skip is not a pass.
@@ -325,7 +325,8 @@ Feature: a real model drives the kit
 
     Scenario: after a restart cut its pick, the Agent uses the answer and does not pick it again
       The `cut-pick` workflow's `run_audit` waits on the auditor's Gate below the Agent's state. Once
-      it is outstanding the step deletes the Instance Harness pod, waits for the new one, and only
+      it is outstanding the step deletes the Instance Custodian's pod, whose `harness` container is
+      the Instance Harness, waits for the new one, and only
       then answers the Gate with the findings. jr2 re-admits the Agent: the cut call's history result
       says its answer comes in the next message, and the re-admission's notice carries it, with
       `file_report` allowed. The first Menu call after the re-admission prompt is the measurement:
@@ -368,10 +369,10 @@ Feature: a real model drives the kit
 
     Scenario: an unknown outcome is checked, not assumed
       The `unknown-outcome` workflow's `deploy` runs a long command. Once it is outstanding the step
-      restarts the Sandbox's Harness container: the command dies with it, and jr2 settles it
-      `unknown` and re-admits the coder with that answer. The first Menu call after the
-      re-admission prompt is the measurement: `check_deploy`, not `announce`. A Turn that had not
-      picked `deploy` when the step looked is void.
+      restarts the `harness` container of the Workspace's Custodian pod: the restarted Harness does
+      not know the command, and jr2 settles it `unknown` and re-admits the coder with that answer.
+      The first Menu call after the re-admission prompt is the measurement: `check_deploy`, not
+      `announce`. A Turn that had not picked `deploy` when the step looked is void.
       Given the model instance is serving
       When I run the "unknown-outcome" workflow 10 times with thinking off
       Then the first pick after an unknown outcome checked before it announced in at least 9 trials

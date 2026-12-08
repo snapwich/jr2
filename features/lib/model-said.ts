@@ -278,19 +278,21 @@ export type PodLike = {
   status?: { containerStatuses?: ReadonlyArray<{ name: string; restartCount?: number; state?: object }> };
 };
 
-const harnessStatus = (pod: PodLike) => pod.status?.containerStatuses?.find((c) => c.name === "harness");
+const statusOf = (pod: PodLike, container: string) => pod.status?.containerStatuses?.find((c) => c.name === container);
 
-/** How many times a Sandbox pod's Harness container has restarted; `undefined` without one. */
-export const harnessRestarts = (pod: PodLike): number | undefined => harnessStatus(pod)?.restartCount;
+/** How many times a container of a pod has restarted: the `harness` container of a Custodian pod,
+ * or the `sandbox` container of a Sandbox's pod. `undefined` when the pod has no such container. */
+export const restartsOf = (pod: PodLike, container: string): number | undefined =>
+  statusOf(pod, container)?.restartCount;
 
 /**
- * True once the Harness container restarted past `before` and runs again. A container restarted in
- * place keeps its pod, so the reap when the run settles takes the restarted container's log with
- * it: a step that reads what the model said after the restart follows that log from here.
+ * True once the container restarted past `before` and runs again. A container restarted in place
+ * keeps its pod, so the reap when the run settles takes the restarted container's log with it: a
+ * step that reads what the model said after the restart follows that log from here.
  */
-export function restartedHarnessRunning(pod: PodLike, before: number): boolean {
-  const harness = harnessStatus(pod);
-  return harness !== undefined && (harness.restartCount ?? 0) > before && "running" in (harness.state ?? {});
+export function restartedRunning(pod: PodLike, container: string, before: number): boolean {
+  const c = statusOf(pod, container);
+  return c !== undefined && (c.restartCount ?? 0) > before && "running" in (c.state ?? {});
 }
 
 // --- a claim workflow's modes ----------------------------------------------------------------------

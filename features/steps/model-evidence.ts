@@ -2,19 +2,26 @@
 // `features/.tmp/model-trials/<model>/<cell>/<runId>/`. The readings are pure, in
 // `features/lib/model-evidence.ts`; this file is what touches the cluster.
 //
-// A trial's witnesses do not outlive it. A Sandbox pod is reaped when its run settles (ADR-0012),
-// and its logs go with it; the namespace is deleted at teardown. So the tier begins to keep a trial
-// the moment its run starts — follows the Sandbox pod's containers from the moment the pod exists,
-// reads the Harness's history view while the pod lives, and follows each Agent's stream for its
-// settlements, so the one that lands just before the reap is kept too — and writes each file as it changes, so a
+// A trial's witnesses do not outlive it. A Workspace is reaped when its run settles (ADR-0012): its
+// Sandbox and its Custodian pod go, and their logs with them; the namespace is deleted at teardown.
+// So the tier begins to keep a trial the moment its run starts — follows the `harness` and the
+// `effector` containers of the Workspace's Custodian pod (ADR-0068) from the moment its Workspace
+// object names the pod, reads the Harness's history view while the pod lives, and follows each
+// Agent's stream for its settlements, so the one that lands just before the reap is kept too — and
+// writes each file as it changes, so a
 // trial that hangs until its timeout still leaves what it had. Every probe only reads: a probe that
 // fails writes why into its file and never changes what the next trial does. A Menu-only driver
 // measures the kept conversation, so a failed follow leaves that trial unmeasured; no other probe
 // fails the trial.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { SANDBOX_KIND } from "../lib/sandbox-cr.ts";
-import { PodRelay } from "./pod-relay.ts";
+import {
+  HarnessWire,
+  instanceHarnessAt,
+  INSTANCE_CUSTODIAN_POD,
+  workspacesOfRun,
+  type HarnessAt,
+} from "./model-harness.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -43,8 +50,8 @@ export type EvidenceProbes = {
   namespace: string;
   /** `kubectl --namespace <ns> ...`, answering stdout. */
   kubectl: (args: string[]) => Promise<string>;
-  /** The Harness bearer for one placement (ADR-0058). */
-  auth: (placement: string) => Promise<Record<string, string>>;
+  /** The instance's signing key, from which the key of each placement is derived (ADR-0058). */
+  signingKey: () => Promise<Buffer>;
   /** The push remote's log from `main` to a published commit. */
   pushLog: (commit: string) => Promise<string>;
 };
@@ -106,10 +113,6 @@ export function recordStatus(runId: string, status: unknown): void {
   byRun.get(runId)?.record(status);
 }
 
-/** The Instance Harness StatefulSet's pod and its placement (ADR-0031, ADR-0058). */
-const INSTANCE_POD = "jr2-instance-harness-0";
-const INSTANCE_PLACEMENT = "jr2-instance-harness";
-
 /** How often the history view is read while the trial runs (and each time a stream settles), how
  * often the Agents seen are looked for to follow their streams, and the follows' files written. */
 const HISTORY_EVERY_MS = 15_000;
@@ -130,18 +133,20 @@ export class TrialEvidence {
   readonly dir: string | undefined;
   private stopped = false;
   private readonly abort = new AbortController();
-  /** The relay to the trial's Harness port, held open for the trial so a long-poll and the view reads
-   * share its local address: each connection is a `kubectl exec` of jr2's relay (ADR-0085). */
-  private forward: PodRelay | undefined;
-  private headers: Promise<Record<string, string>> | undefined;
+  /** The trial's Harness wire, held open for the trial so a long-poll and the view reads share one
+   * port-forward (ADR-0058). */
+  private wire: HarnessWire | undefined;
   private readonly settled = new Map<string, SettlementSeen[]>();
   private readonly streams = new Map<string, Promise<void>>();
   private readonly written = new Map<string, string>();
   private writing: Promise<void> = Promise.resolve();
+  /** The Custodian pod whose `harness` container is the trial's Harness. */
   private pod: string | undefined;
+  /** The trial's Harness on its wire, once its key is known. */
+  private at: HarnessAt | undefined;
   private harness: Kept | undefined;
   private effector: Kept | undefined;
-  private notSeen = "no Sandbox for the run was seen";
+  private notSeen = "no Workspace of the run named its Custodian pod";
   private noEffector: string | undefined;
   private last: unknown;
   private readonly history = new Map<string, string>();
@@ -218,7 +223,7 @@ export class TrialEvidence {
     } finally {
       this.stopped = true;
       this.abort.abort();
-      this.forward?.close();
+      this.wire?.close();
       if (byRun.get(this.runId) === this) byRun.delete(this.runId);
       await side;
     }
@@ -242,7 +247,7 @@ export class TrialEvidence {
     return [{ views: this.history, settled: this.settled }, ...(this.instanceSide?.sides() ?? [])];
   }
 
-  /** The kept conversation: a Sandbox's whole Harness log (the pod serves one run), or the run's
+  /** The kept conversation: a Workspace's whole Harness log (its Custodian serves one run), or the run's
    * own lines of the Instance Harness log, which every Menu-only trial in flight prints into. */
   private conversation(): string {
     if (this.harness === undefined) return unavailable(this.notSeen);
@@ -269,28 +274,23 @@ export class TrialEvidence {
     return seen;
   }
 
-  /** A Sandbox claim: find the run's Sandbox, then follow its pod's Harness and Effector from the
-   * moment the pod exists until it is reaped. */
+  /** A Sandbox claim: find the run's Workspace, then follow its Custodian pod's Harness and Effector
+   * from the moment the Workspace object names the pod until the pod is reaped (ADR-0068). */
   private async watchSandbox(): Promise<void> {
     while (!this.stopped && this.pod === undefined) {
       try {
-        const names = await this.ctx.probes.kubectl([
-          "get",
-          SANDBOX_KIND,
-          "-l",
-          `jr2.dev/run=${this.runId}`,
-          "-o",
-          "jsonpath={.items[*].metadata.name}",
-        ]);
-        this.pod = names.split(/\s+/).find(Boolean);
+        const named = (await workspacesOfRun(this.ctx.probes.kubectl, this.runId)).find(
+          (w) => w.custodian.pod?.name !== undefined,
+        );
+        this.pod = named?.custodian.pod?.name;
       } catch (err) {
-        this.notSeen = `the run's Sandboxes could not be listed: ${message(err)}`;
+        this.notSeen = `the run's Workspace objects could not be listed: ${message(err)}`;
       }
       if (this.pod === undefined) await this.pause(2_000);
     }
     const pod = this.pod;
     if (pod === undefined) return;
-    this.notSeen = `the Sandbox pod ${pod} was never seen`;
+    this.notSeen = `the Custodian pod ${pod} was never seen`;
     let containers: string[] = [];
     while (!this.stopped && containers.length === 0) {
       containers = ((await this.podJson(pod)).spec?.containers ?? []).map((c) => c.name);
@@ -299,19 +299,21 @@ export class TrialEvidence {
     if (containers.length === 0) return;
     this.harness = await this.followContainer(pod, "harness", true);
     if (containers.includes("effector")) this.effector = await this.followContainer(pod, "effector", true);
-    else this.noEffector = `the Sandbox pod ${pod} has no effector container`;
+    else this.noEffector = `the Custodian pod ${pod} has no effector container`;
   }
 
   /** A Menu-only claim: the Instance Harness's printed conversation from the trial's start, across
    * a pod the step deletes and the StatefulSet makes again. */
   private async watchInstance(): Promise<void> {
-    this.pod = INSTANCE_POD;
-    this.harness = await this.followContainer(INSTANCE_POD, "harness", false, this.ctx.since);
+    this.pod = INSTANCE_CUSTODIAN_POD;
+    this.notSeen = `the Instance Harness log of ${INSTANCE_CUSTODIAN_POD} was not followed yet`;
+    this.harness = await this.followContainer(INSTANCE_CUSTODIAN_POD, "harness", false, this.ctx.since);
   }
 
   /**
    * Follow one container, timestamped, and follow it again when it had printed nothing, restarted,
-   * or (the Instance Harness) its pod was made again. A Sandbox pod that is gone was reaped: its
+   * or (the Instance Harness) its pod was made again. A Workspace's Custodian pod that is gone was
+   * reaped: its
    * follow ends there.
    */
   private async followContainer(pod: string, container: string, reaped: boolean, since?: string): Promise<Kept> {
@@ -406,7 +408,7 @@ export class TrialEvidence {
    * Follow one Agent's stream from its start, long-polled as the Orchestrator reads it (ADR-0027),
    * and keep each `submission-settled` it carries the moment it lands: the settlement of a Turn
    * just before the reap, whose view can be too late to read, is kept off its stream. Each one
-   * also has the view read again at once. Ends at the stop, or when a Sandbox pod is reaped.
+   * also has the view read again at once. Ends at the stop, or when a Workspace's Custodian pod is reaped.
    */
   private async followStream(agent: string, iid: string): Promise<void> {
     let offset = "0";
@@ -430,7 +432,7 @@ export class TrialEvidence {
         }
         await res.body?.cancel(); // 404: the conversation is not seated yet
       } catch {
-        // A relay or a read that failed: made again below while the pod lives.
+        // A forward or a read that failed: made again below while the pod lives.
       }
       if (this.stopped) return;
       if (
@@ -443,24 +445,22 @@ export class TrialEvidence {
     }
   }
 
-  /** One read of the trial's Harness over its relay, with the placement's bearer. */
+  /** One read of the trial's Harness on its wire, as the Orchestrator reads it (ADR-0058). */
   private async get(path: string, ms = 10_000): Promise<Response> {
-    const pod = this.pod;
-    if (pod === undefined) throw new Error("no pod to read");
-    this.forward ??= new PodRelay(this.ctx.probes.namespace, pod);
-    if (this.headers === undefined) {
-      const asked = this.ctx.probes.auth(this.ctx.sandbox ? pod : INSTANCE_PLACEMENT);
-      asked.catch(() => {
-        if (this.headers === asked) this.headers = undefined; // asked again on the next read
-      });
-      this.headers = asked;
-    }
-    const headers = await this.headers;
-    const port = await this.forward.port();
-    return fetch(`http://127.0.0.1:${port}${path}`, {
-      headers,
-      signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(ms)]),
-    });
+    const at = (this.at ??= await this.harnessAt());
+    this.wire ??= new HarnessWire(this.ctx.probes.namespace, at, this.ctx.probes.signingKey);
+    return this.wire.fetch(path, { signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(ms)]) });
+  }
+
+  /** The trial's Harness: the Instance Harness, or the Harness of the Workspace whose Custodian pod
+   * is followed, once its Workspace object names the Harness's key. */
+  private async harnessAt(): Promise<HarnessAt> {
+    if (!this.ctx.sandbox) return instanceHarnessAt(this.ctx.probes.kubectl);
+    const w = (await workspacesOfRun(this.ctx.probes.kubectl, this.runId)).find(
+      (v) => v.custodian.pod?.name === this.pod && v.custodian.harnessKey !== undefined,
+    );
+    if (this.pod === undefined || w === undefined) throw new Error("the Workspace names no key of its Harness yet");
+    return { pod: this.pod, placement: w.name, harnessKey: w.custodian.harnessKey! };
   }
 
   /** The push remote's log from `main` to each published commit of the final record. */
