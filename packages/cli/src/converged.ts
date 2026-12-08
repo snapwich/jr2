@@ -283,7 +283,7 @@ export function egressFactsOf(entries: readonly ConfigEgressEntry[], where: stri
 
 /**
  * The refusals of the converged facts that need no fact of the cluster (ADR-0068, ADR-0084): an Egress entry that
- * the list refuses (`egressFactsOf`), two Workspaces of one id, and a credentialed command that names a secret that
+ * the list refuses (`egressFactsOf`; the Instance's list and each `workspace()`'s own list), two Workspaces of one id, and a credentialed command that names a secret that
  * the `secrets` list does not hold. The Instance check runs them, so `jr2 up` refuses before it builds or applies
  * anything, and `jr2 check` gives the same answer. `convergedOf` runs them again, with the cluster's facts.
  */
@@ -299,6 +299,8 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
       out.push(err.message);
     }
   };
+  // The Instance's list, one time: `jr2 up` reads it for each Custodian, also when no Workspace reads it.
+  refused(() => egressFactsOf(config.egress ?? [], "jr2.config.ts"));
   for (const ws of walk.workspaces) {
     const id = assemblyWorkspaceId({ workflow: ws.workflow, route: ws.pod.route });
     const where = `workflow "${ws.workflow}"`;
@@ -309,8 +311,8 @@ export function convergedConfigRefusals(config: JR2Config, walk: PlacementWalk):
       );
     }
     ids.add(id);
-    // The `workspace()`'s own list, else the Instance's, as `convergedOf` reads it.
-    refused(() => egressFactsOf(ws.pod.egress ?? config.egress ?? [], ws.pod.egress ? where : "jr2.config.ts"));
+    // The `workspace()`'s own list; the Instance's list is above.
+    if (ws.pod.egress) refused(() => egressFactsOf(ws.pod.egress ?? [], where));
     for (const effect of ws.pod.effects as readonly CarriedEffect[]) {
       if (effect.kind !== "command") continue;
       for (const name of new Set(effect.secrets ?? [])) {
