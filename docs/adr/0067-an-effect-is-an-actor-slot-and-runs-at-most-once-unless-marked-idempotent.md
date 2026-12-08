@@ -238,9 +238,9 @@ through the run host and holds no secret.
   option of its own), the matching `git.credentials` entry's `committer: { name, email }` commits it, at the Effector's
   clock — or, when the entry names no committer, its `sign` field's name and email. `jr2 up` refuses `squash` without
   `sign` only when the matched entry has neither `sign` nor `committer`, naming both fixes (a `committer`, or a signed
-  push and its `sign` field), and the provision refuses it the same way for a slot the run or a `customize()` binds.
-  `force` replaces what the remote holds. A Workspace with no Repo Slot has no branch to push, so a `push` there is
-  refused, by `jr2 up` and at invoke (ADR-0051).
+  push and its `sign` field), and the Effector refuses it at the start of the push for a slot the run or a `customize()`
+  binds. `force` replaces what the remote holds. A Workspace with no Repo Slot has no branch to push, so a `push` there
+  is refused, by `jr2 up` and at invoke (ADR-0051).
 - **A push uploads its large files first.** When the commits that a push publishes hold Git LFS pointers, the Effector
   uploads their objects before it updates the branch. It asks the server's batch API first, with a download batch: an
   object that the answer gives a download action and no error, the server holds already, so it is not uploaded and needs
