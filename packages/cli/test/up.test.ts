@@ -5724,6 +5724,38 @@ test("a foreign dispatch is placed in the Instance Effector and preflighted from
   );
 });
 
+test("a short name of a cluster Service in an Effect url, a dispatch target or an mcp url is warned at the converge, never refused (ADR-0084)", async () => {
+  const config =
+    `export default { name: "myinst", secrets: [{ name: "ops", value: "ops-instance-token-0123" }], ` +
+    `mcp: { local: { url: "http://mcp-server:8080/mcp" } } };\n`;
+  const root = await mkInstance(config);
+  await writeFile(
+    join(root, "workflows", "reach.ts"),
+    `import { dispatch, http, jr2Setup, secret } from ${JSON.stringify(KIT_SRC)};\n` +
+      `export const machine = jr2Setup({ events: [], actors: {\n` +
+      `  hook: http({ method: "POST", url: "http://hooks:8080/x" }),\n` +
+      `  full: http({ method: "POST", url: "http://hooks.ops.svc.cluster.local:8080/x" }),\n` +
+      `  away: dispatch("intake", { target: { url: "http://jr2-ops.ops.svc:7000", token: secret("ops") } }) } })\n` +
+      `  .createMachine({ id: "reach", initial: "idle", states: { idle: {} } });\n`,
+  );
+  const w = mkWorld(root);
+  assert.equal(await up(["--yes"], w.io), 0, "a warning, never a refusal");
+  const out = w.err.join("\n");
+  assert.match(
+    out,
+    /warning: workflow "reach": http Effect "hook": the host "hooks" is a short name of a cluster Service — the dial guard looks a name up as it is written, with no search list, so a call there gets no answer; name its full form, hooks\.<namespace>\.svc\.cluster\.local \(ADR-0068, ADR-0084\)/,
+  );
+  assert.match(
+    out,
+    /warning: workflow "reach": dispatch "away": the host "jr2-ops\.ops\.svc" is a short name .* name its full form, jr2-ops\.ops\.svc\.cluster\.local \(ADR-0071, ADR-0084\)/,
+  );
+  assert.match(
+    out,
+    /warning: mcp\.local\.url: the host "mcp-server" is a short name .* mcp-server\.<namespace>\.svc\.cluster\.local \(ADR-0079, ADR-0084\)/,
+  );
+  assert.doesNotMatch(out, /http Effect "full"/, "a full name gets no warning");
+});
+
 // The state volume (ADR-0065): `runs.volume` sizes a new claim; a claim that exists keeps its size
 // with no `runs.volume`, grows where its StorageClass allows expansion, and never shrinks.
 
