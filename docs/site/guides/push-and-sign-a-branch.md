@@ -117,6 +117,8 @@ Run [`jr2 up`](../reference/cli.md#up). It shows the push, and the push Secret o
 jr2 up
 ```
 
+<!-- output: not run -->
+
 ```text
 …
 effects: workflow "publish" — what it runs outside itself (ADR-0067)
@@ -131,9 +133,11 @@ git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https
 …
 ```
 
-`<hash>` comes from the `match` of the entry. The entry `*` names the Secret `jr2-git-ssh` for a push over ssh. When
-that Secret does not exist, `jr2 up` gives the warning, and jr2 refuses a push over ssh under `*`. A push to your Repos
-uses the entry `github.com/<you>/`, so the warning does not stop it.
+In these lines, `Sandbox Effector` is the [Effector](../reference/glossary.md#effector) of the Custodian of the
+Workspace, and `image the Sandbox Image` does not apply to a push: the push runs in the `jr2-effector` image. `<hash>`
+comes from the `match` of the entry. The entry `*` names the Secret `jr2-git-ssh` for a push over ssh. When that Secret
+does not exist, `jr2 up` gives the warning, and jr2 refuses a push over ssh under `*`. A push to your Repos uses the
+entry `github.com/<you>/`, so the warning does not stop it.
 
 ## Run the Workflow
 
