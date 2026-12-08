@@ -86,7 +86,6 @@ import {
   LABEL_GIT_CLONE,
   gitCloneSecretsOf,
   gitPushPlansOf,
-  GIT_PUSH_KEYS,
   repoIdentity,
   type GitPushManifest,
   type SandboxEffectorPlan,
@@ -1469,15 +1468,7 @@ export async function up(args: string[], io: Io): Promise<number> {
   // --- push credentials (ADR-0051): one Secret per git.credentials entry, never per pod ----
   // After the deploy keys exist (a generated one included), before anything else is applied: a
   // static Binding whose entry cannot push is refused here.
-  const gitPush = await resolveGitPush(
-    io,
-    kube,
-    config,
-    placements.sandbox,
-    namespace,
-    ctx,
-    Buffer.from(signingKey, "base64"),
-  );
+  const gitPush = await resolveGitPush(io, kube, config, placements.sandbox, namespace, ctx);
 
   // --- dispatch preflight (ADR-0071): each foreign target's door, from the host ------------------
   await preflightDispatch(io, carried.effects);
@@ -2426,11 +2417,10 @@ async function resolveGitPush(
   sandbox: readonly SandboxEffectorPlan[],
   namespace: string,
   ctx: { context?: string },
-  signingKey: Buffer,
 ): Promise<GitPushObjects> {
   const none: GitPushObjects = { secrets: [], manifest: { version: 1, entries: [] } };
   if (!sandbox.some((p) => p.pushes.length > 0)) return none;
-  const { plans, skipped } = gitPushPlansOf(config.git?.credentials ?? [], (n) => io.env[n], signingKey);
+  const { plans, skipped } = gitPushPlansOf(config.git?.credentials ?? [], (n) => io.env[n]);
   const read = new Map<string, Record<string, string> | undefined>();
   const dataOf = async (secret: string) => {
     if (!read.has(secret)) {
@@ -2494,11 +2484,9 @@ async function resolveGitPush(
       const json = JSON.parse(Buffer.from(data["entry.json"]!, "base64").toString("utf8")) as Record<string, unknown>;
       data["entry.json"] = Buffer.from(JSON.stringify({ ...json, push: entry.push })).toString("base64");
     }
-    if (entry.push.length === 0) continue;
     // The token itself is `password` (ADR-0068): the Effector of the Custodian mounts the push Secret at
-    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret, and no token
-    // Secret of its own is written: no Custodian swaps a token toward the Effector.
-    if (plan.token !== undefined) data[GIT_PUSH_KEYS.password] = Buffer.from(plan.token).toString("base64");
+    // `@git/<name>/` and spends the token on the push, so no Stand-in of it is in the Secret.
+    if (entry.push.length === 0) continue;
     out.secrets.push({ name: entry.secret, data });
     out.manifest.entries.push(entry);
     activity(

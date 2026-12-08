@@ -13,7 +13,6 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   imageContextDigest,
   gitPushSecretName,
-  gitPushTokenSecretName,
   gitTokenSecretName,
   KIT_VERSION,
   workspaceHeldPod,
@@ -5152,10 +5151,9 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
   );
   assert.equal(data.username, "x-access-token");
   // The token is `password` (effector/internal/secrets/git.go): the Effector of a Workspace's Custodian mounts the
-  // push Secret and spends the token itself, so there is no Stand-in of it and no token Secret of its own (ADR-0068).
+  // push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
   assert.equal(data.password, "ghp_0123456789abcdef");
   assert.equal(data.token, undefined, "the token is under `password` alone");
-  assert.equal(objects.get(`Secret/${gitPushTokenSecretName(name)}`), undefined, "no token Secret of its own");
   // No Role names the push Secret: a Workspace's Custodian reads the Workspace Secret that the operator mounts.
   assert.equal(
     [...objects.values()].find((o) => o.kind === "Role" && o.metadata.name === "jr2-custodian"),
