@@ -78,11 +78,11 @@ The pod has the Size as one limit. The [Custodian](../reference/glossary.md#cust
 own, and it is not part of the Size: its cost is on top of the Size. Inside the Sandbox pod, jr2 divides the Size among
 the containers:
 
-| Container                                                                             | Its part                                                                                                             |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| The [User Container](../reference/glossary.md#user-container)                         | The part that `user.resources` gives. With no part, it shares the rest (see below).                                  |
-| The `dockerd` container, with [Docker access](../reference/glossary.md#docker-access) | The part that `docker.resources` gives. With no part, it shares the rest. Each container that Docker starts uses it. |
-| The `sandbox` container                                                               | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and the `command`s run here.     |
+| Container                                                                             | Its part                                                                                                                        |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| The [User Container](../reference/glossary.md#user-container)                         | The part that `user.resources` gives. With no part, it shares the rest (see below).                                             |
+| The `dockerd` container, with [Docker access](../reference/glossary.md#docker-access) | The part that `docker.resources` gives. With no part, it shares the rest. Each container that Docker starts uses it.            |
+| The `sandbox` container                                                               | The rest, as its own limit. The [Agent](../reference/glossary.md#agent)'s processes and each `command` with no secret run here. |
 
 `jr2 up` refuses a Size that leaves the `sandbox` container less than `256Mi` of memory, or no cpu.
 

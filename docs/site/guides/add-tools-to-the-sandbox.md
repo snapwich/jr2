@@ -111,10 +111,9 @@ the image: it is in the [Custodian](../reference/glossary.md#custodian) of the S
   `GIT_CONFIG_PARAMETERS="'safe.bareRepository'='all'"` in the `ENV` of the image, or in `sandbox.env`. git reads that
   variable after jr2's entry. `jr2 up` warns when an image that it builds sets it, because a bare repository in a commit
   can then start a program when git runs in its folder.
-- git 2.38 or later reads this setting. An older git ignores it, and the Harness then logs one warning when it starts.
-  git before 2.45 also stops when it runs inside a `.git` folder, for example `cd .git && git rev-parse --git-dir`. The
-  git of `node:24-slim` is 2.39. Thus a hook or a tool that runs git in the `.git` folder needs git 2.45 or later, or
-  `--git-dir`.
+- git 2.38 or later reads this setting. An older git ignores it. git before 2.45 also stops when it runs inside a `.git`
+  folder, for example `cd .git && git rev-parse --git-dir`. The git of `node:24-slim` is 2.39. Thus a hook or a tool
+  that runs git in the `.git` folder needs git 2.45 or later, or `--git-dir`.
 - jr2 sets this entry with the variables `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. When the
   image sets `GIT_CONFIG_COUNT` in its `ENV`, its entries stay, and jr2 adds its entry after them. Thus jr2's entry is
   used in place of a `GIT_CONFIG_KEY_<n>` entry of the image for `safe.bareRepository`. But git reads
