@@ -8,6 +8,10 @@
 // ADR-0063), and decides the seat of each program that it starts: /opt/jr2/bin last on PATH, and
 // git's system level at jr2's default identity where ADR-0037 says so (guest.SeatOf).
 //
+// With arguments it is a person's verb, not the guest agent (person): `jr2-guest shell [-- command]`
+// and `jr2-guest relay <host:port>`, which `jr2 workspace shell` and `jr2 workspace forward` run by
+// `kubectl exec` (ADR-0009, ADR-0076).
+//
 // Config is by env (package guest): JR2_GUEST_HARNESS, JR2_GUEST_HARNESS_KEY,
 // JR2_GUEST_HARNESS_VALUE, JR2_GUEST_EFFECTOR, JR2_GUEST_EFFECTOR_KEY, JR2_GUEST_EFFECTOR_VALUE.
 // It dials the Harness and the Effector of its Custodian, each in a loop of its own and with the
@@ -36,11 +40,8 @@ func main() {
 }
 
 func run() int {
-	if len(os.Args) != 1 {
-		_, _ = fmt.Fprintln(os.Stderr, "jr2-guest: no arguments; the config is the env JR2_GUEST_HARNESS, "+
-			"JR2_GUEST_HARNESS_KEY, JR2_GUEST_HARNESS_VALUE, JR2_GUEST_EFFECTOR, JR2_GUEST_EFFECTOR_KEY and "+
-			"JR2_GUEST_EFFECTOR_VALUE")
-		return 1
+	if len(os.Args) > 1 {
+		return person(os.Args[1], os.Args[2:])
 	}
 	cfg, err := guest.ConfigFromEnv(os.Getenv)
 	if err != nil {
@@ -107,6 +108,29 @@ func run() int {
 		loops.Go(func() { guest.Run(ctx, cfg, opts, os.Stderr, &held.Harness) })
 	}
 	loops.Wait()
+	return 0
+}
+
+// person runs a verb of a person (ADR-0009, ADR-0076), a process of its own beside the guest agent:
+// `shell [-- command]` becomes the shell or the command, and `relay <host:port>` joins stdin and
+// stdout to one connection to a port of the pod's loopback.
+func person(verb string, args []string) int {
+	var err error
+	switch {
+	case verb == "shell":
+		err = guest.Shell(args) // returns only on an error
+	case verb == "relay" && len(args) == 1:
+		err = guest.Relay(args[0], os.Stdin, os.Stdout)
+	default:
+		err = fmt.Errorf("usage: jr2-guest, with no arguments (the guest agent; its config is the env %s, %s, "+
+			"%s, %s, %s and %s), jr2-guest shell [-- command [arg...]], or jr2-guest relay <host:port>",
+			guest.EnvHarness, guest.EnvKey, guest.EnvHarnessValue, guest.EnvEffector, guest.EnvEffectorKey,
+			guest.EnvEffectorValue)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "jr2-guest %s: %v\n", verb, err)
+		return 1
+	}
 	return 0
 }
 

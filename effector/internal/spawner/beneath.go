@@ -140,8 +140,8 @@ func openRoot(op, root string) (int, *safeError) {
 }
 
 // openBeneath opens rel beneath the folder dirfd with the beneath rules.
-func openBeneath(op, root string, dirfd int, rel string, flags int, mode uint32) (int, *safeError) {
-	fd, err := openat2(dirfd, rel, flags, mode, beneathResolve)
+func openBeneath(op, root string, dirfd int, rel string, flags int) (int, *safeError) {
+	fd, err := openat2(dirfd, rel, flags, 0, beneathResolve)
 	if err != nil {
 		return -1, words(op, root, rel, err)
 	}
@@ -157,7 +157,7 @@ func parentOf(op, root string, rootfd int, parts []string) (int, string, func(),
 		return rootfd, name, func() {}, nil
 	}
 	dir := strings.Join(parts[:len(parts)-1], "/")
-	fd, err := openBeneath(op, root, rootfd, dir, oPath|syscall.O_DIRECTORY, 0)
+	fd, err := openBeneath(op, root, rootfd, dir, oPath|syscall.O_DIRECTORY)
 	if err != nil {
 		return -1, "", nil, err
 	}

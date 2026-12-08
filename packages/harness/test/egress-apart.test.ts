@@ -221,6 +221,30 @@ test("the attach clones the Repo's own url over the network, filtered, and place
   assert.deepEqual(again, res, "a second attach answers the same paths");
 });
 
+test("the guest agent sets the default ACL on the slot's folder, so a file made there under umask 077 is group-writable, with no program of the image (ADR-0005)", async () => {
+  const lines: string[] = [];
+  const slot = { slot: "app", url: "https://example.test/app.git", identity: "example.test/app", key: "k-app" };
+  await attacher({
+    children,
+    paths: { workRoot: a.work, network: true, cloneUrl: (s) => fake.repoUrl(s.slot), gitLfs: GIT_LFS },
+    log: (line) => lines.push(line),
+  })({ slots: [slot] });
+  assert.deepEqual(
+    lines.filter((l) => /ACL|setfacl/.test(l)),
+    [],
+    "the file system of the test takes a POSIX ACL: no warning",
+  );
+  const mode = await inGuest([
+    "sh",
+    "-c",
+    'umask 077 && : > "$1/acl-probe" && stat -c %a "$1/acl-probe" && rm -f -- "$1/acl-probe"',
+    "sh",
+    join(a.work, "app"),
+  ]);
+  assert.equal(mode, "664");
+  assert.ok(!seen.some(({ argv }) => argv[0] === "setfacl"), "no setfacl of the image");
+});
+
 test("the attach gets the base's large files through the cache before the checkout", async () => {
   const res = await attach()({
     slots: [{ slot: "media", url: "https://example.test/media.git", identity: "example.test/media", key: "k-m" }],

@@ -374,8 +374,9 @@ export async function resolveSandboxImage(
  * The User Container's image (ADR-0005). Same two origins, same resolution — and NO fallback
  * chain: absence means the pod has no third container, so there is nothing for a default to be.
  * The seat's identity is "what jr2 does not own", and a jr2-chosen default would be an opinion in
- * the one place ADR-0005 promises none. Its `USER` is not judged either: the seat carries no
- * `securityContext` at all, so root is allowed there.
+ * the one place ADR-0005 promises none. Its `USER` is not judged here: the seat does not run as root
+ * (ADR-0005), and `jr2 up` refuses a built image that would (`userContainerRefusal` of the CLI), and
+ * the provision a ref, from the kubelet's words (workspace-kube.ts).
  */
 export async function resolveUserImage(refs: ImageRefs, image: string, held?: HeldImageScope): Promise<string> {
   if (!isImageContext(image)) return image;

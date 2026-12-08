@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { ANNOTATION_WORKSPACE_PATH, LABEL_SANDBOX_WORKSPACE, workspaceLabel } from "@jr2/orchestrator/internal";
-import { kubectl, podStandIns, waitForReadySandbox } from "./kind.steps.ts";
+import { kubectl, SANDBOX_CONTAINER, toolResultWith, waitForReadySandbox } from "./kind.steps.ts";
 import { E2EWorld } from "./world.ts";
 
 type Row = { handle: string; name: string; runId: string; path: string; hold: string };
@@ -122,43 +122,90 @@ Then("the shell's command exits 0 and prints {string}", function (this: E2EWorld
   assert.equal(this.last?.stdout.trim(), text);
 });
 
-Then("the shell's command fails and prints no Stand-in of the pod", async function (this: E2EWorld): Promise<void> {
-  assert.notEqual(this.last?.code, 0, `the read was denied: ${this.last?.stdout}`);
-  // The domain refuses the read (EACCES). A missing file or a command that never ran is no refusal.
-  assert.match(this.last?.stderr ?? "", /Permission denied/, `the read was refused: ${this.last?.stderr}`);
-  const seen = `${this.last?.stdout ?? ""}${this.last?.stderr ?? ""}`;
-  for (const standIn of await podStandIns(this)) {
-    assert.ok(!seen.includes(standIn), "the shell printed no Stand-in of the pod");
-  }
-});
-
+/**
+ * ADR-0076: the shell's env is the env of an Agent's program: the container's own env, with
+ * /opt/jr2/bin last on PATH (ADR-0037) and git's `safe.bareRepository=explicit` (ADR-0080), and with
+ * no proxy variable in any case (ADR-0084). The guest agent's own config (`JR2_GUEST_*`) holds the
+ * values that say to its Custodian which pod it is (ADR-0084): no name of it, and no value of it
+ * that is longer than a short word, reaches the shell. The values are read from the pod's spec.
+ */
 Then(
-  "the shell's command exits 0 and its env holds no Stand-in of the pod and no JR2_ name but the Custodian's address",
+  "the shell's command exits 0 and its env is an Agent's program's, with no value of the guest agent's config",
   async function (this: E2EWorld): Promise<void> {
     assert.equal(this.last?.code, 0, this.last?.stderr ?? "");
     const env = this.last?.stdout ?? "";
-    assert.match(env, /^PATH=/m, "the shell printed its env");
-    // The Agents' domain keeps `JR2_CUSTODIAN_URL` (the Harness's KEPT_JR2), and nothing else of jr2's.
-    const jr2 = env
-      .split("\n")
-      .filter((l) => l.startsWith("JR2_"))
-      .map((l) => l.split("=")[0]);
-    assert.deepEqual(jr2, ["JR2_CUSTODIAN_URL"], "no JR2_ name but the Custodian's address reaches the shell");
-    // The Custodian is at jr2's own name, outside the pod, and the Fence takes each connection to
-    // it, so no proxy setting reaches the shell (ADR-0084, ADR-0076).
-    assert.match(
-      env,
-      /^JR2_CUSTODIAN_URL=https:\/\/custodian\.jr2\.internal$/m,
-      "the Custodian's address is jr2's name",
-    );
-    const proxies = env
-      .split("\n")
+    const lines = env.split("\n");
+    const path = lines.find((l) => l.startsWith("PATH="));
+    assert.ok(path, `the shell printed its env: ${env}`);
+    assert.match(path, /:\/opt\/jr2\/bin$/, "jr2's folder is last on PATH (ADR-0037)");
+    const count = Number(/^GIT_CONFIG_COUNT=(\d+)$/m.exec(env)?.[1] ?? "0");
+    const pins = Array.from({ length: count }, (_, i) => {
+      const key = lines.find((l) => l.startsWith(`GIT_CONFIG_KEY_${i}=`))?.split("=")[1];
+      const value = lines.find((l) => l.startsWith(`GIT_CONFIG_VALUE_${i}=`))?.split("=")[1];
+      return `${key}=${value}`;
+    });
+    assert.ok(pins.includes("safe.bareRepository=explicit"), `git gets safe.bareRepository (ADR-0080): ${pins}`);
+    const proxies = lines
       .map((l) => l.split("=")[0]!.toUpperCase())
       .filter((n) => ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"].includes(n));
     assert.deepEqual(proxies, [], "no proxy setting reaches the shell");
-    for (const standIn of await podStandIns(this)) {
-      assert.ok(!env.includes(standIn), "no Stand-in of the pod is in the shell's env");
+    assert.deepEqual(
+      lines.filter((l) => l.startsWith("JR2_GUEST_")),
+      [],
+      "no name of the guest agent's config reaches the shell",
+    );
+    const pod = (await waitForReadySandbox(this)).metadata.name;
+    const spec = JSON.parse(
+      await kubectl(this, ["get", "pod", pod, "-o", `jsonpath={.spec.containers[?(@.name=="sandbox")].env}`]),
+    ) as Array<{ name: string; value?: string }>;
+    const config = spec.filter((e) => e.name.startsWith("JR2_GUEST_") && (e.value ?? "").length >= 16);
+    assert.ok(
+      config.some((e) => e.name === "JR2_GUEST_HARNESS_VALUE"),
+      `the pod's spec holds the guest agent's config: ${spec.map((e) => e.name)}`,
+    );
+    for (const { name, value } of config) {
+      assert.ok(!env.includes(value!), `the value of ${name} is not in the shell's env`);
     }
+  },
+);
+
+/** The names that a shell sets in its own env, for itself: they are not the env that it was given. */
+const SHELL_OWN = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
+
+/** Each `NAME=value` line of `env`'s output, with no name that a shell sets itself, sorted. A line
+ * with no `=` continues the value of the line before it. */
+function envLines(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(line)) out.push(line);
+    else if (out.length > 0) out[out.length - 1] += `\n${line}`;
+  }
+  return out.filter((l) => !SHELL_OWN.has(l.slice(0, l.indexOf("=")))).sort();
+}
+
+/**
+ * ADR-0076: the guest agent's own program "sets the env as it does for an Agent's program". The
+ * shell's `env` (the step before last) and the `env` of the Agent's bash Working tool, which the
+ * Harness starts through the guest agent, are the same names with the same values, but for the
+ * names that each shell sets itself.
+ */
+Then(
+  "the shell's env is the env of the Agent's bash, but for the names that a shell sets itself",
+  async function (this: E2EWorld): Promise<void> {
+    const shell = envLines(this.last?.stdout ?? "");
+    const said = await toolResultWith(this, "AGENT-ENV");
+    const agent = envLines(said.slice(said.indexOf("AGENT-ENV") + "AGENT-ENV".length));
+    assert.ok(
+      agent.some((l) => l.startsWith("PATH=")),
+      `the Agent's bash printed its env: ${said}`,
+    );
+    const onlyShell = shell.filter((l) => !agent.includes(l));
+    const onlyAgent = agent.filter((l) => !shell.includes(l));
+    assert.deepEqual(
+      { onlyShell, onlyAgent },
+      { onlyShell: [], onlyAgent: [] },
+      "the shell's env and the Agent's bash's env differ (ADR-0076)",
+    );
   },
 );
 
@@ -183,21 +230,20 @@ When(
     const server =
       `const w=[];require("http").createServer((q,s)=>{if(q.url!=="/together")return s.end(${JSON.stringify(text)});` +
       `w.push(s);if(w.length>=${TOGETHER})w.splice(0).forEach((r)=>r.end(${JSON.stringify(text)}))}).listen(${port},"127.0.0.1")`;
-    const exec = ["-n", this.namespace!, "exec", `pod/${pod}`, "-c", "harness", "--", "node", "-e"];
+    // The Sandbox Image's own node, on its PATH: jr2 brings no node into a Sandbox (ADR-0037).
+    const exec = ["-n", this.namespace!, "exec", `pod/${pod}`, "-c", SANDBOX_CONTAINER, "--", "node", "-e"];
     // The exec holds the server for the scenario. Its output goes into the error below.
     const child = spawn("kubectl", [...exec, server]);
     servers.set(this, child);
     let out = "";
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", (d: Buffer) => (out += d.toString()));
-    const probe = `fetch("http://127.0.0.1:${port}/").then(()=>process.exit(0),()=>process.exit(1))`;
+    // The probe says whether the server answers; an exec that fails is no "not yet", and fails the step.
+    const probe = `fetch("http://127.0.0.1:${port}/").then(()=>console.log("up"),()=>console.log("down"))`;
     const started = Date.now();
     while (Date.now() - started < 45_000) {
       assert.equal(child.exitCode, null, `the server in the pod stopped: ${out}`);
-      const answered = await kubectl(this, [...exec.slice(2), probe]).then(
-        () => true,
-        () => false,
-      );
+      const answered = (await kubectl(this, [...exec.slice(2), probe])).trim() === "up";
       if (answered) return;
       await sleep(500);
     }
@@ -375,6 +421,8 @@ Then(
 
 /** The scenario's throwaway ssh key: its folder, and the private key's path. */
 const sshKeys = new WeakMap<E2EWorld, { dir: string; key: string }>();
+/** The User Container image's user, whose sessions the sshd serves (ADR-0005). */
+const sshUsers = new WeakMap<E2EWorld, string>();
 
 After({ tags: "@kind" }, async function (this: E2EWorld): Promise<void> {
   const keys = sshKeys.get(this);
@@ -392,8 +440,10 @@ When(
     await promisify(execFile)("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "jr2-e2e", "-f", key]);
     const pub = await readFile(`${key}.pub`, "utf8");
     const pod = (await waitForReadySandbox(this)).metadata.name;
+    // The seat's sessions are the image's user (ADR-0005): its own home, as the exec sees it.
     const write =
-      "mkdir -p /root/.ssh && chmod 700 /root/.ssh && cat > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys";
+      'mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" && cat > "$HOME/.ssh/authorized_keys" && ' +
+      'chmod 600 "$HOME/.ssh/authorized_keys"';
     await new Promise<void>((resolve, reject) => {
       const child = spawn("kubectl", [
         "-n",
@@ -414,15 +464,18 @@ When(
       child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`the key was not written: ${err}`))));
       child.stdin.end(pub);
     });
+    // The user that ssh logs in as: the image's user, as the seat's exec runs it.
+    sshUsers.set(this, (await kubectl(this, ["exec", `pod/${pod}`, "-c", "user", "--", "id", "-un"])).trim());
   },
 );
 
 Then(
-  "ssh to the Sandbox's name.jr2, with jr2 workspace forward --stdio as its ProxyCommand, runs {string} in the User Container and prints {string}",
+  "ssh to the Sandbox's name.jr2 port {int}, with jr2 workspace forward --stdio as its ProxyCommand, runs {string} in the User Container and prints {string}",
   { timeout: 120_000 },
-  async function (this: E2EWorld, command: string, text: string): Promise<void> {
+  async function (this: E2EWorld, port: number, command: string, text: string): Promise<void> {
     const keys = sshKeys.get(this);
-    assert.ok(keys, "the scenario made its ssh key");
+    const user = sshUsers.get(this);
+    assert.ok(keys && user, "the scenario made its ssh key and read the seat's user");
     const name = (await waitForReadySandbox(this)).metadata.name;
     const cli = this.cliCommand();
     // ssh runs the ProxyCommand with the user's shell; each word is quoted for it. `%h` is the host
@@ -433,7 +486,7 @@ Then(
       "workspace",
       "forward",
       "%h",
-      "22",
+      String(port),
       "--stdio",
       "-n",
       quote(this.namespace!),
@@ -455,7 +508,7 @@ Then(
       "ConnectTimeout=60",
       "-o",
       `ProxyCommand=${proxy}`,
-      `root@${name}.jr2`,
+      `${user}@${name}.jr2`,
       command,
     ];
     const t0 = performance.now();

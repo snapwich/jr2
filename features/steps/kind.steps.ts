@@ -1680,10 +1680,11 @@ Then(
 );
 
 /**
- * ADR-0005: the attach stamped a default ACL on the repo root before the clone filled it, and a
- * default ACL makes POSIX IGNORE the creating process's umask — so a file born under the most
- * hostile umask there is still lands 664, group-writable for the work group. This is the whole
- * "zero umask lines in any image" promise, and only a real filesystem can prove the inheritance.
+ * ADR-0005: the guest agent set a default ACL on the Repo Slot's folder before the clone filled it,
+ * with no program of the image, and a default ACL makes POSIX ignore the creating process's umask,
+ * so a file made there under the most hostile umask still lands 664, group-writable for the work
+ * group. The probe runs in the `sandbox` container, as a person's or an Agent's program does. Only
+ * a real file system can prove the inheritance.
  */
 Then(
   "a file created under umask 077 in repo {string} branch {string} is group-writable",
@@ -1691,7 +1692,7 @@ Then(
     const pod = (await waitForReadySandbox(this)).metadata.name;
     const probe = `/work/${repo}/${branch}/.jr2-acl-probe`;
     const script = `umask 077; rm -f '${probe}'; touch '${probe}'; stat -c %a '${probe}'; rm -f '${probe}'`;
-    const out = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", "sh", "-ec", script]);
+    const out = await sandboxExec(this, ["sh", "-ec", script], pod);
     assert.equal(out.trim(), "664", "the default ACL governs creation modes, not the writer's umask (ADR-0005)");
   },
 );
@@ -2418,21 +2419,16 @@ When(
  * refreshed on its interval would answer the same fetch with the objects it happened to hold and
  * pass a polling version of this test five minutes later.
  *
- * Read from the HARNESS seat whichever seat did the fetching: `/work` is one volume, so the refs
- * the User Container updated are the Agent's refs too — one worktree, two seats (ADR-0005).
+ * Read from the Agent's seat, the `sandbox` container, whichever seat did the fetching: `/work` is
+ * one volume, so the refs the User Container updated are the Agent's refs too — one worktree, two
+ * seats (ADR-0005).
  */
 Then(
   "the pushed commit is the head of that branch in repo {string}",
   async function (this: E2EWorld, slot: string): Promise<void> {
     assert.ok(this.pushedBranch && this.pushedSha, "a commit was pushed to the seed in a prior step");
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const head = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      "git",
+    const head = await sandboxExec(this, [
+      ...SANDBOX_GIT,
       "-C",
       clonePath(slot),
       "rev-parse",
@@ -2549,13 +2545,13 @@ Then(
 );
 
 /**
- * The seat's half of ADR-0053: `/opt/jr2` is there, holding the program, and it is READ-ONLY —
- * ADR-0005's `/repos` argument applied once more, not a second exception. Presence is asserted
- * first and for a reason: a seat with no mount at all would also refuse the write, and would then
- * pass a test that only watched the write fail.
+ * The seat's half of ADR-0053: the clone's LFS filter names git-lfs on `/opt/jr2` by its absolute
+ * path, and the User Container mounts that folder read-only, so the filter works in this seat too.
+ * Presence is asserted first and for a reason: a seat with no mount at all would also refuse the
+ * write, and would then pass a test that only watched the write fail.
  */
 Then(
-  "the User Container holds the program, on a read-only {string}",
+  "the User Container holds git-lfs, on a read-only {string}",
   async function (this: E2EWorld, mount: string): Promise<void> {
     const pod = (await waitForReadySandbox(this)).metadata.name;
     const out = await kubectl(this, [
@@ -2566,9 +2562,9 @@ Then(
       "--",
       "sh",
       "-c",
-      `[ -x /opt/jr2/bin/jr2-upload-pack ] && echo program=present; touch '${mount}/.jr2-ro-probe' 2>/dev/null && echo wrote=yes || echo wrote=no`,
+      `[ -x '${mount}/bin/git-lfs' ] && echo program=present; touch '${mount}/.jr2-ro-probe' 2>/dev/null && echo wrote=yes || echo wrote=no`,
     ]);
-    assert.match(out, /program=present/, `the runtime volume reached the User Container (said: ${out.trim()})`);
+    assert.match(out, /program=present/, `the /opt/jr2 volume reached the User Container (said: ${out.trim()})`);
     assert.match(out, /wrote=no/, `${mount} is mounted read-only in the User Container (said: ${out.trim()})`);
   },
 );

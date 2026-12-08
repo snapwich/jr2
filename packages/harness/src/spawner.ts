@@ -317,9 +317,9 @@ type FileCall = {
   /** The time limit of the call (`fileOpMs`). */
   timer?: ReturnType<typeof setTimeout>;
 };
-/** A safe op that answers one `ok` with no fields: mkdir, rename, remove. */
+/** A safe op that answers one `ok` with no fields: mkdir, rename, remove, default-acl. */
 type SafeCall = {
-  kind: "mkdir" | "rename" | "remove";
+  kind: "mkdir" | "rename" | "remove" | "default-acl";
   path: string;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -586,6 +586,14 @@ export class Spawner implements FileOps {
    * (ADR-0076): a part that is there must be a folder, not a link. */
   mkdir(root: string, path: string): Promise<void> {
     return this.#safeOp("mkdir", { root, path }, `${root}/${path}`) as Promise<void>;
+  }
+
+  /** Set the default ACL `u::rwx,g::rwx,o::r-x` on the folder `path` beneath `root`, by the safe open
+   * (ADR-0005, ADR-0076): each file made beneath it later is group-writable whatever the umask.
+   * The serving process sets it itself, with no program of the image. A file system with no POSIX
+   * ACL fails with ENOTSUP. */
+  defaultAcl(root: string, path: string): Promise<void> {
+    return this.#safeOp("default-acl", { root, path }, `${root}/${path}`) as Promise<void>;
   }
 
   /** Move `from` to `to`, both beneath `root`, by the safe open (ADR-0076). A link moves as the
@@ -1164,7 +1172,13 @@ export class Spawner implements FileOps {
       call.resolve(f.more === true);
       return;
     }
-    if (call.kind === "write" || call.kind === "unlink" || call.kind === "mkdir" || call.kind === "rename") {
+    if (
+      call.kind === "write" ||
+      call.kind === "unlink" ||
+      call.kind === "mkdir" ||
+      call.kind === "rename" ||
+      call.kind === "default-acl"
+    ) {
       this.#settle(live, f.id);
       call.resolve(undefined);
       return;

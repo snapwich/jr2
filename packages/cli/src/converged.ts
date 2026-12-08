@@ -133,8 +133,29 @@ export type Converged = {
 
 // --- the input ----------------------------------------------------------------------------------
 
-/** One Sandbox Image, resolved (ADR-0037): the ref, and whether the image declares no user. */
-export type ResolvedImageRef = { ref: string; fallbackUser: boolean };
+/**
+ * One Sandbox Image, resolved (ADR-0037): the ref, whether the image declares no user, and, for a
+ * built image, its recorded `USER` (`""` when it declares none). A ref was never inspected, so it has
+ * no `user`.
+ */
+export type ResolvedImageRef = { ref: string; fallbackUser: boolean; user?: string };
+
+/**
+ * Why a built User Container image may not run, or undefined (ADR-0005): that seat does not run as
+ * root, and the operator states `runAsNonRoot` on it with no `runAsUser`. So an image with no
+ * `USER`, a `USER` of uid 0, or a `USER` name (the kubelet reads no `/etc/passwd`, so it cannot
+ * prove a name non-root) would stop at the kubelet with no word to the run.
+ */
+export function userContainerRefusal(user: string): string | undefined {
+  if (user === "") return "declares no USER, so it runs as root";
+  const uid = user.split(":")[0]!;
+  if (uid === "root" || (/^\d+$/.test(uid) && Number(uid) === 0))
+    return `has USER ${user}, and USER ${user} runs as root`;
+  if (!/^\d+$/.test(uid)) {
+    return `has USER ${user}, and USER ${user} is a name: the kubelet cannot prove a name non-root, so give its number`;
+  }
+  return undefined;
+}
 
 /** One Workspace as the walk read it: its Size, resolved, and its carried parts. */
 export type WalkedSize = { workflow: string; size: ResolvedSize; carried: CarriedSize };
@@ -559,6 +580,13 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     }
 
     const user = carried.userImage !== undefined ? input.image(carried.userImage) : undefined;
+    const refused = user?.user !== undefined ? userContainerRefusal(user.user) : undefined;
+    if (refused !== undefined) {
+      throw new ConvergedRefusal(
+        `${where}: the User Container image ${JSON.stringify(carried.userImage)} ${refused}. The User Container ` +
+          "does not run as root (ADR-0005): give the image a numeric USER above 0, such as `USER 1000`",
+      );
+    }
     workspaces[id] = {
       image: image.ref,
       size: { cpu: cpuText(size.cpu.millis), memory: memoryText(size.memory.bytes) },

@@ -14,7 +14,8 @@ import assert from "node:assert/strict";
 import { E2EWorld } from "./world.ts";
 import { kubectl, probeJson, toolResultWith, waitForAttached, waitForReadySandbox } from "./kind.steps.ts";
 
-const RUNTIME_NODE = "/opt/jr2/bin/node";
+/** The Sandbox Image's own node, on its PATH: jr2 brings no node into a Sandbox (ADR-0037). */
+const IMAGE_NODE = "node";
 const BUSYBOX = "public.ecr.aws/docker/library/busybox:1.37";
 const PYTHON = "public.ecr.aws/docker/library/python:3.13-slim";
 /** An official image with git (Debian's), as no small official image has it. */
@@ -56,7 +57,7 @@ const step = (key: string, cmd: string): string => `${cmd} >>"$log" 2>&1; ${key}
 const START = `log=$(mktemp); pull() { for i in 1 2 3; do docker pull "$1" && return 0; sleep 5; done; return 1; }`;
 
 /** The tail of the probe's log, as one JSON string, for a failure message. */
-const LOG_TAIL = `"$(tail -c 1500 "$log" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')"`;
+const LOG_TAIL = `"$(tail -c 1500 "$log" | ${IMAGE_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')"`;
 
 Then(
   "the run's Sandbox has a Docker daemon that answered on Docker's socket",
@@ -104,10 +105,10 @@ When(
         step("remove", "rm from-docker.txt"),
         step("web", `docker run -d --name web -p 18080:8080 ${BUSYBOX} httpd -f -p 8080 -h /etc`),
         `sleep 2`,
-        `reach=$(${RUNTIME_NODE} -e '${reach}' 2>>"$log")`,
+        `reach=$(${IMAGE_NODE} -e '${reach}' 2>>"$log")`,
         step("stop", "docker rm -f web"),
         `printf 'DOCKER-RUN {"pull":%s,"run":%s,"nested":%s,"kernel":"%s","owner":"%s","append":%s,"remove":%s,"web":%s,"reach":%s,"log":%s}\\n' ` +
-          `"$pull" "$run" "$(printf '%s' "$nested" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ` +
+          `"$pull" "$run" "$(printf '%s' "$nested" | ${IMAGE_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ` +
           `"$(uname -r)" "$owner" "$append" "$remove" "$web" "\${reach:-null}" ${LOG_TAIL}`,
       ].join("\n"),
     );
@@ -243,40 +244,35 @@ Then(
 );
 
 When(
-  "the Agent's bash runs git in a container on its Worktree, with and without the Repo cache mounted",
+  "the Agent's bash runs git in a container on its Worktree, with \\/work mounted",
   { timeout: DOCKER_MS + 60_000 },
   async function (this: E2EWorld): Promise<void> {
-    const git = `docker run --rm -v /work:/work -w ${TREE} --entrypoint git ${GIT} -c safe.directory='*'`;
     await bash(
       this,
       [
         `${START}; cd ${TREE}`,
         step("pull", `pull ${GIT}`),
         `head=$(git rev-parse HEAD)`,
-        `with=$(docker run --rm -v /work:/work -v /repos:/repos:ro -w ${TREE} --entrypoint git ${GIT} -c safe.directory='*' rev-parse HEAD 2>>"$log")`,
-        `without=$(${git} log -1 --format=%H 2>&1 | tail -1)`,
-        `printf 'DOCKER-GIT {"pull":%s,"head":"%s","with":"%s","without":%s,"log":%s}\\n' ` +
-          `"$pull" "$head" "$with" "$(printf '%s' "$without" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ${LOG_TAIL}`,
+        `inside=$(docker run --rm -v /work:/work -w ${TREE} --entrypoint git ${GIT} -c safe.directory='*' rev-parse HEAD 2>>"$log")`,
+        `printf 'DOCKER-GIT {"pull":%s,"head":"%s","inside":"%s","log":%s}\\n' "$pull" "$head" "$inside" ${LOG_TAIL}`,
       ].join("\n"),
     );
   },
 );
 
 Then(
-  "git in the container read the Worktree's HEAD only with the Repo cache mounted",
+  "git in the container read the Worktree's HEAD",
   { timeout: DOCKER_MS },
   async function (this: E2EWorld): Promise<void> {
-    const r = probeJson<{ pull: number; head: string; with: string; without: string; log: string }>(
+    const r = probeJson<{ pull: number; head: string; inside: string; log: string }>(
       await toolResultWith(this, "DOCKER-GIT ", DOCKER_MS),
       "DOCKER-GIT ",
     );
     const seen = JSON.stringify(r);
     assert.equal(r.pull, 0, `docker pull: ${seen}`);
     assert.match(r.head, /^[0-9a-f]{40}$/, `the Agent's git read HEAD: ${seen}`);
-    assert.equal(r.with, r.head, `git in a container with /work and /repos mounted reads the same HEAD: ${seen}`);
-    // A Worktree borrows its objects from the Repo cache (`git clone --shared`), so with /work alone
-    // git cannot find them (ADR-0085).
-    assert.notEqual(r.without, r.head, `git with /work alone cannot read the borrowed objects: ${seen}`);
+    // A Sandbox's clone holds its own objects (ADR-0051), so /work alone is the whole repository.
+    assert.equal(r.inside, r.head, `git in a container with /work mounted reads the same HEAD: ${seen}`);
   },
 );
 
@@ -296,7 +292,7 @@ When(
         step("append", "echo harness >> from-root.txt"),
         step("remove", "rm -f from-root.txt"),
         `printf 'DOCKER-ROOT {"pull":%s,"run":%s,"security":%s,"nested":%s,"owner":"%s","append":%s,"remove":%s,"log":%s}\\n' ` +
-          `"$pull" "$run" "\${security:-null}" "$(printf '%s' "$nested" | ${RUNTIME_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ` +
+          `"$pull" "$run" "\${security:-null}" "$(printf '%s' "$nested" | ${IMAGE_NODE} -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.stringify(s)))')" ` +
           `"$owner" "$append" "$remove" ${LOG_TAIL}`,
       ].join("\n"),
     );
@@ -365,8 +361,8 @@ Then(
     };
     const limit = (c: string) => pod.spec.containers.find((x) => x.name === c)?.resources?.limits?.memory;
     assert.equal(limit("dockerd"), `${mib}Mi`, `the daemon's container has the share as its limit`);
-    // The Harness container gets the rest of the Size (2Gi, `features/docker-instance/jr2.config.ts`).
-    assert.equal(limit("harness"), `${2048 - mib}Mi`, `the Harness container has the rest of the Size`);
+    // The container of the Sandbox Image gets the rest of the Size (2Gi, `features/docker-instance/jr2.config.ts`).
+    assert.equal(limit("sandbox"), `${2048 - mib}Mi`, `the Sandbox Image's container has the rest of the Size`);
     const cgroup = await daemonCgroup(this, name);
     assert.equal(
       cgroup.max,
@@ -399,7 +395,7 @@ When(
 );
 
 Then(
-  "the container was killed at the daemon's limit, and the daemon and the Harness live",
+  "the container was killed at the daemon's limit, and the daemon and the Agent's container live",
   { timeout: DOCKER_MS },
   async function (this: E2EWorld): Promise<void> {
     const r = probeJson<{ pull: number; grow: number; state: string; info: number; log: string }>(
@@ -426,7 +422,11 @@ Then(
       0,
       `the daemon's container did not restart: ${statuses}`,
     );
-    assert.equal(containerStatus(pod, "harness")?.restartCount, 0, `the Harness did not restart: ${statuses}`);
+    assert.equal(
+      containerStatus(pod, "sandbox")?.restartCount,
+      0,
+      `the Sandbox Image's container did not restart: ${statuses}`,
+    );
     console.error(
       `${this.namespace}: docker: a container that grew past the daemon's share exited ${r.grow} ` +
         `(exit code and OOMKilled: ${r.state}); the daemon container's cgroup counted ${cgroup.oomKills} kernel kill(s)`,
