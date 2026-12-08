@@ -48,7 +48,6 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
       NODE_USE_ENV_PROXY: "1",
       NODE_EXTRA_CA_CERTS: "/etc/jr2/ca/extra.crt",
       GIT_CONFIG_SYSTEM: "/opt/jr2/etc/gitconfig",
-      JR2_CUSTODIAN_URL: "https://custodian.jr2.internal",
       // The CPU hint that jr2 sets in the container (ADR-0060): a Machine passes `--workers=$JR2_CPUS`.
       JR2_CPUS: "2",
       // The guest agent's own config is not a program's (ADR-0076).

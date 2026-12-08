@@ -83,7 +83,7 @@ export function isReservedEnv(name: string): boolean {
 
 /** Names that no held secret may take: its Stand-in is an env value of that name in the domain
  * (ADR-0059). The domain's env is made of some (PATH, HOME, TMPDIR, git's system config, the CPU
- * hints, `JR2_CUSTODIAN_URL`); the rest change whom a program trusts (the trust variables), where
+ * hints); the rest change whom a program trusts (the trust variables), where
  * it sends its traffic (the proxy variables) or what code it loads (`LD_PRELOAD`, `NODE_OPTIONS`).
  * operator/testdata/reserved-env.json is the one table of these names, which the operator's
  * converge and `jr2 up` refuse as a held secret's name too; a test compares the two. */
@@ -119,7 +119,6 @@ export const RESERVED_ENV: readonly string[] = [
   "GCONV_PATH",
   "GIT_CONFIG_SYSTEM",
   "GIT_CONFIG_NOSYSTEM",
-  "JR2_CUSTODIAN_URL",
   "OMP_NUM_THREADS",
   "PYTHON_CPU_COUNT",
   "GOMAXPROCS",

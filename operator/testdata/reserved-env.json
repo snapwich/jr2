@@ -37,8 +37,7 @@
     { "name": "GOMAXPROCS", "role": "container" },
     { "name": "TMPDIR", "role": "domain" },
     { "name": "GIT_CONFIG_SYSTEM", "role": "domain" },
-    { "name": "GIT_CONFIG_NOSYSTEM", "role": "domain" },
-    { "name": "JR2_CUSTODIAN_URL", "role": "domain" }
+    { "name": "GIT_CONFIG_NOSYSTEM", "role": "domain" }
   ],
   "kitHeld": ["JR2_PROVIDER_API_KEY"]
 }

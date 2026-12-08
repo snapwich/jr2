@@ -505,7 +505,7 @@ func isReservedHeld(name string) bool { return reservedHeld[name] || isProxyEnv(
 // the domain's env alone (the role `domain` of testdata/reserved-env.json).
 var reservedHeld = func() map[string]bool {
 	m := maps.Clone(reservedEnv)
-	for _, n := range []string{"TMPDIR", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "JR2_CUSTODIAN_URL"} {
+	for _, n := range []string{"TMPDIR", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"} {
 		m[n] = true
 	}
 	return m
