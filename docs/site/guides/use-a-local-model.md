@@ -220,7 +220,7 @@ To change the key, edit `.env`. Then start the server again. Then run `jr2 up` a
 - `jr2 up` refuses a trust variable in `harness.env`, such as `NODE_EXTRA_CA_CERTS`. Put the CA in `caBundle`:
   `harness.env[<i>] sets <NAME>, a trust variable, which is jr2's own: the Harness trusts no CA, because each of its calls goes to the Custodian's proxy on the pod's loopback. Put a private CA in harness.caBundle (ADR-0059). Drop the entry.`
 - `jr2 up` refuses a proxy variable in `harness.env`, such as `HTTPS_PROXY`:
-  `harness.env[<i>] sets <NAME>, a proxy variable, and a Harness pod has no proxy: each call goes to the Custodian's proxy, which sends nothing on to another proxy. Give each host the pod calls an Egress entry (ADR-0059, ADR-0084). Drop the entry.`
+  `harness.env[<i>] sets <NAME>, a proxy variable, and the Harness has no proxy: each call goes to the Custodian's proxy, which sends nothing on to another proxy (ADR-0059, ADR-0084). Drop the entry.`
 - `jr2 up` warns about a key when no Agent names a model of the provider:
   `warning: harness.provider.apiKey is named by nothing; goes nowhere — no Agent names a "<id>/…" model (ADR-0059)`.
 - `jr2 up` refuses an `api` other than `"openai-completions"` before it builds or applies anything:
