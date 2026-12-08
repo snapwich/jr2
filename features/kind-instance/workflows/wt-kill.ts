@@ -1,5 +1,6 @@
-// A kill during a cut. The Gates let a step arm its kill before the cut, and read the pod after it.
-// The Machine cuts on whatever the killed cut answers: the next cut in the clone repairs it, and a
+// A kill during a cut. The Gates let a step arm its kill before the cut, and read the Sandbox after
+// it. The Machine cuts on whatever the cut answers: a cut whose git was killed is refused and
+// changes nothing, a cut that a Harness restart cut off goes again under its id (ADR-0075), and a
 // cut of the same path and branch then makes the Worktree.
 import { z } from "zod";
 import { assign } from "xstate";

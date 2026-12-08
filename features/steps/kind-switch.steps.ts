@@ -144,16 +144,27 @@ Then(
   },
 );
 
+/** The pair id of a Workspace whose Lease stopped: the label of each object of its pair (ADR-0001). */
+const pairOf = new WeakMap<E2EWorld, string>();
+
+/**
+ * The Lease is on the Workspace object (ADR-0001, ADR-0021): the operator copies its shutdown time
+ * to the Sandbox CR on each pass, and agent-sandbox deletes the CR at that time. So the step moves
+ * the time on the Workspace object, which is the Sandbox's name, as a Lease that stopped leaves it.
+ */
 When(
   "the run's Sandbox's shutdown time passes while the orchestrator is down",
   { timeout: 180_000 },
   async function (this: E2EWorld): Promise<void> {
     const name = this.sandboxBefore!;
     sandboxName.set(this, name);
+    const pair = (await kubectl(this, ["get", "pod", name, "-o", "jsonpath={.metadata.labels.jr2\\.dev/pair}"])).trim();
+    assert.ok(pair, `the Sandbox pod ${name} names its pair`);
+    pairOf.set(this, pair);
     const soon = new Date(Date.now() + 10_000).toISOString().replace(/\.\d+Z$/, "Z");
     const p = await run(this, [
       "patch",
-      SANDBOX_KIND,
+      "workspaces.jr2.dev",
       name,
       "--type=merge",
       "-p",
@@ -168,18 +179,28 @@ When(
   },
 );
 
+/** The Sandbox's pod, the Workspace object, and the objects of its pair that the Workspace object
+ * owns — the Custodian pod, its Service and the pair's NetworkPolicies — are gone: the operator
+ * deletes a Workspace object whose Sandbox CR is gone and whose time has passed, and the garbage
+ * collector deletes what it owns (ADR-0001). */
 Then(
   "the Sandbox's pod and the objects that it owned are gone with it",
   { timeout: 120_000 },
   async function (this: E2EWorld): Promise<void> {
     const name = sandboxName.get(this)!;
+    const pair = pairOf.get(this)!;
     for (let i = 0; ; i++) {
       const left = await Promise.all([
         run(this, ["get", "pod", name, "--ignore-not-found", "-o", "name"]),
-        run(this, ["get", "configmap", `${name}-trust`, "--ignore-not-found", "-o", "name"]),
+        run(this, ["get", "workspaces.jr2.dev", name, "--ignore-not-found", "-o", "name"]),
+        // kubectl says "No resources found" on stderr for an empty list: only stdout is the list.
+        kubectl(this, ["get", "pods,services,networkpolicies", "-l", `jr2.dev/pair=${pair}`, "-o", "name"]).then(
+          (said) => ({ ok: true, said: said.trim() }),
+          (err: Error) => ({ ok: false, said: err.message }),
+        ),
       ]);
       if (left.every((r) => r.ok && r.said === "")) return;
-      assert.ok(i < 90, `still there after 90 s: ${left.map((r) => r.said).join(" ")}`);
+      assert.ok(i < 90, `still there after 90 s: ${left.map((r) => (r.ok ? r.said : `error: ${r.said}`)).join(" ")}`);
       await sleep(1000);
     }
   },

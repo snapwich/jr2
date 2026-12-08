@@ -1,7 +1,7 @@
 // The kernel boundary of a Sandbox (ADR-0085), as the tier sees it from outside the pod. In the Kata case (`@kvm`, a
 // cluster whose node has KVM) the Sandbox's pod is one VM on jr2's RuntimeClass: its containers run on the guest's
-// kernel, its folders on disk are block devices of the guest, the pod's seccomp profile holds there, and its Repo cache
-// is a folder of the read-only view on the node. In the node's-kernel case (`@nokvm`, `just e2e-kind-nokvm`) the pod is
+// kernel, its folders on disk are block devices of the guest, the pod's seccomp profile holds there, and it mounts no
+// folder of its node. In the node's-kernel case (`@nokvm`, `just e2e-kind-nokvm`) the pod is
 // regular containers on the node's kernel, and `jr2 up` warns at each converge.
 
 import { Then, When } from "@cucumber/cucumber";
@@ -81,39 +81,28 @@ Then("the run's Sandbox runs on a kernel of its own", { timeout: 120_000 }, asyn
   const [guest] = kernels;
   assert.notEqual(guest, nodeKernel, `the Sandbox runs on the guest's kernel, not the node's ${nodeKernel}`);
   // The pod's seccomp profile holds in the guest (jr2's handler: disable_guest_seccomp = false).
-  const status = await inContainer(this, name, "harness", "grep '^Seccomp:' /proc/self/status");
-  assert.match(status, /^Seccomp:\s+2$/m, "the Harness container's processes have the seccomp mode 2");
-  // Its folders on disk are block devices of the guest, not virtio-fs shares of the node (block-plain).
-  const mounts = await inContainer(this, name, "harness", "cat /proc/self/mounts");
-  for (const path of ["/work", "/run/jr2/harness"]) {
+  const status = await inContainer(this, name, "sandbox", "grep '^Seccomp:' /proc/self/status");
+  assert.match(status, /^Seccomp:\s+2$/m, "the Sandbox container's processes have the seccomp mode 2");
+  // Its folders on disk are block devices of the guest, not virtio-fs shares of the node (block-plain): /work, and
+  // the fallback seat's HOME of the tier's image, which states no USER (ADR-0037).
+  const mounts = await inContainer(this, name, "sandbox", "cat /proc/self/mounts");
+  for (const path of ["/work", "/home/jr2"]) {
     const m = mountOf(mounts, path);
     assert.ok(m, `${path} is mounted`);
     assert.match(m.source, /^\/dev\//, `${path} is a block device of the guest, got ${m.source} (${m.type})`);
     assert.equal(m.type, "ext4", `${path} is ext4 on a block device`);
   }
-  // The Harness made its folders in its Harness folder: the conversations, the shell socket, the output.
-  const folders = await inContainer(this, name, "harness", "ls /run/jr2/harness");
-  for (const folder of ["conversations", "output", "shell"]) {
-    assert.ok(folders.split(/\s+/).includes(folder), `the Harness folder holds ${folder}, got: ${folders.trim()}`);
-  }
-  // The Repo cache is a folder of the read-only view on the node, with the type Directory, read-only in the pod.
-  const repos = (pod.spec.volumes ?? []).filter((v) => v.name.startsWith("repo-"));
-  assert.ok(repos.length > 0, "the Sandbox mounts a Repo cache");
-  for (const v of repos) {
-    assert.equal(v.hostPath?.path, `/var/lib/jr2/${this.namespace}/view/${v.name.slice("repo-".length)}`);
-    assert.equal(v.hostPath?.type, "Directory");
-    const m = mountOf(mounts, `/repos/${v.name.slice("repo-".length)}`);
-    assert.ok(m, `the Repo cache ${v.name} is mounted`);
-    assert.match(m.options, /(^|,)ro(,|$)/, `the Repo cache ${v.name} is read-only in the pod`);
-  }
+  // A Sandbox mounts no folder of its node: its clone comes over the network (ADR-0051).
+  const hostPaths = (pod.spec.volumes ?? []).filter((v) => v.hostPath !== undefined).map((v) => v.name);
+  assert.deepEqual(hostPaths, [], "the Sandbox pod has no hostPath volume");
 });
 
 Then("the run's Sandbox shares the node's kernel", { timeout: 120_000 }, async function (this: E2EWorld) {
   const { name, pod, nodeKernel } = await podOf(this);
   assert.equal(pod.spec.runtimeClassName, undefined, "the Sandbox pod names no RuntimeClass");
-  const guest = (await inContainer(this, name, "harness", "uname -r")).trim();
+  const guest = (await inContainer(this, name, "sandbox", "uname -r")).trim();
   assert.equal(guest, nodeKernel, "the Sandbox runs on the node's kernel");
-  const status = await inContainer(this, name, "harness", "grep '^Seccomp:' /proc/self/status");
+  const status = await inContainer(this, name, "sandbox", "grep '^Seccomp:' /proc/self/status");
   assert.match(status, /^Seccomp:\s+2$/m, "the pod's seccomp profile holds on the node's kernel too");
 });
 
