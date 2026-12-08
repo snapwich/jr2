@@ -40,15 +40,17 @@ const NO_DISRUPT = {
 /** The sizeLimit of each emptyDir on disk of the Instance Custodian (ADR-0060): temporary files of
  * its programs. The Instance Effector pushes nothing, so its scratch holds no repository. */
 const TMP_LIMIT = "1Gi";
-const KEY_DIR = "/var/run/jr2/keys";
-const TRUST_DIR = "/etc/jr2/ca";
-const PROXY_CONFIG_DIR = "/etc/jr2/proxy";
-const SECRETS_DIR = "/var/run/jr2/secrets";
+/** The folders of `proxy`, as `instanceProxyFile` names them: the check pod of the provider preflight mounts the same
+ * (ADR-0019). */
+export const KEY_DIR = "/var/run/jr2/keys";
+export const TRUST_DIR = "/etc/jr2/ca";
+export const PROXY_CONFIG_DIR = "/etc/jr2/proxy";
+export const SECRETS_DIR = "/var/run/jr2/secrets";
 const CONVERSATIONS_DIR = "/var/lib/jr2/conversations";
 const EFFECTOR_CONFIG_DIR = "/run/jr2/effector";
 const EFFECT_SECRETS_DIR = "/run/jr2/secrets";
 const EFFECTOR_SCRATCH = "/var/lib/jr2/scratch";
-const PROXY_LOOPBACK = "127.0.0.1:9080";
+export const PROXY_LOOPBACK = "127.0.0.1:9080";
 
 /** One Ed25519 key, as the Harness and the Effector keep it: PKCS#8 PEM. */
 export const newCustodianKey = (): string =>
