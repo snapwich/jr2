@@ -260,8 +260,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the converge listed the tools of "lookup-a" and "lookup-b" from a check pod
       When I start the "tooled" workflow in mode "agent" detached
       Then the run's Sandbox becomes Ready
-      And the Harness container holds the stand-in for "MCP_A_KEY" as a file, in no env
-      And the Harness container holds the stand-in for "MCP_B_KEY" as a file, in no env
+      And the Sandbox's env holds no Stand-in, because its workspace() grants no secret
+      And the keys of "MCP_A_KEY" and "MCP_B_KEY" are nowhere in the Workspace's Harness container or its Sandbox
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-a" with query "alpha"
       Then the model was shown the tool result "lookup-ok:alpha"
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-b" with query "beta"
@@ -727,20 +727,24 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox is destroyed
 
   Rule: a Harness holds stand-ins, and only the Custodian puts the key on the wire
-    ADR-0059, ADR-0076, ADR-0084. Workspace code runs in the Harness container, so a key there is a
-    key it can take away. The Harness holds a secret Stand-in, as a file under /run/jr2 that no
-    confined child reads and in no env; the Custodian, outside the pod on the Sandbox's node, swaps
-    it for the key toward the provider's host alone. What the Agent can take out of the pod is worth
-    nothing outside it. The unbound echo has the name of the `echo` Service of the scenario's
-    namespace, and the instance's Egress list names it, so the Custodian carries its TLS untouched.
+    ADR-0059, ADR-0076, ADR-0084. `proxy`, one container of each Custodian, holds each Held secret.
+    The Harness, another container of the same pod, holds the Stand-in `jr2-held-<NAME>`, and a
+    Sandbox holds the Stand-in of a secret only when its `workspace()` grants that secret, in its
+    env under the secret's own name. `proxy` swaps a Stand-in for the key toward the secret's host
+    alone, so what Workspace code can take out of the Sandbox is worth nothing outside it. `proxy`
+    puts a bound host on a port of the Sandbox only for a granted secret: a Sandbox that is granted
+    no secret of the model's host gets the resolver's refusal of its name, and where a grant binds a
+    key to the host, a request with no Stand-in gets the Custodian's refusal and never leaves
+    `proxy`. The unbound echo has the name of the `echo` Service of the scenario's namespace, and
+    the instance's Egress list names it, so the Custodian carries its TLS untouched.
 
-    Scenario: the provider receives the key, and the Harness container holds only the stand-in
+    Scenario: the provider receives the key, and the Harness and the Sandbox hold no key
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the model provider received the provider key on every turn request
-      And the Harness container holds the stand-in for "JR2_PROVIDER_API_KEY" as a file, in no env
-      And the provider key is nowhere in the Harness container's environment or files
+      And the Sandbox's env holds no Stand-in, because its workspace() grants no secret
+      And the provider key is nowhere in the Workspace's Harness container or its Sandbox
       And the provider key is nowhere in the Instance Harness's Harness container
       And the Custodian's log names "JR2_PROVIDER_API_KEY" and never the key
 
@@ -748,15 +752,25 @@ Feature: a workspace() run drives a real Sandbox on kind
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Harness container sends the stand-in for "JR2_PROVIDER_API_KEY" to the unbound echo
+      When Workspace code in the Sandbox sends the Stand-in of "JR2_PROVIDER_API_KEY" to the unbound echo
       Then the unbound echo received the stand-in, and not the key
 
-    Scenario: a request to the provider without the stand-in never reaches it
+    Scenario: a Sandbox that is granted no secret of the model's host cannot resolve it
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Harness container calls the model provider with no stand-in
-      Then the Custodian refuses it as missing the stand-in
+      When Workspace code in the Sandbox calls the model provider with no stand-in
+      Then the resolver refuses the model's host
+      And the model provider received no request without the key
+
+    Scenario: a request without the stand-in of a granted secret never reaches its host
+      Given the kind instance is serving
+      # The `sibling` workflow grants `PROBE_KEY`, which is bound to the model's host in
+      # `x-probe-key`, so that host is on a port of its Sandbox.
+      When I start the "sibling" workflow in mode "review" detached
+      Then the run's Sandbox becomes Ready
+      When Workspace code in the Sandbox calls the model provider with no stand-in
+      Then the Custodian refuses it as missing the stand-in of "PROBE_KEY" in "x-probe-key"
       And the model provider received no request without the key
 
   Rule: no Harness pod reaches a cloud metadata address

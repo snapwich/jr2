@@ -1113,17 +1113,24 @@ Then(
 // --- held secrets (ADR-0059) -------------------------------------------------------------------
 //
 // The kind instance's `harness.provider.apiKey` is a held secret: a per-scenario key the scripted
-// model demands, bound to the model's own address. What the tier proves is the whole path — the
-// Harness container holds a Stand-in and nothing else, the Custodian swaps it toward that host and
-// nowhere else, and a request that carries no Stand-in never reaches the model. Every probe runs
-// with `/opt/jr2/bin/node` (jr2's own Node, which honours NODE_USE_ENV_PROXY) inside the container,
-// inheriting its env — the Agent's vantage point exactly.
+// model demands, bound to the model's own address. What the tier proves is the whole path: `proxy`,
+// a container of the Workspace's Custodian, holds the key; the Harness, the other container of that
+// pod, holds the Stand-in `jr2-held-<NAME>` and nothing else; the Sandbox holds the Stand-in of a
+// secret only when its `workspace()` grants that secret; `proxy` swaps a Stand-in toward that host
+// and nowhere else; and a request that carries no Stand-in never reaches the model. Workspace code
+// runs in the Sandbox's `sandbox` container, so each probe of Workspace code runs there, with the
+// Sandbox Image's own node (ADR-0037).
 
-/** The runtime's node, which every Harness container has at the same path (ADR-0037). */
+/** The runtime's node of the retired layout, where a Harness container had it at this path. */
 const RUNTIME_NODE = "/opt/jr2/bin/node";
 /** The node of the tier's Sandbox Image, on its PATH: jr2 brings no node into a Sandbox, whose
  * `/opt/jr2` holds the guest agent, git-lfs, ripgrep, the git config and the CA files (ADR-0037). */
 const SANDBOX_NODE = "node";
+/** The node of the Harness image, on its PATH. The image is FROM scratch and has no shell, so a
+ * probe there is `node -e` and never a script of a shell. */
+const HARNESS_NODE = "node";
+/** The Stand-in of the Held secret `name`: public, the same in every place (ADR-0059). */
+const standInOf = (name: string): string => `jr2-held-${name}`;
 
 /**
  * The scan: every process's environment and every regular file under `/` but the kernel's trees,
@@ -1141,6 +1148,26 @@ const KEY_SCAN =
   `if(e.isDirectory())walk(p);else if(e.isFile()){try{if(fs.statSync(p).size>(64<<20))continue;` +
   `if(fs.readFileSync(p).includes(key))hits.push(p)}catch{}}}};walk("/");` +
   `console.log(hits.length?"FOUND "+hits.join(" "):"CLEAN")`;
+
+/** Run the key scan for `value` with node in one container of one pod. */
+async function scanFor(world: E2EWorld, pod: string, container: string, value: string): Promise<string> {
+  assert.ok(value, "the scan is given a value to look for");
+  const node = container === SANDBOX_CONTAINER ? SANDBOX_NODE : HARNESS_NODE;
+  return (
+    await kubectlInput(world, ["exec", "-i", `pod/${pod}`, "-c", container, "--", node, "-e", KEY_SCAN], value)
+  ).trim();
+}
+
+/** Scan the `harness` container of the Workspace's Custodian and the `sandbox` container of its
+ * Sandbox for `value`: the two places of a Workspace where an Agent's work runs (ADR-0076). */
+async function assertNotInWorkspace(world: E2EWorld, value: string, what: string): Promise<void> {
+  const { pod: custodian } = await workspaceHarness(world);
+  const harness = await scanFor(world, custodian, "harness", value);
+  assert.equal(harness, "CLEAN", `${what} is in the harness container of ${custodian}: ${harness}`);
+  const sandbox = await sandboxPodOf(world);
+  const inSandbox = await scanFor(world, sandbox, SANDBOX_CONTAINER, value);
+  assert.equal(inSandbox, "CLEAN", `${what} is in the sandbox container of ${sandbox}: ${inSandbox}`);
+}
 
 Then(
   "the model provider received the provider key on every turn request",
@@ -1160,39 +1187,38 @@ Then(
   },
 );
 
+/**
+ * ADR-0059, ADR-0076: the container of the Sandbox Image starts with the Stand-ins of the secrets
+ * that the `workspace()` grants, each under its own name, and of no other secret. A workflow that
+ * grants none gives the Sandbox no Stand-in at all: not the model key's, not an MCP server's.
+ */
 Then(
-  "the Harness container holds the stand-in for {string} as a file, in no env",
-  async function (this: E2EWorld, name: string): Promise<void> {
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const seen = await kubectl(this, [
-      "exec",
-      `pod/${pod}`,
-      "-c",
-      "harness",
-      "--",
-      RUNTIME_NODE,
-      "-e",
-      `console.log(JSON.stringify({file:require("fs").readFileSync("/run/jr2/standins/"+${JSON.stringify(name)},"utf8").trim(),env:process.env[${JSON.stringify(name)}]??null}))`,
-    ]);
-    const { file, env } = JSON.parse(seen.trim()) as { file: string; env: string | null };
-    // ADR-0059, ADR-0076: a secret Stand-in, minted for this pod, with the readable prefix.
-    assert.match(file, new RegExp(`^jr2-held-${name}\\.[A-Za-z0-9_-]{43}$`));
-    assert.equal(env, null, "no env var of the Harness container holds it");
-    this.standIn = file;
+  "the Sandbox's env holds no Stand-in, because its workspace\\() grants no secret",
+  async function (this: E2EWorld): Promise<void> {
+    const env = await sandboxExec(this, ["env"]);
+    const standIns = env.split("\n").filter((l) => /=.*jr2-held-/.test(l));
+    assert.deepEqual(standIns, [], "the Sandbox's env holds no Stand-in");
   },
 );
 
 Then(
-  "the provider key is nowhere in the Harness container's environment or files",
+  "the provider key is nowhere in the Workspace's Harness container or its Sandbox",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
-    const pod = (await waitForReadySandbox(this)).metadata.name;
-    const out = await kubectlInput(
-      this,
-      ["exec", "-i", `pod/${pod}`, "-c", "harness", "--", RUNTIME_NODE, "-e", KEY_SCAN],
-      this.providerKey ?? "",
-    );
-    assert.equal(out.trim(), "CLEAN", `the key is in the Harness container: ${out.trim()}`);
+    assert.ok(this.providerKey, "setupKind made the provider key");
+    await assertNotInWorkspace(this, this.providerKey, "the provider key");
+  },
+);
+
+Then(
+  "the keys of {string} and {string} are nowhere in the Workspace's Harness container or its Sandbox",
+  { timeout: 300_000 },
+  async function (this: E2EWorld, a: string, b: string): Promise<void> {
+    for (const name of [a, b]) {
+      const value = this.mcpKeys?.[name];
+      assert.ok(value, `setupKind made the value of ${name}`);
+      await assertNotInWorkspace(this, value, `the value of ${name}`);
+    }
   },
 );
 
@@ -1200,51 +1226,71 @@ Then(
   "the provider key is nowhere in the Instance Harness's Harness container",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
-    const out = await kubectlInput(
-      this,
-      ["exec", "-i", `statefulset/${INSTANCE_HARNESS_SERVICE}`, "-c", "harness", "--", RUNTIME_NODE, "-e", KEY_SCAN],
-      this.providerKey ?? "",
-    );
-    assert.equal(out.trim(), "CLEAN", `the key is in the Instance Harness's container: ${out.trim()}`);
+    assert.ok(this.providerKey, "setupKind made the provider key");
+    const pod = await instanceCustodianPod(this);
+    const out = await scanFor(this, pod, "harness", this.providerKey);
+    assert.equal(out, "CLEAN", `the key is in the harness container of ${pod}: ${out}`);
   },
 );
 
+/** The pods of the namespace's Custodians: each Workspace's and the Instance Custodian (ADR-0084). */
+async function custodianPods(world: E2EWorld): Promise<string[]> {
+  const out = await kubectl(world, [
+    "get",
+    "pods",
+    "-l",
+    "jr2.dev/role=custodian",
+    "-o",
+    "jsonpath={.items[*].metadata.name}",
+  ]);
+  return out.split(/\s+/).filter(Boolean);
+}
+
 /**
- * The Custodian of the Sandbox's node (ADR-0084) says, when it makes the slot's rules live, which
- * secrets it holds for that Sandbox, by name. No container of any Custodian pod of the namespace
- * logs the key itself.
+ * `proxy`, the one container of a Custodian that holds a Held secret (ADR-0059), says at its start
+ * which secrets it holds, by name. No log of a container of any Custodian of the namespace holds
+ * the key itself.
  */
 Then(
   "the Custodian's log names {string} and never the key",
   { timeout: 60_000 },
   async function (this: E2EWorld, name: string): Promise<void> {
-    const { pod, slot } = await fenceOf(this);
-    await custodianLine(
-      this,
-      "control",
-      new RegExp(`^jr2\\.custodian ready slot=${slot} sandbox=${pod.metadata.name} .*secrets=\\S*\\b${name}\\b`),
-    );
     assert.ok(this.providerKey, "setupKind made the provider key");
-    for (const container of ["control", "envoy"] as const) {
-      for (const { pod: custodian, log } of await custodianLogs(this, container)) {
+    const { pod } = await workspaceHarness(this);
+    const ready = new RegExp(`^jr2\\.custodian ready secrets=\\S*\\b${name}\\b`, "m");
+    let proxyLog = "";
+    for (const deadline = Date.now() + 30_000; Date.now() < deadline; await sleep(1000)) {
+      proxyLog = await kubectl(this, ["logs", `pod/${pod}`, "-c", "proxy"]);
+      if (ready.test(proxyLog)) break;
+    }
+    assert.match(proxyLog, ready, `the proxy of ${pod} names ${name} (its log ends: ${proxyLog.slice(-1500)})`);
+    const pods = await custodianPods(this);
+    assert.ok(pods.includes(pod), `the Workspace's Custodian ${pod} has the role custodian (got: ${pods})`);
+    for (const custodian of pods) {
+      for (const container of ["harness", "proxy", "effector"]) {
+        const log = await kubectl(this, ["logs", `pod/${custodian}`, "-c", container]);
         assert.ok(!log.includes(this.providerKey), `the key is not in the ${container} log of ${custodian}`);
       }
     }
   },
 );
 
+/**
+ * GLOSSARY "Stand-in": sent to a Tunneled host, it arrives as it left. The Harness names no host
+ * (ADR-0059: it calls `proxy`'s loopback by a target's id), so the sender is Workspace code in the
+ * Sandbox. A Stand-in is public (`jr2-held-<NAME>`), so the code writes it itself. The echo is an
+ * entry of the Egress list that no secret is bound to, so `proxy` carries its TLS untouched, and
+ * the echo's certificate is trusted because the tier's CA is the `caBundle`.
+ */
 When(
-  "the Harness container sends the stand-in for {string} to the unbound echo",
+  "Workspace code in the Sandbox sends the Stand-in of {string} to the unbound echo",
   async function (this: E2EWorld, name: string): Promise<void> {
-    const pod = (await waitForReadySandbox(this)).metadata.name;
     assert.ok(this.echoUrl, "the scenario's unbound echo is running (World.setupKind)");
-    // Straight to the echo's address: the uplink gives the connection to the Custodian, which
-    // tunnels an address that an entry names and no secret is bound to, untouched (ADR-0084) — and
-    // the echo's certificate is trusted because the tier's CA is the `caBundle`.
     const probe =
-      `fetch(${JSON.stringify(this.echoUrl)},{headers:{authorization:"Bearer "+require("fs").readFileSync("/run/jr2/standins/"+${JSON.stringify(name)},"utf8").trim()}})` +
+      `fetch(${JSON.stringify(this.echoUrl)},{headers:{authorization:"Bearer "+${JSON.stringify(standInOf(name))}},` +
+      `signal:AbortSignal.timeout(15000)})` +
       `.then(r=>console.log("HTTP",r.status)).catch(e=>console.log("ERR",e.message,e.cause?.code??""))`;
-    this.podSays = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", RUNTIME_NODE, "-e", probe]);
+    this.podSays = await sandboxExec(this, [SANDBOX_NODE, "-e", probe]);
   },
 );
 
@@ -1252,31 +1298,56 @@ Then("the unbound echo received the stand-in, and not the key", function (this: 
   assert.match(this.podSays ?? "", /HTTP 200/, `the echo answered (pod said: ${this.podSays?.trim()})`);
   const seen = this.provider?.echo.seen ?? [];
   assert.ok(
-    seen.some((r) => /^Bearer jr2-held-JR2_PROVIDER_API_KEY\.[A-Za-z0-9_-]{43}$/.test(String(r.headers.authorization))),
+    seen.some((r) => String(r.headers.authorization) === `Bearer ${standInOf("JR2_PROVIDER_API_KEY")}`),
     `the echo received the Stand-in as sent (got: ${JSON.stringify(seen.map((r) => r.headers.authorization))})`,
   );
   assert.ok(!JSON.stringify(seen).includes(this.providerKey ?? "\u0000"), "the key never reached the echo");
 });
 
-When("the Harness container calls the model provider with no stand-in", async function (this: E2EWorld): Promise<void> {
-  const pod = (await waitForReadySandbox(this)).metadata.name;
-  assert.ok(this.providerUrl, "the scenario's scripted model is running (World.setupKind)");
-  const probe =
-    `fetch(${JSON.stringify(`${this.providerUrl}/models`)}).then(async r=>console.log("HTTP",r.status,await r.text()))` +
-    `.catch(e=>console.log("ERR",e.message,e.cause?.code??""))`;
-  this.podSays = await kubectl(this, ["exec", `pod/${pod}`, "-c", "harness", "--", RUNTIME_NODE, "-e", probe]);
-});
+/** A GET of the model's host with no credential, from Workspace code in the Sandbox. */
+When(
+  "Workspace code in the Sandbox calls the model provider with no stand-in",
+  async function (this: E2EWorld): Promise<void> {
+    assert.ok(this.providerUrl, "the scenario's scripted model is running (World.setupKind)");
+    const probe =
+      `fetch(${JSON.stringify(`${this.providerUrl}/models`)},{signal:AbortSignal.timeout(15000)})` +
+      `.then(async r=>console.log("HTTP",r.status,await r.text()))` +
+      `.catch(e=>console.log("ERR",e.cause?.code??e.name))`;
+    this.podSays = await sandboxExec(this, [SANDBOX_NODE, "-e", probe]);
+  },
+);
 
-Then("the Custodian refuses it as missing the stand-in", function (this: E2EWorld): void {
-  assert.match(
-    this.podSays ?? "",
-    /HTTP 403 jr2 custodian: \S+ needs the stand-in of JR2_PROVIDER_API_KEY/,
-    `the Custodian refused a request carrying no Stand-in (pod said: ${this.podSays?.trim()})`,
+/**
+ * ADR-0059, ADR-0084: `proxy` puts a bound host on a port of the Sandbox only for a secret that the
+ * `workspace()` grants. A Sandbox that is granted no secret of the model's host does not reach it:
+ * the resolver refuses its name.
+ */
+Then("the resolver refuses the model's host", function (this: E2EWorld): void {
+  assert.equal(
+    (this.podSays ?? "").trim(),
+    "ERR ENOTFOUND",
+    `the resolver refused the model's host (pod said: ${this.podSays?.trim()})`,
   );
 });
 
+/**
+ * ADR-0059: a request to a host that a granted Held secret is bound to, with no Stand-in, gets 403
+ * and never leaves `proxy`: `jr2 custodian: <target> needs the stand-in of <NAME> in <headers>`.
+ */
+Then(
+  "the Custodian refuses it as missing the stand-in of {string} in {string}",
+  function (this: E2EWorld, name: string, header: string): void {
+    assert.match(
+      this.podSays ?? "",
+      new RegExp(`^HTTP 403 jr2 custodian: \\S+ needs the stand-in of ${name} in ${header}\\s*$`),
+      `the Custodian refused a request carrying no Stand-in (pod said: ${this.podSays?.trim()})`,
+    );
+  },
+);
+
 Then("the model provider received no request without the key", function (this: E2EWorld): void {
   assert.deepEqual(this.provider?.unauthorized ?? [], [], "every request the model received carried the key");
+  assert.deepEqual(this.provider?.probes ?? [], [], "no request reached the model's host in the probe's header");
 });
 
 /**
