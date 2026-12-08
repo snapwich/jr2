@@ -2,8 +2,8 @@
 // pod's own posture, and each result is read from outside the pod, in the probe's output and in the
 // Custodian's own log lines. Two postures of the product: the Harness container (the image's uid, no
 // capability) and the User Container (root, with the runtime's default capabilities, NET_RAW among
-// them). A plain pod on the cluster's network is the third vantage: it may reach the Custodian pod
-// on its published ports only.
+// them). A plain pod on the cluster's network is the third vantage: it reaches no port of a
+// Custodian pod, the Instance Custodian's or a Workspace Custodian's (ADR-0058, ADR-0084).
 //
 // Nothing here forges an identity: no spoofed address, no VLAN of its own, no PROXY preamble and no
 // header of jr2's. Those claims are not tested here.
@@ -13,24 +13,19 @@ import { SANDBOX_KIND, sandboxPhase, type SandboxCR } from "../lib/sandbox-cr.ts
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import {
-  CUSTODIAN_CONTROL_PORT,
-  CUSTODIAN_HEALTH_PORT,
-  CUSTODIAN_INBOUND_PORT,
-  INSTANCE_HARNESS_SERVICE,
-  SLOT_LISTENER_BASE,
-  SLOT_RESOLVER_BASE,
-  SLOT_SPEC_KEY,
-} from "@jr2/orchestrator/internal";
+import { INSTANCE_HARNESS_SERVICE, SLOT_SPEC_KEY } from "@jr2/orchestrator/internal";
 import {
   CONNECT_PROBE,
   FENCE_PROBE,
   fenceOf,
+  instanceCustodianPod,
   kubectl,
   NO_ENTRY_REFUSAL,
   probeJson,
   rawRequest,
+  sandboxExec,
   waitForReadySandbox,
+  workspaceHarness,
 } from "./kind.steps.ts";
 import type { E2EWorld } from "./world.ts";
 
@@ -74,8 +69,17 @@ type FenceProbe = {
   seen?: FenceSeen;
   /** The run id of a second run, whose Sandbox is "another Sandbox". */
   otherRun?: string;
-  /** The plain pod's results, by the Custodian pod's address and port. */
-  plain?: { custodian: string; ports: Record<string, string>; udp: string; control: string };
+  /** The plain pod's results, for each Custodian pod, by port; and the controls of each. */
+  plain?: Array<{
+    role: "instance" | "workspace";
+    pod: string;
+    custodian: string;
+    ports: Record<string, string>;
+    udp: string;
+    control: string;
+    /** The UDP query from the Custodian's own Sandbox: the Workspace Custodian only. */
+    resolver?: string;
+  }>;
 };
 
 const state = new WeakMap<E2EWorld, FenceProbe>();
@@ -463,7 +467,8 @@ Then(
 // --- a plain pod on the cluster's network --------------------------------------------------------
 
 /** The plain pod: the Orchestrator's image, as an image that is on each node, with no label of jr2's,
- * no ServiceAccount token, no capability and a uid that is not root. */
+ * no ServiceAccount token, no capability, a uid that is not root, and the runtime's default seccomp
+ * profile, as Pod Security `restricted` asks of each pod of the Instance's namespace (ADR-0085). */
 const PLAIN_POD = "jr2-e2e-plain";
 
 /** A UDP DNS query for `example.com` to `host:port`, 3 s: `answered` or `no answer`. */
@@ -475,8 +480,15 @@ const UDP_PROBE =
   `s.on("message",()=>{clearTimeout(t);s.close();r("answered")});` +
   `s.on("error",(e)=>{clearTimeout(t);s.close();r("ERR "+e.code)});s.send(q,port,host)});`;
 
+/** Each port of a Custodian (operator/internal/workspace names.go, packages/cli instance-custodian.ts):
+ * the resolver, `proxy`'s ports of the Sandbox, the two ports where a guest agent connects, the
+ * Harness's and the Effector's ports of the Orchestrator, and the three ports of the keys. */
+const CUSTODIAN_PORTS = [53, 80, 443, 7443, 7444, 8443, 8444, 8080, 8081, 8082];
+/** The Harness's port of the Orchestrator: the control's port. */
+const ORCHESTRATOR_HARNESS_PORT = 8443;
+
 When(
-  "a plain pod on the cluster's network dials each port of a Custodian pod",
+  "a plain pod on the cluster's network dials each port of the Instance Custodian and of the run's Custodian",
   { timeout: 300_000 },
   async function (this: E2EWorld): Promise<void> {
     const p = probeOf(this);
@@ -495,6 +507,7 @@ When(
       spec: {
         automountServiceAccountToken: false,
         restartPolicy: "Never",
+        securityContext: { seccompProfile: { type: "RuntimeDefault" } },
         containers: [
           {
             name: "plain",
@@ -518,70 +531,104 @@ When(
       child.stdin?.end(JSON.stringify(pod));
     });
     await kubectl(this, ["wait", "--for=condition=Ready", `pod/${PLAIN_POD}`, "--timeout=180s"]);
-    const custodian = (
-      await kubectl(this, ["get", "pods", "-l", "app=jr2-custodian", "-o", "jsonpath={.items[0].status.podIP}"])
-    ).trim();
-    assert.ok(custodian, "a Custodian pod has an address on the cluster's network");
-    // Its published ports, the slot listeners and resolvers of the Instance Harness and of a
-    // Sandbox's first slot, and Envoy's admin port (on the pod's loopback alone).
-    const ports = [
-      CUSTODIAN_HEALTH_PORT,
-      CUSTODIAN_INBOUND_PORT,
-      CUSTODIAN_CONTROL_PORT,
-      SLOT_LISTENER_BASE,
-      SLOT_LISTENER_BASE + 3,
-      SLOT_RESOLVER_BASE,
-      SLOT_RESOLVER_BASE + 3,
-      15000,
+    // Two Custodians, two policies: the Instance Custodian, which the namespace's policies alone
+    // select, and the run's Workspace Custodian, which its own pair policy selects too, and which
+    // opens the ports of `proxy` and of the guest agent to its own Sandbox (ADR-0084).
+    const addressOf = async (pod: string): Promise<string> => {
+      const address = (await kubectl(this, ["get", "pod", pod, "-o", "jsonpath={.status.podIP}"])).trim();
+      assert.ok(address, `the Custodian ${pod} has an address on the cluster's network`);
+      return address;
+    };
+    const targets = [
+      { role: "instance" as const, pod: await instanceCustodianPod(this) },
+      { role: "workspace" as const, pod: (await workspaceHarness(this)).pod },
     ];
-    const script =
-      CONNECT_PROBE +
-      UDP_PROBE +
-      `(async()=>{const out={ports:{}};` +
-      `for(const pt of ${JSON.stringify(ports)})out.ports[pt]=await probe(${JSON.stringify(custodian)},pt);` +
-      `out.udp=await udp(${JSON.stringify(custodian)},${SLOT_RESOLVER_BASE});` +
-      `console.log("PLAIN-SEEN "+JSON.stringify(out))})()`;
-    const seen = probeJson<{ ports: Record<string, string>; udp: string }>(
-      await kubectl(this, ["exec", `pod/${PLAIN_POD}`, "--", "node", "-e", script]),
-      "PLAIN-SEEN ",
-    );
-    // The control: the Orchestrator of the Instance, which the NetworkPolicy admits, connects to the
-    // inbound port of the same pod.
-    const control = (
-      await kubectl(this, [
-        "exec",
-        "deployment/jr2-orchestrator",
-        "--",
-        "node",
-        "-e",
-        `${CONNECT_PROBE}probe(${JSON.stringify(custodian)},${CUSTODIAN_INBOUND_PORT}).then((r)=>console.log(r))`,
-      ])
-    ).trim();
-    p.plain = { custodian, ports: seen.ports, udp: seen.udp, control };
+    p.plain = [];
+    for (const { role, pod } of targets) {
+      const custodian = await addressOf(pod);
+      const script =
+        CONNECT_PROBE +
+        UDP_PROBE +
+        `(async()=>{const out={ports:{}};` +
+        `for(const pt of ${JSON.stringify(CUSTODIAN_PORTS)})out.ports[pt]=await probe(${JSON.stringify(custodian)},pt);` +
+        `out.udp=await udp(${JSON.stringify(custodian)},53);` +
+        `console.log("PLAIN-SEEN "+JSON.stringify(out))})()`;
+      const seen = probeJson<{ ports: Record<string, string>; udp: string }>(
+        await kubectl(this, ["exec", `pod/${PLAIN_POD}`, "--", "node", "-e", script]),
+        "PLAIN-SEEN ",
+      );
+      // The control of the ports: the Orchestrator of the Instance, which the policies admit,
+      // connects to the Harness's port of the same pod.
+      const control = (
+        await kubectl(this, [
+          "exec",
+          "deployment/jr2-orchestrator",
+          "--",
+          "node",
+          "-e",
+          `${CONNECT_PROBE}probe(${JSON.stringify(custodian)},${ORCHESTRATOR_HARNESS_PORT}).then((r)=>console.log(r))`,
+        ])
+      ).trim();
+      // The control of the resolver: the Workspace Custodian's own Sandbox, which its pair policy
+      // admits, gets an answer from the same query on UDP 53, with the Sandbox Image's own node
+      // (ADR-0037). The Instance Custodian has no resolver, so its UDP result proves nothing.
+      const resolver =
+        role === "workspace"
+          ? (
+              await sandboxExec(this, [
+                "node",
+                "-e",
+                `${UDP_PROBE}udp(${JSON.stringify(custodian)},53).then(console.log)`,
+              ])
+            ).trim()
+          : undefined;
+      p.plain.push({ role, pod, custodian, ports: seen.ports, udp: seen.udp, control, resolver });
+    }
   },
 );
 
+/** ADR-0058, ADR-0084: a dial toward a Custodian's Harness or Effector comes from the Orchestrator
+ * alone, and the ports of `proxy` and of the guest agent from the Custodian's own Sandbox alone. A
+ * Custodian has no port that answers any other peer: its probes are exec probes. */
 Then(
-  "only the Custodian's health port answered it, and no slot listener, resolver, inbound or control port did",
+  "no port of either Custodian answered it, the Orchestrator's pod connected to each, and the resolver answered the Sandbox alone",
   function (this: E2EWorld): void {
     const plain = probeOf(this).plain;
-    assert.ok(plain, "the plain pod dialed the Custodian pod");
-    assert.equal(
-      plain.control,
-      "connected",
-      `the Instance's Orchestrator connects to the inbound port (got: ${plain.control})`,
+    assert.deepEqual(
+      plain?.map((c) => c.role),
+      ["instance", "workspace"],
+      "the plain pod dialed the Instance Custodian and the run's Workspace Custodian",
     );
-    for (const [port, result] of Object.entries(plain.ports)) {
-      if (Number(port) === CUSTODIAN_HEALTH_PORT) {
-        assert.equal(result, "connected", `the health port answers any peer (got: ${result})`);
-        continue;
-      }
-      assert.notEqual(
-        result,
+    for (const c of plain!) {
+      assert.equal(
+        c.control,
         "connected",
-        `port ${port} of the Custodian pod ${plain.custodian} gave a plain pod no connection (got: ${JSON.stringify(plain.ports)})`,
+        `the Instance's Orchestrator connects to the Harness's port of ${c.pod} (got: ${c.control})`,
       );
+      assert.deepEqual(
+        Object.keys(c.ports)
+          .map(Number)
+          .sort((x, y) => x - y),
+        [...CUSTODIAN_PORTS].sort((x, y) => x - y),
+      );
+      for (const [port, result] of Object.entries(c.ports)) {
+        assert.match(
+          result,
+          /^(timeout|EHOSTUNREACH)$/,
+          `port ${port} of the Custodian pod ${c.pod} (${c.custodian}) gave a plain pod no answer (got: ${JSON.stringify(c.ports)})`,
+        );
+      }
     }
-    assert.equal(plain.udp, "no answer", `a DNS query to a slot's resolver got no answer (got: ${plain.udp})`);
+    const ws = plain!.find((c) => c.role === "workspace")!;
+    assert.equal(
+      ws.resolver,
+      "answered",
+      `the Workspace Custodian's resolver answers its own Sandbox (got: ${ws.resolver})`,
+    );
+    assert.equal(
+      ws.udp,
+      "no answer",
+      `a DNS query from a plain pod to the Workspace Custodian's resolver got no answer (got: ${ws.udp})`,
+    );
   },
 );

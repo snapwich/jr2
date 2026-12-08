@@ -84,17 +84,16 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       And the run's Sandbox has repo "app" checked out on branch "feat-e2e"
       When a commit is pushed to the seed on a branch of its own
-      And the Harness container fetches "origin" in repo "app"
+      And the Sandbox fetches "origin" in repo "app"
       # NO polling: one fetch returned, and the ref is already there. A cache that only refreshed
       # on its interval would answer the same fetch with the objects it happened to hold, and pass
       # a polling version of this scenario five minutes later.
       Then the pushed commit is the head of that branch in repo "app"
       And the fetch cost seconds, not the cache's refresh interval
-      # The mark and the landing, read off the CR the way a human reads it: the Orchestrator wrote
-      # one annotation per Repo key, and the cache agent's entry for the pod's node in the Repo's status
-      # says which fetch answered it
-      # — a fetch that STARTED before the ask does not (ADR-0053).
-      And the Sandbox's ask for repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" is answered by the fetch its status reports
+      # The fetch is the ask, read the way a human reads it: the cache's last remote fetch of the
+      # Repo started no earlier than the fetch in the pod — a remote fetch that STARTED before the
+      # ask does not answer it (ADR-0053).
+      And the Instance's Repo cache fetched repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" from its remote for that fetch
 
     Scenario: origin is the Repo's https url, and a push from the Sandbox is refused with the reason
       Given the kind instance is serving
@@ -195,12 +194,13 @@ Feature: a workspace() run drives a real Sandbox on kind
     Scenario: a packaged Machine's Open secret, bound by the composer, reaches the echo and no Agent container
       ADR-0054. The `opensecret` workflow is a composer's file: it binds the packaged `notifier`'s
       `bearer(secret(open))` to `echo-token` with `customize()`. The Effect's Effector holds that
-      secret, no Agent's Harness container holds any form of it — the run's Sandbox's, or the
-      Instance Harness's — and the echo received it as the Bearer: the answer names it where the
+      secret. No place where an Agent's work runs holds any form of it — the run's Sandbox, its
+      Workspace's Harness, or the Instance Harness, which is a container of the same pod as the
+      Instance Effector — and the echo received it as the Bearer: the answer names it where the
       Authorization header carried the value.
       Given the kind instance is serving
       When I start the "opensecret" workflow in mode "bearer" detached
-      Then the echo token is nowhere in the Sandbox's Harness container
+      Then the echo token is nowhere in the Workspace's Harness container or its Sandbox
       And the echo token is nowhere in the Instance Harness's Harness container
       When the held Effect is released
       Then the http Effect's answer is a response from the echo
@@ -260,8 +260,8 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the converge listed the tools of "lookup-a" and "lookup-b" from a check pod
       When I start the "tooled" workflow in mode "agent" detached
       Then the run's Sandbox becomes Ready
-      And the Harness container holds the stand-in for "MCP_A_KEY" as a file, in no env
-      And the Harness container holds the stand-in for "MCP_B_KEY" as a file, in no env
+      And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
+      And the keys of "MCP_A_KEY" and "MCP_B_KEY" are nowhere in the Workspace's Harness container or its Sandbox
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-a" with query "alpha"
       Then the model was shown the tool result "lookup-ok:alpha"
       When the Agent in the Sandbox calls the MCP tool "lookup" of "lookup-b" with query "beta"
@@ -722,20 +722,24 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox is destroyed
 
   Rule: a Harness holds stand-ins, and only the Custodian puts the key on the wire
-    ADR-0059, ADR-0076, ADR-0084. Workspace code runs in the Harness container, so a key there is a
-    key it can take away. The Harness holds a secret Stand-in, as a file under /run/jr2 that no
-    confined child reads and in no env; the Custodian, outside the pod on the Sandbox's node, swaps
-    it for the key toward the provider's host alone. What the Agent can take out of the pod is worth
-    nothing outside it. The unbound echo has the name of the `echo` Service of the scenario's
-    namespace, and the instance's Egress list names it, so the Custodian carries its TLS untouched.
+    ADR-0059, ADR-0076, ADR-0084. `proxy`, one container of each Custodian, holds each Held secret.
+    The Harness, another container of the same pod, holds the Stand-in `jr2-held-<NAME>`, and it
+    gives a program of an Agent in the Sandbox the Stand-in of a secret only when the `workspace()`
+    grants that secret, in the program's env under the secret's own name. `proxy` swaps a Stand-in for the key toward the secret's host
+    alone, so what Workspace code can take out of the Sandbox is worth nothing outside it. `proxy`
+    puts a bound host on a port of the Sandbox only for a granted secret: a Sandbox that is granted
+    no secret of the model's host gets the resolver's refusal of its name, and where a grant binds a
+    key to the host, a request with no Stand-in gets the Custodian's refusal and never leaves
+    `proxy`. The unbound echo has the name of the `echo` Service of the scenario's namespace, and
+    the instance's Egress list names it, so the Custodian carries its TLS untouched.
 
-    Scenario: the provider receives the key, and the Harness container holds only the stand-in
+    Scenario: the provider receives the key, and the Harness and the Sandbox hold no key
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       And the model provider received the provider key on every turn request
-      And the Harness container holds the stand-in for "JR2_PROVIDER_API_KEY" as a file, in no env
-      And the provider key is nowhere in the Harness container's environment or files
+      And the Agent's bash finds no Stand-in in its env, because its workspace() grants no secret
+      And the provider key is nowhere in the Workspace's Harness container or its Sandbox
       And the provider key is nowhere in the Instance Harness's Harness container
       And the Custodian's log names "JR2_PROVIDER_API_KEY" and never the key
 
@@ -743,47 +747,59 @@ Feature: a workspace() run drives a real Sandbox on kind
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Harness container sends the stand-in for "JR2_PROVIDER_API_KEY" to the unbound echo
+      When Workspace code in the Sandbox sends the Stand-in of "JR2_PROVIDER_API_KEY" to the unbound echo
       Then the unbound echo received the stand-in, and not the key
 
-    Scenario: a request to the provider without the stand-in never reaches it
+    Scenario: a Sandbox that is granted no secret of the model's host cannot resolve it
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      When the Harness container calls the model provider with no stand-in
-      Then the Custodian refuses it as missing the stand-in
+      When Workspace code in the Sandbox calls the model provider with no stand-in
+      Then the resolver refuses the model's host
       And the model provider received no request without the key
 
-  Rule: no Harness pod reaches a cloud metadata address
-    ADR-0076, ADR-0084, ADR-0059. Where a node's metadata service answers pods, it gives the node's
-    cloud credential, which no workspace() grants. A Harness pod reaches no address but the
-    Custodian, and an address that no entry of the Egress list names is refused, so the metadata
-    address is refused like any other; and no entry can name it, because the Custodian's dial guard
-    never dials a link-local address. kind has no metadata service, so the step gives the address
-    to each node, and a pod on the cluster's network is the control: the node answers it.
+    Scenario: a request without the stand-in of a granted secret never reaches its host
+      Given the kind instance is serving
+      # The `sibling` workflow grants `PROBE_KEY`, which is bound to the model's host in
+      # `x-probe-key`, so that host is on a port of its Sandbox.
+      When I start the "sibling" workflow in mode "review" detached
+      Then the run's Sandbox becomes Ready
+      When Workspace code in the Sandbox calls the model provider with no stand-in
+      Then the Custodian refuses it as missing the stand-in of "PROBE_KEY" in "x-probe-key"
+      And the model provider received no request without the key
 
-    Scenario: an Agent's bash gets the Custodian's refusal from the metadata address, and still reaches a host of its Egress list
+  Rule: no Sandbox reaches a cloud metadata address
+    ADR-0076, ADR-0084, ADR-0059. Where a node's metadata service answers pods, it gives the node's
+    cloud credential, which no workspace() grants. A Sandbox reaches no address but its Custodian,
+    and a connection that it makes to an address is dropped by the policy, so the metadata address
+    gets no answer; and no entry of the Egress list can name it, because an entry is never an address
+    and the Custodian's dial guard never dials a link-local address. kind has no metadata service, so
+    the step gives the address to each node, and a pod on the cluster's network is the control: the
+    node answers it.
+
+    Scenario: an Agent's bash gets no answer from the metadata address, and still reaches a host of its Egress list
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
       When the Agent's bash asks the cloud metadata address and the unbound echo
-      Then the metadata address gave the Agent's bash the Custodian's refusal and no byte of the node's, and the echo answered it
+      Then the metadata address gave the Agent's bash no answer, and the echo answered it
 
   Rule: a Harness answers the Orchestrator alone
     ADR-0058. The Harness wire drives conversations — admit a Turn, read its history, abort it — and
-    its iids are derivable (ADR-0013/0057), so a caller that can reach a Harness must also prove the
-    key that the Orchestrator derives for that placement, over mutual TLS, which no pod holds. And
-    a Sandbox reaches no other pod at all: its only network is the Fence (ADR-0084), so the Instance
-    Custodian's name gets the resolver's refusal, and its address no answer. The key is the
-    control; the Fence bounds where a Sandbox may talk.
+    its iids are derivable (ADR-0013/0057). The Harness is a container of a Custodian, outside every
+    Sandbox, and two controls stand before it. The Custodian's policy admits the Orchestrator alone
+    to the Harness's ports, so the Fence drops a connection from the Custodian's own Sandbox there,
+    and a Sandbox reaches no other pod at all (ADR-0084): the Instance Custodian's name gets the
+    resolver's refusal, and its address no answer. And a caller that the policy admits must prove
+    the key that the Orchestrator derives for that placement, over mutual TLS, which no pod holds:
+    the Harness ends the handshake of a caller with no key before it reads a request.
 
     Scenario: the Agent cannot drive its own Harness's wire
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      # Loopback: the same pod, so no NetworkPolicy is between them — the bearer alone refuses.
-      When the Harness container admits a Turn to its own Harness
-      Then the Harness refuses it as unauthorized
+      When the Sandbox dials its own Harness, and the Orchestrator's pod dials it with no key
+      Then the Sandbox got no connection to its Harness, and the Harness gave no byte of HTTP to a peer with no key
       And the run has not settled
 
     Scenario: a Sandbox cannot reach the Instance Harness
@@ -795,18 +811,18 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the Sandbox dials the Instance Harness
       Then the Instance Harness never answered: its name is refused, and its address gets no answer
 
-  Rule: a Sandbox's only peer is the Custodian, and each refusal names the Sandbox and the reason
-    ADR-0084. Workspace code can be root in its pod, so the Fence is outside the pod, and each
-    probe here is a regular client in a posture of the product: the Harness container (the image's
-    uid, no capability) and the User Container (root, with the runtime's default capabilities,
-    NET_RAW among them). A name that no entry names gets the resolver's refusal, also from a DNS
-    server that the client names. A connection to an address that no entry names (the node, the API
-    server, a public address) gets the Custodian's refusal and no byte of the target. A placeholder
-    that another slot holds does not carry its name here. Another Harness pod gets no answer, and
-    ICMP gets nothing. The Custodian logs each refusal with the Sandbox and the reason. From the
-    cluster's network, only the Custodian pod's published ports answer, and a plain pod reaches no
-    slot. The checks that forge an identity (a spoofed address, a VLAN of the pod's own, a PROXY
-    preamble, a header of jr2's) are not here: they are an open item.
+  Rule: a Sandbox's only peer is the Custodian, and each refusal names the reason
+    ADR-0084, ADR-0005, ADR-0058. The Fence is NetworkPolicy, outside the pod, so a probe here is a
+    regular client in the Sandbox's container, as Workspace code runs there: the image's uid, which
+    is not root, with no capability. A name that no entry names gets the resolver's refusal, also
+    from a DNS server that the client names. A connection to an address that no entry names (the
+    node, the API server, a public address) gets the Custodian's refusal and no byte of the target.
+    A placeholder that another Sandbox's Custodian holds does not carry its name here. Another
+    Sandbox and the Instance Harness get no answer. The Custodian logs each refusal with the reason.
+    From the cluster's network, no port of a Custodian answers a plain pod: the Orchestrator alone
+    reaches the ports of the Harness and the Effector, and the Custodian's own Sandbox alone the
+    ports of `proxy` and of the guest agent. The checks that forge an identity (a spoofed address, a
+    VLAN of the pod's own, a PROXY preamble, a header of jr2's) are not here: they are an open item.
 
     Scenario: the Harness container and the User Container reach the Custodian alone, and get jr2's reason
       Given the kind instance is serving
@@ -829,10 +845,15 @@ Feature: a workspace() run drives a real Sandbox on kind
       And an ICMP echo to the node and to a public address got no answer
       And the Custodian logged each refusal with the Sandbox and the reason
 
-    Scenario: a plain pod on the cluster's network reaches only the Custodian's published ports
+    Scenario: a plain pod on the cluster's network reaches no port of a Custodian
+      ADR-0058, ADR-0084. The namespace's policies alone select the Instance Custodian, and the
+      Workspace Custodian's own policy opens its ports of `proxy` and of the guest agent to its
+      Sandbox alone. Their probes are exec probes, so no port of either answers any other peer.
       Given the kind instance is serving
-      When a plain pod on the cluster's network dials each port of a Custodian pod
-      Then only the Custodian's health port answered it, and no slot listener, resolver, inbound or control port did
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When a plain pod on the cluster's network dials each port of the Instance Custodian and of the run's Custodian
+      Then no port of either Custodian answered it, the Orchestrator's pod connected to each, and the resolver answered the Sandbox alone
 
   Rule: agent-sandbox makes a Sandbox's pod once, and with no Service
     ADR-0019, ADR-0021, ADR-0001. `jr2 up` installs agent-sandbox, the lifecycle controller, from the core manifest
@@ -1101,18 +1122,20 @@ Feature: a workspace() run drives a real Sandbox on kind
       Then the run's Sandbox becomes Ready
       And the run's Sandbox shares the node's kernel
 
-  Rule: jr2 mounts its runtime into the user's image, and the floor holds inside the pod
+  Rule: jr2 copies its guest agent into the user's image, and the floor holds inside the pod
     ADR-0037. A Sandbox Image is the user's Dockerfile — zero jr2 knowledge, any base — run
-    byte-for-byte: the kit's Harness image is mounted as an image volume at /opt/jr2, and only the
-    container's COMMAND is overridden. So the floor is a composition, not a build, and
-    every line of it is a SILENT failure when wrong: it surfaces inside a turn, as a tool error the
-    model has to interpret. Only a real pod can prove the pieces met.
+    byte-for-byte: an init container copies the guest agent, git-lfs, rg, the git config and the
+    CA files into `/opt/jr2` at pod time, and only the container's COMMAND is overridden, to the
+    guest agent. jr2 brings no node, and the Harness is not in the image: it is in the Custodian
+    (ADR-0076). So the floor is a composition, not a build, and every line of it is a SILENT
+    failure when wrong: it surfaces inside a turn, as a tool error the model has to interpret. Only
+    a real pod can prove the pieces met.
 
-    Scenario: the mounted runtime gives the pod git, a home, node, rg, and an APPENDED PATH
+    Scenario: the copied runtime gives the pod git, a home, rg, umask 002, and an APPENDED PATH
       Given the kind instance is serving
       When I start the "sandboxed" workflow detached
       Then the run's Sandbox becomes Ready
-      And the Harness container satisfies the injection contracts
+      And the Sandbox container satisfies the injection contracts
 
   Rule: exec into the Sandbox lands in the image's own environment
     ADR-0037/0005. `kubectl exec -c sandbox` gives a human the agent's tools, worktrees, and
@@ -1176,19 +1199,18 @@ Feature: a workspace() run drives a real Sandbox on kind
 
   Rule: a Menu-only Agent's Turn runs on the Instance Harness, and needs no Sandbox
     ADR-0031. An Agent whose definition declares `workspace: "none"` (ADR-0028) has no worktree to
-    run in, so `jr2 up` converges an Instance Harness — a pod with the Harness alone and no
-    Workspace — whenever a registered Machine carries such a definition, and the Turn is admitted
-    THERE. No config names or enables it: the kind instance's `advisor` definition is the whole
-    reason the StatefulSet exists in every scenario's namespace. It is behind the Fence as a
-    Sandbox is (ADR-0084): on slot 0 of the Instance's range, its model and its Menu through the
-    Instance's Custodian, and the Orchestrator dials it through the Custodian pod on its node, which
-    it finds in the EndpointSlices of the pod's headless Service. Placement is definition-wins: even
-    invoked inside a `workspace()`, the advisor's conversation lives on the Instance Harness and
-    never on the run's Sandbox, because a conversation is an Instance ID on ONE server.
+    run in, so `jr2 up` converges the Instance Custodian — a pod with the Instance Harness, its
+    `proxy` and the Instance Effector, and no Workspace — whenever a registered Machine carries such
+    a definition, and the Turn is admitted THERE. No config names or enables it: the kind instance's
+    `advisor` definition is the whole reason the StatefulSet exists in every scenario's namespace.
+    It runs no Workspace code and has no Sandbox, so it is behind no Fence, and its own policy
+    admits the Orchestrator alone (ADR-0084). Placement is definition-wins: even invoked inside a
+    `workspace()`, the advisor's conversation lives on the Instance Harness and never on the
+    Workspace's Harness, because a conversation is an Instance ID on ONE server.
 
     Scenario: a workflow with no Workspace runs its Agent on the Instance Harness
       Given the kind instance is serving
-      Then the Instance Harness is on slot 0 of the Fence, and its Custodian is outside the pod
+      Then the Instance Custodian runs the Instance Harness, its proxy and the Instance Effector, and its policy admits the Orchestrator alone
       When I start the "advised" workflow detached
       Then the model was offered "advise" from the Menu and no Working tools
       And the Instance Harness holds the "advisor" conversation of the run's root Machine
@@ -1222,27 +1244,26 @@ Feature: a workspace() run drives a real Sandbox on kind
       When I start the "unsynced" workflow detached
       Then the run faults naming repo "http://seed.jr2-e2e-seed.svc.cluster.local/missing.git" and git's error
 
-  Rule: the Repo sweep takes a Repo nothing binds and no run attached lately, resource and node copy both
-    ADR-0051. Eviction is reachability plus age: `jr2 gc --repo-ttl` deletes a `Repo` resource no
-    registered Machine binds and no run has attached within the TTL, and that deletion is what
-    lets each node's cache agent remove its bare clone once nothing there mounts it. A per-run
-    Repo is the one on that clock — a bound one (`app.git`, in every namespace) never is. The
-    other seed repository is named so the per-run identity is one no Machine binds; the same
-    url spelled differently would be the bound Repo.
+  Rule: the Repo sweep takes a Repo nothing binds and no Custodian asked for lately
+    ADR-0051. Eviction is reachability plus age: `jr2 gc --repo-ttl` tells the Instance's Repo
+    cache to remove each Repo that no held Assembly binds and that no Custodian asked for within the
+    TTL, and the cache removes its bare repository from its volume. A per-run Repo is the one on
+    that clock — a bound one (`app.git`, in every namespace) never is. The other seed repository is
+    named so the per-run identity is one no Machine binds; the same url spelled differently would be
+    the bound Repo.
 
-    Scenario: a per-run Repo outlives its run until the sweep, and the sweep clears it off the node
+    Scenario: a per-run Repo outlives its run until the sweep, and the sweep clears it from the cache
       Given the kind instance is serving
       When I start the "perrun" workflow with repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" detached
       Then the run's Sandbox becomes Ready
-      And jr2 status reports repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" present on the node
+      And jr2 status reports repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" in the Instance's Repo cache, fetched and served
       When the Agent in the Sandbox calls "finish" with summary "done"
       Then the run's body settled as "finished"
       And the run's Sandbox is destroyed
-      And a node still holds the cache of repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
+      And the Instance's Repo cache still holds repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
       When I sweep Repos no run attached within "1m", once repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" is that old
-      Then jr2 status no longer lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git"
+      Then jr2 status no longer lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git", and the cache's volume holds no folder of it
       And jr2 status still lists repo "http://seed.jr2-e2e-seed.svc.cluster.local/app.git" as bound
-      And no node holds the cache of repo "http://seed.jr2-e2e-seed.svc.cluster.local/other.git" any more
 
   Rule: a shipped Machine runs as a consumer registers it
     ADR-0054. `@jr2/machines` ships Machines for END USERS, and an example nobody can import is not
