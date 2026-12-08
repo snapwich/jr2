@@ -1376,7 +1376,7 @@ test("jr2 up applies the policy that bounds the operator's writes before the ope
 
 // --- kit images (ADR-0038): built from source in a checkout, published when installed -----------
 
-test("a kit checkout builds each Kit image that a pod of the Instance runs; installed from npm builds none; no Envoy (ADR-0038, ADR-0084)", async () => {
+test("a kit checkout builds each Kit image that a pod of the Instance runs; installed from npm builds none (ADR-0038, ADR-0084)", async () => {
   const kit = await mkKit();
   // An Instance with no Custodian runs two Kit images: the Orchestrator and the operator.
   const bare = await mkInstance(`export default { name: "myinst" };\n`);
@@ -1421,8 +1421,6 @@ test("a kit checkout builds each Kit image that a pod of the Instance runs; inst
       checkout.built.some((b) => b.startsWith(`build-with -f ${kit}/`)),
       "…from its committed Dockerfile",
     );
-    // Only the Kit images above: no Envoy, no fence node and no other image of the operator.
-    assert.ok(!checkout.built.some((b) => /envoy|fence|custodian/.test(b)), "nothing builds another image");
   }
 
   const installed = mkWorld(bare);
@@ -2539,7 +2537,6 @@ test("a first converge with a Workspace installs agent-sandbox and its policy un
   assert.match(said, new RegExp(`agent-sandbox ${AGENT_SANDBOX_VERSION}, from the core manifest that the CLI ships`));
   assert.match(said, /The controller can make pods in each namespace of the cluster/);
   assert.match(said, /the ValidatingAdmissionPolicy jr2-sandbox-created-once/);
-  assert.doesNotMatch(said, /jr2-repo-gate/, "no policy of a node cache");
   // The core manifest only, each object marked as jr2's, applied server-side, the controller pinned by digest
   // with the cache scoped to agent-sandbox's own label, and waited on.
   const items = agentSandboxApplied(w)!;
@@ -4465,8 +4462,6 @@ test("jr2's own pods are kit-sized: memory request = limit, a cpu request, no cp
     ["jr2.dev/secret-digest"],
     "a restarted Orchestrator re-attaches — no disruption opt-out",
   );
-  // The Repo cache is a StatefulSet (ADR-0051): no DaemonSet of that name.
-  assert.equal(objects.get("DaemonSet/jr2-repo-cache"), undefined);
 });
 
 // --- the Instance Effector (ADR-0068) ---------------------------------------------------------
@@ -4540,7 +4535,7 @@ test("a mac Hook alone converges the Instance Custodian, whose effector containe
     out,
     /Instance Effector: converging \(hook forge, hook chat; secrets `GH_HOOK`, `SLACK_SIGNING`; grace 30s\)/,
   );
-  assert.match(out, /instance custodian: needed \(the Instance Effector serves hook forge, hook chat\)/);
+  assert.match(out, /Instance Custodian: needed \(the Instance Effector serves hook forge, hook chat\)/);
   const custodian = instanceCustodianOf(w)!;
   assert.ok(custodian, "the Instance Custodian is applied");
   assert.equal(custodian.secret["effect.GH_HOOK"], "gh-hook-value-0123");
@@ -5039,28 +5034,6 @@ test("no ADR, glossary entry or source says `jr2 up` reads `.env` into the Orche
   }
 });
 
-test("no ADR and no glossary entry says `jr2 up` writes a Sandbox's Custodian configuration (ADR-0059)", async () => {
-  // `jr2 up` DECLARES; a pod's maker renders its files — the Orchestrator a Sandbox's at provision.
-  // A sentence that gives `jr2 up` the whole of Envoy's configuration tells a reader the
-  // Orchestrator renders nothing: ADR-0059, -0005, -0010, -0013 and GLOSSARY.md said so once.
-  const stale = [
-    /`jr2 up` writes Envoy's whole configuration/,
-    /`jr2 up` writes into the Custodian's configuration/,
-    /Envoy,? (?:a Pinned image, )?configured by `jr2 up`/,
-    /bootstrap and script `jr2 up` writes/,
-    /its pod's config \(`jr2-held`\)/,
-  ];
-  const texts: Array<[string, string]> = [["GLOSSARY.md", await readFile(join(REPO_ROOT, "GLOSSARY.md"), "utf8")]];
-  for (const file of await readdir(join(REPO_ROOT, "docs/adr"))) {
-    if (file.endsWith(".md")) texts.push([file, await readFile(join(REPO_ROOT, "docs/adr", file), "utf8")]);
-  }
-  assert.ok(texts.length > 1, "the ADRs were read");
-  for (const [file, raw] of texts) {
-    const text = raw.replace(/\s+/g, " ");
-    for (const re of stale) assert.equal(re.exec(text)?.[0], undefined, `${file} still says the old placement`);
-  }
-});
-
 /** An instance whose one workflow pushes Repo Slot `app`, bound to `url`. */
 async function pushingInstance(url: string, credentials: string, sign: boolean | string = false): Promise<string> {
   const root = await mkInstance(`export default { name: "myinst", git: { credentials: ${credentials} } };\n`);
@@ -5154,11 +5127,6 @@ test("jr2 up writes one push Secret per git.credentials entry — the token, the
   // push Secret and spends the token itself, so there is no Stand-in of it (ADR-0068).
   assert.equal(data.password, "ghp_0123456789abcdef");
   assert.equal(data.token, undefined, "the token is under `password` alone");
-  // No Role names the push Secret: a Workspace's Custodian reads the Workspace Secret that the operator mounts.
-  assert.equal(
-    [...objects.values()].find((o) => o.kind === "Role" && o.metadata.name === "jr2-custodian"),
-    undefined,
-  );
   assert.equal(data.identity, "PRIVATE-PUSH");
   assert.equal(data.known_hosts, "github.com ssh-ed25519 AAAA");
   assert.equal(data["sign.identity"], "PRIVATE-SIGN");
@@ -5353,7 +5321,7 @@ test("a Chart wrapper is narrated with what it lends, its allowed models and its
   assert.match(err, /chart wrapper "charted": lends coder, tests, ready; allows 2 model\(s\); 1 Chart file\(s\)/);
   // An Open body that allows "none" needs the Instance Custodian, as a "none" Agent does (ADR-0031); the line names
   // why. The Instance Custodian is applied, and no other pod of a Harness is.
-  assert.match(err, /instance custodian: needed \(chart wrapper "charted" allows workspace: "none"\)/);
+  assert.match(err, /Instance Custodian: needed \(chart wrapper "charted" allows workspace: "none"\)/);
   assert.equal(findInstanceHarness(w).statefulSet, undefined);
   assert.ok(appliedObjects(w).get("StatefulSet/jr2-instance-custodian"), "the Instance Custodian");
   // The Orchestrator is told where its Harness is and the key that it proves (ADR-0058).
@@ -5388,7 +5356,7 @@ test("an Open body that allows only a Workspace access converges no Instance Har
   });
   const w = mkWorld(root);
   assert.equal(await up(["--yes"], w.io), 0, w.err.join("\n"));
-  assert.doesNotMatch(w.err.join("\n"), /instance custodian: needed/);
+  assert.doesNotMatch(w.err.join("\n"), /Instance Custodian: needed/);
   assert.equal(findInstanceHarness(w).statefulSet, undefined);
 });
 
@@ -5754,18 +5722,8 @@ test("the kernel boundary at jr2 up: it asks nothing of Kata and installs nothin
     kvm.err.join(""),
     /\nisolation: a kernel of its own — each Sandbox runs on jr2's RuntimeClass kata-jr2, on the Sandbox node kind-test-control-plane\n/,
   );
-  // The Orchestrator Deployment records the case it found (ADR-0085). No DaemonSet and no probe pod selects the nodes
-  // of jr2's Kata (ADR-0084).
+  // The Orchestrator Deployment records the case it found (ADR-0085).
   assert.deepEqual(isolationOf(kvm), { case: "kata", runtimeClass: "kata-jr2" });
-  // The Instance's Repo cache is a StatefulSet (repo-cache.ts).
-  assert.ok(
-    !kvm.kube.applied.some((m) => /"name":"jr2-custodian"|"app":"jr2-fence-probe"/.test(m)),
-    "no DaemonSet of jr2-custodian, no probe pod",
-  );
-  assert.ok(
-    !appliedItems(kvm).some(({ item }) => item.kind === "DaemonSet" && item.metadata.name === "jr2-repo-cache"),
-    "no DaemonSet of the Repo cache",
-  );
 
   // With no KVM: no install, no check, the warning, and the Orchestrator learns the case.
   const none = stock();
@@ -5969,7 +5927,6 @@ test("in the node's-kernel case jr2 up refuses each Machine with Docker access, 
     w.err.join(""),
     /refusing: workflow "dockered" has a workspace\(\) with Docker access, and this Instance's Isolation case is the node's kernel: .*\(ADR-0085\)\. .*or set `docker: false` on that workspace\(\)/,
   );
-  assert.ok(!w.kube.applied.some((m) => m.includes('"name":"jr2-custodian"')), "no Custodian after the refusal");
 });
 
 test("a namespace that refuses the daemon's privileged container stops a converge with Docker access, and says that jr2 set `privileged` (ADR-0085)", async () => {

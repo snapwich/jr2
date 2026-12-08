@@ -107,8 +107,8 @@ provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: anthropic/claude-haiku-5-5 reachable, and it completed a tool call
 …
 Instance Effector: none (no Effect is placed there, and no Hook needs it)
-instance custodian: needed (triager declares workspace: "none")
-instance custodian: applying jr2-instance-custodian (proxy holds ANTHROPIC_API_KEY)
+Instance Custodian: needed (triager declares workspace: "none")
+Instance Custodian: applying jr2-instance-custodian (proxy holds ANTHROPIC_API_KEY)
 …
 converged — `jr2 run <workflow>` when ready
 ```
@@ -139,8 +139,8 @@ provider: the check pod has up to 5 min to start, then up to 6 min for its model
 provider: local/qwen3.6-35b-a3b reachable, and it completed a tool call
 …
 Instance Effector: none (no Effect is placed there, and no Hook needs it)
-instance custodian: needed (triager declares workspace: "none")
-instance custodian: applying jr2-instance-custodian (proxy holds nothing)
+Instance Custodian: needed (triager declares workspace: "none")
+Instance Custodian: applying jr2-instance-custodian (proxy holds nothing)
 …
 converged — `jr2 run <workflow>` when ready
 ```

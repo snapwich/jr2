@@ -1812,7 +1812,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     } else {
       activity(io, "Instance Effector: none (no Effect is placed there, and no Hook needs it)");
     }
-    activity(io, `instance custodian: needed (${why.join("; ")})`);
+    activity(io, `Instance Custodian: needed (${why.join("; ")})`);
     const part = heldPartOf(
       { config, placements, heldManifest: held.manifest, heldValues: held.values },
       {
@@ -1885,7 +1885,7 @@ export async function up(args: string[], io: Io): Promise<number> {
     }
     activity(
       io,
-      `instance custodian: applying ${INSTANCE_CUSTODIAN} (proxy holds ${part.held.map((h) => h.name).join(", ") || "nothing"})`,
+      `Instance Custodian: applying ${INSTANCE_CUSTODIAN} (proxy holds ${part.held.map((h) => h.name).join(", ") || "nothing"})`,
     );
     await kube.apply({
       manifest: instanceCustodianObjects({ ...custodianInput, digest }),

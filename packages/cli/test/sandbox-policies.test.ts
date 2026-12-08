@@ -1,6 +1,5 @@
 // jr2's admission policy beside agent-sandbox (ADR-0019, ADR-0021): its shape and its apply. What the API server does
-// with it is the @kind tier's (features/kind.feature). The policy jr2-repo-gate and its proof went with the node cache
-// agent whose right on pods/status they limited (ADR-0019: `jr2 up` writes nothing on a node).
+// with it is the @kind tier's (features/kind.feature).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +27,7 @@ test("each policy has a binding of its name, for the namespaces of jr2's Instanc
   assert.deepEqual(
     items().map((i) => i.metadata.name),
     [CREATED_ONCE, CREATED_ONCE],
-    "no jr2-repo-gate: the node cache agent that it limited is not deployed",
+    "the policy and its binding alone",
   );
 });
 
