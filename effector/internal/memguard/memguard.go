@@ -20,8 +20,7 @@
 // from `memory.oom_control`, which has no `oom` count, so a kernel kill there has no cause.
 //
 // The decision (Guard) takes its reads, its clock and its effects as seams. The process side
-// (Cgroup, KillPids, ClearDir) is thin on purpose. This is the same decision as the Harness's
-// `memory-guard.ts`, which stays for the confined child and the Instance Harness.
+// (Cgroup, KillPids, ClearDir) is thin on purpose.
 package memguard
 
 import (
@@ -221,7 +220,8 @@ func (g *Guard) guard(now time.Time) (on, fired bool) {
 	return true, true
 }
 
-// MemoryLimitKilled is the prefix of the text of a kill, as the Harness says it (`memory-guard.ts`).
+// MemoryLimitKilled is the prefix of the text of a kill, as the Harness says it
+// (`MEMORY_LIMIT_KILLED` in `kill-board.ts`).
 const MemoryLimitKilled = "killed: memory limit"
 
 // countKernelKills reads the kernel's count of its memory kills in this cgroup (ADR-0061). The
