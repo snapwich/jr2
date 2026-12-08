@@ -62,7 +62,7 @@ test("readControlStandIn: the file's value; no file, or an empty one, is a start
   assert.throws(() => readControlStandIn(join(dir, "empty")), /is empty/);
 });
 
-test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-ins — no JR2_* but the Custodian's address, no proxy variable, never the control Stand-in, never an ungranted one", () => {
+test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-ins — no JR2_* but the Custodian's address and the CPU hint, no proxy variable, never the control Stand-in, never an ungranted one", () => {
   const lines: string[] = [];
   const env = childEnv(
     {
@@ -81,6 +81,10 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
       NODE_EXTRA_CA_CERTS: "/etc/jr2/ca/extra.crt",
       GIT_CONFIG_SYSTEM: "/opt/jr2/etc/gitconfig",
       JR2_CUSTODIAN_URL: "https://custodian.jr2.internal",
+      // The CPU hint that jr2 sets in the container (ADR-0060): a Machine passes `--workers=$JR2_CPUS`.
+      JR2_CPUS: "2",
+      // The guest agent's own config is not a program's (ADR-0076).
+      JR2_GUEST_HARNESS_VALUE: "guest-value",
       JR2_HARNESS_TOKEN_SHA256: "digest",
       JR2_HARNESS_JSON: "{}",
       JR2_GRANTED_SECRETS: "JIRA_TOKEN,SNEAKY",
@@ -108,6 +112,7 @@ test("childEnv: the container's start env, HOME, TMPDIR and the granted Stand-in
     NODE_EXTRA_CA_CERTS: "/etc/jr2/ca/extra.crt",
     GIT_CONFIG_SYSTEM: "/opt/jr2/etc/gitconfig",
     JR2_CUSTODIAN_URL: "https://custodian.jr2.internal",
+    JR2_CPUS: "2",
     SOME_IMAGE_VAR: "x",
     VIRTUAL_ENV: "/app/.venv",
     HOME: "/home/jr2",

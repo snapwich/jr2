@@ -19,7 +19,7 @@
 //
 // The domain's env is the env that the container STARTED with — the image's `ENV`, `harness.env`,
 // `envFrom`, the CA variables — with startup.ts's PATH, HOME and git identity, without jr2's own
-// `JR2_*` names (except `JR2_CUSTODIAN_URL`) and without a proxy variable (the Fence takes each
+// `JR2_*` names (except `JR2_CUSTODIAN_URL` and the CPU hint `JR2_CPUS`) and without a proxy variable (the Fence takes each
 // connection to the Custodian, ADR-0084), and with HOME, TMPDIR, the Stand-ins of
 // the secrets that the `workspace()` grants (`JR2_GRANTED_SECRETS`), and `safe.bareRepository=explicit`
 // for git after the start env's own `GIT_CONFIG_*` entries (ADR-0080). It never holds what the Harness
@@ -172,8 +172,11 @@ export function takeStartEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   return out;
 }
 
-/** The one `JR2_*` name that the domain keeps: `jr2-upload-pack` reads it for a fetch (ADR-0053). */
-const KEPT_JR2 = "JR2_CUSTODIAN_URL";
+/** The `JR2_*` names that the domain keeps: `jr2-upload-pack` reads `JR2_CUSTODIAN_URL` for a fetch
+ * (ADR-0053), and `JR2_CPUS` is the CPU hint that jr2 sets in the container for a program to read,
+ * as it sets `OMP_NUM_THREADS` (ADR-0060). Each other `JR2_*` name is the config of jr2's own
+ * programs, the guest agent's too. */
+const KEPT_JR2: readonly string[] = ["JR2_CUSTODIAN_URL", "JR2_CPUS"];
 
 /**
  * The proxy variables (ADR-0084): no process of the domain gets one, whatever the start env holds.
@@ -331,7 +334,7 @@ export function withGitConfig(
 
 /**
  * The domain's env (ADR-0076): `start` — the container's env at the start, with startup.ts's PATH,
- * HOME and git identity — without `JR2_*` but `JR2_CUSTODIAN_URL`, and without each name of
+ * HOME and git identity — without `JR2_*` but `JR2_CUSTODIAN_URL` and `JR2_CPUS`, and without each name of
  * {@link PROXY_ENV} in any ASCII case, said once in `log`; then HOME and TMPDIR; then the
  * Stand-in of each granted secret under its own name; then {@link AGENT_GIT_CONFIG} after the start
  * env's own git config entries. A granted name with no Stand-in is a fault of the pod's maker, said
@@ -350,7 +353,7 @@ export function childEnv(
   const dropped: string[] = [];
   for (const [name, value] of Object.entries(start)) {
     if (value === undefined) continue;
-    if (name.startsWith("JR2_") && name !== KEPT_JR2) continue;
+    if (name.startsWith("JR2_") && !KEPT_JR2.includes(name)) continue;
     if (isProxyEnv(name)) {
       dropped.push(name);
       continue;
