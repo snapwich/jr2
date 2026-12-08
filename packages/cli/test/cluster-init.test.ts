@@ -9,7 +9,6 @@ import {
   clusterInitOutcome,
   clusterInitPlan,
   clusterNodes,
-  GVISOR_RUNTIME_CLASS,
   NODE_READ_NOTICE,
   type ClusterInitFacts,
 } from "../src/cluster-init.ts";
@@ -38,7 +37,6 @@ test("the VM case on a cluster with no Kata: it asks, with the list of each part
   const plan = clusterInitPlan({
     kata: { ...none, unread: ["a", "b"], asks: true },
     excluded: [{ name: "cp", reason: "tainted node-role.kubernetes.io/control-plane:NoSchedule" }],
-    gvisor: false,
     install: ["kata: jr2 cluster init installs Kata Containers …", "  - in the namespace kube-system: …"],
   });
   assert.equal(plan.kind, "ask");
@@ -53,7 +51,6 @@ test("a second run with nothing to change says so in one line and changes nothin
   const plan = clusterInitPlan({
     kata: { ...none, owner: "jr2", current: true, kataNodes: ["a"], noKvm: [{ node: "b", why: "no /dev/kvm" }] },
     excluded: [],
-    gvisor: false,
   });
   assert.equal(plan.kind, "done");
   assert.deepEqual(plan.lines, [
@@ -63,52 +60,36 @@ test("a second run with nothing to change says so in one line and changes nothin
 });
 
 test("a Kata of another owner with jr2's RuntimeClass is used as it is, and never changed", () => {
-  const plan = clusterInitPlan({ kata: { ...none, owner: "foreign", kataNodes: ["a"] }, excluded: [], gvisor: false });
+  const plan = clusterInitPlan({ kata: { ...none, owner: "foreign", kataNodes: ["a"] }, excluded: [] });
   assert.equal(plan.kind, "done");
   assert.match(plan.lines[0]!, /a Kata Containers of another owner .* jr2 never changes it/);
 });
 
-test("no node with KVM is a refusal that names each node; jr2 installs no gVisor, and says only the case that jr2 up finds now", () => {
-  const facts = (gvisor: boolean): ClusterInitFacts => ({
+test("no node with KVM is a refusal that names each node, and says the case that jr2 up finds", () => {
+  const facts: ClusterInitFacts = {
     kata: { ...none, noKvm: [{ node: "a", why: "the node has no /dev/kvm" }] },
     excluded: [],
-    gvisor,
-  });
-  const plain = clusterInitPlan(facts(false));
+  };
+  const plain = clusterInitPlan(facts);
   assert.equal(plain.kind, "refuse");
   assert.match(plain.lines[0]!, /^cluster init: no node has KVM/);
   assert.equal(plain.lines[1], "  a: the node has no /dev/kvm");
-  assert.match(plain.lines.join("\n"), /jr2 installs no gVisor \(ADR-0010\)/);
   assert.match(plain.lines.join("\n"), /the node's-kernel case/);
-  const gv = clusterInitPlan(facts(true));
-  assert.equal(gv.kind, "refuse");
-  // jr2 up finds no gVisor case yet (ADR-0085's trial of it is not built), so the line names none.
-  assert.match(
-    gv.lines.join("\n"),
-    new RegExp(
-      `serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}, and jr2 does not change it\\. jr2 up does not use it yet`,
-    ),
-  );
-  assert.match(gv.lines.join("\n"), /the node's-kernel case/);
-  assert.doesNotMatch(gv.lines.join("\n"), /finds the gVisor case/);
   // The same refusal after the read, when the read found no KVM.
-  const after = clusterInitOutcome({ case: "node", nodes: [{ node: "a", why: "the node has no /dev/kvm" }] }, false);
+  const after = clusterInitOutcome({ case: "node", nodes: [{ node: "a", why: "the node has no /dev/kvm" }] });
   assert.equal(after.code, 1);
   assert.deepEqual(after.lines, plain.lines);
 });
 
 test("a cluster whose each node is cordoned is a refusal, and each node is named", () => {
-  const plan = clusterInitPlan({ kata: none, excluded: [{ name: "old", reason: "cordoned" }], gvisor: false });
+  const plan = clusterInitPlan({ kata: none, excluded: [{ name: "old", reason: "cordoned" }] });
   assert.equal(plan.kind, "refuse");
   assert.match(plan.lines[0]!, /each node of the cluster is cordoned/);
   assert.deepEqual(plan.lines.slice(1), ["  left out: old (cordoned)"]);
 });
 
 test("the VM case after the install names its nodes and the command that removes it", () => {
-  const out = clusterInitOutcome(
-    { case: "kata", runtimeClass: KATA_RUNTIME_CLASS, nodes: ["a", "b"], left: [] },
-    false,
-  );
+  const out = clusterInitOutcome({ case: "kata", runtimeClass: KATA_RUNTIME_CLASS, nodes: ["a", "b"], left: [] });
   assert.equal(out.code, 0);
   assert.match(
     out.lines[0]!,

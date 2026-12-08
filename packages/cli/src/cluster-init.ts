@@ -16,10 +16,8 @@
 //   the VM case     a node has KVM: Kata goes on each node with KVM and no Kata of jr2's, and a trial pod on
 //                   `kata-jr2` checks each node that has it. A second run with nothing to install asks nothing,
 //                   reads each node again into the record, says so in one line, and changes no node.
-//   no KVM          no node has KVM: a refusal that names each node and why. jr2 installs no gVisor (ADR-0010,
-//                   ADR-0085). The refusal says whether the cluster serves a RuntimeClass `gvisor`, and says only
-//                   what `jr2 up` does now: it finds no gVisor case yet, so a Sandbox there shares the node's
-//                   kernel.
+//   no KVM          no node has KVM: a refusal that names each node and why, and says what `jr2 up` finds there:
+//                   the node's-kernel case, where a Sandbox shares the node's kernel (ADR-0085).
 //   unknown KVM     a node whose KVM jr2 cannot read: a refusal, because a fact that jr2 cannot read is never
 //                   taken for "no KVM".
 //   another owner   a Kata of another owner with jr2's RuntimeClass: jr2 never changes it, and uses it as it is;
@@ -46,9 +44,6 @@ import {
 import { ensureNamespace, type KubeAdmin } from "./kube.ts";
 import { sandboxNodes, type Excluded, type NodeObject, type SandboxNodes } from "./nodes.ts";
 
-/** The RuntimeClass of the gVisor case (ADR-0085). jr2 never creates it. */
-export const GVISOR_RUNTIME_CLASS = "gvisor";
-
 /** What the command does before it reads a node, from the API's facts alone. */
 export type ClusterInitPlan =
   /** Nothing to install: the read of each node into the record, then one line, exit 0. */
@@ -64,8 +59,6 @@ export type ClusterInitFacts = {
   kata: Pick<KataPlan, "owner" | "current" | "kataNodes" | "noHandler" | "unread" | "noKvm" | "asks">;
   /** The nodes that the command leaves out, each with why: cordoned. */
   excluded: readonly Excluded[];
-  /** The cluster has a RuntimeClass `gvisor`. */
-  gvisor: boolean;
   /** The question's list of the install (`describeKataInstall`), when the plan asks. */
   install?: readonly string[];
 };
@@ -75,17 +68,12 @@ function excludedLines(excluded: readonly Excluded[]): string[] {
 }
 
 /** The refusal of a cluster where no node has KVM (ADR-0085). */
-export function noKvmLines(nodes: ReadonlyArray<{ node: string; why: string }>, gvisor: boolean): string[] {
+export function noKvmLines(nodes: ReadonlyArray<{ node: string; why: string }>): string[] {
   return [
     `cluster init: no node has KVM, so jr2 cannot give a Sandbox a kernel of its own in a VM, and it installs nothing ` +
       "(ADR-0085):",
     ...nodes.map((n) => `  ${n.node}: ${n.why}`),
-    gvisor
-      ? `The cluster serves the RuntimeClass ${GVISOR_RUNTIME_CLASS}, and jr2 does not change it. jr2 up does not use ` +
-        "it yet: it finds the node's-kernel case, where each Sandbox shares the kernel of its node, with no kernel " +
-        "boundary."
-      : "jr2 installs no gVisor (ADR-0010). jr2 up finds the node's-kernel case, where each Sandbox shares the kernel " +
-        "of its node, with no kernel boundary.",
+    "jr2 up finds the node's-kernel case, where each Sandbox shares the kernel of its node, with no kernel boundary.",
     "For the VM case, give a node KVM (a /dev/kvm that is the KVM device, 10:232), then run jr2 cluster init again.",
   ];
 }
@@ -129,7 +117,7 @@ export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
   }
   // No node with Kata, and no node to read: each node is one that this run's read found with no KVM.
   if (kata.noKvm.length > 0) {
-    return { kind: "refuse", lines: [...noKvmLines(kata.noKvm, facts.gvisor), ...excludedLines(facts.excluded)] };
+    return { kind: "refuse", lines: [...noKvmLines(kata.noKvm), ...excludedLines(facts.excluded)] };
   }
   return {
     kind: "refuse",
@@ -142,7 +130,7 @@ export function clusterInitPlan(facts: ClusterInitFacts): ClusterInitPlan {
 
 /** The end of the command, from the case that the install and the trial found: exit 0 for the VM case, 1 when no
  * node has KVM. */
-export function clusterInitOutcome(found: IsolationCase, gvisor: boolean): { code: 0 | 1; lines: string[] } {
+export function clusterInitOutcome(found: IsolationCase): { code: 0 | 1; lines: string[] } {
   if (found.case === "kata") {
     return {
       code: 0,
@@ -152,7 +140,7 @@ export function clusterInitOutcome(found: IsolationCase, gvisor: boolean): { cod
       ],
     };
   }
-  return { code: 1, lines: noKvmLines(found.nodes, gvisor) };
+  return { code: 1, lines: noKvmLines(found.nodes) };
 }
 
 /** The seams of the run. */
@@ -202,10 +190,8 @@ export async function clusterInit(
     recorded = true;
     kata = await planKata(kube, { nodes, manifest, install: true, ...ctx });
   }
-  const classes = await kube.listJson<{ metadata: { name: string } }>({ kind: "runtimeclass", ...ctx });
-  const gvisor = classes.some((c) => c.metadata.name === GVISOR_RUNTIME_CLASS);
   const install = describeKataInstall(kata, manifest);
-  const plan = clusterInitPlan({ kata, excluded, gvisor, ...(install ? { install } : {}) });
+  const plan = clusterInitPlan({ kata, excluded, ...(install ? { install } : {}) });
   if (plan.kind === "refuse") {
     for (const line of plan.lines) opts.log(line);
     return 1;
@@ -249,7 +235,7 @@ export async function clusterInit(
     log: opts.log,
     ...poll,
   });
-  const outcome = clusterInitOutcome(found, gvisor);
+  const outcome = clusterInitOutcome(found);
   for (const line of outcome.lines) opts.log(line);
   return outcome.code;
 }

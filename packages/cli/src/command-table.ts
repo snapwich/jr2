@@ -283,7 +283,7 @@ const TABLE = [
       "the one jr2 command that installs on a node: jr2 up changes no node",
       "lists each part before it asks; containerd restarts on each node where it installs",
       "with nothing to change, it says so in one line and changes nothing",
-      "refuses when no node has KVM; jr2 installs no gVisor, and a RuntimeClass gvisor of the cluster's owner gives the gVisor case",
+      "refuses when no node has KVM: jr2 up then finds the node's-kernel case",
       "a cordoned or tainted node is left out, and named",
     ],
     output: ACTIVITY,

@@ -369,9 +369,8 @@ test("the Egress list's refusals (ADR-0084): an address, a port of the Custodian
   );
 });
 
-test("Docker access outside the VM case is refused, before anything is applied (ADR-0085)", () => {
+test("Docker access in the node's-kernel case is refused, before anything is applied (ADR-0085)", () => {
   assert.throws(() => convergedOf(fixtureInput({ isolation: { case: "node" } })), /Docker access.*node's kernel/);
-  assert.throws(() => convergedOf(fixtureInput({ isolation: { case: "gvisor", runtimeClass: "gvisor" } })), /gVisor/);
 });
 
 test("a credentialed command that names a secret that the list does not hold is refused (ADR-0068)", () => {

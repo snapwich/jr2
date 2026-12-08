@@ -127,7 +127,7 @@ export type Converged = {
     dockerd?: KitImage;
   };
   orchestrator: { address: string; podLabels: Record<string, string> };
-  isolation: { case: "vm" | "gvisor" | "node"; runtimeClass?: string };
+  isolation: { case: "vm" | "node"; runtimeClass?: string };
   placement: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
   priorityClass: string;
   trust?: string;
@@ -211,7 +211,7 @@ export type ConvergedInput = {
   /** The Sandbox Image that a `workspace()`'s `image` (absent: none named) resolves to. */
   image: (image: string | undefined) => ResolvedImageRef;
   orchestrator: { address: string; podLabels: Record<string, string> };
-  isolation: { case: "vm" | "gvisor" | "node"; runtimeClass?: string };
+  isolation: { case: "vm" | "node"; runtimeClass?: string };
   priorityClass: string;
   /** The trust ConfigMap `jr2-ca`, when one is written (ADR-0020). */
   trust?: string;
@@ -512,7 +512,7 @@ export function convergedOf(input: ConvergedInput): { converged: Converged; secr
     // The Docker access (ADR-0085): only a Sandbox on a kernel of its own.
     if (carried.docker !== undefined && input.isolation.case !== "vm") {
       throw new ConvergedRefusal(
-        `${where} has a workspace() with Docker access, and this Instance's Isolation case is ${input.isolation.case === "node" ? "the node's kernel" : "gVisor"}: ` +
+        `${where} has a workspace() with Docker access, and this Instance's Isolation case is the node's kernel: ` +
           'only a Sandbox in the VM case gets a Docker daemon (ADR-0085). Set `docker: "none"` on that workspace()',
       );
     }
