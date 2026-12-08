@@ -860,8 +860,9 @@ Feature: a workspace() run drives a real Sandbox on kind
     operator copies it to the Sandbox: agent-sandbox deletes the Sandbox at that time, the operator then deletes the
     Workspace object, and the garbage collector deletes what it owns. A quota's refusal of the pod is a wait, in the API
     server's words. The eviction check fills the Harness's `/tmp`, an emptyDir with a sizeLimit, so the kubelet evicts
-    the Custodian pod: a Sandbox pod has no volume and no container with a limit of the node's disk. No Orchestrator
-    runs then, so the run's teardown, which deletes the Workspace object, cannot come before the verdict.
+    the Custodian pod: a Sandbox pod has no volume and no container with a limit of the node's disk. The verdict checks
+    read the Workspace object while no Orchestrator runs. With an Orchestrator that runs, the loss of either pod of the
+    pair reaches the body as the one `workspace.lost` event, also when the pod is lost during a Turn (ADR-0021).
 
     Scenario: the run's Sandbox is agent-sandbox's, and a deleted pod is Lost with no second pod
       Given the kind instance is serving
@@ -899,6 +900,13 @@ Feature: a workspace() run drives a real Sandbox on kind
       When the orchestrator stops
       And the Harness writes its /tmp past the size limit of its volume
       Then the run's Workspace object is Lost with the kubelet's eviction of the Custodian pod, in the kubelet's words
+
+    Scenario: a Custodian pod that the kubelet evicts during a Turn makes the body get workspace.lost
+      Given the kind instance is serving
+      When I start the "sandboxed" workflow detached
+      Then the run's Sandbox becomes Ready
+      When the Harness writes its /tmp past the size limit of its volume
+      Then the run failed with reason "the Sandbox was lost"
 
     Scenario: a quota that refuses the pod is a wait in the API server's words, and the pod comes when it goes
       Given the kind instance is serving
