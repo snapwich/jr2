@@ -113,19 +113,6 @@ orchestrator-image:
     docker build -f deploy/orchestrator/Dockerfile -t jr2-orchestrator:local .
     kind load docker-image jr2-orchestrator:local --name {{ cluster }}
 
-# --- the Custodian suite (ADR-0059; requires docker) ---
-#
-# The Custodian's claims that only real sockets can check, against the REAL engine: the pinned Envoy
-# image running the bootstrap of a Custodian pod and the rules of its slots as jr2 renders them,
-# local upstreams standing in for model providers, Harness pods and the Orchestrator. Opt-in, like
-# @kind: the default gate needs no docker (ADR-0010). The container runs on the host network, on
-# free ports and loopback addresses, or on docker networks of its own, so it can share the host with
-# anything.
-
-# run the Custodian suite against the pinned Envoy image
-custodian-test:
-    pnpm --filter @jr2/cli test:custodian
-
 # --- kind e2e tier (ADR-0010; requires docker + kind) ---
 
 # A kind cluster with no image and no Instance in it (ADR-0038): `jr2 up` from this checkout builds

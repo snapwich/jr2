@@ -7,7 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { custodianRef, KIT_VERSION } from "@jr2/orchestrator/internal";
+import { KIT_VERSION } from "@jr2/orchestrator/internal";
 import { main } from "../src/cli.ts";
 import { kit, type RunDocker } from "../src/commands/kit.ts";
 import { KIT_IMAGES, publishedKitRefs, type KitImageName } from "../src/build.ts";
@@ -47,9 +47,6 @@ const sources = publishedKitRefs();
 /** The Kit images in the order the mirror copies them: the order of `KIT_IMAGES` (ADR-0038). */
 const KIT = Object.keys(KIT_IMAGES) as KitImageName[];
 const targets = publishedKitRefs("reg.example.com");
-// And the Custodian's (ADR-0059): upstream Envoy, pinned by digest, re-homed the same way.
-const envoy = { source: custodianRef(), target: custodianRef("reg.example.com") };
-const envoyTag = envoy.target.replace(/@sha256:[0-9a-f]+$/, "");
 // And the images of the kata-deploy manifest (ADR-0085): each pinned by digest, re-homed by the last part of its name.
 const kata = await kataMirrorRefs("reg.example.com");
 const kataSources = kata.map((k) => k.source);
@@ -70,8 +67,6 @@ test("the mirror's ends are the home and the kitRegistry re-homing of it", () =>
     "repo-cache": `reg.example.com/jr2-repo-cache:${KIT_VERSION}`,
     dockerd: `reg.example.com/jr2-dockerd:${KIT_VERSION}`,
   });
-  assert.match(envoy.source, /^docker\.io\/envoyproxy\/envoy:distroless-v[\d.]+@sha256:[0-9a-f]{64}$/);
-  assert.equal(envoy.target, envoy.source.replace("docker.io/envoyproxy/", "reg.example.com/"));
   assert.ok(
     Object.values(sources).every((ref) => ref.startsWith("ghcr.io/snapwich/")),
     "the source is the canonical home, never a bare name a node would resolve to docker.io",
@@ -89,7 +84,7 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
   // `imagetools create` copies the full manifest list (every platform, exact digests) with no bytes
   // on this host. `docker pull` + `docker push` would flatten the image to the host's platform and
   // ship an amd64-only Harness to an arm64 cluster — so the argv IS the decision, not a detail.
-  const { calls, docker } = mkDocker([...Object.values(sources), envoy.source, ...kataSources, as.source]);
+  const { calls, docker } = mkDocker([...Object.values(sources), ...kataSources, as.source]);
   const { io, out, err } = mkIo();
 
   assert.equal(await kit(["push", "reg.example.com"], io, docker), 0);
@@ -97,8 +92,8 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
     calls.filter((c) => c[2] === "create"),
     [
       ...KIT.map((name) => ["buildx", "imagetools", "create", "-t", targets[name], sources[name]]),
-      // Pushed by its tag from the digest-pinned source: the copy lands at that same digest.
-      ["buildx", "imagetools", "create", "-t", envoyTag, envoy.source],
+      // Each pinned image is pushed by its tag from the digest-pinned source: the copy lands at that
+      // same digest.
       ...kata.map((k) => [
         "buildx",
         "imagetools",
@@ -109,13 +104,13 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
       ]),
       ["buildx", "imagetools", "create", "-t", asTag, as.source],
     ],
-    "every Kit image, the Custodian's, kata-deploy's and agent-sandbox's, each from its home → target",
+    "every Kit image, kata-deploy's and agent-sandbox's, each from its home → target",
   );
   assert.ok(
     !calls.some((c) => c[0] === "pull" || c[0] === "push"),
     "a daemon-side pull/push would flatten the manifest list",
   );
-  assert.match(err(), new RegExp(`mirrored ${KIT.length + 2 + kata.length} image\\(s\\), 0 already present`));
+  assert.match(err(), new RegExp(`mirrored ${KIT.length + 1 + kata.length} image\\(s\\), 0 already present`));
 
   // The one machine-readable line names what a `kitRegistry` should now be set to.
   assert.deepEqual(JSON.parse(out()), {
@@ -123,7 +118,6 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
     version: KIT_VERSION,
     images: {
       ...targets,
-      custodian: envoy.target,
       ...Object.fromEntries(kata.map((k) => [k.name, k.target])),
       [as.name]: as.target,
     },
@@ -133,13 +127,7 @@ test("an absent tag is copied registry-to-registry, never pulled and pushed", as
 test("a tag already in the target is skipped — a published version tag never moves", async () => {
   // Present implies current (ADR-0044), so the skip costs one inspect and no transfer. The target is
   // asked FIRST, which is what makes the repeat run cheap.
-  const { calls, docker } = mkDocker([
-    ...Object.values(sources),
-    ...Object.values(targets),
-    envoy.target,
-    ...kataTargets,
-    as.target,
-  ]);
+  const { calls, docker } = mkDocker([...Object.values(sources), ...Object.values(targets), ...kataTargets, as.target]);
   const { io, err } = mkIo();
 
   assert.equal(await kit(["push", "reg.example.com"], io, docker), 0);
@@ -147,20 +135,18 @@ test("a tag already in the target is skipped — a published version tag never m
     calls,
     [
       ...KIT.map((name) => ["buildx", "imagetools", "inspect", targets[name]]),
-      ["buildx", "imagetools", "inspect", envoy.target],
       ...kataTargets.map((t) => ["buildx", "imagetools", "inspect", t]),
       ["buildx", "imagetools", "inspect", as.target],
     ],
     "the target is inspected, and nothing else happens",
   );
   assert.match(err(), /harness: already present/);
-  assert.match(err(), new RegExp(`mirrored 0 image\\(s\\), ${KIT.length + 2 + kata.length} already present`));
+  assert.match(err(), new RegExp(`mirrored 0 image\\(s\\), ${KIT.length + 1 + kata.length} already present`));
 });
 
 test("a partly-filled registry copies only what is missing", async () => {
   const { calls, docker } = mkDocker([
     ...Object.values(sources),
-    envoy.source,
     targets.harness,
     ...kataSources,
     ...kataTargets,
@@ -171,9 +157,9 @@ test("a partly-filled registry copies only what is missing", async () => {
   assert.equal(await kit(["push", "reg.example.com"], io, docker), 0);
   assert.deepEqual(
     calls.filter((c) => c[2] === "create").map((c) => c[4]),
-    [...KIT.filter((name) => name !== "harness").map((name) => targets[name]), envoyTag],
+    KIT.filter((name) => name !== "harness").map((name) => targets[name]),
   );
-  assert.match(err(), new RegExp(`mirrored ${KIT.length} image\\(s\\), ${2 + kata.length} already present`));
+  assert.match(err(), new RegExp(`mirrored ${KIT.length - 1} image\\(s\\), ${2 + kata.length} already present`));
 });
 
 test("a source the home does not hold fails by name, pointing at the checkout-side seeder", async () => {
@@ -198,7 +184,7 @@ test("a source the home does not hold fails by name, pointing at the checkout-si
 });
 
 test("a trailing slash on the registry is not a second slash in the ref", async () => {
-  const { calls, docker } = mkDocker([...Object.values(sources), envoy.source, ...kataSources, as.source]);
+  const { calls, docker } = mkDocker([...Object.values(sources), ...kataSources, as.source]);
   assert.equal(await kit(["push", "reg.example.com/"], mkIo().io, docker), 0);
   assert.equal(calls.find((c) => c[2] === "create")?.[4], targets[KIT[0]!]);
 });

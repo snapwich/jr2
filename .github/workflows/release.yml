@@ -4,7 +4,7 @@
 #      (`scripts/publish.sh --stage --check`: the tree, the ref, the strict docs build, no output
 #      block not yet run). Seconds, so nothing heavy starts for a tag that cannot publish.
 #   2. every tier, in parallel jobs that each need `check`: `gate` (unit, conformance, default e2e,
-#      the docs site build, the Custodian suite), `kind` (the @kind tier as eight shards, each on its
+#      the docs site build), `kind` (the @kind tier as eight shards, each on its
 #      own runner kind cluster) and `dist` (the @dist tier on one more), each Sandbox on Kata — the
 #      installed path proven on the exact tree that ships, not on a maintainer's box the day before
 #   3. `release`, only when every tier passed: the Kit images, multi-arch, to their canonical home
@@ -106,11 +106,6 @@ jobs:
       # a dead link, stops the tag here and not in `pages`, after the packages are staged.
       - name: Docs site
         run: pnpm docs:site
-
-      # The refusals @kind cannot see (ADR-0059): the Envoy config jr2 renders, against the pinned
-      # image. The image moves only with its pin; the config moves with any release.
-      - name: Custodian suite
-        run: just custodian-test
 
   kind:
     needs: check
