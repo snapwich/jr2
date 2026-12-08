@@ -13,8 +13,7 @@ happens in the correct way.
 
 ## Before you start
 
-- Do [An Agent in a Sandbox](an-agent-in-a-sandbox.md) first. This page uses its fork, its token and its
-  `workflows/task.ts`.
+- Do [An Agent in a Sandbox](an-agent-in-a-sandbox.md) first. This page uses its fork and its `workflows/task.ts`.
 - You need an Assistant: Claude Code, Codex or Cursor.
 - Keep the port forward to the [Console](../reference/glossary.md#console) from
   [Create an Instance](create-an-instance.md). If it stopped, start it again:
@@ -23,13 +22,25 @@ happens in the correct way.
   kubectl -n my-instance port-forward svc/jr2-orchestrator 4000:4000
   ```
 
+## Make a token for the fork
+
+On the last page, the branch stayed in the Sandbox: a `git push` from a Sandbox gets a refusal. On this page, a `push`
+[Effect](../reference/glossary.md#effect) pushes the branch, after you approve. The Effect needs a token for your fork.
+On GitHub, make a fine-grained personal access token:
+
+1. Click your profile picture, then **Settings**.
+2. Click **Developer settings**, then **Personal access tokens**, then **Fine-grained tokens**.
+3. Click **Generate new token**.
+4. In **Repository access**, select **Only select repositories**.
+5. Select `<you>/jr2`.
+6. In **Permissions**, set **Contents** to **Read and write**.
+7. Click **Generate token**.
+8. Copy the token.
+
 ## Give the token to jr2
 
-On the last page, you pushed the branch by hand. On this page, a `push` [Effect](../reference/glossary.md#effect) pushes
-it. The Effect uses the token that the [`git.credentials`](../reference/config.md#git-credentials) entry of
-`jr2.config.ts` names. That entry names `JR2_GIT_TOKEN`.
-
-Add the token from the last page to `.env`. Replace `<token>` with the token:
+The Effect uses the token that the [`git.credentials`](../reference/config.md#git-credentials) entry of `jr2.config.ts`
+names. That entry names `JR2_GIT_TOKEN`. Add the token to `.env`. Replace `<token>` with the token:
 
 ```sh
 echo 'JR2_GIT_TOKEN=<token>' >> .env
@@ -40,7 +51,9 @@ The command prints nothing. `.env` is in `.gitignore`, so git does not keep the 
 ::: info
 
 The [Agent](../reference/glossary.md#agent) never gets this token. The push Effect uses it, after you approve the work.
-The [Repo](../reference/glossary.md#repo) cache also uses it to clone your fork. See
+It runs in the [Effector](../reference/glossary.md#effector), a container of the
+[Custodian](../reference/glossary.md#custodian) in which no code of the Agent runs. The
+[Repo](../reference/glossary.md#repo) cache also uses the token to clone your fork. See
 [Secrets and trust](../concepts/secrets-and-trust.md).
 
 :::
@@ -107,6 +120,8 @@ does these two steps of `jr2 up`, with no cluster, and gives the same refusals. 
 When `fix` is correct, `jr2 up` tells you what the Machine runs outside itself, and who may send each event. Your lines
 can differ when your Assistant used other names. Other Workflows of the Instance add lines too:
 
+<!-- output: not run -->
+
 ```text
 …
 typecheck: tsc --noEmit (the instance's own compiler)
@@ -122,8 +137,6 @@ failures: workflow "fix" — the states that fail the run (ADR-0073)
 seats: workflow "fix" — who may send what, per state (ADR-0015)
   fix.working agent:coder: [finish]
   fix.review gate: [approve, request_changes]
-…
-Workspace of workflow "fix": Sandbox Effector (image the Sandbox Image) holds no Effect secret; pushes Repo Slot "target" with git.credentials "*"
 …
 warning: git.credentials "*": the Secret "jr2-git-ssh" does not exist in namespace my-instance — a push that needs it is refused at provision until it exists and jr2 up runs again (ADR-0051)
 git.credentials "*": push Secret jr2-git-push-684888c0 — pushes over https

@@ -15,8 +15,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { agentsBlock, llmsTxt, type Described } from "./indexes.ts";
 import { rewriteLinks, type DocsSet } from "./links.ts";
 import { anchorsIn, pageHead, parseFrontmatter, type BuildError } from "./markdown.ts";
-import { CLI_PAGE, renderCli } from "./reference/cli.ts";
-import { CONFIG_PAGE, readConfig, renderConfig } from "./reference/config.ts";
+import { CLI_FOLDER_NOTE, CLI_PAGE, renderCli } from "./reference/cli.ts";
+import { CONFIG_FOLDER_NOTE, CONFIG_PAGE, readConfig, renderConfig } from "./reference/config.ts";
 import { readAdrs, type RefContext } from "./reference/context.ts";
 import { GLOSSARY_PAGE, renderDecisions, renderGlossary } from "./reference/glossary.ts";
 import { HTTP_PAGE, renderHttp } from "./reference/http-api.ts";
@@ -54,14 +54,19 @@ const GENERATED: Record<string, string> = {
   "reference/machines": "The Machines that @jr2/machines ships: their input, their output, and their Open parts.",
   "reference/hooks":
     "Every name that @jr2/orchestrator/hooks exports: the interface of a Hook kind, the kinds that jr2 ships, and webhook().",
-  "reference/config": "Every field of jr2.config.ts: its type, whether it is required, its default, and what it does.",
-  "reference/cli": "Every jr2 command: its synopsis, its arguments, flags and env vars, and what it prints.",
+  "reference/config":
+    "Every field of jr2.config.ts, with a link to the page of its top-level field: its type, whether it is required, its default, and what it does.",
+  "reference/cli":
+    "Every jr2 command, with a link to its page: its synopsis, its arguments, flags and env vars, and what it prints.",
   "reference/http-api":
     "Every route of the Orchestrator's HTTP API, by access band, and the types of its bodies and answers.",
   "reference/mechanism-events": "The events that jr2 itself sends into every jr2Setup Machine, and their payloads.",
   "reference/glossary": "The terms of jr2: what each one means, and the words to avoid.",
   "reference/decisions": "Every architecture decision record of jr2, by number.",
 };
+
+/** What the AGENTS.md block says that the folder of a split generated page holds, by its page. */
+const FOLDER_NOTES: Record<string, string> = { [CONFIG_PAGE]: CONFIG_FOLDER_NOTE, [CLI_PAGE]: CLI_FOLDER_NOTE };
 
 const programs = new Map<string, Program>();
 
@@ -153,6 +158,8 @@ export function generateReference(ctx: RefContext): GeneratedReference {
     "reference/hooks.md",
   );
   const config = readConfig(ctx);
+  const configPages = renderConfig(ctx, config);
+  const cliPages = renderCli(ctx);
   const events = readMechanismEvents(ctx);
   const surfacePages = renderSurface(
     ctx,
@@ -173,8 +180,8 @@ export function generateReference(ctx: RefContext): GeneratedReference {
     ["reference/authoring-surface", surfacePages.body],
     ["reference/machines", machinesPages.body],
     ["reference/hooks", hooksPages.body],
-    [CONFIG_PAGE.replace(/\.md$/, ""), renderConfig(ctx, config)],
-    [CLI_PAGE.replace(/\.md$/, ""), renderCli(ctx)],
+    [CONFIG_PAGE.replace(/\.md$/, ""), configPages.body],
+    [CLI_PAGE.replace(/\.md$/, ""), cliPages.body],
     [HTTP_PAGE.replace(/\.md$/, ""), renderHttp(ctx)],
     [EVENTS_PAGE.replace(/\.md$/, ""), renderMechanismEvents(ctx, events)],
   ]);
@@ -182,6 +189,8 @@ export function generateReference(ctx: RefContext): GeneratedReference {
   for (const [slug, p] of [
     ["reference/authoring-surface", surfacePages],
     ["reference/machines", machinesPages],
+    [CONFIG_PAGE.replace(/\.md$/, ""), configPages],
+    [CLI_PAGE.replace(/\.md$/, ""), cliPages],
   ] as const) {
     if (!p.entries.length) continue;
     entries.set(slug, p.entries);
@@ -309,7 +318,7 @@ export async function buildDocs(opts: BuildOptions = {}): Promise<BuildResult> {
   );
   const folders = [...reference.entries.keys()].map((slug) => ({
     dir: slug,
-    note: SPLIT[slug] ?? "one file per entry",
+    note: SPLIT[slug] ?? FOLDER_NOTES[`${slug}.md`] ?? "one file per entry",
   }));
   files.set("llms.txt", llmsTxt(map, described, version, children));
   files.set(

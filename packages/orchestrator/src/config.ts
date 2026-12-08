@@ -465,10 +465,9 @@ export type McpRemoteServer = {
 
 /**
  * A stdio MCP server: a program of the Sandbox Image that the Harness starts for each Agent
- * conversation, through jr2's spawner, inside the Agent's confinement. It is Workspace code: its env
- * holds only the Stand-ins that the `workspace()` grants, so it has no `secret` of its own. A
- * `"none"` Agent cannot name one, because its Turns run on the Instance Harness, where no Workspace
- * code runs.
+ * conversation, through the guest agent, in the Sandbox. It is Workspace code: its env holds only
+ * the Stand-ins that the `workspace()` grants, so it has no `secret` of its own. A `"none"` Agent
+ * cannot name one, because its Turns run on the Instance Harness, which has no Sandbox.
  *
  * @example
  * ```ts
